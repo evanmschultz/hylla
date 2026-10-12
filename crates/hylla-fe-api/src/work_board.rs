@@ -61,6 +61,23 @@ pub enum KanbanBoardError {
         /// The id as given.
         id: String,
     },
+    /// A page of the Archived lane was asked for from a place no page named.
+    #[error("{cursor:?} is not where a page of the Archived lane starts")]
+    BadCursor {
+        /// The cursor as given.
+        cursor: String,
+    },
+    /// Changes were asked for since a write no `work.db` can have made.
+    #[error("{since} is not a write of work.db; ask with 0 or an `at` this desktop gave")]
+    BadSince {
+        /// The `since` as given.
+        since: i64,
+    },
+    /// No `board.sync` row says how a board view keeps up, so none is guessed.
+    #[error(
+        "No board sync setting (`board.sync`) is declared, so Hylla will not guess how often a board view checks for changes or how large an Archived lane page is. Restart Hylla to seed it, or declare it."
+    )]
+    BoardSyncUndeclared,
     /// Work-graph failure.
     #[error(transparent)]
     Work(#[from] WorkError),
@@ -104,8 +121,6 @@ struct CardThread {
     comments: Vec<KanbanEntry>,
     questions: Vec<KanbanQuestion>,
     outcomes: Vec<KanbanEntry>,
-    /// The latest write that opened any of them; `None` for an empty thread.
-    latest: Option<Snapshot>,
     /// The latest comment sent as an escalation; `None` when none was.
     escalated: Option<Snapshot>,
 }
@@ -129,7 +144,7 @@ impl CardThread {
 /// The `work.db` write a snapshot belongs to. The work graph writes only
 /// committed snapshots, one band per write, so the band counts writes; the
 /// packed value would not fit a JavaScript number once the count grows.
-fn write_number(at: Snapshot) -> i64 {
+pub(crate) fn write_number(at: Snapshot) -> i64 {
     at.value() / Snapshot::SCALE
 }
 
@@ -747,12 +762,10 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
         comments: Vec::new(),
         questions: Vec::new(),
         outcomes: Vec::new(),
-        latest: None,
         escalated: None,
     };
     for from in head.sources_into(card, WorkEdgeKind::On) {
         let read = head.version(&from)?;
-        thread.latest = thread.latest.max(Some(read.window.version_start));
         let node = read.node;
         match node.kind {
             WorkNodeKind::Comment => {
@@ -763,9 +776,7 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
                 for answer in head.sources_into(&node.id, WorkEdgeKind::Answers) {
-                    let read = head.version(&answer)?;
-                    thread.latest = thread.latest.max(Some(read.window.version_start));
-                    answers.push(entry(head, read.node)?);
+                    answers.push(entry(head, head.node(&answer)?)?);
                 }
                 let caused_by = followed_up(head, &node.id)?;
                 thread.questions.push(KanbanQuestion {
@@ -858,7 +869,7 @@ pub(crate) async fn card_run_step(
 }
 
 /// Where one listed card lands on the board.
-enum BoardEntry {
+pub(crate) enum BoardEntry {
     /// A run's step card.
     Run(KanbanCard),
     /// A card tied to no run.
@@ -881,15 +892,15 @@ fn board_entry(
     let id = id.clone();
     let current = head.version(&id)?;
     let card = current.node;
-    let card_at = current.window.version_start;
     let origin = created
         .get(&id)
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
     // HEAD's author is whoever last moved or edited the card; its first version's wrote it.
     let author = origin.node.author.as_str().to_owned();
     let created_at = origin.window.version_start;
-    let updated_seq =
-        |thread: &CardThread| write_number(thread.latest.map_or(card_at, |t| t.max(card_at)));
+    // Shared with every other board reader, so "changed since" means one thing.
+    let updated_seq = write_number(head.thread_latest(&id)?);
+    let touched_seq = write_number(head.card_touched(&id)?);
     let step_of = head
         .edges_from(&id)?
         .into_iter()
@@ -932,7 +943,7 @@ fn board_entry(
                 author,
                 created_seq: write_number(created_at),
                 topped_seq: thread.topped(created_at),
-                updated_seq: updated_seq(&thread),
+                updated_seq,
                 comments: thread.comments,
                 questions: thread.questions,
                 outcomes: thread.outcomes,
@@ -940,6 +951,8 @@ fn board_entry(
                 kind: card.card_kind,
                 colour: card.colour,
                 archived,
+                touched_seq,
+                thread_held: true,
             };
             // Archived means off the board, into the Archived lane; the card
             // and its thread stay stored.
@@ -984,7 +997,9 @@ fn board_entry(
         author,
         created_seq: write_number(created_at),
         topped_seq: thread.topped(created_at),
-        updated_seq: updated_seq(&thread),
+        updated_seq,
+        touched_seq,
+        thread_held: true,
         comments: thread.comments,
         questions: thread.questions,
         outcomes: thread.outcomes,
@@ -1141,17 +1156,17 @@ pub(crate) async fn declared_columns(
 }
 
 /// The work graph pinned at one write, with what every card's entry needs.
-struct BoardView {
-    head: WorkHead,
+pub(crate) struct BoardView {
+    pub(crate) head: WorkHead,
     /// Run node id → (escaped key, run DTO).
-    runs: BTreeMap<NodeId, (String, KanbanRun)>,
-    created: BTreeMap<NodeId, WorkNodeVersion>,
+    pub(crate) runs: BTreeMap<NodeId, (String, KanbanRun)>,
+    pub(crate) created: BTreeMap<NodeId, WorkNodeVersion>,
     /// "Your order" at the same write.
-    order: BoardOrder,
+    pub(crate) order: BoardOrder,
 }
 
 impl BoardView {
-    async fn read(work: &WorkGraph) -> Result<Self, KanbanBoardError> {
+    pub(crate) async fn read(work: &WorkGraph) -> Result<Self, KanbanBoardError> {
         let head = work.head().await?;
         // Read after the view, so every card in it has its first version here.
         let created = work.first_versions(WorkNodeKind::Card).await?;
@@ -1174,14 +1189,14 @@ impl BoardView {
         })
     }
 
-    fn entry(&self, card: &NodeId) -> Result<Option<BoardEntry>, KanbanBoardError> {
+    pub(crate) fn entry(&self, card: &NodeId) -> Result<Option<BoardEntry>, KanbanBoardError> {
         board_entry(&self.head, card, &self.runs, &self.created, &self.order)
     }
 }
 
 /// A short hash of the declared columns, stable across builds, so the mark
 /// moves when a column is added, renamed, relabelled or reordered.
-fn columns_fingerprint(columns: &[KanbanColumn]) -> u64 {
+pub(crate) fn columns_fingerprint(columns: &[KanbanColumn]) -> u64 {
     // FNV-1a: the mark only has to differ when the columns do.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
@@ -1213,7 +1228,7 @@ fn columns_fingerprint(columns: &[KanbanColumn]) -> u64 {
 
 /// A short hash of the board's kinds, labels, colours and Archived lane, as
 /// [`columns_fingerprint`], so the mark moves when any of them changes.
-fn looks_fingerprint(looks: &BoardLooks) -> u64 {
+pub(crate) fn looks_fingerprint(looks: &BoardLooks) -> u64 {
     let mut names = vec![if looks.archived_lane_shown {
         "lane:shown".to_owned()
     } else {
@@ -1235,7 +1250,7 @@ fn looks_fingerprint(looks: &BoardLooks) -> u64 {
 
 /// A short hash of a list of names, stable across builds, as
 /// [`columns_fingerprint`].
-fn names_fingerprint(names: &[String]) -> u64 {
+pub(crate) fn names_fingerprint(names: &[String]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for name in names {
         for b in name.as_bytes().iter().chain(&[0]) {
@@ -1273,9 +1288,10 @@ pub async fn kanban_board_mark(
     })
 }
 
-/// One card as the board shows it, for a reader holding that card open. Both
-/// halves are empty when the card is not on the board: archived, deleted, or
-/// never made.
+/// One card as the board shows it, for a reader holding that card open. An
+/// archived card is read as the Archived lane shows it, flagged `archived`,
+/// so a reader holding it open, or opening it from that lane, still has it.
+/// Both halves are empty when the card is deleted or was never made.
 ///
 /// # Errors
 /// An id that does not name a card, or as [`kanban_board`].
@@ -1300,9 +1316,8 @@ pub async fn kanban_card(
     }
     match view.entry(&id)? {
         Some(BoardEntry::Run(card)) => read.card = Some(card),
-        Some(BoardEntry::Free(card)) => read.free_card = Some(card),
-        // Off the board: the board read's Archived lane carries it.
-        Some(BoardEntry::Archived(_)) | None => {}
+        Some(BoardEntry::Free(card) | BoardEntry::Archived(card)) => read.free_card = Some(card),
+        None => {}
     }
     Ok(read)
 }
@@ -1726,7 +1741,7 @@ mod legacy;
 
 #[cfg(test)]
 #[path = "work_board_scale.rs"]
-mod scale;
+pub(crate) mod scale;
 
 #[cfg(test)]
 mod tests {
@@ -2147,6 +2162,8 @@ mod tests {
                 colour: None,
                 position: Some(0),
                 archived: false,
+                touched_seq: answered.value() / Snapshot::SCALE,
+                thread_held: true,
             }]
         );
     }

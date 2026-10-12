@@ -108,3 +108,92 @@ describe("question link schemes", () => {
     expect(urlSchemes("Info.ios.plist")).toEqual([]);
   });
 });
+
+/**
+ * The phone does no work in the background: a notification carries only its
+ * small packet, and opening the app reads the rest from the desktop. Every
+ * way iOS offers to wake an app unseen is absent: no background mode, no
+ * scheduled task, no silent push handler.
+ */
+describe("no background work", () => {
+  /** Every plist and entitlements file the iOS builds are made from. */
+  const CONFIG = [
+    "Info.ios.plist",
+    "ios-template/Info.dev.plist",
+    "ios-template/Info.identity.plist",
+    "gen/apple/hylla-mobile_iOS/Info.plist",
+    "gen/apple/hylla-mobile_iOS/hylla-mobile_iOS.entitlements",
+  ];
+  /** The phone's own native code. */
+  const NATIVE = [
+    "push/ios/Sources/HyllaPushPlugin.swift",
+    "plugins/hylla-markup/ios/Sources/MarkupPlugin.swift",
+    "gen/apple/Sources/hylla-mobile/main.mm",
+  ];
+  const BACKGROUND_KEYS = [
+    "UIBackgroundModes",
+    "BGTaskSchedulerPermittedIdentifiers",
+  ];
+  const BACKGROUND_APIS = [
+    "BGTaskScheduler",
+    "BGAppRefreshTask",
+    "BGProcessingTask",
+    "beginBackgroundTask",
+    "setMinimumBackgroundFetchInterval",
+    "performFetchWithCompletionHandler",
+    "fetchCompletionHandler",
+    "content-available",
+  ];
+
+  /** Every `<key>` at any depth of a plist. */
+  function keys(xml: string, file: string): string[] {
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    if (doc.querySelector("parsererror")) throw new Error(`${file} is not XML`);
+    return [...doc.querySelectorAll("key")].map((k) => k.textContent ?? "");
+  }
+
+  /** The background APIs `source` names, outside its comments. */
+  function backgroundApis(source: string): string[] {
+    const code = source
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/.*$/gm, "");
+    return BACKGROUND_APIS.filter((api) => code.includes(api));
+  }
+
+  it("the checks see a background key and a background API when one is there", () => {
+    const planted =
+      "<plist><dict><key>UIBackgroundModes</key><array><string>fetch</string></array></dict></plist>";
+    expect(
+      keys(planted, "planted").filter((k) => BACKGROUND_KEYS.includes(k)),
+    ).toEqual(["UIBackgroundModes"]);
+    expect(
+      backgroundApis(
+        "// BGTaskScheduler is named here only\nBGTaskScheduler.shared.submit(r)",
+      ),
+    ).toEqual(["BGTaskScheduler"]);
+    expect(backgroundApis("// BGTaskScheduler in a comment")).toEqual([]);
+  });
+
+  it("no iOS build declares a background mode or a scheduled task", () => {
+    for (const file of CONFIG) {
+      const found = keys(
+        readFileSync(path.join(SRC_TAURI, file), "utf8"),
+        file,
+      );
+      // Control: each file is read as a plist with keys at all.
+      expect(found.length, file).toBeGreaterThan(0);
+      expect(
+        found.filter((k) => BACKGROUND_KEYS.includes(k)),
+        file,
+      ).toEqual([]);
+    }
+  });
+
+  it("the phone's native code asks iOS for no background time", () => {
+    for (const file of NATIVE) {
+      const source = readFileSync(path.join(SRC_TAURI, file), "utf8");
+      expect(source.length, file).toBeGreaterThan(0);
+      expect(backgroundApis(source), file).toEqual([]);
+    }
+  });
+});

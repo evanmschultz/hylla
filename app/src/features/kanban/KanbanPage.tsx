@@ -13,7 +13,7 @@
  * With a card shown, the card says it in its own scrolling part instead.
  */
 
-import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { BackArrow } from "@/components/ui/back-arrow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -60,6 +60,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { ArchivedLane } from "./ArchivedLane";
 import { BoardFinder } from "./BoardFinder";
 import { isBoardCard, type RunStatus, type RunSummary } from "./board";
 import {
@@ -151,6 +152,20 @@ function cardOnBoard(root: HTMLElement, cardId: string): HTMLElement | null {
   return null;
 }
 
+/** Why the board's changes are off while the computer cannot be reached. */
+export const WRITES_OFF =
+  "Not connected to your computer. Changes need the connection, so they are off until it is back.";
+const WRITES_OFF_ID = "kanban-writes-off";
+
+/** When a saved board last matched the computer, in the reader's own words. */
+function savedLabel(savedAt: string | null): string {
+  if (savedAt === null) return "earlier";
+  const at = new Date(savedAt);
+  return Number.isNaN(at.getTime())
+    ? "earlier"
+    : at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 /** A selector entry: `status` is `null` when the event log holds no row for the
  * run — unknown is shown as unknown, never guessed. */
 type SelectorRun = Omit<RunSummary, "status"> & { status: RunStatus | null };
@@ -214,6 +229,10 @@ export default function KanbanPage({
     reads,
     misses,
     refresh,
+    hold,
+    stale,
+    savedAt,
+    keepProblem,
   } = useKanbanBoard(client);
   const loading = board === null && boardError === null;
   // On the phone a read fails because the link to the computer is down, and
@@ -224,9 +243,19 @@ export default function KanbanPage({
   );
   const boardDown = linkDown ? null : boardError;
   const feedDown = linkDown ? null : feedError;
+  // The desktop is the only truth and nothing is queued: with no way to reach
+  // it, every change is off, and says why, rather than failing on a press.
+  const writesOff =
+    linkDown || (stale && boardError !== null) ? WRITES_OFF : null;
 
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
+  // The board list is light; the open card's whole thread is read while it
+  // is open, and again whenever it changes.
+  useEffect(
+    () => (openCardId === null ? undefined : hold(openCardId)),
+    [openCardId, hold],
+  );
   const opener = useRef<HTMLButtonElement | null>(null);
   // The question a tapped push named: its card opens on it.
   const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
@@ -579,6 +608,8 @@ export default function KanbanPage({
         variant="outline"
         size={isPhoneBuild() ? "touch" : "sm"}
         data-testid="kanban-new-card-open"
+        disabled={writesOff !== null}
+        aria-describedby={writesOff === null ? undefined : WRITES_OFF_ID}
         onClick={() => {
           setNotice(null);
           setCreating(true);
@@ -783,6 +814,44 @@ export default function KanbanPage({
         <LoadError testId="kanban-error" title={BOARD_DOWN} error={boardDown} />
       )}
 
+      {/* A board saved on this device is shown at once, said to be the saved
+          one until it matches the computer's again. */}
+      {stale && board !== null && (
+        <p
+          role="status"
+          data-testid="kanban-stale"
+          className="text-small text-muted-foreground"
+        >
+          {boardError === null && !linkDown
+            ? "Updating from your computer…"
+            : `Saved ${savedLabel(savedAt)}. Not connected to your computer, so this may be out of date.`}
+        </p>
+      )}
+      {/* The owner's keeping could not be honoured: said, so a board missing
+          when away later is never a surprise. */}
+      {keepProblem !== null && (
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="kanban-keep-problem"
+        >
+          <AlertTitle>The board is not saved on this device</AlertTitle>
+          <AlertDescription>{keepProblem}</AlertDescription>
+        </Alert>
+      )}
+      {/* What every switched-off change on the board names as its reason. */}
+      {writesOff !== null && (
+        <p
+          id={WRITES_OFF_ID}
+          data-testid="kanban-writes-off"
+          // A card shown says it in its own reply box's place.
+          hidden={cardShown}
+          className="text-small text-muted-foreground"
+        >
+          {writesOff}
+        </p>
+      )}
+
       {linkMissed && (
         <Alert
           variant="destructive"
@@ -880,19 +949,42 @@ export default function KanbanPage({
           </div>
         )}
 
+      {board !== null && !away && (
+        // Disabled whole while the computer cannot be reached: its reads and
+        // its Put back both need it.
+        <fieldset
+          disabled={writesOff !== null}
+          aria-describedby={writesOff === null ? undefined : WRITES_OFF_ID}
+          className="contents"
+        >
+          <ArchivedLane
+            client={seam}
+            count={board.archived_count ?? 0}
+            shown={board.archived_lane_shown ?? false}
+            onChanged={refresh}
+          />
+        </fieldset>
+      )}
+
       {creating && board !== null && (
-        <NewCardPanel
-          client={seam}
-          columns={board.columns}
-          person={board.person ?? null}
-          recipientsDefault={board.recipients_default}
-          onClose={() => closeNew("button")}
-          onCreated={(title) => {
-            setNotice(`Created “${title}”.`);
-            closeNew("notice");
-            refresh();
-          }}
-        />
+        <fieldset
+          disabled={writesOff !== null}
+          aria-describedby={writesOff === null ? undefined : WRITES_OFF_ID}
+          className="contents"
+        >
+          <NewCardPanel
+            client={seam}
+            columns={board.columns}
+            person={board.person ?? null}
+            recipientsDefault={board.recipients_default}
+            onClose={() => closeNew("button")}
+            onCreated={(title) => {
+              setNotice(`Created “${title}”.`);
+              closeNew("notice");
+              refresh();
+            }}
+          />
+        </fieldset>
       )}
 
       {/* Always mounted, as the board is: what was said on a card stays said
@@ -931,6 +1023,7 @@ export default function KanbanPage({
         boardError={boardError}
         loadFailed={boardDown}
         feedFailed={feedDown}
+        writesOff={writesOff}
       />
     </div>
   );

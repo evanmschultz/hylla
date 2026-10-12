@@ -1,58 +1,141 @@
 // @vitest-environment jsdom
 
 import { type Answer, desktop } from "@/features/kanban/desktop.test-support";
-import type { KanbanBoard } from "@/lib/hylla";
+import type {
+  KanbanBoardChanges,
+  KanbanBoardSinceRequest,
+  KanbanFreeCard,
+} from "@/lib/hylla";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BoardReader, type BoardReadState } from "./boardReader";
+import {
+  type BoardCopyStore,
+  BoardReader,
+  type BoardReadState,
+} from "./boardReader";
+import { applyChanges, type BoardCopy, boardDigest } from "./boardSync";
+import { setLinkStatus } from "./remote/linkStatus";
 
 const POLL = 1000;
+const ID = (key: string) => `hylla.work@main/card/${key}`;
 
-function boardWith(title: string): KanbanBoard {
+/** A card as the desktop's light list carries it: no thread texts. */
+function light(key: string, title: string, touched: number): KanbanFreeCard {
   return {
-    columns: [{ name: "todo", label: null, position: 0 }],
-    runs: [],
-    cards: [],
-    free_cards: [
-      {
-        id: "hylla.work@main/card/k",
-        title,
-        column: "todo",
-        branch: null,
-        body: "",
-        attachments: [],
-        version: "v",
-        author: "orchestrator",
-        created_seq: 1,
-        topped_seq: 1,
-        updated_seq: 1,
-        comments: [],
-        questions: [],
-        outcomes: [],
-      },
-    ],
+    id: ID(key),
+    title,
+    column: "todo",
+    branch: null,
+    body: "",
+    attachments: [],
+    version: `v${touched}`,
+    author: "orchestrator",
+    created_seq: 1,
+    topped_seq: 1,
+    updated_seq: touched,
+    touched_seq: touched,
+    comments: [{ id: `${ID(key)}/c`, author: "orchestrator", body: "" }],
+    questions: [],
+    outcomes: [],
+    thread_held: false,
   };
 }
 
 /**
- * The desktop behind Hylla's own client, whose mark and board the test moves
- * together, as a write does. A test may have the next mark or board read
- * answer otherwise, once: fail as the desktop or the phone's link would, or
- * take its time.
+ * The desktop's board, kept as the desktop keeps it: each write takes the
+ * next write number, and an ask is answered with exactly what changed since
+ * it, or whole for `since` 0, another store, or a `since` past its writes. A
+ * test may have the next answer to any command be otherwise, once.
  */
 function backend() {
-  const world = { mark: "1", title: "First" };
-  const next = { mark: [] as Answer[], board: [] as Answer[] };
+  const world = {
+    at: 1,
+    store: "store-1",
+    cards: new Map<string, KanbanFreeCard>([[ID("k"), light("k", "First", 1)]]),
+    /** Card id → the write that deleted it. */
+    gone: new Map<string, number>(),
+    mark: "1",
+    poll: POLL,
+  };
+  const next: Record<string, Answer[]> = {};
+  const once =
+    (cmd: string, fallback: Answer): Answer =>
+    (args) =>
+      (next[cmd]?.shift() ?? fallback)(args);
+  const answer = (ask: KanbanBoardSinceRequest): KanbanBoardChanges => {
+    const whole =
+      ask.since === 0 || ask.store_id !== world.store || ask.since > world.at;
+    const since = whole ? 0 : ask.since;
+    const cards = [...world.cards.values()];
+    return {
+      at: world.at,
+      since,
+      store_id: world.store,
+      ids_digest: boardDigest(cards.map((c) => [c.id, c.touched_seq ?? 0])),
+      open_count: cards.length,
+      person: "developer",
+      cards: [],
+      free_cards: cards.filter((c) => (c.touched_seq ?? 0) > since),
+      removed: whole
+        ? []
+        : [...world.gone].filter(([, at]) => at > since).map(([id]) => id),
+      archived: [],
+      archived_count: 0,
+      columns: whole ? [{ name: "todo", position: 0 }] : null,
+      orders: {},
+      runs: whole ? [] : null,
+      recipients_default: whole ? [] : null,
+      looks: whole
+        ? {
+            archived_lane_shown: false,
+            card_kinds: [],
+            entry_labels: [],
+            colours: [],
+          }
+        : null,
+      held: {},
+    };
+  };
   const d = desktop({
-    hylla_kanban_board_mark: (args) =>
-      (next.mark.shift() ?? (() => ({ mark: world.mark })))(args),
-    hylla_kanban_board: (args) =>
-      (next.board.shift() ?? (() => boardWith(world.title)))(args),
+    hylla_kanban_board_mark: once("hylla_kanban_board_mark", () => ({
+      mark: world.mark,
+    })),
+    hylla_kanban_board_since: once("hylla_kanban_board_since", (args) =>
+      answer(args.request as KanbanBoardSinceRequest),
+    ),
+    hylla_board_sync_settings: once("hylla_board_sync_settings", () => ({
+      mark_poll_ms: world.poll,
+      archived_page_bytes: 262144,
+    })),
+    hylla_kanban_card: once("hylla_kanban_card", (args) => {
+      const card = world.cards.get(String(args.cardId));
+      return {
+        card: null,
+        free_card:
+          card === undefined
+            ? null
+            : {
+                ...card,
+                thread_held: true,
+                comments: card.comments.map((c) => ({
+                  ...c,
+                  body: `the words of ${card.title}`,
+                })),
+              },
+      };
+    }),
   });
-  const write = (title: string) => {
-    world.title = title;
-    world.mark = String(Number(world.mark) + 1);
+  const write = (key: string, title: string) => {
+    world.at += 1;
+    world.cards.set(ID(key), light(key, title, world.at));
+    world.mark = String(world.at);
+  };
+  const remove = (key: string) => {
+    world.at += 1;
+    world.cards.delete(ID(key));
+    world.gone.set(ID(key), world.at);
+    world.mark = String(world.at);
   };
   /** A failure as it crosses from the desktop: its words alone. */
   const failing =
@@ -60,24 +143,35 @@ function backend() {
     () => {
       throw why;
     };
+  const nextAnswer = (cmd: string, a: Answer) => {
+    next[cmd] ??= [];
+    next[cmd].push(a);
+  };
   return {
     client: d.client,
-    marks: () => d.calls("hylla_kanban_board_mark").length,
-    boards: () => d.calls("hylla_kanban_board").length,
-    failMarkOnce: (why: unknown) => next.mark.push(failing(why)),
-    failBoardOnce: (why: unknown) => next.board.push(failing(why)),
-    nextBoard: (answer: Answer) => next.board.push(answer),
-    write,
     world,
+    write,
+    remove,
+    marks: () => d.calls("hylla_kanban_board_mark").length,
+    asks: () =>
+      d
+        .calls("hylla_kanban_board_since")
+        .map((a) => (a.request as KanbanBoardSinceRequest).since),
+    cardReads: () => d.calls("hylla_kanban_card").length,
+    failOnce: (cmd: string, why: unknown) => nextAnswer(cmd, failing(why)),
+    nextAnswer,
+    answer,
   };
 }
 
-function watching(reader: BoardReader, intervalMs = POLL) {
+function watching(reader: BoardReader, intervalMs?: number) {
   const seen: BoardReadState[] = [];
   const stop = reader.watch((s) => seen.push(s), intervalMs);
   const last = () => seen[seen.length - 1];
   return { seen, stop, last };
 }
+
+const titles = (s: BoardReadState) => s.board?.free_cards.map((c) => c.title);
 
 describe("BoardReader", () => {
   beforeEach(() => {
@@ -85,96 +179,109 @@ describe("BoardReader", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     clearMocks();
   });
 
-  it("reads the board once and then only the mark while nothing changes", async () => {
+  it("reads the light list once, then only the mark while nothing changes, at the declared cadence", async () => {
     const b = backend();
+    b.world.poll = 2500;
     const reader = new BoardReader(b.client);
     const w = watching(reader);
     await vi.advanceTimersByTimeAsync(0);
-    expect(w.last().board?.free_cards[0].title).toBe("First");
+    expect(titles(w.last())).toEqual(["First"]);
+    expect(w.last().board?.free_cards[0].thread_held).toBe(false);
 
-    await vi.advanceTimersByTimeAsync(POLL * 10);
+    await vi.advanceTimersByTimeAsync(2500 * 4);
 
-    expect(b.marks()).toBeGreaterThanOrEqual(10);
-    expect(b.boards()).toBe(1);
+    expect(b.marks()).toBe(5);
+    expect(b.asks()).toEqual([0]);
     expect(reader.current.reads).toBe(1);
     w.stop();
   });
 
-  it("reads the board again on the first poll after the mark moves", async () => {
+  it("after a write asks only for what changed since the copy, and after a delete takes the card off", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
-    const w = watching(reader);
+    const w = watching(reader, POLL);
     await vi.advanceTimersByTimeAsync(0);
 
-    b.write("Second");
+    // Cards are listed in id order, as the desktop lists them.
+    b.write("m", "Second card");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(titles(w.last())).toEqual(["First", "Second card"]);
+    b.write("k", "First, retitled");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(titles(w.last())).toEqual(["First, retitled", "Second card"]);
+    b.remove("m");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(titles(w.last())).toEqual(["First, retitled"]);
+
+    expect(b.asks()).toEqual([0, 1, 2, 3]);
+    expect(w.last().stale).toBe(false);
+    w.stop();
+  });
+
+  it("a copy that does not match the desktop's digest is never trusted: the board is read whole, said at WARN", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+
+    b.remove("k");
+    b.write("j", "Kept");
+    // The desktop's answer drops the delete, as a lost change would.
+    b.nextAnswer("hylla_kanban_board_since", (args) => ({
+      ...b.answer(args.request as KanbanBoardSinceRequest),
+      removed: [],
+    }));
     await vi.advanceTimersByTimeAsync(POLL);
 
-    expect(b.boards()).toBe(2);
-    expect(w.last().board?.free_cards[0].title).toBe("Second");
-    expect(w.last().reads).toBe(2);
-    await vi.advanceTimersByTimeAsync(POLL * 3);
-    expect(b.boards()).toBe(2);
+    expect(titles(w.last())).toEqual(["Kept"]);
+    expect(b.asks()).toEqual([0, 1, 0]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("does not match the desktop's board"),
+    );
     w.stop();
   });
 
-  it("refresh reads the board even when the mark has not moved", async () => {
-    const b = backend();
-    const reader = new BoardReader(b.client);
-    const w = watching(reader);
-    await vi.advanceTimersByTimeAsync(0);
-
-    reader.refresh();
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(b.boards()).toBe(2);
-    expect(w.last().reads).toBe(2);
-    w.stop();
-  });
-
-  it("a refresh asked for during a read runs after it, never beside it", async () => {
+  it("refresh asks even when the mark has not moved, and one asked for during a read runs after it", async () => {
     const b = backend();
     let release: () => void = () => {};
-    b.nextBoard(
-      () =>
+    b.nextAnswer(
+      "hylla_kanban_board_since",
+      (args) =>
         new Promise((done) => {
-          release = () => done(boardWith("Slow"));
+          release = () =>
+            done(b.answer(args.request as KanbanBoardSinceRequest));
         }),
     );
     const reader = new BoardReader(b.client);
-    const w = watching(reader);
+    const w = watching(reader, POLL);
     await vi.advanceTimersByTimeAsync(0);
-    expect(b.boards()).toBe(1);
-
     reader.refresh();
     await vi.advanceTimersByTimeAsync(POLL * 3);
-    expect(b.boards()).toBe(1);
+    expect(b.asks()).toEqual([0]);
 
     release();
     await vi.advanceTimersByTimeAsync(0);
-    expect(b.boards()).toBe(2);
-    expect(w.last().board?.free_cards[0].title).toBe("First");
+    expect(b.asks()).toEqual([0, 1]);
+    expect(w.last().reads).toBe(2);
     w.stop();
   });
 
-  it("two watchers share one poll at the faster cadence, and read() costs no board read", async () => {
+  it("two watchers share one poll at the faster cadence, and read() costs no ask", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
     const page = watching(reader, POLL);
     const notices = watching(reader, POLL * 5);
     await vi.advanceTimersByTimeAsync(POLL * 5);
 
-    expect(b.boards()).toBe(1);
-    const marks = b.marks();
-    expect(marks).toBeGreaterThanOrEqual(5);
-    expect(marks).toBeLessThanOrEqual(7);
+    expect(b.asks()).toEqual([0]);
     expect(notices.last().board).toBe(page.last().board);
-
-    const read = await reader.read();
-    expect(read).toBe(page.last().board);
-    expect(b.boards()).toBe(1);
+    expect(await reader.read()).toBe(page.last().board);
+    expect(b.asks()).toEqual([0]);
 
     page.stop();
     const before = b.marks();
@@ -183,63 +290,180 @@ describe("BoardReader", () => {
     await vi.advanceTimersByTimeAsync(POLL);
     expect(b.marks()).toBe(before + 1);
     notices.stop();
-    await vi.advanceTimersByTimeAsync(POLL * 10);
-    expect(b.marks()).toBe(before + 1);
-  });
-
-  it("read() with nobody watching reads fresh when the mark moved", async () => {
-    const b = backend();
-    const reader = new BoardReader(b.client);
-    expect((await reader.read()).free_cards[0].title).toBe("First");
-    b.write("Asked");
-    expect((await reader.read()).free_cards[0].title).toBe("Asked");
-    expect(b.boards()).toBe(2);
   });
 
   it("a failed read keeps the board, says why and counts a miss; a link drop is no miss", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
-    const w = watching(reader);
+    const w = watching(reader, POLL);
     await vi.advanceTimersByTimeAsync(0);
 
-    b.failMarkOnce("work.db is locked");
+    b.failOnce("hylla_kanban_board_mark", "work.db is locked");
     await vi.advanceTimersByTimeAsync(POLL);
-    expect(w.last().error).toBe("work.db is locked");
+    expect([w.last().error, w.last().misses, titles(w.last())]).toEqual([
+      "work.db is locked",
+      1,
+      ["First"],
+    ]);
+
+    b.failOnce(
+      "hylla_kanban_board_mark",
+      new RemoteNotConnected("hylla_kanban_board_mark"),
+    );
+    await vi.advanceTimersByTimeAsync(POLL);
     expect(w.last().misses).toBe(1);
-    expect(w.last().board?.free_cards[0].title).toBe("First");
-    await expect(
-      (async () => {
-        b.failMarkOnce("still locked");
-        return reader.read();
-      })(),
-    ).rejects.toThrow("still locked");
-    expect(w.last().misses).toBe(2);
 
-    // The phone's link down: the command never reached the desktop.
-    b.failMarkOnce(new RemoteNotConnected("hylla_kanban_board_mark"));
+    b.write("k", "Lost once");
+    b.failOnce("hylla_kanban_board_since", "busy");
     await vi.advanceTimersByTimeAsync(POLL);
-    expect(w.last().misses).toBe(2);
-
+    expect([w.last().error, titles(w.last())]).toEqual(["busy", ["First"]]);
     await vi.advanceTimersByTimeAsync(POLL);
-    expect(w.last().error).toBeNull();
+    expect([w.last().error, titles(w.last())]).toEqual([null, ["Lost once"]]);
     w.stop();
   });
 
-  it("a board read that fails after the mark read is read again on the next poll", async () => {
+  it("a card held open has its whole thread read, read again when it changes, and let go after", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
-    const w = watching(reader);
+    const w = watching(reader, POLL);
     await vi.advanceTimersByTimeAsync(0);
 
-    b.write("Lost once");
-    b.failBoardOnce("busy");
-    await vi.advanceTimersByTimeAsync(POLL);
-    expect(w.last().error).toBe("busy");
-    expect(w.last().board?.free_cards[0].title).toBe("First");
+    const letGo = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const shown = () => w.last().board?.free_cards[0];
+    expect([shown()?.thread_held, shown()?.comments[0].body]).toEqual([
+      true,
+      "the words of First",
+    ]);
+    expect(b.cardReads()).toBe(1);
 
+    await vi.advanceTimersByTimeAsync(POLL * 2);
+    expect(b.cardReads()).toBe(1);
+    b.write("k", "Changed");
     await vi.advanceTimersByTimeAsync(POLL);
-    expect(w.last().board?.free_cards[0].title).toBe("Lost once");
-    expect(w.last().error).toBeNull();
+    expect([shown()?.title, shown()?.comments[0].body]).toEqual([
+      "Changed",
+      "the words of Changed",
+    ]);
+    expect(b.cardReads()).toBe(2);
+
+    letGo();
+    b.write("k", "Again");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([b.cardReads(), shown()?.thread_held]).toEqual([2, false]);
+    w.stop();
+  });
+
+  it("a saved copy shows at once, marked stale, until it matches the desktop; then it is saved again", async () => {
+    const b = backend();
+    // Saved at write 1; the desktop moved on while this device was away.
+    const saved: BoardCopy = applyChanges(null, {
+      ...b.answer({ since: 0 }),
+      free_cards: [light("k", "Saved title", 1)],
+    });
+    b.write("k", "First");
+    const saves: string[][] = [];
+    const store: BoardCopyStore = {
+      load: async () => ({ copy: saved, savedAt: "2026-10-12T08:00:00Z" }),
+      save: async (copy) => {
+        saves.push(Object.values(copy.free).map((c) => c.title));
+      },
+    };
+    b.failOnce("hylla_board_sync_settings", new RemoteNotConnected("x"));
+    b.failOnce("hylla_kanban_board_mark", new RemoteNotConnected("x"));
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect([titles(w.last()), w.last().stale, w.last().savedAt]).toEqual([
+      ["Saved title"],
+      true,
+      "2026-10-12T08:00:00Z",
+    ]);
+    expect(w.last().error).not.toBeNull();
+
+    // The link comes back: what changed is read at once.
+    setLinkStatus("live");
+    await vi.advanceTimersByTimeAsync(0);
+    expect([titles(w.last()), w.last().stale]).toEqual([["First"], false]);
+    expect(saves).toEqual([["First"]]);
+    setLinkStatus("connecting");
+    w.stop();
+  });
+
+  it("a link lost after the board matched marks it stale, until it matches again", async () => {
+    const b = backend();
+    setLinkStatus("live");
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().stale).toBe(false);
+
+    setLinkStatus("lost");
+    expect([w.last().stale, titles(w.last())]).toEqual([true, ["First"]]);
+    b.failOnce("hylla_kanban_board_mark", new RemoteNotConnected("x"));
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(w.last().stale).toBe(true);
+
+    b.write("k", "Changed while away");
+    setLinkStatus("live");
+    await vi.advanceTimersByTimeAsync(0);
+    expect([w.last().stale, titles(w.last())]).toEqual([
+      false,
+      ["Changed while away"],
+    ]);
+    setLinkStatus("connecting");
+    w.stop();
+  });
+
+  it("a store that refuses says why on the board, until a save lands", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const b = backend();
+    let refuse = true;
+    const store: BoardCopyStore = {
+      load: async () => {
+        throw new Error("This phone keeps no board while away: unreadable");
+      },
+      save: async () => {
+        if (refuse) throw new Error("disk full");
+      },
+    };
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().keepProblem).toBe("disk full");
+    expect(titles(w.last())).toEqual(["First"]);
+
+    refuse = false;
+    b.write("k", "Saved now");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(w.last().keepProblem).toBeNull();
+    w.stop();
+  });
+
+  it("a desktop that does not answer the changes read says to update it, not only that it is undeclared", async () => {
+    const b = backend();
+    const refused =
+      '"hylla_kanban_board_since" is not declared in Settings > Pairing > What the phone may start';
+    b.failOnce("hylla_kanban_board_since", refused);
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().error).toContain("Update Hylla on your computer");
+    expect(w.last().error).toContain(refused);
+    w.stop();
+  });
+
+  it("a copy from another store is answered whole and replaces what was held", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    b.world.store = "store-2";
+    b.world.cards = new Map([[ID("z"), light("z", "Elsewhere", 1)]]);
+    b.world.at = 1;
+    b.world.mark = "other";
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(titles(w.last())).toEqual(["Elsewhere"]);
     w.stop();
   });
 });

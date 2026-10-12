@@ -64,12 +64,33 @@ export class FakeDesktop {
   /** The size of each of the phone's own terminals, as opened or last resized. */
   private readonly sizes = new Map<number, { cols: number; rows: number }>();
 
+  /**
+   * Calls that belong to the link itself (`rpc_split_accept`), kept apart
+   * from `calls` so a spec about commands sees only commands.
+   */
+  readonly linkCalls: PhoneFrame[] = [];
+  /** The part size `rpc_split_accept` answers, as `phone_link.json` ships it. */
+  partBytes = 262_144;
+
   constructor() {
     this.link.onSend = (frame) => {
-      const call = decodePhoneFrame(frame);
-      this.calls.push(call);
+      const call = decodePhoneFrame(frame, this.link.maxFrame);
+      const own = call.cmd === "rpc_split_accept";
+      (own ? this.linkCalls : this.calls).push(call);
       if (this.silent) return;
-      const reply = encodeDesktopFrame(this.answer(call));
+      // `register_parts` in `src-tauri/src/modules/remote/rpc.rs`. This fake's
+      // answers are all small, so none is ever split.
+      const answer: DesktopFrame = own
+        ? {
+            kind: "OK_JSON",
+            id: call.id,
+            value: {
+              part_bytes: this.partBytes,
+              max_frame: this.link.maxFrame,
+            },
+          }
+        : this.answer(call);
+      const reply = encodeDesktopFrame(answer, this.link.maxFrame);
       queueMicrotask(() => {
         if (this.link.live) this.link.deliver(reply);
       });

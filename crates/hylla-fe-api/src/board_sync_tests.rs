@@ -1,0 +1,971 @@
+//! The changes-since reads over a `work.db` on disk, each change made through
+//! the calls the desktop and the phone make. The oracle throughout: the board
+//! a reader built from changes alone equals the board read whole now, texts
+//! withheld alike.
+
+use std::collections::BTreeMap;
+
+use hylla_settings::SettingsDb;
+use hylla_storage_sqlite::SqliteStorage;
+use hylla_work::{Author, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph, WorkNodeKind};
+use pretty_assertions::assert_eq;
+
+use super::*;
+use crate::dto::{CardEditRequest, KanbanBoard, KanbanColumn};
+use crate::work_board::{
+    kanban_board, kanban_card, kanban_card_archive, kanban_card_delete, kanban_card_move,
+};
+
+async fn work_on_disk(dir: &std::path::Path) -> WorkGraph {
+    let storage = SqliteStorage::open_local(dir.join("work.db"))
+        .await
+        .expect("work.db");
+    WorkGraph::from_storage(std::sync::Arc::new(storage))
+        .await
+        .expect("schema")
+}
+
+async fn settings() -> SettingsDb {
+    let settings = SettingsDb::open_in_memory().await.expect("settings");
+    settings.vocab_column_declare("todo", 1000).await.unwrap();
+    settings.vocab_column_declare("done", 1010).await.unwrap();
+    settings
+}
+
+fn evan() -> Author {
+    Author::new("evan").expect("author")
+}
+
+fn new_card(key: &str) -> hylla_work::NewCard {
+    hylla_work::NewCard {
+        key: key.into(),
+        author: Author::new("orch").unwrap(),
+        title: key.into(),
+        column: "todo".into(),
+        body: format!("{key} body"),
+        to: Vec::new(),
+    }
+}
+
+fn comment(key: &str, body: &str) -> NewWorkNode {
+    NewWorkNode {
+        kind: WorkNodeKind::Comment,
+        key: key.to_owned(),
+        author: Author::new("orch").unwrap(),
+        body: body.to_owned(),
+        to: Vec::new(),
+    }
+}
+
+/// What a reader keeps: the board built from change sets alone.
+#[derive(Debug, Default)]
+struct Reader {
+    since: i64,
+    store_id: Option<String>,
+    held: KanbanBoardHeld,
+    free: BTreeMap<String, KanbanFreeCard>,
+    runs_cards: BTreeMap<String, KanbanCard>,
+    columns: Vec<KanbanColumn>,
+    orders: BTreeMap<String, Vec<String>>,
+    runs: Vec<KanbanRun>,
+    recipients: Vec<String>,
+    looks: KanbanBoardLooks,
+    archived_count: usize,
+}
+
+impl Reader {
+    fn ask(&self) -> KanbanBoardSinceRequest {
+        KanbanBoardSinceRequest {
+            since: self.since,
+            store_id: self.store_id.clone(),
+            held: self.held.clone(),
+        }
+    }
+
+    /// The digest of the cards this reader holds, as every reader computes it.
+    fn digest(&self) -> String {
+        board_digest(
+            self.free
+                .values()
+                .map(|c| (c.id.as_str(), c.touched_seq))
+                .chain(
+                    self.runs_cards
+                        .values()
+                        .map(|c| (c.id.as_str(), c.touched_seq)),
+                ),
+        )
+    }
+
+    /// Applies an answer and says whether the copy now matches the desktop.
+    fn apply(&mut self, changes: KanbanBoardChanges) -> bool {
+        if changes.since == 0 {
+            // Answered whole: what was held is dropped, never merged.
+            *self = Reader::default();
+        }
+        assert_eq!(changes.since, self.since, "an answer to this reader's ask");
+        for id in changes.removed.iter().chain(&changes.archived) {
+            self.free.remove(id);
+            self.runs_cards.remove(id);
+        }
+        for card in changes.free_cards {
+            self.free.insert(card.id.clone(), card);
+        }
+        for card in changes.cards {
+            self.runs_cards.insert(card.id.clone(), card);
+        }
+        if let Some(columns) = changes.columns {
+            self.columns = columns;
+        }
+        self.orders.extend(changes.orders);
+        if let Some(runs) = changes.runs {
+            self.runs = runs;
+        }
+        if let Some(recipients) = changes.recipients_default {
+            self.recipients = recipients;
+        }
+        if let Some(looks) = changes.looks {
+            self.looks = looks;
+        }
+        self.archived_count = changes.archived_count;
+        self.held = changes.held;
+        self.since = changes.at;
+        self.store_id = Some(changes.store_id);
+        self.digest() == changes.ids_digest
+    }
+
+    /// The live board this reader shows, positions read off the orders.
+    fn board(&self) -> KanbanBoard {
+        let position = |column: &str, id: &str| {
+            self.orders
+                .get(column)
+                .and_then(|ids| ids.iter().position(|o| o == id))
+        };
+        let mut free_cards: Vec<KanbanFreeCard> = self.free.values().cloned().collect();
+        for card in &mut free_cards {
+            card.position = position(&card.column, &card.id);
+        }
+        let mut cards: Vec<KanbanCard> = self.runs_cards.values().cloned().collect();
+        for card in &mut cards {
+            card.position = position(&card.column, &card.id);
+        }
+        cards.sort_by(|a, b| (&a.run_id, &a.step_key).cmp(&(&b.run_id, &b.step_key)));
+        let columns = self
+            .columns
+            .iter()
+            .cloned()
+            .map(|mut c| {
+                c.order = self.orders.get(&c.name).cloned().unwrap_or_default();
+                c
+            })
+            .collect();
+        KanbanBoard {
+            columns,
+            runs: self.runs.clone(),
+            cards,
+            free_cards,
+            person: None,
+            recipients_default: self.recipients.clone(),
+            archived_cards: Vec::new(),
+            archived_count: self.archived_count,
+            archived_lane_shown: self.looks.archived_lane_shown,
+            card_kinds: self.looks.card_kinds.clone(),
+            entry_labels: self.looks.entry_labels.clone(),
+            colours: self.looks.colours.clone(),
+        }
+    }
+}
+
+/// The board read whole now, as a reader of changes holds it: texts withheld,
+/// the Archived lane's cards left to their own read.
+async fn whole_now(work: &WorkGraph, settings: &SettingsDb) -> KanbanBoard {
+    let mut board = kanban_board(work, settings, None).await.expect("board");
+    for card in &mut board.free_cards {
+        withhold_free(card);
+    }
+    for card in &mut board.cards {
+        withhold_run(card);
+    }
+    board.archived_cards = Vec::new();
+    board
+}
+
+async fn sync(reader: &mut Reader, work: &WorkGraph, settings: &SettingsDb) -> KanbanBoardChanges {
+    let changes = kanban_board_since(work, settings, None, &reader.ask())
+        .await
+        .expect("changes");
+    assert!(reader.apply(changes.clone()), "the digests agree");
+    assert_eq!(
+        reader.board(),
+        whole_now(work, settings).await,
+        "the board built from changes is the board now"
+    );
+    changes
+}
+
+fn ids(cards: &[KanbanFreeCard]) -> Vec<&str> {
+    cards.iter().map(|c| c.id.as_str()).collect()
+}
+
+/// Every entry of a card's thread by id, as a person deleting it was shown.
+async fn thread_ids(work: &WorkGraph, card: &str) -> Vec<String> {
+    let read = kanban_card(work, card).await.expect("read");
+    let card = read.free_card.expect("a free card");
+    card.comments
+        .iter()
+        .chain(&card.outcomes)
+        .map(|e| e.id.clone())
+        .chain(card.questions.iter().map(|q| q.id.clone()))
+        .collect()
+}
+
+/// Every kind of change after a sync point arrives, and only it: a card no
+/// change touched is never in the answer, a declaration the reader holds is
+/// never resent, and the board built from the answers is always the board
+/// read whole.
+#[tokio::test]
+async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+    let a = work.create_card(new_card("a"), &cols).await.unwrap();
+    let b = work.create_card(new_card("b"), &cols).await.unwrap();
+    let c = work.create_card(new_card("c"), &cols).await.unwrap();
+    let said = work
+        .create(
+            comment("c-1", "first words"),
+            &[(WorkEdgeKind::On, c.id.clone())],
+        )
+        .await
+        .unwrap();
+
+    let mut reader = Reader::default();
+    let first = sync(&mut reader, &work, &settings).await;
+    assert_eq!(
+        ids(&first.free_cards),
+        [a.id.as_str(), b.id.as_str(), c.id.as_str()]
+    );
+    let c_first = first
+        .free_cards
+        .iter()
+        .find(|x| x.id == c.id.as_str())
+        .unwrap();
+    assert!(!c_first.thread_held);
+    assert_eq!(
+        c_first
+            .comments
+            .iter()
+            .map(|e| (e.id.as_str(), e.body.as_str()))
+            .collect::<Vec<_>>(),
+        [(said.id.as_str(), "")],
+        "the comment is there, its text is not"
+    );
+    assert!(first.columns.is_some() && first.looks.is_some() && first.runs.is_some());
+    assert!(first.removed.is_empty());
+
+    // Nothing written: nothing comes, not even a declaration.
+    let quiet = sync(&mut reader, &work, &settings).await;
+    assert_eq!(
+        (
+            quiet.free_cards.len(),
+            quiet.cards.len(),
+            quiet.removed.len(),
+            quiet.archived.len(),
+            quiet.columns.is_none(),
+            quiet.orders.len(),
+            quiet.runs.is_none(),
+            quiet.recipients_default.is_none(),
+            quiet.looks.is_none(),
+        ),
+        (0, 0, 0, 0, true, 0, true, true, true)
+    );
+
+    // An edit: that card alone.
+    // The version the reader was shown, as the phone sends it with a change.
+    fn shown(reader: &Reader, id: &str) -> String {
+        reader.free[id].version.clone()
+    }
+    let limits = hylla_work::WorkLimits::resolve(&{
+        let mut c = hylla_config::Cascade::new();
+        c.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"),
+        );
+        c
+    })
+    .unwrap();
+    crate::board_control::kanban_card_edit(
+        &work,
+        &settings,
+        &limits,
+        CardEditRequest {
+            card_id: a.id.as_str().to_owned(),
+            card_version: shown(&reader, a.id.as_str()),
+            title: Some("a, retitled".into()),
+            body: None,
+        },
+        evan(),
+    )
+    .await
+    .expect("edit");
+    let edited = sync(&mut reader, &work, &settings).await;
+    assert_eq!(ids(&edited.free_cards), [a.id.as_str()]);
+
+    // A move: that card, and the orders of the two columns it changed.
+    kanban_card_move(
+        &work,
+        &settings,
+        b.id.as_str(),
+        &shown(&reader, b.id.as_str()),
+        "done",
+        None,
+        evan(),
+    )
+    .await
+    .expect("move");
+    let moved = sync(&mut reader, &work, &settings).await;
+    assert_eq!(ids(&moved.free_cards), [b.id.as_str()]);
+    assert_eq!(
+        moved.orders.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["done", "todo"]
+    );
+    assert!(moved.columns.is_none(), "a move never resends the columns");
+
+    // A comment, then a receipt on it: the card each time, nothing else.
+    work.create(
+        comment("c-2", "more words"),
+        &[(WorkEdgeKind::On, c.id.clone())],
+    )
+    .await
+    .unwrap();
+    let commented = sync(&mut reader, &work, &settings).await;
+    assert_eq!(ids(&commented.free_cards), [c.id.as_str()]);
+    work.record_receipt(&said.id, &evan(), ReceiptStage::Delivered)
+        .await
+        .unwrap();
+    let received = sync(&mut reader, &work, &settings).await;
+    assert_eq!(ids(&received.free_cards), [c.id.as_str()]);
+    assert!(
+        received.free_cards[0].touched_seq > received.free_cards[0].updated_seq,
+        "a receipt touches the card without changing its thread"
+    );
+
+    // Archive, then restore: off the board by id, back whole.
+    kanban_card_archive(
+        &work,
+        &settings,
+        a.id.as_str(),
+        &shown(&reader, a.id.as_str()),
+        true,
+        evan(),
+    )
+    .await
+    .expect("archive");
+    let archived = sync(&mut reader, &work, &settings).await;
+    assert_eq!(
+        (
+            archived.archived.clone(),
+            archived.free_cards.len(),
+            archived.archived_count
+        ),
+        (vec![a.id.as_str().to_owned()], 0, 1)
+    );
+    let now = work.node(&a.id).await.unwrap().uuid.to_string();
+    kanban_card_archive(&work, &settings, a.id.as_str(), &now, false, evan())
+        .await
+        .expect("restore");
+    let restored = sync(&mut reader, &work, &settings).await;
+    assert_eq!(
+        (ids(&restored.free_cards), restored.archived_count),
+        (vec![a.id.as_str()], 0)
+    );
+
+    // A delete: by id, gone.
+    let b_now = work.node(&b.id).await.unwrap().uuid.to_string();
+    kanban_card_delete(
+        &work,
+        b.id.as_str(),
+        &b_now,
+        &thread_ids(&work, b.id.as_str()).await,
+    )
+    .await
+    .expect("delete");
+    let deleted = sync(&mut reader, &work, &settings).await;
+    assert_eq!(
+        (deleted.removed.clone(), deleted.free_cards.len()),
+        (vec![b.id.as_str().to_owned()], 0)
+    );
+
+    // A declaration change: that declaration alone.
+    settings.board_archived_lane_set(true).await.unwrap();
+    let looked = sync(&mut reader, &work, &settings).await;
+    assert_eq!(
+        (
+            looked.looks.as_ref().map(|l| l.archived_lane_shown),
+            looked.free_cards.len(),
+            looked.columns.is_none()
+        ),
+        (Some(true), 0, true)
+    );
+}
+
+/// A write that lands while the changes are being read is above the write
+/// the read is pinned at, so it is not half in this answer and arrives,
+/// whole, in the next.
+#[tokio::test]
+async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (work, spy) = crate::work_board::scale::counted_work(dir.path()).await;
+    let settings = settings().await;
+    let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+    work.create_card(new_card("early"), &cols).await.unwrap();
+    let mut reader = Reader::default();
+    sync(&mut reader, &work, &settings).await;
+
+    // Landed between the node read and the edge read of the next ask, by a
+    // second handle on the same file, as another process would.
+    let writer = work_on_disk(dir.path()).await;
+    spy.before_next_edges(Box::pin(async move {
+        let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+        writer.create_card(new_card("racing"), &cols).await.unwrap();
+    }));
+    let during = kanban_board_since(&work, &settings, None, &reader.ask())
+        .await
+        .expect("changes");
+    assert!(
+        during.free_cards.is_empty(),
+        "{:?}",
+        ids(&during.free_cards)
+    );
+    assert!(
+        reader.apply(during),
+        "the pinned answer is whole at its own write"
+    );
+    let after = sync(&mut reader, &work, &settings).await;
+    assert_eq!(
+        after
+            .free_cards
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect::<Vec<_>>(),
+        ["racing"]
+    );
+}
+
+/// The light list carries no thread text; opening the card reads it whole,
+/// texts and all, and an archived card still reads, flagged.
+#[tokio::test]
+async fn the_list_is_light_and_opening_a_card_reads_its_thread_whole() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+    let card = work.create_card(new_card("t"), &cols).await.unwrap();
+    let one = work
+        .create(
+            comment("t-1", "one"),
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .unwrap();
+
+    let mut reader = Reader::default();
+    let first = sync(&mut reader, &work, &settings).await;
+    let listed = &first.free_cards[0];
+    assert_eq!(
+        (listed.thread_held, listed.comments[0].body.as_str()),
+        (false, "")
+    );
+    let opened = kanban_card(&work, card.id.as_str()).await.expect("read");
+    let held = opened.free_card.expect("the card");
+    assert_eq!(
+        (
+            held.thread_held,
+            held.comments[0].id.as_str(),
+            held.comments[0].body.as_str()
+        ),
+        (true, one.id.as_str(), "one")
+    );
+
+    let shown = work.node(&card.id).await.unwrap().uuid.to_string();
+    kanban_card_archive(&work, &settings, card.id.as_str(), &shown, true, evan())
+        .await
+        .expect("archive");
+    let archived = kanban_card(&work, card.id.as_str()).await.expect("read");
+    assert!(archived.free_card.as_ref().is_some_and(|c| c.archived));
+}
+
+/// A reader that missed writes while away comes back to exactly the board
+/// now: a delete and an archive made while the Archived lane is hidden both
+/// arrive, the digests agree, and a copy that drifted is caught by the digest
+/// rather than trusted. A copy from another store, or from ahead of this
+/// store's latest write, is answered whole.
+#[tokio::test]
+async fn a_reader_coming_back_reconciles_and_a_drifted_copy_is_caught() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+    let mut made = Vec::new();
+    for key in ["k1", "k2", "k3", "k4"] {
+        made.push(work.create_card(new_card(key), &cols).await.unwrap());
+    }
+    let mut reader = Reader::default();
+    sync(&mut reader, &work, &settings).await;
+    let away_at = reader.since;
+
+    // Away: a delete, an archive with the lane hidden, an edit, a new card.
+    let now = |id: &hylla_model::NodeId| {
+        let work = &work;
+        let id = id.clone();
+        async move { work.node(&id).await.unwrap().uuid.to_string() }
+    };
+    kanban_card_delete(
+        &work,
+        made[0].id.as_str(),
+        &now(&made[0].id).await,
+        &thread_ids(&work, made[0].id.as_str()).await,
+    )
+    .await
+    .expect("delete");
+    assert!(!settings.board_archived_lane().await.unwrap().shown);
+    kanban_card_archive(
+        &work,
+        &settings,
+        made[1].id.as_str(),
+        &now(&made[1].id).await,
+        true,
+        evan(),
+    )
+    .await
+    .expect("archive");
+    work.create(
+        comment("k3-c", "while away"),
+        &[(WorkEdgeKind::On, made[2].id.clone())],
+    )
+    .await
+    .unwrap();
+    work.create_card(new_card("k5"), &cols).await.unwrap();
+
+    let back = sync(&mut reader, &work, &settings).await;
+    assert_eq!(back.since, away_at, "a delta, not a reload");
+    assert_eq!(back.removed, vec![made[0].id.as_str().to_owned()]);
+    assert_eq!(back.archived, vec![made[1].id.as_str().to_owned()]);
+    assert_eq!(back.open_count, 3);
+
+    // Positive control on the digest: one cached seq off by one is caught.
+    let drifted = reader.free.keys().next().cloned().expect("a card");
+    reader.free.get_mut(&drifted).expect("held").touched_seq -= 1;
+    let quiet = kanban_board_since(&work, &settings, None, &reader.ask())
+        .await
+        .expect("changes");
+    assert!(!reader.apply(quiet), "a drifted copy never matches");
+    // What a reader does on a mismatch: read whole, and match again.
+    reader.since = 0;
+    sync(&mut reader, &work, &settings).await;
+
+    // Another store's copy, and a copy from ahead of this store, read whole.
+    for ask in [
+        KanbanBoardSinceRequest {
+            store_id: Some("another-store".into()),
+            ..reader.ask()
+        },
+        KanbanBoardSinceRequest {
+            since: reader.since + 1000,
+            ..reader.ask()
+        },
+    ] {
+        let whole = kanban_board_since(&work, &settings, None, &ask)
+            .await
+            .expect("whole");
+        assert_eq!(
+            (whole.since, whole.free_cards.len(), whole.columns.is_some()),
+            (0, 3, true),
+            "{ask:?}"
+        );
+    }
+    assert!(matches!(
+        kanban_board_since(
+            &work,
+            &settings,
+            None,
+            &KanbanBoardSinceRequest {
+                since: -1,
+                ..reader.ask()
+            }
+        )
+        .await,
+        Err(KanbanBoardError::BadSince { since: -1 })
+    ));
+}
+
+/// The digest every reader computes, pinned so the TypeScript reader
+/// (`app/src/lib/boardSync.test.ts`) is held to the same bytes.
+#[test]
+fn the_board_digest_is_pinned_and_order_free() {
+    assert_eq!(board_digest([]), "cbf29ce484222325");
+    let pinned = board_digest([("work:card/b", 7), ("work:card/a", 12)]);
+    assert_eq!(
+        pinned,
+        board_digest([("work:card/a", 12), ("work:card/b", 7)])
+    );
+    assert_eq!(pinned, "839b32a2c69d4898");
+    assert_ne!(
+        pinned,
+        board_digest([("work:card/a", 12), ("work:card/b", 8)])
+    );
+}
+
+/// Where the app's test desktop is held to the real one: one real board read
+/// whole (`kanban_board`) beside the real first changes answer for it
+/// (`kanban_board_since` from 0). `app/src/lib/boardSync.test.ts` feeds the
+/// board to the test desktop's `wholeChanges` and requires this answer back,
+/// so the stand-in the kanban specs rest on cannot drift from the desktop.
+const BOARD_SYNC_VECTORS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../app/src/lib/board-sync-vectors.json"
+);
+
+/// Every uuid and timestamp in `value` replaced by a stable name in order of
+/// first sight, so two runs over the same writes print the same bytes.
+fn steady(value: &mut serde_json::Value, names: &mut BTreeMap<String, String>) {
+    fn is_uuid(s: &[u8]) -> bool {
+        s.len() == 36
+            && s.iter().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    *b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+    }
+    fn is_time(s: &str) -> bool {
+        let b = s.as_bytes();
+        b.len() >= 20 && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && s.ends_with('Z')
+    }
+    fn name(raw: &str, names: &mut BTreeMap<String, String>, kind: &str) -> String {
+        let n = names.len();
+        names
+            .entry(raw.to_owned())
+            .or_insert_with(|| format!("{kind}-{n}"))
+            .clone()
+    }
+    match value {
+        serde_json::Value::String(s) => {
+            if is_time(s) {
+                *s = name(s, names, "time");
+                return;
+            }
+            let mut out = String::new();
+            let mut rest = s.as_str();
+            while rest.len() >= 36 {
+                match (0..=rest.len() - 36).find(|&i| {
+                    rest.is_char_boundary(i)
+                        && rest.is_char_boundary(i + 36)
+                        && is_uuid(&rest.as_bytes()[i..i + 36])
+                }) {
+                    Some(i) => {
+                        out.push_str(&rest[..i]);
+                        out.push_str(&name(&rest[i..i + 36], names, "uuid"));
+                        rest = &rest[i + 36..];
+                    }
+                    None => break,
+                }
+            }
+            out.push_str(rest);
+            *s = out;
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| steady(v, names)),
+        serde_json::Value::Object(map) => map.values_mut().for_each(|v| steady(v, names)),
+        _ => {}
+    }
+}
+
+/// The real desktop's whole board and its first changes answer, written once
+/// as vectors for the app's test desktop to be held to. A drift fails here
+/// with the bytes the desktop answers now; `HYLLA_BOARD_SYNC_BLESS=1`
+/// rewrites the file after a change the app's side has been brought to.
+#[tokio::test]
+async fn the_test_desktops_whole_answer_is_held_to_the_real_one() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+    let orch = || Author::new("orch").unwrap();
+    let first = work.create_card(new_card("v-first"), &cols).await.unwrap();
+    work.create(
+        comment("v-first-c", "a comment"),
+        &[(WorkEdgeKind::On, first.id.clone())],
+    )
+    .await
+    .unwrap();
+    let asked = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "v-first-q".into(),
+                author: orch(),
+                body: "Which way?".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, first.id.clone())],
+        )
+        .await
+        .unwrap();
+    work.answer(&asked, evan(), "This way.").await.unwrap();
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Outcome,
+            key: "v-first-o".into(),
+            author: orch(),
+            body: "Done.".into(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::On, first.id.clone())],
+    )
+    .await
+    .unwrap();
+    let moved = work.create_card(new_card("v-moved"), &cols).await.unwrap();
+    work.move_card(&moved, orch(), "done", &cols).await.unwrap();
+    let gone = work
+        .create_card(new_card("v-archived"), &cols)
+        .await
+        .unwrap();
+    work.archive_card(&gone, evan()).await.unwrap();
+    let run = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "v-run".into(),
+                author: orch(),
+                body: "wf-vectors".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Card,
+            key: "v-run:step%3A0".into(),
+            author: orch(),
+            body: "todo".into(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::StepOf, run.id.clone())],
+    )
+    .await
+    .unwrap();
+
+    let board = kanban_board(&work, &settings, None).await.expect("board");
+    let changes = kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
+        .await
+        .expect("changes");
+    assert!(!changes.free_cards.is_empty() && !changes.cards.is_empty());
+    let mut both = serde_json::json!({ "board": board, "changes": changes });
+    steady(&mut both, &mut BTreeMap::new());
+    // The digest over the steady ids, so the vectors hold one board, not two;
+    // the digest's own bytes are pinned on both sides on their own.
+    let pairs: Vec<(String, i64)> = ["free_cards", "cards"]
+        .iter()
+        .flat_map(|half| {
+            both["changes"][half]
+                .as_array()
+                .expect("cards")
+                .iter()
+                .map(|c| {
+                    (
+                        c["id"].as_str().expect("id").to_owned(),
+                        c["touched_seq"].as_i64().expect("seq"),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    both["changes"]["ids_digest"] =
+        serde_json::Value::String(board_digest(pairs.iter().map(|(id, s)| (id.as_str(), *s))));
+    let now = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&both).expect("vectors print")
+    );
+    if std::env::var_os("HYLLA_BOARD_SYNC_BLESS").is_some() {
+        std::fs::write(BOARD_SYNC_VECTORS, &now).expect("write vectors");
+        return;
+    }
+    let held = std::fs::read_to_string(BOARD_SYNC_VECTORS).unwrap_or_else(|e| {
+        panic!("{BOARD_SYNC_VECTORS}: {e} (write with HYLLA_BOARD_SYNC_BLESS=1)")
+    });
+    assert_eq!(
+        held, now,
+        "the desktop's board answers drifted from {BOARD_SYNC_VECTORS}: bring the app's test \
+         desktop (`boardSync.test-support.ts`) to the new answer, then rewrite the file with \
+         HYLLA_BOARD_SYNC_BLESS=1"
+    );
+}
+
+/// THE NUMBERS for the light list at the developer's own board's shape
+/// (1006 cards on it, about eight comments each, card texts of a page or so,
+/// read 2026-10-12): what the first changes answer weighs beside the board
+/// read whole, and how many parts of the shipped part size it takes. The list
+/// keeps every entry's id, author, files and receipts, which the board's
+/// unseen marks, notices, recipients and links read, so its size grows with
+/// thread length; this measures by how much.
+///
+/// A quarter of the cards are written, each alike, so the run stays inside
+/// the test time bound on a loaded machine; every size here is linear in the
+/// card count, and the line printed scales each to the whole board.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_light_list_at_a_working_boards_size() {
+    const BOARD: usize = 1006;
+    const CARDS: usize = BOARD / 4;
+    const COMMENTS: usize = 8;
+    let part_bytes = hylla_settings::shipped_phone_link()
+        .expect("shipped phone link")
+        .tuning
+        .reply_part_bytes;
+    let dir = tempfile::tempdir().expect("dir");
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+    let card_text = "A card's text as the orchestrator writes one: what changed, what \
+                     is next, and a question or two. "
+        .repeat(16);
+    let comment_text = "A comment of a few lines, as the agents leave them on a card. ".repeat(10);
+    for n in 0..CARDS {
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    body: card_text.clone(),
+                    ..new_card(&format!("w-{n}"))
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        for c in 0..COMMENTS {
+            work.create(
+                comment(&format!("w-{n}-{c}"), &comment_text),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .unwrap();
+        }
+    }
+    let whole = serde_json::to_vec(&kanban_board(&work, &settings, None).await.unwrap())
+        .unwrap()
+        .len();
+    let mut changes =
+        kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
+            .await
+            .unwrap();
+    let size = |c: &KanbanBoardChanges| serde_json::to_vec(c).unwrap().len();
+    let light = size(&changes);
+    // What the list would weigh without each card's own text, and then
+    // without its thread's entries too: the two lighter shapes on offer.
+    for card in &mut changes.free_cards {
+        card.body.clear();
+    }
+    let no_text = size(&changes);
+    for card in &mut changes.free_cards {
+        card.comments.clear();
+        card.questions.clear();
+        card.outcomes.clear();
+    }
+    let no_entries = size(&changes);
+    let part = usize::try_from(part_bytes).unwrap();
+    let board = |bytes: usize| bytes * BOARD / CARDS;
+    eprintln!(
+        "LIGHT_LIST measured_cards={CARDS} scaled_to={BOARD} comments_each={COMMENTS} \
+         whole_bytes={} light_bytes={} per_card_light={} parts_at_{part}={} \
+         without_card_text={} without_card_text_or_entries={}",
+        board(whole),
+        board(light),
+        light / CARDS,
+        board(light).div_ceil(part),
+        board(no_text),
+        board(no_entries),
+    );
+    assert!(
+        light < whole,
+        "the list is lighter than the board read whole"
+    );
+}
+
+/// The Archived lane reads page by page, newest archived first, every card
+/// once, each page within the budget unless one card alone is larger, and
+/// says where the next page starts and how many the lane holds.
+#[tokio::test]
+async fn the_archived_lane_pages_every_card_once_within_the_budget() {
+    const ARCHIVED: usize = 40;
+    let dir = tempfile::tempdir().expect("dir");
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+    let mut archived_order = Vec::new();
+    for n in 0..ARCHIVED {
+        let card = work
+            .create_card(new_card(&format!("ar-{n:02}")), &cols)
+            .await
+            .unwrap();
+        let shown = work.node(&card.id).await.unwrap().uuid.to_string();
+        kanban_card_archive(&work, &settings, card.id.as_str(), &shown, true, evan())
+            .await
+            .expect("archive");
+        archived_order.push(card.id.as_str().to_owned());
+    }
+    archived_order.reverse();
+    let one = kanban_archived_page(&work, None, 1)
+        .await
+        .expect("one card");
+    assert_eq!(one.cards.len(), 1, "a page always holds one card");
+    let budget = serde_json::to_vec(&one.cards[0]).unwrap().len() * 7;
+    let mut read = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let page = kanban_archived_page(&work, cursor.as_deref(), budget)
+            .await
+            .expect("page");
+        assert_eq!(page.total, ARCHIVED);
+        let used: usize = page
+            .cards
+            .iter()
+            .map(|c| serde_json::to_vec(c).unwrap().len())
+            .sum();
+        assert!(used <= budget, "{used} > {budget}");
+        assert!(page.cards.iter().all(|c| c.archived && !c.thread_held));
+        read.extend(page.cards.into_iter().map(|c| c.id));
+        pages += 1;
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(read, archived_order, "every card once, newest first");
+    assert!(pages > 1, "the budget split the lane");
+    assert!(matches!(
+        kanban_archived_page(&work, Some("not a cursor"), budget).await,
+        Err(KanbanBoardError::BadCursor { .. })
+    ));
+
+    // Through the declaration: refused while `board.sync` is undeclared,
+    // then paged at the size it declares.
+    assert!(matches!(
+        kanban_archived(&work, &settings, None).await,
+        Err(KanbanBoardError::BoardSyncUndeclared)
+    ));
+    settings
+        .board_sync_set(&hylla_settings::BoardSync {
+            mark_poll_ms: std::num::NonZeroU64::new(1000).unwrap(),
+            archived_page_bytes: std::num::NonZeroU64::new(u64::try_from(budget).unwrap()).unwrap(),
+        })
+        .await
+        .unwrap();
+    let declared = kanban_archived(&work, &settings, None).await.expect("page");
+    assert_eq!(
+        declared,
+        kanban_archived_page(&work, None, budget)
+            .await
+            .expect("page")
+    );
+}

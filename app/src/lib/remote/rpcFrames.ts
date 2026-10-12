@@ -10,12 +10,11 @@
  * value, not always by byte, against serde_json: non-integral floats may print
  * differently, integer-like object keys are reordered, a duplicated key keeps
  * its last value, and integers past 2^53 lose precision.
+ *
+ * Every encode and decode takes the frame bound the desktop declared in its
+ * sealed ADMIT (`link_open` reports it), so this side holds the same number
+ * the link does and no bound of its own.
  */
-
-import { max_frame_bytes } from "./rpc-vectors.json";
-
-/** The desktop's bound; read from the vectors so both sides share one number. */
-export const MAX_FRAME_BYTES: number = max_frame_bytes;
 
 export type RpcFrameKind =
   | "CALL"
@@ -23,10 +22,25 @@ export type RpcFrameKind =
   | "OK_JSON"
   | "OK_RAW"
   | "ERR"
+  | "OK_SPLIT"
   | "CH_JSON"
   | "CH_RAW"
   | "CH_END"
   | "EVENT";
+
+/**
+ * An answer larger than one part, held on the desktop: the phone reads
+ * `total_bytes` from offset 0 with `rpc_part`, each part at most `part_bytes`,
+ * and takes it as the answer only once its SHA-256 matches.
+ */
+export interface RpcSplit {
+  token: number;
+  kind: "json" | "raw";
+  total_bytes: number;
+  part_bytes: number;
+  /** Lower-case hex. */
+  sha256: string;
+}
 
 export type RpcDirection = "phone→desktop" | "desktop→phone";
 
@@ -72,6 +86,7 @@ export type DesktopFrame =
   | { kind: "OK_JSON"; id: number; value: unknown }
   | { kind: "OK_RAW"; id: number; bytes: Uint8Array }
   | { kind: "ERR"; id: number; message: string }
+  | { kind: "OK_SPLIT"; id: number; split: RpcSplit }
   | { kind: "CH_JSON"; channel: number; index: number; payload: unknown }
   | { kind: "CH_RAW"; channel: number; index: number; bytes: Uint8Array }
   | { kind: "CH_END"; channel: number; index: number }
@@ -89,6 +104,7 @@ const TAG: Record<RpcFrameKind, number> = {
   OK_JSON: 0x10,
   OK_RAW: 0x11,
   ERR: 0x12,
+  OK_SPLIT: 0x13,
   CH_JSON: 0x20,
   CH_RAW: 0x21,
   CH_END: 0x22,
@@ -100,11 +116,41 @@ const DESKTOP_KINDS: readonly RpcFrameKind[] = [
   "OK_JSON",
   "OK_RAW",
   "ERR",
+  "OK_SPLIT",
   "CH_JSON",
   "CH_RAW",
   "CH_END",
   "EVENT",
 ];
+
+const SPLIT_FIELDS = [
+  "token",
+  "kind",
+  "total_bytes",
+  "part_bytes",
+  "sha256",
+] as const;
+
+/** Serde's `Split`: every field, nothing else, each its declared type. */
+function splitOf(kind: RpcFrameKind, v: unknown): RpcSplit {
+  const [token, splitKind, total, part, sha] = fields(kind, v, SPLIT_FIELDS);
+  const count = (n: unknown, what: string): number => {
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) {
+      throw jsonError(kind, `${what} is not a byte count`);
+    }
+    return n;
+  };
+  if (splitKind !== "json" && splitKind !== "raw") {
+    throw jsonError(kind, "kind is neither json nor raw");
+  }
+  return {
+    token: u32Field(kind, token, "token"),
+    kind: splitKind,
+    total_bytes: count(total, "total_bytes"),
+    part_bytes: count(part, "part_bytes"),
+    sha256: str(kind, sha, "sha256"),
+  };
+}
 
 const U16_MAX = 0xffff;
 const U32_MAX = 0xffffffff;
@@ -123,12 +169,12 @@ function jsonError(kind: RpcFrameKind, cause: string): RpcFrameError {
   );
 }
 
-function withinLimit(kind: RpcFrameKind, len: number): void {
-  if (len > MAX_FRAME_BYTES) {
+function withinLimit(kind: RpcFrameKind, len: number, maxFrame: number): void {
+  if (len > maxFrame) {
     throw new RpcFrameError(
       "oversized",
       kind,
-      `${kind} frame is ${len} bytes; the limit is ${MAX_FRAME_BYTES}`,
+      `${kind} frame is ${len} bytes; the limit is ${maxFrame}`,
     );
   }
 }
@@ -171,7 +217,10 @@ class Writer {
   private readonly parts: Uint8Array[];
   private len = 1;
 
-  constructor(private readonly kind: RpcFrameKind) {
+  constructor(
+    private readonly kind: RpcFrameKind,
+    private readonly maxFrame: number,
+  ) {
     this.parts = [Uint8Array.of(TAG[kind])];
   }
 
@@ -193,7 +242,7 @@ class Writer {
   }
 
   finish(): Uint8Array<ArrayBuffer> {
-    withinLimit(this.kind, this.len);
+    withinLimit(this.kind, this.len, this.maxFrame);
     const out = new Uint8Array(this.len);
     let at = 0;
     for (const p of this.parts) {
@@ -216,6 +265,7 @@ class Reader {
     direction: RpcDirection,
     kinds: readonly RpcFrameKind[],
     frame: Uint8Array,
+    maxFrame: number,
   ): Reader {
     if (frame.length === 0) {
       throw new RpcFrameError("empty", null, `empty ${direction} rpc frame`);
@@ -229,7 +279,7 @@ class Reader {
         `unknown ${direction} rpc frame kind 0x${tag.toString(16).padStart(2, "0")}`,
       );
     }
-    withinLimit(kind, frame.length);
+    withinLimit(kind, frame.length, maxFrame);
     return new Reader(kind, frame);
   }
 
@@ -334,8 +384,11 @@ function u32Field(kind: RpcFrameKind, v: unknown, what: string): number {
   return v;
 }
 
-export function encodePhoneFrame(f: PhoneFrame): Uint8Array<ArrayBuffer> {
-  const w = new Writer(f.kind);
+export function encodePhoneFrame(
+  f: PhoneFrame,
+  maxFrame: number,
+): Uint8Array<ArrayBuffer> {
+  const w = new Writer(f.kind, maxFrame);
   switch (f.kind) {
     case "CALL":
       if (!isObject(f.args)) throw jsonError(f.kind, "args is not an object");
@@ -367,8 +420,8 @@ export function encodePhoneFrame(f: PhoneFrame): Uint8Array<ArrayBuffer> {
   }
 }
 
-export function decodePhoneFrame(b: Uint8Array): PhoneFrame {
-  const r = Reader.open("phone→desktop", PHONE_KINDS, b);
+export function decodePhoneFrame(b: Uint8Array, maxFrame: number): PhoneFrame {
+  const r = Reader.open("phone→desktop", PHONE_KINDS, b, maxFrame);
   const kind = r.kind;
   switch (kind) {
     case "CALL": {
@@ -401,8 +454,11 @@ export function decodePhoneFrame(b: Uint8Array): PhoneFrame {
   }
 }
 
-export function encodeDesktopFrame(f: DesktopFrame): Uint8Array<ArrayBuffer> {
-  const w = new Writer(f.kind);
+export function encodeDesktopFrame(
+  f: DesktopFrame,
+  maxFrame: number,
+): Uint8Array<ArrayBuffer> {
+  const w = new Writer(f.kind, maxFrame);
   switch (f.kind) {
     case "OK_JSON":
       return w.u32("id", f.id).json(f.value).finish();
@@ -413,6 +469,20 @@ export function encodeDesktopFrame(f: DesktopFrame): Uint8Array<ArrayBuffer> {
         .u32("id", f.id)
         .json(str(f.kind, f.message, "message"))
         .finish();
+    case "OK_SPLIT": {
+      // Field order as serde writes them, so the bytes match the desktop's.
+      const s = splitOf(f.kind, f.split);
+      return w
+        .u32("id", f.id)
+        .json({
+          token: s.token,
+          kind: s.kind,
+          total_bytes: s.total_bytes,
+          part_bytes: s.part_bytes,
+          sha256: s.sha256,
+        })
+        .finish();
+    }
     case "CH_JSON":
       return w
         .u32("channel", f.channel)
@@ -444,8 +514,11 @@ export function encodeDesktopFrame(f: DesktopFrame): Uint8Array<ArrayBuffer> {
   }
 }
 
-export function decodeDesktopFrame(b: Uint8Array): DesktopFrame {
-  const r = Reader.open("desktop→phone", DESKTOP_KINDS, b);
+export function decodeDesktopFrame(
+  b: Uint8Array,
+  maxFrame: number,
+): DesktopFrame {
+  const r = Reader.open("desktop→phone", DESKTOP_KINDS, b, maxFrame);
   const kind = r.kind;
   switch (kind) {
     case "OK_JSON":
@@ -454,6 +527,8 @@ export function decodeDesktopFrame(b: Uint8Array): DesktopFrame {
       return { kind, id: r.u32(), bytes: r.rest() };
     case "ERR":
       return { kind, id: r.u32(), message: str(kind, r.json(), "message") };
+    case "OK_SPLIT":
+      return { kind, id: r.u32(), split: splitOf(kind, r.json()) };
     case "CH_JSON":
       return { kind, channel: r.u32(), index: r.u32(), payload: r.json() };
     case "CH_RAW":

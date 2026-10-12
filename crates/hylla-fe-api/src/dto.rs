@@ -1076,6 +1076,21 @@ pub struct KanbanFreeCard {
     /// Off the board, in the Archived lane.
     #[serde(default)]
     pub archived: bool,
+    /// The latest `work.db` write to anything this card shows, files and
+    /// receipts included: a reader holding the card as of a write has missed
+    /// a change to it exactly when this is later.
+    #[serde(default)]
+    pub touched_seq: i64,
+    /// `false` when this read left the texts of the thread out: every entry
+    /// keeps its id, kind, author, files and receipts, and its body is empty
+    /// until the card is read whole. A reader opening the card reads it whole.
+    #[serde(default = "thread_held")]
+    pub thread_held: bool,
+}
+
+/// A card read without saying otherwise carries its whole thread.
+const fn thread_held() -> bool {
+    true
 }
 
 /// A file on the desktop a card or its thread points at. A reference, never a
@@ -1192,6 +1207,12 @@ pub struct KanbanCard {
     /// As [`KanbanFreeCard::position`].
     #[serde(default)]
     pub position: Option<usize>,
+    /// As [`KanbanFreeCard::touched_seq`].
+    #[serde(default)]
+    pub touched_seq: i64,
+    /// As [`KanbanFreeCard::thread_held`].
+    #[serde(default = "thread_held")]
+    pub thread_held: bool,
 }
 
 /// One comment, outcome or answer of the work graph.
@@ -1332,13 +1353,154 @@ pub struct KanbanBoardMark {
 }
 
 /// One card as the board shows it. At most one half is set; both are empty
-/// when the card is not on the board.
+/// when the card is deleted or was never made. An archived card is set,
+/// flagged `archived`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanCardRead {
     /// The card, when it is a run's step.
     pub card: Option<KanbanCard>,
     /// The card, when it is tied to no run.
     pub free_card: Option<KanbanFreeCard>,
+}
+
+/// The fingerprints of the board's declarations a reader holds. Each one that
+/// differs from the desktop's comes back whole; one the reader does not hold
+/// (`None`, or a column it has no order for) differs from every value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanBoardHeld {
+    /// The declared columns, their order lists aside.
+    #[serde(default)]
+    pub columns: Option<String>,
+    /// Each column's "Your order", by column name.
+    #[serde(default)]
+    pub orders: std::collections::BTreeMap<String, String>,
+    /// The runs.
+    #[serde(default)]
+    pub runs: Option<String>,
+    /// The default recipients.
+    #[serde(default)]
+    pub recipients: Option<String>,
+    /// The kinds, labels, colours and the Archived lane's switch.
+    #[serde(default)]
+    pub looks: Option<String>,
+}
+
+/// What a reader holding the board as of one write asks for: everything that
+/// changed after it, and nothing else.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanBoardSinceRequest {
+    /// The `at` of the last change set the reader holds; 0 when it holds
+    /// nothing, which reads every live card.
+    pub since: i64,
+    /// The [`KanbanBoardChanges::store_id`] the reader's copy came from;
+    /// `None` when it holds nothing. A `since` from another `work.db` means
+    /// nothing here, so a reader naming one is answered whole.
+    #[serde(default)]
+    pub store_id: Option<String>,
+    /// The declarations the reader holds.
+    #[serde(default)]
+    pub held: KanbanBoardHeld,
+}
+
+/// The board's kinds, labels, colours and the Archived lane's switch, as
+/// [`KanbanBoard`] carries them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardLooks {
+    /// As [`KanbanBoard::archived_lane_shown`].
+    pub archived_lane_shown: bool,
+    /// As [`KanbanBoard::card_kinds`].
+    pub card_kinds: Vec<KanbanTag>,
+    /// As [`KanbanBoard::entry_labels`].
+    pub entry_labels: Vec<KanbanTag>,
+    /// As [`KanbanBoard::colours`].
+    pub colours: Vec<String>,
+}
+
+/// Everything on the board that changed after a reader's `since`, as of one
+/// write `at`. Cards come with their threads' texts left out
+/// ([`KanbanFreeCard::thread_held`] false); a reader reads a card whole when
+/// it opens it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardChanges {
+    /// The `work.db` write this read is pinned at: the reader's next `since`.
+    pub at: i64,
+    /// The `since` this answers. 0 when the answer is the whole board, which
+    /// it is whenever the reader's `since` or `store_id` cannot be answered
+    /// from: the reader then drops what it holds and keeps this instead.
+    pub since: i64,
+    /// Which `work.db` this is: the first version id of the first card it
+    /// ever held, empty while it has held none. Kept with the reader's copy.
+    pub store_id: String,
+    /// The fingerprint of every card on the board at `at`, by id and
+    /// `touched_seq` ([`board_digest`](crate::board_sync::board_digest)). A
+    /// reader that computes another from its own copy has missed something
+    /// and reads the board whole.
+    pub ids_digest: String,
+    /// How many cards are on the board at `at`, the Archived lane aside.
+    pub open_count: usize,
+    /// As [`KanbanBoard::person`].
+    pub person: Option<String>,
+    /// Run step cards on the board that changed since, or that the reader
+    /// cannot hold because it holds nothing.
+    pub cards: Vec<KanbanCard>,
+    /// Cards tied to no run, on the board, that changed since.
+    pub free_cards: Vec<KanbanFreeCard>,
+    /// Cards that left the board since and are gone: deleted.
+    pub removed: Vec<String>,
+    /// Cards in the Archived lane that changed since, archived since
+    /// included: off the board.
+    pub archived: Vec<String>,
+    /// How many cards the Archived lane holds.
+    pub archived_count: usize,
+    /// The declared columns, each with an empty order, when they differ from
+    /// what the reader holds.
+    pub columns: Option<Vec<KanbanColumn>>,
+    /// Each column's "Your order" that differs from what the reader holds,
+    /// by column name; an empty list for a column now holding no card.
+    pub orders: std::collections::BTreeMap<String, Vec<String>>,
+    /// Every run, when the runs differ from what the reader holds.
+    pub runs: Option<Vec<KanbanRun>>,
+    /// As [`KanbanBoard::recipients_default`], when it differs.
+    pub recipients_default: Option<Vec<String>>,
+    /// The board's looks, when they differ.
+    pub looks: Option<KanbanBoardLooks>,
+    /// The fingerprints of everything above, for the reader's next ask.
+    pub held: KanbanBoardHeld,
+}
+
+/// One page of the Archived lane asked for: `None` for the first, else the
+/// `next` the previous page gave.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanArchivedRequest {
+    /// Where the page starts.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// How a board view keeps up, as `board.sync` declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardSyncDecl {
+    /// How often an open board view asks whether the board moved, in ms.
+    pub mark_poll_ms: u64,
+    /// How many bytes of cards one Archived lane page carries at most.
+    pub archived_page_bytes: u64,
+}
+
+/// One page of the Archived lane, most recently archived first, each card
+/// with its thread's texts left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanArchivedPage {
+    /// The `work.db` write this page is pinned at.
+    pub at: i64,
+    /// The cards on this page.
+    pub cards: Vec<KanbanFreeCard>,
+    /// Where the next page starts; `None` when this page ends the lane.
+    pub next: Option<String>,
+    /// How many cards the whole lane holds, so a reader knows what is left.
+    pub total: usize,
 }
 
 /// The person moves one board card to another declared column.

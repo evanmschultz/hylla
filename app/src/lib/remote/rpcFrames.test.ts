@@ -1,18 +1,24 @@
 import { describe, expect, it } from "vitest";
+import vectors from "./rpc-vectors.json";
 import {
   type DesktopFrame,
   decodeDesktopFrame,
   decodePhoneFrame,
   encodeDesktopFrame,
   encodePhoneFrame,
-  MAX_FRAME_BYTES,
   type PhoneFrame,
   RpcFrameError,
   type RpcFrameKind,
+  type RpcSplit,
 } from "./rpcFrames";
-import vectors from "./rpc-vectors.json";
 
 type Frame = PhoneFrame | DesktopFrame;
+
+/**
+ * The shipped bound the vectors carry; the desktop's `frames.rs` holds it to
+ * `tuning.max_frame_bytes` in the shipped seed.
+ */
+const MAX_FRAME_BYTES: number = vectors.max_frame_bytes;
 
 const ALL_KINDS: RpcFrameKind[] = [
   "CALL",
@@ -20,6 +26,7 @@ const ALL_KINDS: RpcFrameKind[] = [
   "OK_JSON",
   "OK_RAW",
   "ERR",
+  "OK_SPLIT",
   "CH_JSON",
   "CH_RAW",
   "CH_END",
@@ -64,6 +71,12 @@ function expected(g: Record<string, unknown>): Frame {
       return { kind: "OK_RAW", id: n("id"), bytes: unhex(s("bytes_hex")) };
     case "ERR":
       return { kind: "ERR", id: n("id"), message: s("message") };
+    case "OK_SPLIT":
+      return {
+        kind: "OK_SPLIT",
+        id: n("id"),
+        split: g.split as RpcSplit,
+      };
     case "CH_JSON":
       return {
         kind: "CH_JSON",
@@ -92,15 +105,15 @@ function expected(g: Record<string, unknown>): Frame {
 }
 
 function decode(direction: string, b: Uint8Array): Frame {
-  if (direction === "phone") return decodePhoneFrame(b);
-  if (direction === "desktop") return decodeDesktopFrame(b);
+  if (direction === "phone") return decodePhoneFrame(b, MAX_FRAME_BYTES);
+  if (direction === "desktop") return decodeDesktopFrame(b, MAX_FRAME_BYTES);
   throw new Error(`unknown direction ${direction}`);
 }
 
 function encode(f: Frame): Uint8Array {
   return f.kind === "CALL" || f.kind === "CALL_RAW"
-    ? encodePhoneFrame(f)
-    : encodeDesktopFrame(f);
+    ? encodePhoneFrame(f, MAX_FRAME_BYTES)
+    : encodeDesktopFrame(f, MAX_FRAME_BYTES);
 }
 
 function refusal(f: () => unknown): RpcFrameError {
@@ -188,35 +201,35 @@ describe("rpcFrames", () => {
     expect(failures).toStrictEqual([]);
   });
 
-  it("bounds frames at the Rust limit both ways", () => {
-    expect(MAX_FRAME_BYTES).toBe(vectors.max_frame_bytes);
-    const fits = encodeDesktopFrame({
-      kind: "OK_RAW",
-      id: 1,
-      bytes: new Uint8Array(MAX_FRAME_BYTES - 5),
-    });
+  it("bounds frames at the declared limit both ways", () => {
+    const fits = encodeDesktopFrame(
+      { kind: "OK_RAW", id: 1, bytes: new Uint8Array(MAX_FRAME_BYTES - 5) },
+      MAX_FRAME_BYTES,
+    );
     expect(fits.length).toBe(MAX_FRAME_BYTES);
     const over = refusal(() =>
-      encodeDesktopFrame({
-        kind: "OK_RAW",
-        id: 1,
-        bytes: new Uint8Array(MAX_FRAME_BYTES - 4),
-      }),
+      encodeDesktopFrame(
+        { kind: "OK_RAW", id: 1, bytes: new Uint8Array(MAX_FRAME_BYTES - 4) },
+        MAX_FRAME_BYTES,
+      ),
     );
     expect([over.kind, over.reason]).toStrictEqual(["OK_RAW", "oversized"]);
     const wire = new Uint8Array(MAX_FRAME_BYTES + 1);
     wire[0] = 0x11;
-    const cut = refusal(() => decodeDesktopFrame(wire));
+    const cut = refusal(() => decodeDesktopFrame(wire, MAX_FRAME_BYTES));
     expect([cut.kind, cut.reason]).toStrictEqual(["OK_RAW", "oversized"]);
     expect(cut.message).toContain("OK_RAW");
     const longHead = refusal(() =>
-      encodePhoneFrame({
-        kind: "CALL_RAW",
-        id: 1,
-        cmd: "x".repeat(0xffff),
-        headers: [],
-        body: new Uint8Array(),
-      }),
+      encodePhoneFrame(
+        {
+          kind: "CALL_RAW",
+          id: 1,
+          cmd: "x".repeat(0xffff),
+          headers: [],
+          body: new Uint8Array(),
+        },
+        MAX_FRAME_BYTES,
+      ),
     );
     expect([longHead.kind, longHead.reason]).toStrictEqual([
       "CALL_RAW",
@@ -224,24 +237,27 @@ describe("rpcFrames", () => {
     ]);
   });
 
+  it("holds a non-default declared bound, not the shipped one", () => {
+    const declared = 4096;
+    const frame: DesktopFrame = {
+      kind: "OK_RAW",
+      id: 1,
+      bytes: new Uint8Array(declared - 4),
+    };
+    const shipped = encodeDesktopFrame(frame, MAX_FRAME_BYTES);
+    expect([
+      refusal(() => encodeDesktopFrame(frame, declared)).reason,
+      refusal(() => decodeDesktopFrame(shipped, declared)).reason,
+      decodeDesktopFrame(shipped, declared + 1).kind,
+    ]).toStrictEqual(["oversized", "oversized", "OK_RAW"]);
+  });
+
   it("refuses to encode what the desktop could not decode", () => {
     const cases: [string, () => unknown][] = [
-      [
-        "id",
-        () => encodePhoneFrame({ kind: "CALL", id: -1, cmd: "a", args: {} }),
-      ],
-      [
-        "nan",
-        () => encodeDesktopFrame({ kind: "OK_JSON", id: 1, value: Number.NaN }),
-      ],
-      [
-        "surrogate",
-        () => encodeDesktopFrame({ kind: "ERR", id: 1, message: "\ud800" }),
-      ],
-      [
-        "undefined",
-        () => encodeDesktopFrame({ kind: "OK_JSON", id: 1, value: undefined }),
-      ],
+      ["id", () => encode({ kind: "CALL", id: -1, cmd: "a", args: {} })],
+      ["nan", () => encode({ kind: "OK_JSON", id: 1, value: Number.NaN })],
+      ["surrogate", () => encode({ kind: "ERR", id: 1, message: "\ud800" })],
+      ["undefined", () => encode({ kind: "OK_JSON", id: 1, value: undefined })],
     ];
     for (const [what, f] of cases) {
       expect(refusal(f).kind, what).not.toBeNull();
@@ -259,6 +275,6 @@ describe("rpcFrames", () => {
       ],
       body: Uint8Array.of(1),
     };
-    expect(decodePhoneFrame(encodePhoneFrame(frame))).toStrictEqual(frame);
+    expect(decode("phone", encode(frame))).toStrictEqual(frame);
   });
 });

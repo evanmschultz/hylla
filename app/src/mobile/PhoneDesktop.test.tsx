@@ -1216,7 +1216,10 @@ describe("the phone reconnects by itself", () => {
 
     act(() =>
       desktop.link.deliver(
-        encodeDesktopFrame({ kind: "OK_JSON", id: 999, value: null }),
+        encodeDesktopFrame(
+          { kind: "OK_JSON", id: 999, value: null },
+          desktop.link.maxFrame,
+        ),
       ),
     );
 

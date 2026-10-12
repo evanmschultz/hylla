@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 
+import {
+  answerBoardRead,
+  NOT_A_BOARD_READ,
+} from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -80,15 +84,16 @@ describe("going to the board clears the count, and only the count", () => {
     board = boardOf(card("a", { questions: [question("qa")] }));
     let mark = 0;
     mockWindows("main");
-    mockIPC((cmd) => {
+    mockIPC((cmd, args) => {
       switch (cmd) {
-        case "hylla_kanban_board":
-          return board;
         case "hylla_kanban_board_mark":
           mark += 1;
           return { mark: String(mark) };
-        default:
+        default: {
+          const read = answerBoardRead(cmd, args, board);
+          if (read !== NOT_A_BOARD_READ) return read;
           throw `the test's desktop has no ${cmd}`;
+        }
       }
     });
   });

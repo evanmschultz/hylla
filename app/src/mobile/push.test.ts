@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { desktopSocket } from "@/lib/remote/desktopSocket.test-support";
+import { SHIPPED_MAX_FRAME } from "@/lib/remote/frameBound.test-support";
 import { createRpcClient } from "@/lib/remote/rpcClient";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -29,7 +30,10 @@ function shell(answer: () => unknown): string[] {
 /** The desktop at the far end of a real link, and the link to it. */
 function desktop() {
   const socket = desktopSocket();
-  return { socket, link: createRpcClient(socket.socket) };
+  return {
+    socket,
+    link: createRpcClient(socket.socket, { maxFrame: SHIPPED_MAX_FRAME }),
+  };
 }
 
 const calls = (d: ReturnType<typeof desktop>) =>

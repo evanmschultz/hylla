@@ -3,7 +3,8 @@
 //! `hylla_settings_enrichment_claim_policy_{set,get}`, the declared lease and
 //! foreign-submit rule every enrichment claim runs under — and
 //! `hylla_settings_attachment_limits_{set,get}`, the largest file a board card
-//! may attach.
+//! may attach — and `hylla_settings_board_sync_{set,get}`, how an open board
+//! view keeps up with the board.
 //!
 //! These three tools read/mint the `models.<algo_id>` settings.db rows the
 //! config cascade later layers ([`hylla_config::AlgoModelSetting`] →
@@ -71,6 +72,13 @@ pub(crate) enum SettingsModelToolError {
     /// A zero size limit would refuse every file. Refused before any write.
     #[error("attachment limits refused: max_bytes must be greater than zero")]
     ZeroMaxBytes,
+    /// A zero cadence would ask without pause, and a zero page would hold
+    /// nothing. Refused before any write, naming the field.
+    #[error("board sync refused: {field} must be greater than zero")]
+    ZeroBoardSync {
+        /// The zero field.
+        field: &'static str,
+    },
 }
 
 impl From<SettingsModelToolError> for rmcp::ErrorData {
@@ -89,6 +97,10 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
             SettingsModelToolError::ZeroMaxBytes => rmcp::ErrorData::invalid_params(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-attachment-limits" })),
+            ),
+            SettingsModelToolError::ZeroBoardSync { field } => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-board-sync", "field": field })),
             ),
             // A value the CALLER declared, refused before anything was written:
             // theirs to fix, and an internal error would send them to file a bug
@@ -346,6 +358,48 @@ pub struct AttachmentLimitsSetOutput {
 #[serde(deny_unknown_fields)]
 pub struct AttachmentLimitsGetParams {}
 
+/// Wire shape of `board.sync`: how an open board view, the desktop's or the
+/// phone's, keeps up with the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSyncDto {
+    /// How often an open board view asks whether the board moved, and reads
+    /// its runs, in milliseconds. Greater than zero.
+    pub mark_poll_ms: u64,
+    /// The most bytes of cards one page of the Archived lane carries; a page
+    /// always holds at least one card. Greater than zero.
+    pub archived_page_bytes: u64,
+}
+
+/// `hylla_settings_board_sync_get` output: the declaration, or a typed
+/// absent. Absent means every board view refuses to keep up.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardSyncGetOutput {
+    /// `true` iff `board.sync` is declared.
+    pub found: bool,
+    /// The declaration when `found`.
+    pub sync: Option<BoardSyncDto>,
+}
+
+/// `hylla_settings_board_sync_set` output.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardSyncSetOutput {
+    /// The declaration now stored, read back from settings.db.
+    pub sync: BoardSyncDto,
+}
+
+/// Wire params for `hylla_settings_board_sync_get`; it takes none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSyncGetParams {}
+
+fn board_sync_dto(s: hylla_settings::BoardSync) -> BoardSyncDto {
+    BoardSyncDto {
+        mark_poll_ms: s.mark_poll_ms.get(),
+        archived_page_bytes: s.archived_page_bytes.get(),
+    }
+}
+
 #[tool_router(router = settings_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Declares the enrichment claim policy (orch-only).
@@ -411,6 +465,38 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_attachment_limits_get")?;
         self.run_attachment_limits_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Declares how a board view keeps up (orch-only).
+    #[tool(
+        name = "hylla_settings_board_sync_set",
+        description = "Orch-only: declares board.sync, how an open board view (desktop or phone) keeps up: mark_poll_ms, how often it asks whether the board moved (> 0), and archived_page_bytes, the most bytes of cards one Archived lane page carries (> 0)."
+    )]
+    async fn hylla_settings_board_sync_set_tool(
+        &self,
+        Parameters(params): Parameters<BoardSyncDto>,
+    ) -> Result<Json<BoardSyncSetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_board_sync_set")?;
+        self.run_board_sync_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads how a board view keeps up (orch-only).
+    #[tool(
+        name = "hylla_settings_board_sync_get",
+        description = "Orch-only: reads board.sync, how often an open board view asks whether the board moved and how large an Archived lane page is; absent means board views refuse to keep up."
+    )]
+    async fn hylla_settings_board_sync_get_tool(
+        &self,
+        Parameters(_params): Parameters<BoardSyncGetParams>,
+    ) -> Result<Json<BoardSyncGetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_board_sync_get")?;
+        self.run_board_sync_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -540,6 +626,41 @@ impl HyllaServer {
         Ok(AttachmentLimitsGetOutput {
             found: limits.is_some(),
             limits,
+        })
+    }
+
+    /// Refuses a zero field before any write, then reads the row back so the
+    /// answer is what every board view will keep up by.
+    async fn run_board_sync_set(
+        &self,
+        params: BoardSyncDto,
+    ) -> Result<BoardSyncSetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let nonzero = |n: u64, field: &'static str| {
+            std::num::NonZeroU64::new(n).ok_or(SettingsModelToolError::ZeroBoardSync { field })
+        };
+        db.board_sync_set(&hylla_settings::BoardSync {
+            mark_poll_ms: nonzero(params.mark_poll_ms, "mark_poll_ms")?,
+            archived_page_bytes: nonzero(params.archived_page_bytes, "archived_page_bytes")?,
+        })
+        .await?;
+        let stored = db.board_sync().await?.ok_or_else(|| {
+            hylla_settings::SettingsError::CorruptRow(format!(
+                "settings `{}` absent after a successful write",
+                hylla_settings::BOARD_SYNC_KEY
+            ))
+        })?;
+        Ok(BoardSyncSetOutput {
+            sync: board_sync_dto(stored),
+        })
+    }
+
+    async fn run_board_sync_get(&self) -> Result<BoardSyncGetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let sync = db.board_sync().await?.map(board_sync_dto);
+        Ok(BoardSyncGetOutput {
+            found: sync.is_some(),
+            sync,
         })
     }
 
@@ -881,6 +1002,87 @@ mod tests {
                 .any(|t| t.name.as_ref() == "hylla_settings_attachment_limits_get"),
             "the get tool is served"
         );
+    }
+
+    /// `board.sync` round-trips through a real settings.db into the row every
+    /// board view reads, and a zero in either field is refused by name with
+    /// the prior declaration left in place.
+    #[tokio::test]
+    async fn board_sync_set_get_round_trips_and_a_zero_writes_nothing() {
+        let server = orch_server().await;
+        assert_eq!(
+            server.run_board_sync_get().await.expect("get"),
+            BoardSyncGetOutput {
+                found: false,
+                sync: None
+            }
+        );
+        let declared = BoardSyncDto {
+            mark_poll_ms: 2500,
+            archived_page_bytes: 65_536,
+        };
+        assert_eq!(
+            server
+                .run_board_sync_set(declared)
+                .await
+                .expect("a whole declaration")
+                .sync,
+            declared
+        );
+        let read = server
+            .settings
+            .as_ref()
+            .unwrap()
+            .board_sync()
+            .await
+            .unwrap()
+            .expect("the row board views read");
+        assert_eq!(
+            (read.mark_poll_ms.get(), read.archived_page_bytes.get()),
+            (2500, 65_536)
+        );
+        for (bad, field) in [
+            (
+                BoardSyncDto {
+                    mark_poll_ms: 0,
+                    ..declared
+                },
+                "mark_poll_ms",
+            ),
+            (
+                BoardSyncDto {
+                    archived_page_bytes: 0,
+                    ..declared
+                },
+                "archived_page_bytes",
+            ),
+        ] {
+            let err = server
+                .run_board_sync_set(bad)
+                .await
+                .expect_err("a zero is refused");
+            assert!(
+                matches!(err, SettingsModelToolError::ZeroBoardSync { field: f } if f == field),
+                "{err:?}"
+            );
+            let wire: rmcp::ErrorData = err.into();
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        }
+        assert_eq!(
+            server.run_board_sync_get().await.expect("get").sync,
+            Some(declared),
+            "a refused set must leave the prior declaration in place"
+        );
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for name in [
+            "hylla_settings_board_sync_set",
+            "hylla_settings_board_sync_get",
+        ] {
+            assert!(
+                tools.iter().any(|t| t.name.as_ref() == name),
+                "{name} is served"
+            );
+        }
     }
 
     /// AC (e) cont.: get on an unset algo is a typed absent, never a default.

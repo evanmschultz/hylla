@@ -6,7 +6,6 @@ use serde_json::Value;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Runtime};
 
-use super::super::server::MAX_WRITE_BUFFER;
 use super::frames::DesktopFrame;
 use super::{Outbound, PushError, Table};
 
@@ -67,7 +66,7 @@ impl Sink {
                 let parts: Vec<&[u8]> = if bytes.is_empty() {
                     vec![&[]]
                 } else {
-                    bytes.chunks(MAX_WRITE_BUFFER - CH_RAW_HEAD).collect()
+                    bytes.chunks(self.out.max_frame - CH_RAW_HEAD).collect()
                 };
                 for part in parts {
                     let frame = DesktopFrame::ChRaw {

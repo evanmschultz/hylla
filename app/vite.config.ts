@@ -200,7 +200,11 @@ export default defineConfig(
           test: {
             name: "phone",
             include: PHONE_SPECS,
-            exclude: [...SPEC_EXCLUDE, ...PHONE_SPECS_ON_THE_DESKTOP_GRAPH],
+            exclude: [
+              ...SPEC_EXCLUDE,
+              ...PHONE_SPECS_ON_THE_DESKTOP_GRAPH,
+              ...DESKTOP_LINK_SPECS,
+            ],
             server: { deps: { inline: [/[\\/]@tauri-apps[\\/]/] } },
           },
         },
@@ -210,9 +214,13 @@ export default defineConfig(
           ? [
               {
                 extends: true,
+                // The phone's own module graph, as `phone` runs on: a board
+                // session there reaches the desktop through the IPC shim.
+                plugins: [mobileIpcRedirect()],
                 test: {
                   name: "desktop-link",
                   include: DESKTOP_LINK_SPECS,
+                  server: { deps: { inline: [/[\\/]@tauri-apps[\\/]/] } },
                 },
               } satisfies TestProjectInlineConfiguration,
             ]

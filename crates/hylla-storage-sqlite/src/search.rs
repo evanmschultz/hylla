@@ -403,6 +403,16 @@ fn push_snapshot_predicate(
             params.push(Value::Integer(v.value()));
             push_committed_only(clauses, params);
         }
+        Some(SnapshotPredicate::ClosedAfter(v)) => {
+            // As `crate::reads`: only a committed close counts.
+            clauses.push(
+                "n.version_end IS NOT NULL AND n.version_end > ? AND n.version_end % ? = 0"
+                    .to_string(),
+            );
+            params.push(Value::Integer(v.value()));
+            params.push(Value::Integer(Snapshot::SCALE));
+            push_committed_only(clauses, params);
+        }
     }
 }
 
@@ -1206,6 +1216,16 @@ mod tests {
                 "snaptok charliethree"
             ],
             "a >= range returns every committed window but excludes the working band"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::ClosedAfter(c1))).await,
+            vec!["snaptok alphaone", "snaptok bravotwo"],
+            "closed after c1: the windows c2 and c3 closed, never the open one or the working band"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::ClosedAfter(c2))).await,
+            vec!["snaptok bravotwo"],
+            "a close AT the point is not after it"
         );
     }
 

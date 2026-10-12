@@ -20,6 +20,11 @@ pub mod board_control;
 /// feature-gated with the board it searches.
 #[cfg(feature = "work-board")]
 pub mod board_search;
+/// The board read lazily: a light list, then only what changed since a point,
+/// for every board view that keeps its own copy, the phone's and the
+/// desktop's. Feature-gated as `work_board`.
+#[cfg(feature = "work-board")]
+pub mod board_sync;
 /// The developer answers a card's question and the run waiting on it resumes;
 /// feature-gated because it binds the runtime that drives the run.
 #[cfg(feature = "card-answer")]
@@ -78,17 +83,18 @@ pub use hylla_work::{WorkError, WorkGraph};
 pub use api::SettingsPromptGate;
 pub use api::{FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate};
 pub use dto::{
-    ArchivedLaneRequest, ArtifactSummary, ArtifactTypeChoice, BoardColumnRequest, BoardTagRequest,
-    CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest, CardChangeOutcome,
+    ArchivedLaneRequest, ArtifactSummary, ArtifactTypeChoice, BoardColumnRequest, BoardSyncDecl,
+    BoardTagRequest, CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest, CardChangeOutcome,
     CardCommentRequest, CardCreateRequest, CardDeleteOutcome, CardDeleteRequest, CardEditRequest,
     CardMoveRequest, CardPinRequest, CardStyleRequest, CardWriteOutcome, DECL_LEVEL_EXCLUDED_KINDS,
     EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView, GraphViewQuery,
-    IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest, KanbanAttachment,
-    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanCardVersion, KanbanColumn,
-    KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
-    MarkupCopy, MarkupOriginal, NodeDetail, PromptSetChoice, SearchRequest,
-    ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent,
-    WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
+    IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest, KanbanArchivedPage,
+    KanbanArchivedRequest, KanbanAttachment, KanbanBoard, KanbanBoardChanges, KanbanBoardHeld,
+    KanbanBoardLooks, KanbanBoardMark, KanbanBoardSinceRequest, KanbanCard, KanbanCardRead,
+    KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanQuestion,
+    KanbanReceipt, KanbanRun, KanbanTag, MarkupCopy, MarkupOriginal, NodeDetail, PromptSetChoice,
+    SearchRequest, ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal,
+    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
     passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared

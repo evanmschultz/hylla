@@ -104,6 +104,17 @@ pub struct PhoneLinkTuningDto {
     pub repaint_hold_ms: u64,
     pub outbound_frames: u64,
     pub concurrent_calls: u64,
+    /// The largest app frame either end sends or accepts, in bytes; ADMIT
+    /// carries it to the phone.
+    pub max_frame_bytes: u64,
+    /// The most bytes one answer frame carries; a larger answer is read by the
+    /// phone in parts of this size. At most one frame's worth.
+    pub reply_part_bytes: u64,
+    /// The most answer bytes one phone may have held at once; past it the
+    /// answer is refused by name, never cut short.
+    pub held_reply_bytes: u64,
+    /// How long a held answer nobody reads is kept, in milliseconds.
+    pub held_reply_idle_ms: u64,
     pub pending_handshakes: u64,
     pub handshakes_per_source: u64,
     pub handshake_window_secs: u64,
@@ -140,6 +151,10 @@ impl From<PhoneLinkDto> for PhoneLink {
             repaint_hold_ms,
             outbound_frames,
             concurrent_calls,
+            max_frame_bytes,
+            reply_part_bytes,
+            held_reply_bytes,
+            held_reply_idle_ms,
             pending_handshakes,
             handshakes_per_source,
             handshake_window_secs,
@@ -171,6 +186,10 @@ impl From<PhoneLinkDto> for PhoneLink {
                 repaint_hold_ms,
                 outbound_frames,
                 concurrent_calls,
+                max_frame_bytes,
+                reply_part_bytes,
+                held_reply_bytes,
+                held_reply_idle_ms,
                 pending_handshakes,
                 handshakes_per_source,
                 handshake_window_secs,
@@ -210,6 +229,10 @@ impl From<PhoneLink> for PhoneLinkDto {
             repaint_hold_ms,
             outbound_frames,
             concurrent_calls,
+            max_frame_bytes,
+            reply_part_bytes,
+            held_reply_bytes,
+            held_reply_idle_ms,
             pending_handshakes,
             handshakes_per_source,
             handshake_window_secs,
@@ -241,6 +264,10 @@ impl From<PhoneLink> for PhoneLinkDto {
                 repaint_hold_ms,
                 outbound_frames,
                 concurrent_calls,
+                max_frame_bytes,
+                reply_part_bytes,
+                held_reply_bytes,
+                held_reply_idle_ms,
                 pending_handshakes,
                 handshakes_per_source,
                 handshake_window_secs,

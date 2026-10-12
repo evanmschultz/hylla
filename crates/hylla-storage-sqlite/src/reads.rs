@@ -1058,6 +1058,16 @@ fn push_snapshot_predicate(
             params.push(Value::Integer(v.value()));
             push_committed_only(clauses, params);
         }
+        Some(SnapshotPredicate::ClosedAfter(v)) => {
+            // Only a COMMITTED close counts: a working end-stamp is an
+            // in-flight GDD edit that may yet be abandoned.
+            clauses.push(
+                "version_end IS NOT NULL AND version_end > ? AND version_end % ? = 0".to_string(),
+            );
+            params.push(Value::Integer(v.value()));
+            params.push(Value::Integer(Snapshot::SCALE));
+            push_committed_only(clauses, params);
+        }
     }
 }
 
@@ -1165,7 +1175,8 @@ fn selects_several_windows(pred: Option<SnapshotPredicate>) -> bool {
             SnapshotPredicate::Before(_)
             | SnapshotPredicate::AtOrBefore(_)
             | SnapshotPredicate::After(_)
-            | SnapshotPredicate::AtOrAfter(_),
+            | SnapshotPredicate::AtOrAfter(_)
+            | SnapshotPredicate::ClosedAfter(_),
         ) => true,
     }
 }
@@ -2447,6 +2458,39 @@ mod tests {
             vec!["stale-residue"],
             "At(committed(1)) still resolves the original at its own point"
         );
+    }
+
+    /// `ClosedAfter` counts only a COMMITTED close: a working end-stamp is an
+    /// in-flight GDD edit that may yet be abandoned, so a reader asking what
+    /// went away since a write is never told of it. The committed close beside
+    /// it is the positive control.
+    #[tokio::test]
+    async fn closed_after_counts_a_committed_close_and_never_a_working_end_stamp() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let w1 = Snapshot::working(1, 1).unwrap();
+        let mut in_flight = make_node(&artifact, "in-flight", c1.value());
+        in_flight.version.version_end = Some(w1);
+        let mut committed = make_node(&artifact, "closed", c1.value());
+        committed.version.version_end = Some(c2);
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![in_flight, committed]))
+            .await
+            .expect("seed both closes");
+        let names: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::ClosedAfter(Snapshot::new(0))),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node").core.id.to_string())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(names[0].ends_with("closed"), "{names:?}");
     }
 
     /// D6 SAME-BAND BOUNDARY (the finding-6 double-resolve): a stranded residue

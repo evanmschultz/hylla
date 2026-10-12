@@ -1,8 +1,10 @@
 /**
  * The board as the page shows it, from the app's one board reader: it polls
- * the board's mark and reads the board again only when the mark moved. A
- * rejected read keeps the last board and surfaces the error, cleared by the
- * next success. `refresh` reads now, for a caller that just changed the graph.
+ * the board's mark at the desktop's declared cadence and reads what changed
+ * only when the mark moved. A rejected read keeps the last board and surfaces
+ * the error, cleared by the next success. `refresh` reads now, for a caller
+ * that just changed the graph; `hold` keeps one card's whole thread read while
+ * it is open.
  */
 
 import {
@@ -12,20 +14,22 @@ import {
 } from "@/lib/boardReader";
 import type { HyllaClient } from "@/lib/hylla";
 import { useCallback, useEffect, useState } from "react";
-import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
 export interface KanbanBoardState extends BoardReadState {
   refresh: () => void;
+  /** Reads card `id`'s whole thread, and keeps it read; returns the release. */
+  hold: (id: string) => () => void;
 }
 
 /**
  * @param client a seam of the caller's own (tests); without one, the app's
  *   shared reader, which the desktop's notices read through too.
- * @param intervalMs how often the mark is polled.
+ * @param intervalMs how often the mark is polled; absent follows the
+ *   desktop's `board.sync` declaration.
  */
 export function useKanbanBoard(
   client?: HyllaClient,
-  intervalMs: number = POLL_INTERVAL_MS,
+  intervalMs?: number,
 ): KanbanBoardState {
   const [reader] = useState(() =>
     client === undefined ? sharedBoardReader() : boardReaderFor(client),
@@ -35,5 +39,6 @@ export function useKanbanBoard(
   useEffect(() => reader.watch(setState, intervalMs), [reader, intervalMs]);
 
   const refresh = useCallback(() => reader.refresh(), [reader]);
-  return { ...state, refresh };
+  const hold = useCallback((id: string) => reader.hold(id), [reader]);
+  return { ...state, refresh, hold };
 }

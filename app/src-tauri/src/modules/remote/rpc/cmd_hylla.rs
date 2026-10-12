@@ -195,6 +195,11 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_board(),
         settings_cmds::hylla_kanban_board_mark(),
         settings_cmds::hylla_kanban_card("cardId"),
+        // The lazy board: the light list then only changes, the Archived lane
+        // when it is opened, and how often to ask. Nothing heavier crosses.
+        settings_cmds::hylla_kanban_board_since("request"),
+        settings_cmds::hylla_kanban_archived("request"),
+        settings_cmds::hylla_board_sync_settings(),
         settings_cmds::hylla_board_search("request"),
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_card_move("request"),
@@ -225,23 +230,23 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
     // lookup and checks. One answer on the link carries at most one frame, so
     // a file larger than that arrives as parts the phone asks for in turn.
     let app = app.clone();
-    table.add("hylla_attachment_read", move |args: Args, _| {
-        let app = app.clone();
-        async move {
-            const CMD: &str = "hylla_attachment_read";
-            let state = managed(&app)?;
-            let id: String = arg(CMD, "attachmentId", &args)?;
-            let offset: u64 = arg(CMD, "offset", &args)?;
-            crate::attachments::phone_attachment_part(
-                &state,
-                &id,
-                offset,
-                super::frames::MAX_RAW_REPLY,
-            )
-            .await
-            .map(Reply::Raw)
-        }
-    });
+    table.add(
+        "hylla_attachment_read",
+        move |args: Args, out: super::Outbound| {
+            let app = app.clone();
+            async move {
+                const CMD: &str = "hylla_attachment_read";
+                let state = managed(&app)?;
+                let id: String = arg(CMD, "attachmentId", &args)?;
+                let offset: u64 = arg(CMD, "offset", &args)?;
+                // This read is already paged, so each page fits one answer
+                // frame and is never held a second time as a split.
+                crate::attachments::phone_attachment_part(&state, &id, offset, out.reply_room())
+                    .await
+                    .map(Reply::Raw)
+            }
+        },
+    );
 }
 
 /// The bell's notices: the phone reads and changes the one list the desktop
@@ -481,8 +486,13 @@ mod tests {
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         let arm = table.arms.get("hylla_harness_list").expect("an arm");
-        let (out, _queued) =
-            super::super::Outbound::new(1, crate::modules::pty::PhoneKey([0; 32]), None);
+        let (out, _queued) = super::super::Outbound::new(
+            1,
+            super::super::frames::shipped_max_frame(),
+            super::super::tests::parts(),
+            crate::modules::pty::PhoneKey([0; 32]),
+            None,
+        );
         let got = arm(super::super::Args::Json(serde_json::Map::new()), out).await;
         assert!(
             matches!(&got, Err(m) if m.contains("graph backend is not running")),
@@ -523,6 +533,10 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
                 ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", "4194304"),
+                ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", "262144"),
+                ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", "67108864"),
+                ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "60000"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
                 ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
                 ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
@@ -569,7 +583,46 @@ mod tests {
                 // Raw bytes compare as the byte list the direct call's bytes make.
                 DesktopFrame::OkRaw { id: got, bytes } if got == id => Ok(json!(bytes)),
                 DesktopFrame::Error { id: got, message } if got == id => Err(message),
+                // Larger than one part: read it whole, as the phone's client does.
+                DesktopFrame::OkSplit { id: got, split } if got == id => {
+                    let mut body = Vec::new();
+                    while (body.len() as u64) < split.total_bytes {
+                        let part = self.part(split.token, body.len()).await?;
+                        assert!(!part.is_empty(), "a part before the end is never empty");
+                        body.extend_from_slice(&part);
+                    }
+                    Ok(match split.kind {
+                        super::super::frames::SplitKind::Json => {
+                            serde_json::from_slice(&body).expect("the held answer is JSON")
+                        }
+                        super::super::frames::SplitKind::Raw => json!(body),
+                    })
+                }
                 other => panic!("call {id}: unexpected answer {other:?}"),
+            }
+        }
+
+        /// One part of a held answer: always one frame, never itself split.
+        async fn part(&mut self, token: u32, offset: usize) -> Result<Vec<u8>, String> {
+            self.next_id += 1;
+            let id = self.next_id;
+            let frame = PhoneFrame::Call {
+                id,
+                cmd: "rpc_part".to_owned(),
+                args: json!({"token": token, "offset": offset})
+                    .as_object()
+                    .cloned()
+                    .expect("an object"),
+            };
+            self.ws.send(&frame.encode().expect("encodes")).await;
+            let b = tokio::time::timeout(Duration::from_secs(60), self.ws.recv())
+                .await
+                .expect("a part in time")
+                .expect("a binary part");
+            match DesktopFrame::decode(&b).expect("a desktop frame") {
+                DesktopFrame::OkRaw { id: got, bytes } if got == id => Ok(bytes),
+                DesktopFrame::Error { id: got, message } if got == id => Err(message),
+                other => panic!("part {id}: unexpected answer {other:?}"),
             }
         }
 
@@ -675,6 +728,13 @@ mod tests {
             ws: phone(&server).await,
             next_id: 0,
         };
+        // As the phone's client does first on every link: answers larger than
+        // one part may now come split, and are read whole below.
+        let accepted = p.call("rpc_split_accept", json!({})).await;
+        assert!(
+            matches!(&accepted, Ok(v) if v["part_bytes"] == 262_144),
+            "{accepted:?}"
+        );
 
         let mut pairs: Vec<(&str, Answer, Answer)> = Vec::new();
         let art_a = json!({"artifact_id": "github.com/hylla-io/phone-a", "branch": "main"});
@@ -1238,6 +1298,27 @@ mod tests {
             "a card not on the board reads empty: {r:?}"
         );
         pairs.push(("hylla_kanban_card", r, d));
+        // The lazy board's reads: the light list, the Archived lane on
+        // opening, and how often to ask; the phone's answers are the desktop's.
+        let whole = json!({"since": 0});
+        let r = p
+            .call("hylla_kanban_board_since", json!({"request": whole}))
+            .await;
+        let d = seen(settings_cmds::hylla_kanban_board_since(st(), from(&whole)).await);
+        assert!(
+            matches!(&r, Ok(v) if v["since"] == 0 && v["store_id"].is_string()),
+            "{r:?}"
+        );
+        pairs.push(("hylla_kanban_board_since", r, d));
+        let first = json!({});
+        let r = p
+            .call("hylla_kanban_archived", json!({"request": first}))
+            .await;
+        let d = seen(settings_cmds::hylla_kanban_archived(st(), from(&first)).await);
+        pairs.push(("hylla_kanban_archived", r, d));
+        let r = p.call("hylla_board_sync_settings", json!({})).await;
+        let d = seen(settings_cmds::hylla_board_sync_settings(st()).await);
+        pairs.push(("hylla_board_sync_settings", r, d));
         // The phone's board search is the desktop's: one command, one answer,
         // and the same refusal naming the setting while embeddings are off.
         let words = json!({"query": "name", "states": ["active"]});
@@ -1924,7 +2005,8 @@ mod tests {
         // One byte more than an answer on the link carries arrives whole, in
         // two parts asked for in turn, each within one frame.
         let big = root.path().join("desktop").join("big.bin");
-        let big_bytes: Vec<u8> = (0..super::super::frames::MAX_RAW_REPLY + 1)
+        let room = super::super::frames::max_raw_reply(super::super::frames::shipped_max_frame());
+        let big_bytes: Vec<u8> = (0..room + 1)
             .map(|i| u8::try_from(i % 251).expect("fits"))
             .collect();
         std::fs::write(&big, &big_bytes).expect("big");
@@ -1956,7 +2038,7 @@ mod tests {
                 .await
                 .expect("the first part"),
         );
-        assert_eq!(first.len(), super::super::frames::MAX_RAW_REPLY);
+        assert_eq!(first.len(), room);
         // The file changes between the parts: the second still comes from the
         // one verified read, so the two never mix versions.
         std::fs::write(&big, b"replaced").expect("replace");

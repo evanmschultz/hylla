@@ -12,8 +12,6 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::super::server::MAX_WRITE_BUFFER;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     PhoneToDesktop,
@@ -36,6 +34,9 @@ pub enum FrameKind {
     OkJson,
     OkRaw,
     Error,
+    /// The answer is larger than one part: the desktop holds it, and the
+    /// phone reads it part by part with `rpc_part`.
+    OkSplit,
     ChJson,
     ChRaw,
     ChEnd,
@@ -48,6 +49,7 @@ impl FrameKind {
             Self::Call | Self::OkJson => 0x10,
             Self::CallRaw | Self::OkRaw => 0x11,
             Self::Error => 0x12,
+            Self::OkSplit => 0x13,
             Self::ChJson => 0x20,
             Self::ChRaw => 0x21,
             Self::ChEnd => 0x22,
@@ -62,6 +64,7 @@ impl FrameKind {
             Self::OkJson => "OK_JSON",
             Self::OkRaw => "OK_RAW",
             Self::Error => "ERR",
+            Self::OkSplit => "OK_SPLIT",
             Self::ChJson => "CH_JSON",
             Self::ChRaw => "CH_RAW",
             Self::ChEnd => "CH_END",
@@ -76,6 +79,7 @@ impl FrameKind {
             (Direction::DesktopToPhone, 0x10) => Self::OkJson,
             (Direction::DesktopToPhone, 0x11) => Self::OkRaw,
             (Direction::DesktopToPhone, 0x12) => Self::Error,
+            (Direction::DesktopToPhone, 0x13) => Self::OkSplit,
             (Direction::DesktopToPhone, 0x20) => Self::ChJson,
             (Direction::DesktopToPhone, 0x21) => Self::ChRaw,
             (Direction::DesktopToPhone, 0x22) => Self::ChEnd,
@@ -215,6 +219,10 @@ pub enum DesktopFrame {
         id: u32,
         message: String,
     },
+    OkSplit {
+        id: u32,
+        split: Split,
+    },
     ChJson {
         channel: u32,
         index: u32,
@@ -236,6 +244,28 @@ pub enum DesktopFrame {
         id: u32,
         payload: Value,
     },
+}
+
+/// What an answer held for reading in parts is: JSON text, or raw bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitKind {
+    Json,
+    Raw,
+}
+
+/// An answer the desktop holds because it is larger than one part. The phone
+/// reads `total_bytes` from offset 0 in parts of at most `part_bytes`, checks
+/// the SHA-256 of the whole, and only then takes it as the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Split {
+    pub token: u32,
+    pub kind: SplitKind,
+    pub total_bytes: u64,
+    pub part_bytes: u64,
+    /// Lower-case hex.
+    pub sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -295,8 +325,9 @@ impl PhoneFrame {
         }
     }
 
-    pub fn decode(frame: &[u8]) -> Result<Self, FrameError> {
-        let mut r = Reader::open(Direction::PhoneToDesktop, frame)?;
+    /// Reads one frame no longer than the link's declared `max_frame`.
+    pub fn decode_within(frame: &[u8], max_frame: usize) -> Result<Self, FrameError> {
+        let mut r = Reader::open(Direction::PhoneToDesktop, frame, max_frame)?;
         let kind = r.kind;
         match kind {
             FrameKind::Call => {
@@ -330,6 +361,7 @@ impl PhoneFrame {
             FrameKind::OkJson
             | FrameKind::OkRaw
             | FrameKind::Error
+            | FrameKind::OkSplit
             | FrameKind::ChJson
             | FrameKind::ChRaw
             | FrameKind::ChEnd
@@ -340,8 +372,9 @@ impl PhoneFrame {
         }
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>, FrameError> {
-        let w = Writer::new(self.kind());
+    /// Writes one frame, refused past the link's declared `max_frame`.
+    pub fn encode_within(&self, max_frame: usize) -> Result<Vec<u8>, FrameError> {
+        let w = Writer::new(self.kind(), max_frame);
         match self {
             Self::Call { id, cmd, args } => w.u32(*id).json(&CallBodyRef { cmd, args })?.finish(),
             Self::CallRaw {
@@ -376,6 +409,7 @@ impl DesktopFrame {
             Self::OkJson { .. } => FrameKind::OkJson,
             Self::OkRaw { .. } => FrameKind::OkRaw,
             Self::Error { .. } => FrameKind::Error,
+            Self::OkSplit { .. } => FrameKind::OkSplit,
             Self::ChJson { .. } => FrameKind::ChJson,
             Self::ChRaw { .. } => FrameKind::ChRaw,
             Self::ChEnd { .. } => FrameKind::ChEnd,
@@ -383,8 +417,9 @@ impl DesktopFrame {
         }
     }
 
-    pub fn decode(frame: &[u8]) -> Result<Self, FrameError> {
-        let mut r = Reader::open(Direction::DesktopToPhone, frame)?;
+    /// Reads one frame no longer than the link's declared `max_frame`.
+    pub fn decode_within(frame: &[u8], max_frame: usize) -> Result<Self, FrameError> {
+        let mut r = Reader::open(Direction::DesktopToPhone, frame, max_frame)?;
         let kind = r.kind;
         match kind {
             FrameKind::OkJson => Ok(Self::OkJson {
@@ -398,6 +433,10 @@ impl DesktopFrame {
             FrameKind::Error => Ok(Self::Error {
                 id: r.u32()?,
                 message: r.json()?,
+            }),
+            FrameKind::OkSplit => Ok(Self::OkSplit {
+                id: r.u32()?,
+                split: r.json()?,
             }),
             FrameKind::ChJson => Ok(Self::ChJson {
                 channel: r.u32()?,
@@ -432,12 +471,14 @@ impl DesktopFrame {
         }
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>, FrameError> {
-        let w = Writer::new(self.kind());
+    /// Writes one frame, refused past the link's declared `max_frame`.
+    pub fn encode_within(&self, max_frame: usize) -> Result<Vec<u8>, FrameError> {
+        let w = Writer::new(self.kind(), max_frame);
         match self {
             Self::OkJson { id, value } => w.u32(*id).json(value)?.finish(),
             Self::OkRaw { id, bytes } => w.u32(*id).bytes(bytes).finish(),
             Self::Error { id, message } => w.u32(*id).json(message)?.finish(),
+            Self::OkSplit { id, split } => w.u32(*id).json(split)?.finish(),
             Self::ChJson {
                 channel,
                 index,
@@ -466,19 +507,54 @@ impl DesktopFrame {
     }
 }
 
-/// The most raw bytes one `OK_RAW` answer carries: the frame limit less its
-/// one-byte tag and four-byte id.
-pub(super) const MAX_RAW_REPLY: usize = MAX_WRITE_BUFFER - 5;
+/// An answer frame's one-byte tag and four-byte call id.
+pub(super) const ANSWER_HEAD: usize = 5;
 
-fn within_limit(kind: FrameKind, len: usize) -> Result<(), FrameError> {
-    if len > MAX_WRITE_BUFFER {
-        return Err(FrameError::Oversized {
-            kind,
-            len,
-            limit: MAX_WRITE_BUFFER,
-        });
+/// The most raw bytes one `OK_RAW` answer carries on a link whose frames are
+/// at most `max_frame` bytes.
+pub(super) fn max_raw_reply(max_frame: usize) -> usize {
+    max_frame.saturating_sub(ANSWER_HEAD)
+}
+
+fn within_limit(kind: FrameKind, len: usize, limit: usize) -> Result<(), FrameError> {
+    if len > limit {
+        return Err(FrameError::Oversized { kind, len, limit });
     }
     Ok(())
+}
+
+/// The frame bound this build ships (`seed/phone_link.json`), for tests that
+/// speak frames outside a served link.
+#[cfg(test)]
+pub(crate) fn shipped_max_frame() -> usize {
+    let shipped = hylla_settings::shipped_phone_link().expect("the shipped phone link parses");
+    usize::try_from(shipped.tuning.max_frame_bytes).expect("the shipped bound fits")
+}
+
+#[cfg(test)]
+impl PhoneFrame {
+    /// [`Self::decode_within`] at the shipped bound.
+    pub fn decode(frame: &[u8]) -> Result<Self, FrameError> {
+        Self::decode_within(frame, shipped_max_frame())
+    }
+
+    /// [`Self::encode_within`] at the shipped bound.
+    pub fn encode(&self) -> Result<Vec<u8>, FrameError> {
+        self.encode_within(shipped_max_frame())
+    }
+}
+
+#[cfg(test)]
+impl DesktopFrame {
+    /// [`Self::decode_within`] at the shipped bound.
+    pub fn decode(frame: &[u8]) -> Result<Self, FrameError> {
+        Self::decode_within(frame, shipped_max_frame())
+    }
+
+    /// [`Self::encode_within`] at the shipped bound.
+    pub fn encode(&self) -> Result<Vec<u8>, FrameError> {
+        self.encode_within(shipped_max_frame())
+    }
 }
 
 fn parse<T: DeserializeOwned>(kind: FrameKind, body: &[u8]) -> Result<T, FrameError> {
@@ -492,13 +568,13 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn open(direction: Direction, frame: &'a [u8]) -> Result<Self, FrameError> {
+    fn open(direction: Direction, frame: &'a [u8], limit: usize) -> Result<Self, FrameError> {
         let Some(&tag) = frame.first() else {
             return Err(FrameError::Empty { direction });
         };
         let kind =
             FrameKind::of(direction, tag).ok_or(FrameError::UnknownKind { direction, tag })?;
-        within_limit(kind, frame.len())?;
+        within_limit(kind, frame.len(), limit)?;
         Ok(Self {
             kind,
             frame,
@@ -563,13 +639,15 @@ impl<'a> Reader<'a> {
 struct Writer {
     kind: FrameKind,
     buf: Vec<u8>,
+    limit: usize,
 }
 
 impl Writer {
-    fn new(kind: FrameKind) -> Self {
+    fn new(kind: FrameKind, limit: usize) -> Self {
         Self {
             kind,
             buf: vec![kind.tag()],
+            limit,
         }
     }
 
@@ -591,7 +669,7 @@ impl Writer {
     }
 
     fn finish(self) -> Result<Vec<u8>, FrameError> {
-        within_limit(self.kind, self.buf.len())?;
+        within_limit(self.kind, self.buf.len(), self.limit)?;
         Ok(self.buf)
     }
 }
@@ -654,6 +732,8 @@ mod tests {
         OkRaw { id: u32, bytes_hex: String },
         #[serde(rename = "ERR")]
         Error { id: u32, message: String },
+        #[serde(rename = "OK_SPLIT")]
+        OkSplit { id: u32, split: Split },
         #[serde(rename = "CH_JSON")]
         ChJson {
             channel: u32,
@@ -754,6 +834,7 @@ mod tests {
                 bytes: unhex(&bytes_hex),
             }),
             Golden::Error { id, message } => Frame::Desktop(DesktopFrame::Error { id, message }),
+            Golden::OkSplit { id, split } => Frame::Desktop(DesktopFrame::OkSplit { id, split }),
             Golden::ChJson {
                 channel,
                 index,
@@ -796,6 +877,7 @@ mod tests {
             | FrameKind::OkJson
             | FrameKind::OkRaw
             | FrameKind::Error
+            | FrameKind::OkSplit
             | FrameKind::Event => 5,
             FrameKind::ChJson | FrameKind::ChRaw | FrameKind::ChEnd => 9,
             FrameKind::CallRaw => 7 + usize::from(u16::from_be_bytes([bytes[5], bytes[6]])),
@@ -809,6 +891,7 @@ mod tests {
             FrameKind::Call
                 | FrameKind::OkJson
                 | FrameKind::Error
+                | FrameKind::OkSplit
                 | FrameKind::ChJson
                 | FrameKind::ChEnd
                 | FrameKind::Event
@@ -820,9 +903,10 @@ mod tests {
         let vectors: Vectors = serde_json::from_str(VECTORS).expect("rpc-vectors.json parses");
         let mut failures = Vec::new();
         let mut covered = BTreeSet::new();
-        if vectors.max_frame_bytes != MAX_WRITE_BUFFER {
+        let max_frame = shipped_max_frame();
+        if vectors.max_frame_bytes != max_frame {
             failures.push(format!(
-                "max_frame_bytes {} != MAX_WRITE_BUFFER {MAX_WRITE_BUFFER}",
+                "max_frame_bytes {} != the shipped tuning.max_frame_bytes {max_frame}",
                 vectors.max_frame_bytes
             ));
         }
@@ -878,14 +962,14 @@ mod tests {
 
         let fits = DesktopFrame::OkRaw {
             id: 1,
-            bytes: vec![0; MAX_RAW_REPLY],
+            bytes: vec![0; max_raw_reply(max_frame)],
         }
         .encode();
         let over = DesktopFrame::OkRaw {
             id: 1,
-            bytes: vec![0; MAX_RAW_REPLY + 1],
+            bytes: vec![0; max_raw_reply(max_frame) + 1],
         };
-        let mut over_wire = vec![0; MAX_WRITE_BUFFER + 1];
+        let mut over_wire = vec![0; max_frame + 1];
         over_wire[0] = FrameKind::OkRaw.tag();
         let long_head = PhoneFrame::CallRaw {
             id: 1,
@@ -903,7 +987,7 @@ mod tests {
         );
         if bounds
             != (
-                Some(MAX_WRITE_BUFFER),
+                Some(max_frame),
                 Some("oversized"),
                 Some(("oversized", Some(FrameKind::OkRaw))),
                 Some("header_too_long"),
@@ -918,6 +1002,7 @@ mod tests {
             FrameKind::OkJson,
             FrameKind::OkRaw,
             FrameKind::Error,
+            FrameKind::OkSplit,
             FrameKind::ChJson,
             FrameKind::ChRaw,
             FrameKind::ChEnd,
@@ -931,5 +1016,30 @@ mod tests {
         }
 
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The bound is the one declared, not one compiled in: a link declaring a
+    /// smaller frame refuses what the shipped bound would take, both ways.
+    #[test]
+    fn a_declared_frame_bound_is_the_one_both_directions_honour() {
+        let declared = 4096;
+        let at = |n| DesktopFrame::OkRaw {
+            id: 1,
+            bytes: vec![7; n],
+        };
+        let fits = at(max_raw_reply(declared)).encode_within(declared);
+        let over = at(max_raw_reply(declared) + 1);
+        let wire = over.encode().expect("the shipped bound takes it");
+        assert_eq!(
+            (
+                fits.map(|b| b.len()).ok(),
+                over.encode_within(declared).map_err(|e| reason(&e)).err(),
+                DesktopFrame::decode_within(&wire, declared)
+                    .map_err(|e| reason(&e))
+                    .err(),
+                DesktopFrame::decode_within(&wire, declared + 1).is_ok(),
+            ),
+            (Some(declared), Some("oversized"), Some("oversized"), true)
+        );
     }
 }

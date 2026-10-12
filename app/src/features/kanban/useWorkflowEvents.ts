@@ -10,7 +10,7 @@
  * NO SILENT CAPS (SPEC §1.1.22): the poller passes NO `limit`, so the backend
  * fully drains `events_after` — it never truncates. The `truncated` flag is
  * still honoured defensively (re-drain within the same tick) so a future
- * server-side cap could never strand the tail behind the 1000ms interval.
+ * server-side cap could never strand the tail behind the declared interval.
  *
  * The cursor only ever advances to the last SEEN `id` and every fetch is
  * `after: cursor` (strictly-greater on the wire), so a step is never double-
@@ -20,12 +20,9 @@
 
 import type { WorkflowEvent } from "@/lib/hylla";
 import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
+import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { useEffect, useRef, useState } from "react";
 import { deriveRuns, type RunSummary } from "./board";
-
-/** Poll cadence (ms). One place to tune + inject in tests. ~1s = live enough for
- * a kanban board, cheap enough against a durable append-only log. */
-export const POLL_INTERVAL_MS = 1000;
 
 /** Replay cursor for the first poll — `"0"` = full replay from log start (the
  * `events_after` "from the beginning" sentinel, client.ts:208). */
@@ -61,7 +58,8 @@ function describeError(err: unknown): string {
 
 /**
  * Framework-free poll driver: on {@link start} it fetches `events_after(cursor)`
- * immediately then every {@link POLL_INTERVAL_MS}, appending new rows and
+ * immediately then at the cadence the desktop's `board.sync` declares
+ * (`mark_poll_ms`, the board view's one cadence), appending new rows and
  * advancing the cursor to the last seen `id`. Emits every state transition
  * through the `onState` sink the hook wires to `setState`.
  *
@@ -76,7 +74,8 @@ function describeError(err: unknown): string {
 export class WorkflowEventPoller {
   private readonly client: HyllaClient;
   private readonly onState: (next: WorkflowEventsState) => void;
-  private readonly intervalMs: number;
+  /** The cadence; null until the declaration is read. */
+  private intervalMs: number | null;
 
   private state: WorkflowEventsState = INITIAL_WORKFLOW_EVENTS_STATE;
   private events: WorkflowEvent[] = [];
@@ -84,21 +83,66 @@ export class WorkflowEventPoller {
   private timer: ReturnType<typeof setInterval> | null = null;
   private inFlight = false;
   private running = false;
+  /** A declaration read is under way, so a second start waits on it. */
+  private reading = false;
+  /** Set while waiting for the link to come back to read the declaration. */
+  private unlink: (() => void) | null = null;
+  /** Why the cadence could not be read; shown until it can, past any poll. */
+  private declError: string | null = null;
 
   /**
    * @param client the FE seam to poll (a test injects a stub — the swappable FE
    *   API seam, per FE mock policy).
    * @param onState sink invoked with the full next state on every transition.
-   * @param intervalMs poll cadence; defaults to {@link POLL_INTERVAL_MS}.
+   * @param intervalMs poll cadence; absent follows the desktop's declared
+   *   `board.sync` cadence.
    */
   constructor(
     client: HyllaClient,
     onState: (next: WorkflowEventsState) => void,
-    intervalMs: number = POLL_INTERVAL_MS,
+    intervalMs?: number,
   ) {
     this.client = client;
     this.onState = onState;
-    this.intervalMs = intervalMs;
+    this.intervalMs = intervalMs ?? null;
+  }
+
+  private arm(ms: number): void {
+    if (this.timer !== null || !this.running) return;
+    this.timer = setInterval(() => void this.poll(), ms);
+  }
+
+  /**
+   * The declared cadence, then the timer. A read that fails is said as the
+   * feed's error, never replaced by a number of this file's own, and tried
+   * again when the phone's link comes back or the view opens again.
+   */
+  private readCadence(): void {
+    if (this.reading) return;
+    this.reading = true;
+    this.client.boardSyncSettings().then(
+      (declared) => {
+        this.reading = false;
+        this.intervalMs = declared.mark_poll_ms;
+        if (this.declError !== null && this.running) {
+          this.declError = null;
+          this.setState({ error: null });
+        }
+        this.arm(declared.mark_poll_ms);
+      },
+      (err: unknown) => {
+        this.reading = false;
+        if (!this.running) return;
+        this.declError = `How often the board's runs are checked is not declared: ${describeError(err)}`;
+        this.setState({ error: this.declError, loading: false });
+        this.unlink ??= onLinkStatus((status) => {
+          if (status !== "live" || !this.running) return;
+          this.unlink?.();
+          this.unlink = null;
+          this.readCadence();
+        });
+      },
+    );
   }
 
   /** Merge a partial into the current state + emit; sole publish point. */
@@ -116,7 +160,8 @@ export class WorkflowEventPoller {
     if (this.timer !== null) return;
     this.running = true;
     void this.poll();
-    this.timer = setInterval(() => void this.poll(), this.intervalMs);
+    if (this.intervalMs === null) this.readCadence();
+    else this.arm(this.intervalMs);
   }
 
   /**
@@ -132,6 +177,8 @@ export class WorkflowEventPoller {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.unlink?.();
+    this.unlink = null;
   }
 
   /**
@@ -166,9 +213,10 @@ export class WorkflowEventPoller {
    * A no-change poll (empty page, already loaded, no error) emits nothing — the
    * idle 1s tick never churns a React re-render. */
   private applySuccess(items: WorkflowEvent[]): void {
-    const recovering = this.state.error !== null || this.state.loading;
+    const recovering =
+      this.state.error !== this.declError || this.state.loading;
     if (items.length === 0) {
-      if (recovering) this.setState({ error: null, loading: false });
+      if (recovering) this.setState({ error: this.declError, loading: false });
       return;
     }
     this.events = this.events.concat(items);
@@ -176,7 +224,7 @@ export class WorkflowEventPoller {
     this.setState({
       events: this.events,
       runs: deriveRuns(this.events),
-      error: null,
+      error: this.declError,
       loading: false,
     });
   }

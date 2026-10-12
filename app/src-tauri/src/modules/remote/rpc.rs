@@ -32,6 +32,7 @@ use axum::response::Response;
 use futures_util::FutureExt;
 use hylla_config::Cascade;
 use serde_json::{Map, Value};
+use sha2::{Digest as _, Sha256};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, Notify, Semaphore};
@@ -94,6 +95,311 @@ impl CallLimits {
     }
 }
 
+/// The most bytes one answer frame carries before the answer is held and read
+/// in parts. Required once a bind is declared.
+pub const REPLY_PART_BYTES_KEY: &str = "remote_terminal.reply_part_bytes";
+/// The most answer bytes one connection may hold for the phone to read in
+/// parts. Required once a bind is declared.
+pub const HELD_REPLY_BYTES_KEY: &str = "remote_terminal.held_reply_bytes";
+/// How long a held answer nobody reads is kept. Required once a bind is
+/// declared.
+pub const HELD_REPLY_IDLE_MS_KEY: &str = "remote_terminal.held_reply_idle_ms";
+
+/// How a large answer is split. Small parts let terminal output and other
+/// answers pass between them, and the phone pulls each part, so the desktop
+/// never queues more than one part of an answer at a time.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PartLimits {
+    part_bytes: usize,
+    held_bytes: usize,
+    idle: std::time::Duration,
+}
+
+impl PartLimits {
+    fn declared(cascade: &Cascade, max_frame: usize) -> Result<Self, RemoteError> {
+        let part_bytes = positive(cascade, REPLY_PART_BYTES_KEY)?;
+        // A part must fit one frame beside its tag and id.
+        if part_bytes > frames::max_raw_reply(max_frame) {
+            return Err(RemoteError::InvalidLimit {
+                key: REPLY_PART_BYTES_KEY,
+                value: part_bytes.to_string(),
+                reason: "exceeds what one frame carries",
+            });
+        }
+        let idle_ms: usize = positive(cascade, HELD_REPLY_IDLE_MS_KEY)?;
+        Ok(Self {
+            part_bytes,
+            held_bytes: positive(cascade, HELD_REPLY_BYTES_KEY)?,
+            idle: std::time::Duration::from_millis(u64::try_from(idle_ms).unwrap_or(u64::MAX)),
+        })
+    }
+}
+
+/// Why an answer could not be held or a part could not be read. Each names
+/// the declared bound or the token, so the phone's error says what to change.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PartError {
+    Full {
+        len: usize,
+        held: usize,
+        limit: usize,
+    },
+    Gone {
+        token: u32,
+    },
+    Offset {
+        token: u32,
+        offset: u64,
+        len: usize,
+    },
+}
+
+impl std::fmt::Display for PartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Full { len, held, limit } => write!(
+                f,
+                "held_reply_full: this answer is {len} bytes and this phone already has {held} held; {HELD_REPLY_BYTES_KEY} allows {limit} (Settings > Pairing)"
+            ),
+            Self::Gone { token } => write!(
+                f,
+                "held_reply_gone: no held answer {token}: it was read to its end, was idle past {HELD_REPLY_IDLE_MS_KEY}, or was never held for this connection"
+            ),
+            Self::Offset { token, offset, len } => write!(
+                f,
+                "held_reply_offset: offset {offset} is past the {len} bytes of held answer {token}"
+            ),
+        }
+    }
+}
+
+struct HeldReply {
+    body: Vec<u8>,
+    touched: std::time::Instant,
+}
+
+/// One connection's answers waiting to be read in parts. Dropped with the
+/// connection, so a phone that goes away leaves nothing held.
+struct Held {
+    limits: PartLimits,
+    /// Set once the phone said it reads split answers ([`SPLIT_ACCEPT_CMD`]).
+    /// Until then every answer goes whole, as to a phone built before splits,
+    /// which would drop the link on a frame kind it does not know.
+    accepted: std::sync::atomic::AtomicBool,
+    inner: Mutex<HeldInner>,
+}
+
+#[derive(Default)]
+struct HeldInner {
+    next: u32,
+    bytes: usize,
+    replies: HashMap<u32, HeldReply>,
+}
+
+impl HeldInner {
+    fn drop_idle(&mut self, idle: std::time::Duration) {
+        let now = std::time::Instant::now();
+        let mut freed = 0;
+        self.replies.retain(|_, reply| {
+            let keep = now.duration_since(reply.touched) < idle;
+            if !keep {
+                freed += reply.body.len();
+            }
+            keep
+        });
+        self.bytes -= freed;
+    }
+}
+
+impl Held {
+    fn new(limits: PartLimits) -> Self {
+        Self {
+            limits,
+            accepted: std::sync::atomic::AtomicBool::new(false),
+            inner: Mutex::default(),
+        }
+    }
+
+    fn accept(&self) {
+        self.accepted
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn accepted(&self) -> bool {
+        self.accepted.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn hold(&self, body: Vec<u8>) -> Result<u32, PartError> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.drop_idle(self.limits.idle);
+        if inner.bytes + body.len() > self.limits.held_bytes {
+            return Err(PartError::Full {
+                len: body.len(),
+                held: inner.bytes,
+                limit: self.limits.held_bytes,
+            });
+        }
+        let token = inner.next;
+        inner.next = inner.next.wrapping_add(1);
+        inner.bytes += body.len();
+        inner.replies.insert(
+            token,
+            HeldReply {
+                body,
+                touched: std::time::Instant::now(),
+            },
+        );
+        Ok(token)
+    }
+
+    /// The part of held answer `token` at `offset`; reading its last byte
+    /// lets the answer go.
+    fn part(&self, token: u32, offset: u64) -> Result<Vec<u8>, PartError> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.drop_idle(self.limits.idle);
+        let reply = inner
+            .replies
+            .get_mut(&token)
+            .ok_or(PartError::Gone { token })?;
+        let len = reply.body.len();
+        let start = usize::try_from(offset)
+            .ok()
+            .filter(|start| *start <= len)
+            .ok_or(PartError::Offset { token, offset, len })?;
+        let end = len.min(start.saturating_add(self.limits.part_bytes));
+        let part = reply.body[start..end].to_vec();
+        reply.touched = std::time::Instant::now();
+        if end == len {
+            inner.replies.remove(&token);
+            inner.bytes -= len;
+        }
+        Ok(part)
+    }
+
+    /// The frame that answers call `id` with `reply`: whole when it fits one
+    /// part, else held and announced as a split. Never refused for its size
+    /// alone; refused loudly only past the declared ceiling of held bytes. A
+    /// phone that has not accepted splits gets every answer whole, because a
+    /// split frame would end its link; one larger than a frame cannot reach it
+    /// at all, and is refused by name ([`NEEDS_SPLIT`]).
+    fn frame_for(&self, id: u32, reply: Reply, max_frame: usize) -> DesktopFrame {
+        if !self.accepted() {
+            let whole = match reply {
+                Reply::Json(value) => DesktopFrame::OkJson { id, value },
+                Reply::Raw(bytes) => DesktopFrame::OkRaw { id, bytes },
+            };
+            return match whole.encode_within(max_frame) {
+                Ok(_) => whole,
+                Err(e) => {
+                    log::warn!(
+                        "remote rpc: call id={id} needs a split this phone never accepted: {e}"
+                    );
+                    DesktopFrame::Error {
+                        id,
+                        message: format!("{NEEDS_SPLIT}: {e}. {NEEDS_SPLIT_WHY}"),
+                    }
+                }
+            };
+        }
+        let (kind, body) = match reply {
+            Reply::Json(value) => match serde_json::to_vec(&value) {
+                Ok(text) if text.len() > self.limits.part_bytes => (frames::SplitKind::Json, text),
+                Ok(_) => return DesktopFrame::OkJson { id, value },
+                Err(e) => {
+                    return DesktopFrame::Error {
+                        id,
+                        message: e.to_string(),
+                    }
+                }
+            },
+            Reply::Raw(bytes) if bytes.len() > self.limits.part_bytes => {
+                (frames::SplitKind::Raw, bytes)
+            }
+            Reply::Raw(bytes) => return DesktopFrame::OkRaw { id, bytes },
+        };
+        let sha256: String = Sha256::digest(&body)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let total_bytes = wide(body.len());
+        match self.hold(body) {
+            Ok(token) => DesktopFrame::OkSplit {
+                id,
+                split: frames::Split {
+                    token,
+                    kind,
+                    total_bytes,
+                    part_bytes: wide(self.limits.part_bytes),
+                    sha256,
+                },
+            },
+            Err(e) => {
+                log::warn!("remote rpc: call id={id} not held: {e}");
+                DesktopFrame::Error {
+                    id,
+                    message: e.to_string(),
+                }
+            }
+        }
+    }
+}
+
+/// The error an answer larger than one frame gets when the phone never said
+/// it reads split answers: a phone app built before splits.
+const NEEDS_SPLIT: &str = "reply_needs_split";
+/// What that phone is told, and the open question it rests on.
+const NEEDS_SPLIT_WHY: &str = "This phone app does not read answers sent in parts \
+     (it never called rpc_split_accept), so an answer this large cannot reach it: update the \
+     phone app. Whether a phone app older than the desktop is owed these answers is an open \
+     question for the developer (board sync: old-phone compatibility).";
+
+/// The call that reads one part of a held answer.
+const PART_CMD: &str = "rpc_part";
+
+/// The call a phone makes, first on a connection, to say it reads split
+/// answers. Answered with the part size; taken before any later call on the
+/// connection is read, so every answer after it may be split.
+const SPLIT_ACCEPT_CMD: &str = "rpc_split_accept";
+
+/// True for the calls that belong to the link itself rather than to a
+/// command: they read or shape only answers to calls the allowlist already
+/// let through, on the same connection, so no list can leave an answer
+/// unreadable.
+fn link_own(cmd: &str) -> bool {
+    cmd == PART_CMD || cmd == SPLIT_ACCEPT_CMD
+}
+
+/// `rpc_part { token, offset }`: one part of an answer this connection holds,
+/// as raw bytes. Reads nothing another connection holds.
+fn register_parts(table: &mut Table) {
+    table.add(PART_CMD, |args: Args, out: Outbound| async move {
+        let Args::Json(map) = args else {
+            return Err("`rpc_part` takes {token, offset}, not a raw body".to_owned());
+        };
+        let field = |key: &str| {
+            map.get(key).and_then(Value::as_u64).ok_or_else(|| {
+                format!("invalid args `{key}` for command `rpc_part`: not an unsigned integer")
+            })
+        };
+        let token = u32::try_from(field("token")?)
+            .map_err(|_| "invalid args `token` for command `rpc_part`: not a u32".to_owned())?;
+        out.held
+            .part(token, field("offset")?)
+            .map(Reply::Raw)
+            .map_err(|e| e.to_string())
+    });
+    // The flag itself is set by the serve loop as the call is read, so it
+    // holds for every call read after; this answers it.
+    table.add(SPLIT_ACCEPT_CMD, |_: Args, out: Outbound| async move {
+        out.held.accept();
+        Ok(Reply::Json(serde_json::json!({
+            "part_bytes": out.held.limits.part_bytes,
+            "max_frame": out.max_frame,
+        })))
+    });
+}
+
 /// Where a connection's frames wait for the phone. Pushing never waits, so a
 /// producer is never held by a phone that stopped reading: a full queue ends
 /// the connection instead.
@@ -108,6 +414,10 @@ pub(super) struct Outbound {
     /// That phone's enrolled id, read when the connection was admitted; `None`
     /// only for a phone unenrolled between its admission and that read.
     device: Option<String>,
+    /// Answers waiting to be read in parts, this connection's alone.
+    held: Arc<Held>,
+    /// The declared frame bound; no frame pushed here is larger.
+    max_frame: usize,
 }
 
 #[derive(Default)]
@@ -127,6 +437,8 @@ pub(super) enum PushError {
 impl Outbound {
     fn new(
         bound: usize,
+        max_frame: usize,
+        parts: PartLimits,
         phone: PhoneKey,
         device: Option<String>,
     ) -> (Self, mpsc::Receiver<Vec<u8>>) {
@@ -140,13 +452,27 @@ impl Outbound {
                 connection,
                 phone,
                 device,
+                held: Arc::new(Held::new(parts)),
+                max_frame,
             },
             queued,
         )
     }
 
+    /// The most bytes one raw answer should carry so it travels as one frame:
+    /// one part once the phone reads split answers, else one whole frame.
+    pub(super) fn reply_room(&self) -> usize {
+        if self.held.accepted() {
+            self.held.limits.part_bytes
+        } else {
+            frames::max_raw_reply(self.max_frame)
+        }
+    }
+
     pub(super) fn push(&self, frame: &DesktopFrame) -> Result<(), PushError> {
-        let bytes = frame.encode().map_err(PushError::Unframable)?;
+        let bytes = frame
+            .encode_within(self.max_frame)
+            .map_err(PushError::Unframable)?;
         match self.frames.try_send(bytes) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {
@@ -305,6 +631,8 @@ pub(super) struct Dispatcher {
     allow: Allowlist,
     arms: HashMap<&'static str, Arm>,
     limits: CallLimits,
+    parts: PartLimits,
+    max_frame: usize,
 }
 
 impl std::fmt::Debug for Dispatcher {
@@ -313,6 +641,8 @@ impl std::fmt::Debug for Dispatcher {
             .field("allow", &self.allow)
             .field("arms", &self.arms.len())
             .field("limits", &self.limits)
+            .field("parts", &self.parts)
+            .field("max_frame", &self.max_frame)
             .finish()
     }
 }
@@ -324,8 +654,11 @@ impl Dispatcher {
     ) -> Result<Self, RemoteError> {
         let allow = Allowlist::declared(cascade)?;
         let limits = CallLimits::declared(cascade)?;
+        let max_frame = super::server::declared_max_frame(cascade)?;
+        let parts = PartLimits::declared(cascade, max_frame)?;
         let session_limits = SessionLimits::declared(cascade)?;
         let mut table = Table::default();
+        register_parts(&mut table);
         channel::register(&mut table, app);
         cmd_fs::register(&mut table, app);
         cmd_git::register(&mut table, app);
@@ -338,11 +671,13 @@ impl Dispatcher {
             allow,
             arms: table.arms,
             limits,
+            parts,
+            max_frame,
         })
     }
 
     async fn dispatch(&self, cmd: &str, args: Args, out: Outbound) -> Result<Reply, String> {
-        if !self.allow.admits(cmd) {
+        if !link_own(cmd) && !self.allow.admits(cmd) {
             return Err(format!("{cmd:?} is not declared in {COMMANDS_PLACE}"));
         }
         let Some(arm) = self.arms.get(cmd) else {
@@ -434,6 +769,8 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
     let device = revocation.device();
     let (out, mut queued) = Outbound::new(
         rpc.limits.outbound_frames,
+        rpc.max_frame,
+        rpc.parts,
         revocation.phone(),
         device.as_ref().map(|(id, _)| id.clone()),
     );
@@ -495,13 +832,18 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
             Incoming::Closed => break LastWord::Finish,
             Incoming::Gone => break LastWord::Quiet,
         };
-        let call = match PhoneFrame::decode(&bytes) {
+        let call = match PhoneFrame::decode_within(&bytes, rpc.max_frame) {
             Ok(call) => call,
             Err(e) => {
                 log::debug!("remote rpc: refused a frame: {e}");
                 break LastWord::Close(CLOSE_INVALID_FRAME);
             }
         };
+        // Taken as the call is read, before any later one: calls run side by
+        // side, and an answer to the next call may already be a split.
+        if matches!(&call, PhoneFrame::Call { cmd, .. } if cmd == SPLIT_ACCEPT_CMD) {
+            out.held.accept();
+        }
         let (before, over) = writes.place(&call).unzip();
         let (rpc, out) = (rpc.clone(), out.clone());
         calls.spawn(async move {
@@ -529,11 +871,11 @@ enum Step {
     Received(Incoming),
 }
 
-/// A reply too large to frame still reaches the phone, as ERR on its call id.
+/// A reply larger than one part is held and read by the phone in parts; one
+/// that still cannot be framed reaches the phone as ERR on its call id.
 fn answer(out: &Outbound, id: u32, outcome: Result<Reply, String>) {
     let frame = match outcome {
-        Ok(Reply::Json(value)) => DesktopFrame::OkJson { id, value },
-        Ok(Reply::Raw(bytes)) => DesktopFrame::OkRaw { id, bytes },
+        Ok(reply) => out.held.frame_for(id, reply, out.max_frame),
         Err(message) => DesktopFrame::Error { id, message },
     };
     let Err(PushError::Unframable(e)) = out.push(&frame) else {
@@ -559,6 +901,7 @@ mod tests {
 
     use hylla_config::{Cascade, Layer};
     use hylla_remote_link::handshake::StaticKeypair;
+    use sha2::Digest as _;
 
     use super::frames::{DesktopFrame, PhoneFrame};
     use super::{
@@ -588,6 +931,23 @@ mod tests {
     /// Long enough that a test's own pauses never move control by accident;
     /// a test about the switch declares its own.
     const HOLD_MS: &str = "5000";
+    /// The shipped part size, so the split tests measure what ships.
+    const PART_BYTES: &str = "262144";
+    /// Room for the largest answer the split tests send, ten frames.
+    const HELD_BYTES: &str = "67108864";
+
+    /// The shipped frame bound, as the fixture declares it.
+    const MAX_FRAME_BYTES: &str = "4194304";
+
+    /// The declared frame bound, as a unit outside a served link sees it.
+    pub(super) fn max_frame() -> usize {
+        super::super::server::declared_max_frame(&declaration(None)).expect("a declared bound")
+    }
+
+    /// The declared part bounds, as a unit outside a served link sees them.
+    pub(super) fn parts() -> super::PartLimits {
+        super::PartLimits::declared(&declaration(None), max_frame()).expect("declared parts")
+    }
 
     fn declaration(commands: Option<&str>) -> Cascade {
         declared_with(commands, &BOUNDS)
@@ -625,6 +985,10 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
                 ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "50"),
+                ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", MAX_FRAME_BYTES),
+                ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", PART_BYTES),
+                ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", HELD_BYTES),
+                ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "60000"),
             ]
             .into_iter()
             .chain(bounds.iter().copied())
@@ -897,6 +1261,8 @@ mod tests {
             allow,
             arms: table.arms,
             limits,
+            parts: parts(),
+            max_frame: max_frame(),
         };
         (rpc, gates)
     }
@@ -936,8 +1302,13 @@ mod tests {
             OriginAllowList::new(Vec::new()),
             limits,
             admission,
-            buckets,
-            keystrokes,
+            super::super::server::Framing {
+                // The link's bound is the dispatcher's, as one declaration
+                // gives both in a served link.
+                max_frame: rpc.max_frame,
+                buckets,
+                keystrokes,
+            },
             Arc::new(rpc),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1031,6 +1402,458 @@ mod tests {
         );
     }
 
+    /// `sized {bytes, raw}` answers exactly `bytes` bytes, JSON text or raw;
+    /// `tick {count, every_ms}` streams `count` channel frames while other
+    /// calls run, as a terminal's output does. Parts are read with the
+    /// production `rpc_part`.
+    fn sized(outbound_frames: usize, parts: super::PartLimits) -> Dispatcher {
+        let mut table = Table::default();
+        super::register_parts(&mut table);
+        table.add("sized", |args: super::Args, _| async move {
+            let super::Args::Json(map) = args else {
+                return Err("json args".to_owned());
+            };
+            let n = usize::try_from(map["bytes"].as_u64().expect("bytes")).expect("fits");
+            Ok(if map["raw"].as_bool().expect("raw") {
+                Reply::Raw(pattern(n))
+            } else {
+                // A JSON string `n` bytes long once printed: its quotes and
+                // `n - 2` letters.
+                Reply::Json(serde_json::Value::String(
+                    pattern(n - 2)
+                        .iter()
+                        .map(|b| char::from(b'a' + b % 26))
+                        .collect(),
+                ))
+            })
+        });
+        table.add("tick", |args: super::Args, out: Outbound| async move {
+            let super::Args::Json(map) = args else {
+                return Err("json args".to_owned());
+            };
+            let count = map["count"].as_u64().expect("count");
+            let every = Duration::from_millis(map["every_ms"].as_u64().expect("every_ms"));
+            tokio::spawn(async move {
+                for index in 0..count {
+                    let frame = DesktopFrame::ChJson {
+                        channel: 9,
+                        index: u32::try_from(index).expect("small"),
+                        payload: serde_json::json!(index),
+                    };
+                    if out.push(&frame).is_err() {
+                        return;
+                    }
+                    tokio::time::sleep(every).await;
+                }
+            });
+            Ok(Reply::Json(serde_json::json!("ticking")))
+        });
+        // An answer's parts pushed all at once, as a desktop that split by
+        // pushing would: the control the pulled split is measured against.
+        let part_bytes = parts.part_bytes;
+        table.add(
+            "push_all",
+            move |args: super::Args, out: Outbound| async move {
+                let super::Args::Json(map) = args else {
+                    return Err("json args".to_owned());
+                };
+                let count = map["parts"].as_u64().expect("parts");
+                for index in 0..count {
+                    let frame = DesktopFrame::ChRaw {
+                        channel: 9,
+                        index: u32::try_from(index).expect("small"),
+                        bytes: pattern(part_bytes),
+                    };
+                    if out.push(&frame).is_err() {
+                        break;
+                    }
+                }
+                Ok(Reply::Json(serde_json::json!("pushed")))
+            },
+        );
+        Dispatcher {
+            allow: super::Allowlist {
+                exact: ["sized", "tick", "push_all"].map(str::to_owned).into(),
+                prefixes: Vec::new(),
+            },
+            arms: table.arms,
+            limits: CallLimits {
+                outbound_frames,
+                concurrent_calls: 8,
+            },
+            parts,
+            max_frame: max_frame(),
+        }
+    }
+
+    /// Bytes no two offsets of which a misplaced part could pass for.
+    fn pattern(n: usize) -> Vec<u8> {
+        (0..n)
+            .map(|i| u8::try_from((i * 7 + i / 251) % 251).expect("fits"))
+            .collect()
+    }
+
+    /// The phone's side of a split answer, as `rpcClient.ts` does it: every
+    /// part asked for in turn, the whole checked against its length and
+    /// SHA-256. Channel frames arriving meanwhile are kept in order.
+    struct Puller {
+        ws: Ws,
+        next_id: u32,
+        ticks: Vec<u32>,
+        parts: usize,
+    }
+
+    impl Puller {
+        async fn frame(&mut self) -> Result<DesktopFrame, String> {
+            loop {
+                match next(&mut self.ws).await {
+                    Answer::Frame(DesktopFrame::ChJson { index, .. }) => self.ticks.push(index),
+                    Answer::Frame(DesktopFrame::ChRaw { .. }) => {}
+                    Answer::Frame(frame) => return Ok(frame),
+                    other => return Err(format!("{other:?}")),
+                }
+            }
+        }
+
+        async fn ask(
+            &mut self,
+            cmd: &str,
+            args: serde_json::Value,
+        ) -> Result<DesktopFrame, String> {
+            self.next_id += 1;
+            let id = self.next_id;
+            send(
+                &mut self.ws,
+                PhoneFrame::Call {
+                    id,
+                    cmd: cmd.to_owned(),
+                    args: args.as_object().cloned().expect("an object"),
+                },
+            )
+            .await;
+            let frame = self.frame().await?;
+            let answered = match &frame {
+                DesktopFrame::OkJson { id: got, .. }
+                | DesktopFrame::OkRaw { id: got, .. }
+                | DesktopFrame::Error { id: got, .. }
+                | DesktopFrame::OkSplit { id: got, .. } => *got,
+                other => return Err(format!("not an answer: {other:?}")),
+            };
+            assert_eq!(answered, id, "answers arrive for the call asked");
+            Ok(frame)
+        }
+
+        /// The whole answer's bytes: JSON text as printed, or raw bytes.
+        async fn whole(&mut self, cmd: &str, args: serde_json::Value) -> Result<Vec<u8>, String> {
+            match self.ask(cmd, args).await? {
+                DesktopFrame::OkJson { value, .. } => Ok(serde_json::to_vec(&value).expect("json")),
+                DesktopFrame::OkRaw { bytes, .. } => Ok(bytes),
+                DesktopFrame::Error { message, .. } => Err(message),
+                DesktopFrame::OkSplit { split, .. } => {
+                    let mut body = Vec::new();
+                    while (body.len() as u64) < split.total_bytes {
+                        let part = self
+                            .ask(
+                                "rpc_part",
+                                serde_json::json!({"token": split.token, "offset": body.len()}),
+                            )
+                            .await?;
+                        let DesktopFrame::OkRaw { bytes, .. } = part else {
+                            return Err(format!("a part is raw: {part:?}"));
+                        };
+                        assert!(
+                            bytes.len() as u64 <= split.part_bytes && !bytes.is_empty(),
+                            "{} bytes in one part",
+                            bytes.len()
+                        );
+                        body.extend_from_slice(&bytes);
+                        self.parts += 1;
+                    }
+                    let sha: String = super::Sha256::digest(&body)
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    if body.len() as u64 != split.total_bytes || sha != split.sha256 {
+                        return Err("the parts do not make the answer".to_owned());
+                    }
+                    Ok(body)
+                }
+                other => Err(format!("{other:?}")),
+            }
+        }
+    }
+
+    /// A phone that, as the phone's client does, first says it reads splits.
+    async fn puller(rpc: Dispatcher) -> (Bare, Puller) {
+        let (bare, mut phone) = puller_before_splits(rpc).await;
+        let accepted = phone
+            .ask("rpc_split_accept", serde_json::json!({}))
+            .await
+            .expect("an answer");
+        assert!(
+            matches!(&accepted, DesktopFrame::OkJson { value, .. } if value["part_bytes"].is_u64()),
+            "{accepted:?}"
+        );
+        (bare, phone)
+    }
+
+    /// A phone built before splits: it never says it reads them.
+    async fn puller_before_splits(rpc: Dispatcher) -> (Bare, Puller) {
+        let bare = serve_bare(rpc).await;
+        let ws = bare.phone().await;
+        (
+            bare,
+            Puller {
+                ws,
+                next_id: 0,
+                ticks: Vec::new(),
+                parts: 0,
+            },
+        )
+    }
+
+    /// The frame bound is the declared one, not a compiled number: on a link
+    /// declaring a smaller frame, an answer one byte past it is refused as too
+    /// large for a phone that reads no splits, and the frame just inside it
+    /// arrives whole; a phone that reads splits gets the larger one in parts.
+    #[tokio::test]
+    async fn a_declared_frame_bound_is_the_one_the_link_answers_by() {
+        let declared = 300_000;
+        let small = super::PartLimits {
+            part_bytes: 65_536,
+            ..parts()
+        };
+        let link = || Dispatcher {
+            max_frame: declared,
+            ..sized(64, small)
+        };
+        let room = super::frames::max_raw_reply(declared);
+        let (_bare, mut old) = puller_before_splits(link()).await;
+        let fits = old
+            .ask("sized", serde_json::json!({"bytes": room, "raw": true}))
+            .await
+            .expect("an answer");
+        let over = old
+            .ask("sized", serde_json::json!({"bytes": room + 1, "raw": true}))
+            .await
+            .expect("an answer");
+        assert!(
+            matches!(&fits, DesktopFrame::OkRaw { bytes, .. } if bytes.len() == room),
+            "{fits:?}"
+        );
+        assert!(
+            matches!(&over, DesktopFrame::Error { message, .. }
+                if message.starts_with(super::NEEDS_SPLIT) && message.contains(&declared.to_string())),
+            "{over:?}"
+        );
+        let (_bare, mut new) = puller(link()).await;
+        assert_eq!(
+            new.whole("sized", serde_json::json!({"bytes": room + 1, "raw": true}))
+                .await,
+            Ok(pattern(room + 1))
+        );
+    }
+
+    /// A phone that never said it reads splits is answered whole up to one
+    /// frame, refused by name past it, and never sent a frame kind it does not
+    /// know, so an older phone keeps its link. The same answers to a phone
+    /// that accepted come split.
+    #[tokio::test]
+    async fn a_phone_that_never_accepted_splits_gets_whole_answers_and_no_split_frame() {
+        let max = max_frame();
+        let part = parts().part_bytes;
+        let (_bare, mut old) = puller_before_splits(sized(64, parts())).await;
+        let under = old
+            .ask("sized", serde_json::json!({"bytes": part + 1, "raw": true}))
+            .await
+            .expect("an answer");
+        let over = old
+            .ask("sized", serde_json::json!({"bytes": max, "raw": true}))
+            .await
+            .expect("an answer");
+        assert!(
+            matches!(&under, DesktopFrame::OkRaw { bytes, .. } if bytes.len() == part + 1),
+            "one frame's worth goes whole: {under:?}"
+        );
+        assert!(
+            matches!(&over, DesktopFrame::Error { message, .. }
+                if message.starts_with(super::NEEDS_SPLIT)
+                    && message.contains("update the phone app")
+                    && message.contains("open question")),
+            "past one frame it is refused by name, naming the fix and the open question: {over:?}"
+        );
+        let (_bare, mut new) = puller(sized(64, parts())).await;
+        let split = new
+            .ask("sized", serde_json::json!({"bytes": part + 1, "raw": true}))
+            .await
+            .expect("an answer");
+        assert!(matches!(split, DesktopFrame::OkSplit { .. }), "{split:?}");
+    }
+
+    /// Every answer arrives whole and byte-identical, however large: at and
+    /// around the part size, the frame bound and well past it, JSON and raw
+    /// alike. None is refused for its size, none ends the link.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_of_any_size_arrives_whole_in_parts_and_never_closes_the_link() {
+        #[expect(non_snake_case, reason = "reads as the bound it is")]
+        let MAX_FRAME = max_frame();
+        let part = parts().part_bytes;
+        let (_bare, mut phone) = puller(sized(64, parts())).await;
+        let mut measured = Vec::new();
+        for bytes in [
+            part - 1,
+            part,
+            part + 1,
+            MAX_FRAME - 1,
+            MAX_FRAME,
+            MAX_FRAME + 1,
+            2 * MAX_FRAME,
+            10 * MAX_FRAME,
+        ] {
+            for raw in [false, true] {
+                let want = if raw {
+                    pattern(bytes)
+                } else {
+                    let text: String = pattern(bytes - 2)
+                        .iter()
+                        .map(|b| char::from(b'a' + b % 26))
+                        .collect();
+                    serde_json::to_vec(&text).expect("json")
+                };
+                phone.parts = 0;
+                let started = std::time::Instant::now();
+                let got = phone
+                    .whole("sized", serde_json::json!({"bytes": bytes, "raw": raw}))
+                    .await
+                    .unwrap_or_else(|e| panic!("{bytes} bytes (raw {raw}): {e}"));
+                assert!(
+                    got == want,
+                    "{bytes} bytes (raw {raw}) arrive byte-identical"
+                );
+                measured.push(format!(
+                    "{bytes:>9} B {kind}: {parts:>3} parts in {ms} ms",
+                    kind = if raw { "raw " } else { "json" },
+                    parts = phone.parts,
+                    ms = started.elapsed().as_millis()
+                ));
+            }
+        }
+        println!(
+            "split measurements (part {part} B, frame {MAX_FRAME} B):\n{}",
+            measured.join("\n")
+        );
+        // The link is still up: a small answer after the largest.
+        assert_eq!(
+            phone
+                .whole("sized", serde_json::json!({"bytes": 10, "raw": true}))
+                .await,
+            Ok(pattern(10))
+        );
+    }
+
+    /// While a ten-frame answer drains, a stream keeps flowing in order on
+    /// the same link and the outbound queue never fills: the desktop queues
+    /// one part at a time, only when the phone asks for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stream_keeps_flowing_while_a_large_answer_drains_and_the_queue_never_fills() {
+        #[expect(non_snake_case, reason = "reads as the bound it is")]
+        let MAX_FRAME = max_frame();
+        crate::modules::remote::log_capture::install();
+        // A queue far smaller than the answer's 160 parts: pushing them all
+        // at once would close the link with 4005. Room for a stream frame
+        // every 20 ms while one part is on the wire, with a wide margin for
+        // a loaded test machine.
+        let (_bare, mut phone) = puller(sized(32, parts())).await;
+        const TICKS: u64 = 100;
+        let ticking = phone
+            .ask("tick", serde_json::json!({"count": TICKS, "every_ms": 20}))
+            .await
+            .expect("tick");
+        assert!(matches!(ticking, DesktopFrame::OkJson { .. }));
+        let bytes = 10 * MAX_FRAME;
+        let got = phone
+            .whole("sized", serde_json::json!({"bytes": bytes, "raw": true}))
+            .await
+            .expect("the large answer");
+        assert!(got == pattern(bytes));
+        let during = phone.ticks.len();
+        while phone.ticks.len() < usize::try_from(TICKS).expect("fits") {
+            phone
+                .frame()
+                .await
+                .map(|_| ())
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let full = crate::modules::remote::log_capture::take()
+            .iter()
+            .any(|line| line.contains("outbound_full"));
+        assert_eq!(
+            (phone.ticks.clone(), full, during > 0,),
+            (
+                (0..u32::try_from(TICKS).expect("fits")).collect::<Vec<_>>(),
+                false,
+                true
+            ),
+            "every tick, in order, some of them between parts; no close"
+        );
+    }
+
+    /// The control: the same answer's parts pushed all at once fill the same
+    /// queue and close the link, which is why the split is pulled.
+    #[tokio::test]
+    async fn the_same_parts_pushed_at_once_fill_the_queue_and_close_the_link() {
+        let (_bare, mut phone) = puller(sized(32, parts())).await;
+        let pushed = phone
+            .ask("push_all", serde_json::json!({"parts": 160}))
+            .await;
+        assert_eq!(
+            pushed,
+            Err(format!(
+                "{:?}",
+                Answer::Closed(4005, "outbound_full".to_owned())
+            ))
+        );
+    }
+
+    /// Past the declared ceiling of held bytes an answer is refused by name,
+    /// never cut short, and the link stays up; a part of an answer that is not
+    /// held, or at an offset past its end, is refused by name too.
+    #[tokio::test]
+    async fn an_answer_past_the_held_ceiling_is_refused_by_name_and_the_link_stays_up() {
+        let small = super::PartLimits {
+            held_bytes: 1024 * 1024,
+            ..parts()
+        };
+        let (_bare, mut phone) = puller(sized(64, small)).await;
+        let refused = phone
+            .whole(
+                "sized",
+                serde_json::json!({"bytes": 2 * 1024 * 1024, "raw": true}),
+            )
+            .await;
+        assert!(
+            matches!(&refused, Err(m) if m.starts_with("held_reply_full") && m.contains(super::HELD_REPLY_BYTES_KEY)),
+            "{refused:?}"
+        );
+        let gone = phone
+            .whole("rpc_part", serde_json::json!({"token": 99, "offset": 0}))
+            .await;
+        assert!(
+            matches!(&gone, Err(m) if m.starts_with("held_reply_gone")),
+            "{gone:?}"
+        );
+        assert_eq!(
+            phone
+                .whole(
+                    "sized",
+                    serde_json::json!({"bytes": 512 * 1024, "raw": true})
+                )
+                .await,
+            Ok(pattern(512 * 1024)),
+            "under the ceiling it still arrives"
+        );
+    }
+
     /// A `pty_write` arm that records what it writes, per pty, and holds any
     /// write whose body is `slow` until the gate opens.
     fn recording_writes() -> (Dispatcher, Arc<Gates>, Arc<std::sync::Mutex<Vec<String>>>) {
@@ -1068,6 +1891,8 @@ mod tests {
                 outbound_frames: 16,
                 concurrent_calls: 16,
             },
+            parts: parts(),
+            max_frame: max_frame(),
         };
         (rpc, gates, written)
     }

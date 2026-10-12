@@ -14,7 +14,6 @@ use hylla_remote_link::record::{Inbound, RecordBuckets, RecordCodec};
 use tokio::time::Instant;
 
 use super::auth::AUTH_TIMEOUT;
-use super::server::MAX_WRITE_BUFFER;
 
 const BARE_NORMAL: u16 = 1000;
 
@@ -39,26 +38,34 @@ pub(super) struct SealedSocket {
     keystrokes: KeystrokePolicy,
     echo: EchoPacer,
     saw_bare_close: bool,
+    max_frame: usize,
 }
 
 impl SealedSocket {
-    /// Both ends bound one reassembled frame by `MAX_WRITE_BUFFER`, so the
-    /// largest frame the desktop may send is also the largest it accepts;
-    /// `buckets` is the declared padding and `keystrokes` the declared pacing,
-    /// both of which ADMIT carries to the phone.
+    /// Both ends bound one reassembled frame by the declared `max_frame`, so
+    /// the largest frame the desktop may send is also the largest it accepts;
+    /// `buckets` is the declared padding and `keystrokes` the declared pacing.
+    /// ADMIT carries all three to the phone.
     pub(super) fn new(
         socket: WebSocket,
         session: Session,
+        max_frame: usize,
         buckets: RecordBuckets,
         keystrokes: KeystrokePolicy,
     ) -> Self {
         Self {
             socket,
-            codec: RecordCodec::new(session, MAX_WRITE_BUFFER, buckets),
+            codec: RecordCodec::new(session, max_frame, buckets),
             echo: EchoPacer::new(&keystrokes),
             keystrokes,
             saw_bare_close: false,
+            max_frame,
         }
+    }
+
+    /// The largest app frame this link carries.
+    pub(super) fn max_frame(&self) -> usize {
+        self.max_frame
     }
 
     /// The first record after admission: tells the phone it was admitted and declares this

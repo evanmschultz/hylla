@@ -30,6 +30,7 @@ import type {
   BoardSearchAnswer,
   BoardSearchRequest,
   BoardSearchSettings,
+  BoardSyncDecl,
   BoardTagRequest,
   CardAnswerOutcome,
   CardChangeOutcome,
@@ -54,9 +55,12 @@ import type {
   IngestRequest,
   IngestSummary,
   IngestTypeDefaultRequest,
+  KanbanArchivedPage,
   KanbanAttachment,
   KanbanBoard,
+  KanbanBoardChanges,
   KanbanBoardMark,
+  KanbanBoardSinceRequest,
   KanbanCardRead,
   KanbanCardVersion,
   KanbanColumn,
@@ -162,6 +166,24 @@ function parseBoardSearchAnswer(raw: unknown): BoardSearchAnswer {
   expectList("the board search's cards", answer?.cards);
   expectList("the board search's modes", answer?.modes);
   return raw as BoardSearchAnswer;
+}
+
+/**
+ * `board.sync` must carry both of its counts as whole numbers above 0. An
+ * answer without them (an IPC bridge answering `null` for a command it does
+ * not know) is a typed `decode` error the board views report, never a
+ * TypeError thrown inside a timer.
+ */
+function parseBoardSyncDecl(raw: unknown): BoardSyncDecl {
+  const decl = raw as Partial<BoardSyncDecl> | null;
+  const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) > 0;
+  if (!count(decl?.mark_poll_ms) || !count(decl?.archived_page_bytes)) {
+    throw new HyllaClientError(
+      "decode",
+      `board.sync came back as ${JSON.stringify(raw) ?? String(raw)}, not {mark_poll_ms, archived_page_bytes} above 0`,
+    );
+  }
+  return raw as BoardSyncDecl;
 }
 
 /**
@@ -726,6 +748,18 @@ export interface HyllaClient {
    * board. The id of anything that is not a card is refused.
    */
   kanbanCard(cardId: string): Promise<KanbanCardRead>;
+  /**
+   * What changed on the board after the reader's `since`: the light list
+   * (threads' texts left for {@link kanbanCard}), then only changes. An
+   * answer with `since` 0 is the whole board, and replaces what was held.
+   */
+  kanbanBoardSince(
+    request: KanbanBoardSinceRequest,
+  ): Promise<KanbanBoardChanges>;
+  /** One page of the Archived lane, read only when the lane is opened. */
+  kanbanArchived(cursor: string | null): Promise<KanbanArchivedPage>;
+  /** How a board view keeps up, as the desktop's `board.sync` declares it. */
+  boardSyncSettings(): Promise<BoardSyncDecl>;
   /**
    * The one board search the MCP runs too: words matched by keyword, or by
    * meaning while board embeddings are on, over every card's text and its
@@ -1476,6 +1510,32 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_kanban_card", { cardId })
       : httpRequest(t.baseUrl, "/kanban_card", { query: { id: cardId } });
+  }
+
+  async kanbanBoardSince(
+    request: KanbanBoardSinceRequest,
+  ): Promise<KanbanBoardChanges> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_board_since", { request })
+      : httpRequest(t.baseUrl, "/kanban_board_since", { body: request });
+  }
+
+  async kanbanArchived(cursor: string | null): Promise<KanbanArchivedPage> {
+    const t = this.transport;
+    const request = { cursor };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_archived", { request })
+      : httpRequest(t.baseUrl, "/kanban_archived", { body: request });
+  }
+
+  async boardSyncSettings(): Promise<BoardSyncDecl> {
+    const t = this.transport;
+    return parseBoardSyncDecl(
+      await (t.kind === "tauri"
+        ? tauriInvoke<unknown>("hylla_board_sync_settings")
+        : httpRequest<unknown>(t.baseUrl, "/board_sync_settings")),
+    );
   }
 
   // A refusal carries the desktop's words as the message and its typed kind

@@ -494,6 +494,51 @@ pub async fn hylla_kanban_board_mark(
         .map_err(|e| e.to_string())
 }
 
+/// The Tauri leg of the devserver's `POST /kanban_board_since`: what changed
+/// on the board after the reader's `since`, thread texts left for
+/// [`hylla_kanban_card`]. The one board read every board view keeps up by.
+#[tauri::command]
+pub async fn hylla_kanban_board_since(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::KanbanBoardSinceRequest,
+) -> Result<hylla_fe_api::KanbanBoardChanges, String> {
+    hylla_fe_api::board_sync::kanban_board_since(
+        state.work(),
+        state.settings(),
+        Some(state.card_answer().developer()),
+        &request,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /kanban_archived`: one page of the
+/// Archived lane, read only when the lane is opened.
+#[tauri::command]
+pub async fn hylla_kanban_archived(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::KanbanArchivedRequest,
+) -> Result<hylla_fe_api::KanbanArchivedPage, String> {
+    hylla_fe_api::board_sync::kanban_archived(
+        state.work(),
+        state.settings(),
+        request.cursor.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `GET /board_sync_settings`: how a board
+/// view keeps up, as `board.sync` declares it.
+#[tauri::command]
+pub async fn hylla_board_sync_settings(
+    state: State<'_, HyllaState>,
+) -> Result<hylla_fe_api::BoardSyncDecl, String> {
+    hylla_fe_api::board_sync::board_sync_decl(state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /board_search`: the one board search
 /// the MCP and the devserver run too, under the declared `board.search`
 /// setting. The phone reaches it through the same command. A refusal carries

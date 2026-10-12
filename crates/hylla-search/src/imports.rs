@@ -172,7 +172,8 @@ fn endpoint_pin(caller: Option<SnapshotPredicate>, edge: &Edge) -> Option<Snapsh
             SnapshotPredicate::Before(_)
             | SnapshotPredicate::AtOrBefore(_)
             | SnapshotPredicate::After(_)
-            | SnapshotPredicate::AtOrAfter(_),
+            | SnapshotPredicate::AtOrAfter(_)
+            | SnapshotPredicate::ClosedAfter(_),
         ) => Some(SnapshotPredicate::at(edge.version.version_start)),
     }
 }
@@ -806,6 +807,27 @@ mod tests {
                 .items
                 .is_empty(),
             "the band-2 edge did not open before band 2, so its name answers nothing here"
+        );
+
+        // A range over closes, not opens: only the band-1 edge closed after
+        // band 1, and its hit still carries the importer as it stood then.
+        let closed_after_c1 = Some(SnapshotPredicate::ClosedAfter(c1));
+        assert_eq!(
+            spelling(
+                &imports_find(&storage, Some(&scope), "glamour", closed_after_c1)
+                    .await
+                    .expect("imports_find ClosedAfter band-1 name")
+            ),
+            vec![("early.rs".to_string(), "file.Source".to_string())],
+            "the band-1 edge closed at band 2 and hydrates at its own start"
+        );
+        assert!(
+            imports_find(&storage, Some(&scope), "glamour2", closed_after_c1)
+                .await
+                .expect("imports_find ClosedAfter band-2 name")
+                .items
+                .is_empty(),
+            "the band-2 edge is still open, so no close names it"
         );
     }
 

@@ -2397,12 +2397,19 @@ export function KanbanCardDetail({
   boardError = null,
   loadFailed = null,
   feedFailed = null,
+  writesOff = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
   person = null,
   recipientsDefault = NO_NAMES,
   barEnd,
 }: {
+  /**
+   * Why no change can be made now (the computer cannot be reached); null
+   * when changes can be made. Said in the reply box's place, and every
+   * change on the card is switched off, never left to fail on a press.
+   */
+  writesOff?: string | null;
   card: DetailCard | null;
   gone?: boolean;
   /** What the view offers, at the end of the card's one bar (DL-607). */
@@ -2437,6 +2444,7 @@ export function KanbanCardDetail({
   const statusRef = useRef<HTMLParagraphElement>(null);
   const titleId = useId();
   const detailsId = useId();
+  const writesOffId = useId();
   // Keyed by card: a message belongs to the card it was sent from.
   const [saved, setSaved] = useState<{ cardId: string; text: string } | null>(
     null,
@@ -2746,6 +2754,9 @@ export function KanbanCardDetail({
   // pinned box, which starts folded (DL-605 item 3). Once per card shown: a
   // re-read of the same card leaves focus where the reader put it.
   const focusedFor = useRef<string | null>(null);
+  // The board list is light: a card opened from it shows its thread once the
+  // card's own read lands, and a named question is in that thread.
+  const threadHeld = card?.thread_held !== false;
   // biome-ignore lint/correctness/useExhaustiveDependencies: lands once per card; `focusQuestionId` is read as it was then.
   useEffect(() => {
     if (panel === null || cardId === null) {
@@ -2753,6 +2764,11 @@ export function KanbanCardDetail({
       return;
     }
     if (focusedFor.current === cardId) return;
+    if (focusQuestionId !== null && !threadHeld) {
+      // On the card meanwhile; on the question once its thread is here.
+      panel.focus({ preventScroll: true });
+      return;
+    }
     focusedFor.current = cardId;
     if (
       focusQuestionId !== null &&
@@ -2761,7 +2777,7 @@ export function KanbanCardDetail({
       return;
     }
     panel.focus({ preventScroll: true });
-  }, [panel, cardId]);
+  }, [panel, cardId, threadHeld]);
 
   if (card === null) return null;
   const title = isBoardCard(card) ? card.title : card.step_key;
@@ -2923,18 +2939,26 @@ export function KanbanCardDetail({
                   data-card-actions=""
                   className="flex min-h-11 shrink-0 items-center justify-end gap-2"
                 >
-                  <CardActions
-                    key={shownCard.id}
-                    card={shownCard}
-                    columns={columns}
-                    client={client}
-                    onMoved={afterMove}
-                    onArchived={onArchived}
-                    onDeleted={onDeleted}
-                    onTakingOff={setTakingOff}
-                    onFailed={setActionFailure}
-                    onWorking={setActionUnderway}
-                  />
+                  <fieldset
+                    disabled={writesOff !== null}
+                    aria-describedby={
+                      writesOff === null ? undefined : writesOffId
+                    }
+                    className="contents"
+                  >
+                    <CardActions
+                      key={shownCard.id}
+                      card={shownCard}
+                      columns={columns}
+                      client={client}
+                      onMoved={afterMove}
+                      onArchived={onArchived}
+                      onDeleted={onDeleted}
+                      onTakingOff={setTakingOff}
+                      onFailed={setActionFailure}
+                      onWorking={setActionUnderway}
+                    />
+                  </fieldset>
                 </div>
               )}
             </div>
@@ -3092,87 +3116,105 @@ export function KanbanCardDetail({
               comments (DL-559 item 3). A question is not a comment, so
               "Comments (n)" counts the comments alone, and with none the
               heading is not drawn. */}
-          {card.questions.length > 0 && (
-            <ul
-              data-testid="kanban-questions"
-              aria-label={
-                card.questions.length === 1 ? "Question" : "Questions"
-              }
-              className="flex flex-col gap-3"
+          {/* The board list carries no thread texts (the phone holds the
+              light list only); the thread is read when the card opens, and
+              until it arrives nothing blank stands in for it. */}
+          {card.thread_held === false ? (
+            <p
+              role="status"
+              data-testid="kanban-thread-loading"
+              className="text-muted-foreground"
             >
-              {card.questions.map((q, i) => (
-                <QuestionItem
-                  key={q.id}
-                  cardId={card.id}
-                  cardWords={cardWords}
-                  cardTitleId={titleId}
-                  question={q}
-                  index={i}
-                  questions={card.questions}
-                  linked={q.id === focusQuestionId}
-                  sent={sent[q.id] ?? null}
-                  replying={q.id === replyTo?.id}
-                  onReply={() => pick(q.id)}
-                  respond={respond}
-                />
-              ))}
-            </ul>
-          )}
-          {card.comments.length > 0 && (
-            <Section
-              key={`${card.id}\ncomments`}
-              title={`Comments (${card.comments.length})`}
-              what="comments"
-              startsFolded={startsFolded(openOn, "comment")}
-            >
-              <ul data-testid="kanban-thread" className="flex flex-col gap-3">
-                {card.comments.map((e) => (
-                  <Entry
-                    key={e.id}
-                    entry={e}
-                    kind="comment"
-                    under={SECTION_LEVEL}
-                    fresh={arriving.fresh.has(e.id)}
-                    linked={e.id === focusQuestionId}
-                    startsFolded={
-                      e.id !== focusQuestionId &&
-                      (openOn?.folds.has(e.id) ?? false)
-                    }
-                    respond={respond(e)}
-                  />
-                ))}
-              </ul>
-            </Section>
-          )}
-          {/* No box shows this text: its question is gone, or closed with
+              Loading this card's thread…
+            </p>
+          ) : (
+            <>
+              {card.questions.length > 0 && (
+                <ul
+                  data-testid="kanban-questions"
+                  aria-label={
+                    card.questions.length === 1 ? "Question" : "Questions"
+                  }
+                  className="flex flex-col gap-3"
+                >
+                  {card.questions.map((q, i) => (
+                    <QuestionItem
+                      key={q.id}
+                      cardId={card.id}
+                      cardWords={cardWords}
+                      cardTitleId={titleId}
+                      question={q}
+                      index={i}
+                      questions={card.questions}
+                      linked={q.id === focusQuestionId}
+                      sent={sent[q.id] ?? null}
+                      replying={q.id === replyTo?.id}
+                      onReply={() => pick(q.id)}
+                      respond={respond}
+                    />
+                  ))}
+                </ul>
+              )}
+              {card.comments.length > 0 && (
+                <Section
+                  key={`${card.id}\ncomments`}
+                  title={`Comments (${card.comments.length})`}
+                  what="comments"
+                  startsFolded={startsFolded(openOn, "comment")}
+                >
+                  <ul
+                    data-testid="kanban-thread"
+                    className="flex flex-col gap-3"
+                  >
+                    {card.comments.map((e) => (
+                      <Entry
+                        key={e.id}
+                        entry={e}
+                        kind="comment"
+                        under={SECTION_LEVEL}
+                        fresh={arriving.fresh.has(e.id)}
+                        linked={e.id === focusQuestionId}
+                        startsFolded={
+                          e.id !== focusQuestionId &&
+                          (openOn?.folds.has(e.id) ?? false)
+                        }
+                        respond={respond(e)}
+                      />
+                    ))}
+                  </ul>
+                </Section>
+              )}
+              {/* No box shows this text: its question is gone, or closed with
               other words while the box is on another. */}
-          {orphaned.length > 0 && (
-            <Section
-              key={`${card.id}\nkept`}
-              title="Text kept from this card"
-              what="kept text"
-              // The reader's own unsent words: never tucked out of sight,
-              // as an open question is not.
-              startsFolded={false}
-            >
-              <KeptList
-                kept={orphaned}
-                onDiscard={(questionId) => {
-                  clearFieldDraft(answerDraftKey(card.id, questionId));
-                  keepRecipients(answerToKey(card.id, questionId), null);
-                  setDiscarded((was) => [...was, questionId]);
-                }}
+              {orphaned.length > 0 && (
+                <Section
+                  key={`${card.id}\nkept`}
+                  title="Text kept from this card"
+                  what="kept text"
+                  // The reader's own unsent words: never tucked out of sight,
+                  // as an open question is not.
+                  startsFolded={false}
+                >
+                  <KeptList
+                    kept={orphaned}
+                    onDiscard={(questionId) => {
+                      clearFieldDraft(answerDraftKey(card.id, questionId));
+                      keepRecipients(answerToKey(card.id, questionId), null);
+                      setDiscarded((was) => [...was, questionId]);
+                    }}
+                  />
+                </Section>
+              )}
+              <Entries
+                key={`${card.id}\noutcome`}
+                startsFolded={startsFolded(openOn, "outcome")}
+                title="Outcome"
+                kind="outcome"
+                entries={card.outcomes}
+                empty={board ? null : "No outcome yet."}
               />
-            </Section>
+            </>
           )}
-          <Entries
-            key={`${card.id}\noutcome`}
-            startsFolded={startsFolded(openOn, "outcome")}
-            title="Outcome"
-            kind="outcome"
-            entries={card.outcomes}
-            empty={board ? null : "No outcome yet."}
-          />
           {arriving.waiting !== null && (
             // Held at the foot of what shows while the reader is higher up,
             // so the comment below is one press away. A band the thread's
@@ -3200,56 +3242,77 @@ export function KanbanCardDetail({
             it and what is typed stays in view (DL-546 item 2). As tall as
             what it holds, until the thread is down to its least; past that
             it scrolls. */}
-        <div
-          data-card-dock=""
-          className="min-h-0 overflow-y-auto border-t px-4 pt-1 pb-3"
+        {/* Switched off whole while no change can be made. Outside the
+            pinned area, so the area stays the box's own parent's parent, which
+            is what it measures its room by. */}
+        <fieldset
+          disabled={writesOff !== null}
+          aria-describedby={writesOff === null ? undefined : writesOffId}
+          className="contents"
         >
-          {replyTo !== null ? (
-            <AnswerForm
-              key={replyTo.id}
-              cardId={card.id}
-              question={replyTo}
-              headingId={replyName?.id ?? titleId}
-              client={client}
-              onAnswered={(outcome, text, to) =>
-                answered(card.id, replyTo.id, outcome, text, to)
-              }
-              onStale={onStale}
-              reads={reads}
-              misses={misses}
-              boardError={boardError}
-              boxRef={dockBox}
-              dock={dock(() => pick(null))}
-              defaultTo={replyRecipients(
-                replyTo.author,
-                recipientsDefault,
-                person,
-              )}
-              choices={choices}
-            />
-          ) : (
-            <CommentForm
-              key={card.id}
-              cardId={card.id}
-              client={client}
-              boxRef={dockBox}
-              dock={dock()}
-              to={commentRecipients}
-              setTo={(names) => setCommentTo(card.id, names)}
-              choices={choices}
-              onSaved={(nodeId) => {
-                // The next comment starts from the default again.
-                setCommentTo(card.id, null);
-                setSaved({ cardId: card.id, text: "Comment saved." });
-                // Said in the header, which a short window folded for the
-                // writing.
-                head.sent();
-                keepInView(nodeId);
-                onAnswered();
-              }}
-            />
-          )}
-        </div>
+          <div
+            data-card-dock=""
+            className="min-h-0 overflow-y-auto border-t px-4 pt-1 pb-3"
+          >
+            {/* Said where the reply box is, and named as the switched-off
+                box's description. What was typed stays in the box, kept on
+                this device, for when the link is back. */}
+            {writesOff !== null && (
+              <p
+                id={writesOffId}
+                data-testid="kanban-card-writes-off"
+                className="py-1 text-small text-muted-foreground"
+              >
+                {writesOff}
+              </p>
+            )}
+            {replyTo !== null ? (
+              <AnswerForm
+                key={replyTo.id}
+                cardId={card.id}
+                question={replyTo}
+                headingId={replyName?.id ?? titleId}
+                client={client}
+                onAnswered={(outcome, text, to) =>
+                  answered(card.id, replyTo.id, outcome, text, to)
+                }
+                onStale={onStale}
+                reads={reads}
+                misses={misses}
+                boardError={boardError}
+                boxRef={dockBox}
+                dock={dock(() => pick(null))}
+                defaultTo={replyRecipients(
+                  replyTo.author,
+                  recipientsDefault,
+                  person,
+                )}
+                choices={choices}
+              />
+            ) : (
+              <CommentForm
+                key={card.id}
+                cardId={card.id}
+                client={client}
+                boxRef={dockBox}
+                dock={dock()}
+                to={commentRecipients}
+                setTo={(names) => setCommentTo(card.id, names)}
+                choices={choices}
+                onSaved={(nodeId) => {
+                  // The next comment starts from the default again.
+                  setCommentTo(card.id, null);
+                  setSaved({ cardId: card.id, text: "Comment saved." });
+                  // Said in the header, which a short window folded for the
+                  // writing.
+                  head.sent();
+                  keepInView(nodeId);
+                  onAnswered();
+                }}
+              />
+            )}
+          </div>
+        </fieldset>
         <CardFileOpen
           opening={opening}
           onOpenFile={

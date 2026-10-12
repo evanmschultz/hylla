@@ -1,12 +1,37 @@
 /**
  * The one reader of the board for everything in the app that shows it: the
- * board page and the desktop's notices. It polls the board's mark, which costs
- * two small reads, and reads the whole board only when the mark moved, so a
- * board nobody is changing costs the mark and nothing else.
+ * board page and the desktop's notices. The desktop is the only truth, and the
+ * board is loaded lazily from it:
+ *
+ * - It polls the board's mark, two small reads, at the cadence the desktop's
+ *   `board.sync` declares. Only when the mark moved does it ask for what
+ *   changed since the copy it holds (`kanbanBoardSince`), so after the first
+ *   light list only changes cross.
+ * - Every answer carries the desktop's digest of the board. A copy whose own
+ *   digest differs is never trusted: the board is read whole instead, and the
+ *   mismatch is said at WARN.
+ * - The list is light: threads' texts are read only for the cards a view
+ *   holds open (`hold`), and read again when one of them changes.
+ * - Where a {@link BoardCopyStore} is given (the phone, as its owner
+ *   declares), the last matched copy is saved, and shown on the next start
+ *   marked `stale` until it matches the desktop again.
  */
 
-import type { HyllaClient, KanbanBoard } from "@/lib/hylla";
+import {
+  applyChanges,
+  askOf,
+  type BoardCopy,
+  boardOf,
+  digestOf,
+} from "@/lib/boardSync";
+import type {
+  HyllaClient,
+  KanbanBoard,
+  KanbanCard,
+  KanbanFreeCard,
+} from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
+import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 
 export interface BoardReadState {
@@ -23,6 +48,18 @@ export interface BoardReadState {
    * link that is down is in neither count: the next link decides.
    */
   misses: number;
+  /**
+   * The board shown is a saved copy not yet matched against the desktop: it
+   * may be out of date, and is shown as such.
+   */
+  stale: boolean;
+  /** When the copy shown last matched the desktop (ISO time); null if never. */
+  savedAt: string | null;
+  /**
+   * Why the board cannot be kept on this device, when its store refused:
+   * shown, so a saved board that is missing later is never unexplained.
+   */
+  keepProblem: string | null;
 }
 
 const NO_BOARD_READ: BoardReadState = {
@@ -30,7 +67,16 @@ const NO_BOARD_READ: BoardReadState = {
   error: null,
   reads: 0,
   misses: 0,
+  stale: false,
+  savedAt: null,
+  keepProblem: null,
 };
+
+/** Where a reader keeps its last matched copy between starts. */
+export interface BoardCopyStore {
+  load(): Promise<{ copy: BoardCopy; savedAt: string } | null>;
+  save(copy: BoardCopy, savedAt: string): Promise<void>;
+}
 
 /** The read failed because the phone's link to the desktop did. */
 function failedOnLink(err: unknown): boolean {
@@ -42,12 +88,42 @@ function failedOnLink(err: unknown): boolean {
 
 type Outcome = { ok: true } | { ok: false; err: unknown };
 
-type Watcher = { onState: (s: BoardReadState) => void; intervalMs: number };
+type Watcher = {
+  onState: (s: BoardReadState) => void;
+  /** The cadence the caller asked for; `null` follows the declaration. */
+  intervalMs: number | null;
+};
+
+type WholeCard = KanbanFreeCard | KanbanCard;
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** The read every board view needs, which a desktop built before it lacks. */
+export const BOARD_SINCE_CMD = "hylla_kanban_board_since";
+
+/**
+ * Why a board read failed, in words that say what to do. A desktop that does
+ * not know the changes read is older than this app, or does not allow it:
+ * the board cannot load until it does, and saying only "not declared" would
+ * send the reader looking in the wrong place.
+ */
+function readFailure(err: unknown): string {
+  const said = message(err);
+  // `dispatch` in `src-tauri/src/modules/remote/rpc.rs`: "is not declared"
+  // or "is declared ... but is not yet remotable".
+  if (!said.includes(`"${BOARD_SINCE_CMD}" is `)) return said;
+  return `Your computer does not answer the board read this app uses (${BOARD_SINCE_CMD}). Update Hylla on your computer, or allow it in its Pairing settings. It said: ${said}`;
+}
 
 export class BoardReader {
   private readonly client: HyllaClient;
+  private readonly store: BoardCopyStore | null;
   private state: BoardReadState = NO_BOARD_READ;
-  /** The mark read before the board held now, so a write after it shows. */
+  /** The copy the board is built from; null until the first read or load. */
+  private copy: BoardCopy | null = null;
+  /** The mark read before the copy held now, so a write after it shows. */
   private mark: string | null = null;
   private running: Promise<Outcome> | null = null;
   /** A read was asked for while one ran, which may predate the change. */
@@ -55,9 +131,20 @@ export class BoardReader {
   private readonly watchers = new Map<symbol, Watcher>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private timerMs: number | null = null;
+  /** The desktop's declared cadence, once read; null before or on failure. */
+  private declaredMs: number | null = null;
+  /** Why the declared cadence could not be read; kept until it can. */
+  private declError: string | null = null;
+  private loadedSaved = false;
+  /** Cards a view holds open, by id, with how many views hold each. */
+  private readonly held = new Map<string, number>();
+  /** Whole cards, threads and all, for the cards held open. */
+  private readonly whole = new Map<string, WholeCard>();
+  private unlink: (() => void) | null = null;
 
-  constructor(client: HyllaClient) {
+  constructor(client: HyllaClient, store: BoardCopyStore | null = null) {
     this.client = client;
+    this.store = store;
   }
 
   /** What the reader holds now. */
@@ -66,12 +153,13 @@ export class BoardReader {
   }
 
   /**
-   * Keeps `onState` told of every change, polling at least every
-   * `intervalMs` while anyone watches. Returns the way to stop.
+   * Keeps `onState` told of every change, polling while anyone watches: at
+   * `intervalMs` when given, else at the desktop's declared cadence. Returns
+   * the way to stop.
    */
-  watch(onState: (s: BoardReadState) => void, intervalMs: number): () => void {
+  watch(onState: (s: BoardReadState) => void, intervalMs?: number): () => void {
     const key = Symbol("board watcher");
-    this.watchers.set(key, { onState, intervalMs });
+    this.watchers.set(key, { onState, intervalMs: intervalMs ?? null });
     this.retime();
     void this.tick(false);
     return () => {
@@ -80,7 +168,7 @@ export class BoardReader {
     };
   }
 
-  /** Reads the whole board now, for a caller that just changed it. */
+  /** Reads what changed now, for a caller that just changed the board. */
   refresh(): void {
     void this.tick(true);
   }
@@ -97,11 +185,48 @@ export class BoardReader {
     return board;
   }
 
-  /** One timer, at the shortest cadence any watcher asked for. */
+  /**
+   * Holds card `id` open: its whole thread is read now, and again whenever
+   * the card changes, until every holder lets go. Returns the way to let go.
+   */
+  hold(id: string): () => void {
+    this.held.set(id, (this.held.get(id) ?? 0) + 1);
+    void this.readWhole(id);
+    let let_go = false;
+    return () => {
+      if (let_go) return;
+      let_go = true;
+      const n = (this.held.get(id) ?? 1) - 1;
+      if (n > 0) this.held.set(id, n);
+      else {
+        this.held.delete(id);
+        this.whole.delete(id);
+      }
+    };
+  }
+
+  /**
+   * One timer, at the shortest cadence any watcher asked for; and while any
+   * watches, a link that comes back reads what changed at once, which is
+   * also how a phone opened from a notification catches up.
+   */
   private retime(): void {
+    if (this.watchers.size > 0 && this.unlink === null) {
+      this.unlink = onLinkStatus((status) => {
+        if (status === "live") void this.tick(true);
+        // With the link gone the desktop may change unseen: the board shown
+        // is the last matched one, said to be so until it matches again.
+        else if (status === "lost" && this.copy !== null && !this.state.stale)
+          this.publish({ ...this.state, stale: true });
+      });
+    } else if (this.watchers.size === 0 && this.unlink !== null) {
+      this.unlink();
+      this.unlink = null;
+    }
     let fastest: number | null = null;
     for (const w of this.watchers.values()) {
-      if (fastest === null || w.intervalMs < fastest) fastest = w.intervalMs;
+      const ms = w.intervalMs ?? this.declaredMs;
+      if (ms !== null && (fastest === null || ms < fastest)) fastest = ms;
     }
     if (fastest === this.timerMs) return;
     if (this.timer !== null) clearInterval(this.timer);
@@ -115,6 +240,41 @@ export class BoardReader {
   private publish(next: BoardReadState): void {
     this.state = next;
     for (const w of this.watchers.values()) w.onState(next);
+  }
+
+  /** The board from the copy, with the threads of cards held open laid in. */
+  private shown(copy: BoardCopy): KanbanBoard {
+    const board = boardOf(copy);
+    if (this.whole.size === 0) return board;
+    const lay = <T extends WholeCard>(c: T): T => {
+      const w = this.whole.get(c.id) as T | undefined;
+      return w === undefined ? c : { ...w, position: c.position };
+    };
+    return {
+      ...board,
+      free_cards: board.free_cards.map(lay),
+      cards: board.cards.map(lay),
+    };
+  }
+
+  /** Reads card `id` whole and lays it into the board shown. */
+  private async readWhole(id: string): Promise<void> {
+    try {
+      const read = await this.client.kanbanCard(id);
+      const card = read.free_card ?? read.card;
+      if (!this.held.has(id)) return;
+      if (card === null) this.whole.delete(id);
+      else this.whole.set(id, card);
+      if (this.copy !== null) {
+        this.publish({ ...this.state, board: this.shown(this.copy) });
+      }
+    } catch (err) {
+      // The light card stays shown, saying its thread is loading; the next
+      // change to the card, or the next open, reads it again.
+      console.warn(
+        `board: the thread of ${id} could not be read: ${message(err)}`,
+      );
+    }
   }
 
   /**
@@ -138,29 +298,113 @@ export class BoardReader {
     return running;
   }
 
-  private async pass(force: boolean): Promise<Outcome> {
+  /** The saved copy, shown as possibly stale, before the first read lands. */
+  private async loadSaved(): Promise<void> {
+    if (this.loadedSaved || this.store === null) return;
+    this.loadedSaved = true;
     try {
-      // The mark first: a write landing between it and the board read is in
-      // the board, and the next poll's mark differs, so it is read again.
-      const { mark } = await this.client.kanbanBoardMark();
-      if (!force && this.state.board !== null && mark === this.mark) {
-        if (this.state.error !== null)
-          this.publish({ ...this.state, error: null });
-        return { ok: true };
-      }
-      const board = await this.client.kanbanBoard();
-      this.mark = mark;
+      const saved = await this.store.load();
+      if (saved === null || this.copy !== null) return;
+      this.copy = saved.copy;
       this.publish({
         ...this.state,
-        board,
-        error: null,
-        reads: this.state.reads + 1,
+        board: this.shown(saved.copy),
+        stale: true,
+        savedAt: saved.savedAt,
       });
+    } catch (err) {
+      console.warn(`board: the saved board could not be read: ${message(err)}`);
+      this.publish({ ...this.state, keepProblem: message(err) });
+    }
+  }
+
+  /** The desktop's declared cadence, read once; a failure is kept and shown. */
+  private async declared(): Promise<void> {
+    if (this.declaredMs !== null) return;
+    try {
+      const decl = await this.client.boardSyncSettings();
+      this.declaredMs = decl.mark_poll_ms;
+      this.declError = null;
+      this.retime();
+    } catch (err) {
+      if (failedOnLink(err)) return;
+      this.declError = `How often the board checks for changes is not declared: ${message(err)}`;
+    }
+  }
+
+  /** The copy after the changes since it, checked against the desktop. */
+  private async caughtUp(copy: BoardCopy | null): Promise<BoardCopy> {
+    const changes = await this.client.kanbanBoardSince(askOf(copy));
+    const next = applyChanges(copy, changes);
+    if (digestOf(next) === changes.ids_digest) return next;
+    console.warn(
+      `board: the copy held (as of write ${copy?.at ?? 0}) does not match the desktop's board at write ${changes.at}; reading the board whole`,
+    );
+    const again = await this.client.kanbanBoardSince(askOf(null));
+    const whole = applyChanges(null, again);
+    if (digestOf(whole) !== again.ids_digest) {
+      throw new Error(
+        `The board read whole does not match the desktop's own digest of it (write ${again.at}).`,
+      );
+    }
+    return whole;
+  }
+
+  private async pass(force: boolean): Promise<Outcome> {
+    await this.loadSaved();
+    await this.declared();
+    try {
+      // The mark first: a write landing between it and the read is in the
+      // read, and the next poll's mark differs, so it is read again.
+      const { mark } = await this.client.kanbanBoardMark();
+      const matched = this.copy !== null && !this.state.stale;
+      if (!force && matched && mark === this.mark) {
+        if (this.state.error !== this.declError)
+          this.publish({ ...this.state, error: this.declError });
+        return { ok: true };
+      }
+      const before = this.copy;
+      const next = await this.caughtUp(this.copy);
+      this.copy = next;
+      this.mark = mark;
+      // A held card that changed is read whole again; until it arrives the
+      // thread shown is the one read before.
+      for (const id of this.held.keys()) {
+        const was = before?.free[id] ?? before?.runCards[id];
+        const now = next.free[id] ?? next.runCards[id];
+        if (now === undefined) this.whole.delete(id);
+        else if (was?.touched_seq !== now.touched_seq || !this.whole.has(id))
+          void this.readWhole(id);
+      }
+      const savedAt = new Date().toISOString();
+      this.publish({
+        ...this.state,
+        board: this.shown(next),
+        error: this.declError,
+        reads: this.state.reads + 1,
+        stale: false,
+        savedAt,
+      });
+      if (this.store !== null) {
+        this.store.save(next, savedAt).then(
+          () => {
+            if (this.state.keepProblem !== null)
+              this.publish({ ...this.state, keepProblem: null });
+          },
+          (err: unknown) => {
+            console.warn(
+              `board: the board could not be saved: ${message(err)}`,
+            );
+            if (this.state.keepProblem !== message(err))
+              this.publish({ ...this.state, keepProblem: message(err) });
+          },
+        );
+      }
       return { ok: true };
     } catch (err) {
       this.publish({
         ...this.state,
-        error: err instanceof Error ? err.message : String(err),
+        error: readFailure(err),
         misses: this.state.misses + (failedOnLink(err) ? 0 : 1),
       });
       return { ok: false, err };
@@ -181,9 +425,22 @@ export function boardReaderFor(client: HyllaClient): BoardReader {
 }
 
 let shared: BoardReader | null = null;
+let sharedStore: BoardCopyStore | null = null;
+
+/**
+ * Where the app's own reader keeps its copy between starts: the phone sets
+ * this, as its owner declares, for the desktop it is paired with, before the
+ * board is first read. A new store (another desktop, or none) starts a new
+ * reader, so no copy from one desktop is ever shown as another's.
+ */
+export function keepBoardCopiesIn(store: BoardCopyStore | null): void {
+  if (store === sharedStore) return;
+  sharedStore = store;
+  shared = null;
+}
 
 /** The app's own reader, over the client the app runs on, built on first use. */
 export function sharedBoardReader(): BoardReader {
-  shared ??= new BoardReader(createHyllaClient());
+  shared ??= new BoardReader(createHyllaClient(), sharedStore);
   return shared;
 }

@@ -3,7 +3,10 @@
 //! and relays the webview's `link_*` commands to that client over a loopback
 //! WebSocket; the spec it runs, `src/lib/remote/desktopContract.desktop-link.test.ts`,
 //! holds the desktop to the same answers `FakeDesktop` is held to, so the fake
-//! the phone's unit specs rest on cannot drift from the desktop unseen.
+//! the phone's unit specs rest on cannot drift from the desktop unseen. A
+//! second spec, `src/mobile/boardCache.desktop-link.test.ts`, runs a whole
+//! board session over the same link: answers read in parts, and what the
+//! phone keeps afterwards.
 //!
 //! It lives in the crate because the terminals it opens need what only the
 //! crate's own tests reach: the in-process session daemon and the id store.
@@ -31,10 +34,16 @@ use super::{
 };
 use crate::modules::pty::{test_support, PtyState};
 
-/// What the contract run starts; anything else it calls must be refused.
+/// What the contract run and the board session start; anything else they call
+/// must be refused.
 const COMMANDS: &str = "plugin:event|listen,plugin:event|unlisten,remote_sessions,\
      remote_pty_attach,pty_open,pty_write,pty_resize,pty_close,remote_pty_reattach,\
-     get_launch_dir,phone_push_register";
+     get_launch_dir,phone_push_register,hylla_card_create,hylla_card_comment,\
+     hylla_kanban_board_mark,hylla_board_sync_settings,hylla_kanban_board_since,\
+     hylla_kanban_card";
+
+/// Small, so the board session's answers are each read in several parts.
+const PART_BYTES: &str = "8192";
 
 /// The desktop's own terminal the contract attaches to. Above any id the id
 /// store hands `pty_open`, so the two never meet.
@@ -63,6 +72,10 @@ fn cascade() -> Cascade {
             ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100"),
             ("HYLLA_REMOTE_TERMINAL__COMMANDS", COMMANDS),
             ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+            ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", "4194304"),
+            ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", PART_BYTES),
+            ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", "67108864"),
+            ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "60000"),
             ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
             ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
             ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
@@ -131,7 +144,9 @@ async fn relay(tcp: TcpStream, desktop: PinnedDesktop, phone: Arc<StaticKeypair>
             return;
         }
     };
-    if webview.send(said(json!({"kind": "open"}))).await.is_err() {
+    // As `link_open` answers: the bound the desktop sealed in ADMIT.
+    let opened = json!({"kind": "open", "max_frame": sealed.bounds().max_frame});
+    if webview.send(said(opened)).await.is_err() {
         return;
     }
     loop {
@@ -304,9 +319,10 @@ async fn the_phone_link_client_gets_from_the_real_desktop_what_the_fake_desktop_
     relaying.abort();
     drop(server);
     assert!(passed, "the desktop-link spec failed:\n{printed}");
-    // A run that selected nothing exits 0 too; only a counted pass is one.
+    // A run that selected nothing exits 0 too; only a counted pass is one:
+    // the contract, and the board session (`boardCache.desktop-link.test.ts`).
     assert!(
-        printed.contains("Tests  1 passed (1)"),
-        "the desktop-link spec did not run exactly one passing test:\n{printed}"
+        printed.contains("Tests  2 passed (2)"),
+        "the desktop-link specs did not run exactly two passing tests:\n{printed}"
     );
 }

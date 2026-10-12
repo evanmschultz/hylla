@@ -2,8 +2,9 @@
  * The phone's native `link_*` commands, for `mockIPC`, carried to a real sealed
  * link. The gated Rust tier holds the phone's sealed client to the real
  * desktop and relays its app frames over a loopback WebSocket at `url`; text
- * messages carry what the native side reports: `{kind: "open"}` once the
- * handshake is done, a `LinkCommandError` if it failed, then the link's end.
+ * messages carry what the native side reports: `{kind: "open", max_frame}`
+ * once the handshake is done, a `LinkCommandError` if it failed, then the
+ * link's end.
  */
 
 type Internals = { runCallback(id: number, data: unknown): void };
@@ -51,7 +52,7 @@ export class BridgedNativeLink {
   }: {
     path: string;
     channel: { id: number };
-  }): Promise<null> {
+  }): Promise<{ max_frame: unknown }> {
     const socket = new WebSocket(`${this.url}${path}`);
     socket.binaryType = "arraybuffer";
     let index = 0;
@@ -65,10 +66,14 @@ export class BridgedNativeLink {
           delivered = delivered.then(async () => post(await bytes(ev.data)));
           return;
         }
-        const said = JSON.parse(ev.data) as { kind: string };
+        const said = JSON.parse(ev.data) as {
+          kind: string;
+          max_frame?: unknown;
+        };
         if (said.kind === "open") {
           this.socket = socket;
-          resolve(null);
+          // What `link_open` answers: the bound the desktop sealed in ADMIT.
+          resolve({ max_frame: said.max_frame });
         } else if (this.socket !== socket) {
           reject(said);
         } else {

@@ -3,9 +3,9 @@ import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
- * The open board polls its mark and reads the whole board only when the mark
- * moved, against the LIVE devserver: an idle board costs a mark per second,
- * and a write from elsewhere reaches the screen on the next poll.
+ * The open board polls its mark and reads the board's changes only when the
+ * mark moved, against the LIVE devserver: an idle board costs a mark per
+ * poll, and a write from elsewhere reaches the screen on the next poll.
  *
  * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
  * project keyed `e2e-poll-<project>`, with no thread, so each project deletes
@@ -43,8 +43,11 @@ type Traffic = Array<{ kind: "board" } | { kind: "mark"; mark: string | null }>;
 function boardTraffic(page: Page) {
   const events: Traffic = [];
   const reading: Promise<unknown>[] = [];
+  // The page reads the board as changes since what it holds; the whole-board
+  // read is the fallback the page no longer polls with, counted all the same.
   page.on("request", (req) => {
-    if (new URL(req.url()).pathname === "/kanban_board")
+    const path = new URL(req.url()).pathname;
+    if (path === "/kanban_board_since" || path === "/kanban_board")
       events.push({ kind: "board" });
   });
   page.on("response", (res) => {

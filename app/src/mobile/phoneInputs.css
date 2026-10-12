@@ -173,22 +173,29 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
  * padding. With the keyboard up the heading and padding take the room the
  * form's fields and Create card need, so they give way. The heading is
  * clipped, not removed; the form says "New card" itself. A card shown has
- * neither: it fills the page under its own one bar (DL-607).
+ * neither: it fills the page under its own one bar (DL-607). The form sits in
+ * the page's own `display: contents` fieldset, which switches it off while the
+ * computer cannot be reached, so it is the page's grandchild by markup and its
+ * child by layout.
  */
-html[data-keyboard="open"] [data-board-page]:has(> [data-new-card-panel]) {
+html[data-keyboard="open"]
+  [data-board-page]:has(> fieldset > [data-new-card-panel]) {
   padding-top: 0;
   padding-bottom: 0;
   gap: 0;
 }
 
-html[data-keyboard="open"] [data-board-page] > [data-new-card-panel] {
+html[data-keyboard="open"]
+  [data-board-page]
+  > fieldset
+  > [data-new-card-panel] {
   border-top-width: 0;
   border-bottom-width: 0;
   border-radius: 0;
 }
 
 html[data-keyboard="open"]
-  [data-board-page]:has(> [data-new-card-panel])
+  [data-board-page]:has(> fieldset > [data-new-card-panel])
   > header {
   position: absolute;
   width: 1px;

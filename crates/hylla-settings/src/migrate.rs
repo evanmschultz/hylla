@@ -91,7 +91,9 @@
 //! predates them, then [`BOARD_CONTROL_STEP`] the board's colours, card
 //! kinds and entry labels, each column's hidden, private and colour, the
 //! Drafts column, then [`WORKBENCH_CHOSEN_STEP`] each sidebar's chosen view
-//! into a `ui.workbench` row that predates it). Each
+//! into a `ui.workbench` row that predates it, then [`PHONE_LINK_PARTS_STEP`]
+//! the shipped frame bound, part size, held-answer ceiling and idle time into a
+//! `phone_link` row that predates them). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -106,7 +108,14 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = WORKBENCH_CHOSEN_STEP;
+pub const SCHEMA_VERSION: i64 = PHONE_LINK_PARTS_STEP;
+
+/// The version the step writing the shipped `max_frame_bytes`,
+/// `reply_part_bytes`, `held_reply_bytes` and `held_reply_idle_ms` into a
+/// `phone_link` row that
+/// predates them stamps. ONE constant, so its place in the sequence moves in
+/// one place.
+pub(crate) const PHONE_LINK_PARTS_STEP: i64 = WORKBENCH_CHOSEN_STEP + 1;
 
 /// The version the step writing each sidebar's chosen view into a
 /// `ui.workbench` row that predates it stamps. ONE constant, so its place in
@@ -1301,6 +1310,20 @@ UPDATE settings
        updated_at = ?3
  WHERE key = 'terminal.sessions'
    AND json_type(value) = 'object'
+   AND json_type(value, ?1) IS NULL
+"#;
+
+/// The [`PHONE_LINK_PARTS_STEP`] step, once per field: a `phone_link` row
+/// saved before the field existed takes the shipped value, so an existing
+/// install keeps reading cleanly; a row that holds the field keeps its own.
+/// `?1` the JSON path, `?2` the value, `?3` the timestamp. Self-idempotent.
+/// FROZEN once shipped.
+const DDL_PHONE_LINK_PARTS_FIELD: &str = r#"
+UPDATE settings
+   SET value = json_set(value, ?1, ?2),
+       updated_at = ?3
+ WHERE key = 'phone_link'
+   AND json_type(value, '$.tuning') = 'object'
    AND json_type(value, ?1) IS NULL
 "#;
 
@@ -2701,6 +2724,32 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             if table_exists(tx, "settings")? {
                 tx.execute(DDL_WORKBENCH_CHOSEN, [Value::Text(util::now_rfc3339()?)])
                     .seal()?;
+            }
+        }
+        from if from == PHONE_LINK_PARTS_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_phone_link()?.tuning;
+                let now = util::now_rfc3339()?;
+                for (path, value) in [
+                    ("$.tuning.max_frame_bytes", shipped.max_frame_bytes),
+                    ("$.tuning.reply_part_bytes", shipped.reply_part_bytes),
+                    ("$.tuning.held_reply_bytes", shipped.held_reply_bytes),
+                    ("$.tuning.held_reply_idle_ms", shipped.held_reply_idle_ms),
+                ] {
+                    let value = i64::try_from(value).map_err(|e| {
+                        SettingsError::CorruptRow(format!("shipped phone_link {path} {value}: {e}"))
+                    })?;
+                    tx.execute(
+                        DDL_PHONE_LINK_PARTS_FIELD,
+                        [
+                            Value::Text(path.to_owned()),
+                            Value::Integer(value),
+                            Value::Text(now.clone()),
+                        ],
+                    )
+                    .seal()?;
+                }
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6453,11 +6502,12 @@ mod tests {
                 TERMINAL_SESSIONS_STEP,
                 BOARD_CONTROL_STEP,
                 WORKBENCH_CHOSEN_STEP,
+                PHONE_LINK_PARTS_STEP,
                 SCHEMA_VERSION,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 56
+                56, 57, 57
             ],
             "a shipped step number never moves; a new step appends"
         );

@@ -15,7 +15,6 @@ import { sharedBoardReader } from "@/lib/boardReader";
 import type { KanbanBoard } from "@/lib/hylla";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { countCommentsOnce, openOn, useSeenQuestions } from "./seen";
-import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
 let cleared: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>();
@@ -78,7 +77,8 @@ export function useBoardNews(enabled: boolean, onBoard: boolean): number {
   useEffect(() => {
     if (!enabled) return;
     const reader = sharedBoardReader();
-    return reader.watch((s) => setBoard(s.board), POLL_INTERVAL_MS);
+    // At the desktop's declared cadence, the one every board view keeps.
+    return reader.watch((s) => setBoard(s.board));
   }, [enabled]);
   const seen = useSeenQuestions();
   const clearedIds = useSyncExternalStore(subscribe, clearedNow);

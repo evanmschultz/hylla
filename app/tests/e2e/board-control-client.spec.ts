@@ -221,4 +221,123 @@ test.describe("board control client against the real backend", () => {
     ).toBe(false);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
+
+  /**
+   * The lazy board on the real devserver: the light list carries no thread
+   * texts, opening the card reads them, after that only what changed crosses,
+   * a delete arrives by id, and the Archived lane is read in pages when it is
+   * opened. The digest the reader checks is the desktop's own.
+   */
+  test("the board loads light, then only changes, and the thread on opening", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const stamp = `${testInfo.project.name}-${Date.now().toString(36)}`;
+    const home = `e2e-lazy-${stamp}`.toLowerCase();
+    const opened = await page.request.post(`${BACKEND_URL}/board_column`, {
+      data: { op: "add", name: home },
+    });
+    expect(opened.ok(), `add ${home}: ${opened.status()}`).toBe(true);
+
+    await page.goto("/kanban.html");
+    const result = await page.evaluate(
+      async ({ backend, home, stamp }) => {
+        const clientModule = "/src/lib/hylla/client.ts";
+        const syncModule = "/src/lib/boardSync.ts";
+        const { createHyllaClient } = await import(clientModule);
+        const { applyChanges, digestOf } = await import(syncModule);
+        const client = createHyllaClient({
+          transport: { kind: "http", baseUrl: backend },
+        });
+        const made = await client.kanbanCardCreate({
+          key: `lazy-${stamp}`,
+          title: `Lazy ${stamp}`,
+          body: "",
+          column: home,
+          to: ["orchestrator"],
+          attachments: [],
+        });
+        await client.kanbanCardComment(
+          made.node_id,
+          `lazy-note-${stamp}`,
+          "Words only an open card shows.",
+          ["orchestrator"],
+          [],
+        );
+        const first = await client.kanbanBoardSince({ since: 0 });
+        let copy = applyChanges(null, first);
+        const listed = copy.free[made.node_id];
+        const whole = (await client.kanbanCard(made.node_id)).free_card;
+        // Nothing written to this card since: it does not come again. The
+        // board is shared with specs running beside this one, so their
+        // cards may.
+        const quiet = await client.kanbanBoardSince({
+          since: copy.at,
+          store_id: copy.storeId,
+          held: copy.held,
+        });
+        copy = applyChanges(copy, quiet);
+        await client.kanbanCardDelete(
+          made.node_id,
+          whole.version,
+          whole.comments.map((c: { id: string }) => c.id),
+        );
+        const gone = await client.kanbanBoardSince({
+          since: copy.at,
+          store_id: copy.storeId,
+          held: copy.held,
+        });
+        copy = applyChanges(copy, gone);
+        const decl = await client.boardSyncSettings();
+        const archived = await client.kanbanArchived(null);
+        return {
+          firstWhole: first.since === 0,
+          listedHeld: listed?.thread_held,
+          listedBody: listed?.comments[0]?.body,
+          openedHeld: whole.thread_held,
+          openedBody: whole.comments[0]?.body,
+          quietOurs: quiet.free_cards.some(
+            (c: { id: string }) => c.id === made.node_id,
+          ),
+          quietWhole: quiet.since === 0,
+          removed: gone.removed,
+          stillHeld: made.node_id in copy.free,
+          digestsAgree: [
+            digestOf(applyChanges(null, first)) === first.ids_digest,
+            digestOf(copy) === gone.ids_digest,
+          ],
+          pollMs: decl.mark_poll_ms,
+          archivedPage: {
+            withinTotal: archived.cards.length <= archived.total,
+            light: archived.cards.every(
+              (c: { thread_held?: boolean; archived?: boolean }) =>
+                c.thread_held === false && c.archived === true,
+            ),
+          },
+          id: made.node_id,
+        };
+      },
+      { backend: BACKEND_URL, home, stamp },
+    );
+    await page.request.post(`${BACKEND_URL}/board_column`, {
+      data: { op: "remove", name: home },
+    });
+
+    expect(result).toMatchObject({
+      firstWhole: true,
+      listedHeld: false,
+      listedBody: "",
+      openedHeld: true,
+      openedBody: "Words only an open card shows.",
+      quietOurs: false,
+      quietWhole: false,
+      removed: [result.id],
+      stillHeld: false,
+      digestsAgree: [true, true],
+      archivedPage: { withinTotal: true, light: true },
+    });
+    expect(result.pollMs).toBeGreaterThan(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
 });

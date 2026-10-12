@@ -7,8 +7,8 @@ import {
   type WorkflowEventPage,
 } from "@/lib/hylla";
 import type { WorkflowEventName } from "@/lib/hylla/types";
-import { act, cleanup, renderHook } from "@testing-library/react";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   INITIAL_WORKFLOW_EVENTS_STATE,
@@ -214,6 +214,65 @@ describe("WorkflowEventPoller StrictMode double-mount", () => {
     resolveNext(pageOf([ev("1")]));
     await flush();
     expect(states).toHaveLength(0); // dropped result — no emit on a stopped poller
+  });
+});
+
+describe("WorkflowEventPoller cadence is the desktop's declaration", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A desktop answering the feed empty and `board.sync` with `declared`. */
+  function declaring(declared: () => unknown): {
+    client: HyllaClient;
+    polls: () => number;
+  } {
+    let polls = 0;
+    mockWindows("main");
+    mockIPC((cmd) => {
+      if (cmd === "hylla_board_sync_settings") return declared();
+      if (cmd === "hylla_workflow_events") {
+        polls += 1;
+        return pageOf([]);
+      }
+      throw `the test's desktop has no ${cmd}`;
+    });
+    return {
+      client: createHyllaClient({ transport: { kind: "tauri" } }),
+      polls: () => polls,
+    };
+  }
+
+  it("polls at the declared cadence, not one of its own", async () => {
+    const { client, polls } = declaring(() => ({
+      mark_poll_ms: 2500,
+      archived_page_bytes: 1,
+    }));
+    const poller = new WorkflowEventPoller(client, () => {});
+    poller.start();
+    await flush();
+    expect(polls()).toBe(1);
+    vi.advanceTimersByTime(2499);
+    await flush();
+    expect(polls()).toBe(1);
+    vi.advanceTimersByTime(1);
+    await flush();
+    expect(polls()).toBe(2);
+    poller.stop();
+  });
+
+  it("says when no cadence is declared, rather than picking one", async () => {
+    const { client, polls } = declaring(() => {
+      throw "No board sync setting (`board.sync`) is declared";
+    });
+    let last: WorkflowEventsState = INITIAL_WORKFLOW_EVENTS_STATE;
+    const poller = new WorkflowEventPoller(client, (s) => (last = s));
+    poller.start();
+    await flush();
+    expect(last.error).toContain("board.sync");
+    vi.advanceTimersByTime(60_000);
+    await flush();
+    expect(polls()).toBe(1);
+    poller.stop();
   });
 });
 

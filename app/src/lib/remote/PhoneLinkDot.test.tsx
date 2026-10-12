@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -7,8 +9,6 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { emit } from "@tauri-apps/api/event";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { PhoneLinkDot } from "./PhoneLinkDot";

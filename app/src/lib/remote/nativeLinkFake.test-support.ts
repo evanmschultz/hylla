@@ -5,6 +5,7 @@
  * what the native side would seal.
  */
 
+import { SHIPPED_MAX_FRAME } from "./frameBound.test-support";
 import type { LinkEnd } from "./nativeLink";
 
 type Internals = { runCallback(id: number, data: unknown): void };
@@ -58,6 +59,8 @@ export class FakeNativeLink {
   unreachableHint: string | null = null;
   /** Runs on every `link_send`, after it is recorded. */
   onSend: ((frame: Uint8Array) => void) | null = null;
+  /** The frame bound `link_open` reports, as the desktop's ADMIT declares it. */
+  maxFrame: number = SHIPPED_MAX_FRAME;
   /**
    * `LockState` in `mobile/src-tauri/src/phone_lock.rs`. Defaults to a lock the
    * user declared off, which never gates the link.
@@ -105,7 +108,8 @@ export class FakeNativeLink {
         this.opened.push(a.path);
         this.channel = a.channel.id;
         this.index = 0;
-        return null;
+        // `LinkOpened` in `mobile/src-tauri/src/link_commands.rs`.
+        return { max_frame: this.maxFrame };
       }
       case "link_send": {
         if (!(args instanceof Uint8Array)) {

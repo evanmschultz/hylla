@@ -1,6 +1,7 @@
 import { InfoTip } from "@/components/ui/info-tip";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { KeepBoardSetting } from "@/mobile/KeepBoardSetting";
 import { UnlockWithSetting } from "@/mobile/UnlockWithSetting";
 import { FONT_SIZES } from "@/modules/settings/fontSettings";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -126,6 +127,13 @@ export function GeneralSection() {
         <div className="flex flex-col gap-2">
           <GroupLabel>App lock</GroupLabel>
           <UnlockWithSetting />
+        </div>
+      )}
+
+      {phone && (
+        <div className="flex flex-col gap-2">
+          <GroupLabel>Away from your computer</GroupLabel>
+          <KeepBoardSetting />
         </div>
       )}
 

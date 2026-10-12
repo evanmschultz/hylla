@@ -1,0 +1,182 @@
+/**
+ * What the phone keeps of the board for when the desktop cannot be reached.
+ * The desktop is the only truth: this is the last board list that matched it,
+ * shown labelled as saved until it matches again. Only the light list is kept,
+ * never a thread's texts, a file's bytes, a graph or code; what is kept is
+ * the owner's to declare (`offline.*` in `hylla-mobile.json`, seeded by the
+ * phone shell). Each paired desktop's board is its own file, and forgetting
+ * that desktop empties it.
+ */
+
+import type { BoardCopyStore } from "@/lib/boardReader";
+import type { BoardCopy } from "@/lib/boardSync";
+import { LazyStore } from "@tauri-apps/plugin-store";
+import { phoneStore } from "./phoneStore";
+
+export const KEY_BOARD_LIST = "offline.board_list";
+export const KEY_OPENED_THREADS = "offline.opened_threads";
+export const KEY_APPLETS = "offline.applets";
+
+/** The paired desktop a saved board belongs to (`Paired` from `link_status`). */
+export type BoardDesktop = { fingerprint: string };
+
+/**
+ * The file one paired desktop's saved board lives in, apart from the phone's
+ * settings: one per desktop, named by its key's fingerprint, so a board
+ * saved from one desktop is never shown as another's.
+ */
+export function boardCacheFile(desktop: BoardDesktop): string {
+  const name = desktop.fingerprint.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  if (name.replace(/-/g, "") === "") {
+    throw new Error(
+      `the paired desktop's fingerprint ${JSON.stringify(desktop.fingerprint)} names no file`,
+    );
+  }
+  return `board-cache.${name}.json`;
+}
+const COPY_KEY = "board";
+
+/** What the owner declared the phone keeps; `ok: false` says why it cannot be read. */
+export type OfflineDecl =
+  | { ok: true; boardList: boolean }
+  | { ok: false; problem: string };
+
+/**
+ * Reads the declaration. A value this build cannot honour is refused by
+ * name, never treated as something else: keeping opened threads and keeping
+ * applets each wait on the developer's ruling.
+ */
+export function readOfflineDecl(get: (key: string) => unknown): OfflineDecl {
+  const boardList = get(KEY_BOARD_LIST);
+  const threads = get(KEY_OPENED_THREADS);
+  const applets = get(KEY_APPLETS);
+  if (typeof boardList !== "boolean") {
+    return {
+      ok: false,
+      problem: `${KEY_BOARD_LIST} is ${JSON.stringify(boardList)}; it must be true or false`,
+    };
+  }
+  if (threads !== "none") {
+    return {
+      ok: false,
+      problem: `${KEY_OPENED_THREADS} is ${JSON.stringify(threads)}; only "none" is built. Keeping opened threads on this device waits on the developer's ruling (board sync design, question 8).`,
+    };
+  }
+  if (!Array.isArray(applets) || applets.length > 0) {
+    return {
+      ok: false,
+      problem: `${KEY_APPLETS} is ${JSON.stringify(applets)}; only [] is built. Applets do not exist yet, and keeping them offline waits on the developer's ruling (board sync design, question 7).`,
+    };
+  }
+  return { ok: true, boardList };
+}
+
+const caches = new Map<string, LazyStore>();
+
+function cacheStore(desktop: BoardDesktop): LazyStore {
+  const file = boardCacheFile(desktop);
+  let store = caches.get(file);
+  if (store === undefined) {
+    store = new LazyStore(file, { defaults: {}, autoSave: false });
+    caches.set(file, store);
+  }
+  return store;
+}
+
+/** The phone's declared offline keeping, read from its own store. */
+export async function loadOfflineDecl(): Promise<OfflineDecl> {
+  try {
+    const s = phoneStore();
+    const [a, b, c] = await Promise.all(
+      [KEY_BOARD_LIST, KEY_OPENED_THREADS, KEY_APPLETS].map((k) =>
+        s.get<unknown>(k),
+      ),
+    );
+    const read = new Map<string, unknown>([
+      [KEY_BOARD_LIST, a],
+      [KEY_OPENED_THREADS, b],
+      [KEY_APPLETS, c],
+    ]);
+    return readOfflineDecl((k) => read.get(k));
+  } catch (e) {
+    return {
+      ok: false,
+      problem: `this device's settings could not be read: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+}
+
+/** The desktop whose board the app's reader keeps now, so a change of the owner's mind reaches it. */
+let current: BoardDesktop | null = null;
+
+/**
+ * The declaration as it stands, or a throw naming why it cannot be read: the
+ * reader says that on the board, so a missing saved board is never
+ * unexplained.
+ */
+async function keepsBoardList(): Promise<boolean> {
+  const decl = await loadOfflineDecl();
+  if (!decl.ok) {
+    throw new Error(`This device keeps no board while away: ${decl.problem}`);
+  }
+  return decl.boardList;
+}
+
+/**
+ * The board copy store the phone's reader keeps `desktop`'s last matched copy
+ * in; `null` for no paired desktop. The owner's declaration is read on every
+ * load and save, so turning the board list off takes effect at once, and a
+ * declaration that cannot be read fails the load or save with why.
+ */
+export function phoneBoardCopyStore(
+  desktop: BoardDesktop | null,
+): BoardCopyStore | null {
+  current = desktop;
+  if (desktop === null) return null;
+  return {
+    async load() {
+      if (!(await keepsBoardList())) {
+        // Declared off: what an earlier declaration kept goes too.
+        await forgetSavedBoard(desktop);
+        return null;
+      }
+      const saved = await cacheStore(desktop).get<{
+        copy: BoardCopy;
+        savedAt: string;
+      }>(COPY_KEY);
+      return saved ?? null;
+    },
+    async save(copy, savedAt) {
+      if (!(await keepsBoardList())) {
+        await forgetSavedBoard(desktop);
+        return;
+      }
+      const s = cacheStore(desktop);
+      await s.set(COPY_KEY, { copy, savedAt });
+      await s.save();
+    },
+  };
+}
+
+/**
+ * The owner's choice to keep the board list on this phone, saved to its own
+ * settings. Turned off, the paired desktop's saved board is deleted now, not
+ * at the next read, which may be a long way off with no link.
+ */
+export async function setKeepBoardList(keep: boolean): Promise<void> {
+  const s = phoneStore();
+  await s.set(KEY_BOARD_LIST, keep);
+  // autoSave is off: an unsaved choice is lost at the next launch.
+  await s.save();
+  if (!keep && current !== null) await forgetSavedBoard(current);
+}
+
+/**
+ * Deletes `desktop`'s saved board: on forgetting that desktop, or when the
+ * owner declares the board list not kept.
+ */
+export async function forgetSavedBoard(desktop: BoardDesktop): Promise<void> {
+  const s = cacheStore(desktop);
+  await s.clear();
+  await s.save();
+}

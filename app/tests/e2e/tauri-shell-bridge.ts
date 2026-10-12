@@ -77,6 +77,12 @@ export interface WindowRequest {
 export const KANBAN_ROUTES: Record<string, string> = {
   hylla_kanban_board: "GET /kanban_board",
   hylla_kanban_board_mark: "GET /kanban_board_mark",
+  hylla_kanban_board_since: "POST /kanban_board_since",
+  hylla_kanban_card: "GET /kanban_card",
+  hylla_kanban_archived: "POST /kanban_archived",
+  hylla_board_sync_settings: "GET /board_sync_settings",
+  hylla_board_archived_lane: "POST /board_archived_lane",
+  hylla_card_restore: "POST /card_restore",
   hylla_workflow_events: "GET /workflow_events",
   hylla_card_answer: "POST /card_answer",
   hylla_card_delete: "POST /card_delete",
@@ -454,5 +460,48 @@ export async function installTauriShellBridge(
       ShellInfo[] | null,
       ReturnType<typeof noticesUndeclared>,
     ],
+  );
+  await carryOriginlessFromAnotherPage(page, backend);
+}
+
+/**
+ * The bridge stands in for Tauri IPC, which carries no web `Origin`. A page
+ * served from an origin the devserver was not started with (the phone's own
+ * Vite, on a port each worker picks) would have every bridged POST refused by
+ * the devserver's CORS gate, reads that take a body among them. Those calls
+ * are sent on from the test process instead, without the page's `Origin`, as
+ * IPC would carry them; a page on the declared origin is left to the gate.
+ */
+async function carryOriginlessFromAnotherPage(
+  page: Page,
+  backend: string,
+): Promise<void> {
+  const declared = process.env.HYLLA_E2E_VITE_ORIGIN;
+  // Callers pass the address bare (`127.0.0.1:4952`) or as a URL.
+  const base = new URL(backend.includes("://") ? backend : `http://${backend}`)
+    .origin;
+  await page.route(
+    (url) => url.origin === base,
+    async (route) => {
+      const request = route.request();
+      const origin = request.headers().origin;
+      const safe = ["GET", "HEAD", "OPTIONS"].includes(request.method());
+      const declaredOrigin =
+        origin === declared ||
+        origin === declared?.replace("localhost", "127.0.0.1");
+      if (safe || origin === undefined || declaredOrigin) {
+        await route.fallback();
+        return;
+      }
+      const { origin: _dropped, ...headers } = request.headers();
+      const response = await route.fetch({ headers });
+      await route.fulfill({
+        response,
+        headers: {
+          ...response.headers(),
+          "access-control-allow-origin": origin,
+        },
+      });
+    },
   );
 }
