@@ -19091,3 +19091,19 @@ falls below an unpinned one; a card can be pinned anywhere but the top.
    because `-` already separates a name's parts (DL-597 item 2).
 
 Broken if: a name built from a branch keeps a `/` or maps it to anything but `.`.
+
+## DL-618 · PLANNING.MD IS TRACKED AND TEMPORARY; THE PROTOTYPES EXIST ONLY FOR PLANNING (dev-ruled 2026-10-11, card 4d08728e "Git track planning"; extends DL-468 item 6)
+
+1. **`PLANNING.md` is tracked in git**, at the repository root where it already lives, so the
+   links from `BOARD-QUESTIONS.md` and `DB.md` and the planning prototype's reader keep working.
+   It is no longer in the bare repository's `info/exclude`.
+2. **It is temporary.** Each item becomes a board card once nothing blocks it; the file is
+   deleted when planning is done (DL-540). Its links into `.hylla/evidence/` point at untracked
+   files and resolve only on the developer's machine.
+3. **The prototypes (`work/planview`, `work/graphproto`) exist only for planning.** They never
+   merge into main and are deleted afterwards. They are exempt from DL-566, but every change still
+   gets its own independent check and an entropy pass (DL-576).
+4. `BOARD-QUESTIONS.md` and `DB.md` stay untracked until the developer says otherwise.
+
+Broken if: `PLANNING.md` is untracked or excluded again before planning ends; it outlives
+planning; a prototype branch merges into main; a prototype change lands without a check.
