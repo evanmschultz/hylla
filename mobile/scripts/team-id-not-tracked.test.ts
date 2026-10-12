@@ -60,6 +60,48 @@ function assignsRealId(line: string): boolean {
   return [...line.matchAll(ASSIGNED)].some(([, , value]) => ID.test(value) && !FAKE.test(value));
 }
 
+/**
+ * Every spelling `development[_-]?team` admits, as literals. git grep searches
+ * fixed strings with a fast literal matcher, where a case-insensitive regex
+ * walks every byte of every tracked file through the regex engine; the two
+ * select the same lines, and the regex was too slow for a hosted runner.
+ */
+const TEAM_KEYS = ["development_team", "development-team", "developmentteam"];
+
+/**
+ * `path:line` of every tracked text file line assigning a team setting a
+ * real-looking id. Only the location is reported, never the value.
+ */
+function assignmentHits(root: string): string[] {
+  const keys = TEAM_KEYS.flatMap((k) => ["-e", k]);
+  const run = git(root, "grep", "-n", "-I", "-i", "-F", ...keys, "--", ".");
+  if (run.status !== 0 && (run.status !== 1 || run.stderr !== "")) {
+    throw new Error(`git grep exit ${run.status}: ${run.stderr}`);
+  }
+  // Rows are `path:line:text`.
+  return run.stdout
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((row) => {
+      const [path, line, ...text] = row.split(":");
+      return assignsRealId(text.join(":")) ? [`${path}:${line}`] : [];
+    });
+}
+
+/** A committed scratch repo holding `files`; removed after the suite. */
+function scratchRepo(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), "team-guard-"));
+  tmp.push(root);
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(root, name), body);
+  for (const args of [
+    ["init", "-q", "-b", "main", "."],
+    ["add", "-A"],
+    ["-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "leak"],
+  ])
+    expect(git(root, ...args).status).toBe(0);
+  return root;
+}
+
 const tmp: string[] = [];
 afterAll(() => {
   for (const d of tmp) rmSync(d, { recursive: true, force: true });
@@ -76,36 +118,42 @@ describe("no tracked file holds an Apple team id", () => {
   );
 
   it("no tracked file assigns a team setting a real-looking id", () => {
-    const run = git(repo, "grep", "-n", "-I", "-i", "-E", "development[_-]?team", "--", ".");
-    expect(run.stderr).toBe("");
-    expect([0, 1]).toContain(run.status);
-    // Rows are `path:line:text`; only the location is reported, never the value.
-    const hits = run.stdout
-      .split("\n")
-      .filter(Boolean)
-      .flatMap((row) => {
-        const [path, line, ...text] = row.split(":");
-        return assignsRealId(text.join(":")) ? [`${path}:${line}`] : [];
-      });
-    expect(hits).toEqual([]);
+    expect(assignmentHits(repo)).toEqual([]);
   });
 
   it("the verbatim search finds a committed id (positive control)", () => {
-    const root = mkdtempSync(join(tmpdir(), "team-guard-"));
-    tmp.push(root);
     const value = "ZZ9GUARD01";
-    writeFileSync(join(root, "clean.txt"), "nothing here\n");
-    writeFileSync(join(root, "leak.pbxproj"), `DEVELOPMENT_TEAM = ${value};\n`);
-    for (const args of [
-      ["init", "-q", "-b", "main", "."],
-      ["add", "-A"],
-      ["-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "leak"],
-    ])
-      expect(git(root, ...args).status).toBe(0);
+    const root = scratchRepo({
+      "clean.txt": "nothing here\n",
+      "leak.pbxproj": `DEVELOPMENT_TEAM = ${value};\n`,
+    });
     expect(filesHolding(root, value)).toEqual(["worktree: leak.pbxproj", "--cached: leak.pbxproj"]);
   });
 
-  it("the assignment scan flags every spelling of a real-looking id (positive control)", () => {
+  it("the tracked-file scan finds every spelling of a committed real-looking id (positive control)", () => {
+    // Built at run time, so this file's own bytes hold no real-looking id.
+    const real = ["QW3RTY", "7UI9"].join("");
+    const root = scratchRepo({
+      "clean.txt": "development team, spelt out, assigns nothing\n",
+      "fake.pbxproj": "DEVELOPMENT_TEAM = ZZ9TESTTEA;\n",
+      "a.pbxproj": `\t\t\t\tDEVELOPMENT_TEAM = ${real};\n`,
+      "b.pbxproj": `"DEVELOPMENT_TEAM[sdk=iphoneos*]" = ${real};\n`,
+      "c.plist": `DevelopmentTeam = ${real};\n`,
+      "d.json": `{\n  "developmentTeam": "${real}"\n}\n`,
+      "e.toml": `development-team = "${real}"\n`,
+      "f.sh": `export APPLE_DEVELOPMENT_TEAM='${real}'\n`,
+    });
+    expect(assignmentHits(root).sort()).toEqual([
+      "a.pbxproj:1",
+      "b.pbxproj:1",
+      "c.plist:1",
+      "d.json:2",
+      "e.toml:1",
+      "f.sh:1",
+    ]);
+  });
+
+  it("the assignment check flags every spelling of a real-looking id (positive control)", () => {
     // Built at run time, so this file's own bytes hold no real-looking id.
     const real = ["QW3RTY", "7UI9"].join("");
     for (const line of [
