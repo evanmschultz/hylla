@@ -208,6 +208,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_card_history("cardId"),
         settings_cmds::hylla_board_column("request"),
         settings_cmds::hylla_board_archived_lane("request"),
+        settings_cmds::hylla_board_session_remove("request"),
         settings_cmds::hylla_board_tag("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
@@ -1355,6 +1356,16 @@ mod tests {
         let d = seen(settings_cmds::hylla_board_archived_lane(st(), from(&lane)).await);
         assert_eq!(r, Ok(json!({"shown": true})));
         pairs.push(("hylla_board_archived_lane", r, d));
+        let session = json!({"name": "no-such-session"});
+        let r = p
+            .call("hylla_board_session_remove", json!({"request": session}))
+            .await;
+        let d = seen(settings_cmds::hylla_board_session_remove(st(), from(&session)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("no-such-session")),
+            "{r:?}"
+        );
+        pairs.push(("hylla_board_session_remove", r, d));
         let tag = json!({"op": "remove_colour", "name": "no-such-colour"});
         let r = p.call("hylla_board_tag", json!({"request": tag})).await;
         let d = seen(settings_cmds::hylla_board_tag(st(), from(&tag)).await);

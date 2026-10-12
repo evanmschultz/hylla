@@ -1226,11 +1226,16 @@ export interface KanbanBoard {
    */
   recipients_default?: string[];
   /**
-   * Everyone the person may address on any card, each by its current name:
-   * every session that bound a board name, the person and the defaults.
-   * Absent from a desktop that sends none.
+   * Everyone the person may pick on any card, each by its current name:
+   * every session connected within the declared window, the person and the
+   * defaults. Absent from a desktop that sends none.
    */
   participants?: string[];
+  /**
+   * The sessions among `participants`, each of which the person may take
+   * off the list. Absent from a desktop that sends none.
+   */
+  sessions?: string[];
   /**
    * Older names, each mapped to the current name it means. Absent from a
    * desktop that sends none.

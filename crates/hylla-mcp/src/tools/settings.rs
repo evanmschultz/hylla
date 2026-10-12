@@ -3,7 +3,8 @@
 //! `hylla_settings_enrichment_claim_policy_{set,get}`, the declared lease and
 //! foreign-submit rule every enrichment claim runs under — and
 //! `hylla_settings_attachment_limits_{set,get}`, the largest file a board card
-//! may attach.
+//! may attach — and `hylla_settings_board_sessions_{set,get}`, how long a
+//! session stays in the board's recipient picker.
 //!
 //! These three tools read/mint the `models.<algo_id>` settings.db rows the
 //! config cascade later layers ([`hylla_config::AlgoModelSetting`] →
@@ -346,6 +347,37 @@ pub struct AttachmentLimitsSetOutput {
 #[serde(deny_unknown_fields)]
 pub struct AttachmentLimitsGetParams {}
 
+/// Wire shape of how long a session stays in the recipient picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSessionsDto {
+    /// Whole days after a session last connected that it stays listed. One
+    /// or more.
+    pub shown_days: u32,
+}
+
+/// `hylla_settings_board_sessions_get` output — the declared window, or a
+/// typed absent. Absent means the picker refuses to list sessions.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardSessionsGetOutput {
+    /// `true` iff a window is declared.
+    pub found: bool,
+    /// The declared window when `found`.
+    pub sessions: Option<BoardSessionsDto>,
+}
+
+/// `hylla_settings_board_sessions_set` output.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardSessionsSetOutput {
+    /// The window now declared, read back from settings.db.
+    pub sessions: BoardSessionsDto,
+}
+
+/// Wire params for `hylla_settings_board_sessions_get`; it takes none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSessionsGetParams {}
+
 #[tool_router(router = settings_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Declares the enrichment claim policy (orch-only).
@@ -411,6 +443,40 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_attachment_limits_get")?;
         self.run_attachment_limits_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Declares how long a session stays in the recipient picker (orch-only).
+    #[tool(
+        name = "hylla_settings_board_sessions_set",
+        description = "Orch-only: declares how many whole days (shown_days >= 1) a session stays in the board's recipient picker after it last connected."
+    )]
+    async fn hylla_settings_board_sessions_set_tool(
+        &self,
+        Parameters(params): Parameters<BoardSessionsDto>,
+    ) -> Result<Json<BoardSessionsSetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_board_sessions_set")?;
+        self.run_board_sessions_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads how long a session stays in the recipient picker (orch-only).
+    #[tool(
+        name = "hylla_settings_board_sessions_get",
+        description = "Orch-only: reads how many days a session stays in the board's recipient picker; absent means the picker refuses to list sessions."
+    )]
+    async fn hylla_settings_board_sessions_get_tool(
+        &self,
+        Parameters(_params): Parameters<BoardSessionsGetParams>,
+    ) -> Result<Json<BoardSessionsGetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_board_sessions_get")?;
+        self.run_board_sessions_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -540,6 +606,43 @@ impl HyllaServer {
         Ok(AttachmentLimitsGetOutput {
             found: limits.is_some(),
             limits,
+        })
+    }
+
+    /// Writes the window (a window of no days is refused before any write),
+    /// then reads it back so the answer is what the picker will use.
+    async fn run_board_sessions_set(
+        &self,
+        params: BoardSessionsDto,
+    ) -> Result<BoardSessionsSetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        db.board_sessions_set(&hylla_settings::BoardSessions {
+            shown_days: params.shown_days,
+        })
+        .await?;
+        let stored = db.board_sessions().await?.ok_or_else(|| {
+            hylla_settings::SettingsError::CorruptRow(format!(
+                "settings `{}` absent after a successful write",
+                hylla_settings::BOARD_SESSIONS_KEY
+            ))
+        })?;
+        Ok(BoardSessionsSetOutput {
+            sessions: BoardSessionsDto {
+                shown_days: stored.shown_days,
+            },
+        })
+    }
+
+    async fn run_board_sessions_get(
+        &self,
+    ) -> Result<BoardSessionsGetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let sessions = db.board_sessions().await?.map(|s| BoardSessionsDto {
+            shown_days: s.shown_days,
+        });
+        Ok(BoardSessionsGetOutput {
+            found: sessions.is_some(),
+            sessions,
         })
     }
 
@@ -881,6 +984,63 @@ mod tests {
                 .any(|t| t.name.as_ref() == "hylla_settings_attachment_limits_get"),
             "the get tool is served"
         );
+    }
+
+    /// The picker's window round-trips through a real settings.db into the
+    /// row the board reads; a window of no days is refused as the caller's
+    /// own declaration, with the prior window left in place; both tools are
+    /// served.
+    #[tokio::test]
+    async fn board_sessions_set_get_round_trips_and_zero_days_writes_nothing() {
+        let server = orch_server().await;
+        assert_eq!(
+            server.run_board_sessions_get().await.expect("get"),
+            BoardSessionsGetOutput {
+                found: false,
+                sessions: None
+            }
+        );
+        let declared = BoardSessionsDto { shown_days: 3 };
+        assert_eq!(
+            server
+                .run_board_sessions_set(declared)
+                .await
+                .expect("set")
+                .sessions,
+            declared
+        );
+        assert_eq!(
+            server
+                .settings
+                .as_ref()
+                .unwrap()
+                .board_sessions()
+                .await
+                .unwrap()
+                .map(|s| s.shown_days),
+            Some(3),
+            "the row the board reads must be the one the tool wrote"
+        );
+        let err = server
+            .run_board_sessions_set(BoardSessionsDto { shown_days: 0 })
+            .await
+            .expect_err("no days lists no session");
+        let wire: rmcp::ErrorData = err.into();
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            server.run_board_sessions_get().await.expect("get").sessions,
+            Some(declared)
+        );
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for wire in [
+            "hylla_settings_board_sessions_set",
+            "hylla_settings_board_sessions_get",
+        ] {
+            assert!(
+                tools.iter().any(|t| t.name.as_ref() == wire),
+                "{wire} is served"
+            );
+        }
     }
 
     /// AC (e) cont.: get on an unset algo is a typed absent, never a default.

@@ -9,6 +9,7 @@ import type {
 import {
   answerAttachmentLimits,
   answerBoardSearchSettings,
+  answerBoardSessions,
   answerCommands,
   BACKEND,
   SETTINGS_ROUTES,
@@ -253,6 +254,7 @@ async function openSettings(
   });
   await answerAttachmentLimits(page);
   await answerBoardSearchSettings(page);
+  await answerBoardSessions(page);
   await page.goto(`/settings.html?tab=${tab}`);
   await expect(page.getByRole("tab", { name: label })).toHaveAttribute(
     "aria-selected",

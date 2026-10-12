@@ -180,6 +180,7 @@ mod tests {
                     name: n.to_owned(),
                     uuid: format!("u-{n}"),
                     bound_at: "2026-10-11T00:00:00Z".to_owned(),
+                    last_seen: "2026-10-11T00:00:00Z".to_owned(),
                 })
                 .collect(),
         )
@@ -214,6 +215,7 @@ mod tests {
                     name: n.to_owned(),
                     uuid: format!("u-{n}"),
                     bound_at: "2026-10-11T00:00:00Z".to_owned(),
+                    last_seen: "2026-10-11T00:00:00Z".to_owned(),
                 })
                 .collect(),
         );
