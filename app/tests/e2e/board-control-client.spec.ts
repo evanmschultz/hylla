@@ -62,7 +62,11 @@ test.describe("board control client against the real backend", () => {
         };
         const read = async () => {
           const board = await client.kanbanBoard();
-          const all: Card[] = [...board.free_cards, ...board.archived_cards];
+          // Archived cards ride the board only while the Archived lane shows.
+          const all: Card[] = [
+            ...board.free_cards,
+            ...(board.archived_cards ?? []),
+          ];
           const card = all.find((c) => c.id === id);
           if (!card) throw new Error(`no card ${id} on the board`);
           return { board, card };
@@ -90,13 +94,24 @@ test.describe("board control client against the real backend", () => {
         });
         steps.history = await client.kanbanCardHistory(id);
         ({ card } = await read());
-        steps.archived = await client.kanbanCardArchive(id, card.version);
-        ({ card } = await read());
-        steps.restored = await client.kanbanCardRestore(id, card.version);
-
-        const { board } = await read();
-        const lane = board.archived_lane_shown;
-        steps.lane = await client.boardArchivedLaneSet(lane);
+        const archived = await client.kanbanCardArchive(id, card.version);
+        steps.archived = archived;
+        // The Archived lane is one setting the parallel projects share, so
+        // this spec reads it and never flips it. Hidden, the lane ships no
+        // cards and says how many it holds; shown, it carries this one.
+        const off = await client.kanbanBoard();
+        const offCards: Card[] = off.archived_cards ?? [];
+        steps.offBoard = {
+          shown: off.archived_lane_shown ?? false,
+          count: off.archived_count,
+          cards: offCards.length,
+          carried: offCards.some((c) => c.id === id),
+          listed: off.free_cards.some((c: Card) => c.id === id),
+        };
+        steps.restored = await client.kanbanCardRestore(id, archived.version);
+        steps.lane = await client.boardArchivedLaneSet(
+          off.archived_lane_shown ?? false,
+        );
         steps.renamed = await client.boardColumnChange({
           op: "rename",
           name: column,
@@ -167,6 +182,20 @@ test.describe("board control client against the real backend", () => {
     );
     expect(history.at(-1)?.title).toBe(`${title} (sharper)`);
     expect((result.archived as Outcome).archived).toBe(true);
+    const offBoard = result.offBoard as {
+      shown: boolean;
+      count: number;
+      cards: number;
+      carried: boolean;
+      listed: boolean;
+    };
+    expect(offBoard.listed, "an archived card leaves the board").toBe(false);
+    expect(offBoard.count, "the lane counts the card").toBeGreaterThan(0);
+    if (offBoard.shown) {
+      expect(offBoard.carried, "a shown lane carries the card").toBe(true);
+    } else {
+      expect(offBoard.cards, "a hidden lane ships no cards").toBe(0);
+    }
     expect(result.restored as Outcome).toMatchObject({
       archived: false,
       column,

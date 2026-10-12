@@ -964,9 +964,15 @@ pub struct KanbanBoard {
     #[serde(default)]
     pub recipients_default: Vec<String>,
     /// Cards off the board, the most recently archived first: the Archived
-    /// lane, last on the board, each with Restore.
+    /// lane, last on the board, each with Restore. Empty while the lane is
+    /// hidden, so a board's whole history never rides every read; the lane's
+    /// size is `archived_count` either way.
     #[serde(default)]
     pub archived_cards: Vec<KanbanFreeCard>,
+    /// How many cards the Archived lane holds, whether or not it is shown, so
+    /// a hidden lane still says what it hides.
+    #[serde(default)]
+    pub archived_count: usize,
     /// Whether the person shows the Archived lane; it ships hidden.
     #[serde(default)]
     pub archived_lane_shown: bool,

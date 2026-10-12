@@ -367,6 +367,7 @@ pub(super) async fn kanban_board(
     let mut cards = Vec::new();
     let mut free_cards = Vec::new();
     let mut archived_cards = Vec::new();
+    let looks = board_looks(settings).await?;
     let listed = head_rows(work, &scope, WorkNodeKind::Card).await?;
     let created = work.first_versions(WorkNodeKind::Card).await?;
     for row in listed {
@@ -377,6 +378,10 @@ pub(super) async fn kanban_board(
             None => {}
         }
     }
+    let archived_count = archived_cards.len();
+    if !looks.archived_lane_shown {
+        archived_cards.clear();
+    }
     cards.sort_by(|a, b| (&a.run_id, &a.step_key).cmp(&(&b.run_id, &b.step_key)));
     archived_cards.sort_by_key(|card: &KanbanFreeCard| {
         order.archived.iter().position(|id| id.as_str() == card.id)
@@ -385,7 +390,6 @@ pub(super) async fn kanban_board(
     let mut runs: Vec<KanbanRun> = runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
     free_cards.sort_by(|a, b| a.id.cmp(&b.id));
-    let looks = board_looks(settings).await?;
     Ok(KanbanBoard {
         columns,
         runs,
@@ -394,6 +398,7 @@ pub(super) async fn kanban_board(
         person: person.map(|p| p.as_str().to_owned()),
         recipients_default: default_recipients(settings).await?,
         archived_cards,
+        archived_count,
         archived_lane_shown: looks.archived_lane_shown,
         card_kinds: looks.card_kinds,
         entry_labels: looks.entry_labels,

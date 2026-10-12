@@ -1225,8 +1225,13 @@ export interface KanbanBoard {
    * sends none.
    */
   recipients_default?: string[];
-  /** Cards off the board, the most recently archived first: the Archived lane. */
+  /**
+   * Cards off the board, the most recently archived first: the Archived lane.
+   * Empty while the lane is hidden; `archived_count` says how many it holds.
+   */
   archived_cards?: KanbanFreeCard[];
+  /** How many cards the Archived lane holds, shown or hidden. */
+  archived_count?: number;
   /** Whether the person shows the Archived lane; it ships hidden. */
   archived_lane_shown?: boolean;
   /** The kinds a card may be, each with its colour. */
