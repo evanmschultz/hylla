@@ -15,7 +15,6 @@
 //! column and the position only — the rejected element may BE a pasted value.
 
 use anyhow::Context;
-use camino::Utf8Path;
 use hylla_settings::{AgentRouteRow, SettingsDb};
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -129,9 +128,9 @@ pub enum RoutesReport {
     Declared(Box<RouteEntry>),
 }
 
-/// Runs a `routes` action against the `settings.db` resolved from `config_path`.
-pub async fn run(config_path: Option<&Utf8Path>, args: RoutesArgs) -> anyhow::Result<RoutesReport> {
-    let db = common::open_settings_db(config_path).await?;
+/// Runs a `routes` action against the `settings.db` under `env`'s data root.
+pub async fn run(env: &common::HostEnv, args: RoutesArgs) -> anyhow::Result<RoutesReport> {
+    let db = common::open_settings_db(env).await?;
     // A route names a `harness_profiles` row, which is a live foreign key: a
     // fresh data root has none, so the referent must exist before the probe
     // below can distinguish "never declared" from "not seeded yet".

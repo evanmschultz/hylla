@@ -83,25 +83,22 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     out
 }
 
-/// Leaf-keyed (`section.key` → value) view of a flat declaration emitted by
-/// [`hylla_test_support::embed_content_declaration`]. Keyed, never substring:
-/// `connect_timeout_ms = 5000` contains `timeout_ms = `, so a substring test
-/// cannot tell one leaf from another.
-fn declared_leaves(declaration: &str) -> BTreeMap<String, String> {
-    let mut section = String::new();
+/// Leaf-keyed (`row.field` → value) view of the rows emitted by
+/// [`hylla_test_support::embed_content_rows`]. Keyed, never substring:
+/// `connect_timeout_ms` contains `timeout_ms`, so a substring test cannot tell
+/// one leaf from another.
+fn declared_leaves(base_url: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for line in declaration.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            section = name.to_owned();
-            continue;
+    for (row, json) in hylla_test_support::embed_content_rows(base_url) {
+        let fields: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&json).expect("fixture row is a JSON object");
+        for (field, value) in fields {
+            let value = match value {
+                serde_json::Value::String(text) => text,
+                other => other.to_string(),
+            };
+            out.insert(format!("{row}.{field}"), value);
         }
-        let (key, value) = line
-            .split_once('=')
-            .unwrap_or_else(|| panic!("`key = value` expected, got {line:?}"));
-        out.insert(
-            format!("{section}.{}", key.trim()),
-            value.trim().trim_matches('"').to_owned(),
-        );
     }
     out
 }
@@ -187,18 +184,16 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
     ];
 
     // The env pairs above and the shared emitter must declare the SAME thing.
-    // A fresh install has no `--config` file, so this test cannot consume the
-    // emitter's TOML — it consumes its VALUES instead, keyed and total in both
+    // A fresh install has stored no rows, so this test cannot consume the
+    // emitter's rows — it consumes their VALUES instead, keyed and total in both
     // directions, so a widened dimension, a swapped model or an added leaf on
     // the shared side fails here instead of drifting silently.
     assert_eq!(
-        declared_leaves(&hylla_test_support::embed_content_declaration(
-            &embed_base_url
-        )),
+        declared_leaves(&embed_base_url),
         env.iter()
             .filter_map(|(k, v)| leaf_key(k).map(|key| (key, (*v).to_owned())))
             .collect::<BTreeMap<_, _>>(),
-        "env-declared fixture has drifted from hylla_test_support::embed_content_declaration"
+        "env-declared fixture has drifted from hylla_test_support::embed_content_rows"
     );
 
     let home_before = snapshot(home.path());

@@ -265,10 +265,10 @@ mod tests {
                 "env:HYLLA_STORAGE__DB_PATH",
             ),
             (
-                PathProvenance::DbPathOverride(hylla_config::Provenance::File(
-                    "/etc/hylla.toml".to_owned().into(),
+                PathProvenance::DbPathOverride(hylla_config::Provenance::Settings(
+                    "storage".to_owned(),
                 )),
-                "file:/etc/hylla.toml",
+                "settings:storage",
             ),
             (PathProvenance::Memory, ":memory:"),
         ] {
@@ -413,7 +413,7 @@ mod tests {
         let serve = RunServe::new("/r", None, program());
         let args = |tokens: &[&str]| tokens.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
         for (declared, first) in [
-            (args(&["--config", "/c.toml", "serve"]), Some("--config")),
+            (args(&["--json", "serve"]), Some("--json")),
             (args(&[]), None),
             (args(&["serves"]), Some("serves")),
             (args(&["mcp", "serve"]), Some("mcp")),
@@ -440,7 +440,7 @@ mod tests {
                 .upstream_program(
                     "enrichment",
                     HYLLA_PLACEHOLDER,
-                    &args(&["serve", "--config", "/c.toml"])
+                    &args(&["serve", "--prompt-profile", "x"])
                 )
                 .expect("options after serve"),
             PROGRAM

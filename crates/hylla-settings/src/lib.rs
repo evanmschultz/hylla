@@ -198,7 +198,7 @@ pub use workflow::WorkflowDef;
 /// [`model_setting_key`]. Canonical `models.` matches the config cascade's
 /// `models.<algo_id>` grouping, so a settings.db row flattens straight onto the
 /// keypath `resolve_algo_model` reads.
-pub const MODEL_SETTING_PREFIX: &str = "models.";
+pub const MODEL_SETTING_PREFIX: &str = hylla_config::MODEL_ROW_PREFIX;
 
 /// Builds the canonical `settings.db` key for `algo_id`'s model setting.
 ///
@@ -225,7 +225,7 @@ pub fn strip_model_setting_prefix(key: &str) -> Option<&str> {
 /// exists: a model row names a provider, so the two namespaces must be the same
 /// pair of words the config cascade uses or one surface's endpoint is another
 /// surface's missing key.
-pub const PROVIDER_SETTING_PREFIX: &str = "providers.";
+pub const PROVIDER_SETTING_PREFIX: &str = hylla_config::PROVIDER_ROW_PREFIX;
 
 /// Builds the canonical `settings.db` key for `provider_id`'s endpoint row.
 ///

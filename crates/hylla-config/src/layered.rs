@@ -60,14 +60,13 @@ pub fn resolve_layered<T>(
 mod tests {
     use super::*;
 
-    use camino::Utf8PathBuf;
-
     const KEY: &str = "prompts.rust-project.code.Function.summarize";
+    const DECLARING_VAR: &str = "HYLLA_PROMPTS__RUST_PROJECT";
 
     fn declared(value: &str) -> Option<Resolved<String>> {
         Some(Resolved {
             value: value.to_owned(),
-            provenance: Provenance::File(Utf8PathBuf::from("/etc/hylla/prompts.toml")),
+            provenance: Provenance::Env(DECLARING_VAR.to_owned()),
         })
     }
 
@@ -96,10 +95,7 @@ mod tests {
         .expect("a present declaration resolves");
 
         assert_eq!(got.value, "declaration");
-        assert_eq!(
-            got.provenance,
-            Provenance::File(Utf8PathBuf::from("/etc/hylla/prompts.toml"))
-        );
+        assert_eq!(got.provenance, Provenance::Env(DECLARING_VAR.to_owned()));
     }
 
     /// The arm that makes the builtin a LAYER: a fully profile-qualified key

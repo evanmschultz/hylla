@@ -18,11 +18,13 @@ use hylla_model::ArtifactRef;
 use hylla_settings::{ProfileName, SettingsDb};
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 const ARTIFACT: &str = "github.com/hylla-io/three-host-gate";
 
 struct Setup {
     root: tempfile::TempDir,
-    config: Utf8PathBuf,
+    data_dir: Utf8PathBuf,
     repo: Utf8PathBuf,
     blobs: Utf8PathBuf,
     settings: SettingsDb,
@@ -33,26 +35,22 @@ struct Setup {
 async fn setup() -> Setup {
     let root = tempfile::tempdir().expect("tempdir");
     let base = Utf8PathBuf::from_path_buf(root.path().to_path_buf()).expect("utf8 tempdir");
-    let config = base.join("hylla.toml");
     let data_dir = base.join("state");
     let repo = base.join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
     std::fs::write(repo.join("README.md"), "# Notes\n\nIntro.\n").expect("markdown");
     std::fs::write(repo.join("lib.rs"), "pub fn f() -> u32 {\n    1\n}\n").expect("rust");
-    std::fs::write(
-        &config,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.as_str(),
-            // Every host refuses before any embedding call.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    // Every host refuses before any embedding call.
+    settings_rows::declare_serve(
+        data_dir.as_std_path(),
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
 
     // The CLI's own opening seeds the shipped declarations.
     let seeded = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config.as_str(), "--json", "lsp", "list"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .args(["--json", "lsp", "list"])
         .output()
         .expect("spawn hylla lsp list");
     assert!(
@@ -84,7 +82,7 @@ async fn setup() -> Setup {
     Setup {
         blobs: base.join("blobs"),
         root,
-        config,
+        data_dir,
         repo,
         settings,
     }
@@ -92,7 +90,7 @@ async fn setup() -> Setup {
 
 /// The shared gate, run in-process on the same walk: what every host must say.
 async fn oracle(s: &Setup) -> String {
-    let taxonomy = hylla_prompt::Taxonomy::resolve(Some(&s.config), Some(&s.settings))
+    let taxonomy = hylla_prompt::Taxonomy::resolve(Some(&s.settings))
         .await
         .expect("taxonomy");
     let declaration = hylla_prompt::resolve_ingest_declaration(
@@ -130,9 +128,8 @@ async fn oracle(s: &Setup) -> String {
 
 fn cli_answer(s: &Setup) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .env("HYLLA_DATA_DIR", &s.data_dir)
         .args([
-            "--config",
-            s.config.as_str(),
             "ingest",
             "repo",
             s.repo.as_str(),
@@ -183,7 +180,8 @@ fn mcp_ingest_from(s: &Setup, blob_root: Option<&Utf8PathBuf>, cwd: &std::path::
         arguments["blob_root"] = json!(blobs.as_str());
     }
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", s.config.as_str(), "serve"])
+        .env("HYLLA_DATA_DIR", &s.data_dir)
+        .arg("serve")
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -236,10 +234,7 @@ async fn fe_answer(s: &Setup) -> String {
     storage.ensure_schema().await.expect("schema");
     let api = LiveFeApi::new(Arc::new(storage))
         .with_language_server_source(Arc::new(s.settings.clone()))
-        .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(
-            s.settings.clone(),
-            Some(s.config.clone()),
-        )));
+        .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(s.settings.clone())));
     api.ingest_start(IngestRequest {
         repo: s.repo.clone(),
         artifact: ArtifactRef::new(ARTIFACT, "main").expect("ref"),

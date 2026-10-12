@@ -48,10 +48,13 @@ fn snapshot() -> i64 {
     Snapshot::committed(1).expect("band 1").value()
 }
 
+mod settings_rows;
+
 /// A corpus holding one node and a work graph holding one card, under a temp data root.
 struct Fixture {
     dir: tempfile::TempDir,
-    config: PathBuf,
+    /// The data root every server here opens.
+    state: PathBuf,
 }
 
 impl Fixture {
@@ -69,16 +72,7 @@ impl Fixture {
         let embed = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
             hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
         );
-        let config = dir.path().join("hylla.toml");
-        std::fs::write(
-            &config,
-            format!(
-                "data_dir = {:?}\n{}",
-                state.to_str().expect("utf8"),
-                hylla_test_support::embed_content_declaration(&format!("{embed}/v1")),
-            ),
-        )
-        .expect("write config");
+        settings_rows::declare_embedding_at(&state, &format!("{embed}/v1"));
 
         // A real ingest, so reads that route a node's language see what production sees.
         hylla_workflow::seed_shipped_defaults(
@@ -95,7 +89,7 @@ impl Fixture {
             &format!("pub fn {FUNCTION}() -> u32 {{\n    7\n}}\n"),
         );
         let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .args(["--config", config.to_str().expect("utf8")])
+            .env("HYLLA_DATA_DIR", &state)
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
             .args([
                 "--mode",
@@ -149,23 +143,31 @@ impl Fixture {
         )
         .await
         .expect("card");
-        Self { dir, config }
+        Self { dir, state }
     }
 
     fn path(&self, leaf: &str) -> PathBuf {
         self.dir.path().join(leaf)
     }
 
-    /// `hylla serve` as every route names it: this binary, this config, no authority flags.
+    /// `hylla serve` as every route names it: this binary, no authority flags. The root it
+    /// serves comes from the environment it is started in.
     fn serve(&self) -> UpstreamCommand {
         UpstreamCommand {
             command: env!("CARGO_BIN_EXE_hylla").to_owned(),
-            args: vec![
-                "--config".to_owned(),
-                self.config.to_str().expect("utf8").to_owned(),
-                "serve".to_owned(),
-            ],
+            args: vec!["serve".to_owned()],
             env: Vec::new(),
+        }
+    }
+
+    /// [`Self::serve`] as the probe starts it, from an empty environment naming only the root.
+    fn probed(&self) -> UpstreamCommand {
+        UpstreamCommand {
+            env: vec![(
+                "HYLLA_DATA_DIR".to_owned(),
+                self.state.to_str().expect("utf8").to_owned(),
+            )],
+            ..self.serve()
         }
     }
 
@@ -290,6 +292,8 @@ impl Gated {
             .args(args)
             .env("PATH", &no_path)
             .env("HOME", sandbox.join("home"))
+            // The harness names the root its session serves, as `hylla policy mint` prints it.
+            .env("HYLLA_DATA_DIR", sandbox.join("state"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(std::fs::File::create(&stderr).expect("stderr file"))
@@ -529,7 +533,7 @@ async fn prove(fixture: &Fixture, name: &str, ceiling: &Policy, tools: &[ToolDef
 async fn every_shipped_projection_holds_through_the_built_in_gate() {
     let fixture = Fixture::new().await;
     let tools = hylla_runtime::upstream::probe_upstream_tools(
-        &fixture.serve(),
+        &fixture.probed(),
         fixture.dir.path(),
         Duration::from_secs(60),
     )

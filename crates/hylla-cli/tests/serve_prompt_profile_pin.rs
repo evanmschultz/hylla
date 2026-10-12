@@ -41,16 +41,13 @@ struct Serve {
 }
 
 impl Serve {
-    /// Spawn `hylla serve` with `extra` flags and complete the handshake.
-    fn open(config_path: &Path, extra: &[&str]) -> Self {
-        let mut args = vec![
-            "--config",
-            config_path.to_str().expect("utf8 path"),
-            "serve",
-        ];
-        args.extend_from_slice(extra);
+    /// Spawn `hylla serve` over the data root `data_dir` with `extra` flags and
+    /// complete the handshake.
+    fn open(data_dir: &Path, extra: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .args(&args)
+            .env("HYLLA_DATA_DIR", data_dir)
+            .arg("serve")
+            .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -143,32 +140,23 @@ impl Serve {
     }
 }
 
-/// A `hylla.toml` naming an on-disk corpus, an isolated data dir and a live
-/// embeddings declaration.
-fn write_config(dir: &Path, db_path: &Path) -> std::path::PathBuf {
-    write_named_config(dir, db_path, "hylla.toml", "")
-}
+mod settings_rows;
 
-/// As [`write_config`], under `name` and with `extra` appended — the operator's
-/// own declarations, which a serve reaches only through `--config`.
-fn write_named_config(dir: &Path, db_path: &Path, name: &str, extra: &str) -> std::path::PathBuf {
+/// Declares an on-disk corpus and a live embeddings route under an isolated data
+/// root, and returns the root. The isolated root is load-bearing: without it
+/// every spawned process opens the REAL user settings.db and this test edits
+/// the operator's rows.
+fn write_config(dir: &Path, db_path: &Path) -> std::path::PathBuf {
     let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
         hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
     );
-    let config_path = dir.join(name);
-    std::fs::write(
-        &config_path,
-        format!(
-            // `data_dir` is load-bearing: without it every spawned process opens
-            // the REAL user settings.db and this test edits the operator's rows.
-            "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n{}\n{extra}",
-            dir.join("state").to_str().expect("utf8 tmp path"),
-            db_path.to_str().expect("utf8 tmp path"),
-            hylla_test_support::embed_content_declaration(&format!("{embed_base_url}/v1")),
-        ),
-    )
-    .expect("write config");
-    config_path
+    let data_dir = dir.join("state");
+    settings_rows::declare_serve(
+        &data_dir,
+        db_path.to_str().expect("utf8 tmp path"),
+        &format!("{embed_base_url}/v1"),
+    );
+    data_dir
 }
 
 /// Ingest one file containing one function, leaving both unsummarized: that
@@ -181,9 +169,8 @@ fn ingest_fixture(dir: &Path, config_path: &Path) {
         "pub fn promptprofilepintarget() -> u32 {\n    11\n}\n",
     );
     let ingest = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .env("HYLLA_DATA_DIR", config_path)
         .args([
-            "--config",
-            config_path.to_str().unwrap(),
             "ingest",
             "repo",
             repo_dir.to_str().unwrap(),
@@ -354,28 +341,27 @@ fn an_edited_template_is_the_body_a_real_enrichment_run_is_handed() {
     run.close();
 }
 
-/// THE WIRE, not the mechanism: `--config` carries the operator's file into the
-/// running server's prompt taxonomy.
+/// THE WIRE, not the mechanism: an operator's node-type row, written over the
+/// orchestrator surface, reaches the running server's prompt taxonomy.
 ///
 /// The taxonomy resolving a declaration is tested in `hylla-mcp`. What is NOT
-/// tested there is that `hylla serve --config <path>` hands the path over —
-/// deleting that one line leaves every other test green while the operator's
-/// file is silently unread. So the declaration here reaches the server ONLY
-/// through the flag: a `[prompts]` table files `code.function_item` under a key
-/// no shipped profile has a body for, and the ingest that meets it must refuse
-/// naming that key.
+/// tested there is that a serve resolves the rows of the data root it runs on.
+/// So the declaration here reaches the server ONLY as a stored row: it files
+/// `code.function_item` under a key no shipped profile has a body for, and the
+/// ingest that meets it must refuse naming that key.
 ///
-/// The control is the SAME ingest under a config carrying no declaration, over
-/// the same data dir and the same `default` profile: it succeeds. Without it a
-/// refusal for any other reason would read as the flag working.
+/// The control is the SAME ingest with no declaration stored, over the same
+/// data dir and the same `default` profile: it succeeds. Without it a refusal
+/// for any other reason would read as the row working.
 #[test]
-fn the_serve_config_flag_carries_an_operator_node_type_declaration_into_the_taxonomy() {
+fn an_operator_node_type_row_reaches_the_served_taxonomy() {
     const DECLARED_KEY: &str = "operator.function";
     const CONTROL_ARTIFACT: &str = "github.com/hylla-io/serve-config-control";
     const DECLARED_ARTIFACT: &str = "github.com/hylla-io/serve-config-declared";
 
     let workdir = tempfile::tempdir().expect("tempdir");
     let db_path = workdir.path().join("hylla.sqlite3");
+    let data_dir = write_config(workdir.path(), &db_path);
     let repo_dir = write_fixture_repo(workdir.path());
     let blob_root = workdir.path().join("blobs");
     std::fs::create_dir_all(&blob_root).expect("create blob root");
@@ -395,24 +381,24 @@ fn the_serve_config_flag_carries_an_operator_node_type_declaration_into_the_taxo
 
     // THE CONTROL, first: no declaration, so the shipped taxonomy stands and the
     // shipped `default` profile covers every coordinate it requires.
-    let plain = write_named_config(workdir.path(), &db_path, "plain.toml", "");
-    let mut control = Serve::open(&plain, &[]);
+    let mut control = Serve::open(&data_dir, &[]);
     control.call("hylla_ingest", ingest(CONTROL_ARTIFACT));
+    control.call(
+        "hylla_admin_node_type_upsert",
+        json!({
+            "raw": "code.function_item",
+            "semantic": "operator-fn",
+            "required": [{"action": "summarize", "key": DECLARED_KEY}],
+        }),
+    );
     control.close();
 
-    // THE ACCEPT: the same ingest under a config that redeclares one kind.
-    let declaring = write_named_config(
-        workdir.path(),
-        &db_path,
-        "declaring.toml",
-        "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"operator-fn\", \
-         required = [{ action = \"summarize\", key = \"operator.function\" }] }]\n",
-    );
-    let mut declared = Serve::open(&declaring, &[]);
+    // THE ACCEPT: the same ingest by a later serve, over the stored row.
+    let mut declared = Serve::open(&data_dir, &[]);
     let refusal = declared.refusal("hylla_ingest", ingest(DECLARED_ARTIFACT));
     assert!(
         refusal.contains(DECLARED_KEY),
-        "the operator's file did not reach the server's taxonomy: {refusal}"
+        "the operator's row did not reach the server's taxonomy: {refusal}"
     );
     declared.close();
 }

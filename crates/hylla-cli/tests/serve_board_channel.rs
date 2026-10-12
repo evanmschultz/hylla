@@ -1155,26 +1155,27 @@ fn a_flag_contradicting_the_card_pin_refuses() {
     assert!(stderr.contains("contradicts"), "{stderr}");
 }
 
+/// An old board file is never read: serve refuses the flag itself, naming where settings live,
+/// so a retired key inside it can neither take effect nor be silently dropped.
 #[test]
-fn a_retired_key_in_a_config_file_refuses_naming_the_flag() {
-    for line in ["enabled = true", "author = \"orchestrator\""] {
-        let fixture = Fixture::new();
-        let file = fixture.data_dir.join("old-board.toml");
-        std::fs::write(
-            &file,
-            format!("[board.channel]\npoll_interval_ms = 2000\n{line}\n"),
-        )
-        .expect("write config");
-        let stderr = refused_serve(
-            &fixture.data_dir,
-            &["--config", file.to_str().expect("utf8")],
-        );
-        assert!(
-            stderr.contains("--board-channel <author>"),
-            "{line}: {stderr}"
-        );
-        assert!(stderr.contains("old-board.toml"), "{line}: {stderr}");
-    }
+fn a_settings_file_is_refused_unread_naming_settings_db() {
+    let fixture = Fixture::new();
+    let file = fixture.data_dir.join("old-board.toml");
+    std::fs::write(
+        &file,
+        "[board.channel]\npoll_interval_ms = 2000\nenabled = true\n",
+    )
+    .expect("write the old file");
+    let stderr = refused_serve(
+        &fixture.data_dir,
+        &["--config", file.to_str().expect("utf8")],
+    );
+    assert!(stderr.contains("settings.db"), "{stderr}");
+    assert!(stderr.contains("HYLLA_DATA_DIR"), "{stderr}");
+    assert!(
+        !stderr.contains("--board-channel <author>"),
+        "the file was read: {stderr}"
+    );
 }
 
 #[test]

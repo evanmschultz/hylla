@@ -460,7 +460,7 @@ fn a_host_route_not_starting_with_serve_is_refused_before_anything_starts() {
         );
 
         for (run, args) in [
-            ("run-flag-first", &["--config", "/c.toml", "serve"][..]),
+            ("run-flag-first", &["--json", "serve"][..]),
             ("run-no-args", &[][..]),
         ] {
             s.route_with(&settings, HYLLA_PLACEHOLDER, Some(args)).await;

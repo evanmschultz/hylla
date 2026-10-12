@@ -14,7 +14,6 @@
 //! the NULL that would hand the gate its own anchor fallback.
 
 use anyhow::Context;
-use camino::Utf8Path;
 use hylla_settings::{
     LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal, LspWorkspace, SettingsDb,
 };
@@ -171,9 +170,9 @@ pub enum LspReport {
     Reset(Box<LspEntry>),
 }
 
-/// Runs an `lsp` action against the `settings.db` resolved from `config_path`.
-pub async fn run(config_path: Option<&Utf8Path>, args: LspArgs) -> anyhow::Result<LspReport> {
-    let dirs = common::resolve_dirs(config_path)?;
+/// Runs an `lsp` action against the `settings.db` under `env`'s data root.
+pub async fn run(env: &common::HostEnv, args: LspArgs) -> anyhow::Result<LspReport> {
+    let dirs = common::root_dirs(env)?;
     let settings = &dirs.settings_db;
     // First run on a fresh data root: create the parent so SQLite cannot surface
     // a contextless "connect 14". The in-memory sentinel has no parent.
@@ -184,7 +183,7 @@ pub async fn run(config_path: Option<&Utf8Path>, args: LspArgs) -> anyhow::Resul
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create settings.db parent directory {parent}"))?;
     }
-    let db = common::open_settings_at(&common::build_cascade(config_path)?, &settings.path).await?;
+    let db = common::open_settings_at(&common::build_cascade(env)?, &settings.path).await?;
     // A listing on a fresh data dir must show what ingest will use.
     let seeded = db
         .seed_default_ingest_declarations()

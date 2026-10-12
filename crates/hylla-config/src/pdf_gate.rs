@@ -143,17 +143,22 @@ mod tests {
     }
 
     #[test]
-    fn toml_file_layer_overrides_a_cap_and_reports_file_provenance() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[doc.pdf_gate]\nmax_pages = 500\n").unwrap();
-
+    fn a_settings_row_overrides_a_cap_and_reports_its_row() {
         let mut c = defaults_cascade();
-        c.push(Layer::from_file(&path).unwrap());
+        c.push(
+            crate::component_layer([(
+                crate::PDF_GATE_ROW.to_owned(),
+                serde_json::json!({"max_pages": 500}),
+            )])
+            .unwrap(),
+        );
         let caps = resolve_pdf_gate_caps(&c).unwrap();
 
         assert_eq!(caps.max_pages.value, 500);
-        assert!(matches!(caps.max_pages.provenance, Provenance::File(_)));
+        assert_eq!(
+            caps.max_pages.provenance,
+            Provenance::Settings(crate::PDF_GATE_ROW.into())
+        );
         // untouched caps still fall through to the default layer
         assert_eq!(caps.max_file_bytes.value, 268_435_456);
         assert_eq!(caps.max_file_bytes.provenance, Provenance::Default);

@@ -204,11 +204,6 @@ pub const RULES: &[Rule] = &[
         why: "lanes_test reads the gate recipe out of it",
     },
     Rule {
-        pat: Pat::File("docs/examples/desktop-settings.toml"),
-        effects: &[PackageAt("app/src-tauri/")],
-        why: "the desktop app compiles it in as its shipped settings",
-    },
-    Rule {
         pat: Pat::Under("docs/evidence/"),
         effects: &[Prose],
         why: "captured evidence",
@@ -1634,10 +1629,10 @@ mod tests {
     fn the_prebuilt_backend_is_the_maps_answer() {
         let ask =
             |p: &[&str]| prebuilt_backend(&p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
-        let lane = ask(&["docs/examples/desktop-settings.toml"]);
+        let lane = ask(&["app/src/modules/notices/private-words.json"]);
         assert!(
             lane.as_ref()
-                .is_err_and(|w| w.starts_with("docs/examples/desktop-settings.toml: ")),
+                .is_err_and(|w| w.starts_with("app/src/modules/notices/private-words.json: ")),
             "{lane:?}"
         );
         assert!(
@@ -1748,12 +1743,8 @@ mod tests {
             }
         }
         // The scan sees the desktop crate's compiled-in files, so it is not vacuous.
-        for want in [
-            "app/src/modules/notices/private-words.json",
-            "docs/examples/desktop-settings.toml",
-        ] {
-            assert!(checked.contains(want), "{want} not seen: {checked:#?}");
-        }
+        let want = "app/src/modules/notices/private-words.json";
+        assert!(checked.contains(want), "{want} not seen: {checked:#?}");
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 

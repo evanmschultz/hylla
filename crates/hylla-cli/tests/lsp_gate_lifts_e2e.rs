@@ -23,30 +23,28 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-/// Writes the serve/CLI config both processes share: one `data_dir` (hence one
-/// `settings.db` for `trust`/`lsp` and the served trust gate), an in-memory
-/// corpus, and a declared GDD WAL home.
+mod settings_rows;
+
+/// Declares what both processes share and returns the data root: one
+/// `settings.db` for `trust`/`lsp` and the served trust gate, an in-memory
+/// corpus, and a declared GDD WAL home. Serve RESOLVES the embedding
+/// declaration; only an ingest would dial it.
 fn write_config(dir: &Path) -> String {
-    let path = dir.join("hylla.toml");
-    std::fs::write(
-        &path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n[gdd]\nwal_dir = {:?}\n\n{}",
-            dir.join("state").to_str().expect("utf8 tempdir"),
-            dir.join("gdd-wal").to_str().expect("utf8 tempdir"),
-            // Serve RESOLVES the declaration; only an ingest would dial it.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
-    path.to_str().expect("utf8 config path").to_string()
+    let data_dir = dir.join("state");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
+    settings_rows::declare_gdd_wal(&data_dir, &dir.join("gdd-wal"));
+    data_dir.to_str().expect("utf8 data root").to_string()
 }
 
 /// Runs the SHIPPED `hylla` binary and fails loud on a non-zero exit — the
 /// operator path, never a direct settings write.
 fn run_cli(config: &str, args: &[&str]) {
     let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config])
+        .env("HYLLA_DATA_DIR", config)
         .args(args)
         .output()
         .expect("spawn hylla");
@@ -87,7 +85,8 @@ fn record_artifact_root(settings: &Path, artifact: &str, repo: &Path) {
 /// response.
 fn graph_edit_create(config: &str, artifact: &str, path: &str, content: &str) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config, "serve"])
+        .env("HYLLA_DATA_DIR", config)
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -51,9 +51,10 @@ const SUMMARY_FLOOR_FLAGS: [&str; 7] = [
 /// so a route's level cannot collide with one the floor already names.
 const ROUTE_EFFORT: &str = "--effort=low";
 
+mod settings_rows;
+
 struct Sandbox {
     dir: tempfile::TempDir,
-    config: PathBuf,
     db_path: PathBuf,
     records: PathBuf,
     agent: PathBuf,
@@ -76,21 +77,11 @@ impl Sandbox {
         let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
             hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
         );
-        let config = dir.path().join("hylla.toml");
-        std::fs::write(
-            &config,
-            format!(
-                "data_dir = {:?}\n{}",
-                state.to_str().expect("utf8"),
-                hylla_test_support::embed_content_declaration(&format!("{embed_base_url}/v1")),
-            ),
-        )
-        .expect("write config");
+        settings_rows::declare_embedding_at(&state, &format!("{embed_base_url}/v1"));
         let agent =
             hylla_test_support::build_scripted_node_agent(Path::new(env!("CARGO_BIN_EXE_hylla")));
         Self {
             dir,
-            config,
             db_path,
             records,
             agent,
@@ -103,7 +94,7 @@ impl Sandbox {
 
     fn hylla(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
-        command.args(["--config", self.config.to_str().expect("utf8")]);
+        command.env("HYLLA_DATA_DIR", self.state());
         command
     }
 
@@ -394,11 +385,7 @@ async fn declare_route(s: &Sandbox, db: &SettingsDb, row: AgentRouteRow) {
     db.harness_upsert(&profile).await.expect("repoint argv[0]");
     db.routes_set(&AgentRouteRow {
         upstream_command: env!("CARGO_BIN_EXE_hylla").to_owned(),
-        upstream_args: vec![
-            "--config".to_owned(),
-            s.config.to_str().expect("utf8").to_owned(),
-            "serve".to_owned(),
-        ],
+        upstream_args: vec!["serve".to_owned()],
         ..row
     })
     .await
@@ -545,9 +532,9 @@ async fn each_summary_agent_is_handed_one_node_and_can_write_only_it() {
 }
 
 /// An overridden corpus db refuses the run before any agent starts, naming `storage.db_path` and
-/// where the override came from, by environment or by file. The agents' servers are handed only
-/// the root, so they would open `<root>/hylla.db` while the run read the override. The control
-/// runs the same grant with no override and completes.
+/// where the override came from, by environment or by `storage` row. The agents' servers are
+/// handed only the root, so they would open `<root>/hylla.db` while the run read the override.
+/// The control runs the same grant with no override and completes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_overridden_corpus_db_refuses_the_run_before_any_agent_starts() {
     let s = Sandbox::new();
@@ -558,34 +545,21 @@ async fn an_overridden_corpus_db_refuses_the_run_before_any_agent_starts() {
     let capability = s.capability("enrich", "run-enrich").await;
     let elsewhere = s.dir.path().join("elsewhere.db");
 
-    let file_config = s.dir.path().join("override.toml");
-    let base = std::fs::read_to_string(&s.config).expect("read config");
-    std::fs::write(
-        &file_config,
-        format!(
-            "{base}\n[storage]\ndb_path = {:?}\n",
-            elsewhere.to_str().expect("utf8")
-        ),
-    )
-    .expect("write the overriding config");
-
-    let by_env = {
+    let by_env = || {
         let mut command = s.hylla();
         command.env("HYLLA_STORAGE__DB_PATH", &elsewhere);
         command
     };
-    let by_file = {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
-        command.args(["--config", file_config.to_str().expect("utf8")]);
-        command
+    let by_row = || {
+        settings_rows::declare_corpus(&s.state(), elsewhere.to_str().expect("utf8"));
+        s.hylla()
     };
-    for (mut command, layer) in [
-        (by_env, "env:HYLLA_STORAGE__DB_PATH".to_owned()),
-        (
-            by_file,
-            format!("file:{}", file_config.to_str().expect("utf8")),
-        ),
-    ] {
+    let overrides: [(&dyn Fn() -> Command, &str); 2] = [
+        (&by_env, "env:HYLLA_STORAGE__DB_PATH"),
+        (&by_row, "settings:storage"),
+    ];
+    for (command, layer) in overrides {
+        let mut command = command();
         let out = command
             .args(["--json", "workflow", "run", "enrich"])
             .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
@@ -596,13 +570,19 @@ async fn an_overridden_corpus_db_refuses_the_run_before_any_agent_starts() {
         let shown = rendered(&out);
         assert!(!out.status.success(), "{layer}: {shown}");
         assert!(
-            shown.contains("storage.db_path") && shown.contains(&layer),
+            shown.contains("storage.db_path") && shown.contains(layer),
             "{layer}: the refusal must name the setting and its source: {shown}"
         );
         assert!(s.records().is_empty(), "{layer}: an agent started");
         assert!(!elsewhere.exists(), "{layer}: the override was opened");
     }
 
+    let reset = s
+        .hylla()
+        .args(["settings", "reset", "storage"])
+        .output()
+        .expect("run hylla settings reset");
+    assert!(reset.status.success(), "{}", rendered(&reset));
     let out = s.run("enrich", &capability);
     assert!(out.status.success(), "control: {}", rendered(&out));
     assert!(!s.records().is_empty(), "control: no agent started");
@@ -821,12 +801,15 @@ fn unbound_serve(s: &Sandbox) -> hylla_runtime::upstream::UpstreamSession {
     hylla_runtime::upstream::UpstreamSession::open(
         &hylla_runtime::upstream::UpstreamCommand {
             command: env!("CARGO_BIN_EXE_hylla").to_owned(),
-            args: vec![
-                "--config".to_owned(),
-                s.config.to_str().expect("utf8").to_owned(),
-                "serve".to_owned(),
-            ],
-            env: coverage_env(),
+            args: vec!["serve".to_owned()],
+            // The session starts from an empty environment, so the root is named here.
+            env: coverage_env()
+                .into_iter()
+                .chain([(
+                    "HYLLA_DATA_DIR".to_owned(),
+                    s.state().to_str().expect("utf8").to_owned(),
+                )])
+                .collect(),
         },
         s.dir.path(),
         std::time::Duration::from_secs(60),

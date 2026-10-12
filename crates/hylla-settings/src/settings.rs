@@ -171,6 +171,24 @@ impl SettingsDb {
         .await
     }
 
+    /// Every declaring row — `models.*`, `providers.*` and each registered
+    /// component — projected into the one cascade layer every host stacks over
+    /// the shipped definitions.
+    ///
+    /// Drained, so no declaration is left out of the stack.
+    ///
+    /// # Errors
+    /// The listing's failures, or [`SettingsError::UnreadableDeclaration`]
+    /// naming the first row that does not read as its declaration.
+    pub async fn declared_layer(&self) -> Result<hylla_config::Layer, SettingsError> {
+        let rows = self.setting_list(None).await?;
+        hylla_config::settings_row_layer(rows.items.into_iter().map(|e| (e.key, e.value))).map_err(
+            |source| SettingsError::UnreadableDeclaration {
+                source: Box::new(source),
+            },
+        )
+    }
+
     /// Every setting whose key starts with `prefix`, ordered by key and drained.
     ///
     /// Narrowed in SQL rather than after the read: a whole-table drain
@@ -608,6 +626,36 @@ mod tests {
         let got2 = db.setting_get("ui").await.expect("get").expect("some");
         assert_eq!(got2.value, v2);
         assert_eq!(db.setting_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// Stored rows reach a cascade naming their row, and a row that does not
+    /// read as its declaration refuses the whole layer by name.
+    #[tokio::test]
+    async fn declared_layer_projects_stored_rows_and_refuses_a_broken_one() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set("weights", &json!({"ucb_c": 2.0}))
+            .await
+            .expect("set");
+        db.setting_set("board.recipients", &json!({"default": ["x"]}))
+            .await
+            .expect("set");
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(db.declared_layer().await.expect("layer"));
+        let got = cascade.resolve::<f64>("weights.ucb_c").expect("declared");
+        assert_eq!(
+            (got.value, got.provenance),
+            (2.0, hylla_config::Provenance::Settings("weights".into()))
+        );
+
+        db.setting_set("storage", &json!({"db_pth": "/x"}))
+            .await
+            .expect("set");
+        let err = db.declared_layer().await.unwrap_err();
+        assert!(
+            matches!(&err, SettingsError::UnreadableDeclaration { source }
+                if matches!(source.as_ref(), hylla_config::ConfigError::InvalidSettingsRow { key, .. } if key == "storage")),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

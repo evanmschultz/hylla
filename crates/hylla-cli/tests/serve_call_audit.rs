@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 /// The client name the server records as the run's `agent_id`; the test finds
 /// its run by it.
 const CLIENT_NAME: &str = "call-audit-test";
@@ -32,23 +34,17 @@ fn response_for(stdout: &str, id: i64) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn every_served_tool_call_is_recorded_including_refusals() {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
     let data_dir = config_dir.path().join("state");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            // Keyword search never dials the embedding route.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    // Keyword search never dials the embedding route.
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .env("HYLLA_DATA_DIR", &data_dir)
         .args([
-            "--config",
-            config_path.to_str().unwrap(),
             "serve",
             "--artifact-id",
             ARTIFACT,
@@ -194,19 +190,15 @@ async fn a_killed_pinned_serve_is_closed_by_whoever_killed_it() {
 
     const AGENT: &str = "spawn-agent-7";
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
     let data_dir = config_dir.path().join("state");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config_path.to_str().expect("utf8"), "serve"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .arg("serve")
         .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
         .args([
             "--version-pin",
@@ -306,22 +298,15 @@ fn coverage_env() -> Vec<(String, String)> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_drive_session_leaves_its_server_run_closed() {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
     let data_dir = config_dir.path().join("state");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
     let upstream = hylla_runtime::upstream::UpstreamCommand {
         command: env!("CARGO_BIN_EXE_hylla").to_owned(),
         args: vec![
-            "--config".to_owned(),
-            config_path.to_str().expect("utf8").to_owned(),
             "serve".to_owned(),
             "--artifact-id".to_owned(),
             ARTIFACT.to_owned(),
@@ -330,7 +315,14 @@ async fn a_dropped_drive_session_leaves_its_server_run_closed() {
             "--version-pin".to_owned(),
             PIN.to_owned(),
         ],
-        env: coverage_env(),
+        // The session starts from an empty environment, so the root is named here.
+        env: coverage_env()
+            .into_iter()
+            .chain([(
+                "HYLLA_DATA_DIR".to_owned(),
+                data_dir.to_str().expect("utf8").to_owned(),
+            )])
+            .collect(),
     };
     let cwd = config_dir.path().to_path_buf();
     tokio::task::spawn_blocking(move || {

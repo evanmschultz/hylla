@@ -7,25 +7,23 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 #[test]
 fn initialize_advertises_hylla_name_and_version() {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
     let data_dir = config_dir.path().join("state");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            // Serve resolves the declaration; nothing here ingests, so the
-            // route is never dialled.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    // Serve resolves the declaration; nothing here ingests, so the route is
+    // never dialled.
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config_path.to_str().unwrap(), "serve"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -1,5 +1,9 @@
 //! Stopping the launch is a PROCESS behaviour: the exit status and the stderr
 //! line live in `run`, where no library test can see them.
+//!
+//! The desktop settings file is retired: every setting is a settings.db row.
+//! One that still declares a value stops the launch, naming the file, rather
+//! than running on with that value silently ignored.
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -7,9 +11,10 @@ use std::time::{Duration, Instant};
 
 /// Only a refusal is safe to spawn: a launch that got past it would open a
 /// window on whoever runs the suite.
-fn launch_over_a_malformed_file(data_root: &Path, dialog: &[(&str, &Path)]) -> Output {
+fn launch_over_a_declaring_file(data_root: &Path, dialog: &[(&str, &Path)]) -> Output {
     let settings = data_root.join("desktop-settings.toml");
-    std::fs::write(&settings, "[editor\nfont = ").expect("a malformed file");
+    std::fs::write(&settings, "# kept\n[explorer]\nprotected_paths = []\n")
+        .expect("a file that declares a value");
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_hylla-app"));
     command
@@ -30,7 +35,7 @@ fn launch_over_a_malformed_file(data_root: &Path, dialog: &[(&str, &Path)]) -> O
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("the launch did not stop at the invalid file within the deadline");
+                panic!("the launch did not stop at the retired file within the deadline");
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -41,9 +46,9 @@ fn launch_over_a_malformed_file(data_root: &Path, dialog: &[(&str, &Path)]) -> O
 }
 
 #[test]
-fn an_invalid_desktop_settings_file_stops_the_launch_naming_the_file() {
+fn a_retired_file_that_declares_a_value_stops_the_launch_naming_it() {
     let data_root = tempfile::tempdir().expect("a temp data root");
-    let out = launch_over_a_malformed_file(
+    let out = launch_over_a_declaring_file(
         data_root.path(),
         &[("HYLLA_DESKTOP__REFUSAL_DIALOG", Path::new("none"))],
     );
@@ -56,7 +61,7 @@ fn an_invalid_desktop_settings_file_stops_the_launch_naming_the_file() {
         (
             out.status.code(),
             stderr.contains(settings.to_str().expect("utf-8")),
-            stderr.contains("failed to parse TOML"),
+            stderr.contains("settings.db"),
             !written.is_empty() && stderr.starts_with(&written),
         ),
         (Some(1), true, true, true),
@@ -71,7 +76,7 @@ fn the_refusal_dialog_is_shown_the_refusal_text() {
     let data_root = tempfile::tempdir().expect("a temp data root");
     let record = tempfile::tempdir().expect("a temp record dir");
     let record_file = record.path().join("dialog.txt");
-    let out = launch_over_a_malformed_file(
+    let out = launch_over_a_declaring_file(
         data_root.path(),
         &[
             ("HYLLA_DESKTOP__REFUSAL_DIALOG", Path::new("record")),
@@ -89,7 +94,7 @@ fn the_refusal_dialog_is_shown_the_refusal_text() {
             !shown.is_empty(),
             shown == written,
             stderr.starts_with(&shown),
-            shown.contains("failed to parse TOML"),
+            shown.contains("settings.db"),
         ),
         (Some(1), true, true, true, true),
         "dialog: {shown:?}\nstderr: {stderr}"

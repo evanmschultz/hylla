@@ -5,11 +5,9 @@
 //! can always answer "why is this set to X" instead of just "what is X".
 //! This is load-bearing for the fail-loud cascade: silently losing
 //! provenance would make a misconfigured env var indistinguishable from an
-//! intentional file override.
+//! intentional row.
 
 use std::fmt;
-
-use camino::Utf8PathBuf;
 
 /// Identifies the layer that ultimately supplied a resolved config value.
 ///
@@ -19,10 +17,8 @@ use camino::Utf8PathBuf;
 pub enum Provenance {
     /// The crate's built-in default layer (least specific).
     Default,
-    /// A TOML config file, identified by its path.
-    File(Utf8PathBuf),
     /// A `HYLLA_`-prefixed environment variable, identified by its exact
-    /// name (most specific — env always wins over file and default).
+    /// name (most specific — env always wins over a row and a default).
     Env(String),
     /// A settings.db row, identified by the exact key it was stored under.
     ///
@@ -36,7 +32,6 @@ impl fmt::Display for Provenance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Provenance::Default => write!(f, "built-in default"),
-            Provenance::File(path) => write!(f, "file:{path}"),
             Provenance::Env(name) => write!(f, "env:{name}"),
             Provenance::Settings(key) => write!(f, "settings:{key}"),
         }
@@ -63,12 +58,6 @@ mod tests {
     #[test]
     fn display_default() {
         assert_eq!(Provenance::Default.to_string(), "built-in default");
-    }
-
-    #[test]
-    fn display_file() {
-        let p = Provenance::File(Utf8PathBuf::from("/etc/hylla/config.toml"));
-        assert_eq!(p.to_string(), "file:/etc/hylla/config.toml");
     }
 
     #[test]

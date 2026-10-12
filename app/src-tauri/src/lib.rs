@@ -1328,8 +1328,8 @@ const INSTANCE_REFUSAL_FILE: &str = "instance-refusal.txt";
 /// This app's claim on its data directory, held until the process exits.
 static INSTANCE: std::sync::OnceLock<instance::Claim> = std::sync::OnceLock::new();
 
-/// Only the environment can say where the data directory is: the desktop
-/// settings file lives inside it.
+/// Only the environment can say where the data directory is: settings.db
+/// lives inside it.
 fn locating_cascade() -> hylla_config::Cascade {
     let mut cascade = hylla_config::Cascade::new();
     cascade.push(hylla_config::Layer::from_env());
@@ -1556,15 +1556,14 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal, INSTANCE_REFUSAL_FILE),
     };
 
-    let desktop = match desktop_settings::DesktopSettings::load(&locating_cascade()) {
-        Ok(desktop) => desktop,
-        Err(refusal) => refuse_launch(&refusal.to_string(), SETTINGS_REFUSAL_FILE),
+    if let Err(refusal) = desktop_settings::refuse_a_declaring_file(&data_root) {
+        refuse_launch(&refusal, SETTINGS_REFUSAL_FILE);
+    }
+    let launch = match hylla::launch_cascade() {
+        Ok(cascade) => cascade,
+        Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
-    match fs::protected::ProtectedSet::from_desktop(
-        &desktop,
-        hylla_config::Layer::from_env(),
-        &fs::protected::homes(),
-    ) {
+    match fs::protected::ProtectedSet::from_cascade(&launch, &fs::protected::homes()) {
         Ok(set) => fs::protected::install(set),
         Err(refusal) => refuse_launch(&refusal, SETTINGS_REFUSAL_FILE),
     }
@@ -1572,7 +1571,7 @@ pub fn run() {
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());
 
-    let hylla_state = match hylla::init_state(&desktop, &claim) {
+    let hylla_state = match hylla::init_state(&claim) {
         Ok(state) => state,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
@@ -1730,7 +1729,6 @@ pub fn run() {
         // Hylla graph backend: one real SQLite-backed `FeApi`, built once,
         // alongside the shell's own managed states, which it leaves alone.
         .manage(hylla_state)
-        .manage(desktop)
         .invoke_handler(hylla_invoke_handler())
         .build(context)
         // Plugin initialisation reads per-user state files; its failure is the
@@ -2870,82 +2868,6 @@ mod remote_host_tests {
                 serde_json::json!(false),
                 vec![serde_json::json!(true), serde_json::json!(false)],
             ),
-        );
-    }
-}
-
-#[cfg(test)]
-mod desktop_settings_tests {
-    use std::path::Path;
-
-    use hylla_config::{Cascade, Layer};
-
-    use super::desktop_settings::{DesktopSettings, DesktopSettingsError};
-
-    fn env(dir: &Path) -> Layer {
-        let data_dir = dir.to_str().expect("a utf-8 temp dir");
-        Layer::from_pairs(std::iter::once((
-            "HYLLA_DATA_DIR".to_owned(),
-            data_dir.to_owned(),
-        )))
-    }
-
-    fn file(dir: &Path) -> std::path::PathBuf {
-        dir.join("desktop-settings.toml")
-    }
-
-    fn load(dir: &Path) -> Result<DesktopSettings, DesktopSettingsError> {
-        let mut locate = Cascade::new();
-        locate.push(env(dir));
-        DesktopSettings::load(&locate)
-    }
-
-    #[test]
-    fn an_invalid_file_refuses_with_the_file_named() {
-        let refusal = |contents: Option<&str>| {
-            let dir = tempfile::tempdir().expect("a temp dir");
-            let path = file(dir.path());
-            match contents {
-                Some(text) => std::fs::write(&path, text).expect("the file"),
-                None => std::fs::create_dir(&path).expect("a directory where the file goes"),
-            }
-            let text = load(dir.path())
-                .map(|d| format!("loaded {d:?}"))
-                .unwrap_or_else(|e| e.to_string());
-            (text.contains(path.to_str().expect("utf-8")), text)
-        };
-
-        let (malformed_named, malformed) = refusal(Some("[editor\nfont = "));
-        let (unreadable_named, unreadable) = refusal(None);
-        let (locating_named, locating) = refusal(Some("data_dir = \"/elsewhere\"\n"));
-
-        assert_eq!(
-            (
-                malformed_named,
-                malformed.contains("failed to parse TOML") && malformed.contains("line 1"),
-                unreadable_named,
-                unreadable.contains("failed to read config file"),
-                locating_named,
-                locating.contains("data_dir") && locating.contains("HYLLA_DATA_DIR"),
-            ),
-            (true, true, true, true, true, true),
-            "{malformed}\n{unreadable}\n{locating}"
-        );
-    }
-
-    /// The seed runs once. An operator's file is never rewritten, so an edit
-    /// cannot be undone by relaunching.
-    #[test]
-    fn an_existing_file_is_never_rewritten_by_the_seed() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let mine = "[editor]\nfont_size = 999\n";
-        std::fs::write(file(dir.path()), mine).expect("the operator's file");
-
-        load(dir.path()).expect("the file loads");
-
-        assert_eq!(
-            std::fs::read_to_string(file(dir.path())).expect("the file"),
-            mine
         );
     }
 }

@@ -187,10 +187,9 @@ fn parse_node_id(raw: String) -> NodeId {
         .expect("NodeId's Deserialize is a validation-free newtype over a String")
 }
 
-/// Runs `args.skill_path` against the storage backend `config_path`'s
-/// cascade resolves.
-pub async fn run(config_path: Option<&Utf8Path>, args: SkillArgs) -> anyhow::Result<SkillReport> {
-    let storage = common::open_storage(config_path).await?;
+/// Runs `args.skill_path` against the corpus `env` and its rows declare.
+pub async fn run(env: &common::HostEnv, args: SkillArgs) -> anyhow::Result<SkillReport> {
+    let storage = common::open_storage(env).await?;
 
     let toml = std::fs::read_to_string(&args.skill_path)
         .with_context(|| format!("read skill definition file {}", args.skill_path))?;
@@ -283,7 +282,7 @@ impl SkillInstallReport {
 /// explicit `--dest`. Prints a typed [`SkillInstallReport`] (`--json`-able) itself and returns
 /// `Ok(())` — dispatch maps this to `Ok(None)` (no shared `Report`).
 pub async fn install(
-    config_path: Option<&Utf8Path>,
+    env: &common::HostEnv,
     args: SkillInstallArgs,
     json: bool,
 ) -> anyhow::Result<()> {
@@ -295,7 +294,7 @@ pub async fn install(
     // load-bearing (S11): the user-visible --dest artifact must land DURABLY BEFORE we record
     // the install in settings.db, so a failed dest write can never leave a settings.db row that
     // claims an install which never reached disk (failed install ≠ no install).
-    let dirs = common::resolve_dirs(config_path)?;
+    let dirs = common::root_dirs(env)?;
     let settings_db = dirs.settings_db.path.clone();
 
     // (1) Write the rendered skill to --dest ATOMICALLY (temp + fsync + rename + parent fsync,
@@ -319,7 +318,7 @@ pub async fn install(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create parent directory for settings db {settings_db}"))?;
     }
-    let db = common::open_settings_at(&common::build_cascade(config_path)?, &settings_db).await?;
+    let db = common::open_settings_at(&common::build_cascade(env)?, &settings_db).await?;
     db.skills_set(ONBOARDING_SKILL_NAME, &content)
         .await
         .context("persist onboarding usage skill to settings.db")?;
@@ -651,16 +650,13 @@ mod tests {
     async fn install_writes_real_render_to_dest_and_persists_to_settings_db() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("state");
-        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &config,
-            format!("data_dir = {:?}\n", root.to_str().unwrap()),
-        )
-        .unwrap();
+        let config = common::HostEnv::with_data_dir(
+            &camino::Utf8PathBuf::from_path_buf(root.clone()).unwrap(),
+        );
         let dest =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("out/onboarding.md")).unwrap();
 
-        install(Some(&config), SkillInstallArgs { dest: dest.clone() }, true)
+        install(&config, SkillInstallArgs { dest: dest.clone() }, true)
             .await
             .expect("install");
 
@@ -697,12 +693,9 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("state");
-        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &config,
-            format!("data_dir = {:?}\n", root.to_str().unwrap()),
-        )
-        .unwrap();
+        let config = common::HostEnv::with_data_dir(
+            &camino::Utf8PathBuf::from_path_buf(root.clone()).unwrap(),
+        );
 
         // Read-only parent → create_dir_all of the dest's subdir fails, so the dest write fails
         // BEFORE any settings.db touch.
@@ -711,7 +704,7 @@ mod tests {
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
         let dest = camino::Utf8PathBuf::from_path_buf(ro.join("sub/onboarding.md")).unwrap();
 
-        let err = install(Some(&config), SkillInstallArgs { dest }, true)
+        let err = install(&config, SkillInstallArgs { dest }, true)
             .await
             .expect_err("dest write into a read-only dir must fail");
         assert!(
@@ -737,16 +730,13 @@ mod tests {
     async fn install_leaves_no_temp_residue_beside_dest() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("state");
-        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &config,
-            format!("data_dir = {:?}\n", root.to_str().unwrap()),
-        )
-        .unwrap();
+        let config = common::HostEnv::with_data_dir(
+            &camino::Utf8PathBuf::from_path_buf(root.clone()).unwrap(),
+        );
         let out = dir.path().join("out");
         let dest = camino::Utf8PathBuf::from_path_buf(out.join("onboarding.md")).unwrap();
 
-        install(Some(&config), SkillInstallArgs { dest: dest.clone() }, true)
+        install(&config, SkillInstallArgs { dest: dest.clone() }, true)
             .await
             .expect("install");
 
@@ -765,21 +755,21 @@ mod tests {
     #[tokio::test]
     async fn run_rejects_a_skill_def_file_that_does_not_exist() {
         let config_dir = tempfile::tempdir().unwrap();
-        let config_path =
-            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        // `:memory:` keeps the corpus off disk; `data_dir` keeps settings.db off
-        // the real root, which the corpus override does not move.
-        std::fs::write(
-            &config_path,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
-                config_dir.path().to_str().unwrap()
-            ),
-        )
-        .unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(config_dir.path().to_path_buf()).unwrap();
+        // `:memory:` keeps the corpus off disk; the data root keeps settings.db
+        // off the real root, which the corpus row does not move.
+        SettingsDb::open(&root.join("settings.db"))
+            .await
+            .expect("open settings.db")
+            .setting_set(
+                hylla_config::STORAGE_ROW,
+                &serde_json::json!({"db_path": ":memory:"}),
+            )
+            .await
+            .expect("write the storage row");
 
         let err = run(
-            Some(&config_path),
+            &common::HostEnv::with_data_dir(&root),
             SkillArgs {
                 skill_path: camino::Utf8PathBuf::from_path_buf(
                     config_dir.path().join("missing.toml"),

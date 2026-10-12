@@ -83,8 +83,8 @@ const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 /// every shipped `hylla-config` definition, the same list the command line and
 /// the desktop app load, folded into ONE defaults string.
 ///
-/// Carried as the `Cascade::standard` defaults argument so a `--config` file and
-/// the environment both outrank it by construction.
+/// Carried as the `Cascade::standard` defaults argument so the environment
+/// outranks it by construction.
 fn shipped_defaults_toml() -> String {
     format!(
         "{DEFAULT_ADDR_TOML}{}",
@@ -367,11 +367,9 @@ fn live_api(
         .with_language_server_source(Arc::new(settings.clone()))
         .with_artifact_root_sink(Arc::new(settings.clone()))
         // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
-        // longer serve this artifact refuses before a node is published. No
-        // config file: this host's cascade declares none.
+        // longer serve this artifact refuses before a node is published.
         .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
             settings.clone(),
-            None,
         ))))
 }
 
@@ -703,7 +701,7 @@ async fn main() -> Result<(), BoxError> {
     // width resolve off the identical layer stack, so two independently-built
     // cascades can never disagree after a mid-run env change. Built FIRST, so
     // an invalid `fe_api_addr` now fails before any storage is opened.
-    let cascade = Cascade::standard(&shipped_defaults_toml(), None)?;
+    let cascade = Cascade::standard(&shipped_defaults_toml())?;
     // Ahead of the corpus: this mode touches no corpus, so it needs no embeddings declaration.
     if std::env::args().any(|arg| arg == PROJECT_LOGGED_RUNS_FLAG) {
         return project_logged_runs(&cascade).await;
@@ -1109,8 +1107,7 @@ mod tests {
     /// here with a missing key while the serve and the desktop had it.
     #[test]
     fn every_shipped_definition_the_serve_loads_is_loaded_here() {
-        let cascade =
-            Cascade::standard(&shipped_defaults_toml(), None).expect("the production defaults");
+        let cascade = Cascade::standard(&shipped_defaults_toml()).expect("the production defaults");
         for toml in hylla_config::SHIPPED_DEFAULTS_TOML {
             let layer = hylla_config::Layer::defaults(toml).expect("a shipped definition");
             for key in layer.keys() {
@@ -1129,7 +1126,7 @@ mod tests {
     fn shipped_defaults_resolve_a_batch_bound_with_no_declaration() {
         assert_batch_env_unset();
         let mut cascade =
-            Cascade::standard(&shipped_defaults_toml(), None).expect("the production defaults");
+            Cascade::standard(&shipped_defaults_toml()).expect("the production defaults");
         cascade.push(
             hylla_config::Layer::defaults(ROUTE_WITHOUT_A_BATCH_BOUND).expect("valid route toml"),
         );
@@ -1141,26 +1138,28 @@ mod tests {
             .expect("a route declaring no batch bound resolves through the shipped definition");
     }
 
-    /// Precedence is the contract: the definition sits UNDER the `--config`
-    /// layer, so a declared bound wins and still names the file that declared it.
+    /// Precedence is the contract: the definition sits UNDER a declaring row,
+    /// so a declared bound wins and still names the row that declared it.
     #[test]
     fn a_declared_batch_bound_outranks_the_shipped_definition() {
         assert_batch_env_unset();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).expect("utf8 tempdir");
-        std::fs::write(
-            path.as_std_path(),
-            "[embeddings.batch]\nmax_batch_tokens = 7\n",
-        )
-        .expect("write the operator config");
-
-        let cascade = Cascade::standard(&shipped_defaults_toml(), Some(&path))
-            .expect("the production defaults under an operator file");
+        let mut cascade =
+            Cascade::standard(&shipped_defaults_toml()).expect("the production defaults");
+        cascade.push(
+            hylla_config::settings_row_layer([(
+                hylla_config::EMBED_BATCH_ROW.to_owned(),
+                serde_json::json!({"max_batch_tokens": 7}),
+            )])
+            .expect("a batch row"),
+        );
         let resolved: Resolved<i64> = cascade
             .resolve("embeddings.batch.max_batch_tokens")
             .expect("a declared bound resolves");
         assert_eq!(resolved.value, 7);
-        assert_eq!(resolved.provenance, hylla_config::Provenance::File(path));
+        assert_eq!(
+            resolved.provenance,
+            hylla_config::Provenance::Settings(hylla_config::EMBED_BATCH_ROW.into())
+        );
     }
 
     /// One retracted node (veracity 0.0) carrying a unique FTS term.
@@ -1272,7 +1271,7 @@ mod tests {
             );
         }
         let mut cascade =
-            Cascade::standard(&shipped_defaults_toml(), None).expect("the production defaults");
+            Cascade::standard(&shipped_defaults_toml()).expect("the production defaults");
         cascade.push(
             hylla_config::Layer::defaults(
                 "[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n",

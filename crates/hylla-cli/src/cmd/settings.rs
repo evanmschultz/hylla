@@ -12,7 +12,6 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
-use camino::Utf8Path;
 use hylla_config::{
     AlgoModelSetting, Cascade, Component, Provenance, ProviderSetting, ResolvedField,
 };
@@ -41,17 +40,18 @@ pub struct SettingsArgs {
 /// `hylla settings` actions.
 #[derive(Debug, clap::Subcommand)]
 pub enum SettingsAction {
-    /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate`, `ingest.wait`,
-    /// `lsp.session_bounds` and `lsp.session_pool` merge the given fields over
-    /// the stored row; `board.attachment_limits`, `board.recipients`,
-    /// `board.aliases`, `board.sessions`, `models.<algo>`, `providers.<id>`,
-    /// `lagom.policy.<name>` and `deny_set.<name>` replace it whole.
+    /// Stores a row. A component row (`hylla settings list` names each one:
+    /// `weights`, `storage`, `storage.write`, `gdd`, `doc`, `search.vector`,
+    /// `notify`, …), `lsp.session_bounds` and `lsp.session_pool` merge the
+    /// given fields over the stored row; `board.attachment_limits`,
+    /// `board.recipients`, `board.aliases`, `board.sessions`, `models.<algo>`,
+    /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
+    /// it whole.
     Set {
-        /// `notify`, `board.channel`, `board.attachment_limits`,
-        /// `board.recipients`, `board.aliases`, `board.sessions`,
-        /// `doc.pdf_gate`, `ingest.wait`,
-        /// `lsp.session_bounds`, `lsp.session_pool`, `models.<algo>`,
-        /// `providers.<id>`, `lagom.policy.<name>` or `deny_set.<name>`.
+        /// A component row, `board.attachment_limits`, `board.recipients`,
+        /// `board.aliases`, `board.sessions`, `lsp.session_bounds`,
+        /// `lsp.session_pool`, `models.<algo>`, `providers.<id>`,
+        /// `lagom.policy.<name>` or `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         value: String,
@@ -84,8 +84,8 @@ pub struct FieldEntry {
     pub key: String,
     /// Resolved value; `null` when nothing declares it.
     pub value: Option<Json>,
-    /// `shipped`, `settings:<row>`, `env:<VAR>` or `file:<path>`; `null` when
-    /// nothing declares it.
+    /// `shipped`, `settings:<row>` or `env:<VAR>`; `null` when nothing
+    /// declares it.
     pub source: Option<String>,
 }
 
@@ -359,14 +359,14 @@ impl SessionRow {
     /// Every field as stored, then any the row holds that it should not. A
     /// root with no `settings.db` yet reads the shipped row, which its first
     /// open seeds.
-    async fn get(self, config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
+    async fn get(self, env: &common::HostEnv) -> anyhow::Result<RowEntry> {
         let key = self.key();
         let shipped = self.shipped()?;
-        let db = common::settings_for_read(config_path).await?;
+        let db = common::settings_for_read(env).await?;
         let (row, source) = match stored_row(&db, key).await? {
             Some(Json::Object(row)) => (Some(row), format!("settings:{key}")),
             Some(other) => bail!("the stored `{key}` row is not an object: {other}"),
-            None if !common::settings_db_exists(config_path)? => {
+            None if !common::settings_db_exists(env)? => {
                 (Some(shipped.clone()), "shipped".to_owned())
             }
             None => (None, String::new()),
@@ -394,17 +394,14 @@ impl SessionRow {
 }
 
 /// Runs a `settings` action.
-pub async fn run(
-    config_path: Option<&Utf8Path>,
-    args: SettingsArgs,
-) -> anyhow::Result<SettingsReport> {
+pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<SettingsReport> {
     match args.action {
         SettingsAction::Set { key, value } => {
             if let Some(row) = SessionRow::of(&key) {
                 let patch: Json = serde_json::from_str(&value)
                     .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = row
                     .set(&db, &patch)
                     .await
@@ -412,28 +409,28 @@ pub async fn run(
                 return Ok(SettingsReport::Set { key, stored });
             }
             if key == ATTACHMENT_LIMITS_KEY {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_attachment_limits(&db, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
             if key == BOARD_RECIPIENTS_KEY {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_board_recipients(&db, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
             if key == BOARD_ALIASES_KEY {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_board_aliases(&db, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
             if key == BOARD_SESSIONS_KEY {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_board_sessions(&db, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
@@ -442,7 +439,7 @@ pub async fn run(
             if let Some((kind, name)) = lagom_key(&key) {
                 // The raw text goes to the document reader, never through a generic JSON
                 // parse first, so what is checked is exactly what the user wrote.
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_asset(&db, kind, name, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
@@ -450,7 +447,7 @@ pub async fn run(
             }
             let patch: Json = serde_json::from_str(&value)
                 .with_context(|| format!("`{key}`: the value is not JSON"))?;
-            let db = common::open_settings_db(config_path).await?;
+            let db = common::open_settings_db(env).await?;
             let stored = set(&db, &key, &patch)
                 .await
                 .with_context(|| format!("refused `{key}`; nothing was written"))?;
@@ -458,47 +455,43 @@ pub async fn run(
         }
         SettingsAction::Get { key } => {
             if let Some(row) = SessionRow::of(&key) {
-                return Ok(SettingsReport::Get(row.get(config_path).await?));
+                return Ok(SettingsReport::Get(row.get(env).await?));
             }
             if key == ATTACHMENT_LIMITS_KEY {
-                return Ok(SettingsReport::Get(
-                    get_attachment_limits(config_path).await?,
-                ));
+                return Ok(SettingsReport::Get(get_attachment_limits(env).await?));
             }
             if key == BOARD_RECIPIENTS_KEY {
-                return Ok(SettingsReport::Get(
-                    get_board_recipients(config_path).await?,
-                ));
+                return Ok(SettingsReport::Get(get_board_recipients(env).await?));
             }
             if key == BOARD_ALIASES_KEY {
-                return Ok(SettingsReport::Get(get_board_aliases(config_path).await?));
+                return Ok(SettingsReport::Get(get_board_aliases(env).await?));
             }
             if key == BOARD_SESSIONS_KEY {
-                return Ok(SettingsReport::Get(get_board_sessions(config_path).await?));
+                return Ok(SettingsReport::Get(get_board_sessions(env).await?));
             }
             if let Some((kind, name)) = lagom_key(&key) {
-                let db = common::settings_for_read(config_path).await?;
+                let db = common::settings_for_read(env).await?;
                 return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
             }
-            let cascade = common::build_cascade_with_settings(config_path).await?;
+            let cascade = common::build_cascade_with_settings(env).await?;
             Ok(SettingsReport::Get(get(&cascade, &key)?))
         }
         SettingsAction::List => {
-            let cascade = common::build_cascade_with_settings(config_path).await?;
+            let cascade = common::build_cascade_with_settings(env).await?;
             let mut rows = list(&cascade)?;
-            rows.push(get_attachment_limits(config_path).await?);
-            rows.push(get_board_recipients(config_path).await?);
-            rows.push(get_board_aliases(config_path).await?);
-            rows.push(get_board_sessions(config_path).await?);
+            rows.push(get_attachment_limits(env).await?);
+            rows.push(get_board_recipients(env).await?);
+            rows.push(get_board_aliases(env).await?);
+            rows.push(get_board_sessions(env).await?);
             for row in [SessionRow::Bounds, SessionRow::Pool] {
-                rows.push(row.get(config_path).await?);
+                rows.push(row.get(env).await?);
             }
-            let db = common::settings_for_read(config_path).await?;
+            let db = common::settings_for_read(env).await?;
             rows.extend(list_assets(&db).await?);
             Ok(SettingsReport::List { rows })
         }
         SettingsAction::Review => {
-            let db = common::settings_for_read(config_path).await?;
+            let db = common::settings_for_read(env).await?;
             let rows = hylla_workflow::shipped_differences(&db)
                 .await
                 .context("compare settings.db with the shipped defaults")?;
@@ -511,7 +504,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is reset whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 hylla_workflow::reset_to_shipped(&db, &key)
                     .await
                     .map_err(|e| match e {
@@ -522,7 +515,7 @@ pub async fn run(
                 return Ok(SettingsReport::ResetToShipped { id: key });
             }
             if let Some(row) = SessionRow::of(&key) {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 // Back to the shipped row, never to no row: with none declared,
                 // every ingest that needs a language server refuses.
                 row.reset(&db, field.as_deref())
@@ -535,7 +528,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 // Back to the shipped limit, never to no row: with no limit
                 // declared, every attach is refused.
                 db.attachment_limits_set(&shipped_attachment_limits()?)
@@ -547,7 +540,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 // Back to the shipped list, never to no row: with none declared,
                 // nothing the person writes starts addressed to anyone.
                 db.board_recipients_set(&shipped_board_recipients()?)
@@ -559,7 +552,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 db.board_aliases_set(&shipped_board_aliases()?)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
@@ -569,7 +562,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 db.board_sessions_set(&shipped_board_sessions()?)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
@@ -579,7 +572,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let removed = match kind {
                     LagomAsset::Policy => db.lagom_policy_reset(name).await,
                     LagomAsset::DenySet => db.deny_set_reset(name).await,
@@ -591,7 +584,7 @@ pub async fn run(
                     removed,
                 });
             }
-            let db = common::open_settings_db(config_path).await?;
+            let db = common::open_settings_db(env).await?;
             let removed = reset(&db, &key, field.as_deref())
                 .await
                 .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
@@ -828,14 +821,14 @@ async fn set_attachment_limits(db: &SettingsDb, value: &str) -> anyhow::Result<J
 /// The attachment size limit and where it comes from. A root with no
 /// `settings.db` yet reads the shipped limit, which its first open seeds; a
 /// removed row reads as unset, which refuses every attach.
-async fn get_attachment_limits(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
-    let db = common::settings_for_read(config_path).await?;
+async fn get_attachment_limits(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
     let (value, source) = match db.attachment_limits().await? {
         Some(limits) => (
             Some(limits.max_bytes.get()),
             Some(format!("settings:{ATTACHMENT_LIMITS_KEY}")),
         ),
-        None if !common::settings_db_exists(config_path)? => (
+        None if !common::settings_db_exists(env)? => (
             Some(shipped_attachment_limits()?.max_bytes.get()),
             Some("shipped".to_owned()),
         ),
@@ -869,14 +862,14 @@ async fn set_board_recipients(db: &SettingsDb, value: &str) -> anyhow::Result<Js
 /// The default board recipients and where they come from. A root with no
 /// `settings.db` yet reads the shipped list, which its first open seeds; a
 /// removed row reads as unset.
-async fn get_board_recipients(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
-    let db = common::settings_for_read(config_path).await?;
+async fn get_board_recipients(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
     let (value, source) = match db.board_recipients().await? {
         Some(recipients) => (
             Some(recipients.default),
             Some(format!("settings:{BOARD_RECIPIENTS_KEY}")),
         ),
-        None if !common::settings_db_exists(config_path)? => (
+        None if !common::settings_db_exists(env)? => (
             Some(shipped_board_recipients()?.default),
             Some("shipped".to_owned()),
         ),
@@ -905,15 +898,15 @@ async fn set_board_aliases(db: &SettingsDb, value: &str) -> anyhow::Result<Json>
 /// The board's older names and where they come from. A root with no
 /// `settings.db` yet reads the shipped ones, which its first open seeds; a
 /// removed row reads as unset.
-async fn get_board_aliases(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
-    let db = common::settings_for_read(config_path).await?;
+async fn get_board_aliases(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
     let stored = db.setting_get(BOARD_ALIASES_KEY).await?.is_some();
     let (value, source) = if stored {
         (
             Some(db.board_aliases().await?.aliases),
             Some(format!("settings:{BOARD_ALIASES_KEY}")),
         )
-    } else if !common::settings_db_exists(config_path)? {
+    } else if !common::settings_db_exists(env)? {
         (
             Some(shipped_board_aliases()?.aliases),
             Some("shipped".to_owned()),
@@ -945,14 +938,14 @@ async fn set_board_sessions(db: &SettingsDb, value: &str) -> anyhow::Result<Json
 /// `settings.db` yet reads the shipped one, which its first open seeds; an
 /// absent row reads as unset, and the picker refuses to list sessions until
 /// one is declared.
-async fn get_board_sessions(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
-    let db = common::settings_for_read(config_path).await?;
+async fn get_board_sessions(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
     let (value, source) = match db.board_sessions().await? {
         Some(declared) => (
             Some(declared.shown_days),
             Some(format!("settings:{BOARD_SESSIONS_KEY}")),
         ),
-        None if !common::settings_db_exists(config_path)? => (
+        None if !common::settings_db_exists(env)? => (
             Some(shipped_board_sessions()?.shown_days),
             Some("shipped".to_owned()),
         ),

@@ -410,9 +410,9 @@ fn to_entry(tp: TrustedPath) -> TrustEntry {
     }
 }
 
-/// Runs a `trust` action against the `settings.db` resolved from `config_path`.
-pub async fn run(config_path: Option<&Utf8Path>, args: TrustArgs) -> anyhow::Result<TrustReport> {
-    let dirs = common::resolve_dirs(config_path)?;
+/// Runs a `trust` action against the `settings.db` under `env`'s data root.
+pub async fn run(env: &common::HostEnv, args: TrustArgs) -> anyhow::Result<TrustReport> {
+    let dirs = common::root_dirs(env)?;
     let settings = &dirs.settings_db;
     // First run on a fresh (or `HYLLA_DATA_DIR`-overridden) data root: the
     // settings.db parent may not exist yet, and SQLite would otherwise surface a
@@ -427,7 +427,7 @@ pub async fn run(config_path: Option<&Utf8Path>, args: TrustArgs) -> anyhow::Res
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create settings.db parent directory {parent}"))?;
     }
-    let db = common::open_settings_at(&common::build_cascade(config_path)?, &settings.path).await?;
+    let db = common::open_settings_at(&common::build_cascade(env)?, &settings.path).await?;
     dispatch(&db, args.action).await
 }
 
@@ -744,16 +744,14 @@ mod tests {
     /// F3: `hylla trust add` against a data root that does NOT yet exist (fresh
     /// install / `HYLLA_DATA_DIR` pointed at a missing dir) creates the
     /// settings.db parent and succeeds — no raw SQLite "unable to open database file".
-    ///
-    /// nextest runs each test in its OWN process, so mutating the process-global
-    /// `HYLLA_DATA_DIR` here cannot race a sibling test.
     #[tokio::test]
     async fn nonexistent_data_dir_is_created_then_trust_add_succeeds() {
         let base = tempfile::tempdir().expect("tempdir");
         let missing = base.path().join("does-not-exist-yet");
         assert!(!missing.exists(), "precondition: data root absent");
-        // SAFETY: process-isolated under nextest (see doc above).
-        unsafe { std::env::set_var("HYLLA_DATA_DIR", &missing) };
+        let env = common::HostEnv::with_data_dir(
+            &Utf8PathBuf::from_path_buf(missing.clone()).expect("utf8 root"),
+        );
 
         // A real, canonicalizable target for the trust decision itself.
         let target = tempfile::tempdir().expect("target");
@@ -761,7 +759,7 @@ mod tests {
             Utf8PathBuf::from_path_buf(target.path().to_path_buf()).expect("utf8 target");
 
         let report = run(
-            None,
+            &env,
             TrustArgs {
                 action: TrustAction::Add {
                     path: target_path,
@@ -772,8 +770,6 @@ mod tests {
         )
         .await
         .expect("trust add on a fresh (missing) data root");
-
-        unsafe { std::env::remove_var("HYLLA_DATA_DIR") };
 
         assert!(matches!(report, TrustReport::Added { .. }));
         assert!(missing.exists(), "settings.db data root was created");

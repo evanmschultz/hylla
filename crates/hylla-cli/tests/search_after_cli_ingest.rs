@@ -20,6 +20,7 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 mod common;
+mod settings_rows;
 
 use common::{ServeIo, response_ceiling, send_line};
 
@@ -30,7 +31,6 @@ use common::{ServeIo, response_ceiling, send_line};
 fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
     let workdir = tempfile::tempdir().expect("tempdir");
     let db_path = workdir.path().join("hylla.sqlite3");
-    let config_path = workdir.path().join("hylla.toml");
     // The endpoint is bound HERE, in the parent, and both spawned `hylla`
     // processes reach it through the port the declaration below names: ingest
     // dials it, serve only resolves it. It echoes one vector per posted input,
@@ -38,18 +38,15 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
     let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
         hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
     );
-    // `data_dir` because `storage.db_path` moves the corpus only: both spawned
-    // processes would otherwise open settings.db under the real platform root.
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n[storage]\ndb_path = {:?}\n{}",
-            workdir.path().join("data").to_str().expect("utf8 tmp path"),
-            db_path.to_str().expect("utf8 tmp path"),
-            hylla_test_support::embed_content_declaration(&format!("{embed_base_url}/v1"))
-        ),
-    )
-    .expect("write config");
+    // A sandbox data root because the `storage` row moves the corpus only: both
+    // spawned processes would otherwise open settings.db under the real
+    // platform root.
+    let data_dir = workdir.path().join("data");
+    settings_rows::declare_serve(
+        &data_dir,
+        db_path.to_str().expect("utf8 tmp path"),
+        &format!("{embed_base_url}/v1"),
+    );
 
     let repo_dir = workdir.path().join("repo");
     std::fs::create_dir_all(&repo_dir).expect("create repo dir");
@@ -61,9 +58,8 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
     // --- Step 1: `hylla ingest` the fixture repo through the real binary,
     // exactly the code path `cmd::common::open_storage` guards.
     let ingest_status = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .env("HYLLA_DATA_DIR", &data_dir)
         .args([
-            "--config",
-            config_path.to_str().unwrap(),
             "ingest",
             "repo",
             repo_dir.to_str().unwrap(),
@@ -95,7 +91,8 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
     // --- Step 2: `hylla serve` against that SAME on-disk db, drive a real
     // MCP handshake, then call `hylla_search`.
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config_path.to_str().unwrap(), "serve"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

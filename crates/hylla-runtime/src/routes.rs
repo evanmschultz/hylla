@@ -1535,16 +1535,12 @@ mod tests {
         to_agent_route(&db, &host, spawn_inputs())
             .await
             .expect("the host serving lowers");
-        host.upstream_args = vec![
-            "--config".to_owned(),
-            "/c.toml".to_owned(),
-            "serve".to_owned(),
-        ];
+        host.upstream_args = vec!["--json".to_owned(), "serve".to_owned()];
         let err = to_agent_route(&db, &host, spawn_inputs())
             .await
             .expect_err("the host not serving must refuse");
         assert!(
-            matches!(err, RuntimeError::HostUpstreamNotServe { ref first, .. } if first.as_deref() == Some("--config")),
+            matches!(err, RuntimeError::HostUpstreamNotServe { ref first, .. } if first.as_deref() == Some("--json")),
             "{err:?}"
         );
     }

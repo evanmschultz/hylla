@@ -11,7 +11,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use camino::Utf8Path;
 use serde::Deserialize;
 
 use crate::ConfigError;
@@ -312,15 +311,13 @@ fn defaults_only_cascade() -> Result<Cascade, ConfigError> {
     Ok(cascade)
 }
 
-/// The taxonomy's RESTART-SCOPED layers, read once: the shipped declaration,
-/// `file_path` and the process environment.
+/// The taxonomy's RESTART-SCOPED layers, read once: the shipped declaration and
+/// the process environment.
 ///
-/// Split from the stored layer because the two have different LIFETIMES. A
-/// config file and the process environment are fixed for the life of a process
-/// — reaching either needs a restart — while a stored row is honoured on the
-/// next resolution. Re-reading the file per resolution put a blocking
-/// `read_to_string` and a TOML parse on a path that runs once per NODE and could
-/// not observe an edit anyway.
+/// Split from the stored layer because the two have different LIFETIMES. The
+/// process environment is fixed for the life of a process, while a stored row
+/// is honoured on the next resolution, so only the rows are re-read on a path
+/// that runs once per NODE.
 #[derive(Debug, Clone)]
 pub struct DeclaredTaxonomy {
     declared: Resolved<BTreeMap<String, NodeType>>,
@@ -330,17 +327,14 @@ pub struct DeclaredTaxonomy {
 }
 
 impl DeclaredTaxonomy {
-    /// Reads the shipped declaration, `file_path` and the environment.
+    /// Reads the shipped declaration and the environment.
     ///
     /// # Errors
-    /// [`ConfigError`] when any of those layers does not read.
-    pub fn resolve(file_path: Option<&Utf8Path>) -> Result<Self, ConfigError> {
+    /// [`ConfigError`] when either layer does not read.
+    pub fn resolve() -> Result<Self, ConfigError> {
         let env = Layer::from_env();
-        let shipped_only = file_path.is_none() && !env.entries.contains_key(NODE_TYPES_KEY);
+        let shipped_only = !env.entries.contains_key(NODE_TYPES_KEY);
         let mut cascade = defaults_only_cascade()?;
-        if let Some(path) = file_path {
-            cascade.push(Layer::from_file(path)?);
-        }
         cascade.push(env);
         Ok(Self {
             declared: resolve_declared_node_types(&cascade)?,
@@ -365,30 +359,26 @@ impl DeclaredTaxonomy {
 }
 
 /// The node-type union over every layer that can carry one: the shipped
-/// declaration, `file_path`, the environment and the stored rows.
+/// declaration, the environment and the stored rows.
 ///
 /// For a caller resolving ONCE. A caller that resolves repeatedly holds a
-/// [`DeclaredTaxonomy`] instead, so the file and the environment are read once
-/// and only the stored layer is re-read.
+/// [`DeclaredTaxonomy`] instead, so the environment is read once and only the
+/// stored layer is re-read.
 ///
 /// The shipped declaration is a `&'static str` compiled into the binary, so when
 /// NO live layer supplies the key the answer is a constant and comes from the
-/// memo; the moment one does — a file, an env entry, a stored row — the full
-/// cascade runs, including its fail-loud refusal of a malformed declaration.
+/// memo; the moment one does — an env entry or a stored row — the full cascade
+/// runs, including its fail-loud refusal of a malformed declaration.
 ///
 /// # Errors
 /// [`ConfigError`] when the shipped declaration or any live layer does not read.
 pub fn resolve_prompt_taxonomy(
-    file_path: Option<&Utf8Path>,
     settings: &BTreeMap<String, NodeType>,
 ) -> Result<BTreeMap<String, Resolved<NodeType>>, ConfigError> {
-    if file_path.is_none()
-        && settings.is_empty()
-        && !Layer::from_env().entries.contains_key(NODE_TYPES_KEY)
-    {
+    if settings.is_empty() && !Layer::from_env().entries.contains_key(NODE_TYPES_KEY) {
         return Ok(builtin_union()?.clone());
     }
-    DeclaredTaxonomy::resolve(file_path)?.union(settings)
+    DeclaredTaxonomy::resolve()?.union(settings)
 }
 
 /// The union over the shipped declaration alone, memoized: with no layer above
@@ -558,8 +548,6 @@ mod tests {
     use super::*;
     use crate::provenance::Provenance;
 
-    use camino::Utf8PathBuf;
-
     const RAW: &str = "code.function_item";
 
     fn node_type(semantic: &str, action: &str, key: &str) -> NodeType {
@@ -572,15 +560,17 @@ mod tests {
         }
     }
 
-    /// A file layer declaring OTHER kinds, so the builtin arm is the only thing
-    /// that can answer for `RAW`.
-    fn file_cascade(toml: &str) -> (tempfile::TempDir, Utf8PathBuf, Cascade) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, toml).unwrap();
+    /// A declaration layer above the shipped one, badged with its own
+    /// provenance so a test can tell which layer answered.
+    fn declared_cascade(toml: &str) -> (Provenance, Cascade) {
+        let badge = Provenance::Env("HYLLA_PROMPTS__NODE_TYPES".to_owned());
+        let mut layer = Layer::defaults(toml).unwrap();
+        for entry in layer.entries.values_mut() {
+            entry.provenance = badge.clone();
+        }
         let mut cascade = Cascade::new();
-        cascade.push(Layer::from_file(&path).unwrap());
-        (dir, path, cascade)
+        cascade.push(layer);
+        (badge, cascade)
     }
 
     const OTHER_KIND_ONLY: &str = "[prompts]\nnode_types = [{ raw = \"code.method_definition\", \
@@ -607,13 +597,13 @@ mod tests {
         let _guard = crate::lock_env();
         let settings = BTreeMap::new();
         assert!(
-            resolve_prompt_taxonomy(None, &settings).is_ok(),
+            resolve_prompt_taxonomy(&settings).is_ok(),
             "the control must resolve, or the refusal below proves nothing"
         );
 
         let _restore = crate::RestoreVar::set("HYLLA_PROMPTS__NODE_TYPES", "not-an-array");
         assert!(
-            resolve_prompt_taxonomy(None, &settings).is_err(),
+            resolve_prompt_taxonomy(&settings).is_err(),
             "an env declaration was answered from the memo instead of being read"
         );
     }
@@ -625,7 +615,7 @@ mod tests {
         let _guard = crate::lock_env();
         let raw = "widget.Thing";
         assert!(
-            !resolve_prompt_taxonomy(None, &BTreeMap::new())
+            !resolve_prompt_taxonomy(&BTreeMap::new())
                 .expect("the shipped union resolves")
                 .contains_key(raw),
             "{raw} already ships, so declaring it proves nothing"
@@ -642,7 +632,7 @@ mod tests {
             },
         )]);
         assert!(
-            resolve_prompt_taxonomy(None, &stored)
+            resolve_prompt_taxonomy(&stored)
                 .expect("the stored layer resolves")
                 .contains_key(raw),
             "a stored row was dropped by the memo's fast path"
@@ -813,7 +803,7 @@ mod tests {
 
     #[test]
     fn prompts_taxonomy_kind_declared_only_in_the_shipped_defaults_is_badged_default() {
-        let (_dir, _path, cascade) = file_cascade(OTHER_KIND_ONLY);
+        let (_badge, cascade) = declared_cascade(OTHER_KIND_ONLY);
 
         let got = resolve_node_type(RAW, &cascade, &BTreeMap::new())
             .expect("the builtin is a layer every declaration can fall through to");
@@ -823,8 +813,8 @@ mod tests {
     }
 
     #[test]
-    fn prompts_taxonomy_declaration_layer_shadows_the_builtin_and_reports_the_file() {
-        let (_dir, path, cascade) = file_cascade(
+    fn prompts_taxonomy_declaration_layer_shadows_the_builtin_and_reports_its_layer() {
+        let (badge, cascade) = declared_cascade(
             "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"file-fn\", \
              required = [{ action = \"summarize\", key = \"code.function\" }] }]\n",
         );
@@ -832,12 +822,12 @@ mod tests {
         let got = resolve_node_type(RAW, &cascade, &BTreeMap::new()).expect("declaration resolves");
 
         assert_eq!(got.value.semantic, "file-fn");
-        assert_eq!(got.provenance, Provenance::File(path));
+        assert_eq!(got.provenance, badge);
     }
 
     #[test]
     fn prompts_taxonomy_settings_map_shadows_every_lower_layer() {
-        let (_dir, _path, cascade) = file_cascade(
+        let (_badge, cascade) = declared_cascade(
             "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"file-fn\", \
              required = [{ action = \"summarize\", key = \"code.function\" }] }]\n",
         );
@@ -874,7 +864,7 @@ mod tests {
             builtin.contains_key(overridden),
             "{overridden} is not a shipped kind, so overriding it proves nothing"
         );
-        let (_dir, path, cascade) = file_cascade(
+        let (badge, cascade) = declared_cascade(
             "[prompts]\nnode_types = [{ raw = \"code.method_definition\", semantic = \"file-method\", \
              required = [{ action = \"summarize\", key = \"code.method\" }] }]\n",
         );
@@ -893,7 +883,7 @@ mod tests {
             } else if raw == redeclared {
                 (
                     node_type("file-method", "summarize", "code.method"),
-                    Provenance::File(path.clone()),
+                    badge.clone(),
                 )
             } else {
                 (builtin_value.clone(), Provenance::Default)
@@ -983,7 +973,7 @@ mod tests {
     /// raw kind rather than only within a declared namespace would answer both.
     #[test]
     fn prompts_taxonomy_kind_with_no_declared_namespace_fallback_fails_loud_naming_it() {
-        let (_dir, _path, cascade) = file_cascade(OTHER_KIND_ONLY);
+        let (_badge, cascade) = declared_cascade(OTHER_KIND_ONLY);
         let builtin = builtin_node_types().expect("the shipped declaration parses");
 
         for raw in ["widget.Thing", "doc.Widget"] {
@@ -1017,7 +1007,7 @@ mod tests {
 
     #[test]
     fn prompts_taxonomy_explicitly_empty_declaration_is_an_empty_inventory() {
-        let (_dir, _path, cascade) = file_cascade("[prompts]\nnode_types = []\n");
+        let (_badge, cascade) = declared_cascade("[prompts]\nnode_types = []\n");
 
         let err = resolve_node_type(RAW, &cascade, &BTreeMap::new())
             .expect_err("an empty taxonomy covers nothing");
@@ -1030,7 +1020,7 @@ mod tests {
 
     #[test]
     fn prompts_taxonomy_absent_key_is_a_missing_key_naming_the_dotted_key() {
-        let (_dir, _path, cascade) = file_cascade("[prompts]\nunrelated = 1\n");
+        let (_badge, cascade) = declared_cascade("[prompts]\nunrelated = 1\n");
 
         let err = resolve_node_type(RAW, &cascade, &BTreeMap::new())
             .expect_err("no declaration at all is loud");
@@ -1047,11 +1037,11 @@ mod tests {
     /// grade both identically.
     #[test]
     fn prompts_taxonomy_required_entry_carries_the_expected_key_off_the_resolved_value() {
-        let (_dir, _path, accept) = file_cascade(
+        let (_, accept) = declared_cascade(
             "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"function\", \
              required = [{ action = \"summarize\", key = \"code.function\" }] }]\n",
         );
-        let (_dir2, _path2, control) = file_cascade(
+        let (_, control) = declared_cascade(
             "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"function\", \
              required = [{ action = \"summarize\", key = \"code.module\" }] }]\n",
         );
@@ -1072,7 +1062,7 @@ mod tests {
 
     #[test]
     fn prompts_taxonomy_required_entry_without_an_expected_key_fails_loud_naming_the_pair() {
-        let (_dir, _path, cascade) = file_cascade(
+        let (_badge, cascade) = declared_cascade(
             "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"function\", \
              required = [{ action = \"summarize\" }] }]\n",
         );
@@ -1142,7 +1132,7 @@ mod tests {
     /// consumer and another to the node in hand.
     #[test]
     fn the_union_lookup_answers_exactly_what_the_per_layer_resolver_answers() {
-        let (_dir, _path, cascade) = file_cascade(
+        let (_badge, cascade) = declared_cascade(
             "[prompts]\nnode_types = [{ raw = \"code.mod_item\", semantic = \"file-mod\", \
              required = [{ action = \"summarize\", key = \"file.module\" }] }]\n",
         );
@@ -1189,7 +1179,7 @@ mod tests {
 
     #[test]
     fn prompts_taxonomy_duplicate_raw_kind_is_refused_rather_than_silently_shadowed() {
-        let (_dir, _path, cascade) = file_cascade(
+        let (_badge, cascade) = declared_cascade(
             "[prompts]\nnode_types = [\
              { raw = \"code.function_item\", semantic = \"one\" }, \
              { raw = \"code.function_item\", semantic = \"two\" }]\n",

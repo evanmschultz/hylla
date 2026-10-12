@@ -2012,8 +2012,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_example_config_the_tauri_tests_read_selects_tauri_suites() {
-        assert!(tauri(&["docs/examples/desktop-settings.toml"]));
+    fn a_file_the_tauri_crate_compiles_in_selects_tauri_suites() {
+        assert!(tauri(&["app/src/lib/remote/rpc-vectors.json"]));
     }
 
     #[test]
@@ -2046,7 +2046,7 @@ pub(crate) mod tests {
         ];
         assert!(!tauri(&unaffected));
         let mut mixed = unaffected.to_vec();
-        mixed.push("docs/examples/desktop-settings.toml");
+        mixed.push("app/src/lib/remote/rpc-vectors.json");
         assert!(tauri(&mixed));
     }
 
@@ -2196,9 +2196,9 @@ pub(crate) mod tests {
     fn out_of_tree_reads_are_never_on_the_unaffected_list() {
         let dirs = path_dep_closure(&root(), &tauri_manifests()).unwrap();
         let reads = out_of_tree_reads(&root(), &dirs);
-        // Positive controls: the scan sees the manifest-relative config read and the include.
+        // Positive controls: the scan sees a manifest-relative read and an include.
         for want in [
-            "docs/examples/desktop-settings.toml",
+            "app/tests/e2e/fixtures/embedding-declaration.json",
             "app/src/lib/remote/rpc-vectors.json",
         ] {
             assert!(
@@ -2219,10 +2219,10 @@ pub(crate) mod tests {
 
     #[test]
     fn the_read_scan_catches_a_list_that_skips_what_a_test_reads() {
-        let hit = reads_skipped_by(&[Unaffected::Under("docs/")]);
+        let hit = reads_skipped_by(&[Unaffected::Under("app/src/lib/remote/")]);
         assert!(
             hit.iter()
-                .any(|h| h.ends_with("reads docs/examples/desktop-settings.toml")),
+                .any(|h| h.ends_with("reads app/src/lib/remote/rpc-vectors.json")),
             "{hit:?}"
         );
         assert!(reads_skipped_by(TAURI_UNAFFECTED).is_empty());

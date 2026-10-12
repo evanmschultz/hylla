@@ -15,25 +15,23 @@ use serde_json::{Value, json};
 
 const ARTIFACT: &str = "github.com/hylla-io/gdd-wal-default";
 
-/// A config naming a data dir and NO `[gdd]` section, so the WAL home is the default.
+mod settings_rows;
+
+/// A data root with NO `gdd` row, so the WAL home is the default; returns the root. Serve
+/// resolves the embedding declaration; nothing here embeds.
 fn write_config(dir: &Path) -> String {
-    let path = dir.join("hylla.toml");
-    std::fs::write(
-        &path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            dir.join("state").to_str().expect("utf8 tempdir"),
-            // Serve resolves the declaration; nothing here embeds.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
-    path.to_str().expect("utf8 config path").to_string()
+    let data_dir = dir.join("state");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
+    data_dir.to_str().expect("utf8 data root").to_string()
 }
 
 fn run_cli(config: &str, cwd: &Path, args: &[&str]) {
     let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config])
+        .env("HYLLA_DATA_DIR", config)
         .args(args)
         .current_dir(cwd)
         .output()
@@ -71,7 +69,8 @@ fn record_artifact_root(settings: &Path, repo: &Path) {
 /// the id=2 response.
 fn graph_edit_create(config: &str, cwd: &Path, path: &str, content: &str) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config, "serve"])
+        .env("HYLLA_DATA_DIR", config)
+        .arg("serve")
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

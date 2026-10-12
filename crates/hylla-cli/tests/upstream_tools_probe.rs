@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use hylla_runtime::upstream::{UpstreamCommand, probe_upstream_tools};
 
+mod settings_rows;
+
 /// The probe drives a full spawn plus handshake, so the ceiling must cover a cold process start
 /// on a loaded machine. It bounds a HANG; it is not a latency budget.
 const CEILING: Duration = Duration::from_secs(60);
@@ -28,30 +30,25 @@ const CEILING: Duration = Duration::from_secs(60);
 #[test]
 fn upstream_tools_probe_returns_every_input_schema_intact() {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
-    // Root the trust store `serve` wires under a tmp `data_dir` so this never contends on the
-    // shared platform settings.db with a sibling serve test; the corpus stays in-memory.
+    // Root the trust store `serve` wires under a tmp data root so this never contends on the
+    // shared platform settings.db with a sibling serve test; the corpus stays in-memory. Serve
+    // RESOLVES the embedding declaration and refuses to start without one; only an ingest would
+    // dial the route, and this run never ingests.
     let data_dir = config_dir.path().join("state");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            // Serve RESOLVES the embedding declaration and refuses to start without one; only an
-            // ingest would dial the route, and this run never ingests.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
 
+    // The probe starts the server from an empty environment, so the root is named here.
     let upstream = UpstreamCommand {
         command: env!("CARGO_BIN_EXE_hylla").to_owned(),
-        args: vec![
-            "--config".to_owned(),
-            config_path.to_str().expect("utf8 config path").to_owned(),
-            "serve".to_owned(),
-        ],
-        env: Vec::new(),
+        args: vec!["serve".to_owned()],
+        env: vec![(
+            "HYLLA_DATA_DIR".to_owned(),
+            data_dir.to_str().expect("utf8 data root").to_owned(),
+        )],
     };
 
     let tools = probe_upstream_tools(&upstream, config_dir.path(), CEILING)

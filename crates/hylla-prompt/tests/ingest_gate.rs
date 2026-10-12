@@ -194,7 +194,7 @@ impl Fixture {
         loader: Option<OnePageLoader>,
     ) -> Outcome {
         let declaration = resolve_ingest_declaration(
-            &Taxonomy::resolve(None, Some(&self.settings))
+            &Taxonomy::resolve(Some(&self.settings))
                 .await
                 .expect("taxonomy"),
             &self.settings,

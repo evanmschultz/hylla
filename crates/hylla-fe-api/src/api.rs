@@ -604,13 +604,10 @@ async fn declared_ingest_wait(
 }
 
 /// settings.db holds the bodies the request's declared prompt set carries,
-/// which the gate checks; the host's declared config file is the taxonomy's
-/// file layer.
+/// which the gate checks, and the node-type rows the taxonomy layers.
 ///
 /// The taxonomy resolves exactly as the MCP and CLI hosts resolve it: shipped
-/// declaration, then the host's config file, then the environment, then the
-/// stored rows. The HOST names the file, because the host resolved its own
-/// cascade; this contract crate owns no second reading of it.
+/// declaration, then the environment, then the stored rows.
 ///
 /// The request names the type and prompt set every time; the per-type choice
 /// this store holds is read only to pre-fill the app's visible field.
@@ -618,22 +615,14 @@ async fn declared_ingest_wait(
 #[derive(Clone)]
 pub struct SettingsPromptGate {
     settings: hylla_settings::SettingsDb,
-    config_path: Option<camino::Utf8PathBuf>,
 }
 
 #[cfg(feature = "work-board")]
 impl SettingsPromptGate {
-    /// The gate over `settings`, with `config_path` as the taxonomy's file
-    /// layer — `None` for a host that declares no config file.
+    /// The gate over `settings`.
     #[must_use]
-    pub fn new(
-        settings: hylla_settings::SettingsDb,
-        config_path: Option<camino::Utf8PathBuf>,
-    ) -> Self {
-        Self {
-            settings,
-            config_path,
-        }
+    pub fn new(settings: hylla_settings::SettingsDb) -> Self {
+        Self { settings }
     }
 }
 
@@ -645,10 +634,9 @@ impl PromptProfileGate for SettingsPromptGate {
         artifact_type: &str,
         prompt_set: &str,
     ) -> Result<IngestDeclared, crate::FeError> {
-        let taxonomy =
-            hylla_prompt::Taxonomy::resolve(self.config_path.as_deref(), Some(&self.settings))
-                .await
-                .map_err(prompt_profile_error)?;
+        let taxonomy = hylla_prompt::Taxonomy::resolve(Some(&self.settings))
+            .await
+            .map_err(prompt_profile_error)?;
         let declaration = hylla_prompt::resolve_ingest_declaration(
             &taxonomy,
             &self.settings,
@@ -1953,7 +1941,7 @@ mod tests {
             .prompt_group_types_set(&default, std::slice::from_ref(&code))
             .await
             .expect("serve code");
-        Arc::new(SettingsPromptGate::new(settings, None))
+        Arc::new(SettingsPromptGate::new(settings))
     }
 
     /// Persisted vectors, read back through the REAL index rather than a
@@ -4051,7 +4039,7 @@ mod tests {
             .expect("seed types");
         let api = embedding_api(storage.clone())
             .await
-            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
+            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone())));
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
@@ -4158,7 +4146,7 @@ mod tests {
             .expect("open settings");
         let api = embedding_api(storage.clone())
             .await
-            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
+            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone())));
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
             .expect("write fixture");
@@ -4217,7 +4205,7 @@ mod tests {
             1_800_000,
             "no row: the shipped wait"
         );
-        let gate = SettingsPromptGate::new(settings.clone(), None);
+        let gate = SettingsPromptGate::new(settings.clone());
         assert_eq!(
             gate.ingest_choices()
                 .await

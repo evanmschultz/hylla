@@ -332,12 +332,15 @@ impl GitRepo {
 }
 
 /// One isolated foundation world: a temp dir holding the git repo, the data
-/// dir, the corpus file and the config that routes to them. Nothing here ever
-/// resolves to the real platform data dir.
+/// root, the corpus file and the settings rows that route to them. Nothing
+/// here ever resolves to the real platform data dir.
 pub struct Foundation {
     _work: TempDir,
     pub git: GitRepo,
-    pub config: Utf8PathBuf,
+    /// The data root every process of this world is started on.
+    pub data: Utf8PathBuf,
+    /// The environment an in-process command of this world reads.
+    pub config: common::HostEnv,
     pub corpus: Utf8PathBuf,
 }
 
@@ -351,25 +354,27 @@ impl Foundation {
         let base = Utf8PathBuf::from_path_buf(work.path().to_path_buf()).expect("setup: utf8 tmp");
         let git = GitRepo::init(base.join("checkout"), files);
         let corpus = base.join("corpus.db");
-        let config = base.join("hylla.toml");
+        let data = base.join("data");
         let embed_base = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
             hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
         );
-        std::fs::write(
-            &config,
-            format!(
-                "data_dir = {data:?}\n[storage]\ndb_path = {corpus:?}\n[gdd]\nwal_dir = {wal:?}\n{decl}",
-                data = base.join("data").as_str(),
-                corpus = corpus.as_str(),
-                wal = base.join("gdd-wal").as_str(),
-                decl = embed_declaration(&format!("{embed_base}/v1")),
+        let mut rows = vec![
+            (
+                "storage".to_owned(),
+                serde_json::json!({ "db_path": corpus.as_str() }),
             ),
-        )
-        .expect("setup: write config");
+            (
+                "gdd".to_owned(),
+                serde_json::json!({ "wal_dir": base.join("gdd-wal").as_str() }),
+            ),
+        ];
+        rows.extend(embed_rows(&format!("{embed_base}/v1")));
+        declare_rows(&data, rows);
         Self {
             _work: work,
             git,
-            config,
+            config: common::HostEnv::with_data_dir(&data),
+            data,
             corpus,
         }
     }
@@ -390,7 +395,7 @@ impl Foundation {
         allow_dirty: bool,
     ) -> anyhow::Result<IngestRunReport> {
         hylla_cli::cmd::ingest::run(
-            Some(&self.config),
+            &self.config,
             IngestArgs {
                 repo: self.git.root.clone(),
                 mode: IngestMode::Embeddings,
@@ -419,7 +424,7 @@ impl Foundation {
 
     /// Declares `language`'s server in this world's settings.db.
     pub async fn declare_server(&self, language: &str, command: &str, args: &[&str]) {
-        let db = common::open_settings_db(Some(&self.config))
+        let db = common::open_settings_db(&self.config)
             .await
             .expect("setup: open settings.db");
         db.lsp_set(&LspServer {
@@ -434,14 +439,14 @@ impl Foundation {
     }
 
     pub async fn declared_servers(&self) -> Vec<LspServer> {
-        let db = common::open_settings_db(Some(&self.config))
+        let db = common::open_settings_db(&self.config)
             .await
             .expect("setup: open settings.db");
         db.lsp_list(None).await.expect("setup: list servers").items
     }
 
     pub async fn storage(&self) -> SqliteStorage {
-        common::open_storage(Some(&self.config))
+        common::open_storage(&self.config)
             .await
             .expect("setup: open corpus storage")
     }
@@ -505,7 +510,7 @@ impl Foundation {
     /// The summary route this world's own declaration resolves to — the same
     /// provider, model and width ingest embedded content through.
     pub async fn summary_embedder(&self) -> hylla_enrich::SummaryEmbeddingRuntime {
-        let (_storage, cascade, dim) = common::open_corpus_with_cascade(Some(&self.config))
+        let (_storage, cascade, dim) = common::open_corpus_with_cascade(&self.config)
             .await
             .expect("setup: open corpus with cascade");
         let dim = dim.expect("setup: corpus declares an embedding width");
@@ -522,7 +527,7 @@ impl Foundation {
     }
 
     async fn unit_rules(&self) -> Vec<hylla_model::UnitRules> {
-        let db = common::open_settings_db(Some(&self.config))
+        let db = common::open_settings_db(&self.config)
             .await
             .expect("setup: open settings.db");
         db.seed_default_unit_rules()
@@ -593,7 +598,7 @@ impl Foundation {
 
     /// The settings.db file this world resolves to.
     pub fn settings_path(&self) -> Utf8PathBuf {
-        common::resolve_dirs(Some(&self.config))
+        common::root_dirs(&self.config)
             .expect("setup: resolve data dirs")
             .settings_db
             .path
@@ -601,7 +606,7 @@ impl Foundation {
 
     /// Records the checkout as a trusted repo, as `hylla trust add` does.
     pub async fn trust_checkout(&self) {
-        let db = common::open_settings_db(Some(&self.config))
+        let db = common::open_settings_db(&self.config)
             .await
             .expect("setup: open settings.db");
         let canonical = hylla_cli::cmd::trust::canonicalize_for_trust(&self.git.root)
@@ -621,14 +626,14 @@ impl Foundation {
     pub async fn serve(&self) -> McpClient {
         use rmcp::ServiceExt as _;
 
-        let (storage, cascade, dim) = common::open_corpus_with_cascade(Some(&self.config))
+        let (storage, cascade, dim) = common::open_corpus_with_cascade(&self.config)
             .await
             .expect("setup: open corpus with cascade");
         let dim = dim.expect("setup: corpus declares an embedding width");
         let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, &dim)
             .expect("setup: content-embedding runtime");
-        let wal = common::resolve_gdd_wal_dir(Some(&self.config)).expect("setup: gdd wal dir");
-        let settings = common::open_settings_db(Some(&self.config))
+        let wal = common::resolve_gdd_wal_dir(&cascade).expect("setup: gdd wal dir");
+        let settings = common::open_settings_db(&self.config)
             .await
             .expect("setup: open settings.db");
         let server = hylla_mcp::HyllaServer::with_gdd_wal(
@@ -743,24 +748,56 @@ impl McpClient {
 
 /// Complete `models.embed_content` declaration with SHORT outbound bounds: the
 /// route is loopback, so any wait past these is a hang to surface, not wait out.
-pub fn embed_declaration(base_url: &str) -> String {
-    format!(
-        "[models.embed_content]\n\
-         model = \"fixture/text-embedding-fixture\"\n\
-         embedding_dim = {dim}\n\
-         max_input_tokens = {cap}\n\
-         margin = 0\n\
-         tokenizer = \"cl100k_base\"\n\
-         fallback_policy = \"split\"\n\
-         \n\
-         [providers.fixture]\n\
-         base_url = \"{base_url}\"\n\
-         auth_mode = \"none\"\n\
-         timeout_ms = 3000\n\
-         connect_timeout_ms = 500\n",
-        dim = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
-        cap = hylla_test_support::fixtures::FIXTURE_MAX_INPUT_TOKENS,
-    )
+pub fn embed_rows(base_url: &str) -> Vec<(String, serde_json::Value)> {
+    vec![
+        (
+            "models.embed_content".to_owned(),
+            serde_json::json!({
+                "model": "fixture/text-embedding-fixture",
+                "embedding_dim": hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
+                "max_input_tokens": hylla_test_support::fixtures::FIXTURE_MAX_INPUT_TOKENS,
+                "margin": 0,
+                "tokenizer": "cl100k_base",
+                "fallback_policy": "split",
+            }),
+        ),
+        (
+            "providers.fixture".to_owned(),
+            serde_json::json!({
+                "base_url": base_url,
+                "auth_mode": "none",
+                "timeout_ms": 3000,
+                "connect_timeout_ms": 500,
+            }),
+        ),
+    ]
+}
+
+/// Stores `rows` in `data`'s settings.db through the production write path.
+///
+/// Runs on its own thread and runtime because worlds are built from inside async tests, where a
+/// nested runtime cannot block.
+pub fn declare_rows(data: &Utf8Path, rows: Vec<(String, serde_json::Value)>) {
+    let data = data.to_owned();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("setup: runtime")
+            .block_on(async {
+                std::fs::create_dir_all(&data).expect("setup: data root");
+                let db = hylla_settings::SettingsDb::open(&data.join("settings.db"))
+                    .await
+                    .expect("setup: open settings.db");
+                for (key, row) in &rows {
+                    db.setting_set(key, row)
+                        .await
+                        .unwrap_or_else(|e| panic!("setup: store {key}: {e}"));
+                }
+            });
+    })
+    .join()
+    .expect("setup: declare rows");
 }
 
 fn submission(node_id: NodeId, summary: &str) -> SummarySubmission {

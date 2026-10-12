@@ -2,7 +2,6 @@
 //! provenance, using the exact same cascade `serve`/`ingest`/`skill`
 //! construct their storage from (see [`crate::cmd::common`]).
 
-use camino::Utf8Path;
 use hylla_config::{DataDirs, PathProvenance};
 use serde::Serialize;
 
@@ -62,7 +61,7 @@ impl ConfigReport {
 
 /// Render a [`PathProvenance`] as the short human string `config show`
 /// prints. Inner cascade [`hylla_config::Provenance`] (Display: `env:…` /
-/// `file:…` / `built-in default`) is nested so an override reports its
+/// `settings:…` / `built-in default`) is nested so an override reports its
 /// originating layer.
 fn describe_provenance(p: &PathProvenance) -> String {
     match p {
@@ -75,11 +74,11 @@ fn describe_provenance(p: &PathProvenance) -> String {
     }
 }
 
-/// Runs `action` against the cascade rooted at `config_path`.
-pub fn run(config_path: Option<&Utf8Path>, action: ConfigAction) -> anyhow::Result<ConfigReport> {
+/// Runs `action` against every declaration `env` and its `settings.db` hold.
+pub async fn run(env: &common::HostEnv, action: ConfigAction) -> anyhow::Result<ConfigReport> {
     match action {
         ConfigAction::Show => {
-            let dirs = common::resolve_dirs(config_path)?;
+            let dirs = common::resolve_dirs(env).await?;
             Ok(ConfigReport::from_dirs(&dirs))
         }
     }
@@ -93,16 +92,16 @@ mod tests {
 
     /// (a-equivalent, hermetic) An explicit `data_dir` roots every default
     /// path under it — corpus/settings/blobs all resolve to that dir with
-    /// `under data root` provenance, and NO `.hylla/` under cwd. Uses a
-    /// config-file `data_dir` (not real env) to stay deterministic.
-    #[test]
-    fn show_roots_all_paths_under_an_explicit_data_dir() {
+    /// `under data root` provenance, and NO `.hylla/` under cwd. The root is
+    /// injected rather than set in the real env, to stay deterministic.
+    #[tokio::test]
+    async fn show_roots_all_paths_under_an_explicit_data_dir() {
         let dir = tempfile::tempdir().unwrap();
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let cfg = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&cfg, format!("data_dir = {:?}\n", root.as_str())).unwrap();
 
-        let report = run(Some(&cfg), ConfigAction::Show).expect("config show");
+        let report = run(&common::HostEnv::with_data_dir(&root), ConfigAction::Show)
+            .await
+            .expect("config show");
         assert_eq!(report.root, root.as_str());
         assert!(report.root_provenance.starts_with("data_dir key"));
         assert_eq!(report.corpus_db, root.join("hylla.db").as_str());
@@ -113,27 +112,41 @@ mod tests {
         assert_eq!(report.blobs_provenance, "under data root");
     }
 
-    /// (c) A `storage.db_path` override moves the corpus db verbatim (with
-    /// its own layer provenance) while settings/blobs stay under root.
-    #[test]
-    fn show_reflects_a_storage_db_path_override_moving_corpus_only() {
+    /// (c) A `storage` row moves the corpus db verbatim (naming the row)
+    /// while settings/blobs stay under root.
+    #[tokio::test]
+    async fn show_reflects_a_storage_row_moving_corpus_only() {
         let dir = tempfile::tempdir().unwrap();
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let cfg = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &cfg,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
-                root.as_str()
-            ),
+        let db = hylla_settings::SettingsDb::open(&root.join("settings.db"))
+            .await
+            .expect("open settings.db");
+        db.setting_set(
+            hylla_config::STORAGE_ROW,
+            &serde_json::json!({"db_path": "/elsewhere/hylla.db"}),
         )
-        .unwrap();
+        .await
+        .expect("write the row");
 
-        let report = run(Some(&cfg), ConfigAction::Show).expect("config show");
-        assert_eq!(report.corpus_db, ":memory:");
-        assert_eq!(report.corpus_db_provenance, "in-memory sentinel");
+        let env = common::HostEnv::with_data_dir(&root);
+        let report = run(&env, ConfigAction::Show).await.expect("config show");
+        assert_eq!(report.corpus_db, "/elsewhere/hylla.db");
+        assert_eq!(
+            report.corpus_db_provenance,
+            "storage.db_path override (settings:storage)"
+        );
         // settings/blobs unaffected by the corpus override.
         assert_eq!(report.settings_db, root.join("settings.db").as_str());
         assert_eq!(report.blobs, root.join("blobs").as_str());
+
+        db.setting_set(
+            hylla_config::STORAGE_ROW,
+            &serde_json::json!({"db_path": ":memory:"}),
+        )
+        .await
+        .expect("write the row");
+        let report = run(&env, ConfigAction::Show).await.expect("config show");
+        assert_eq!(report.corpus_db, ":memory:");
+        assert_eq!(report.corpus_db_provenance, "in-memory sentinel");
     }
 }

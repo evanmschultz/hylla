@@ -14,6 +14,8 @@ use hylla_work::{
 };
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 const CARD: &str = "markup-card";
 
 fn work_cascade() -> Cascade {
@@ -33,9 +35,10 @@ fn probe(path: &std::path::Path, bytes: &[u8]) -> AttachmentFile {
 }
 
 /// Serves `initialize` then one `tools/call`; returns its structured result.
-fn serve_one_call(config_path: &std::path::Path, name: &str, args: Value) -> Value {
+fn serve_one_call(data_dir: &std::path::Path, name: &str, args: Value) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config_path.to_str().expect("utf8"), "serve"])
+        .env("HYLLA_DATA_DIR", data_dir)
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -80,18 +83,12 @@ fn serve_one_call(config_path: &std::path::Path, name: &str, args: Value) -> Val
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_reads_a_marked_copy_as_a_copy_of_its_original() {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
     let data_dir = config_dir.path().join("state");
-    std::fs::create_dir_all(&data_dir).expect("data dir");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8"),
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("config");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
     let desk = tempfile::tempdir().expect("desk");
     let desk = std::fs::canonicalize(desk.path()).expect("real");
 
@@ -143,7 +140,7 @@ async fn an_agent_reads_a_marked_copy_as_a_copy_of_its_original() {
         (original.id.to_string(), files[0].id.to_string())
     };
 
-    let card = serve_one_call(&config_path, "hylla_card_get", json!({"card_id": CARD}));
+    let card = serve_one_call(&data_dir, "hylla_card_get", json!({"card_id": CARD}));
     let on_card = &card["attachments"][0];
     assert_eq!(on_card["attachment_id"], json!(original_id), "{card}");
     assert!(on_card.get("copy_of").is_none(), "{card}");

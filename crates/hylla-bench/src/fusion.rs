@@ -241,11 +241,12 @@ fn invalid(reason: impl Into<String>) -> BenchError {
     }
 }
 
-/// The declared embedding route, read and hash-verified.
+/// The declared embedding route, read and hash-verified: a JSON object of settings rows,
+/// key to row, stored into the run's own settings.db before the ingest.
 #[derive(Debug, Clone)]
 struct Route {
     record: InputRecord,
-    text: String,
+    rows: Vec<(String, serde_json::Value)>,
     model: String,
     dimension: u32,
 }
@@ -264,9 +265,17 @@ impl Route {
                 actual,
             });
         }
-        let text = String::from_utf8(bytes)
-            .map_err(|e| invalid(format!("route {} is not UTF-8: {e}", path.display())))?;
-        let layer = hylla_config::Layer::defaults(&text)
+        let rows: Vec<(String, serde_json::Value)> =
+            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes)
+                .map_err(|e| {
+                    invalid(format!(
+                        "route {} is not a JSON object of settings rows: {e}",
+                        path.display()
+                    ))
+                })?
+                .into_iter()
+                .collect();
+        let layer = hylla_config::settings_row_layer(rows.clone())
             .map_err(|e| invalid(format!("route {}: {e}", path.display())))?;
         let mut cascade = hylla_config::Cascade::new();
         cascade.push(layer);
@@ -298,7 +307,7 @@ impl Route {
                 path: path.to_path_buf(),
                 sha256: actual,
             },
-            text,
+            rows,
             model,
             dimension,
         })
@@ -432,23 +441,25 @@ impl Fusion {
         }
         let corpus_commit = commit_all(&repo)?;
 
-        let route_text = self.route.as_ref().map_or("", |r| r.text.as_str());
-        let config = scratch.path.join("hylla.toml");
-        // `data_dir` leads because TOML top-level keys must precede tables; a route
-        // that also sets it is a duplicate-key parse error, never a silent override.
-        std::fs::write(
-            &config,
-            format!(
-                "data_dir = {:?}\n{route_text}",
-                scratch.path.join("data").as_str()
-            ),
-        )
-        .map_err(werr(config.as_std_path()))?;
-        confine(&config, &scratch.path)?;
+        // Only the root is named from outside the rows, so the route file the manifest
+        // records is every declaration the run resolves.
+        let config = hylla_cli::cmd::common::HostEnv::with_data_dir(&scratch.path.join("data"));
+        if let Some(route) = &self.route {
+            let settings = hylla_cli::cmd::common::open_settings_db(&config)
+                .await
+                .map_err(|e| invalid(format!("open the run's settings.db: {e:#}")))?;
+            for (key, row) in &route.rows {
+                settings
+                    .setting_set(key, row)
+                    .await
+                    .map_err(|e| invalid(format!("route row {key}: {e}")))?;
+            }
+        }
+        confine(&config, &scratch.path).await?;
 
         let ingest = &self.decl.ingest;
         let report = hylla_cli::cmd::ingest::run(
-            Some(&config),
+            &config,
             hylla_cli::cmd::ingest::IngestArgs {
                 repo: repo.clone(),
                 mode: match ingest.mode {
@@ -475,10 +486,9 @@ impl Fusion {
         let ingest_report = serde_json::to_value(&report.ingest)
             .map_err(|e| invalid(format!("record the ingest report: {e}")))?;
 
-        let (storage, cascade, dim) =
-            hylla_cli::cmd::common::open_corpus_with_cascade(Some(&config))
-                .await
-                .map_err(|e| invalid(format!("open the ingested corpus: {e:#}")))?;
+        let (storage, cascade, dim) = hylla_cli::cmd::common::open_corpus_with_cascade(&config)
+            .await
+            .map_err(|e| invalid(format!("open the ingested corpus: {e:#}")))?;
         let artifact = ArtifactRef::new(ingest.artifact_id.as_str(), BRANCH)
             .map_err(|e| invalid(e.to_string()))?;
         let now = storage
@@ -790,10 +800,9 @@ impl Drop for Scratch {
     }
 }
 
-/// Refuses a run while any `HYLLA_`-prefixed variable is set. The ingest and the query
-/// embedder resolve every setting through the full cascade, where such a variable
-/// outranks the route file; the manifest records the route file, so it would name a
-/// model, width or split the run never used. `set` is the prefixed names only, so
+/// Refuses a run while any `HYLLA_`-prefixed variable is set. The manifest records the
+/// route file as the run's whole declaration, so a variable a reader would expect to
+/// apply must not be present to cast doubt on it. `set` is the prefixed names only, so
 /// no value ever reaches the message.
 fn refuse_ambient_config(set: Vec<String>) -> Result<(), BenchError> {
     if set.is_empty() {
@@ -807,11 +816,14 @@ fn refuse_ambient_config(set: Vec<String>) -> Result<(), BenchError> {
     )))
 }
 
-/// Refuses a config whose resolved state could land outside the run's scratch dir —
-/// a route's `[storage]` table would otherwise send the benchmark's writes into a
-/// real install.
-fn confine(config: &Utf8Path, scratch: &Utf8Path) -> Result<(), BenchError> {
-    let dirs = hylla_cli::cmd::common::resolve_dirs(Some(config))
+/// Refuses a run whose resolved state could land outside its scratch dir — a route's
+/// `storage` row would otherwise send the benchmark's writes into a real install.
+async fn confine(
+    config: &hylla_cli::cmd::common::HostEnv,
+    scratch: &Utf8Path,
+) -> Result<(), BenchError> {
+    let dirs = hylla_cli::cmd::common::resolve_dirs(config)
+        .await
         .map_err(|e| invalid(format!("resolve data dirs: {e:#}")))?;
     for (what, path) in [
         ("data dir", &dirs.root.path),

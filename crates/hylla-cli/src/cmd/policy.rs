@@ -17,7 +17,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, ValueEnum};
 use hylla_harness::{
@@ -96,11 +96,8 @@ fn check_session(session: &str) -> anyhow::Result<()> {
 ///
 /// A pin that sees no node is refused: a mistyped branch otherwise resolves to an empty
 /// snapshot and mints a session that answers every read with nothing.
-async fn resolve_snapshot(
-    config_path: Option<&Utf8Path>,
-    args: &PolicyMintArgs,
-) -> anyhow::Result<i64> {
-    let storage = common::open_storage(config_path).await?;
+async fn resolve_snapshot(env: &common::HostEnv, args: &PolicyMintArgs) -> anyhow::Result<i64> {
+    let storage = common::open_storage(env).await?;
     let read = hylla_mcp::resolve_bounded_read(
         Some(args.artifact_id.clone()),
         Some(args.branch.clone()),
@@ -173,10 +170,10 @@ fn upstream_env_name(name: &str) -> anyhow::Result<hylla_config::EnvVarName> {
 /// The ceiling `name` as a spawn would resolve it: its `settings.db` row, else the shipped
 /// definition. Reads only; a missing `settings.db` is not created.
 async fn resolve_ceiling(
-    config_path: Option<&Utf8Path>,
+    env: &common::HostEnv,
     name: &str,
 ) -> anyhow::Result<hylla_harness::Policy> {
-    let db = common::settings_for_read(config_path).await?;
+    let db = common::settings_for_read(env).await?;
     db.lagom_policy(name)
         .await
         .with_context(|| format!("read the lagom ceiling `{name}`"))?
@@ -189,23 +186,16 @@ async fn resolve_ceiling(
         })
 }
 
-/// The upstream the session launches: this binary, this config, `serve`. Absolute paths,
-/// because the harness launches it from its own cwd.
-fn static_upstream(config_path: Option<&Utf8Path>) -> anyhow::Result<UpstreamCommand> {
+/// The upstream the session launches: this binary, `serve`. An absolute path, because the
+/// harness launches it from its own cwd. It carries no settings of its own: the served
+/// process reads the same `settings.db` rows under the data root the gate hands it.
+fn static_upstream() -> anyhow::Result<UpstreamCommand> {
     let exe = std::env::current_exe().context("locate the running hylla binary")?;
     let exe = Utf8PathBuf::from_path_buf(exe)
         .map_err(|p| anyhow::anyhow!("hylla binary path is not UTF-8: {}", p.display()))?;
-    let mut args = Vec::new();
-    if let Some(config) = config_path {
-        let absolute = config
-            .canonicalize_utf8()
-            .with_context(|| format!("resolve config path {config}"))?;
-        args.extend(["--config".to_owned(), absolute.into_string()]);
-    }
-    args.push("serve".to_owned());
     Ok(UpstreamCommand {
         command: exe.into_string(),
-        args,
+        args: vec!["serve".to_owned()],
         env: Vec::new(),
     })
 }
@@ -217,13 +207,20 @@ fn static_upstream(config_path: Option<&Utf8Path>) -> anyhow::Result<UpstreamCom
 /// An undeclared or corrupt ceiling, an unresolvable pin or one that sees no node, a bound
 /// serve over a ceiling keeping orchestrator-only tools, a failed probe, any gate refusal
 /// (partial authority tool, card tool with no card, drift), or a reused session name.
-pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow::Result<Value> {
+pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<Value> {
     check_session(&args.session)?;
-    let base = resolve_ceiling(config_path, &args.ceiling).await?;
-    let snapshot = resolve_snapshot(config_path, &args).await?;
+    let base = resolve_ceiling(env, &args.ceiling).await?;
+    let snapshot = resolve_snapshot(env, &args).await?;
 
-    let upstream = static_upstream(config_path)?;
+    let dirs = common::resolve_dirs(env).await?;
+    // The root this mint resolved, which the session's server must open: it reads its settings
+    // from the rows under that root, and the server starts from an environment of its own.
+    let root = dirs.root.path.to_string();
+    let upstream = static_upstream()?;
     let mut probed = upstream.clone();
+    probed
+        .env
+        .push((hylla_config::DATA_DIR_VAR.to_owned(), root.clone()));
     for name in &args.upstream_env {
         let var = upstream_env_name(name)?;
         let value = hylla_config::resolve_secret_from_env(&var)?;
@@ -231,7 +228,6 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
     }
     // Claimed before the probe, so the probed server runs in the session's own workspace rather
     // than wherever this command was typed.
-    let dirs = common::resolve_dirs(config_path)?;
     let run = RunDir::new(dirs.agent_runs().path, format!("session-{}", args.session))
         .seed()
         .await
@@ -289,14 +285,17 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
     let kept = run.into_kept();
 
     let mut entry = gate.mcp_seed;
-    if !args.upstream_env.is_empty() {
-        let env: Map<String, Value> = args
-            .upstream_env
-            .iter()
-            .map(|name| (name.clone(), json!(format!("${{{name}}}"))))
+    // The data root is a location, never a secret, so it rides as its value: the session then
+    // serves the root it was minted against whatever environment the harness starts it in.
+    let env: Map<String, Value> =
+        std::iter::once((hylla_config::DATA_DIR_VAR.to_owned(), json!(root)))
+            .chain(
+                args.upstream_env
+                    .iter()
+                    .map(|name| (name.clone(), json!(format!("${{{name}}}")))),
+            )
             .collect();
-        entry["mcpServers"][&args.server_name]["env"] = Value::Object(env);
-    }
+    entry["mcpServers"][&args.server_name]["env"] = Value::Object(env);
     eprintln!(
         "hylla: minted {} at {}@{} snapshot {snapshot}, serve {:?}; record {}; run dir {}",
         args.session,
@@ -367,6 +366,16 @@ mod tests {
                 "{flag}"
             );
         }
+    }
+
+    /// The minted upstream is this binary serving, and nothing more: no
+    /// settings file rides along, because the served process reads its rows.
+    #[test]
+    fn the_minted_upstream_carries_no_settings_file() {
+        let upstream = static_upstream().expect("this binary is locatable");
+        assert_eq!(upstream.args, vec!["serve".to_owned()]);
+        assert!(upstream.env.is_empty());
+        assert!(camino::Utf8Path::new(&upstream.command).is_absolute());
     }
 
     #[test]

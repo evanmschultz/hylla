@@ -4,9 +4,13 @@
 //!
 //! Centralized here rather than duplicated per `cmd::*` module because
 //! `serve`, `ingest`, `skill`, and `config show` all need the exact same
-//! "which config file, which db path" resolution — drift between them would
+//! "which data root, which db path" resolution — drift between them would
 //! mean e.g. `hylla serve` and `hylla ingest` silently pointing at different
 //! databases.
+//!
+//! Every setting comes from a `settings.db` row over the shipped definition;
+//! the environment carries the data root, which `settings.db` lives under and
+//! so cannot hold. No command reads a settings file.
 //!
 //! Every fallible step here returns `anyhow::Result` (this whole crate is
 //! the bin edge — nothing outside `hylla-cli` consumes its error types —
@@ -23,8 +27,8 @@ use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::{
     Cascade, DataDirs, Layer, PathProvenance, Resolved, ResolvedPath, WeightsConfig, models,
-    resolve_data_dirs, resolve_git_identity, resolve_storage_write_contention,
-    resolve_weights_config,
+    resolve_data_dirs, resolve_gdd_wal_root, resolve_git_identity,
+    resolve_storage_write_contention, resolve_weights_config,
 };
 use hylla_mcp::{CommitIdentity, TrustGate};
 use hylla_settings::{OpenLockBudget, SettingsDb};
@@ -43,35 +47,60 @@ pub fn own_gate() -> anyhow::Result<hylla_harness::GateProgram> {
     Ok(hylla_harness::GateProgram::new(exe)?)
 }
 
-/// Builds the shared cascade every subcommand uses: shipped definitions
-/// ([`hylla_config::SHIPPED_DEFAULTS_TOML`], disjoint keys, folded as ONE
-/// conceptual defaults layer) < an optional `--config` TOML file < the process
-/// environment.
+/// The process environment as this invocation read it, once.
+///
+/// It carries the one thing a row cannot: where the data root is, since
+/// `settings.db` lives under it. Held as a value rather than re-read so a test
+/// names a root by injecting it, never by mutating the process environment
+/// every sibling test reads.
+#[derive(Debug, Clone)]
+pub struct HostEnv(Layer);
+
+impl HostEnv {
+    /// This process's environment.
+    #[must_use]
+    pub fn from_process() -> Self {
+        Self(Layer::from_env())
+    }
+
+    /// An environment of exactly `pairs`, translated as the process
+    /// environment is.
+    pub fn from_pairs<I, K, V>(pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        Self(Layer::from_pairs(
+            pairs.into_iter().map(|(k, v)| (k.into(), v.into())),
+        ))
+    }
+
+    /// An environment naming only the data root.
+    #[must_use]
+    pub fn with_data_dir(root: &Utf8Path) -> Self {
+        Self::from_pairs([(hylla_config::DATA_DIR_VAR, root.as_str())])
+    }
+
+    fn layer(&self) -> Layer {
+        self.0.clone()
+    }
+}
+
+/// The BOOTSTRAP cascade: shipped definitions < the environment, with no
+/// `settings.db` rows.
+///
+/// Only what must be known before `settings.db` can be read resolves here —
+/// where the data root is, and the policy that opens the file. Every other
+/// read goes through [`build_cascade_with_settings`], so a row reaches it.
 ///
 /// No path is defaulted here (INV-010's one path authority): every on-disk
-/// location, the GDD write-ahead log included, resolves under the data root
-/// through [`resolve_data_dirs`], never the caller's cwd.
-///
-/// The shipped definitions live IN this shared cascade (not private ones built at
-/// resolve time) precisely so `--config`/env override them through the exact same
-/// precedence as every other key — `hylla serve` reads the operator's `[weights]`
-/// values, not silent compiled-in constants, and `config show` reports them
-/// alongside everything else.
-///
-/// The embed-batch definition is what makes `hylla ingest` work with NO declared
-/// batch bound: `resolve_max_batch_tokens` reads the cascade and compiles no
-/// fallback, so a CLI that never pushed this layer could not ingest at all.
-///
-/// The workflow-run definition is here for the same reason and it is the only
-/// thing that makes those bounds real: `SpawnerComposition`/`RunComposition`
-/// take every bound as a caller-resolved declaration, and a definition that
-/// existed in `hylla-config` but was never folded in HERE would reach no binary
-/// — `resolve_workflow_run_bounds` would fail-loud `MissingKey` on every
-/// install.
-pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> {
+/// location resolves under the data root through [`resolve_data_dirs`], never
+/// the caller's cwd.
+pub fn build_cascade(env: &HostEnv) -> anyhow::Result<Cascade> {
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade)?;
-    push_operator_overrides(&mut cascade, config_path, Layer::from_env())?;
+    cascade.push(env.layer());
     Ok(cascade)
 }
 
@@ -142,173 +171,48 @@ pub async fn open_settings_at(cascade: &Cascade, path: &Utf8Path) -> anyhow::Res
         .with_context(|| format!("open settings db at {path}"))
 }
 
-/// The two PER-INVOCATION operator layers, most specific in every cascade this
-/// crate builds: an explicit `--config` file, then the environment.
+/// Every declaration the CLI resolves: shipped definitions < `settings.db`
+/// rows < the environment.
 ///
-/// Kept as one unit so nothing can be slotted BETWEEN them, and so a layer
-/// added below (see [`build_cascade_with_settings`]) cannot silently outrank
-/// either.
-fn push_operator_overrides(
-    cascade: &mut Cascade,
-    config_path: Option<&Utf8Path>,
-    env: Layer,
-) -> anyhow::Result<()> {
-    if let Some(path) = config_path {
-        cascade.push(Layer::from_file(path).context("load the --config TOML layer")?);
-    }
-    cascade.push(env);
-    Ok(())
-}
-
-/// Projects every `models.<algo_id>` row of an open `settings.db` onto the exact
-/// config keypaths [`models::resolve_algo_model`] reads.
+/// The environment outranks the row so a bad stored value is still
+/// correctable by an operator who cannot reach the db.
 ///
-/// Deserialization and projection both fail LOUD, naming the row: a row written
-/// through a settings surface is a DECLARATION, so one that cannot be read back
-/// is a broken declaration the operator must be told about — skipping it would
-/// silently restore the compiled/absent behaviour the row exists to replace.
-async fn settings_model_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
-    // Limit-less: cursor-drained, never a silent cap on how many algorithms an
-    // operator may declare.
-    let rows = db
-        .setting_list(None)
-        .await
-        .context("list settings.db rows for the model config layer")?;
-    let mut projected = Vec::new();
-    for entry in rows.items {
-        let Some(algo_id) = hylla_settings::strip_model_setting_prefix(&entry.key) else {
-            continue;
-        };
-        let setting: models::AlgoModelSetting = serde_json::from_value(entry.value)
-            .with_context(|| format!("deserialize settings.db model row {}", entry.key))?;
-        let pairs = setting.to_layer_pairs(algo_id).with_context(|| {
-            format!(
-                "project settings.db model row {} onto its config keypaths",
-                entry.key
-            )
-        })?;
-        projected.push((entry.key, pairs));
-    }
-    Ok(Layer::from_settings_rows(projected.into_iter()))
-}
-
-/// Projects every `providers.<provider_id>` row of an open `settings.db` onto
-/// the keypaths [`hylla_config::resolve_provider`] reads.
-///
-/// Separate from [`settings_model_layer`] only in which prefix it keeps: a model
-/// row names a provider, so without this layer a model declared through a
-/// settings surface resolves to a provider table that exists nowhere and the
-/// endpoint is reachable only by hand-editing a TOML file.
-///
-/// Fails LOUD per row, for the same reason the model layer does.
-async fn settings_provider_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
-    let rows = db
-        .setting_list(None)
-        .await
-        .context("list settings.db rows for the provider config layer")?;
-    let mut projected = Vec::new();
-    for entry in rows.items {
-        let Some(provider_id) = hylla_settings::strip_provider_setting_prefix(&entry.key) else {
-            continue;
-        };
-        let setting: hylla_config::ProviderSetting = serde_json::from_value(entry.value)
-            .with_context(|| format!("deserialize settings.db provider row {}", entry.key))?;
-        let pairs = setting.to_layer_pairs(provider_id).with_context(|| {
-            format!(
-                "project settings.db provider row {} onto its config keypaths",
-                entry.key
-            )
-        })?;
-        projected.push((entry.key, pairs));
-    }
-    Ok(Layer::from_settings_rows(projected.into_iter()))
-}
-
-/// [`build_cascade`] plus a `settings.db` model layer:
-/// shipped defaults < settings.db `models.*` rows < `--config` TOML < environment.
-///
-/// PRECEDENCE, and it is the whole correctness question here. A settings row is
-/// a PERSISTED declaration; `--config` and the environment are PER-INVOCATION
-/// operator input. Both must outrank the row, or a bad stored width becomes
-/// unfixable from the command line by anyone who cannot reach the db — env in
-/// particular is the escape hatch, and a layer that outranked it would close
-/// the one route that always works. Placing the row layer directly above the
-/// shipped defaults gives it exactly the authority it should have: it beats
-/// what Hylla compiled in, and loses to what the operator says now.
-///
-/// The `settings.db` LOCATION comes from a bootstrap-only cascade
-/// ([`build_cascade`]), because `data_dir`/`storage.db_path` are the genuine
-/// chicken-and-egg keys — the db cannot supply the path to itself. An absent
-/// file contributes an empty layer rather than being created: resolving config
-/// must not mint state, and a file that does not exist provably holds no
-/// declarations.
-pub async fn build_cascade_with_settings(
-    config_path: Option<&Utf8Path>,
-) -> anyhow::Result<Cascade> {
-    compose_with_settings(config_path, Layer::from_env()).await
-}
-
-/// The composition [`build_cascade_with_settings`] performs, over an INJECTED
-/// most-specific layer.
-///
-/// The env layer is a parameter for the reason [`Layer::from_pairs`] is public
-/// beside [`Layer::from_env`]: the ORDERING is the correctness property, and
-/// pinning it against the real process environment would mean mutating global
-/// state that every sibling test reads. `from_env` is a one-line wrapper over
-/// `from_pairs`, so an injected layer differs from the real one only in where
-/// its pairs came from — never in how they rank.
-async fn compose_with_settings(
-    config_path: Option<&Utf8Path>,
-    env: Layer,
-) -> anyhow::Result<Cascade> {
-    let bootstrap = build_cascade(config_path)?;
+/// The `settings.db` LOCATION comes from the bootstrap cascade
+/// ([`build_cascade`]): the db cannot supply the path to itself. An absent file
+/// contributes an empty layer rather than being created: resolving config must
+/// not mint state, and a file that does not exist provably holds no
+/// declarations. A row that does not read as its declaration fails LOUD naming
+/// the row — skipping it would silently restore the shipped behaviour it
+/// exists to replace.
+pub async fn build_cascade_with_settings(env: &HostEnv) -> anyhow::Result<Cascade> {
+    let bootstrap = build_cascade(env)?;
     let dirs = resolve_data_dirs(&bootstrap, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
 
-    let (settings_layer, provider_layer, component_layer) = if path.is_file() {
+    let rows = if path.is_file() {
         let db = open_settings_at(&bootstrap, path).await?;
-        (
-            settings_model_layer(&db).await?,
-            settings_provider_layer(&db).await?,
-            settings_component_layer(&db).await?,
-        )
+        db.declared_layer()
+            .await
+            .context("project settings.db rows onto their config keypaths")?
     } else {
-        (Layer::default(), Layer::default(), Layer::default())
+        Layer::default()
     };
 
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade)?;
-    cascade.push(settings_layer);
-    cascade.push(provider_layer);
-    cascade.push(component_layer);
-    push_operator_overrides(&mut cascade, config_path, env)?;
+    cascade.push(rows);
+    cascade.push(env.layer());
     Ok(cascade)
 }
 
-/// Projects every registered component row (`notify`, `board.channel`) of an
-/// open `settings.db`. Fails LOUD naming the row, for the reason the model
-/// layer does.
-async fn settings_component_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
-    let rows = db
-        .setting_list(None)
-        .await
-        .context("list settings.db rows for the component config layer")?;
-    hylla_config::component_layer(rows.items.into_iter().map(|e| (e.key, e.value)))
-        .context("project settings.db component rows onto their config keypaths")
-}
-
-/// Resolves the five weighted-graph rerank tuning parameters (INV-117) from
-/// the shared cascade, fail-loud + provenance-tracked (out-of-domain / missing /
+/// Resolves the weighted-graph rerank tuning parameters (INV-117) from
+/// `cascade`, fail-loud + provenance-tracked (out-of-domain / missing /
 /// non-numeric = typed `ConfigError`, never a silent clamp). `hylla serve`
 /// injects the result into `HyllaServer::with_weights` so the served rank uses
-/// the operator's tuning rather than the crate's compiled-in fallback.
-pub fn resolve_weights(config_path: Option<&Utf8Path>) -> anyhow::Result<WeightsConfig> {
-    let cascade = build_cascade(config_path)?;
-    resolve_weights_config(&cascade).context("resolve weighted-graph rerank tuning")
+/// the operator's `weights` row rather than the crate's compiled-in fallback.
+pub fn resolve_weights(cascade: &Cascade) -> anyhow::Result<WeightsConfig> {
+    resolve_weights_config(cascade).context("resolve weighted-graph rerank tuning")
 }
-
-/// The config key naming where the GDD write-ahead log lives.
-const GDD_WAL_DIR_KEY: &str = "gdd.wal_dir";
 
 /// Resolves the durable ROOT the GDD edit-session WAL lives under (SPEC
 /// §6.7.6): a declared `gdd.wal_dir` verbatim, else `gdd-wal/` under the data
@@ -322,39 +226,23 @@ const GDD_WAL_DIR_KEY: &str = "gdd.wal_dir";
 ///
 /// # Errors
 /// A malformed or blank declaration, or an unresolvable data root.
-pub fn resolve_gdd_wal_dir(config_path: Option<&Utf8Path>) -> anyhow::Result<String> {
-    let cascade = build_cascade(config_path)?;
-    let declared: Option<Resolved<String>> = cascade
-        .resolve_optional(GDD_WAL_DIR_KEY)
-        .context("resolve gdd.wal_dir")?;
-    if let Some(declared) = declared {
-        // A blank value would resolve against the working dir: the very place
-        // this key exists to keep the log out of.
-        if declared.value.trim().is_empty() {
-            return Err(hylla_config::ConfigError::EmptyPathValue {
-                key: GDD_WAL_DIR_KEY.to_owned(),
-            })
-            .context("resolve gdd.wal_dir");
-        }
-        return Ok(declared.value);
-    }
-    let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
-    Ok(dirs.gdd_wal().path.into_string())
+pub fn resolve_gdd_wal_dir(cascade: &Cascade) -> anyhow::Result<String> {
+    let dirs = resolve_data_dirs(cascade, None).context("resolve hylla data directories")?;
+    Ok(resolve_gdd_wal_root(cascade, &dirs)
+        .context("resolve gdd.wal_dir")?
+        .into_string())
 }
 
 /// Resolves the OPTIONAL git commit identity (`gdd.commit_name` /
-/// `gdd.commit_email`) from the shared cascade, mapping it to the
-/// [`CommitIdentity`] `hylla_gdd_commit` stamps promoted commits with. `None` =
-/// neither key set: `hylla serve` skips `with_commit_identity`, so the boot
-/// never blocks non-GDD usage and the commit leg alone fail-loud rejects
-/// (`CommitIdentityUnset`) at call time — never an ambient-gitconfig read
-/// (HYLLA.md §14.1). A partial/empty identity is a typed `ConfigError` raised
-/// HERE, before serving a byte.
-pub fn resolve_commit_identity(
-    config_path: Option<&Utf8Path>,
-) -> anyhow::Result<Option<CommitIdentity>> {
-    let cascade = build_cascade(config_path)?;
-    let identity = resolve_git_identity(&cascade).context("resolve git commit identity")?;
+/// `gdd.commit_email`) from `cascade`, mapping it to the [`CommitIdentity`]
+/// `hylla_gdd_commit` stamps promoted commits with. `None` = neither key set:
+/// `hylla serve` skips `with_commit_identity`, so the boot never blocks non-GDD
+/// usage and the commit leg alone fail-loud rejects (`CommitIdentityUnset`) at
+/// call time — never an ambient-gitconfig read (HYLLA.md §14.1). A
+/// partial/empty identity is a typed `ConfigError` raised HERE, before serving
+/// a byte.
+pub fn resolve_commit_identity(cascade: &Cascade) -> anyhow::Result<Option<CommitIdentity>> {
+    let identity = resolve_git_identity(cascade).context("resolve git commit identity")?;
     Ok(identity.map(|id| CommitIdentity {
         name: id.name.value,
         email: id.email.value,
@@ -372,8 +260,8 @@ pub fn resolve_commit_identity(
 /// two handles onto two independently-opened connections to the same file would
 /// drift under WAL and waste an fd. Every caller routes through this so the
 /// parent-create + resolved-location logic can never fork.
-pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<SettingsDb> {
-    let cascade = build_cascade(config_path)?;
+pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
+    let cascade = build_cascade(env)?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
     if let Some(parent) = path.parent()
@@ -450,8 +338,8 @@ pub fn reset_refusal(e: hylla_settings::SettingsError, id: &str) -> anyhow::Erro
 ///
 /// # Errors
 /// An unreadable config or an unresolvable data directory.
-pub fn settings_db_exists(config_path: Option<&Utf8Path>) -> anyhow::Result<bool> {
-    let cascade = build_cascade(config_path)?;
+pub fn settings_db_exists(env: &HostEnv) -> anyhow::Result<bool> {
+    let cascade = build_cascade(env)?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     Ok(dirs.settings_db.path.is_file())
 }
@@ -462,8 +350,8 @@ pub fn settings_db_exists(config_path: Option<&Utf8Path>) -> anyhow::Result<bool
 ///
 /// # Errors
 /// As [`open_settings_at`].
-pub async fn settings_for_read(config_path: Option<&Utf8Path>) -> anyhow::Result<SettingsDb> {
-    let cascade = build_cascade(config_path)?;
+pub async fn settings_for_read(env: &HostEnv) -> anyhow::Result<SettingsDb> {
+    let cascade = build_cascade(env)?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
     if path.is_file() {
@@ -485,21 +373,28 @@ pub async fn settings_for_read(config_path: Option<&Utf8Path>) -> anyhow::Result
 /// opens the db via [`open_settings_db`] and constructs the gate inline so the
 /// SAME handle also feeds `with_settings`; this wrapper stays for callers that
 /// need only the trust surface.
-pub async fn open_trust_gate(config_path: Option<&Utf8Path>) -> anyhow::Result<TrustGate> {
-    Ok(TrustGate::new(open_settings_db(config_path).await?))
+pub async fn open_trust_gate(env: &HostEnv) -> anyhow::Result<TrustGate> {
+    Ok(TrustGate::new(open_settings_db(env).await?))
 }
 
 /// Resolves the full [`DataDirs`] set (corpus db, settings db, blob root)
-/// from `config_path`'s cascade, feeding NO Tauri base (`None`) — the CLI is
-/// the non-Tauri edge, so the root is an explicit `data_dir`/`HYLLA_DATA_DIR`
-/// override or the platform default (INV-010). The settings-db/`config show`
-/// callers route their locations through this one call; the corpus-opening
+/// through every declaration, feeding NO Tauri base (`None`) — the CLI is the
+/// non-Tauri edge, so the root is `HYLLA_DATA_DIR` or the platform default
+/// (INV-010), and the corpus moves only by a `storage` row. The corpus-opening
 /// callers use [`resolve_dirs_and_embedding_dim`], which resolves the SAME
 /// `resolve_data_dirs` off one cascade alongside the vector width — so the
 /// corpus opener and ingest cannot disagree about where state lives.
-pub fn resolve_dirs(config_path: Option<&Utf8Path>) -> anyhow::Result<DataDirs> {
-    let cascade = build_cascade(config_path)?;
+pub async fn resolve_dirs(env: &HostEnv) -> anyhow::Result<DataDirs> {
+    let cascade = build_cascade_with_settings(env).await?;
     resolve_data_dirs(&cascade, None).context("resolve hylla data directories")
+}
+
+/// The data root and the files under it, read before any row: for a command
+/// that touches only `settings.db`, so a broken row elsewhere never stops the
+/// command that would fix it. Its corpus location ignores a `storage` row, so
+/// no corpus is ever opened from it; that goes through [`resolve_dirs`].
+pub fn root_dirs(env: &HostEnv) -> anyhow::Result<DataDirs> {
+    resolve_data_dirs(&build_cascade(env)?, None).context("resolve hylla data directories")
 }
 
 /// The ONE algorithm id whose configured vector width bootstraps the corpus
@@ -517,7 +412,7 @@ fn vectorless_diagnostic() -> anyhow::Result<String> {
         .context("build the models.embed_content probe inventory")?;
     let bare = format!("models.{EMBED_CONTENT_ALGO}");
     Ok(format!(
-        "hylla: no {bare} model/dimension key resolved from the CLI cascade (probed {bare} plus {}); no settings.db row, --config file or environment layer declared it; vector capability will not be configured",
+        "hylla: no {bare} model/dimension key resolved from the CLI cascade (probed {bare} plus {}); no settings.db row or environment layer declared it; vector capability will not be configured",
         models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
     ))
 }
@@ -572,9 +467,9 @@ pub fn resolve_embed_content_dim(
 /// caller resolves its embedding runtime against the SAME layer stack the
 /// corpus width came from instead of rebuilding a rival one.
 pub async fn resolve_dirs_and_embedding_dim(
-    config_path: Option<&Utf8Path>,
+    env: &HostEnv,
 ) -> anyhow::Result<(DataDirs, Cascade, Option<Resolved<NonZeroU32>>)> {
-    let cascade = build_cascade_with_settings(config_path).await?;
+    let cascade = build_cascade_with_settings(env).await?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let embedding_dim = resolve_embed_content_dim(&cascade)?;
     Ok((dirs, cascade, embedding_dim))
@@ -687,9 +582,9 @@ pub async fn open_corpus_storage_at_dim(
 /// [`resolve_embed_content_dim`]); the cascade is returned regardless so the
 /// caller can fail loud on its own declaration terms.
 pub async fn open_corpus_with_cascade(
-    config_path: Option<&Utf8Path>,
+    env: &HostEnv,
 ) -> anyhow::Result<(SqliteStorage, Cascade, Option<Resolved<NonZeroU32>>)> {
-    let cascade = build_cascade_with_settings(config_path).await?;
+    let cascade = build_cascade_with_settings(env).await?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let embedding_dim = resolve_embed_content_dim(&cascade)?;
     let write_contention = resolve_write_contention(&cascade)?;
@@ -710,10 +605,10 @@ pub async fn open_corpus_with_cascade(
 /// dimension-first opener directly so it can also reach `blobs` off the SAME
 /// resolved set. Public signature unchanged, so every existing caller inherits
 /// the dimension-first behavior.
-pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<SqliteStorage> {
+pub async fn open_storage(env: &HostEnv) -> anyhow::Result<SqliteStorage> {
     // Cascade + width dropped, not lost: this caller shape resolves nothing
     // further, and re-deriving them later is the divergence hazard above.
-    let (storage, _cascade, _embedding_dim) = open_corpus_with_cascade(config_path).await?;
+    let (storage, _cascade, _embedding_dim) = open_corpus_with_cascade(env).await?;
     Ok(storage)
 }
 
@@ -732,7 +627,7 @@ mod tests {
     /// resolver no longer probes (§1.1.22).
     fn expected_vectorless_diagnostic() -> String {
         format!(
-            "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus {}); no settings.db row, --config file or environment layer declared it; vector capability will not be configured",
+            "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus {}); no settings.db row or environment layer declared it; vector capability will not be configured",
             models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
         )
     }
@@ -775,25 +670,49 @@ mod tests {
         }
     }
 
-    /// Writes a `hylla.toml` pinning BOTH `data_dir` and `storage.db_path` into
-    /// the sandbox (never the platform app_data_dir, never cwd), then appends
-    /// `extra` verbatim.
-    fn write_pinned_config(
+    /// The data root a test under `dir` resolves: inside the sandbox, never the
+    /// platform app_data_dir, never cwd.
+    fn sandbox_root(dir: &std::path::Path) -> camino::Utf8PathBuf {
+        camino::Utf8PathBuf::from_path_buf(dir.join("state")).expect("utf8 tempdir path")
+    }
+
+    /// Writes `rows` into the REAL `settings.db` under [`sandbox_root`], through
+    /// the same keyed write every settings surface uses, and returns the
+    /// environment naming that root.
+    async fn root_with_rows(dir: &std::path::Path, rows: &[(&str, serde_json::Value)]) -> HostEnv {
+        let root = sandbox_root(dir);
+        std::fs::create_dir_all(&root).expect("create the data root");
+        let db = SettingsDb::open(&root.join("settings.db"))
+            .await
+            .expect("open real settings.db");
+        for (key, value) in rows {
+            db.setting_set(key, value).await.expect("write the row");
+        }
+        HostEnv::with_data_dir(&root)
+    }
+
+    /// [`root_with_rows`] plus the `storage` row pinning the corpus at
+    /// `db_path`, inside the sandbox.
+    async fn pinned_root(
         dir: &std::path::Path,
         db_path: &std::path::Path,
-        extra: &str,
-    ) -> camino::Utf8PathBuf {
-        let path = camino::Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).unwrap();
-        std::fs::write(
-            &path,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = {:?}\n{extra}",
-                dir.join("state").to_str().expect("utf8 tempdir path"),
-                db_path.to_str().expect("utf8 tempdir path"),
-            ),
+        rows: &[(&str, serde_json::Value)],
+    ) -> HostEnv {
+        let storage = (
+            hylla_config::STORAGE_ROW,
+            serde_json::json!({"db_path": db_path.to_str().expect("utf8 tempdir path")}),
+        );
+        let mut all = vec![storage];
+        all.extend(rows.iter().cloned());
+        root_with_rows(dir, &all).await
+    }
+
+    /// The `models.embed_content` row declaring `dim`.
+    fn width_row(dim: u32) -> (&'static str, serde_json::Value) {
+        (
+            "models.embed_content",
+            serde_json::json!({"model": "openai/text-embedding-3-small", "embedding_dim": dim}),
         )
-        .unwrap();
-        path
     }
 
     /// CORROBORATING ONLY, never authoritative: a raw byte scan of the db file
@@ -1058,21 +977,19 @@ mod tests {
 
     /// THE ACCEPTANCE: a model declaration written through the existing
     /// settings write path is HONOURED at startup — the corpus opens at that
-    /// width — with no model key in any TOML file and no model env var set.
+    /// width — with no model env var set.
     ///
-    /// The `--config` file carries ONLY the bootstrap keys (`data_dir`,
-    /// `storage.db_path`), which is exactly the split the cascade requires:
-    /// settings.db cannot supply the path to itself. Provenance is asserted, so
-    /// a width that happened to arrive from any other layer fails this test
-    /// rather than passing it.
+    /// The environment carries ONLY the data root, which is exactly the split
+    /// the cascade requires: settings.db cannot supply the path to itself.
+    /// Provenance is asserted, so a width that happened to arrive from any
+    /// other layer fails this test rather than passing it.
     #[tokio::test]
-    async fn a_settings_db_model_row_is_honoured_at_startup_with_no_toml_or_env_declaration() {
+    async fn a_settings_db_model_row_is_honoured_at_startup_with_no_env_declaration() {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("state");
         let db_path = dir.path().join("nested").join("db.sqlite3");
-        // `extra` is EMPTY: the file declares no model key at all.
-        let config = write_pinned_config(dir.path(), &db_path, "");
+        let config = pinned_root(dir.path(), &db_path, &[]).await;
         declare_model_in_settings_db(
             &root,
             "embed_content",
@@ -1080,7 +997,7 @@ mod tests {
         )
         .await;
 
-        let (storage, _cascade, embedding_dim) = open_corpus_with_cascade(Some(&config))
+        let (storage, _cascade, embedding_dim) = open_corpus_with_cascade(&config)
             .await
             .expect("startup resolves the declared width");
         let resolved = embedding_dim.expect("the settings.db row supplies a width");
@@ -1088,7 +1005,7 @@ mod tests {
         assert_eq!(
             resolved.provenance,
             Provenance::Settings("models.embed_content".to_owned()),
-            "the width came from the settings.db row, not a file or env layer"
+            "the width came from the settings.db row, not the env layer"
         );
         assert_eq!(
             Storage::vector(&storage)
@@ -1114,8 +1031,6 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("state");
-        let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(dir.path(), &db_path, "");
         declare_model_in_settings_db(
             &root,
             "embed_content",
@@ -1124,12 +1039,16 @@ mod tests {
         .await;
 
         let env_var = "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM";
-        let cascade = compose_with_settings(
-            Some(&config),
-            Layer::from_pairs(vec![(env_var.to_owned(), "16".to_owned())].into_iter()),
-        )
-        .await
-        .expect("the cascade composes with both layers present");
+        let env = HostEnv::from_pairs([
+            (
+                hylla_config::DATA_DIR_VAR,
+                sandbox_root(dir.path()).as_str(),
+            ),
+            (env_var, "16"),
+        ]);
+        let cascade = build_cascade_with_settings(&env)
+            .await
+            .expect("the cascade composes with both layers present");
 
         let dim = resolve_embed_content_dim(&cascade)
             .expect("resolves")
@@ -1152,70 +1071,34 @@ mod tests {
         );
     }
 
-    /// A `--config` declaration also outranks the row: `--config` is
-    /// per-invocation operator input, the row is persisted state.
-    #[tokio::test]
-    async fn a_config_file_declaration_outranks_the_settings_db_row() {
-        assert_hermetic_env_unset();
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("state");
-        let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(
-            dir.path(),
-            &db_path,
-            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 32\n",
-        );
-        declare_model_in_settings_db(
-            &root,
-            "embed_content",
-            &embed_content_setting("openai/text-embedding-3-small", 8),
-        )
-        .await;
-
-        let cascade = build_cascade_with_settings(Some(&config))
-            .await
-            .expect("composes");
-        let dim = resolve_embed_content_dim(&cascade)
-            .expect("resolves")
-            .expect("declared");
-        assert_eq!(dim.value, NonZeroU32::new(32).unwrap());
-        assert_eq!(dim.provenance, Provenance::File(config));
-    }
-
     /// THE OTHER HALF OF THE ACCEPTANCE: a PROVIDER row written through the
     /// settings write path is reachable by `resolve_provider` at startup, with
-    /// no `[providers.*]` table in any TOML file and no provider env var set.
+    /// no provider env var set.
     ///
-    /// Without [`settings_provider_layer`] and its `cascade.push`, a model row
-    /// declared in the app names a provider table that exists nowhere — which
-    /// is the whole failure this wiring removes, and it is invisible to every
-    /// model-layer test above.
+    /// Without the provider rows in the startup cascade, a model row declared
+    /// in the app names a provider table that exists nowhere — invisible to
+    /// every model-layer test above.
     #[tokio::test]
     async fn a_settings_db_provider_row_resolves_through_the_startup_cascade() {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("state");
-        let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(dir.path(), &db_path, "");
-        std::fs::create_dir_all(&root).unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
-        let db = SettingsDb::open(&path)
-            .await
-            .expect("open real settings.db");
-        db.setting_set(
-            &hylla_settings::provider_setting_key("openrouter"),
-            &serde_json::json!({
-                "base_url": "https://openrouter.ai/api/v1",
-                "auth_mode": "api_key",
-                "key_env_var": "OPENROUTER_API_KEY",
-                "timeout_ms": 30_000,
-                "connect_timeout_ms": 5_000,
-            }),
+        let provider_key = hylla_settings::provider_setting_key("openrouter");
+        let config = root_with_rows(
+            dir.path(),
+            &[(
+                provider_key.as_str(),
+                serde_json::json!({
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "auth_mode": "api_key",
+                    "key_env_var": "OPENROUTER_API_KEY",
+                    "timeout_ms": 30_000,
+                    "connect_timeout_ms": 5_000,
+                }),
+            )],
         )
-        .await
-        .expect("write the provider declaration");
+        .await;
 
-        let cascade = compose_with_settings(Some(&config), Layer::default())
+        let cascade = build_cascade_with_settings(&config)
             .await
             .expect("the cascade composes over the provider row");
         let provider = hylla_config::resolve_provider(
@@ -1231,7 +1114,7 @@ mod tests {
         assert_eq!(
             provider.base_url.provenance,
             Provenance::Settings("providers.openrouter".to_owned()),
-            "the endpoint came from the settings.db row, not a file or env layer"
+            "the endpoint came from the settings.db row, not the env layer"
         );
         assert_eq!(
             provider
@@ -1246,19 +1129,10 @@ mod tests {
     }
 
     /// The question link `hylla serve` wires, opened through the one settings
-    /// path every CLI host takes, under a root named by a declaration file.
+    /// path every CLI host takes, under the root the environment names.
     async fn served_link(dir: &std::path::Path, leaf: &str) -> String {
-        let config = camino::Utf8PathBuf::from_path_buf(dir.join(format!("{leaf}.toml"))).unwrap();
-        let root = dir.join(leaf);
-        std::fs::write(
-            &config,
-            format!(
-                "data_dir = {:?}\n",
-                root.to_str().expect("utf8 tempdir path")
-            ),
-        )
-        .unwrap();
-        let db = open_settings_db(Some(&config))
+        let root = camino::Utf8PathBuf::from_path_buf(dir.join(leaf)).expect("utf8 tempdir path");
+        let db = open_settings_db(&HostEnv::with_data_dir(&root))
             .await
             .expect("open settings");
         let link = db
@@ -1295,27 +1169,25 @@ mod tests {
     async fn a_component_row_beats_shipped_and_loses_to_env() {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("state");
-        let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(dir.path(), &db_path, "");
-        std::fs::create_dir_all(&root).unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
-        let db = SettingsDb::open(&path).await.expect("open settings.db");
-        db.setting_set(
-            hylla_config::NOTIFY_ROW,
-            &serde_json::json!({"enabled": true, "kind": "ntfy",
-                "url": "https://ntfy.example/t", "timeout_ms": 5000, "connect_timeout_ms": 3000}),
+        root_with_rows(
+            dir.path(),
+            &[(
+                hylla_config::NOTIFY_ROW,
+                serde_json::json!({"enabled": true, "kind": "ntfy",
+                    "url": "https://ntfy.example/t", "timeout_ms": 5000, "connect_timeout_ms": 3000}),
+            )],
         )
-        .await
-        .expect("write the notify row");
+        .await;
 
         let env_var = "HYLLA_NOTIFY__TIMEOUT_MS";
-        let cascade = compose_with_settings(
-            Some(&config),
-            Layer::from_pairs(std::iter::once((env_var.to_owned(), "7".to_owned()))),
-        )
-        .await
-        .expect("composes");
+        let env = HostEnv::from_pairs([
+            (
+                hylla_config::DATA_DIR_VAR,
+                sandbox_root(dir.path()).as_str(),
+            ),
+            (env_var, "7"),
+        ]);
+        let cascade = build_cascade_with_settings(&env).await.expect("composes");
         let hylla_config::NotifyConfig::Enabled(sink) =
             hylla_config::resolve_notify_config(&cascade).expect("resolves")
         else {
@@ -1341,19 +1213,15 @@ mod tests {
     async fn a_malformed_component_row_fails_loud_naming_the_row() {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("state");
-        let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(dir.path(), &db_path, "");
-        std::fs::create_dir_all(&root).unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
-        let db = SettingsDb::open(&path).await.expect("open settings.db");
-        db.setting_set(
-            hylla_config::BOARD_CHANNEL_ROW,
-            &serde_json::json!({"enabled": true}),
+        let config = root_with_rows(
+            dir.path(),
+            &[(
+                hylla_config::BOARD_CHANNEL_ROW,
+                serde_json::json!({"enabled": true}),
+            )],
         )
-        .await
-        .expect("write a stale row");
-        let err = compose_with_settings(Some(&config), Layer::default())
+        .await;
+        let err = build_cascade_with_settings(&config)
             .await
             .expect_err("a malformed row must refuse");
         assert!(format!("{err:#}").contains("board.channel"), "{err:#}");
@@ -1366,23 +1234,17 @@ mod tests {
     async fn a_malformed_settings_db_model_row_fails_loud_naming_the_row() {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("state");
-        let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(dir.path(), &db_path, "");
-        std::fs::create_dir_all(&root).unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
-        let db = SettingsDb::open(&path)
-            .await
-            .expect("open real settings.db");
         // `deny_unknown_fields` on the write DTO: a stale/typo'd key.
-        db.setting_set(
-            &hylla_settings::model_setting_key("embed_content"),
-            &serde_json::json!({ "model": "openai/x", "embeddingdim": 8 }),
+        let config = root_with_rows(
+            dir.path(),
+            &[(
+                "models.embed_content",
+                serde_json::json!({ "model": "openai/x", "embeddingdim": 8 }),
+            )],
         )
-        .await
-        .unwrap();
+        .await;
 
-        let err = build_cascade_with_settings(Some(&config))
+        let err = build_cascade_with_settings(&config)
             .await
             .expect_err("a broken declaration is not silently dropped");
         let rendered = format!("{err:#}");
@@ -1399,10 +1261,9 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("state");
-        let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(dir.path(), &db_path, "");
+        let config = HostEnv::with_data_dir(&sandbox_root(dir.path()));
 
-        let cascade = build_cascade_with_settings(Some(&config))
+        let cascade = build_cascade_with_settings(&config)
             .await
             .expect("composes with no settings.db present");
         assert!(
@@ -1424,13 +1285,9 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(
-            dir.path(),
-            &db_path,
-            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 8\n",
-        );
+        let config = pinned_root(dir.path(), &db_path, &[width_row(8)]).await;
 
-        let storage = open_storage(Some(&config))
+        let storage = open_storage(&config)
             .await
             .expect("dimension-first bootstrap opens the corpus");
         let index = Storage::vector(&storage).expect("a configured width backs a vector index");
@@ -1471,9 +1328,9 @@ mod tests {
         assert_storage_write_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(dir.path(), &db_path, "");
+        let config = pinned_root(dir.path(), &db_path, &[]).await;
 
-        let storage = open_storage(Some(&config)).await.expect("the corpus opens");
+        let storage = open_storage(&config).await.expect("the corpus opens");
 
         let mut shipped = Cascade::new();
         shipped.push(Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).unwrap());
@@ -1488,21 +1345,26 @@ mod tests {
         assert_eq!(storage.write_contention(), Some(expected));
     }
 
-    /// An operator's `--config` declaration outranks the shipped definition
-    /// and is what the store latches.
+    /// An operator's `storage.write` row outranks the shipped definition and is
+    /// what the store latches.
     #[tokio::test]
-    async fn a_config_file_write_contention_declaration_reaches_the_store() {
+    async fn a_write_contention_row_reaches_the_store() {
         assert_hermetic_env_unset();
         assert_storage_write_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(
+        let config = pinned_root(
             dir.path(),
             &db_path,
-            "[storage.write]\nbusy_timeout_ms = 1234\nmax_attempts = 3\nbase_backoff_ms = 7\nmax_backoff_ms = 70\n",
-        );
+            &[(
+                hylla_config::STORAGE_WRITE_ROW,
+                serde_json::json!({"busy_timeout_ms": 1234, "max_attempts": 3,
+                    "base_backoff_ms": 7, "max_backoff_ms": 70}),
+            )],
+        )
+        .await;
 
-        let storage = open_storage(Some(&config)).await.expect("the corpus opens");
+        let storage = open_storage(&config).await.expect("the corpus opens");
         assert_eq!(
             storage.write_contention(),
             Some(hylla_storage_sqlite::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
@@ -1516,10 +1378,17 @@ mod tests {
         assert_storage_write_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config =
-            write_pinned_config(dir.path(), &db_path, "[storage.write]\nmax_attempts = 0\n");
+        let config = pinned_root(
+            dir.path(),
+            &db_path,
+            &[(
+                hylla_config::STORAGE_WRITE_ROW,
+                serde_json::json!({"max_attempts": 0}),
+            )],
+        )
+        .await;
 
-        let err = match open_storage(Some(&config)).await {
+        let err = match open_storage(&config).await {
             Ok(_) => panic!("zero attempts is not a policy"),
             Err(err) => err,
         };
@@ -1534,24 +1403,20 @@ mod tests {
     /// re-resolves the IDENTICAL width — value AND provenance — the corpus index
     /// was created at.
     ///
-    /// The pinned config file is REWRITTEN to a different width between the open
-    /// and the re-resolve, so returned-cascade and rebuilt-cascade answers
-    /// DIVERGE and the assertion can fail: a host that quietly rebuilt its own
-    /// cascade would read the new width and disagree with the live index. Over an
-    /// unchanged file both answers coincide and nothing is observed. The file
+    /// The stored row is REWRITTEN to a different width between the open and
+    /// the re-resolve, so returned-cascade and rebuilt-cascade answers DIVERGE
+    /// and the assertion can fail: a host that quietly rebuilt its own cascade
+    /// would read the new width and disagree with the live index. Over an
+    /// unchanged row both answers coincide and nothing is observed. The row
     /// lives in this test's tempdir; no process env is touched.
     #[tokio::test]
     async fn returned_cascade_re_resolves_the_width_the_corpus_opened_at() {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(
-            dir.path(),
-            &db_path,
-            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 8\n",
-        );
+        let config = pinned_root(dir.path(), &db_path, &[width_row(8)]).await;
 
-        let (storage, cascade, embedding_dim) = open_corpus_with_cascade(Some(&config))
+        let (storage, cascade, embedding_dim) = open_corpus_with_cascade(&config)
             .await
             .expect("dimension-first bootstrap opens the corpus");
         let opened_at = embedding_dim.expect("a declared width rides back with the storage");
@@ -1563,15 +1428,8 @@ mod tests {
             "the live index width is the width handed back"
         );
 
-        let rewritten = write_pinned_config(
-            dir.path(),
-            &db_path,
-            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 16\n",
-        );
-        assert_eq!(
-            rewritten, config,
-            "the same pinned path carries the new width"
-        );
+        drop(storage);
+        root_with_rows(dir.path(), &[width_row(16)]).await;
 
         let re_resolved = resolve_embed_content_dim(&cascade)
             .expect("the returned cascade resolves the same key")
@@ -1582,19 +1440,21 @@ mod tests {
         );
         assert_eq!(
             re_resolved.provenance,
-            Provenance::File(config.clone()),
-            "the width came from the pinned --config layer, not the environment"
+            Provenance::Settings("models.embed_content".to_owned()),
+            "the width came from the stored row, not the environment"
         );
 
         let rebuilt = resolve_embed_content_dim(
-            &build_cascade(Some(&config)).expect("a fresh cascade loads the rewritten file"),
+            &build_cascade_with_settings(&config)
+                .await
+                .expect("a fresh cascade reads the rewritten row"),
         )
         .expect("the rewritten width resolves")
-        .expect("width is declared in the rewritten file");
+        .expect("width is declared in the rewritten row");
         assert_eq!(
             rebuilt.value,
             NonZeroU32::new(16).unwrap(),
-            "a rebuilt cascade answers from the rewritten file"
+            "a rebuilt cascade answers from the rewritten row"
         );
         assert_ne!(
             rebuilt.value, opened_at.value,
@@ -1611,18 +1471,13 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("db.sqlite3");
-        let entry = |dim: u32| {
-            format!(
-                "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = {dim}\n"
-            )
-        };
         let dir_a = tempfile::tempdir().unwrap();
         let dir_b = tempfile::tempdir().unwrap();
-        let config_a = write_pinned_config(dir_a.path(), &db_path, &entry(8));
-        let config_b = write_pinned_config(dir_b.path(), &db_path, &entry(16));
+        let config_a = pinned_root(dir_a.path(), &db_path, &[width_row(8)]).await;
+        let config_b = pinned_root(dir_b.path(), &db_path, &[width_row(16)]).await;
 
         drop(
-            open_storage(Some(&config_a))
+            open_storage(&config_a)
                 .await
                 .expect("width-A corpus created"),
         );
@@ -1630,7 +1485,7 @@ mod tests {
         // Explicit match, not `expect_err`: the success type `SqliteStorage` is
         // deliberately not `Debug` (an open db handle has no meaningful debug
         // rendering), so the failure path is asserted without demanding one.
-        let err = match open_storage(Some(&config_b)).await {
+        let err = match open_storage(&config_b).await {
             Err(err) => err,
             Ok(_) => panic!("a width-B reopen of a width-A corpus is refused"),
         };
@@ -1657,7 +1512,7 @@ mod tests {
         // config layer supplied the rejected one.
         let rendered = format!("{err:#}");
         assert!(
-            rendered.contains(&format!("file:{config_b}")),
+            rendered.contains("settings:models.embed_content"),
             "the schema-failure context carries width-B's exact provenance: {rendered}"
         );
 
@@ -1669,7 +1524,7 @@ mod tests {
             !on_disk_schema_declares(&db_path, "length(embedding) = 4 * 16)"),
             "the rejected width was never rendered"
         );
-        let reopened = open_storage(Some(&config_a))
+        let reopened = open_storage(&config_a)
             .await
             .expect("the width-A corpus is still usable");
         assert_eq!(
@@ -1685,15 +1540,19 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config = write_pinned_config(
+        let config = pinned_root(
             dir.path(),
             &db_path,
-            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\n",
-        );
+            &[(
+                "models.embed_content",
+                serde_json::json!({"model": "openai/text-embedding-3-small"}),
+            )],
+        )
+        .await;
 
         // Explicit match rather than `expect_err`: `SqliteStorage` is not
         // `Debug` (see the width-mismatch test).
-        let err = match open_storage(Some(&config)).await {
+        let err = match open_storage(&config).await {
             Err(err) => err,
             Ok(_) => panic!("a configured model without a width is refused"),
         };
@@ -1782,24 +1641,20 @@ mod tests {
     async fn opens_an_in_memory_storage_when_db_path_is_the_memory_sentinel() {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        // Both `data_dir` and `storage.db_path` pinned into the sandbox: the
-        // sentinel keeps the corpus off disk, `data_dir` keeps every other
-        // resolved location out of the platform app_data_dir.
-        std::fs::write(
-            &path,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
-                dir.path().join("state").to_str().unwrap()
-            ),
+        // The sentinel keeps the corpus off disk; the data root keeps every
+        // other resolved location out of the platform app_data_dir.
+        let path = root_with_rows(
+            dir.path(),
+            &[(
+                hylla_config::STORAGE_ROW,
+                serde_json::json!({"db_path": ":memory:"}),
+            )],
         )
-        .unwrap();
+        .await;
 
         // Opening + ensure_schema succeeding is the load-bearing proof: an
         // in-memory db was created and its schema initialized.
-        let storage = open_storage(Some(&path))
-            .await
-            .expect("open in-memory storage");
+        let storage = open_storage(&path).await.expect("open in-memory storage");
         assert!(
             Storage::vector(&storage).is_none(),
             "no configured width ⇒ honestly vector-less"
@@ -1811,20 +1666,40 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config_path = write_pinned_config(dir.path(), &db_path, "");
+        let config = pinned_root(dir.path(), &db_path, &[]).await;
 
-        open_storage(Some(&config_path))
+        open_storage(&config)
             .await
             .expect("open on-disk storage, creating its parent dir");
         assert!(db_path.parent().unwrap().is_dir());
     }
 
-    /// With no `--config`, the shared cascade still resolves all five weights
-    /// keys from the folded `WEIGHTS_DEFAULTS_TOML` defaults layer — proving the
-    /// serve path never fails-loud `MissingKey` on a fresh install.
+    /// An environment holding nothing, so a bootstrap cascade over it is the
+    /// shipped definitions alone.
+    fn no_env() -> HostEnv {
+        HostEnv::from_pairs(std::iter::empty::<(&str, &str)>())
+    }
+
+    /// The shipped definitions with `rows` stored over them, exactly as
+    /// [`build_cascade_with_settings`] stacks them.
+    fn over_rows(rows: &[(&str, serde_json::Value)]) -> Cascade {
+        let mut cascade = build_cascade(&no_env()).expect("shipped");
+        cascade.push(
+            hylla_config::settings_row_layer(
+                rows.iter().map(|(k, v)| ((*k).to_owned(), v.clone())),
+            )
+            .expect("rows project"),
+        );
+        cascade
+    }
+
+    /// With no row, the CLI's cascade still resolves every weights key from the
+    /// folded shipped definition — proving the serve path never fails-loud
+    /// `MissingKey` on a fresh install.
     #[test]
-    fn resolve_weights_resolves_the_shipped_defaults_with_no_config() {
-        let w = resolve_weights(None).expect("weights resolve from defaults alone");
+    fn resolve_weights_resolves_the_shipped_defaults_with_no_row() {
+        let w = resolve_weights(&build_cascade(&no_env()).unwrap())
+            .expect("weights resolve from defaults alone");
         assert_eq!(w.veracity_weight.value.get(), 1.0);
         assert_eq!(w.activation_weight.value.get(), 0.5);
         assert_eq!(w.decay_floor.value.get(), 0.1);
@@ -1843,8 +1718,8 @@ mod tests {
     /// declaring every key does — so a definition that reached no binary reddens
     /// exactly this test and nothing else.
     #[test]
-    fn workflow_run_bounds_resolve_from_the_shipped_definition_with_no_operator_file() {
-        let shipped = hylla_config::resolve_workflow_run_bounds(&build_cascade(None).unwrap())
+    fn workflow_run_bounds_resolve_from_the_shipped_definition_with_no_row() {
+        let shipped = hylla_config::resolve_workflow_run_bounds(&build_cascade(&no_env()).unwrap())
             .expect("the folded definition answers on a fresh install");
 
         assert_eq!(shipped.spawn_concurrency.value, 4);
@@ -1864,26 +1739,21 @@ mod tests {
         );
     }
 
-    /// The OVERRIDE arm, over the same observable: an operator file declaring
+    /// The OVERRIDE arm, over the same observable: an operator row declaring
     /// every key supplies every value and is reported as their provenance.
     ///
     /// It declares all six on purpose — leaning on the definition for the rest
-    /// would make this arm fail whenever the no-file arm does, and the pair would
+    /// would make this arm fail whenever the no-row arm does, and the pair would
     /// stop discriminating.
     #[test]
-    fn an_operator_file_overrides_every_shipped_run_bound_and_reports_file_provenance() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &path,
-            "[workflow.run]\nspawn_concurrency = 2\nstep_concurrency = 3\n\
-             emitter_capacity = 16\nmax_retries = 5\nbase_backoff_ms = 7\nmax_backoff_ms = 77\n",
-        )
-        .unwrap();
-
-        let declared =
-            hylla_config::resolve_workflow_run_bounds(&build_cascade(Some(&path)).unwrap())
-                .expect("the operator file answers");
+    fn an_operator_row_overrides_every_shipped_run_bound_and_reports_its_row() {
+        let declared = hylla_config::resolve_workflow_run_bounds(&over_rows(&[(
+            hylla_config::WORKFLOW_RUN_ROW,
+            serde_json::json!({"spawn_concurrency": 2, "step_concurrency": 3,
+                "emitter_capacity": 16, "max_retries": 5, "base_backoff_ms": 7,
+                "max_backoff_ms": 77}),
+        )]))
+        .expect("the operator row answers");
 
         assert_eq!(declared.spawn_concurrency.value, 2);
         assert_eq!(declared.step_concurrency.value, 3);
@@ -1892,69 +1762,60 @@ mod tests {
         assert_eq!(declared.base_backoff_ms.value, 7);
         assert_eq!(declared.max_backoff_ms.value, 77);
 
-        assert!(matches!(
-            declared.step_concurrency.provenance,
-            hylla_config::Provenance::File(_)
-        ));
-        assert!(matches!(
-            declared.max_retries.provenance,
-            hylla_config::Provenance::File(_)
-        ));
+        let row = Provenance::Settings(hylla_config::WORKFLOW_RUN_ROW.to_owned());
+        assert_eq!(declared.step_concurrency.provenance, row);
+        assert_eq!(declared.max_retries.provenance, row);
     }
 
-    /// A zero bound in the OPERATOR's own file is refused by name, through the
+    /// A zero bound in the OPERATOR's own row is refused by name, through the
     /// binary's cascade — the refusal is not a property of the definition layer.
     ///
     /// Declares all six keys so the refusal is provably about the zero and not
-    /// about a key the file happened to omit.
+    /// about a key the row happened to omit.
     #[test]
-    fn a_zero_run_bound_in_the_operator_file_is_refused_by_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &path,
-            "[workflow.run]\nspawn_concurrency = 2\nstep_concurrency = 0\n\
-             emitter_capacity = 16\nmax_retries = 5\nbase_backoff_ms = 7\nmax_backoff_ms = 77\n",
-        )
-        .unwrap();
-
-        let err = hylla_config::resolve_workflow_run_bounds(&build_cascade(Some(&path)).unwrap())
-            .expect_err("zero schedules nothing; it is never `unlimited`");
+    fn a_zero_run_bound_in_the_operator_row_is_refused_by_name() {
+        let err = hylla_config::resolve_workflow_run_bounds(&over_rows(&[(
+            hylla_config::WORKFLOW_RUN_ROW,
+            serde_json::json!({"spawn_concurrency": 2, "step_concurrency": 0,
+                "emitter_capacity": 16, "max_retries": 5, "base_backoff_ms": 7,
+                "max_backoff_ms": 77}),
+        )]))
+        .expect_err("zero schedules nothing; it is never `unlimited`");
         assert!(
             matches!(err, hylla_config::ConfigError::InvalidCap { key, value }
                 if key == hylla_config::STEP_CONCURRENCY_KEY && value == 0)
         );
     }
 
-    /// A `[weights]` override in the `--config` TOML beats the compiled-in
-    /// default through the exact shared-cascade precedence — the operator's
-    /// rerank tuning is what `hylla serve` would inject, not a silent constant.
+    /// A `weights` row beats the compiled-in default through the exact
+    /// shared-cascade precedence — the operator's rerank tuning is what
+    /// `hylla serve` injects, not a silent constant.
     #[test]
-    fn resolve_weights_config_file_overrides_a_default_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[weights]\nactivation_weight = 0.75\n").unwrap();
-
-        let w = resolve_weights(Some(&path)).expect("weights resolve with file override");
+    fn resolve_weights_row_overrides_a_default_key() {
+        let w = resolve_weights(&over_rows(&[(
+            hylla_config::WEIGHTS_ROW,
+            serde_json::json!({"activation_weight": 0.75}),
+        )]))
+        .expect("weights resolve with a row override");
         assert_eq!(
             w.activation_weight.value.get(),
             0.75,
-            "the file layer must beat the folded default"
+            "the row must beat the folded default"
         );
         // Unspecified keys still fall through to the shipped defaults.
         assert_eq!(w.veracity_weight.value.get(), 1.0);
     }
 
-    /// An out-of-domain `[weights]` value is a typed fail-loud
+    /// An out-of-domain `weights` value is a typed fail-loud
     /// [`hylla_config::ConfigError::WeightOutOfDomain`] surfaced BEFORE serving —
     /// never a silent clamp (SPEC §1.1.22).
     #[test]
     fn resolve_weights_out_of_domain_value_fails_loud() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[weights]\nactivation_weight = 2.0\n").unwrap();
-
-        let err = resolve_weights(Some(&path)).expect_err("2.0 is out of [0.0, 1.0]");
+        let err = resolve_weights(&over_rows(&[(
+            hylla_config::WEIGHTS_ROW,
+            serde_json::json!({"activation_weight": 2.0}),
+        )]))
+        .expect_err("2.0 is out of [0.0, 1.0]");
         let cfg = err
             .downcast_ref::<hylla_config::ConfigError>()
             .expect("typed ConfigError survives anyhow context");
@@ -1965,27 +1826,24 @@ mod tests {
     }
 
     /// The binary's own cascade ships no `search.vector` definition: with
-    /// nothing declared the corpus keeps no ANN index, and only a `--config`
-    /// declaration names one, with exactly its declared parameters.
+    /// nothing declared the corpus keeps no ANN index, and only a
+    /// `search.vector` row names one, with exactly its declared parameters.
     #[test]
     fn resolve_vector_index_is_exact_until_declared() {
-        let undeclared = resolve_vector_index(&build_cascade(None).unwrap())
+        let undeclared = resolve_vector_index(&build_cascade(&no_env()).unwrap())
             .expect("resolves with nothing declared");
         assert_eq!(
             undeclared,
             hylla_storage_sqlite::VectorIndexDeclaration::Exact
         );
 
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &path,
-            "[search.vector]\nmode = \"approximate\"\ncandidates = 128\nsearch_l = 300\n\
-             insert_l = 90\nmax_neighbors = 40\nalpha = 1.3\ncompress_neighbors = \"float1bit\"\n",
-        )
-        .unwrap();
-        let declared = resolve_vector_index(&build_cascade(Some(&path)).unwrap())
-            .expect("declared approximate");
+        let declared = resolve_vector_index(&over_rows(&[(
+            hylla_config::VECTOR_SEARCH_ROW,
+            serde_json::json!({"mode": "approximate", "candidates": 128, "search_l": 300,
+                "insert_l": 90, "max_neighbors": 40, "alpha": 1.3,
+                "compress_neighbors": "float1bit"}),
+        )]))
+        .expect("declared approximate");
         let n = |v| NonZeroU32::new(v).unwrap();
         assert_eq!(
             declared,
@@ -2002,22 +1860,17 @@ mod tests {
         );
     }
 
-    /// A `[gdd]` commit identity in `--config` resolves to a mapped
-    /// [`CommitIdentity`] — exactly what `hylla serve` injects into
+    /// A `gdd` row's commit identity resolves to a mapped [`CommitIdentity`] —
+    /// exactly what `hylla serve` injects into
     /// `HyllaServer::with_commit_identity`.
     #[test]
     fn resolve_commit_identity_maps_configured_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &path,
-            "[gdd]\ncommit_name = \"Hylla Bot\"\ncommit_email = \"bot@hylla.io\"\n",
-        )
-        .unwrap();
-
-        let id = resolve_commit_identity(Some(&path))
-            .expect("resolves")
-            .expect("identity is configured");
+        let id = resolve_commit_identity(&over_rows(&[(
+            hylla_config::GDD_ROW,
+            serde_json::json!({"commit_name": "Hylla Bot", "commit_email": "bot@hylla.io"}),
+        )]))
+        .expect("resolves")
+        .expect("identity is configured");
         assert_eq!(id.name, "Hylla Bot");
         assert_eq!(id.email, "bot@hylla.io");
     }
@@ -2026,7 +1879,8 @@ mod tests {
     /// boot never blocks, the commit leg alone rejects at call time.
     #[test]
     fn resolve_commit_identity_is_none_when_unset() {
-        let id = resolve_commit_identity(None).expect("resolves with no config");
+        let id = resolve_commit_identity(&build_cascade(&no_env()).unwrap())
+            .expect("resolves with nothing declared");
         assert!(id.is_none(), "unset identity must be None, got {id:?}");
     }
 
@@ -2034,11 +1888,11 @@ mod tests {
     /// [`hylla_config::ConfigError::PartialGitIdentity`], never a half-signature.
     #[test]
     fn resolve_commit_identity_partial_fails_loud() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[gdd]\ncommit_name = \"Only Name\"\n").unwrap();
-
-        let err = resolve_commit_identity(Some(&path)).expect_err("partial identity rejected");
+        let err = resolve_commit_identity(&over_rows(&[(
+            hylla_config::GDD_ROW,
+            serde_json::json!({"commit_name": "Only Name"}),
+        )]))
+        .expect_err("partial identity rejected");
         let cfg = err
             .downcast_ref::<hylla_config::ConfigError>()
             .expect("typed ConfigError survives anyhow context");
@@ -2048,44 +1902,52 @@ mod tests {
         );
     }
 
-    /// A `--config` file holding `data_dir` plus `extra`, in a fresh tempdir.
-    fn config_with(extra: &str) -> (tempfile::TempDir, camino::Utf8PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let base = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let path = base.join("hylla.toml");
-        std::fs::write(
-            &path,
-            format!("data_dir = {:?}\n{extra}", base.join("state").as_str()),
-        )
-        .unwrap();
-        (dir, path)
+    /// The CLI's own stack over a data root holding `rows`, built the way
+    /// every command builds it.
+    async fn cascade_over_root(
+        dir: &std::path::Path,
+        rows: &[(&str, serde_json::Value)],
+    ) -> Cascade {
+        let env = root_with_rows(dir, rows).await;
+        build_cascade_with_settings(&env).await.expect("composes")
     }
 
     /// Undeclared, the GDD log lives under the data root: an absolute path
     /// the working dir cannot move, so a server started from a checkout never
     /// writes into it.
-    #[test]
-    fn the_gdd_wal_defaults_under_the_data_dir() {
-        let (dir, path) = config_with("");
-        let wal = resolve_gdd_wal_dir(Some(&path)).expect("resolves");
+    #[tokio::test]
+    async fn the_gdd_wal_defaults_under_the_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal = resolve_gdd_wal_dir(&cascade_over_root(dir.path(), &[]).await).expect("resolves");
         let state = dir.path().join("state");
         assert_eq!(std::path::Path::new(&wal), state.join("gdd-wal"));
         assert!(std::path::Path::new(&wal).is_absolute(), "{wal}");
     }
 
     /// A declared `gdd.wal_dir` is used as written.
-    #[test]
-    fn a_declared_gdd_wal_dir_wins() {
-        let (_dir, path) = config_with("[gdd]\nwal_dir = \"/declared/wal\"\n");
-        assert_eq!(resolve_gdd_wal_dir(Some(&path)).unwrap(), "/declared/wal");
+    #[tokio::test]
+    async fn a_declared_gdd_wal_dir_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let cascade = cascade_over_root(
+            dir.path(),
+            &[(
+                hylla_config::GDD_ROW,
+                serde_json::json!({"wal_dir": "/declared/wal"}),
+            )],
+        )
+        .await;
+        assert_eq!(resolve_gdd_wal_dir(&cascade).unwrap(), "/declared/wal");
     }
 
     /// A blank declaration would resolve against the working dir, so it is
     /// refused by name rather than used.
     #[test]
     fn a_blank_gdd_wal_dir_is_refused() {
-        let (_dir, path) = config_with("[gdd]\nwal_dir = \"  \"\n");
-        let err = resolve_gdd_wal_dir(Some(&path)).expect_err("blank refused");
+        let dir = tempfile::tempdir().unwrap();
+        let mut cascade =
+            over_rows(&[(hylla_config::GDD_ROW, serde_json::json!({"wal_dir": "  "}))]);
+        cascade.push(HostEnv::with_data_dir(&sandbox_root(dir.path())).layer());
+        let err = resolve_gdd_wal_dir(&cascade).expect_err("blank refused");
         let cfg = err
             .downcast_ref::<hylla_config::ConfigError>()
             .expect("typed ConfigError survives anyhow context");
@@ -2104,16 +1966,13 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("nested").join("state");
-        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &config,
-            format!("data_dir = {:?}\n", root.to_str().unwrap()),
-        )
-        .unwrap();
+        let config = HostEnv::with_data_dir(
+            &camino::Utf8PathBuf::from_path_buf(root.clone()).expect("utf8 tempdir path"),
+        );
 
         // Constructing the gate is the load-bearing proof: it opened + migrated
         // a real settings.db under the resolved root (parent created for us).
-        open_trust_gate(Some(&config))
+        open_trust_gate(&config)
             .await
             .expect("open real settings.db trust store");
         assert!(root.join("settings.db").is_file());

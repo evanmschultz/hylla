@@ -48,9 +48,10 @@ struct Serve {
 }
 
 impl Serve {
-    fn open(config_path: &Path) -> Self {
+    fn open(data_dir: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .args(["--config", config_path.to_str().expect("utf8"), "serve"])
+            .env("HYLLA_DATA_DIR", data_dir)
+            .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -150,24 +151,21 @@ fn ready_node_ids(ready: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A config over an on-disk corpus under `dir`, with the echo embeddings fixture declared.
+mod settings_rows;
+
+/// A data root over an on-disk corpus under `dir`, with the echo embeddings fixture declared.
+/// The sandbox root keeps every process off the operator's real settings.db.
 fn write_config(dir: &Path) -> PathBuf {
     let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
         hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
     );
-    let config_path = dir.join("hylla.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            // `data_dir` keeps every process off the operator's real settings.db.
-            "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n{}\n",
-            dir.join("state").to_str().expect("utf8"),
-            dir.join("hylla.sqlite3").to_str().expect("utf8"),
-            hylla_test_support::embed_content_declaration(&format!("{embed_base_url}/v1")),
-        ),
-    )
-    .expect("write config");
-    config_path
+    let data_dir = dir.join("state");
+    settings_rows::declare_serve(
+        &data_dir,
+        dir.join("hylla.sqlite3").to_str().expect("utf8"),
+        &format!("{embed_base_url}/v1"),
+    );
+    data_dir
 }
 
 fn ingest_fixture(dir: &Path, config_path: &Path) {
@@ -181,9 +179,8 @@ fn ingest_fixture(dir: &Path, config_path: &Path) {
     std::fs::write(repo.join(".github/workflows/ci.yml"), WORKFLOW).expect("write workflow");
     std::fs::write(repo.join("Dockerfile"), DOCKERFILE).expect("write Dockerfile");
     let ingest = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .env("HYLLA_DATA_DIR", config_path)
         .args([
-            "--config",
-            config_path.to_str().expect("utf8"),
             "ingest",
             "repo",
             repo.to_str().expect("utf8"),

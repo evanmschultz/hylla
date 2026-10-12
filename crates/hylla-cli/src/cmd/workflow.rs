@@ -24,7 +24,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use camino::Utf8Path;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use hylla_audit::AuditDb;
@@ -175,14 +174,15 @@ pub struct WorkflowRunReport {
 /// another writer moved first), or an engine fault that stopped the run
 /// being driven at all. A run that was driven and FAILED is an `Ok` report
 /// carrying that disposition, never an `Err`.
-pub async fn run(
-    config_path: Option<&Utf8Path>,
-    args: WorkflowArgs,
-) -> anyhow::Result<WorkflowRunReport> {
+pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<WorkflowRunReport> {
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
     let id = args.workflow_id;
-    let dirs = common::resolve_dirs(config_path)?;
+    // Read-only: every declaration this run resolves, so the corpus check below
+    // sees a `storage` row as surely as the servers the run starts would.
+    let cascade = common::build_cascade_with_settings(env).await?;
+    let dirs = hylla_config::resolve_data_dirs(&cascade, None)
+        .context("resolve hylla data directories")?;
     // First, so a split corpus spends no grant and mints no state.
     hylla_runtime::serve_binding::refuse_corpus_override(&dirs)?;
     let audit_path = dirs.audit_db().path;
@@ -208,7 +208,7 @@ pub async fn run(
         )
     })?;
 
-    let db = common::open_settings_db(config_path).await?;
+    let db = common::open_settings_db(env).await?;
     // After admission, so an ungranted request mints no state. The seed never reverts a user's
     // edit, and never resurrects a composite they deleted.
     hylla_workflow::seed_shipped_defaults(&db)
@@ -243,7 +243,6 @@ pub async fn run(
     let name = admitted.definition().name.clone();
     let schema_version = admitted.definition().schema_version;
 
-    let cascade = common::build_cascade(config_path)?;
     let bounds = resolve_workflow_run_bounds(&cascade)
         .context("resolve the declared workflow-run bounds")?;
     // Prompts first: a registry read refuses a bad key before the probe starts a process per
@@ -254,7 +253,7 @@ pub async fn run(
     // Every server this run starts reads THIS process's store, under the profile its artifact
     // was ingested with — never the platform default a cleared environment would resolve.
     // Settings rows included: the embedding provider is the one the servers themselves resolve.
-    let serve_cascade = common::build_cascade_with_settings(config_path).await?;
+    let serve_cascade = cascade.clone();
     let gate = common::own_gate()?;
     let serve = RunServe::resolve(
         &db,

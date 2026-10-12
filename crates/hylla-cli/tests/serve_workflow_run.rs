@@ -6,6 +6,7 @@
 //! come off disk, so a continuation kept in process memory fails here.
 
 mod common;
+mod settings_rows;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -204,10 +205,10 @@ fn spawn_count(spawns: &Path) -> usize {
         .unwrap_or(0)
 }
 
-fn spawn_serve(config: &Path, data_dir: &Path) -> Child {
+fn spawn_serve(data_dir: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", data_dir)
-        .args(["--config", config.to_str().expect("utf8"), "serve"])
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -217,8 +218,8 @@ fn spawn_serve(config: &Path, data_dir: &Path) -> Child {
 
 /// Drives ONE tool call through a fresh `hylla serve`, then closes stdin and waits it out, so the
 /// next process starts with nothing the first held.
-fn one_call(config: &Path, data_dir: &Path, name: &str, arguments: Value) -> Value {
-    let mut child = spawn_serve(config, data_dir);
+fn one_call(data_dir: &Path, name: &str, arguments: Value) -> Value {
+    let mut child = spawn_serve(data_dir);
     let io = ServeIo::attach(&mut child);
     let mut stdin = child.stdin.take().expect("child stdin");
     send_line(
@@ -280,17 +281,11 @@ async fn workflow_suspends_at_its_gate_and_a_second_serve_resumes_it_from_disk()
         .expect("mint the grant");
     drop(audit);
 
-    let config = tmp.path().join("hylla.toml");
-    std::fs::write(
-        &config,
-        // The corpus stays under the root: a workflow run refuses an overridden one. No call
-        // here embeds; the declaration only lets serve start.
-        hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-    )
-    .expect("write config");
+    // The corpus stays under the root: a workflow run refuses an overridden one. No call here
+    // embeds; the declaration only lets serve start.
+    settings_rows::declare_embedding(&data_dir);
 
     let ran = one_call(
-        &config,
         &data_dir,
         "hylla_workflow_run",
         json!({
@@ -313,7 +308,6 @@ async fn workflow_suspends_at_its_gate_and_a_second_serve_resumes_it_from_disk()
     );
 
     let resumed = one_call(
-        &config,
         &data_dir,
         "hylla_workflow_resume",
         json!({

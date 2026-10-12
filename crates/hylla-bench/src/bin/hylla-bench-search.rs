@@ -2,8 +2,8 @@
 //! a corpus `hylla ingest` built, and time that search.
 //!
 //! Every setting a served `hylla_search` resolves — corpus location and width, the
-//! embedding route, the exact/approximate declaration — comes from the SAME `--config`
-//! file through the same `hylla-config` resolvers, and the call timed is the
+//! embedding route, the exact/approximate declaration — comes from the SAME data root's
+//! settings rows through the CLI's own cascade, and the call timed is the
 //! `hylla_search::vector_search` the MCP vector mode calls. Query embedding happens
 //! once, outside the timed region, so the latency measured is the index's alone; the
 //! vectors are written out so an exact and an approximate run rank identical inputs.
@@ -19,10 +19,8 @@ use camino::Utf8PathBuf;
 use clap::Parser;
 use hylla_bench::search::{self, NodeHit, Pool};
 use hylla_bench::{judgments, sha256_hex};
-use hylla_config::{
-    Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, SPLIT_DEFAULTS_TOML, STORAGE_WRITE_DEFAULTS_TOML,
-    VectorSearchDeclaration,
-};
+use hylla_cli::cmd::common::{self, HostEnv};
+use hylla_config::VectorSearchDeclaration;
 use hylla_model::{ArtifactRef, Scope, VectorSearchMode};
 use hylla_storage::Storage;
 use hylla_storage_sqlite::{SqliteStorage, VectorIndexDeclaration};
@@ -32,9 +30,10 @@ use serde_json::{Value, json};
 #[derive(Parser)]
 #[command(about = "Rank benchmark queries with Hylla vector search and time it")]
 struct Args {
-    /// The hylla.toml the corpus was ingested under; it also carries the search mode.
+    /// The data root the corpus was ingested under; its settings rows also carry the
+    /// search mode.
     #[arg(long)]
-    config: Utf8PathBuf,
+    data_dir: Utf8PathBuf,
     #[arg(long)]
     artifact_id: String,
     #[arg(long)]
@@ -85,19 +84,6 @@ struct QueryHits {
     hits: Vec<NodeHit>,
 }
 
-/// The CLI's cascade minus the layers vector search never reads: the embed-batch,
-/// storage-write and content-split defaults, then the file, then `HYLLA_*` env — the same
-/// order, so a key resolves here from the layer it resolves from under `hylla serve`.
-fn cascade(config: &Utf8PathBuf) -> Result<Cascade> {
-    let mut c = Cascade::new();
-    c.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).context("embed-batch defaults")?);
-    c.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).context("storage-write defaults")?);
-    c.push(Layer::defaults(SPLIT_DEFAULTS_TOML).context("content-split defaults")?);
-    c.push(Layer::from_file(config).with_context(|| format!("load {config}"))?);
-    c.push(Layer::from_env());
-    Ok(c)
-}
-
 fn write_new(path: &Path, body: &[u8]) -> Result<()> {
     std::fs::write(path, body).with_context(|| format!("write {}", path.display()))
 }
@@ -130,9 +116,31 @@ async fn run(a: Args) -> Result<()> {
     if a.template.is_some() == a.metrics.is_empty() {
         bail!("--template and --metrics go together");
     }
-    let config_bytes = std::fs::read(&a.config).with_context(|| format!("read {}", a.config))?;
-    let cascade = cascade(&a.config)?;
-    let dirs = hylla_config::resolve_data_dirs(&cascade, None).context("resolve data dirs")?;
+    let settings_path = a.data_dir.join("settings.db");
+    if !settings_path.as_std_path().is_file() {
+        bail!("{settings_path} does not exist; ingest under this data root first");
+    }
+    // Only the root comes from outside the rows, so the report's row hash names every
+    // declaration the run resolved.
+    let env = HostEnv::with_data_dir(&a.data_dir);
+    let cascade = common::build_cascade_with_settings(&env)
+        .await
+        .context("resolve the declared settings")?;
+    let dirs = common::resolve_dirs(&env)
+        .await
+        .context("resolve data dirs")?;
+    // Every stored row, in key order, so the report names exactly what was declared.
+    let mut rows_text = String::new();
+    for row in common::open_settings_db(&env)
+        .await
+        .context("open settings.db")?
+        .setting_list(None)
+        .await
+        .context("list the settings rows")?
+        .items
+    {
+        let _ = writeln!(rows_text, "{}\t{}", row.key, row.value); // String write
+    }
     let dim = hylla_config::models::resolve_optional_embedding_dim(
         &cascade,
         hylla_ingest::EMBED_CONTENT_ALGO,
@@ -329,7 +337,7 @@ async fn run(a: Args) -> Result<()> {
     let file_bytes = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
     let wal = PathBuf::from(format!("{db}-wal"));
     let report = json!({
-        "config": { "path": a.config.as_str(), "sha256": sha256_hex(&config_bytes) },
+        "settings": { "data_dir": a.data_dir.as_str(), "rows_sha256": sha256_hex(rows_text.as_bytes()) },
         "corpus_db": { "path": db.as_str(), "bytes": file_bytes(db.as_std_path()), "wal_bytes": file_bytes(&wal) },
         "artifact": { "artifact_id": a.artifact_id, "branch": a.branch },
         "embedding_model": model,

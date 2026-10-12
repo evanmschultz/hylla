@@ -246,21 +246,21 @@ mod tests {
         assert_eq!(w.decay_floor.provenance, Provenance::Default);
     }
 
-    #[test]
-    fn toml_file_layer_overrides_a_key_and_reports_file_provenance() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[weights]\nactivation_weight = 0.25\n").unwrap();
+    fn weights_row(row: serde_json::Value) -> Layer {
+        crate::component_layer([(crate::WEIGHTS_ROW.to_owned(), row)]).expect("a weights row")
+    }
 
+    #[test]
+    fn a_settings_row_overrides_a_key_and_reports_its_row() {
         let mut c = defaults_cascade();
-        c.push(Layer::from_file(&path).unwrap());
+        c.push(weights_row(serde_json::json!({"activation_weight": 0.25})));
         let w = resolve_weights_config(&c).unwrap();
 
         assert_eq!(w.activation_weight.value.get(), 0.25);
-        assert!(matches!(
+        assert_eq!(
             w.activation_weight.provenance,
-            Provenance::File(_)
-        ));
+            Provenance::Settings(crate::WEIGHTS_ROW.into())
+        );
         // untouched keys still fall through to the default layer
         assert_eq!(w.veracity_weight.value.get(), 1.0);
         assert_eq!(w.veracity_weight.provenance, Provenance::Default);
@@ -643,14 +643,9 @@ mod tests {
     }
 
     #[test]
-    fn env_beats_file_beats_default_for_weights_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[weights]\nveracity_weight = 0.7\n").unwrap();
-
+    fn env_beats_row_beats_default_for_weights_keys() {
         let mut c = defaults_cascade();
-        c.push(Layer::from_file(&path).unwrap());
-        // file overrides default
+        c.push(weights_row(serde_json::json!({"veracity_weight": 0.7})));
         assert_eq!(
             resolve_weights_config(&c)
                 .unwrap()

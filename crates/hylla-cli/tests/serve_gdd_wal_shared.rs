@@ -20,24 +20,22 @@ const ARTIFACT: &str = "github.com/hylla-io/gdd-wal-shared";
 const EDITS: usize = 200;
 const STARTERS: usize = 4;
 
-/// A config naming a data dir and NO `[gdd]` section, so every serve shares the default log.
+mod settings_rows;
+
+/// A data root with NO `gdd` row, so every serve shares the default log; returns the root.
 fn write_config(dir: &Path) -> String {
-    let path = dir.join("hylla.toml");
-    std::fs::write(
-        &path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            dir.join("state").to_str().expect("utf8 tempdir"),
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
-    path.to_str().expect("utf8 config path").to_string()
+    let data_dir = dir.join("state");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
+    data_dir.to_str().expect("utf8 data root").to_string()
 }
 
 fn run_cli(config: &str, cwd: &Path, args: &[&str]) {
     let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config])
+        .env("HYLLA_DATA_DIR", config)
         .args(args)
         .current_dir(cwd)
         .output()
@@ -80,7 +78,8 @@ fn many_edits(config: &str, cwd: &Path) -> (Vec<Value>, String) {
     use std::io::BufRead;
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config, "serve"])
+        .env("HYLLA_DATA_DIR", config)
+        .arg("serve")
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -188,7 +187,8 @@ fn one_serve_alone_lands_every_edit() {
 /// of a start that failed.
 fn start_and_stop(config: &str, cwd: &Path) -> Option<String> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config, "serve"])
+        .env("HYLLA_DATA_DIR", config)
+        .arg("serve")
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -228,7 +228,8 @@ fn a_killed_serves_log_is_taken_by_the_next_start_and_a_live_ones_is_not() {
     let (tmp, config, _repo, cwd) = setup();
     let spawn = || {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .args(["--config", &config, "serve"])
+            .env("HYLLA_DATA_DIR", &config)
+            .arg("serve")
             .current_dir(cwd.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

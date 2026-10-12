@@ -553,6 +553,17 @@ pub enum SettingsError {
         source: Box<hylla_config::ConfigError>,
     },
 
+    /// A stored settings row does not read as the declaration its key names.
+    /// Refused rather than skipped: skipping it would silently restore the
+    /// shipped value the row exists to replace. Boxed for the same reason as
+    /// [`SettingsError::InvalidApiKeyEnvVar`].
+    #[error("a stored settings row is not a valid declaration: {source}")]
+    UnreadableDeclaration {
+        /// The declaration's own refusal, naming the row.
+        #[source]
+        source: Box<hylla_config::ConfigError>,
+    },
+
     /// A declared `agent_routes.effort` is blank or holds whitespace. It reaches the harness as
     /// one `--effort=<level>` token, so either shape would launch at a level nobody named.
     /// Refused at the write so the mistake surfaces where it was made, not at the next run.
@@ -804,6 +815,7 @@ impl SettingsError {
             | Self::LspNotRegistered { .. }
             | Self::NotShipped { .. }
             | Self::StoredApiKeyEnvVarInvalid { .. }
+            | Self::UnreadableDeclaration { .. }
             | Self::SecureDeleteUnavailable { .. }
             | Self::ForeignKeysUnavailable { .. }
             | Self::ProfileInUse { .. }

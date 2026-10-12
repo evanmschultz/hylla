@@ -468,19 +468,14 @@ pub struct HyllaServer {
     /// carries no prompt at all rather than reaching for a profile nobody
     /// named.
     prompt_profile: Option<hylla_settings::ProfileName>,
-    /// The `hylla.toml` this serve resolved its configuration from, kept so the
-    /// prompt taxonomy reaches the operator's `prompts.node_types` declaration.
-    /// `None` = the shipped declaration plus whatever settings.db holds; a
-    /// compiled taxonomy an operator cannot redeclare would violate §1.
-    config_path: Option<camino::Utf8PathBuf>,
-    /// [`Self::config_path`] and the environment READ, once for this serve.
+    /// The shipped taxonomy declaration and the environment READ, once for this
+    /// serve.
     ///
-    /// Those two layers need a restart to change, while a STORED row is honoured
-    /// on the next resolution — so the file belongs here and the stored rows do
-    /// not. Filled on first use rather than at construction because
-    /// [`Self::with_config_path`] runs after `new`, and because a refusal must
-    /// reach the caller instead of a constructor that cannot return one. A
-    /// failure caches nothing, so it surfaces on every call.
+    /// Neither layer can change while the serve runs, while a STORED row is
+    /// honoured on the next resolution — so the stored rows are not held here.
+    /// Filled on first use because a refusal must reach the caller instead of
+    /// a constructor that cannot return one. A failure caches nothing, so it
+    /// surfaces on every call.
     taxonomy_declaration: std::sync::OnceLock<prompt_profile::TaxonomyDeclaration>,
     /// What `hylla_workflow_{run,resume}` drive declared workflows through. `None` = those tools
     /// refuse by name.
@@ -726,7 +721,6 @@ impl HyllaServer {
             card_pin: None,
             board_channel: None,
             prompt_profile: None,
-            config_path: None,
             taxonomy_declaration: std::sync::OnceLock::new(),
             workflow_control: None,
             weights: default_weights(),
@@ -1062,22 +1056,12 @@ impl HyllaServer {
         self.prompt_profile.as_ref()
     }
 
-    /// Hands this serve the config file its declarations are read from, so an
-    /// operator's `prompts.node_types` reaches the prompt taxonomy.
-    #[must_use]
-    pub fn with_config_path(mut self, path: camino::Utf8PathBuf) -> Self {
-        self.config_path = Some(path);
-        self
-    }
-
     /// The node-type taxonomy over every layer this serve can see.
     ///
-    /// The file and the environment are read ONCE for this serve; the STORED
-    /// layer is re-read here, which is exactly the split the two layers'
-    /// lifetimes demand — `hylla.toml` needs a restart, a stored row is honoured
-    /// on the next resolution. This runs once per NODE on the enrichment path,
-    /// where a blocking file read and a TOML parse bought nothing an operator
-    /// could observe.
+    /// The shipped declaration and the environment are read ONCE for this
+    /// serve; the STORED layer is re-read here, so an operator's row is
+    /// honoured on the next resolution. This runs once per NODE on the
+    /// enrichment path.
     ///
     /// # Errors
     /// Propagates a layer that does not read.
@@ -1087,8 +1071,7 @@ impl HyllaServer {
         let declaration = match self.taxonomy_declaration.get() {
             Some(held) => held,
             None => {
-                let read =
-                    prompt_profile::TaxonomyDeclaration::resolve(self.config_path.as_deref())?;
+                let read = prompt_profile::TaxonomyDeclaration::resolve()?;
                 self.taxonomy_declaration.get_or_init(|| read)
             }
         };
@@ -1750,21 +1733,6 @@ mod tests {
     fn _assert_server_handler<T: rmcp::ServerHandler>() {}
     const _: fn() = _assert_server_handler::<HyllaServer>;
 
-    /// A `hylla.toml` declaring one raw kind onto `key`.
-    fn taxonomy_file(dir: &tempfile::TempDir, key: &str) -> camino::Utf8PathBuf {
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml"))
-            .expect("utf-8 tempdir");
-        std::fs::write(
-            path.as_std_path(),
-            format!(
-                "[[prompts.node_types]]\nraw = \"code.function_item\"\nsemantic = \"function\"\n\
-                 required = [{{ action = \"summarize\", key = \"{key}\" }}]\n"
-            ),
-        )
-        .expect("write declaration");
-        path
-    }
-
     /// The coordinate this server's taxonomy resolves `code.function_item` to.
     async fn resolved_key(server: &HyllaServer) -> String {
         server
@@ -1777,54 +1745,19 @@ mod tests {
             .0
     }
 
-    /// THE FILE LAYER IS READ ONCE PER SERVE, and the STORED layer is still read
-    /// every time. That split is the two layers' own lifetimes: `hylla.toml`
-    /// needs a restart, a stored row is honoured on the next resolution — so
-    /// re-reading the file per NODE bought a blocking `read_to_string` and a TOML
-    /// parse for an edit no running process can see.
-    ///
-    /// COUNTED at the production entry point: five resolutions with the file
-    /// DELETED under the server. Before this change every one of the five failed;
-    /// the control below is that same read, still refusing when it is the first.
+    /// THE STORED LAYER IS READ EVERY TIME, though the shipped declaration and
+    /// the environment are held for the serve: a row written after the first
+    /// resolution reaches the next one, with no restart.
     #[tokio::test]
-    async fn the_config_file_is_read_once_per_serve_and_the_stored_layer_every_time() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = taxonomy_file(&dir, "code.from_file");
+    async fn a_stored_row_written_while_the_serve_runs_reaches_the_next_resolution() {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await)
-            .with_settings(settings.clone())
-            .with_config_path(path.clone());
+            .with_settings(settings.clone());
+        let shipped = resolved_key(&server).await;
+        assert_ne!(shipped, "code.from_store", "the control must differ");
 
-        assert_eq!(resolved_key(&server).await, "code.from_file");
-
-        std::fs::remove_file(path.as_std_path()).expect("delete the declaration");
-        let mut served = 0;
-        for _ in 0..5 {
-            if server.prompt_taxonomy().await.is_ok() {
-                served += 1;
-            }
-        }
-        assert_eq!(served, 5, "the file is still read per resolution");
-        assert_eq!(
-            resolved_key(&server).await,
-            "code.from_file",
-            "the once-read declaration was lost"
-        );
-
-        // THE CONTROL: a serve whose FIRST read meets the absent file must still
-        // refuse — a memo that swallowed the read would pass the count above.
-        let fresh = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await)
-            .with_settings(settings.clone())
-            .with_config_path(path);
-        assert!(
-            fresh.prompt_taxonomy().await.is_err(),
-            "an absent declaration was answered from the shipped defaults"
-        );
-
-        // AND THE STORED LAYER IS STILL LIVE: a row written after the first
-        // resolution reaches the next one.
         settings
             .prompt_node_type_upsert(
                 "code.function_item",

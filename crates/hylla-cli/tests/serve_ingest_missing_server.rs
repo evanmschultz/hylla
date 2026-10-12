@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 use hylla_settings::{LspServer, SettingsDb};
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 const ABSENT_SERVER: &str = "hylla-serve-absent-language-server";
 const INSTALL_HINT: &str = "cargo install hylla-serve-absent-language-server";
 /// JSON-RPC `invalid_params`: the fix is the caller's, not a server fault.
@@ -16,26 +18,21 @@ const INVALID_PARAMS: i64 = -32602;
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_ingest_missing_server_is_a_typed_error_with_install_hint() {
     let root = tempfile::tempdir().expect("tempdir");
-    let config_path = root.path().join("hylla.toml");
     let data_dir = root.path().join("state");
     let repo = root.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
     std::fs::write(repo.join("lib.rs"), "pub fn f() -> u32 {\n    1\n}\n").expect("write source");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            // The refusal precedes any embedding call, so the route is never dialled.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
-    let config = config_path.to_str().expect("utf8 config");
+    // The refusal precedes any embedding call, so the route is never dialled.
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
 
     // Seed first, so the declaration below overrides the shipped rust row.
     let seeded = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config, "--json", "lsp", "list"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .args(["--json", "lsp", "list"])
         .output()
         .expect("spawn hylla lsp list");
     assert!(
@@ -59,7 +56,8 @@ async fn mcp_ingest_missing_server_is_a_typed_error_with_install_hint() {
         .expect("setup: declare an absent rust server");
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config, "serve"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
