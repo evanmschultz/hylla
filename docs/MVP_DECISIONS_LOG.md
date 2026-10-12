@@ -19205,3 +19205,24 @@ the user's approval; valv blocks a network call or tool that neither reaches a h
 harm the user's system; a held key or
 known personal data leaves unredacted by default; an export happens without the warning; our dev
 workflow is made to wait on valv.
+
+## DL-625 · SCOPE PICKS: ZIP 9.0.2 WITH ZLIB-RS, OPEN QUESTIONS NEVER FOLD, RIGHT SIDEBAR FOLDS FIRST, A DECLARED LIMITED INGEST, SEPARATE PHONE BANNERS (dev-ruled 2026-10-12, card 0ed8797b "A" = all recommendations; amends DL-161)
+
+1. **EPUB's zip crate is `zip` =9.0.2**, `default-features = false`, feature `deflate-flate2-zlib-rs`
+   (pure-Rust zlib-rs; png and tiff share it), added on or after 2026-10-14T23:49Z once 72 hours old,
+   after re-checking yank, RustSec and GHSA. If 9.0.2 is yanked, `=9.0.1`. This is the DL-382
+   approval for that one dependency.
+2. **When a card opens** (DL-613), an open question or the person's unsent draft stays open, never
+   folded.
+3. **When the window is too narrow for both sidebars, the right sidebar folds first**; the left is
+   navigation.
+4. **A user may override a failed embedding and publish an ingest without full embeddings, as a
+   declared, loud choice** (DL-623 item 4): that ingest is labelled limited, every search on it says
+   so, and nothing about it is silent. This amends DL-161 and HYLLA §1 "an ingest with eligible
+   content never publishes vector-less" for exactly this override; without it, DL-161 stands.
+5. **The phone's link banner and its notifications-off banner stay separate**; they mean different
+   things and only one can be dismissed.
+
+Broken if: any other zip crate or feature is added for EPUB; an open question or draft is folded
+when a card opens; the left sidebar folds before the right; a limited ingest is unlabelled or a
+search on it does not say so; an ingest publishes without embeddings and no override was declared.
