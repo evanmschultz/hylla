@@ -1261,7 +1261,14 @@ describe("deleting a card", () => {
       [...menu.querySelectorAll('[role^="menuitem"]')].map(
         (row) => row.textContent,
       ),
-    ).toEqual(["Move left", "Move right", "Move to…", "Archive…", "Delete…"]);
+    ).toEqual([
+      "Move left",
+      "Move right",
+      "Move to…",
+      "Pin to top",
+      "Archive…",
+      "Delete…",
+    ]);
   });
 
   it("one press deletes nothing: it asks, and Escape cancels", async () => {

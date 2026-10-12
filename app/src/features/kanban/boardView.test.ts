@@ -12,6 +12,7 @@ import {
   cardAuthors,
   cardMatches,
   compareCards,
+  DEFAULT_SORT,
   filtersOn,
   isBoardSort,
   isFiltered,
@@ -182,6 +183,58 @@ describe("sorts", () => {
       const once = ids([...twins].sort(compareCards(sort)));
       const again = ids([...twins].reverse().sort(compareCards(sort)));
       expect(again, sort).toEqual(once);
+    }
+  });
+
+  it("the board's own order is the default, and follows each card's place", () => {
+    expect(DEFAULT_SORT).toBe("board");
+    const placed = [
+      free("a", { created_seq: 90, position: 2 }),
+      free("b", { created_seq: 10, position: 0 }),
+      free("c", { created_seq: 50, position: 1 }),
+    ];
+    expect(ids([...placed].sort(compareCards("board")))).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
+  });
+
+  it("a card with no place goes after the placed ones, latest change first", () => {
+    const mixed = [
+      free("placed", { created_seq: 1, position: 0 }),
+      free("quiet", { created_seq: 2, updated_seq: 3 }),
+      free("busy", { created_seq: 3, updated_seq: 9 }),
+    ];
+    expect(ids([...mixed].sort(compareCards("board")))).toEqual([
+      "placed",
+      "busy",
+      "quiet",
+    ]);
+  });
+
+  it("pinned cards are on top in every sort, latest activity first among them", () => {
+    const pins = [
+      free("plain", { created_seq: 99, updated_seq: 99, position: 0 }),
+      free("pin-old", {
+        created_seq: 1,
+        updated_seq: 10,
+        pinned: true,
+        position: 1,
+      }),
+      free("pin-busy", {
+        created_seq: 2,
+        updated_seq: 50,
+        pinned: true,
+        position: 2,
+      }),
+    ];
+    for (const sort of [...BOARD_SORTS, "best" as const]) {
+      expect(ids([...pins].sort(compareCards(sort))), sort).toEqual([
+        "pin-busy",
+        "pin-old",
+        "plain",
+      ]);
     }
   });
 

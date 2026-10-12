@@ -95,6 +95,8 @@ import {
   MoveLeftIcon,
   MoveRightIcon,
   MoveToIcon,
+  PinIcon,
+  PinOffIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -1666,7 +1668,7 @@ export function threadSummary(card: KanbanFreeCard): string {
 }
 
 /** A change of state the card actions control makes. */
-type CardAction = "move" | "archive" | "delete";
+type CardAction = "move" | "pin" | "archive" | "delete";
 
 /**
  * What each action's row says, and what the card's status line says while its
@@ -1675,6 +1677,7 @@ type CardAction = "move" | "archive" | "delete";
  */
 const ACTION_LABELS: Record<CardAction, { idle: string; busy: string }> = {
   move: { idle: "Move", busy: "Moving…" },
+  pin: { idle: "Pin to top", busy: "Pinning…" },
   archive: { idle: "Archive…", busy: "Archiving…" },
   delete: { idle: "Delete…", busy: "Deleting…" },
 };
@@ -1723,6 +1726,7 @@ function ActionRefused({
 /** What each action is called when it is refused. */
 const REFUSED: Record<CardAction, string> = {
   move: "Move refused",
+  pin: "Pin refused",
   archive: "Archive refused",
   delete: "Delete refused",
 };
@@ -1757,8 +1761,11 @@ function CardActions({
   card: KanbanFreeCard;
   columns: readonly KanbanColumn[];
   client: HyllaClient;
-  /** The card moved; `outcome` is how the desktop left it. */
-  onMoved: (outcome: CardChangeOutcome) => void;
+  /**
+   * The card moved or was pinned; `outcome` is how the desktop left it and
+   * `words` what to say, else where it went.
+   */
+  onMoved: (outcome: CardChangeOutcome, words?: string) => void;
   onArchived: (title: string) => void;
   onDeleted: (title: string) => void;
   /** Told while this reader's own archive or delete is on its way. */
@@ -1791,11 +1798,12 @@ function CardActions({
     setWorking(what);
     onWorking(ACTION_LABELS[what].busy);
     onFailed(null);
-    if (what !== "move") onTakingOff(true);
+    const takesOff = what === "archive" || what === "delete";
+    if (takesOff) onTakingOff(true);
     try {
       await act();
     } catch (err) {
-      if (what !== "move") onTakingOff(false);
+      if (takesOff) onTakingOff(false);
       onFailed({
         what,
         message: err instanceof Error ? err.message : String(err),
@@ -1808,6 +1816,23 @@ function CardActions({
   const move = (column: string) =>
     void run("move", async () => {
       onMoved(await client.kanbanCardMove(card.id, card.version, column));
+    });
+  // Pinning keeps the card at the top of its column, and nowhere else
+  // (DL-619 item 3).
+  const pinned = card.pinned === true;
+  const pin = () =>
+    void run("pin", async () => {
+      const outcome = await client.kanbanCardPin(
+        card.id,
+        card.version,
+        !pinned,
+      );
+      onMoved(
+        outcome,
+        pinned
+          ? "Unpinned."
+          : `Pinned to the top of ${columnLabel(columns, outcome.column)}.`,
+      );
     });
   const confirm = (what: "archive" | "delete", shown: KanbanFreeCard) =>
     void run(what, async () => {
@@ -1890,6 +1915,13 @@ function CardActions({
           data-testid="kanban-card-actions-menu"
         >
           {moves(actionsButton)}
+          <DropdownMenuItem onSelect={pin}>
+            <HugeiconsIcon
+              icon={pinned ? PinOffIcon : PinIcon}
+              aria-hidden="true"
+            />
+            {pinned ? "Unpin" : ACTION_LABELS.pin.idle}
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onSelect={() => ask("archive", actionsButton.current)}
@@ -2619,16 +2651,17 @@ export function KanbanCardDetail({
           ...card,
           version: moved.outcome.version,
           column: moved.outcome.column,
+          pinned: moved.outcome.pinned ?? card.pinned,
         }
       : card;
   // Keyed to the version the board showed, so the board's next read, which
   // holds the move, replaces it.
-  const afterMove = (outcome: CardChangeOutcome): void => {
+  const afterMove = (outcome: CardChangeOutcome, words?: string): void => {
     if (card === null || !isBoardCard(card)) return;
     setMoved({ from: card.version, outcome });
     setSaved({
       cardId: card.id,
-      text: `Moved to ${columnLabel(columns, outcome.column)}.`,
+      text: words ?? `Moved to ${columnLabel(columns, outcome.column)}.`,
     });
     onMoved();
   };

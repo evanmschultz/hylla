@@ -2,6 +2,7 @@
 
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -292,6 +293,316 @@ describe("order and filters", () => {
     expect(titlesIn("intake")).toEqual(["k1"]);
     const alert = screen.getByRole("alert");
     expect(within(alert).getByText("s1")).toBeTruthy();
+  });
+});
+
+describe("pin, archive and hidden columns", () => {
+  it("a pinned card says so, seen and heard", () => {
+    const b = board([]);
+    b.free_cards = [{ ...freeCard("k1", "triage"), pinned: true }];
+    render(<KanbanBoardView board={b} runId={null} />);
+    const button = screen.getByRole("button", { name: /^Open Title k1/ });
+    expect(button.getAttribute("aria-label")).toContain(", pinned");
+    expect(button.querySelector("[data-pinned-mark]")).not.toBeNull();
+  });
+
+  it("a hidden column is not on the board", () => {
+    const b = board([]);
+    b.columns[1] = { ...b.columns[1], hidden: true };
+    b.free_cards = [freeCard("k1", "triage")];
+    render(<KanbanBoardView board={b} runId={null} />);
+    expect(document.querySelector('[data-column="triage"]')).toBeNull();
+    expect(screen.queryByText("Title k1")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("the Archived lane shows last when the person shows it, each card with Restore", () => {
+    const b = board([]);
+    b.archived_cards = [
+      { ...freeCard("old", "triage"), archived: true, position: null },
+    ];
+    const onRestoreCard = vi.fn();
+    const { rerender } = render(
+      <KanbanBoardView board={b} runId={null} onRestoreCard={onRestoreCard} />,
+    );
+    expect(screen.queryByRole("region", { name: "Archived" })).toBeNull();
+
+    b.archived_lane_shown = true;
+    rerender(
+      <KanbanBoardView board={b} runId={null} onRestoreCard={onRestoreCard} />,
+    );
+    const sections = [...document.querySelectorAll("section")];
+    const lane = screen.getByRole("region", { name: "Archived" });
+    expect(sections.slice(-1)[0]).toBe(lane);
+    expect(within(lane).getByText("Title old")).toBeTruthy();
+    fireEvent.click(
+      within(lane).getByRole("button", { name: "Restore Title old" }),
+    );
+    expect(onRestoreCard).toHaveBeenCalledWith(b.archived_cards[0]);
+  });
+});
+
+describe("moving a card", () => {
+  function twoColumns(): KanbanBoard {
+    const b = board([]);
+    b.free_cards = [
+      { ...freeCard("a", "intake", 3), position: 0 },
+      { ...freeCard("b", "intake", 2), position: 1 },
+      { ...freeCard("c", "intake", 1), position: 2 },
+    ];
+    return b;
+  }
+
+  it("Alt with an arrow key moves the focused card, and its name says how", () => {
+    const b = twoColumns();
+    const onMoveCard = vi.fn();
+    render(<KanbanBoardView board={b} runId={null} onMoveCard={onMoveCard} />);
+    const button = screen.getByRole("button", { name: /^Open Title c/ });
+    expect(
+      screen.getByRole("button", {
+        name: /^Open Title c/,
+        description: /Alt and the arrow keys move it/,
+      }),
+    ).toBe(button);
+    fireEvent.keyDown(button, { key: "ArrowUp", altKey: true });
+    expect(onMoveCard).toHaveBeenLastCalledWith(b.free_cards[2], {
+      column: "intake",
+      before: "b",
+    });
+    fireEvent.keyDown(button, { key: "ArrowRight", altKey: true });
+    expect(onMoveCard).toHaveBeenLastCalledWith(b.free_cards[2], {
+      column: "triage",
+      before: null,
+    });
+    // An arrow alone still scrolls and moves nothing.
+    fireEvent.keyDown(button, { key: "ArrowUp" });
+    expect(onMoveCard).toHaveBeenCalledTimes(2);
+  });
+
+  it("an arrow that leads nowhere says so instead of moving", () => {
+    const b = twoColumns();
+    const onMoveCard = vi.fn();
+    const onNotMoved = vi.fn();
+    render(
+      <KanbanBoardView
+        board={b}
+        runId={null}
+        onMoveCard={onMoveCard}
+        onNotMoved={onNotMoved}
+      />,
+    );
+    const button = screen.getByRole("button", { name: /^Open Title a/ });
+    fireEvent.keyDown(button, { key: "ArrowUp", altKey: true });
+    expect(onMoveCard).not.toHaveBeenCalled();
+    expect(onNotMoved).toHaveBeenCalledWith("“Title a” can't move that way.");
+  });
+
+  /**
+   * Lays the strip out: columns 200px wide side by side, cards 40px tall,
+   * the strip showing `width` px of them.
+   */
+  function layOut(width = 1000): void {
+    const rect = (left: number, top: number, w: number, h: number) =>
+      ({
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+        width: w,
+        height: h,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const strip = document.querySelector<HTMLElement>("[data-column-strip]");
+    if (strip !== null)
+      strip.getBoundingClientRect = () => rect(0, 0, width, 600);
+    document.querySelectorAll("section[data-column]").forEach((s, i) => {
+      (s as HTMLElement).getBoundingClientRect = () =>
+        rect(i * 220, 0, 200, 600);
+      s.querySelectorAll("[data-board-card-id]").forEach((c, j) => {
+        (c as HTMLElement).getBoundingClientRect = () =>
+          rect(i * 220, 40 + j * 50, 200, 40);
+      });
+    });
+  }
+
+  it("a mouse drag drops the card where the pointer lets go, and opens nothing", () => {
+    const b = twoColumns();
+    const onMoveCard = vi.fn();
+    const onOpenCard = vi.fn();
+    render(
+      <KanbanBoardView
+        board={b}
+        runId={null}
+        onMoveCard={onMoveCard}
+        onOpenCard={onOpenCard}
+      />,
+    );
+    layOut();
+    const card = screen.getByRole("button", { name: /^Open Title c/ });
+    const at = { pointerId: 1, pointerType: "mouse", button: 0 };
+    fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+    fireEvent.pointerMove(window, { ...at, clientX: 60, clientY: 100 });
+    fireEvent.pointerMove(window, { ...at, clientX: 60, clientY: 45 });
+    // On the body: a panel with a transform would pin "fixed" to itself.
+    expect(document.querySelector("[data-drag-ghost]")?.parentElement).toBe(
+      document.body,
+    );
+    expect(document.querySelector("[data-drop-line]")).not.toBeNull();
+    fireEvent.pointerUp(window, { ...at, clientX: 60, clientY: 45 });
+    fireEvent.click(card);
+    expect(onMoveCard).toHaveBeenCalledWith(b.free_cards[2], {
+      column: "intake",
+      before: "a",
+    });
+    expect(onOpenCard).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-drag-ghost]")).toBeNull();
+  });
+
+  it("a drop outside every column, or Escape, puts the card back", () => {
+    const b = twoColumns();
+    const onMoveCard = vi.fn();
+    render(<KanbanBoardView board={b} runId={null} onMoveCard={onMoveCard} />);
+    layOut();
+    const card = screen.getByRole("button", { name: /^Open Title c/ });
+    const at = { pointerId: 1, pointerType: "mouse", button: 0 };
+    fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+    fireEvent.pointerMove(window, { ...at, clientX: 210, clientY: 150 });
+    fireEvent.pointerUp(window, { ...at, clientX: 210, clientY: 150 });
+    fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+    fireEvent.pointerMove(window, { ...at, clientX: 300, clientY: 150 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerUp(window, { ...at, clientX: 300, clientY: 150 });
+    expect(onMoveCard).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-drag-ghost]")).toBeNull();
+  });
+
+  // Real app: held over the side rail beside the strip, a card landed in a
+  // column the strip had scrolled out of sight.
+  it("a drop past the strip's edge, over a column it hides, puts the card back", () => {
+    const b = twoColumns();
+    const onMoveCard = vi.fn();
+    render(<KanbanBoardView board={b} runId={null} onMoveCard={onMoveCard} />);
+    // The strip shows the first column and 30px of the second.
+    layOut(250);
+    const card = screen.getByRole("button", { name: /^Open Title c/ });
+    const at = { pointerId: 1, pointerType: "mouse", button: 0 };
+    fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+    fireEvent.pointerMove(window, { ...at, clientX: 300, clientY: 150 });
+    // The card under the pointer says letting go puts it back.
+    expect(document.querySelector("[data-drag-ghost]")?.textContent).toContain(
+      "Let go to put it back.",
+    );
+    fireEvent.pointerUp(window, { ...at, clientX: 300, clientY: 150 });
+    expect(onMoveCard).not.toHaveBeenCalled();
+    // In the part of it the strip shows, the second column takes the card.
+    fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+    fireEvent.pointerMove(window, { ...at, clientX: 240, clientY: 150 });
+    fireEvent.pointerUp(window, { ...at, clientX: 240, clientY: 150 });
+    expect(onMoveCard).toHaveBeenCalledTimes(1);
+    const second = document
+      .querySelectorAll("section[data-column]")[1]
+      ?.getAttribute("data-column");
+    expect(second).toBeTruthy();
+    expect(onMoveCard.mock.calls[0][1]).toMatchObject({ column: second });
+  });
+
+  it("held inside a side of the strip the card turns it; held past it, nothing turns", () => {
+    vi.useFakeTimers();
+    try {
+      const b = twoColumns();
+      render(<KanbanBoardView board={b} runId={null} onMoveCard={vi.fn()} />);
+      layOut(250);
+      const strip = document.querySelector<HTMLElement>("[data-column-strip]");
+      if (strip === null) throw new Error("no strip");
+      let left = 0;
+      Object.defineProperty(strip, "scrollLeft", {
+        configurable: true,
+        get: () => left,
+        set: (v: number) => {
+          left = v;
+        },
+      });
+      const card = screen.getByRole("button", { name: /^Open Title c/ });
+      const at = { pointerId: 1, pointerType: "mouse", button: 0 };
+      fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+      fireEvent.pointerMove(window, { ...at, clientX: 300, clientY: 150 });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(left).toBe(0);
+      fireEvent.pointerMove(window, { ...at, clientX: 240, clientY: 150 });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(left).toBeGreaterThan(0);
+      fireEvent.keyDown(window, { key: "Escape" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a click with no drag still opens the card", () => {
+    const b = twoColumns();
+    const onMoveCard = vi.fn();
+    const onOpenCard = vi.fn();
+    render(
+      <KanbanBoardView
+        board={b}
+        runId={null}
+        onMoveCard={onMoveCard}
+        onOpenCard={onOpenCard}
+      />,
+    );
+    layOut();
+    const card = screen.getByRole("button", { name: /^Open Title c/ });
+    const at = { pointerId: 1, pointerType: "mouse", button: 0 };
+    fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+    fireEvent.pointerMove(window, { ...at, clientX: 52, clientY: 151 });
+    fireEvent.pointerUp(window, { ...at, clientX: 52, clientY: 151 });
+    fireEvent.click(card);
+    expect(onOpenCard).toHaveBeenCalledWith("c", card);
+    expect(onMoveCard).not.toHaveBeenCalled();
+  });
+
+  it("a finger drags only after a long press; a quick swipe scrolls", () => {
+    vi.useFakeTimers();
+    try {
+      const b = twoColumns();
+      const onMoveCard = vi.fn();
+      render(
+        <KanbanBoardView board={b} runId={null} onMoveCard={onMoveCard} />,
+      );
+      layOut();
+      const card = screen.getByRole("button", { name: /^Open Title c/ });
+      const at = { pointerId: 2, pointerType: "touch", button: 0 };
+      // A swipe: moved before the press is long, so no drag.
+      fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+      fireEvent.pointerMove(window, { ...at, clientX: 50, clientY: 100 });
+      act(() => vi.advanceTimersByTime(1000));
+      fireEvent.pointerUp(window, { ...at, clientX: 50, clientY: 100 });
+      expect(document.querySelector("[data-drag-ghost]")).toBeNull();
+      // A long press, then the move.
+      fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+      act(() => vi.advanceTimersByTime(600));
+      expect(document.querySelector("[data-drag-ghost]")).not.toBeNull();
+      fireEvent.pointerMove(window, { ...at, clientX: 300, clientY: 30 });
+      fireEvent.pointerUp(window, { ...at, clientX: 300, clientY: 30 });
+      expect(onMoveCard).toHaveBeenCalledTimes(1);
+      expect(onMoveCard).toHaveBeenCalledWith(b.free_cards[2], {
+        column: "triage",
+        before: null,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a card offers no move where moving is off", () => {
+    const b = twoColumns();
+    render(<KanbanBoardView board={b} runId={null} />);
+    expect(screen.queryByText(/Alt and the arrow keys/)).toBeNull();
   });
 });
 

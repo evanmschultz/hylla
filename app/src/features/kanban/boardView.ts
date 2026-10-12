@@ -18,13 +18,24 @@ import type {
 import { attachmentCount, isBoardCard } from "./board";
 import { cardUnreceived } from "./recipients";
 
-export const BOARD_SORTS = ["newest", "oldest", "updated", "title"] as const;
+export const BOARD_SORTS = [
+  "board",
+  "newest",
+  "oldest",
+  "updated",
+  "title",
+] as const;
 export type BoardSort = (typeof BOARD_SORTS)[number];
 
-export const DEFAULT_SORT: BoardSort = "newest";
+/**
+ * The board's own order is the default: the desktop keeps each card's place
+ * in its column, so a card the person dragged shows where they put it.
+ */
+export const DEFAULT_SORT: BoardSort = "board";
 
 /** The words each sort is offered by. */
 export const SORT_LABEL: Readonly<Record<BoardSort, string>> = {
+  board: "Your order",
   newest: "Newest first",
   oldest: "Oldest first",
   updated: "Recently updated",
@@ -251,16 +262,52 @@ function newestFirst(a: AnyCard, b: AnyCard): number {
   );
 }
 
+/** The latest change first, then the newer, then by id. */
+function latestFirst(a: AnyCard, b: AnyCard): number {
+  return b.updated_seq - a.updated_seq || newestFirst(a, b);
+}
+
+/** A card's place in its column as the desktop keeps it; none goes last. */
+function place(card: AnyCard): number {
+  return card.position ?? Number.POSITIVE_INFINITY;
+}
+
+function isPinned(card: AnyCard): boolean {
+  return "pinned" in card && card.pinned === true;
+}
+
 /**
  * The order `sort` puts two cards in. Every sort ends on a total order.
  * `rank` is each found card's place in the board search's answer, best
  * first; "best" puts a card it does not hold after every card it does.
+ *
+ * Pinned cards come first in every sort, the latest change first among them
+ * (DL-574 item 2, DL-619 item 3): pinning keeps a card on top and nowhere else.
  */
 export function compareCards(
   sort: ShownSort,
   rank: ReadonlyMap<string, number> | null = null,
 ): (a: AnyCard, b: AnyCard) => number {
+  const order = unpinnedOrder(sort, rank);
+  return (a, b) => {
+    const pinA = isPinned(a);
+    const pinB = isPinned(b);
+    if (pinA !== pinB) return pinA ? -1 : 1;
+    return pinA ? latestFirst(a, b) : order(a, b);
+  };
+}
+
+function unpinnedOrder(
+  sort: ShownSort,
+  rank: ReadonlyMap<string, number> | null,
+): (a: AnyCard, b: AnyCard) => number {
   switch (sort) {
+    case "board":
+      return (a, b) => {
+        const at = place(a) - place(b);
+        // Two cards with no place compare as equal infinities, not NaN.
+        return (Number.isNaN(at) ? 0 : at) || latestFirst(a, b);
+      };
     case "best": {
       const place = (c: AnyCard) => rank?.get(c.id) ?? Number.POSITIVE_INFINITY;
       return (a, b) => place(a) - place(b) || newestFirst(a, b);
@@ -270,7 +317,7 @@ export function compareCards(
     case "oldest":
       return oldestFirst;
     case "updated":
-      return (a, b) => b.updated_seq - a.updated_seq || newestFirst(a, b);
+      return latestFirst;
     case "title":
       return (a, b) =>
         byTitle.compare(cardName(a), cardName(b)) || newestFirst(a, b);

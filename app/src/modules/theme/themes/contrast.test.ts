@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buttonVariants } from "@/components/ui/button";
+import { CHECKBOX } from "@/components/ui/checkbox";
 import { COUNT_BUBBLE } from "@/components/ui/count-bubble";
 import { tabsTriggerClasses } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
@@ -258,6 +259,57 @@ describe("shipped theme contrast", () => {
       return colors ? [{ id: `${theme.id} ${mode}`, mode, colors }] : [];
     }),
   );
+
+  /**
+   * An unticked checkbox is seen only by its edge, which must stand out from
+   * whatever it sits on at 3:1 (WCAG 1.4.11): read off the class string the
+   * shared `Checkbox` renders, in the stylesheet defaults and every theme.
+   */
+  function uncheckedEdge(colors: ThemeColors, mode: Mode): string[] {
+    const { border } = resolveColours(
+      CHECKBOX.split(/\s+/),
+      new Set(modeVariants(mode)),
+      colors,
+    );
+    if (border === undefined || border.key === "transparent")
+      return ["no visible edge"];
+    return SURFACES.flatMap((s) => {
+      const surface = colors[s];
+      if (!surface) return [];
+      const edge = paint(border, colors, surface);
+      const r = contrast(edge, surface);
+      return r < NON_TEXT
+        ? [`${s}: ${edge} on ${surface} ${r.toFixed(2)}:1`]
+        : [];
+    });
+  }
+
+  it.each([
+    [":root", "light"],
+    [".dark", "dark"],
+  ] as const)("stylesheet default %s: an unticked checkbox's edge clears 3:1", (selector, mode) => {
+    const block = GLOBALS.split(`\n${selector} {`)[1]?.split("\n}")[0] ?? "";
+    const token = (name: string) =>
+      new RegExp(`--${name}:\\s*([^;]+);`).exec(block)?.[1] ?? "";
+    const kebab = (k: string) =>
+      k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+    const colors = Object.fromEntries(
+      [...SURFACES, "mutedForeground", "input", "border"].map((k) => [
+        k,
+        token(kebab(k)).includes("/") ? "" : oklchHex(token(kebab(k))),
+      ]),
+    ) as unknown as ThemeColors;
+    expect(uncheckedEdge(colors, mode)).toEqual([]);
+  });
+
+  it.each(
+    cases,
+  )("$id: an unticked checkbox's edge clears 3:1 on every surface", ({
+    mode,
+    colors,
+  }) => {
+    expect(uncheckedEdge(colors, mode)).toEqual([]);
+  });
 
   it("covers every shipped theme that declares colours", () => {
     expect(cases.length).toBeGreaterThanOrEqual(20);
