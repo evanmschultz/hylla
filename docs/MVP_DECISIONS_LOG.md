@@ -19107,3 +19107,34 @@ Broken if: a name built from a branch keeps a `/` or maps it to anything but `.`
 
 Broken if: `PLANNING.md` is untracked or excluded again before planning ends; it outlives
 planning; a prototype branch merges into main; a prototype change lands without a check.
+
+## DL-621 · VALV IS MVP AND HYLLA'S MVP WAITS ON IT; VALV IS LOCAL SECURITY, SAFETY AND TRAFFIC LOGGING, NOT A ROUTER (dev-ruled 2026-10-12, cards 03fc4e1a and fcdd8c97)
+
+1. **Valv is MVP, all of it, and Hylla's MVP waits on it** ("hylla waits on valv … it is all
+   mvp!"). Valv is a package: security, safety, and traffic logging for audit, with how much is
+   logged chosen by the consuming app; Hylla wants all of it.
+2. **Valv is not a router** ("valv is JUST security, safety and allows easy logging of traffic. it
+   is NOT a router!"). Agent routing (API endpoints, model pickers, the Codex-sign-in idea from the
+   router guides) is native to Hylla.
+3. **Everything runs locally**, never through a hosted security service ("we can and will do it
+   locally!").
+4. **Hylla's terminals are sandboxed by default** (details open). The sandbox also blocks
+   certain agent commands, not only secrets leaving.
+5. **What valv is and isn't is decided with the developer** in the planning walkthrough, before
+   any valv build.
+
+Broken if: a valv build starts before the walkthrough settles its scope; valv routes model
+traffic; a security check sends data to a hosted service; MVP ships without valv.
+
+## DL-622 · VALV IS A VAULT WITH A RELEASE CHANNEL, A CRATE INSIDE HYLLA'S PROCESS (dev-ruled 2026-10-12, cards 40b98c4e and b9800e33; extends DL-621)
+
+1. **Valv releases a held secret into the outgoing call** ("valv is the channel that the calls go
+   through, oauth or api … valv system puts it there … a kind of 'withdrawal' so the external api
+   endpoint gets the keys"). Every OAuth or API call that uses a secret valv holds passes through
+   valv, which puts the secret into the call (for example its header). Nothing else sees it. This
+   is a vault, not a router, and not LLM infrastructure under HYLLA §1.
+2. **Valv is a crate Hylla depends on and runs inside Hylla's process** ("valv is just a crate that
+   we use as a dep for hylla. it is NOT a separate process!"), never a separate process or user.
+
+Broken if: an agent or person can read a secret valv holds; a call carries a valv secret without
+passing through valv; valv runs as its own process.

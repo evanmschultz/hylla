@@ -20,7 +20,9 @@ FAIL_CLOSED = HERE / "fail_closed.py"
 SETTINGS = HERE.parent / "settings.json"
 
 FAKE_HOME = "/Users/tester"
-LANE = "/Volumes/HyllaBuild/hylla-lanetest-tcc/work"
+# Stand-ins, never this machine's names (DL-569): `/Users/alice` is a home folder other than
+# $HOME, and `/Volumes/Scratch` a build volume that holds no home folder.
+LANE = "/Volumes/Scratch/hylla-lanetest-tcc/work"
 UNSET = ("UNSET_DIR", "UNSET", "UNSET_PROG", "X", "S", "SCRATCHPAD", "CLAUDE_PROJECT_DIR")
 
 
@@ -74,7 +76,7 @@ DENIED_WALKS = [
     'du -sh "$HOME"',
     "du -sh ${HOME}",
     "du -sh /Users/tester",
-    "du -sh /Users/evanschultz",
+    "du -sh /Users/alice",
     "du -sh /System/Volumes/Data/Users/tester",
     "ls ~tester",
     "find ~ -name '*.plist'",
@@ -134,7 +136,7 @@ DENIED_PRIVACY = [
     "echo hi > ~/Desktop/x",
     "echo hi >~/Desktop/x",
     "rm $HOME/Music/a",
-    'cat "/Users/evanschultz/Movies/a.mov"',
+    'cat "/Users/alice/Movies/a.mov"',
     "ls ~/Library/Mail",
     "sqlite3 ~/Library/Messages/chat.db",
     "ls ~/Library/Safari",
@@ -156,9 +158,9 @@ DENIED_PRIVACY = [
     "D=Downloads; ls ~/$D",
     # A privacy path anywhere in the text: inline code, an option it is glued to, a message.
     "python3 -c 'open(\"/Users/tester/Documents/a\")'",
-    "python3 -c 'open(\"/Users/evanschultz/Documents/a\")'",
-    "osascript -e 'POSIX file \"/Users/evanschultz/Documents/a\"'",
-    "cc -o/Users/evanschultz/Downloads/x a.c",
+    "python3 -c 'open(\"/Users/alice/Documents/a\")'",
+    "osascript -e 'POSIX file \"/Users/alice/Documents/a\"'",
+    "cc -o/Users/alice/Downloads/x a.c",
     "cc -o~/Downloads/x a.c",
     "node -e 'require(\"fs\").readdirSync(\"/users/tester/desktop\")'",
     "cat \"$HOME\"/Documents/x",
@@ -279,16 +281,16 @@ ALLOWED = [
     "du -sh ~/Library/Developer/Xcode/DerivedData",
     "du -sh ~/.cargo",
     "du -sh $HOME/.cargo",
-    "du -sh /Volumes/HyllaBuild/hylla-gate",
-    "du -sh /Volumes/HyllaBuild/*",
-    "find /Volumes/HyllaBuild -maxdepth 1",
+    "du -sh /Volumes/Scratch/hylla-gate",
+    "du -sh /Volumes/Scratch/*",
+    "find /Volumes/Scratch -maxdepth 1",
     "ls ~/Library/Caches",
     "ls ~/Library/Developer",
     "find ~/Library/Caches -name x",
     "ls ~/.claude",
     "stat ~/.cargo/bin/cargo",
     "cat ~/.zshrc",
-    "cd /Volumes/HyllaBuild && du -sh .",
+    "cd /Volumes/Scratch && du -sh .",
     "cd ~/.cargo && du -sh .",
     "cd ~ && ls .cargo",
     "ls",
@@ -300,7 +302,7 @@ ALLOWED = [
     "cat docs/Downloads.md",
     "ls $TMPDIR",
     "du -sh /private/var/folders/ab",
-    "mdfind -onlyin /Volumes/HyllaBuild x",
+    "mdfind -onlyin /Volumes/Scratch x",
     "rg -n sudo .claude/hooks",
     "rg -n 'Downloads' src",
     "rg -n Library/Mail src",
@@ -308,8 +310,8 @@ ALLOWED = [
     "git commit -m 'refuse Downloads walks'",
     "rg Downloads crates/",
     "rg -n 'Documents|Desktop' .claude/hooks",
-    "tar -C /Volumes/HyllaBuild -cf x.tar Documents",
-    "git -C /Volumes/HyllaBuild/x add Documents",
+    "tar -C /Volumes/Scratch -cf x.tar Documents",
+    "git -C /Volumes/Scratch/x add Documents",
     "cat /Users/Shared/Documents/x",
     # The documented scratch roots are not home folders.
     'du -sh "$SCRATCHPAD"',
@@ -325,7 +327,7 @@ ALLOWED = [
     "command -v sudo",
     "man sudo",
     "echo $HOME",
-    "CARGO_TARGET_DIR=/Volumes/HyllaBuild/x cargo build",
+    "CARGO_TARGET_DIR=/Volumes/Scratch/x cargo build",
     'CARGO_TARGET_DIR="$(python3 -B .claude/tools/reap.py root)/hylla-gate-lane-x" cargo build',
     'python3 -B "$HOME/.claude/x.py"',
     "python3 -B .claude/tools/reap.py root",
@@ -355,7 +357,7 @@ ALLOWED = [
     "cargo --config build.jobs=4 build",
     # A loop variable over named words is one of those words.
     "for f in crates/*; do du -sh $f; done",
-    "for d in /Volumes/HyllaBuild/hylla-gate /Volumes/HyllaBuild/hylla-seeds; do du -sh \"$d\"; done",
+    "for d in /Volumes/Scratch/hylla-gate /Volumes/Scratch/hylla-seeds; do du -sh \"$d\"; done",
     "for c in a b; do ls -la ${c}/src; done",
 ]
 
