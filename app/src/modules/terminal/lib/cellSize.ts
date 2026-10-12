@@ -36,10 +36,19 @@ export function drawnCell(term: Terminal): Size | null {
  * rows off pixels of the old cell: a drag back into the history from the
  * newest line moved nowhere, or the wrong number of rows. Forgetting the last
  * row xterm put there makes it place the row it shows now afresh.
+ *
+ * Reaches into xterm's viewport, which has no public hook; an opened terminal
+ * without one throws here rather than silently scrolling the wrong rows again.
+ * One not yet opened has no scroll area to be out of step.
  */
 export function resyncScrollArea(term: Terminal): void {
+  if (!term.element) return;
   const viewport = core(term)?._viewport;
-  if (!viewport?._sync) return;
+  if (typeof viewport?._sync !== "function") {
+    throw new Error(
+      "xterm's viewport has no scroll sync to call; the history's scroll offset cannot follow a font change",
+    );
+  }
   viewport._latestYDisp = undefined;
   viewport._sync();
 }

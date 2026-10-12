@@ -13,6 +13,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type FontWeight, Terminal } from "@xterm/xterm";
+import { resyncScrollArea } from "./cellSize";
 import { installDomCharMeasure } from "./charMeasure";
 import { shouldCursorBlink } from "./cursorBlink";
 import { terminalShellRewrite } from "./keymap";
@@ -1132,7 +1133,11 @@ export function applyTerminalFont(font: TerminalFont): void {
     if (o.fontWeightBold !== font.boldWeight) {
       o.fontWeightBold = font.boldWeight as FontWeight;
     }
-    if (cells) refitSlot(slot);
+    if (!cells) continue;
+    refitSlot(slot);
+    // A fit that keeps the rows, a mirrored grid and a pooled one all leave
+    // xterm no resize to re-place its history's scroll offset by.
+    resyncScrollArea(slot.term);
   }
 }
 
