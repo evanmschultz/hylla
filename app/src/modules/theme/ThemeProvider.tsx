@@ -251,6 +251,10 @@ export function ThemeProvider({
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
 
   useEffect(() => {
+    // Outside the desktop shell no settings store exists and no IPC carries a
+    // change: reading or listening only raises a bridge error nobody can act
+    // on, and the page's own fast-path choice is all there is.
+    if (!isTauriRuntime()) return;
     let alive = true;
     loadPreferences().then(
       (p) => {
@@ -270,13 +274,6 @@ export function ThemeProvider({
         );
       },
     );
-    // Outside the desktop shell no IPC carries a settings change, and asking
-    // to hear one only raises a bridge error nobody can act on.
-    if (!isTauriRuntime()) {
-      return () => {
-        alive = false;
-      };
-    }
     const unlistenP = onPreferencesChange((key, value) => {
       if (
         key === "theme" &&
@@ -366,7 +363,8 @@ export function ThemeProvider({
   const setMode = useCallback((next: ThemePref) => {
     setModeState(next);
     writeFastMode(next);
-    void persistTheme(next);
+    // Outside the desktop shell the fast-path store above is the only one.
+    if (isTauriRuntime()) void persistTheme(next);
   }, []);
 
   const setThemeId = useCallback(

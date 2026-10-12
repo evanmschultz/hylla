@@ -1,11 +1,11 @@
 /**
  * One cosmos.gl renderer for both prototype tabs.
  *
- * cosmos.gl owns the camera, the force layout and, for the code graph, every
- * point and line. It draws no text, so a small graph ("boxes") is drawn as DOM
- * boxes and SVG lines placed over the canvas from cosmos.gl's own positions
- * each frame; a large graph ("dots") is drawn by cosmos.gl with a few names
- * placed over it.
+ * cosmos.gl owns the camera, the force layout and, in every Graph view, every
+ * point and line. It draws no text, so the board's Flow ("boxes") is drawn as
+ * DOM boxes and SVG lines placed over the canvas from cosmos.gl's own positions
+ * each frame; a Graph ("dots"), board or code, is drawn by cosmos.gl with a
+ * few names placed over it.
  */
 
 import {

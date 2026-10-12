@@ -8,7 +8,7 @@ import {
   type HyllaGraph,
 } from "@/features/graph/toGraphology";
 import type { GraphView, GraphViewEdge } from "@/lib/hylla/types";
-import type { BoardFile, BoardNode, CodeFile } from "./compact";
+import type { BoardFile, BoardNode, CodeFile, CodeOrigin } from "./compact";
 
 export interface LeftOut {
   reason: string;
@@ -26,6 +26,7 @@ export interface BoardData {
 
 export interface CodeData {
   graph: HyllaGraph;
+  origin: CodeOrigin;
   source: string;
   commit: string | null;
   area: ReadonlyMap<string, string>;
@@ -118,7 +119,8 @@ export async function loadCode(signal: AbortSignal): Promise<CodeData> {
         name,
         kind,
         has_children: hasChildren.has(i),
-        enriched: true,
+        // Neither origin summarises a node (see `CodeOrigin`).
+        enriched: false,
       })),
       file.edges.map(([s, t, r]) => {
         const rel = file.relations[r] ?? "related";
@@ -141,6 +143,7 @@ export async function loadCode(signal: AbortSignal): Promise<CodeData> {
   );
   return {
     graph,
+    origin: file.origin,
     source: file.source,
     commit: file.built_at_commit,
     area: new Map(file.nodes.map(([id, , , area]) => [id, area])),

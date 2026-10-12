@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { codeArea, codeKind, compactBoard, compactCode } from "./compact";
+import {
+  CODE_ORIGIN_LABEL,
+  codeArea,
+  codeKind,
+  compactBoard,
+  compactCode,
+} from "./compact";
 
 describe("compactCode", () => {
   const raw = {
@@ -47,6 +53,13 @@ describe("compactCode", () => {
       { reason: "an end is not code", nodes: 0, edges: 1 },
       { reason: "points at itself", nodes: 0, edges: 1 },
     ]);
+  });
+
+  it("says the graph is graphify's structure, never summarised", () => {
+    const out = compactCode(raw, "graph.json");
+    expect(out.origin).toBe("graphify");
+    expect(CODE_ORIGIN_LABEL[out.origin]).toBe("graphify structure");
+    expect(CODE_ORIGIN_LABEL["hylla-structural"]).toBe("structural only");
   });
 
   it("refuses a file without nodes and links", () => {

@@ -13,7 +13,21 @@ export type CodeNodeRow = [string, string, string, string, string];
 /** One code edge: `[from index, to index, relation index]`. `from` relies on `to`. */
 export type CodeEdgeRow = [number, number, number];
 
+/**
+ * Where the code graph came from. Neither carries a Hylla summary: graphify
+ * reads structure only, and a Hylla structural ingest embeds and summarises
+ * nothing (DL-320 item 4).
+ */
+export type CodeOrigin = "graphify" | "hylla-structural";
+
+/** The words the page shows for each origin. */
+export const CODE_ORIGIN_LABEL: Record<CodeOrigin, string> = {
+  graphify: "graphify structure",
+  "hylla-structural": "structural only",
+};
+
 export interface CodeFile {
+  origin: CodeOrigin;
   source: string;
   built_at_commit: string | null;
   nodes: CodeNodeRow[];
@@ -155,6 +169,7 @@ export function compactCode(raw: unknown, source: string): CodeFile {
   if (selfLoops > 0)
     left_out.push({ reason: "points at itself", nodes: 0, edges: selfLoops });
   return {
+    origin: "graphify",
     source,
     built_at_commit:
       typeof g.built_at_commit === "string" ? g.built_at_commit : null,

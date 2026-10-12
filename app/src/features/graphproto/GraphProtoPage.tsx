@@ -5,6 +5,7 @@
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
@@ -28,7 +29,7 @@ import {
   walkChain,
 } from "./chain";
 import { type Choice, useChoices } from "./choices";
-import type { BoardNode } from "./compact";
+import { type BoardNode, CODE_ORIGIN_LABEL } from "./compact";
 import { FLOW_ENGINES, type FlowResult, isolatedLabel } from "./flowLayout";
 import {
   BOX_H,
@@ -291,13 +292,29 @@ function BoardView({
       .length,
   }));
 
+  // Graph draws the board as the Code graph draws code; each section is one
+  // cluster, as each crate is there.
+  const sectionIndex = useMemo(() => {
+    const index = new Map<string, number>();
+    for (const id of data.sections.keys()) index.set(id, index.size);
+    return index;
+  }, [data]);
+  const cluster = useCallback(
+    (id: string) => {
+      const section = data.node.get(id)?.section;
+      return section == null ? undefined : sectionIndex.get(section);
+    },
+    [data, sectionIndex],
+  );
+
   return (
     <GraphStage
       what="Board"
       graph={data}
-      look="boxes"
+      look={mode === "graph" ? "dots" : "boxes"}
       mode={mode}
       flow={mode === "flow" ? flow : null}
+      cluster={cluster}
       colors={colors}
       face={face}
       levels={levels}
@@ -432,7 +449,12 @@ function CodeView({ data, colors }: { data: CodeData; colors: ProtoColors }) {
       cluster={cluster}
       choices={[]}
       onChoose={null}
-      toolbar={null}
+      toolbar={
+        // Says plainly that no node here carries a summary.
+        <Badge variant="outline" data-testid="gp-code-origin">
+          {CODE_ORIGIN_LABEL[data.origin]}
+        </Badge>
+      }
     />
   );
 }

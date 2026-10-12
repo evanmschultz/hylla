@@ -3,9 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buttonVariants } from "@/components/ui/button";
 import { COUNT_BUBBLE } from "@/components/ui/count-bubble";
-import { tabsTriggerClasses } from "@/components/ui/tabs";
-import { cn } from "@/lib/utils";
 import { NEW_DOT } from "@/components/ui/new-dot";
+import { tabsTriggerClasses } from "@/components/ui/tabs";
+import { toggleVariants } from "@/components/ui/toggle";
+import { TOGGLE_GROUP_ITEM_CLASSES } from "@/components/ui/toggle-group";
+import { cn } from "@/lib/utils";
 import { afterAll, describe, expect, it } from "vitest";
 import { newDotFill, readableAccent } from "../readableAccent";
 import type { ThemeColors } from "../types";
@@ -377,6 +379,64 @@ describe("shipped theme contrast", () => {
       r,
       `${edge} on strip ${strip} ${r.toFixed(2)}:1`,
     ).toBeGreaterThanOrEqual(3);
+  });
+
+  /**
+   * THE CHOSEN OPTION IN A TOGGLE GROUP (Board/Code, Light/Dark, Flow/Graph):
+   * its fill is the only thing that says which option is on, so it must stand
+   * out from an option that is off at 3:1 (WCAG 1.4.11), on every surface a
+   * group sits on, and its label must stay readable on that fill (1.4.3).
+   */
+  it.each(
+    cases,
+  )("$id: the chosen toggle-group option stands out at 3:1 and its label clears AA", ({
+    mode,
+    colors,
+  }) => {
+    const failures = (["default", "outline"] as const).flatMap((variant) => {
+      const classes = cn(
+        TOGGLE_GROUP_ITEM_CLASSES,
+        toggleVariants({ variant }),
+      ).split(/\s+/);
+      const off = resolveColours(classes, new Set(modeVariants(mode)), colors);
+      return (["rest", "hover"] as const).flatMap((state) => {
+        const on = resolveColours(
+          classes,
+          new Set([
+            ...modeVariants(mode),
+            "data-[state=on]",
+            ...(state === "hover" ? ["hover"] : []),
+          ]),
+          colors,
+        );
+        return SURFACES.flatMap((s) => {
+          const surface = colors[s];
+          if (!surface) return [];
+          const onFill =
+            on.bg === undefined ? surface : paint(on.bg, colors, surface);
+          const offFill =
+            off.bg === undefined ? surface : paint(off.bg, colors, surface);
+          // No label colour of its own: it inherits the page's text.
+          const label = paint(
+            on.text ?? { key: "foreground", alpha: 1 },
+            colors,
+            onFill,
+          );
+          const apart = contrast(onFill, offFill);
+          const read = contrast(label, onFill);
+          const at = `${variant} ${state} on ${s}`;
+          return [
+            ...(apart < NON_TEXT
+              ? [`${at}: on ${onFill} vs off ${offFill} ${apart.toFixed(2)}:1`]
+              : []),
+            ...(read < AA_BODY
+              ? [`${at}: label ${label} on ${onFill} ${read.toFixed(2)}:1`]
+              : []),
+          ];
+        });
+      });
+    });
+    expect(failures).toEqual([]);
   });
 
   /**
