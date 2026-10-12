@@ -19226,3 +19226,20 @@ workflow is made to wait on valv.
 Broken if: any other zip crate or feature is added for EPUB; an open question or draft is folded
 when a card opens; the left sidebar folds before the right; a limited ingest is unlabelled or a
 search on it does not say so; an ingest publishes without embeddings and no override was declared.
+
+## DL-626 · VALV ON THE PHONE, BIOMETRIC REVEAL, ONE AUDIT RECORD PER CALL (dev-ruled 2026-10-12, card e5735f9e; extends DL-624, narrows DL-349 item 4)
+
+1. **The phone can do everything "Valv (Vault)" allows on the desktop**, including creating a new
+   key after a leak, behind Face ID plus the person's Hylla identity ("if you have the face and the
+   hylla id, you can do it!"). Securing the phone is the user's job, as for banking apps; the docs say
+   so. DL-349 item 4's "no provider key crosses the link" covers the hidden API-key chat only, never
+   the user's own vault actions over the encrypted link.
+2. **Seeing an unredacted value takes biometrics** (Touch ID on Mac, Face ID on iPhone and iPad) in
+   Hylla's own window; there is no typed "sudo" key. The passphrase stands in only until Hylla is
+   signed. MVP supports devices with biometrics only. An AI that controls the computer is listed as
+   a known weakness in the docs, with a CONTRIBUTING ask for hardening help.
+3. **Valv captures each model call and Hylla stores it**, one record per call in Hylla's audit.
+
+Broken if: a vault action possible on the desktop is refused on the phone with Face ID; a value is
+revealed without biometrics (or, before signing, the passphrase); a model call has no audit record or
+two.
