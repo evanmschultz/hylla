@@ -19138,3 +19138,108 @@ traffic; a security check sends data to a hosted service; MVP ships without valv
 
 Broken if: an agent or person can read a secret valv holds; a call carries a valv secret without
 passing through valv; valv runs as its own process.
+
+## DL-623 · EPUB VIA A ZIP CRATE; HYLLA'S OWN MODEL-ROUTING CHANNEL; ASD-STE100 AS OUR DEFAULT STYLE; SEARCH WARNS AND FALLS BACK (dev-ruled 2026-10-12, card 0ed8797b)
+
+1. **EPUB ingests at MVP through a zip-reading crate** ("a zip dep is expected and needed … we NEED
+   stable, an active community"). The crate and its pin are a separate approval on the same card
+   (DL-382); the reader refuses, loudly and before any write, encrypted entries, compression other
+   than stored or deflate, unsafe paths, duplicate or overlapping entries, and entries over the
+   user's declared size.
+2. **Hylla builds its own model-routing channel**, modelled on github.com/lidge-jun/opencodex: a
+   prefix on the harness call plus suffixes for tools, so users switch fast or give agents the model
+   and harness they want, including a ChatGPT sign-in route. **Users follow each endpoint's terms
+   themselves**, and the docs and README say so plainly. The channel is general, beyond OpenAI and
+   Anthropic; the MVP harness stays Claude Code only (DL-417).
+3. **ASD-STE100 (Simplified Technical English) is our default style**: for contributors, Hylla's
+   default ingestion prompts, contributor workflow prompts, and our docs as believed best practice.
+   Users may change or remove it in their own prompts. **Hylla never overrides a user's CLAUDE.md,
+   AGENTS.md or agent files.**
+4. **A failed embedding fails loudly where it happens: at ingest** (cards, comments, artifacts), and
+   the user, Hylla and its agents are told. **Search keeps working** on whatever succeeded (keyword
+   matches and embeddings that did succeed) and warns plainly about what it cannot cover; it never
+   refuses for that reason. The only limits on search come from the user's own choices. Whether a
+   user's override may publish an ingest without embeddings (against DL-161) is asked separately on
+   the same card, item 8.
+5. Text size needed nothing new: DL-598 and DL-609 settle it, and it is shipped.
+
+Broken if: an EPUB entry the reader should refuse is ingested; the routing channel hardcodes a
+provider or omits the terms notice; a shipped default prompt or Hylla itself rewrites a user's
+CLAUDE.md, AGENTS.md or agent files; a search returns nothing, or an error, because embedding the
+query failed while keyword results exist; a failed embedding at ingest is silent.
+
+## DL-624 · VALV, IN THE DEVELOPER'S WORDS: THE ONLY KEY HOLDER, ONE COPY PER KEY, REDACT BY DEFAULT, NOT A NETWORK GATE (dev-ruled 2026-10-12, card 003ef3d1; extends DL-621 and DL-622, narrows DL-621 item 4)
+
+1. **Valv is a crate in Hylla**, in its own repository only so others can use and harden it. A
+   separate process comes only if evidence after MVP warrants it (DL-622 item 2 stands).
+2. **Valv is the only holder of keys.** A user may export a key, but valv refuses first with an
+   error and a warning, and the user decides. Hylla's settings label it **"Valv (Vault)"**.
+3. **Each key and its identity is stored once.** A project, level, space, agent or applet holds
+   pointers to it, so a rotated key updates everywhere at once. Several stored keys may map to the
+   same name a project expects (e.g. three OpenRouter keys, each able to become
+   `OPENROUTER_API_KEY`); a mapping changes only with the user seeing it and explicitly approving it.
+   **Agents see only a key's name and description**, never its value.
+4. **Valv is not a network or tool gate** (narrows DL-621 item 4, "blocks certain agent commands"):
+   agents keep the internet, search and their tools. It stops only tool calls that could harm the
+   user's system ("we just prevent tool calls that can fuck the usr's system") and anything that
+   could expose a secret it holds. At MVP its focus is the secrets it holds:
+   it redacts them from outgoing calls and stops agents reading them; because it sees all traffic,
+   it hands the consuming app what it needs to audit agents. Valv's docs and CONTRIBUTING ask
+   whether it should guard more.
+5. **Redact by default, warn loudly**: known keys and the user's personal data are redacted from
+   outgoing calls and the message still goes; things that look like real keys (never declared test
+   fakes) fail loudly by default. All of it is configurable by the consuming app and documented in
+   valv's docs for every consumer.
+6. **Strict by default, configurable**, including the user's own terminals; the deliberate step to
+   see a redacted value is asked on card "Q: valv — 3 last yeses".
+7. **Short-lived per-task keys are later**, not MVP.
+8. **Valv is MVP for the product; our own development of Hylla keeps today's setup until valv is
+   built.** Until then DL-206 item 4 (keys reach a spawned agent through its environment) stands;
+   once valv ships, a held key reaches only the outgoing call, through valv, and DL-206 item 4
+   applies only to keys valv does not hold.
+9. **Remote Control is off on the developer's machine** at his request; valv's passing traffic
+   through without disabling it is research, not ruled.
+
+Broken if: a key valv holds is stored twice; an agent sees a key's value; a mapping changes without
+the user's approval; valv blocks a network call or tool that neither reaches a held secret nor could
+harm the user's system; a held key or
+known personal data leaves unredacted by default; an export happens without the warning; our dev
+workflow is made to wait on valv.
+
+## DL-625 · SCOPE PICKS: ZIP 9.0.2 WITH ZLIB-RS, OPEN QUESTIONS NEVER FOLD, RIGHT SIDEBAR FOLDS FIRST, A DECLARED LIMITED INGEST, SEPARATE PHONE BANNERS (dev-ruled 2026-10-12, card 0ed8797b "A" = all recommendations; amends DL-161)
+
+1. **EPUB's zip crate is `zip` =9.0.2**, `default-features = false`, feature `deflate-flate2-zlib-rs`
+   (pure-Rust zlib-rs; png and tiff share it), added on or after 2026-10-14T23:49Z once 72 hours old,
+   after re-checking yank, RustSec and GHSA. If 9.0.2 is yanked, `=9.0.1`. This is the DL-382
+   approval for that one dependency.
+2. **When a card opens** (DL-613), an open question or the person's unsent draft stays open, never
+   folded.
+3. **When the window is too narrow for both sidebars, the right sidebar folds first**; the left is
+   navigation.
+4. **A user may override a failed embedding and publish an ingest without full embeddings, as a
+   declared, loud choice** (DL-623 item 4): that ingest is labelled limited, every search on it says
+   so, and nothing about it is silent. This amends DL-161 and HYLLA §1 "an ingest with eligible
+   content never publishes vector-less" for exactly this override; without it, DL-161 stands.
+5. **The phone's link banner and its notifications-off banner stay separate**; they mean different
+   things and only one can be dismissed.
+
+Broken if: any other zip crate or feature is added for EPUB; an open question or draft is folded
+when a card opens; the left sidebar folds before the right; a limited ingest is unlabelled or a
+search on it does not say so; an ingest publishes without embeddings and no override was declared.
+
+## DL-626 · VALV ON THE PHONE, BIOMETRIC REVEAL, ONE AUDIT RECORD PER CALL (dev-ruled 2026-10-12, card e5735f9e; extends DL-624, narrows DL-349 item 4)
+
+1. **The phone can do everything "Valv (Vault)" allows on the desktop**, including creating a new
+   key after a leak, behind Face ID plus the person's Hylla identity ("if you have the face and the
+   hylla id, you can do it!"). Securing the phone is the user's job, as for banking apps; the docs say
+   so. DL-349 item 4's "no provider key crosses the link" covers the hidden API-key chat only, never
+   the user's own vault actions over the encrypted link.
+2. **Seeing an unredacted value takes biometrics** (Touch ID on Mac, Face ID on iPhone and iPad) in
+   Hylla's own window; there is no typed "sudo" key. The passphrase stands in only until Hylla is
+   signed. MVP supports devices with biometrics only. An AI that controls the computer is listed as
+   a known weakness in the docs, with a CONTRIBUTING ask for hardening help.
+3. **Valv captures each model call and Hylla stores it**, one record per call in Hylla's audit.
+
+Broken if: a vault action possible on the desktop is refused on the phone with Face ID; a value is
+revealed without biometrics (or, before signing, the passphrase); a model call has no audit record or
+two.

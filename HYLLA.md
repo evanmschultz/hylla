@@ -249,7 +249,8 @@ its subsystem.**
   declare provider, model, dimension, guards and fallback; Hylla chooses NONE. A missing declaration
   on an embedding-enabled ingest is rejected before publication; oversized units split (DL-320 item
   2); code embeds by declared mode and the language's declared unit rule (DL-328, DL-348 item 6); an
-  ingest with eligible content never publishes vector-less.
+  ingest with eligible content never publishes vector-less, unless the user declares a loud override
+  that publishes it labelled limited (DL-625 item 4).
   - **VERIFY BY READING ROWS**, never a success report, never `sqlite3` `count(*)` on
     `node_embeddings` (DL-192, §11).
   - **WHEN EMBEDDINGS FAIL, THEY FAIL LOUDLY AND THE PROCESS STOPS** (dev-ruled 2026-09-10). A hang
