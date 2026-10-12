@@ -9,6 +9,7 @@ CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 import atexit
 import contextlib
 import fcntl
+import io
 import json
 import os
 import re
@@ -914,16 +915,31 @@ class FakeXcode:
     """simctl, xcode-select, lsappinfo and open for sim_run. The viewer it "opens" is a real
     `sleep`, so `lanetest.record` can read its identity and `release` has a process to stop."""
 
-    def __init__(self, dev, running=()):
+    def __init__(self, dev, running=(), devices=()):
         self.dev, self.hub, self.calls, self.started = dev, list(running), [], []
+        # udid -> {name, udid, state}: what `simctl list devices --json` reports.
+        self.devices = {d["udid"]: dict(d) for d in devices}
 
     def __call__(self, argv):
         self.calls.append(list(argv))
         if argv == ["xcode-select", "-p"]:
             return (0, self.dev + "\n", "")
         if argv[:3] == ["xcrun", "simctl", "create"]:
-            return (0, "UDID-SIM\n", "")
-        if argv[:3] in (["xcrun", "simctl", "boot"], ["xcrun", "simctl", "install"]):
+            udid = f"UDID-SIM-{len(self.devices) + 1}"
+            self.devices[udid] = {"name": argv[3], "udid": udid, "state": "Shutdown"}
+            return (0, udid + "\n", "")
+        if argv[:3] == ["xcrun", "simctl", "boot"]:
+            self.devices[argv[3]]["state"] = "Booted"
+            return (0, "", "")
+        if argv[:3] == ["xcrun", "simctl", "shutdown"]:
+            if argv[3] in self.devices:
+                self.devices[argv[3]]["state"] = "Shutdown"
+            return (0, "", "")
+        if argv[:3] == ["xcrun", "simctl", "delete"]:
+            return (0, "", "") if self.devices.pop(argv[3], None) else (1, "", "no such device")
+        if argv[:4] == ["xcrun", "simctl", "list", "devices"]:
+            return (0, json.dumps({"devices": {"rt": list(self.devices.values())}}), "")
+        if argv[:3] == ["xcrun", "simctl", "install"]:
             return (0, "", "")
         if argv[:3] == ["xcrun", "simctl", "launch"]:
             return (0, "io.t.app: 4242\n", "")
@@ -977,10 +993,142 @@ def fake_xcode_root(name):
     return dev, root
 
 
-def run_sim(job, root, fake, show):
+IDLE = lambda: (0.0, 0.0, 0.0)  # noqa: E731 - a host load these cases never wait on
+
+
+def run_sim(job, root, fake, show, load=IDLE, wait_s=5.0, poll_s=0.05):
     return lanes.sim_run(job, "/x/App.app", "io.t.app", "iPhone 17", "rt", 300, root=root,
                          runner=fake, show=show, watch_s=0, focus_runner=fake,
-                         sleep=lambda s: None)
+                         sleep=lambda s: None, load=load, boot_wait_s=wait_s,
+                         boot_poll_s=poll_s)
+
+
+def creates(fake):
+    return [c for c in fake.calls if c[:3] == ["xcrun", "simctl", "create"]]
+
+
+def sim_boot_waits_for_the_one_machine_slot():
+    """Two lane simulators booting at once took the load to ~700: a boot waits, bounded and
+    reported, while another job holds the machine's one boot slot, and refuses when the wait runs
+    out, having created nothing."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    dev, root = fake_xcode_root("simslot")
+    fake = FakeXcode(dev)
+    lock = os.path.join(root, lanes.SIM_BOOT_LOCK)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import fcntl,sys,time\nf=open(sys.argv[1],'a')\n"
+         "fcntl.flock(f,fcntl.LOCK_EX)\nf.write('pid 1 job other\\n');f.flush()\nprint('held',"
+         "flush=True)\ntime.sleep(300)\n", lock], stdout=subprocess.PIPE, text=True)
+    try:
+        if holder.stdout.readline().strip() != "held":
+            fail("control: the holder never took the boot slot")
+            return
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                run_sim("slotted", root, fake, show=False, wait_s=0.5)
+                fail("a boot went ahead while another job held the machine's one boot slot")
+            except lanes.LaneError as e:
+                if "boot slot" not in str(e) or "0.5" not in str(e):
+                    fail(f"the refusal does not name the slot and the bounded wait: {e}")
+        if creates(fake):
+            fail(f"a refused boot still created a simulator: {creates(fake)}")
+        if "waiting" not in out.getvalue():
+            fail(f"the wait was not reported: {out.getvalue()!r}")
+    finally:
+        holder.kill()
+        holder.wait()
+    try:
+        run_sim("slotted", root, fake, show=False, wait_s=5)
+    except lanes.LaneError as e:
+        fail(f"the boot did not go ahead once the slot was free: {e}")
+    if len(creates(fake)) != 1:
+        fail(f"the freed boot created {len(creates(fake))} simulators, not one")
+    with contextlib.suppress(Exception):
+        lanetest.release("slotted", root, sim_runner=fake, lsof=unheld)
+
+
+def sim_boot_waits_for_the_load_limit():
+    """A boot starts only under the declared 1-minute load limit: it waits while the load is over
+    it and boots once it drops, and refuses after a bounded wait while it stays over."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    limit = lanes.sim_boot_load_limit()
+    if limit != lanes.LOAD_PER_CORE * (os.cpu_count() or 1):
+        fail(f"the boot limit {limit} is not {lanes.LOAD_PER_CORE} per core")
+    dev, root = fake_xcode_root("simload")
+    fake = FakeXcode(dev)
+    high = lambda: (limit + 1.0, 0.0, 0.0)  # noqa: E731
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            run_sim("loaded", root, fake, show=False, load=high, wait_s=0.3)
+            fail("a boot went ahead over the load limit")
+        except lanes.LaneError as e:
+            if str(limit) not in str(e) and f"{limit:g}" not in str(e):
+                fail(f"the load refusal does not name the limit {limit}: {e}")
+    if creates(fake):
+        fail(f"a boot refused for load still created a simulator: {creates(fake)}")
+    if "load" not in out.getvalue():
+        fail(f"the load wait was not reported: {out.getvalue()!r}")
+    # The rule is UNDER the limit: a load exactly at it still waits, and the bounded wait refuses.
+    at = lambda: (float(limit), 0.0, 0.0)  # noqa: E731
+    with contextlib.redirect_stdout(io.StringIO()):
+        try:
+            run_sim("loaded", root, fake, show=False, load=at, wait_s=0.3)
+            fail("a boot went ahead with the load exactly at the limit")
+        except lanes.LaneError as e:
+            if "at or over the limit" not in str(e):
+                fail(f"the at-limit refusal is not the load refusal: {e}")
+    if creates(fake):
+        fail(f"a boot refused at the load limit still created a simulator: {creates(fake)}")
+    readings = iter([limit + 5.0, limit + 1.0, limit - 1.0])
+    falling = lambda: (next(readings, limit - 1.0), 0.0, 0.0)  # noqa: E731
+    try:
+        run_sim("loaded", root, fake, show=False, load=falling, wait_s=5)
+    except lanes.LaneError as e:
+        fail(f"the boot did not go ahead once the load dropped: {e}")
+    if next(readings, None) is not None:
+        fail("the boot went ahead before the load dropped under the limit")
+    with contextlib.suppress(Exception):
+        lanetest.release("loaded", root, sim_runner=fake, lsof=unheld)
+
+
+def sim_second_boot_for_a_job_is_refused_and_release_deletes_it():
+    """One booted simulator per job: a second `sim` for the same job is refused while the first is
+    booted, and `release` deletes it, after which the job may boot again."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    dev, root = fake_xcode_root("simonce")
+    fake = FakeXcode(dev)
+    udid = run_sim("once", root, fake, show=False)[0]
+    try:
+        run_sim("once", root, fake, show=False)
+        fail("a second simulator booted for a job that has one booted")
+    except lanes.LaneError as e:
+        if "release" not in str(e) or udid not in str(e):
+            fail(f"the refusal does not name the booted device and `release`: {e}")
+    if len(creates(fake)) != 1:
+        fail(f"the refused second boot created a simulator: {creates(fake)}")
+    other = run_sim("other", root, fake, show=False)[0]
+    if other == udid:
+        fail("control: another job's simulator reused the first job's udid")
+    rep = lanetest.release("once", root, sim_runner=fake, lsof=unheld)
+    if udid in fake.devices or not any(udid in s for s in rep["sims"]):
+        fail(f"release did not delete the job's simulator: {rep} {fake.devices}")
+    if other not in fake.devices:
+        fail("release of one job deleted another job's simulator")
+    try:
+        run_sim("once", root, fake, show=False)
+    except lanes.LaneError as e:
+        fail(f"a job could not boot again after release: {e}")
+    for job in ("once", "other"):
+        with contextlib.suppress(Exception):
+            lanetest.release(job, root, sim_runner=fake, lsof=unheld)
 
 
 def pid_alive(pid):
@@ -1007,7 +1155,9 @@ def sim_viewer_is_opt_in_reused_and_closed():
             fail(f"control: the fake front failed the watch: {verdict}")
 
         _, _, _, _, first = run_sim("shown", root, fake, show=True)
-        _, _, _, _, second = run_sim("shown", root, fake, show=True)
+        # Another job: one job boots one simulator at a time
+        # (`sim_second_boot_for_a_job_is_refused_and_release_deletes_it`).
+        _, _, _, _, second = run_sim("shown-again", root, fake, show=True)
         opens = fake.opens()
         if len(opens) != 1:
             fail(f"two --show runs opened {len(opens)} viewers (the pile-up): {opens}")
@@ -1039,7 +1189,7 @@ def sim_viewer_is_opt_in_reused_and_closed():
             theirs.wait()
     finally:
         fake.stop()
-        for job in ("headless", "shown", "reuser"):
+        for job in ("headless", "shown", "shown-again", "reuser"):
             with contextlib.suppress(Exception):
                 lanetest.release(job, root, sim_runner=sims, lsof=unheld)
 
@@ -2341,6 +2491,8 @@ def main():
                  app_launch_gets_a_lane_home, app_launch_parks_its_window,
                  app_launch_without_a_hook_starts_no_watcher,
                  sim_viewer_is_opt_in_reused_and_closed,
+                 sim_boot_waits_for_the_one_machine_slot, sim_boot_waits_for_the_load_limit,
+                 sim_second_boot_for_a_job_is_refused_and_release_deletes_it,
                  warm_lane_runs_its_own_code, stale_seed_refreshes_itself,
                  merge_into_a_lane_reseeds_it_by_itself,
                  after_merge_refreshes_a_stale_seed_then_reseeds,
