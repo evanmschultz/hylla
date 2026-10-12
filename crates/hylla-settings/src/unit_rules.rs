@@ -1502,6 +1502,30 @@ mod tests {
         }
     }
 
+    /// A language whose file embeds its own bytes declares no other unit: every
+    /// unit sits inside the file, so its bytes would be embedded a second time.
+    #[test]
+    fn no_shipped_language_embeds_its_file_and_a_unit_inside_it() {
+        let file = hylla_model::node::SOURCE_FILE_KIND;
+        let mut doubled = Vec::new();
+        for declared in seed_rules().expect("seed parses") {
+            let rules = &declared.rules;
+            if rules.classify(file) != Ok(UnitClass::Unit) {
+                continue;
+            }
+            doubled.extend(
+                rules
+                    .iter()
+                    .filter(|(kind, class)| *kind != file && *class == UnitClass::Unit)
+                    .map(|(kind, _)| format!("{}/{kind}", rules.language())),
+            );
+        }
+        assert!(
+            doubled.is_empty(),
+            "these units sit inside a file that embeds its own bytes: {doubled:?}"
+        );
+    }
+
     /// The grammar-free fallback language is declared, so a repo's non-code
     /// files classify instead of failing the whole frontier.
     #[tokio::test]
