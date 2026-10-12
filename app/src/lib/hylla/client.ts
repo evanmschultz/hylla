@@ -1000,7 +1000,7 @@ export interface HyllaClient {
   /** Shows or hides the Archived lane. */
   boardArchivedLaneSet(shown: boolean): Promise<{ shown: boolean }>;
   /**
-   * Takes a session off the board's list, answering its name (HTTP 400 a
+   * Takes a session off the board's list, answering its name (HTTP 404 a
    * name no session has).
    */
   boardSessionRemove(name: string): Promise<{ name: string }>;

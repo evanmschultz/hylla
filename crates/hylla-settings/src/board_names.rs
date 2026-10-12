@@ -549,7 +549,8 @@ mod tests {
     /// A name writes under one id: a bound session's, through any alias of
     /// it, or one kept for a writer that never bound; a writer that later
     /// binds keeps the id it wrote under. Removing a name frees it: the next
-    /// writer or session under it gets a new id. A row bound before the time
+    /// writer or session under it gets a new id, even one that wrote before
+    /// it bound. A row bound before the time
     /// was kept reads with its bind as its last connection.
     #[tokio::test]
     async fn a_name_writes_under_one_id_until_it_is_removed() {
@@ -618,6 +619,18 @@ mod tests {
         assert!(
             matches!(e, SettingsError::InvalidBoardNames { .. }),
             "{e:?}"
+        );
+
+        db.board_identity_remove("builder")
+            .await
+            .expect("remove a name that wrote before it bound");
+        assert_eq!(
+            db.board_identity_bind("builder", "u-builder-next")
+                .await
+                .expect("bind again")
+                .uuid,
+            "u-builder-next",
+            "a removed name that once wrote unbound moves to a new id"
         );
 
         db.setting_set(
