@@ -19289,3 +19289,22 @@ outgrew it.
 
 Broken if: a lane's report has no graphify consumer list; a consumer of changed code breaks with no
 test or check having covered it; a bounded payload has no size test.
+
+## DL-629 · SLOT ANCHORS BECOME FIELDS OF THEIR DECLARATION; THE INGEST MODEL IS REVIEWED WITH THE DEVELOPER ON MEASURED DATA FIRST (dev-ruled 2026-10-12, card 1cb17206; carries out DL-498 item 4)
+
+The Hylla self-ingest made 1.66 M nodes. The orchestrator's audit (card 83a8fde5, findings, not
+measurements) put about 47% of them in slot-anchor bookkeeping rows and about 27% in interstitial
+pieces. The developer answered option a, "but we reconvene. We look at it in depth and discuss and
+plan, because I feel a lot of estrenueous, even more than you are letting on. So a, but we talk
+again with more data!"
+
+1. **Direction:** slot anchors stop being separate corpus rows and become indexed fields of their
+   declaration, as DL-498 item 4 allows. Both DL-217 ids stay. Rename tracking stays.
+2. **No ingest-model change lands before a review with the developer.** The orchestrator first
+   brings measured data from a clean self-ingest (no `docs/evidence`, `src-tauri` included): nodes
+   by kind and by level, rows per declaration, and the row and time cost of each kind, including
+   interstitial pieces and statement-level nodes. Then the two plan it together.
+3. Interstitial pieces keep DL-351 item 4's shape until that review.
+
+Broken if: an anchor or interstitial change merges before the review; the review is held on
+estimates instead of a measured clean ingest.
