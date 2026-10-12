@@ -14,7 +14,7 @@ Several `--md` files are served as SEPARATE graphs. The page shows one, or
 links. `--md Label=PATH` names a file on the page; a bare PATH is named after
 its file.
 
-Run:  python3 -B server.py --md <PLANNING.md> [--md <BOARD-QUESTIONS.md>] [--port 8765] [--lan]
+Run:  python3 -B server.py --md <PLANNING.md> [--md <another md>] [--port 8765] [--lan]
 It listens on 127.0.0.1 only. With --lan it also listens on the Mac's LAN
 address, prints the URLs with a random token on one line, and refuses (403)
 every request, on either address, that does not carry that token. The page

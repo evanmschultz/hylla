@@ -39,6 +39,16 @@ export interface Draft {
 
 export const EMPTY_DRAFT: Draft = { text: "", picture: null, build: null };
 
+/**
+ * What stays in the box once a comment is written: whatever was typed or held
+ * while it was sending. Only the words that went out leave; the box stays
+ * editable during a send, and anything newer is unsent work.
+ */
+export function afterSend(now: Draft, sent: { text: string; picture: HeldPicture | null }): Partial<Draft> {
+  const text = now.text.startsWith(sent.text) ? now.text.slice(sent.text.length).trimStart() : now.text;
+  return { text, picture: now.picture === sent.picture ? null : now.picture };
+}
+
 export interface NodeBoxProps {
   node: PlanNode;
   mode: BoxMode;
@@ -63,7 +73,8 @@ export interface NodeBoxProps {
   onClose: () => void;
   /** This node's unsent words. */
   draft: Draft;
-  onDraft: (change: Partial<Draft>) => void;
+  /** A change to this node's draft; a function gets the draft as it is when the change lands. */
+  onDraft: (change: Partial<Draft> | ((now: Draft) => Partial<Draft>)) => void;
   /** What this node waits on (blocked by) and what waits on it; null when the file has no waits. */
   waits: { on: string[]; by: string[] } | null;
   /** "This should be in Hylla" for this item. */
@@ -314,7 +325,9 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
             busy={busy}
             onWrite={props.onBuild}
             note={props.draft.build}
-            onNote={(build) => props.onDraft({ build })}
+            onNote={(change) =>
+              props.onDraft(typeof change === "function" ? (now) => ({ build: change(now.build) }) : { build: change })
+            }
           />
         </div>
         <NavButtons nav={props.nav} about={about} />
@@ -567,6 +580,7 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
           // Two submits in one tick (a fast double click) see the same state; the ref sees the first.
           if (cannotAdd || sendingRef.current) return;
           sendingRef.current = true;
+          const sent = { text: draft, picture };
           void (async () => {
             try {
               let text = draft.trim();
@@ -576,7 +590,7 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
                 text = `${text}${text ? "\n" : ""}![Screenshot](${path})`;
               }
               // `props` is this submit's: the node it was typed for, even if another is open by now.
-              if (await props.onComment(text)) props.onDraft({ text: "", picture: null });
+              if (await props.onComment(text)) props.onDraft((now) => afterSend(now, sent));
             } finally {
               sendingRef.current = false;
             }

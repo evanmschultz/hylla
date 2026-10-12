@@ -4,7 +4,7 @@
  * linked to the item or naming the option (server.py, /api/build).
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -19,16 +19,14 @@ export interface IntoHyllaProps {
   compact?: boolean;
   /**
    * The note kept by the caller (null: the form is closed), so it outlives
-   * this button being drawn again elsewhere. Left out, the form keeps its own.
+   * this button being drawn again elsewhere or folded away with its panel.
    */
-  note?: string | null;
-  onNote?: (note: string | null) => void;
+  note: string | null;
+  /** A new note, or a function of the note as kept when the change lands. */
+  onNote: (change: string | null | ((now: string | null) => string | null)) => void;
 }
 
-export function IntoHylla({ about, busy, onWrite, compact = false, ...kept }: IntoHyllaProps): React.ReactElement {
-  const [ownNote, setOwnNote] = useState<string | null>(null);
-  const held = kept.onNote ? (kept.note ?? null) : ownNote;
-  const setHeld = kept.onNote ?? setOwnNote;
+export function IntoHylla({ about, busy, onWrite, compact = false, note: held, onNote: setHeld }: IntoHyllaProps): React.ReactElement {
   const open = held !== null;
   const note = held ?? "";
   const noteId = useId();
@@ -74,16 +72,22 @@ export function IntoHylla({ about, busy, onWrite, compact = false, ...kept }: In
       onSubmit={(e) => {
         e.preventDefault();
         if (busy) return;
-        void onWrite(note).then((ok) => {
-          if (ok) close();
+        const sent = note;
+        void onWrite(sent).then((ok) => {
+          if (!ok) return;
+          // Words typed while the line was being written were not in it: they
+          // stay, unsent. Read from the kept note as it is now, not this render's.
+          setHeld((now) => {
+            const n = now ?? "";
+            const rest = n.startsWith(sent) ? n.slice(sent.length).trimStart() : n;
+            return rest === "" ? null : rest;
+          });
+          window.requestAnimationFrame(() => buttonRef.current?.focus());
         });
       }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          close();
-        }
-      }}
+      // No Esc here: in the note, Esc does nothing, as in the comment box; on the
+      // form's buttons it steps back like anywhere else. Only Cancel throws the
+      // note away, so a stray Esc never loses typed words.
     >
       <label htmlFor={noteId} className="text-xs font-medium">
         This should be in Hylla: {about}. What, or why? (optional)

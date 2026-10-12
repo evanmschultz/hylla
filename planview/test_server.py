@@ -1,9 +1,11 @@
 """Write-path tests for server.py. Standard library only.
 
-Run:  python3 -B test_server.py <a COPY of PLANNING.md> [<a COPY of BOARD-QUESTIONS.md>]
-Every write goes to those copies. Never point it at the live files. The board
-copy must sit beside a plan copy named PLANNING.md, so its Touches plan links
-resolve to the copy.
+Run:  python3 -B test_server.py <a COPY of PLANNING.md> [<a COPY of a second md>]
+      python3 -B test_server.py --fresh <a new scratch folder>
+Every write goes to those copies. Never point it at the live file. A second
+md copy (two files, two graphs) must sit beside a plan copy named
+PLANNING.md, so its Touches plan links resolve to the copy, and beside a
+copy of every other file its Touches lines name, or its check fails.
 """
 
 from __future__ import annotations
@@ -52,21 +54,21 @@ def live_root() -> Path:
 
 LIVE_DIR = live_root()
 LIVE = (LIVE_DIR / "PLANNING.md").resolve()
-LIVE_BOARD = (LIVE_DIR / "BOARD-QUESTIONS.md").resolve()
 
 
-def main(path: str, board: str | None = None) -> int:
+def main(path: str, board: str | None = None, live_copy: bool = False) -> int:
     md = Path(path).resolve()
     if md == LIVE:
         fail("refusing to write test text into the live PLANNING.md")
+    if live_copy:
+        test_live_counts(md)
     board_md = Path(board).resolve() if board else None
     if board_md is not None:
-        if board_md == LIVE_BOARD:
-            fail("refusing to write test text into the live BOARD-QUESTIONS.md")
+        if board_md.parent == LIVE_DIR:
+            fail(f"refusing to write test text into the live {board_md.name}")
         if board_md.parent != md.parent or md.name != "PLANNING.md":
-            fail("the board copy must sit beside a plan copy named PLANNING.md")
-        # Before the plan tests write into the plan copy: the board's links are checked against it as it is.
-        test_live_counts(md, board_md)
+            fail("the second md copy must sit beside a plan copy named PLANNING.md")
+        # Before the plan tests write into the plan copy: the second md's links are checked against it as it is.
         test_sources(md, board_md)
     store = server.Store(md)
 
@@ -717,18 +719,17 @@ def test_needs_you_rule() -> None:
     print("PASS Needs-you badge: marked or its own line, and still open; a Rec that only mentions it marks nothing")
 
 
-def test_live_counts(plan: Path, board: Path) -> None:
-    """On the fresh copies of the live files: every decision has an Unblocks line, and the badges add up to the plan's own count."""
-    for md in (plan, board):
-        text = md.read_text()
-        n = check(parse(text), text, md.parent)["counts"]["decisions_without_unblocks"]
-        if n != 0:
-            fail(f"{md.name}: {n} decisions have no Unblocks line")
-    nodes = server.build(plan.read_text(), plan.parent)["nodes"]
-    badges = sum(1 for x in nodes if x["needsYou"])
-    if "**37 Needs-you lines are still open.**" in board.read_text() and badges != 37:
-        fail(f"the plan shows {badges} Needs-you badges; the board file says 37 are open")
-    print(f"PASS live copies: every decision has an Unblocks line; {badges} Needs-you badges, as the board file says")
+def test_live_counts(plan: Path) -> None:
+    """On a fresh copy of the live plan: it passes its check and every decision has an Unblocks line."""
+    text = plan.read_text()
+    result = check(parse(text), text, plan.parent)
+    if not result["ok"]:
+        fail(f"the fresh copy fails its check: {result['problems'][:3]}")
+    n = result["counts"]["decisions_without_unblocks"]
+    if n != 0:
+        fail(f"{plan.name}: {n} decisions have no Unblocks line")
+    badges = sum(1 for x in server.build(text, plan.parent)["nodes"] if x["needsYou"])
+    print(f"PASS live copy: passes its check, every decision has an Unblocks line ({badges} Needs-you badges)")
 
 
 def test_pictures(md: Path) -> None:
@@ -810,34 +811,32 @@ def test_pictures(md: Path) -> None:
         httpd.server_close()
 
 
-def fresh_copies(folder: str) -> tuple[str, str]:
-    """`--fresh DIR`: copies the live PLANNING.md and BOARD-QUESTIONS.md into a new, empty DIR and tests those.
+def fresh_copies(folder: str) -> str:
+    """`--fresh DIR`: copies the live PLANNING.md into a new, empty DIR and tests that copy.
 
-    Every other file the board's Touches lines name is copied too (read, never
+    Every other file the plan's Touches lines name is copied too (read, never
     written), because the checker resolves those links against the folder.
     """
     import shutil
 
     d = Path(folder).resolve()
-    if d in (LIVE.parent, LIVE_BOARD.parent):
+    if d == LIVE_DIR:
         fail("--fresh needs a scratch folder, never the live one")
     d.mkdir(parents=True, exist_ok=False)
     plan = d / "PLANNING.md"
-    board = d / "BOARD-QUESTIONS.md"
     shutil.copyfile(LIVE, plan)
-    shutil.copyfile(LIVE_BOARD, board)
-    named = {t["file"] for n in parse(board.read_text())["nodes"].values() for t in n.touches}
-    for name in sorted(named - {plan.name, board.name}):
+    named = {t["file"] for n in parse(plan.read_text())["nodes"].values() for t in n.touches}
+    for name in sorted(named - {plan.name}):
         src = LIVE_DIR / name
         if Path(name).name != name or not src.is_file():
-            fail(f"the board names {name!r}, which is not a file beside the live board")
+            fail(f"the plan names {name!r}, which is not a file beside the live plan")
         shutil.copyfile(src, d / name)
-    return str(plan), str(board)
+    return str(plan)
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--fresh":
-        sys.exit(main(*fresh_copies(sys.argv[2])))
+        sys.exit(main(fresh_copies(sys.argv[2]), live_copy=True))
     if len(sys.argv) not in (2, 3):
         print(__doc__)
         sys.exit(2)

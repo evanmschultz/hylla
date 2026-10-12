@@ -256,15 +256,30 @@ export function App(): React.ReactElement {
   const [picture, setPicture] = useState<{ url: string; label: string } | null>(null);
   /** Each node's unsent words, by node id: they stay with their node through a switch, a resize or a pin. */
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
-  const editDraft = useCallback((id: string, change: Partial<Draft>) => {
+  const editDraft = useCallback((id: string, change: Partial<Draft> | ((now: Draft) => Partial<Draft>)) => {
     setDrafts((m) => {
-      const d = { ...(m.get(id) ?? EMPTY_DRAFT), ...change };
+      const now = m.get(id) ?? EMPTY_DRAFT;
+      const d = { ...now, ...(typeof change === "function" ? change(now) : change) };
       const next = new Map(m);
       if (d.text === "" && d.picture === null && d.build === null) next.delete(id);
       else next.set(id, d);
       return next;
     });
   }, []);
+  /** Each Options row's open "Into Hylla" note, by option key; kept here because the panel unmounts on a phone. */
+  const [optionNotes, setOptionNotes] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const editOptionNote = useCallback(
+    (option: string, change: string | null | ((now: string | null) => string | null)) => {
+      setOptionNotes((m) => {
+        const note = typeof change === "function" ? change(m.get(option) ?? null) : change;
+        const next = new Map(m);
+        if (note === null) next.delete(option);
+        else next.set(option, note);
+        return next;
+      });
+    },
+    [],
+  );
 
   const canvasRef = useRef<CanvasHandle>(null);
   const regionRef = useRef<HTMLDivElement | null>(null);
@@ -291,6 +306,7 @@ export function App(): React.ReactElement {
   const thoughtSendingRef = useRef(false);
   const listRef = useRef<HTMLUListElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
   const legendRef = useRef<HTMLDivElement>(null);
   const panelFullRef = useRef<HTMLDetailsElement>(null);
   const optionsButtonRef = useRef<HTMLButtonElement>(null);
@@ -706,6 +722,26 @@ export function App(): React.ReactElement {
     return { top };
   }, [asSheet, preview, boxOpen]);
 
+  // The docked box and the sheet are one element under one key, moved, so a
+  // switch between them keeps typing and focus but also a scroll that meant
+  // something only in the other shape. The focused field is brought into view;
+  // with nothing focused in the box, it opens at its title.
+  useLayoutEffect(() => {
+    const el = asSheet ? sheetRef.current : frameRef.current;
+    if (el === null) return;
+    const a = document.activeElement;
+    if (!(a instanceof HTMLElement) || !el.contains(a)) {
+      el.scrollTop = 0;
+      return;
+    }
+    // By hand, not scrollIntoView: that would also scroll the graph region
+    // (overflow hidden, yet scrollable from script) and shift the canvas.
+    const box = el.getBoundingClientRect();
+    const r = a.getBoundingClientRect();
+    if (r.bottom > box.bottom) el.scrollTop += r.bottom - box.bottom + 8;
+    else if (r.top < box.top) el.scrollTop -= box.top - r.top + 8;
+  }, [asSheet]);
+
   // ------------------------------------------------------------ actions
 
   const say = useCallback(
@@ -761,7 +797,12 @@ export function App(): React.ReactElement {
         setNotice({ tone: "ok", text });
         return;
       }
-      if (pinned && !visible.has(id)) setPinned(null);
+      // Leaving a pinned chain drops the pin and the full text open beside it;
+      // otherwise an open full text follows to the new node, as a click does.
+      if (pinned && !visible.has(id)) {
+        setPinned(null);
+        setFullText(null);
+      } else if (!pinned) setFullText((f) => (f ? id : f));
       setSelected(id);
       setPreview(null);
       setNavList(null);
@@ -973,13 +1014,15 @@ export function App(): React.ReactElement {
   }, [pinnedKey, layout, panelFolded]);
 
   // A click: the node and its immediate neighbours stay in the part the box
-  // (docked right, or a sheet on a phone) leaves free.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: on selection only
+  // (docked right, or a sheet on a phone) leaves free. A layout switch draws a
+  // new canvas, which frames its start; the selected node is framed again
+  // after it, so the box never names a node the view has lost.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: on selection and layout only
   useLayoutEffect(() => {
     if (!selected || pinned || !index) return;
     const near = [selected, ...stepFrom(selected, "up"), ...stepFrom(selected, "down")];
     canvasRef.current?.fitNear(near, coveredBy());
-  }, [selected, pinned]);
+  }, [selected, pinned, layout]);
 
   // A resize (a window dragged, a phone turned, the side list folding into a
   // sheet) keeps the user's place: a pinned chain is framed again to fill the
@@ -1330,7 +1373,7 @@ export function App(): React.ReactElement {
       setPreview(null);
     },
     draft: drafts.get(id) ?? EMPTY_DRAFT,
-    onDraft: (change: Partial<Draft>) => editDraft(id, change),
+    onDraft: (change: Partial<Draft> | ((now: Draft) => Partial<Draft>)) => editDraft(id, change),
     nav: {
       keys: keys,
       up: stepFrom(id, "up").length,
@@ -1407,6 +1450,8 @@ export function App(): React.ReactElement {
         logged={logged}
         onChange={changeOption}
         onBuild={buildOption}
+        notes={optionNotes}
+        onNote={editOptionNote}
       />
 
       <section aria-labelledby="chain-list-heading" className="flex flex-col gap-2">
@@ -1840,6 +1885,7 @@ export function App(): React.ReactElement {
           {boxNode && boxChain && boxPlace && (
             <div
               key={boxNode.id}
+              ref={frameRef}
               className="absolute z-30 overflow-y-auto overscroll-contain rounded-2xl"
               style={{ right: boxPlace.right, top: boxPlace.top, width: BOX_W, maxHeight: boxPlace.maxHeight }}
               data-testid="box-frame"

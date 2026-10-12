@@ -585,8 +585,14 @@ export function FlowCanvas({
     },
     [whole],
   );
-  /** The view the start framing set; while the view is still it, nobody has moved it. */
-  const startViewRef = useRef<View | null>(null);
+  /**
+   * The start picture: the view the load framing or `Fit start` set, and how
+   * to frame it again. While the view is still it, nobody has moved it, so a
+   * resize frames the start again for the new shape rather than keeping a middle.
+   */
+  const startRef = useRef<{ view: View | null; again: (insets: Insets) => View | null } | null>(null);
+  const fitTargetRef = useRef(fitTarget);
+  fitTargetRef.current = fitTarget;
 
   // A new layout (pin or filter change) starts framed and readable, before the
   // first paint so it never shows unframed. Keyed on where the boxes stand,
@@ -598,7 +604,8 @@ export function FlowCanvas({
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the shape on purpose
   useLayoutEffect(() => {
-    startViewRef.current = fitTo(null, READABLE_K);
+    const again = () => fitTo(null, READABLE_K);
+    startRef.current = { view: again(), again };
   }, [shapeKey]);
 
   useImperativeHandle(
@@ -701,8 +708,9 @@ export function FlowCanvas({
       },
       keepPlace(shift, insets = {}) {
         const v = viewRef.current;
-        if (v === startViewRef.current) {
-          startViewRef.current = fitTo(null, READABLE_K);
+        const start = startRef.current;
+        if (start !== null && v === start.view) {
+          start.view = start.again(insets);
           return;
         }
         const host = hostRef.current;
@@ -1294,7 +1302,14 @@ export function FlowCanvas({
           className="h-10 rounded-xl px-3 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
           data-testid="fit-chain"
           // Names stay readable: a chain too long for the screen starts at its head, the rest a pan away.
-          onClick={() => fitTo(fitTarget.ids, READ_K, coveredBy())}
+          onClick={() => {
+            const v = fitTo(fitTarget.ids, READ_K, coveredBy());
+            // `Fit start` sets the start picture; `Fit chain` frames a click,
+            // which a resize keeps by framing the node again, not by this.
+            if (fitTarget.label === "start") {
+              startRef.current = { view: v, again: (insets) => fitTo(fitTargetRef.current.ids, READ_K, insets) };
+            }
+          }}
         >
           Fit {fitTarget.label}
         </button>

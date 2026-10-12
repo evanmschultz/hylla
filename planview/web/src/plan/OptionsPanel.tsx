@@ -27,6 +27,12 @@ export interface OptionsPanelProps {
   logged: string | null;
   onChange: (next: ViewOptions, change: OptionChange) => void;
   onBuild: (option: string, value: string | undefined, note: string) => Promise<boolean>;
+  /**
+   * Each row's unsent "Into Hylla" note, by option key, kept by the page: this
+   * panel unmounts when a phone's Options closes or the side list folds away.
+   */
+  notes: ReadonlyMap<string, string>;
+  onNote: (option: string, change: string | null | ((now: string | null) => string | null)) => void;
 }
 
 function Segmented<T extends string>({
@@ -98,9 +104,18 @@ export function OptionsPanel({
   logged,
   onChange,
   onBuild,
+  notes,
+  onNote,
 }: OptionsPanelProps): React.ReactElement {
   const build = (option: string, label: string, value?: string) => (
-    <IntoHylla compact about={label} busy={busy} onWrite={(note) => onBuild(option, value, note)} />
+    <IntoHylla
+      compact
+      about={label}
+      busy={busy}
+      onWrite={(note) => onBuild(option, value, note)}
+      note={notes.get(option) ?? null}
+      onNote={(change) => onNote(option, change)}
+    />
   );
   const onOff = (b: boolean) => (b ? "on" : "off");
 

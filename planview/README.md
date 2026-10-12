@@ -16,7 +16,7 @@ To try writes safely, point `--md` at a copy. `--dist <dir>` serves another buil
 **Two md files, two graphs:** give `--md` once per file. `Label=PATH` names it on the page; a bare path is named after its file.
 
 ```
-python3 -B planview/server.py --md Plan=/path/to/PLANNING.md "--md=Board questions=/path/to/BOARD-QUESTIONS.md" --port 8765
+python3 -B planview/server.py --md Plan=/path/to/PLANNING.md "--md=Other file=/path/to/OTHER.md" --port 8765
 ```
 
 - The header switch shows one file, or **Both**.
@@ -26,7 +26,7 @@ python3 -B planview/server.py --md Plan=/path/to/PLANNING.md "--md=Board questio
 - `Whole file` shows everything: every file's frame, whole, however small that makes it.
 - Click a node: its teal lines light, and the nodes at their far end are outlined in teal. Its box lists them under "Where it touches another file". From one file alone, such a link switches to Both and goes there.
 - Every write (comment, choice, thought, use log, "This should be in Hylla") goes into the md the node belongs to. A thought with nothing selected goes into the file shown, or the first file in Both; the bar says which.
-- `edges.py` checks each Touches plan link against the file beside it. Tests: `python3 -B planview/test_server.py --fresh <new scratch folder>` copies both live files there, plus any file a Touches line names (read only), and tests the copies.
+- `edges.py` checks each Touches plan link against the file beside it. Tests: `python3 -B planview/test_server.py --fresh <new scratch folder>` copies the live PLANNING.md there, plus any file its Touches lines name (read only), and tests the copy. The two-file tests run only when a second md copy is given: `test_server.py <plan copy> <second md copy>`, side by side in one folder, with a copy of every other file the second md's Touches lines name (its check fails without them).
 
 **From your phone, on the same Wi-Fi:** add `--lan`.
 - The server also listens on the Mac's LAN address.
@@ -93,14 +93,17 @@ Checks:
 - When docking would leave under 280 px of graph beside the box (a window from about 700 to 955 px wide), the box is a sheet at the bottom instead, as on a phone, and the node sits above it.
 - Its chain, up and down, is lit. Everything else is dimmed: the boxes fade, the names turn grey and stay readable.
 - **Waits:** "Waits on" (its blocked-by targets) and "Waited on by", as buttons. The side list says the same for the focus, and a screen reader hears "Waits on 2. 1 waits on it." Shown only when the file has waits.
-- `This should be in Hylla`: an optional note, then `Write it`.
+- `This should be in Hylla`: an optional note, then `Write it`. Only `Cancel` throws the note away: `Esc` in the note does nothing, as in the comment box.
 - Only edges on a path through the clicked node are lit. An edge that skips past it stays dim.
-- A long box scrolls inside itself. Another node's box opens at its title, whatever the last one was scrolled to.
+- A long box scrolls inside itself. Another node's box opens at its title, whatever the last one was scrolled to. When a resize turns the docked box into a sheet, or back, the field you are typing in stays in view; with none, it opens at its title.
 - `Open full text` in the box shows the whole section from the md. On a pinned node it opens beside the pinned box, and the pin stays.
+  - Move to another node (a click, `Jump to`, an arrow) and the full text follows you to it. Jump out of a pinned chain and the pin and the full text beside it both close; the new node's box opens.
 - Click empty space: clears it. A screen reader hears "Nothing selected.", as with `Esc`.
 - **Unsent words stay with their node.** A comment (and its picture) or a "This should be in Hylla" note typed and not sent is kept for that node: open another node and its box is empty; come back and the words are there. A resize, a pin, an unpin or `Fold the box` keeps them too. They live in the page only: a reload of the page loses them.
-- A resize keeps your place: the box stays docked inside the graph, and when the width changes (a window dragged, a phone turned) the clicked node and its neighbours are framed again in the part the box (or a phone's sheet) leaves free. With nothing clicked, the start picture is framed again for the new shape; after a pan or zoom, the same middle stays in the middle. A zoom out made at a small size is brought back to the `Whole file` picture at a larger one. A change of height alone (a notice, a phone keyboard) moves nothing.
-- A write (comment, choice, thought) leaves the view where it is, pinned or not; only a change in which boxes show (a pin, a filter, a collapse) frames it again.
+  - Words typed while a comment or a note is being written stay in the box, unsent: only what went out leaves it.
+  - An Options row's `Into Hylla` note is kept the same way when the side list folds away or a phone's `Options` closes.
+- A resize keeps your place: the box stays docked inside the graph, and when the width changes (a window dragged, a phone turned) the clicked node and its neighbours are framed again in the part the box (or a phone's sheet) leaves free. With nothing clicked, the start picture (the one on load, or the last `Fit start`) is framed again for the new shape; after a pan or zoom, the same middle stays in the middle. A zoom out made at a small size is brought back to the `Whole file` picture at a larger one. A change of height alone (a notice, a phone keyboard) moves nothing.
+- A write (comment, choice, thought) leaves the view where it is, pinned or not; only a change in which boxes show (a pin, a filter, a collapse) frames it again. Switching the layout to Flow frames the clicked node and its neighbours, or the start with nothing clicked.
 - While a write runs, its buttons are dimmed but keep keyboard focus (`aria-disabled`); a second click or `Enter` does nothing. So does `Add comment` with nothing typed.
 
 **Second click** on the same node: **pin**. (Also: the `Pin` button, `Enter` on the graph, or `P`.)
