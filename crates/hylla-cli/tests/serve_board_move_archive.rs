@@ -433,6 +433,70 @@ fn cli(data_dir: &Path, args: &[&str], ok: bool) -> Value {
     report["result"].clone()
 }
 
+/// A card change made from the command line stores its writer's id beside
+/// the name (DL-438 item 5): the card's new version and its thread line both
+/// carry the id the writer's name keeps in settings.db, read straight from
+/// the rows through a handle that looks no id up.
+#[test]
+fn a_card_change_from_the_command_line_stores_its_writers_id() {
+    let env = env();
+    create(&env.data_dir, "pinned", None);
+    cli(
+        &env.data_dir,
+        &["card", "pin", "pinned", "--author", "planner"],
+        true,
+    );
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("shipped definition"),
+        );
+        cascade.push(hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            env.data_dir.to_str().expect("utf8").to_owned(),
+        ))));
+        let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("data dirs");
+        let kept = hylla_settings::SettingsDb::open(&dirs.settings_db.path)
+            .await
+            .expect("settings.db")
+            .setting_get(&format!(
+                "{}planner",
+                hylla_settings::BOARD_AUTHOR_KEY_PREFIX
+            ))
+            .await
+            .expect("read")
+            .expect("the writer's id is kept")
+            .value["uuid"]
+            .as_str()
+            .expect("an id")
+            .to_owned();
+        let work = hylla_work::WorkGraph::open(&dirs, &cascade)
+            .await
+            .expect("work.db");
+        let card_id = work
+            .id_for(hylla_work::WorkNodeKind::Card, "pinned")
+            .expect("card id");
+        let card = work.node(&card_id).await.expect("the card");
+        assert_eq!(
+            (card.author.as_str(), card.author.id()),
+            ("planner", Some(kept.as_str()))
+        );
+        let head = work.head().await.expect("head");
+        let line = head
+            .sources_into(&card_id, hylla_work::WorkEdgeKind::On)
+            .into_iter()
+            .map(|id| head.node(&id).expect("entry").clone())
+            .find(|n| n.change.is_some())
+            .expect("the pin's thread line");
+        assert_eq!(
+            (line.author.as_str(), line.author.id()),
+            ("planner", Some(kept.as_str()))
+        );
+    });
+}
+
 /// The command line takes an author name only from the declared characters:
 /// one that looks like the person's through a look-alike or an invisible
 /// character is refused before anything is written, naming the character.

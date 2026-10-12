@@ -20,6 +20,9 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { FoldBar } from "@/components/ui/fold-bar";
@@ -65,12 +68,14 @@ import {
   type Ref,
   type SetStateAction,
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { formatSize, LinkMark } from "./Attachments";
+import { useBoardSessions } from "./boardNames";
 import { CardText } from "./CardText";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
@@ -377,6 +382,36 @@ function ToRow({
   const { picked, choices, onChange } = recipients;
   // A name picked by a button stays offered, so it can be taken off here too.
   const offered = [...choices, ...picked.filter((n) => !choices.includes(n))];
+  const board = useBoardSessions();
+  // Only a session can be taken off the list: the person, the defaults and
+  // the card's writers are no session to forget.
+  const removable =
+    board === null ? [] : offered.filter((n) => board.sessions.includes(n));
+  const [said, setSaid] = useState<{ error: boolean; text: string } | null>(
+    null,
+  );
+  const takeOff = (name: string): void => {
+    if (board === null) return;
+    setSaid(null);
+    board.remove(name).then(
+      () =>
+        setSaid({
+          error: false,
+          text: `Took ${name} off the list. It comes back when it connects again.`,
+        }),
+      // The desktop's own words name the session and say what to do.
+      (e: unknown) =>
+        setSaid({
+          error: true,
+          text:
+            e instanceof HyllaClientError && e.body !== undefined
+              ? e.body.error
+              : e instanceof Error
+                ? e.message
+                : String(e),
+        }),
+    );
+  };
 
   // Folded for this set of names only: a new set is tried in full first.
   const names = picked.join("\n");
@@ -420,119 +455,209 @@ function ToRow({
     return () => observer.disconnect();
   }, [oneLine]);
 
+  // The same list turns to the sessions to take off, in place: a second list
+  // beside it would run off a phone's screen.
+  const [removing, setRemoving] = useState(false);
+  const firstSession = useRef<HTMLDivElement | null>(null);
+  const removeEntry = useRef<HTMLDivElement | null>(null);
+  const [turned, setTurned] = useState(0);
+  // Focus follows the turn, so a keyboard keeps its place in the list.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs on each turn of the list.
+  useEffect(() => {
+    if (turned === 0) return;
+    (removing ? firstSession : removeEntry).current?.focus();
+  }, [turned]);
+  const turn = (to: boolean) => {
+    setRemoving(to);
+    setTurned((n) => n + 1);
+  };
   const menu = (trigger: ReactElement) => (
-    <DropdownMenu modal={false}>
+    <DropdownMenu
+      modal={false}
+      onOpenChange={(open) => {
+        if (!open) setRemoving(false);
+      }}
+    >
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-auto">
-        {offered.map((name) => (
-          <DropdownMenuCheckboxItem
-            key={name}
-            checked={picked.includes(name)}
-            // Stays open, so several can be picked in one go.
-            onSelect={(e) => e.preventDefault()}
-            onCheckedChange={(on) =>
-              onChange(
-                on === true
-                  ? [...picked.filter((n) => n !== name), name]
-                  : picked.filter((n) => n !== name),
-              )
-            }
-          >
-            {name}
-          </DropdownMenuCheckboxItem>
-        ))}
+        {removing ? (
+          <>
+            <DropdownMenuLabel>Take off the list</DropdownMenuLabel>
+            {removable.map((name, i) => (
+              <DropdownMenuItem
+                key={name}
+                ref={i === 0 ? firstSession : undefined}
+                data-session-remove={name}
+                aria-label={`Take ${name} off the list`}
+                onSelect={() => takeOff(name)}
+              >
+                {name}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-session-remove-back=""
+              onSelect={(e) => {
+                e.preventDefault();
+                turn(false);
+              }}
+            >
+              Back to who gets this
+            </DropdownMenuItem>
+          </>
+        ) : (
+          <>
+            {offered.map((name) => (
+              <DropdownMenuCheckboxItem
+                key={name}
+                checked={picked.includes(name)}
+                // Stays open, so several can be picked in one go.
+                onSelect={(e) => e.preventDefault()}
+                onCheckedChange={(on) =>
+                  onChange(
+                    on === true
+                      ? [...picked.filter((n) => n !== name), name]
+                      : picked.filter((n) => n !== name),
+                  )
+                }
+              >
+                {name}
+              </DropdownMenuCheckboxItem>
+            ))}
+            {/* One entry the sessions wait behind, so each name is listed
+                once however many sessions there are. */}
+            {removable.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  ref={removeEntry}
+                  data-session-remove-open=""
+                  onSelect={(e) => {
+                    e.preventDefault();
+                    turn(true);
+                  }}
+                >
+                  Take a session off the list…
+                </DropdownMenuItem>
+              </>
+            )}
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 
   return (
-    // Named by its visible "To" rather than a legend, which a flex row cannot
-    // lay out beside the chips. Every name is on the row itself, shown or
-    // folded, for whoever needs to read who it goes to.
-    <fieldset
-      ref={row}
-      aria-labelledby={toId}
-      data-composer-to=""
-      data-composer-to-folded={folded ? "" : undefined}
-      data-recipients={JSON.stringify(picked)}
-      data-testid="composer-to"
-      className="m-0 flex min-w-0 items-start gap-2 border-0 p-0"
-    >
-      {/* The height of a chip, so "To" sits level with the first one. */}
-      <span
-        ref={label}
-        id={toId}
-        className="flex h-(--touch-target) shrink-0 items-center text-label"
+    <>
+      {/* Named by its visible "To" rather than a legend, which a flex row
+        cannot lay out beside the chips. Every name is on the row itself,
+        shown or folded, for whoever needs to read who it goes to. */}
+      <fieldset
+        ref={row}
+        aria-labelledby={toId}
+        data-composer-to=""
+        data-composer-to-folded={folded ? "" : undefined}
+        data-recipients={JSON.stringify(picked)}
+        data-testid="composer-to"
+        className="m-0 flex min-w-0 items-start gap-2 border-0 p-0"
       >
-        To
-      </span>
-      {folded ? (
-        menu(
-          <Button
-            type="button"
-            variant="outline"
-            size="touch"
-            disabled={disabled}
-            aria-label={`${toWords(picked)}. Change who gets this`}
-            data-testid="composer-to-folded"
-            // It shrinks to the room beside "To", its first name cut short
-            // there; a button keeps its width otherwise and runs off the edge.
-            className="min-w-0 max-w-full shrink justify-start"
-          >
-            {/* One part of the button, so its gap does not double the space
-                before "and". */}
-            <span className="flex min-w-0">
-              <span className="min-w-0 truncate">{picked[0]}</span>
-              <span className="shrink-0 whitespace-pre">{andMore(picked)}</span>
-            </span>
-            <HugeiconsIcon
-              icon={ArrowDown01Icon}
-              aria-hidden="true"
-              className="shrink-0"
-            />
-          </Button>,
-        )
-      ) : (
-        // Its own wrapping list beside "To", so a second line starts under
-        // the first chip, never under "To".
-        <div
-          ref={items}
-          className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+        {/* The height of a chip, so "To" sits level with the first one. */}
+        <span
+          ref={label}
+          id={toId}
+          className="flex h-(--touch-target) shrink-0 items-center text-label"
         >
-          {/* In the list's own flow, so "Add" follows the last chip rather
-              than taking a line of its own on a phone. */}
-          {picked.map((name) => (
-            <RemovableChip
-              key={name}
-              data-recipient={name}
-              removeLabel={`Remove ${name}`}
-              disabled={disabled}
-              onRemove={() => onChange(picked.filter((n) => n !== name))}
-            >
-              {name}
-            </RemovableChip>
-          ))}
-          {menu(
+          To
+        </span>
+        {folded ? (
+          menu(
             <Button
               type="button"
               variant="outline"
               size="touch"
               disabled={disabled}
-              aria-label="Add recipient"
-              data-testid="composer-to-add"
+              aria-label={`${toWords(picked)}. Change who gets this`}
+              data-testid="composer-to-folded"
+              // It shrinks to the room beside "To", its first name cut short
+              // there; a button keeps its width otherwise and runs off the edge.
+              className="min-w-0 max-w-full shrink justify-start"
             >
-              <HugeiconsIcon icon={UserAdd01Icon} aria-hidden="true" />
-              Add
+              {/* One part of the button, so its gap does not double the space
+                before "and". */}
+              <span className="flex min-w-0">
+                <span className="min-w-0 truncate">{picked[0]}</span>
+                <span className="shrink-0 whitespace-pre">
+                  {andMore(picked)}
+                </span>
+              </span>
+              <HugeiconsIcon
+                icon={ArrowDown01Icon}
+                aria-hidden="true"
+                className="shrink-0"
+              />
             </Button>,
-          )}
-          {picked.length === 0 && (
-            <p data-testid="composer-to-none" className="text-body">
-              {PICK_RECIPIENT}
-            </p>
-          )}
-        </div>
-      )}
-    </fieldset>
+          )
+        ) : (
+          // Its own wrapping list beside "To", so a second line starts under
+          // the first chip, never under "To".
+          <div
+            ref={items}
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+          >
+            {/* In the list's own flow, so "Add" follows the last chip rather
+              than taking a line of its own on a phone. */}
+            {picked.map((name) => (
+              <RemovableChip
+                key={name}
+                data-recipient={name}
+                removeLabel={`Remove ${name}`}
+                disabled={disabled}
+                onRemove={() => onChange(picked.filter((n) => n !== name))}
+              >
+                {name}
+              </RemovableChip>
+            ))}
+            {menu(
+              <Button
+                type="button"
+                variant="outline"
+                size="touch"
+                disabled={disabled}
+                aria-label="Add recipient"
+                data-testid="composer-to-add"
+              >
+                <HugeiconsIcon icon={UserAdd01Icon} aria-hidden="true" />
+                Add
+              </Button>,
+            )}
+            {picked.length === 0 && (
+              <p data-testid="composer-to-none" className="text-body">
+                {PICK_RECIPIENT}
+              </p>
+            )}
+          </div>
+        )}
+      </fieldset>
+      {said !== null &&
+        (said.error ? (
+          <p
+            role="alert"
+            data-tone="error"
+            data-testid="composer-session-said"
+            className="text-body text-destructive"
+          >
+            {said.text}
+          </p>
+        ) : (
+          <p
+            role="status"
+            data-testid="composer-session-said"
+            className="text-body text-muted-foreground"
+          >
+            {said.text}
+          </p>
+        ))}
+    </>
   );
 }
 

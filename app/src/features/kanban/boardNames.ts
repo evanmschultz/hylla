@@ -13,3 +13,22 @@ export const BoardNamesContext = createContext<BoardNames>(boardNamesOf(null));
 export function useBoardNames(): BoardNames {
   return useContext(BoardNamesContext);
 }
+
+/**
+ * The sessions every recipient picker lists, and the way to take one off the
+ * list: shared by every picker on the board without each passing it down.
+ */
+export interface BoardSessions {
+  /** The sessions listed, by name. */
+  sessions: readonly string[];
+  /** Takes `name` off the list; rejects with the desktop's refusal. */
+  remove: (name: string) => Promise<void>;
+}
+
+/** `null` where no board offers removal, as in a picker shown alone. */
+export const BoardSessionsContext = createContext<BoardSessions | null>(null);
+
+/** The board's sessions and their removal, or `null` where none is offered. */
+export function useBoardSessions(): BoardSessions | null {
+  return useContext(BoardSessionsContext);
+}

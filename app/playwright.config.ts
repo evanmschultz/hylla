@@ -306,17 +306,6 @@ function prebuildCargoChildren(): void {
 }
 
 /**
- * The `settings.db` the devserver serves and `globalSetup` seeds kanban events
- * into. Lives in the run directory, so a run never reads another run's events
- * and nothing needs deleting out from under an open connection.
- *
- * Exported through the environment because `globalSetup` and the workers read
- * it there; unset means no live kanban leg, which the spec self-skips on.
- */
-const settingsDbPath = path.join(runDir, "e2e-settings.db");
-process.env.HYLLA_SETTINGS_DB = settingsDbPath;
-
-/**
  * The data dir the devserver declares. Ingest is language-server-first, and a
  * server is rooted at a COPY under this dir rather than at the checkout it is
  * reading — a server writes into the tree it is rooted at. Undeclared, the
@@ -327,6 +316,20 @@ process.env.HYLLA_SETTINGS_DB = settingsDbPath;
  * copies go with the run's artifacts.
  */
 const dataDirPath = path.join(runDir, "hylla-data");
+
+/**
+ * The `settings.db` the devserver serves and `globalSetup` seeds kanban events
+ * into: the data dir's own, the one a `hylla` command run against that dir
+ * reads and writes, as the desktop and its sessions share one root's settings.
+ * A session a spec starts with the CLI is then on the board the screen reads.
+ * Inside the run directory, so a run never reads another run's events and
+ * nothing needs deleting out from under an open connection.
+ *
+ * Exported through the environment because `globalSetup` and the workers read
+ * it there; unset means no live kanban leg, which the spec self-skips on.
+ */
+const settingsDbPath = path.join(dataDirPath, "settings.db");
+process.env.HYLLA_SETTINGS_DB = settingsDbPath;
 
 /**
  * The `work.db` the kanban board reads. Without it the devserver's work graph

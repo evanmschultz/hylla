@@ -11,8 +11,9 @@ use hylla_settings::{BoardTags, SettingsDb, SettingsError};
 use hylla_work::{Author, Board, ColumnChange, WorkGraph, WorkLimits};
 
 use crate::dto::{
-    ArchivedLaneRequest, BoardColumnRequest, BoardTagRequest, CardChangeOutcome, CardEditRequest,
-    CardPinRequest, CardStyleRequest, KanbanCardVersion, KanbanColumn,
+    ArchivedLaneRequest, BoardColumnRequest, BoardSessionRemoveRequest, BoardTagRequest,
+    CardChangeOutcome, CardEditRequest, CardPinRequest, CardStyleRequest, KanbanCardVersion,
+    KanbanColumn,
 };
 use crate::work_board::{CardChangeError, KanbanBoardError, changed, declared_columns, shown_card};
 
@@ -176,6 +177,92 @@ pub async fn board_archived_lane_set(
         .await
         .map_err(|e| CardChangeError::Board(KanbanBoardError::Settings(e)))?;
     Ok(ArchivedLaneRequest { shown: lane.shown })
+}
+
+/// Declares how many days a session stays in the recipient picker after it
+/// last connected, and answers the window as stored, read back. A refused
+/// window writes nothing.
+///
+/// # Errors
+/// [`SettingsError::InvalidBoardNames`] for a window of no days, or a store
+/// failure.
+pub async fn board_sessions_set(
+    settings: &SettingsDb,
+    sessions: &hylla_settings::BoardSessions,
+) -> Result<hylla_settings::BoardSessions, SettingsError> {
+    settings.board_sessions_set(sessions).await?;
+    settings.board_sessions().await?.ok_or_else(|| {
+        SettingsError::CorruptRow(format!(
+            "settings `{}` absent after a successful write",
+            hylla_settings::BOARD_SESSIONS_KEY
+        ))
+    })
+}
+
+/// Takes a session that is not connected off the board: it leaves the
+/// recipient picker, and the next session or writer under its name gets a new
+/// id. What it wrote keeps the id it was written under. A session that
+/// connects again under the name is listed again.
+///
+/// `sessions` is the data root's folder where each live session holds its
+/// name ([`hylla_config::DataDirs::board_sessions`]). The name is held while
+/// it is removed, so no session can start under it halfway.
+///
+/// # Errors
+/// [`CardChangeError::NoSuchSession`] when no session has the name;
+/// [`CardChangeError::SessionConnected`] while it is connected;
+/// [`CardChangeError::SessionUnknown`] when that cannot be told; or a store
+/// failure.
+pub async fn board_session_remove(
+    settings: &SettingsDb,
+    sessions: &std::path::Path,
+    request: BoardSessionRemoveRequest,
+) -> Result<BoardSessionRemoveRequest, CardChangeError> {
+    let gone = || CardChangeError::NoSuchSession {
+        name: request.name.clone(),
+    };
+    // A removal racing this one took it first: as gone as never there.
+    let settings_err = |e| match e {
+        SettingsError::InvalidBoardNames { .. } => gone(),
+        other => CardChangeError::Board(KanbanBoardError::Settings(other)),
+    };
+    let names = settings.board_names().await.map_err(settings_err)?;
+    let current = names.current(&request.name).to_owned();
+    if names.identity(&current).is_none() {
+        return Err(gone());
+    }
+    let dir = sessions.to_path_buf();
+    let name = current.clone();
+    // Off the async workers: the hold waits a moment out while a session is
+    // starting.
+    let held =
+        tokio::task::spawn_blocking(move || hylla_settings::hold_free_board_name(&dir, &name))
+            .await
+            .map_err(|e| CardChangeError::SessionUnknown {
+                name: current.clone(),
+                source: hylla_settings::BoardNameClaimError::Io {
+                    op: "hold",
+                    path: sessions.to_path_buf(),
+                    source: std::io::Error::other(e),
+                },
+            })?;
+    let _hold = match held {
+        Ok(hold) => hold,
+        Err(hylla_settings::BoardNameClaimError::Taken { name, holder }) => {
+            return Err(CardChangeError::SessionConnected { name, holder });
+        }
+        Err(source) => {
+            return Err(CardChangeError::SessionUnknown {
+                name: current,
+                source,
+            });
+        }
+    };
+    let removed = settings
+        .board_identity_remove(&current)
+        .await
+        .map_err(settings_err)?;
+    Ok(BoardSessionRemoveRequest { name: removed.name })
 }
 
 /// Makes one change to the board's colours, card kinds or entry labels.

@@ -368,6 +368,21 @@ describe("a new card", () => {
     );
   });
 
+  // Taking a session off the list is proven through the whole board, where
+  // the sessions come from: `KanbanPage.test.tsx`.
+  it("offers no removal where no board lists sessions", async () => {
+    const d = desk();
+    const { form } = open(d.client, ["lead"], {
+      participants: ["lead", "planner"],
+    });
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).queryAllByRole("menuitem")).toEqual([]);
+  });
+
   it("lets a typed @name address it with no one picked, and leaves the name to the desktop (DL-619 item 1)", async () => {
     const d = desk();
     const { form } = open(d.client);

@@ -404,7 +404,10 @@ async fn build_server(
     // (before serving a byte), never a silent half-signature.
     let commit_identity = common::resolve_commit_identity(config_path)?;
     let audit = open_audit_db(config_path).await?;
-    let work = open_work_graph(config_path, &cascade).await?;
+    // Every item an agent writes through this serve stores its writer's id.
+    let work = open_work_graph(config_path, &cascade)
+        .await?
+        .with_author_ids(settings.clone());
     let work_limits =
         hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
     // The desktop's terminals: the service on this data root, under the reply
@@ -430,7 +433,17 @@ async fn build_server(
                     name = bound.author.as_str()
                 );
             }
-            Some(channel.speaking_as(bound.author))
+            // One live session per name: a second serve is refused here, by
+            // the name its alias means, never left to take the first's
+            // items over.
+            let claim = hylla_settings::claim_board_name(
+                common::resolve_dirs(config_path)?
+                    .board_sessions()
+                    .path
+                    .as_std_path(),
+                bound.author.as_str(),
+            )?;
+            Some(channel.speaking_as(bound.author).holding(claim))
         }
         other => other,
     };

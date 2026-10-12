@@ -315,7 +315,34 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
         );
         let current = work.node(card).await.expect("card at HEAD");
         assert_eq!(current.body, "done", "HEAD reads the last column");
+        // Written under the id the projection's writer keeps (DL-438 item 5),
+        // read through a handle that looks no id up.
+        let kept = settings
+            .setting_get(&format!(
+                "{}hylla-runtime",
+                hylla_settings::BOARD_AUTHOR_KEY_PREFIX
+            ))
+            .await
+            .expect("read")
+            .expect("the projection's writer has an id")
+            .value["uuid"]
+            .as_str()
+            .expect("an id")
+            .to_owned();
+        assert_eq!(
+            (current.author.as_str(), current.author.id()),
+            ("hylla-runtime", Some(kept.as_str()))
+        );
+        for version in work.history(card).await.expect("versions") {
+            assert_eq!(
+                version.node.author.id(),
+                Some(kept.as_str()),
+                "every column version on {card}"
+            );
+        }
     }
+    let run = work.node(&runs[0]).await.expect("run");
+    assert!(run.author.id().is_some(), "the run row too: {run:?}");
 }
 
 /// The card key's OTHER half. A padded run id dies where the run identity is

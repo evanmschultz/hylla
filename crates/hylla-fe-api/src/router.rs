@@ -95,6 +95,9 @@ pub struct RouterState {
     /// The declarations a board embedding model resolves from, or `None` when
     /// the host wired none: vector and mixed board search then refuse.
     board_cascade: Option<Arc<hylla_config::Cascade>>,
+    /// Where each live session holds its name, or `None` when the host
+    /// declares no data root: taking a session off the board then refuses.
+    board_sessions: Option<Arc<std::path::PathBuf>>,
 }
 
 /// Who serves `POST /card_answer` on this host.
@@ -121,6 +124,9 @@ const NO_START: &str = "this host runs no workflows, so none can be started here
 
 /// The refusal of a host that names nobody to write a board change as.
 const NO_PERSON: &str = "this host names no person, so a board change has no one to be written as";
+
+/// The refusal of a host that cannot tell whether a session is connected.
+const NO_SESSIONS: &str = "this host declares no data root, so it cannot tell whether a session is connected, and takes none off the board";
 
 /// Why a [`RouterState`] could not be built.
 #[derive(Debug, thiserror::Error)]
@@ -163,7 +169,17 @@ impl RouterState {
             open_folders: Arc::default(),
             board_person: None,
             board_cascade: None,
+            board_sessions: None,
         })
+    }
+
+    /// Takes a session off the board only after checking, in `dir`, that it
+    /// is not connected ([`hylla_config::DataDirs::board_sessions`]). Without
+    /// it `POST /board_session_remove` answers 501.
+    #[must_use]
+    pub fn with_board_sessions(mut self, dir: std::path::PathBuf) -> Self {
+        self.board_sessions = Some(Arc::new(dir));
+        self
     }
 
     /// Wires the declarations board embeddings resolve their model from: the
@@ -341,6 +357,9 @@ pub fn router(state: RouterState) -> Router {
         .route("/card_history", get(card_history_route))
         .route("/board_column", post(board_column_route))
         .route("/board_archived_lane", post(board_archived_lane_route))
+        .route("/board_session_remove", post(board_session_remove_route))
+        .route("/board_sessions", get(board_sessions_get))
+        .route("/board_sessions_set", post(board_sessions_set))
         .route("/board_tag", post(board_tag_route))
         .with_state(state)
 }
@@ -784,6 +803,27 @@ async fn attachment_limits_set(
     }))
 }
 
+/// `GET /board_sessions`: how many days a session stays in the recipient
+/// picker, `{"sessions": null}` when none is declared.
+async fn board_sessions_get(
+    State(state): State<RouterState>,
+) -> Result<Json<serde_json::Value>, SettingsHttpError> {
+    let sessions = state.settings.board_sessions().await?;
+    Ok(Json(serde_json::json!({ "sessions": sessions })))
+}
+
+/// `POST /board_sessions_set { "shown_days" }`: a window of no days is a 400
+/// before any write; the answer is the row read back.
+async fn board_sessions_set(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<hylla_settings::BoardSessions>,
+) -> Result<Json<hylla_settings::BoardSessions>, SettingsHttpError> {
+    let _write = state.settings_write.lock().await;
+    Ok(Json(
+        crate::board_control::board_sessions_set(&state.settings, &req).await?,
+    ))
+}
+
 /// `POST /card_delete`: the developer deletes a board card with its thread.
 async fn card_delete_route(
     State(state): State<RouterState>,
@@ -942,6 +982,21 @@ async fn board_archived_lane_route(
     let _guard = state.settings_write.lock().await;
     Ok(Json(
         crate::board_control::board_archived_lane_set(&state.settings, req).await?,
+    ))
+}
+
+/// `POST /board_session_remove`: the person takes a session off the board.
+async fn board_session_remove_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::dto::BoardSessionRemoveRequest>,
+) -> Result<Json<crate::dto::BoardSessionRemoveRequest>, SettingsHttpError> {
+    let sessions = state
+        .board_sessions
+        .clone()
+        .ok_or_else(|| SettingsHttpError::NotHosted(NO_SESSIONS.to_owned()))?;
+    let _guard = state.settings_write.lock().await;
+    Ok(Json(
+        crate::board_control::board_session_remove(&state.settings, &sessions, req).await?,
     ))
 }
 
@@ -1506,19 +1561,26 @@ impl From<CardDeleteError> for SettingsHttpError {
 impl From<CardChangeError> for SettingsHttpError {
     fn from(e: CardChangeError) -> Self {
         match e {
-            CardChangeError::UnknownCard { .. } => SettingsHttpError::NotFound(e.to_string()),
+            CardChangeError::UnknownCard { .. } | CardChangeError::NoSuchSession { .. } => {
+                SettingsHttpError::NotFound(e.to_string())
+            }
             CardChangeError::NotABoardCard { .. } | CardChangeError::UndeclaredColumn { .. } => {
                 SettingsHttpError::Bad(e.to_string())
             }
             CardChangeError::Drift { .. }
             | CardChangeError::ColumnNotEmpty { .. }
-            | CardChangeError::ColumnGoing { .. } => SettingsHttpError::Conflict(e.to_string()),
+            | CardChangeError::ColumnGoing { .. }
+            | CardChangeError::SessionConnected { .. } => {
+                SettingsHttpError::Conflict(e.to_string())
+            }
             CardChangeError::Declaration(inner) => SettingsHttpError::Settings(inner),
             CardChangeError::Refused(_) | CardChangeError::NotApproved(_) => {
                 SettingsHttpError::Bad(e.to_string())
             }
             CardChangeError::Board(inner) => inner.into(),
-            CardChangeError::Work(_) => SettingsHttpError::Internal(e.to_string()),
+            CardChangeError::Work(_) | CardChangeError::SessionUnknown { .. } => {
+                SettingsHttpError::Internal(e.to_string())
+            }
         }
     }
 }
@@ -1618,6 +1680,8 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidBoardRecipients { .. }
                     // An alias or session name that would mean two sessions.
                     | SettingsError::InvalidBoardNames { .. }
+                    // A recipient-picker window of no days.
+                    | SettingsError::InvalidBoardSessions { .. }
                     | SettingsError::InvalidTimeout { .. }
                     // Client sent a profile carrying resolved env VALUES, which
                     // Hylla refuses to persist by design (HYLLA.md §12) → bad
@@ -1717,6 +1781,9 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::BoardDeclarationInUse { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
+                    // A row this host needs is absent: the operator restores
+                    // it; no request supplied or can supply it.
+                    | SettingsError::Undeclared { .. }
                     | SettingsError::Backend(_)
                     | SettingsError::Json(_)
                     // Storage could not guarantee secure deletion — a backend
@@ -3636,6 +3703,127 @@ mod tests {
         );
     }
 
+    /// The devserver reads and sets how long a session stays in the picker,
+    /// refusing a window of no days with the prior one left in place; it
+    /// takes off a session that has ended, refuses one that is connected
+    /// (409, naming who holds it), and a host with no data root refuses every
+    /// removal (501) rather than guess whether a session is connected.
+    #[tokio::test]
+    async fn board_sessions_routes_hold_the_window_and_remove_only_an_ended_session() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .board_identity_bind("planner", "u-planner")
+            .await
+            .expect("bind");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let sessions = tempfile::tempdir().expect("sessions");
+        let state = RouterState::new(api, settings.clone(), empty_work().await)
+            .await
+            .expect("state");
+        let rootless = router(state.clone());
+        let app = router(state.with_board_sessions(sessions.path().to_path_buf()));
+        let body = |r: Response| async move {
+            let status = r.status();
+            let bytes = axum::body::to_bytes(r.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let post = |app: &Router, path: &'static str, json: &'static str| {
+            oneshot(
+                app.clone(),
+                axum::http::Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json))
+                    .expect("request"),
+            )
+        };
+        let get = || {
+            oneshot(
+                app.clone(),
+                axum::http::Request::get("/board_sessions")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+        };
+
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (StatusCode::OK, r#"{"sessions":null}"#.to_owned())
+        );
+        assert_eq!(
+            body(
+                post(&app, "/board_sessions_set", r#"{"shown_days":3}"#)
+                    .await
+                    .expect("infallible")
+            )
+            .await,
+            (StatusCode::OK, r#"{"shown_days":3}"#.to_owned())
+        );
+        let (status, said) = body(
+            post(&app, "/board_sessions_set", r#"{"shown_days":0}"#)
+                .await
+                .expect("infallible"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (
+                StatusCode::OK,
+                r#"{"sessions":{"shown_days":3}}"#.to_owned()
+            )
+        );
+
+        let remove = r#"{"name":"planner"}"#;
+        let (status, said) = body(
+            post(&rootless, "/board_session_remove", remove)
+                .await
+                .expect("infallible"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{said}");
+        assert!(said.contains("no data root"), "{said}");
+
+        let live = hylla_settings::claim_board_name(sessions.path(), "planner").expect("live");
+        let (status, said) = body(
+            post(&app, "/board_session_remove", remove)
+                .await
+                .expect("infallible"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{said}");
+        assert!(said.contains("planner is connected now"), "{said}");
+        assert!(
+            settings
+                .board_identity("planner")
+                .await
+                .expect("read")
+                .is_some(),
+            "a connected session stays"
+        );
+        drop(live);
+        assert_eq!(
+            body(
+                post(&app, "/board_session_remove", remove)
+                    .await
+                    .expect("infallible")
+            )
+            .await,
+            (StatusCode::OK, remove.to_owned())
+        );
+        assert_eq!(
+            settings.board_identity("planner").await.expect("read"),
+            None
+        );
+    }
+
     /// The board search routes: a keyword search answers, vector is refused
     /// naming the setting while embeddings are off, a misspelt filter is a 400
     /// rather than dropped, and the setting reads and refuses as declared.
@@ -5372,6 +5560,7 @@ mod tests {
             open_folders: Arc::default(),
             board_person: None,
             board_cascade: None,
+            board_sessions: None,
         };
         let delete_claude = || {
             harness_delete(
@@ -5461,6 +5650,7 @@ mod tests {
             open_folders: Arc::default(),
             board_person: None,
             board_cascade: None,
+            board_sessions: None,
         };
         let delete_profile = || {
             harness_delete(
