@@ -16,13 +16,43 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import server  # noqa: E402
 from edges import check, parse  # noqa: E402
 
-LIVE = Path("/Users/evanschultz/Developer/hylla/hylla/main/PLANNING.md").resolve()
-LIVE_BOARD = Path("/Users/evanschultz/Developer/hylla/hylla/main/BOARD-QUESTIONS.md").resolve()
-
 
 def fail(msg: str) -> None:
     print("FAIL:", msg)
     sys.exit(1)
+
+
+def live_root() -> Path:
+    """The checkout on branch main, where the live planning files sit, read from git.
+
+    The refusal to write into the live files is only as good as this path, so
+    anything short of one clear answer stops the run.
+    """
+    import subprocess
+
+    here = Path(__file__).resolve().parent
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(here), "worktree", "list", "--porcelain"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        fail(f"cannot list git worktrees to find the live files: {exc}")
+    found: list[Path] = []
+    path: str | None = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line == "branch refs/heads/main" and path is not None:
+            found.append(Path(path).resolve())
+    if len(found) != 1:
+        fail(f"expected one worktree on branch main, found {len(found)}: {found}")
+    return found[0]
+
+
+LIVE_DIR = live_root()
+LIVE = (LIVE_DIR / "PLANNING.md").resolve()
+LIVE_BOARD = (LIVE_DIR / "BOARD-QUESTIONS.md").resolve()
 
 
 def main(path: str, board: str | None = None) -> int:
@@ -59,12 +89,22 @@ def main(path: str, board: str | None = None) -> int:
     print("PASS comment written under F3, before F4's anchor")
 
     # A comment on the last decision of a section stays above the '---'.
-    h2 = store.write(h1, lambda t: server.add_comment(t, "f8", "last in section"))
+    # Read from the copy, so a decision added to F or a renamed next section never makes this test stale.
+    p1 = parse(t1)
+    in_f = [i for i in p1["order"] if p1["nodes"][i].kind == "decision" and p1["nodes"][i].parent == "sec-f"]
+    if not in_f:
+        fail("section F holds no decision")
+    last_f = in_f[-1]
+    later = sorted((ln, a) for a, ln in p1["anchors"].items() if ln > p1["nodes"][last_f].line)
+    if not later:
+        fail(f"no anchor follows {last_f}, the last decision in F")
+    next_anchor = later[0][1]
+    h2 = store.write(h1, lambda t: server.add_comment(t, last_f, "last in section"))
     lines = md.read_text().split("\n")
-    j = lines.index('<a id="sec-p"></a>')
+    j = lines.index(f'<a id="{next_anchor}"></a>')
     if "last in section" not in "\n".join(lines[j - 6 : j]) or "---" not in lines[j - 2]:
-        fail(f"comment on F8 misplaced: {lines[j-6:j]}")
-    print("PASS comment on F8 sits above the section rule")
+        fail(f"comment on {last_f} misplaced before {next_anchor}: {lines[j-6:j]}")
+    print(f"PASS comment on {last_f.upper()} (the last decision in F) sits above the section rule before '{next_anchor}'")
 
     # (b) a choice fills the empty '>' under F3 in YOUR ANSWERS.
     h3 = store.write(h2, lambda t: server.add_choice(t, "f3", "b", "F3"))
@@ -439,7 +479,9 @@ def test_sources(plan: Path, board: Path) -> None:
     secs = [n for n in bparsed["nodes"].values() if n.kind == "group"]
     if not secs or any(n.parent != "whole-picture" for n in secs):
         fail(f"board sections do not hang off its whole picture: {[(n.id, n.parent) for n in secs]}")
-    want_touches = sum(len(n.touches) for n in bparsed["nodes"].values())
+    # Only a touch into a served md is drawn; one into a file that is not served (DB.md) is checked, not drawn.
+    want_touches = sum(1 for n in bparsed["nodes"].values() for t in n.touches if t["file"] == plan.name)
+    elsewhere_touches = sum(1 for n in bparsed["nodes"].values() for t in n.touches if t["file"] != plan.name)
 
     # A touch to an anchor the plan does not hold fails; and without the folder, the check says so.
     first = next(n for n in bparsed["nodes"].values() if n.touches)
@@ -488,7 +530,10 @@ def test_sources(plan: Path, board: Path) -> None:
         for o in n["options"]:
             if any(c not in src_of for c in o["changes"]):
                 fail(f"an option's changes target is not prefixed: {n['id']} {o['changes']}")
-    print(f"PASS Both: ids unique, {len(touches)} touches the only edges across files, option targets prefixed")
+    print(
+        f"PASS Both: ids unique, {len(touches)} touches the only edges across files, option targets prefixed;"
+        f" {elsewhere_touches} into a file not served, not drawn"
+    )
     try:
         server.build_view(sources, "nope")
         fail("an unknown view was served")
@@ -766,7 +811,11 @@ def test_pictures(md: Path) -> None:
 
 
 def fresh_copies(folder: str) -> tuple[str, str]:
-    """`--fresh DIR`: copies the live PLANNING.md and BOARD-QUESTIONS.md into a new, empty DIR and tests those."""
+    """`--fresh DIR`: copies the live PLANNING.md and BOARD-QUESTIONS.md into a new, empty DIR and tests those.
+
+    Every other file the board's Touches lines name is copied too (read, never
+    written), because the checker resolves those links against the folder.
+    """
     import shutil
 
     d = Path(folder).resolve()
@@ -777,6 +826,12 @@ def fresh_copies(folder: str) -> tuple[str, str]:
     board = d / "BOARD-QUESTIONS.md"
     shutil.copyfile(LIVE, plan)
     shutil.copyfile(LIVE_BOARD, board)
+    named = {t["file"] for n in parse(board.read_text())["nodes"].values() for t in n.touches}
+    for name in sorted(named - {plan.name, board.name}):
+        src = LIVE_DIR / name
+        if Path(name).name != name or not src.is_file():
+            fail(f"the board names {name!r}, which is not a file beside the live board")
+        shutil.copyfile(src, d / name)
     return str(plan), str(board)
 
 

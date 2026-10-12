@@ -26,7 +26,7 @@ python3 -B planview/server.py --md Plan=/path/to/PLANNING.md "--md=Board questio
 - `Whole file` shows everything: every file's frame, whole, however small that makes it.
 - Click a node: its teal lines light, and the nodes at their far end are outlined in teal. Its box lists them under "Where it touches another file". From one file alone, such a link switches to Both and goes there.
 - Every write (comment, choice, thought, use log, "This should be in Hylla") goes into the md the node belongs to. A thought with nothing selected goes into the file shown, or the first file in Both; the bar says which.
-- `edges.py` checks each Touches plan link against the file beside it. Tests: `python3 -B planview/test_server.py --fresh <new scratch folder>` copies both live files there and tests the copies.
+- `edges.py` checks each Touches plan link against the file beside it. Tests: `python3 -B planview/test_server.py --fresh <new scratch folder>` copies both live files there, plus any file a Touches line names (read only), and tests the copies.
 
 **From your phone, on the same Wi-Fi:** add `--lan`.
 - The server also listens on the Mac's LAN address.
@@ -70,7 +70,7 @@ Checks:
 
 **Layouts**:
 - **Flow** — runs left to right on every screen unless Options → Flow direction turns it. The start of the flow is up.
-  - This amends DL-470 (flow along the longer side) for the prototype. The developer leaned to left to right on the phone; his answer on board card `ab6b8f47` is still open.
+  - Left to right on every screen, with the switch, is DL-472 (board card `ab6b8f47`); it supersedes DL-470 item 1 (flow along the longer side).
   - **Read first** pages (the whole picture, the 4/4, and the look-ups Map, Build order, Already decided) have a double outline and their place in the name: `1 ·`, `2 ·`, `Look-up ·`. They are context, never a choice.
   - The reading path, whole picture → 4/4 → each section, is one thick line.
   Scroll pans. Pinch or Ctrl+scroll zooms. Drag pans. `+`, `−`, `Fit` sit in their own strip under the drawing, so they never cover a node.
@@ -87,7 +87,7 @@ Checks:
 **First click** on a node: an info box, in the order you decide (DL-471): title · In short · Words used · the options as cards · Recommended, with its Why · Your answer so far · Missing to decide · waits · Full text (folded) · comments. A read-first page lists its items instead of options.
 - **Option cards**: each shows its letter and one short line. Point at a card, Tab to it, or tap it (phone): what it means, costs, and opens or blocks, in a popover beside it (under it on a phone). The pointer can move onto the popover; Esc closes it. This is the only hover: graph nodes still do nothing.
 - On a wide screen the box docks to the right edge. The view moves so the node and its immediate neighbours sit in the part the box leaves free, zooming out to 0.8 at most; when they cannot all fit there, the node is centred.
-- Its chain, up and down, is lit. Everything else is dimmed.
+- Its chain, up and down, is lit. Everything else is dimmed: the boxes fade, the names turn grey and stay readable.
 - **Waits:** "Waits on" (its blocked-by targets) and "Waited on by", as buttons. The side list says the same for the focus, and a screen reader hears "Waits on 2. 1 waits on it." Shown only when the file has waits.
 - `This should be in Hylla`: an optional note, then `Write it`.
 - Only edges on a path through the clicked node are lit. An edge that skips past it stays dim.
@@ -193,7 +193,6 @@ New here: `server.py`, `test_server.py`, `web/src/plan/*` (App, chain, chains, f
 - Top to bottom with Both: the two files sit side by side, so `Whole file` on a phone is a very small overview.
 - Knowledge graph: a big chain still sits close; after `Fit chain` a few members of a tight knot stay unnamed (the side list names them all).
 - Knowledge graph, both files: at `Whole graph` zoom many links cannot be routed between dots that touch (measured: 76 of 159 not drawn at whole zoom, every one counted in the note); one or two `+` steps draw them.
-- Flow direction left to right on a phone amends DL-470 until the developer answers card `ab6b8f47`.
 - The phone keyboard was not seen on a real phone. The bottom bar follows `visualViewport`; a 390×450 window (standing for the keyboard) keeps it on screen.
 - The page was not opened on a real phone over the LAN.
 - The "Open on phone" panel was seen with its `/api/phone` answer stubbed to a fake link. That only the Mac gets the real link, with its token, is proven by `test_server.py` over HTTP, not in a browser.
@@ -206,3 +205,10 @@ New here: `server.py`, `test_server.py`, `web/src/plan/*` (App, chain, chains, f
 - An option popover closes when the pointer leaves the card in any direction but towards the popover (no delay is added).
 - Option cards and the tall-screen flow were checked headless (Playwright, axe-core, 1440×900 and 390×844), not on a real phone or with a screen reader.
 - An editor that saves in the instant between the server's last hash check and its rename can still lose to it.
+- Panels have a fixed width: a size you give a panel is not kept, and sidebars do not open at their minimum (DL-606 and DL-615 not shown).
+- The text scale predates DL-598 and DL-609: no one base size, no per-component steps, no bold-step setting.
+- No gated a11y check: the axe-core scans above were run by hand, and no gate runs them.
+- On a phone, `Fit start` shows the whole picture and the edge of the next column; the rest is a pan away, with empty space above and below. Left to right on a tall screen (DL-472) with names kept readable does that; `Top to bottom` or `Whole file` shows more.
+- On a wide screen the start view cuts a long chain header at the graph's right edge, beside the side panel; pan to read the rest.
+- A dimmed node keeps its name and ✓ readable (grey, full strength), but its kind stripe and Needs-you dot fade with the box. Their contrast was not measured against WCAG's 3:1 for graphics.
+- axe-core could not decide the contrast of some text (it reports it as overlapped by another element); that text was not checked by hand.

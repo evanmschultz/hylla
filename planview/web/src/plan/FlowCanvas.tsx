@@ -1,6 +1,7 @@
 /**
  * The FLOW layout drawn as SVG: boxes with readable names, the start of the
- * flow is up (left in landscape, top in portrait, DL-470). The read-first
+ * flow is up (left when it runs left to right, the default; top when it runs
+ * top to bottom, DL-472; DL-470 item 3). The read-first
  * pages have their own look, and the reading path whole picture → 4/4 →
  * sections is drawn as one thick line. Scroll pans, pinch or Ctrl+scroll zooms, drag pans; on a
  * touch screen one finger pans and two pinch. Nothing reacts to the pointer
@@ -74,12 +75,12 @@ function bend(a: Point, b: Point, dir: FlowDir): string {
   return `C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
 }
 
-/** Where an edge leaves a box: its downstream side (right in landscape, bottom in portrait). */
+/** Where an edge leaves a box: its downstream side (right when the flow runs left to right, bottom when top to bottom). */
 function exitOf(p: Point, dir: FlowDir): Point {
   return dir === "lr" ? { x: p.x + NODE_W, y: p.y + NODE_H / 2 } : { x: p.x + NODE_W / 2, y: p.y + NODE_H };
 }
 
-/** Where an edge enters a box: its upstream side (left in landscape, top in portrait). */
+/** Where an edge enters a box: its upstream side (left when the flow runs left to right, top when top to bottom). */
 function entryOf(p: Point, dir: FlowDir): Point {
   return dir === "lr" ? { x: p.x, y: p.y + NODE_H / 2 } : { x: p.x + NODE_W / 2, y: p.y };
 }
@@ -127,7 +128,7 @@ function gapPaths(
   avoid: readonly Rect[],
 ): Map<string, string> {
   const dir = layout.dir;
-  // Written for landscape (levels are columns, gaps run up and down); portrait swaps the axes.
+  // Written for left to right (levels are columns, gaps run up and down); top to bottom swaps the axes.
   const flip = (p: Point): Point => (dir === "lr" ? p : { x: p.y, y: p.x });
   const w = dir === "lr" ? NODE_W : NODE_H;
   const h = dir === "lr" ? NODE_H : NODE_W;
@@ -225,7 +226,7 @@ function touchPaths(
   layout: FlowLayout,
 ): Map<string, string> {
   const dir = layout.dir;
-  // Written for landscape (levels are columns, gaps run up and down); portrait swaps the axes.
+  // Written for left to right (levels are columns, gaps run up and down); top to bottom swaps the axes.
   const flip = (p: Point): Point => (dir === "lr" ? p : { x: p.y, y: p.x });
   const w = dir === "lr" ? NODE_W : NODE_H;
   const h = dir === "lr" ? NODE_H : NODE_W;
@@ -364,11 +365,12 @@ function ChainHeader({
 }): React.ReactElement {
   // Readable when zoomed out, never larger than a line's room (HEAD_LINE).
   const font = Math.min(HEAD_LINE / 1.3, Math.max(13, MIN_SCREEN_PX / k));
+  // Dimmed, the words turn grey but stay at full strength: see on the node boxes below.
   return (
-    <g data-chain-head={c.key} opacity={dim ? 0.35 : 1} pointerEvents="none">
-      <rect x={c.x - 6} y={c.y} width={c.w + 12} height={c.h} rx={10} fill="var(--background)" fillOpacity={0.94} stroke="var(--chain)" strokeOpacity={0.45} />
+    <g data-chain-head={c.key} data-dim={dim ? "true" : undefined} pointerEvents="none">
+      <rect x={c.x - 6} y={c.y} width={c.w + 12} height={c.h} rx={10} fill="var(--background)" fillOpacity={0.94} stroke="var(--chain)" strokeOpacity={dim ? 0.15 : 0.45} />
       <foreignObject x={c.x} y={c.y + 2} width={c.w} height={c.h - 4}>
-        <div style={{ fontSize: font, lineHeight: 1.25, color: "var(--foreground)" }}>
+        <div style={{ fontSize: font, lineHeight: 1.25, color: dim ? "var(--muted-foreground)" : "var(--foreground)" }}>
           {c.heads.map((id) => {
             const u = unblocksOf(id);
             return (
@@ -383,7 +385,7 @@ function ChainHeader({
                 }}
               >
                 {!c.single && <b>{titleOf(id)} </b>}
-                <span style={{ color: "var(--chain)", fontWeight: 600 }}>→ unblocks: </span>
+                <span style={{ color: dim ? "var(--muted-foreground)" : "var(--chain)", fontWeight: 600 }}>→ unblocks: </span>
                 {u || "not said in the md"}
               </p>
             );
@@ -744,11 +746,14 @@ export function FlowCanvas({
         : isTouched
           ? "var(--touch)"
           : "var(--border)";
+    // A dimmed node can still be clicked, so its words must stay readable (WCAG 1.4.3):
+    // only the box fades; the name and the ✓ turn grey at full strength.
+    const dimmed = !(inChain || isPreview || isTouched);
     return (
       <g
         key={n.id}
         transform={`translate(${p.x},${p.y})`}
-        opacity={inChain || isPreview || isTouched ? 1 : 0.22}
+        data-dim={dimmed ? "true" : undefined}
         data-touched={isTouched ? "true" : undefined}
         className="cursor-pointer"
         data-node-id={n.id}
@@ -759,6 +764,7 @@ export function FlowCanvas({
         }}
       >
         <title>{n.title}</title>
+        <g opacity={dimmed ? 0.22 : 1}>
         {context && (
           // A read-first page, never a choice: a second outline round the box.
           <rect x={-4} y={-4} width={NODE_W + 8} height={NODE_H + 8} rx={12} fill="none" stroke="var(--foreground)" strokeWidth={1.5} />
@@ -785,6 +791,10 @@ export function FlowCanvas({
           />
         )}
         <rect x={0} y={0} width={6} height={NODE_H} rx={3} fill={palette.get(kind) ?? "#BBBBBB"} />
+        {kind === "needs you" && (
+          <circle cx={NODE_W - 12} cy={NODE_H / 2} r={4.5} fill={palette.get(kind) ?? "#BBBBBB"} stroke="var(--foreground)" strokeWidth={1} />
+        )}
+        </g>
         {named && (
           <text
             x={12}
@@ -792,18 +802,22 @@ export function FlowCanvas({
             dominantBaseline="central"
             fontSize={fontSize}
             fontWeight={group ? 650 : 500}
-            fill="var(--foreground)"
+            fill={dimmed ? "var(--muted-foreground)" : "var(--foreground)"}
           >
             {cut(context ? `${readTag(n)} · ${n.title}` : n.title, chars - (marked ? Math.ceil(3 * (LABEL_PX / fontSize)) + 1 : 0))}
           </text>
         )}
         {kind === "answered" && (
-          <text x={NODE_W - 12} y={NODE_H / 2} dominantBaseline="central" textAnchor="middle" fontSize={13} fill="var(--foreground)">
+          <text
+            x={NODE_W - 12}
+            y={NODE_H / 2}
+            dominantBaseline="central"
+            textAnchor="middle"
+            fontSize={13}
+            fill={dimmed ? "var(--muted-foreground)" : "var(--foreground)"}
+          >
             ✓
           </text>
-        )}
-        {kind === "needs you" && (
-          <circle cx={NODE_W - 12} cy={NODE_H / 2} r={4.5} fill={palette.get(kind) ?? "#BBBBBB"} stroke="var(--foreground)" strokeWidth={1} />
         )}
         {isPreview && (
           <text x={0} y={-6} fontSize={11} fontWeight={600} fill="var(--preview)">

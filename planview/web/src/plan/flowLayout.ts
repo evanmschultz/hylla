@@ -1,7 +1,8 @@
 /**
- * The FLOW layout (DL-468 item 2), along the view's longer side (DL-470): in
- * landscape the root sits at the far left and each level is one column to the
- * right; in portrait the root sits at the top and each level is one row down.
+ * The FLOW layout (DL-468 item 2), left to right by default on every screen,
+ * with a switch to top to bottom (DL-472): left to right, the root sits at the
+ * far left and each level is one column to the right; top to bottom, the root
+ * sits at the top and each level is one row down.
  * Either way the start of the flow is "up". Below, "column" means one level
  * and "height" the room an item takes across the flow, in both directions.
  *
@@ -24,13 +25,13 @@
 import type { PlanIndex } from "./chain";
 
 export const COL_W = 300;
-/** In portrait, one level's row: a box's height plus room for the edges to bend. */
+/** Top to bottom, one level's row: a box's height plus room for the edges to bend. */
 export const ROW_H = 110;
 export const NODE_W = 236;
 export const NODE_H = 36;
 const NODE_GAP = 14;
 
-/** "lr": the flow runs left to right (landscape); "tb": top to bottom (portrait). */
+/** "lr": the flow runs left to right; "tb": top to bottom. Either on any screen shape. */
 export type FlowDir = "lr" | "tb";
 /** A waypoint's slot: the edge runs through its middle, this far from any box. */
 const WAY_H = 2;
@@ -127,7 +128,7 @@ export function flowLayout(
   groupRank: ((id: string) => number | null) | null = null,
   dir: FlowDir = "lr",
 ): FlowLayout {
-  // Across the flow a box takes its height (landscape) or its width (portrait).
+  // Across the flow a box takes its height (left to right) or its width (top to bottom).
   const boxAcross = dir === "lr" ? NODE_H : NODE_W;
   const step = dir === "lr" ? COL_W : ROW_H;
   const ids = [...visible].sort(
@@ -369,7 +370,7 @@ export function flowLayout(
     maxBottom = Math.max(maxBottom, y + height(id));
     if (!it.dummy) pos.set(id, at(it.layer * step, y));
   }
-  // A box's length along the flow: its width in landscape, its height in portrait.
+  // A box's length along the flow: its width left to right, its height top to bottom.
   const boxAlong = dir === "lr" ? NODE_W : NODE_H;
   const routes = new Map<string, (readonly [Point, Point])[]>();
   for (const [key, way] of chains) {
@@ -484,7 +485,7 @@ export function flowLayoutChains(
   // Chains of two or more: one block each, stacked across the flow.
   let across = 0;
   let deepest = 1;
-  // In portrait a header takes one level's row before the blocks, the same for every block, so the rows still line up.
+  // Top to bottom, a header takes one level's row before the blocks, the same for every block, so the rows still line up.
   const headRow = dir === "tb" ? 1 : 0;
   const blockAlong = (startLevel + headRow) * step;
   for (const c of many) {
@@ -557,8 +558,8 @@ export function flowLayoutChains(
 /**
  * Several md files at once: each file's graph is laid out by `flowLayout` on
  * its own, so no file's order or columns bend to fit another's, and the
- * graphs are then stacked across the flow (one under the other in landscape,
- * side by side in portrait) with a gap between. Up and down still run along
+ * graphs are then stacked across the flow (one under the other left to right,
+ * side by side top to bottom) with a gap between. Up and down still run along
  * the flow in every one. Nothing but the `touches` links, drawn on top, joins
  * them.
  */
@@ -594,7 +595,7 @@ export function flowLayoutParts(
       chainInput === null
         ? flowLayout(index, piece.ids, isSection, groupRank, dir)
         : flowLayoutChains(index, piece.ids, chainInput, isSection, groupRank, dir);
-    // Across the flow: y in landscape, x in portrait. The name sits in the head room.
+    // Across the flow: y left to right, x top to bottom. The name sits in the head room.
     const shift = (p: Point): Point =>
       dir === "lr" ? { x: p.x, y: p.y + offset + AREA_HEAD } : { x: p.x + offset, y: p.y + AREA_HEAD };
     for (const [id, p] of l.pos) pos.set(id, shift(p));

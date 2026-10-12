@@ -976,7 +976,7 @@ export function App(): React.ReactElement {
         if (selected && !pinned) pin(selected);
         return;
       }
-      // The arrows follow the flow (DL-470 item 3): ← → in landscape, ↑ ↓ in portrait.
+      // The arrows follow the flow (DL-470 item 3): ← → left to right, ↑ ↓ top to bottom (DL-472).
       const [upKey, downKey] = flowDir === "lr" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
       if (e.key === upKey || e.key === downKey) {
         if (!inRegion) return;
@@ -1446,7 +1446,8 @@ export function App(): React.ReactElement {
       <header className="relative flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2 sm:px-4">
         <div className="min-w-0 basis-full sm:basis-auto">
           <h1 className="text-base font-semibold">Plan view</h1>
-          <p className="truncate text-xs text-muted-foreground" title={data.md}>
+          {/* Wraps on a phone, so the check status at its end is never cut off. */}
+          <p className="text-xs text-muted-foreground sm:truncate" title={data.md}>
             {shownFiles} · {data.check.counts.nodes} nodes · {data.check.counts.shapes} shapes
             {both ? ` · ${touchCount} touches` : ""} ·{" "}
             <span data-testid="needs-count">
@@ -1667,7 +1668,8 @@ export function App(): React.ReactElement {
           aria-label={`Plan graph. Click or tap a node for its box and chain; again to pin. ${
             flowDir === "lr" ? "Left arrow goes up, right arrow goes down." : "Up arrow goes up, down arrow goes down."
           } Enter pins. Escape steps back.`}
-          aria-describedby="chain-list-heading"
+          // The heading lives in the side list, which a phone draws only while it is open.
+          aria-describedby={!narrow || listOpen ? "chain-list-heading" : undefined}
           className="group relative min-w-0 flex-1 overflow-hidden outline-none"
           data-testid="graph-region"
         >
