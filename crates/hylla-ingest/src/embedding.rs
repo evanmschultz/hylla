@@ -1533,6 +1533,10 @@ pub fn resolve_embedding_inputs(
 
     let mut inputs = Vec::with_capacity(entries.len());
     let mut invalid_utf8 = Vec::new();
+    // A span the plan counted eligible before its bytes were read, which
+    // reads as whitespace: as ineligible as blank direct content, so the
+    // count stays exactly what was prepared or reported invalid.
+    let mut blank_spans = 0usize;
     for entry in entries {
         match entry {
             PlannedEmbedding::Direct { target, text } => {
@@ -1544,6 +1548,7 @@ pub fn resolve_embedding_inputs(
                     .expect("every locator path was read after preflight");
                 match resolve_locator_text(&request, bytes)? {
                     ResolvedLocatorText::Text(text) if text.trim().is_empty() => {
+                        blank_spans += 1;
                         ineligible.push(IneligibleEmbedding {
                             node_id: request.target.node_id.clone(),
                             reason: EmbeddingIneligibleReason::NoContent,
@@ -1577,7 +1582,7 @@ pub fn resolve_embedding_inputs(
         inputs,
         report: EmbeddingPreparationReport {
             nodes_seen,
-            eligible_count,
+            eligible_count: eligible_count - blank_spans,
             ineligible,
             invalid_utf8,
         },
@@ -2753,7 +2758,11 @@ mod tests {
         .unwrap();
         assert_eq!(batch.inputs().len(), 1);
         assert_eq!(batch.inputs()[0].text(), "valid");
-        assert_eq!(batch.report().eligible_count(), 2);
+        assert_eq!(
+            batch.report().eligible_count(),
+            1,
+            "a blank span is no more eligible than blank direct content"
+        );
         assert_eq!(batch.report().ineligible_count(), 2);
         assert_eq!(batch.report().invalid_utf8_count(), 0);
         assert_eq!(batch.report().prepared_count(), 1);

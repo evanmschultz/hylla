@@ -1433,4 +1433,89 @@ mod tests {
             .unwrap()
         );
     }
+
+    /// A located span that resolves to whitespace is omitted as `NoContent`
+    /// after the plan counted it eligible. The checkpoint must still bind that
+    /// batch, or every ingest holding one such span refuses before writing.
+    #[test]
+    fn a_blank_located_span_still_binds_the_configured_request() {
+        use bage::hashing::{XxHasher, raw_hash};
+        use bage::region::hash_region;
+
+        let bytes = b"fn a() {}\n    \n";
+        let hash = |value: String| HashHex::parse(value).unwrap();
+        let located = |name: &str, start: usize, end: usize| {
+            let mut node = node(name, None);
+            node.core.locator = Some(Locator {
+                file_path: Utf8PathBuf::from("src/lib.rs"),
+                start_byte: start as u64,
+                end_byte: end as u64,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 0,
+                region_hash: hash(hash_region(bytes, start, end)),
+                file_raw_hash: hash(raw_hash(&XxHasher, bytes)),
+                file_norm_hash: hash(raw_hash(&XxHasher, bytes)),
+            });
+            node
+        };
+        let changes = change_set(
+            vec![located("a", 0, 9), located("blank", 10, 14)],
+            vec![],
+            &["src/lib.rs"],
+        );
+        let EmbeddingPlan::Ready(plan) = plan_content_embeddings(
+            EmbeddingCapability::Configured {
+                dim: NonZeroU32::new(2).unwrap(),
+            },
+            &changes.scope,
+            &EmbeddingUnits::default(),
+            &changes.nodes,
+        )
+        .unwrap() else {
+            panic!("configured plan");
+        };
+        let prepared = resolve_embedding_inputs(plan, |_| Ok(bytes.to_vec())).unwrap();
+        assert_eq!(
+            prepared.inputs().len(),
+            1,
+            "precondition: one span has text"
+        );
+        assert_eq!(
+            prepared.report().ineligible()[0].reason(),
+            EmbeddingIneligibleReason::NoContent,
+            "precondition: the blank span is omitted as no content"
+        );
+        let runtime = ContentEmbeddingRuntime::new(
+            BoundedEmbedder::from_double_for_tests(
+                Arc::new(FakeEmbedder {
+                    model: "provider/model".to_owned(),
+                }),
+                std::time::Duration::from_secs(5),
+            ),
+            GuardConfig {
+                max_input_tokens: 8192,
+                margin: 32,
+                batch: crate::testing::one_request_limits(),
+            },
+            TokenCounter::resolve(CL100K_BASE).unwrap(),
+            "provider/model",
+            NonZeroU32::new(2).unwrap(),
+            FallbackPolicy::Reject,
+        )
+        .unwrap();
+        request_digest(RequestDigestInput {
+            artifact: &artifact(),
+            expected_base: None,
+            candidate: Snapshot::new(1),
+            publication_mapping: None,
+            changes: &changes,
+            embedding: EmbeddingRequest::Configured {
+                runtime: &runtime,
+                prepared: &prepared,
+            },
+        })
+        .expect("a blank span is a typed omission, not a broken partition");
+    }
 }

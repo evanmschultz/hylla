@@ -2162,6 +2162,19 @@ where
             };
         }
 
+        // A file the base holds open that this ingest produced nothing for —
+        // deleted, or left out by the declaration since — is evicted too, so
+        // the graph stops serving it. Only a branch is known to be the whole
+        // artifact: a directory may be one of several subtrees sharing it, and
+        // a directory ingest therefore names only what it walked.
+        if source.is_committed_tree() {
+            evict_file_paths.extend(vanished_paths(
+                &artifact,
+                &reader.nodes,
+                &nodes,
+                &evict_file_paths,
+            ));
+        }
         let mut cs = ChangeSet {
             scope,
             evict_file_paths,
@@ -3201,6 +3214,40 @@ fn embedding_logical_run_id(artifact: &ArtifactRef, version: Snapshot) -> String
     )
 }
 
+/// Every file path the open `prior` rows hold — a file root or a located row —
+/// that this branch ingest has nothing for, in path order.
+///
+/// Eviction is by path, and a re-ingest names only the paths it walked, so a
+/// file that left the ingest would otherwise keep its rows open forever. Every
+/// row this ingest builds is in `nodes` — walked files, build surfaces,
+/// containers — so a path neither `walked` nor any of them holds is one it has
+/// nothing for. The scope is the whole artifact by the caller's choice: a
+/// branch's committed tree is all of the artifact.
+fn vanished_paths(
+    artifact: &ArtifactRef,
+    prior: &HashMap<NodeId, Node>,
+    nodes: &[Node],
+    walked: &[Utf8PathBuf],
+) -> Vec<Utf8PathBuf> {
+    use crate::evict_inventory::{self as inventory, EvictionScope};
+
+    let mut still_seen = walked.to_vec();
+    still_seen.extend(inventory::located_paths_in(nodes));
+    still_seen.extend(
+        inventory::file_roots_in(artifact, nodes)
+            .kinds
+            .into_iter()
+            .flat_map(|kind| kind.paths),
+    );
+    inventory::vanished_paths(
+        &inventory::file_roots_in(artifact, prior.values()),
+        &inventory::located_paths_in(prior.values()),
+        &EvictionScope::WholeArtifact,
+        &still_seen,
+    )
+    .expect("the whole-artifact scope names no subtree root to refuse")
+}
+
 /// Walked languages that lost cross-file edges to a missing server, with their
 /// walked file counts, sorted by language.
 ///
@@ -3947,6 +3994,257 @@ mod tests {
             .await;
         assert!(names.iter().any(|n| n == "tracked"), "{names:?}");
         assert!(!names.iter().any(|n| n == "untracked_only"), "{names:?}");
+    }
+
+    /// A file the branch's committed `.ignore` comes to leave out is closed by
+    /// the next ingest, as a deleted file is: the graph never keeps serving
+    /// a file its declaration has dropped.
+    #[tokio::test]
+    async fn a_file_a_committed_ignore_drops_is_closed_by_the_next_ingest() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_main(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("dropped.rs", "fn dropped() -> i32 {\n    2\n}\n"),
+            ],
+        );
+        let artifact = ArtifactRef::new("github.com/me/ignore-evicts", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        let open_files = |rows: Vec<Node>| -> BTreeSet<String> {
+            rows.iter()
+                .filter_map(|n| n.core.locator.as_ref())
+                .map(|l| l.file_path.to_string())
+                .collect()
+        };
+
+        p.ingest_allow_dirty(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            true,
+        )
+        .await
+        .expect("first ingest");
+        assert_eq!(
+            open_files(node_rows(&storage, &scope, None).await),
+            BTreeSet::from(["dropped.rs".to_owned(), "lib.rs".to_owned()]),
+            "precondition: both files are in the graph"
+        );
+
+        commit_next(&root, &[(".ignore", "dropped.rs\n")]);
+        let report = p
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                true,
+            )
+            .await
+            .expect("second ingest");
+        assert_eq!(report.files_walked, 1, "{report:?}");
+        assert_eq!(
+            open_files(node_rows(&storage, &scope, None).await),
+            BTreeSet::from(["lib.rs".to_owned()]),
+            "a file the committed `.ignore` drops must not stay open"
+        );
+        let closed: Vec<Node> = all_committed_rows(&storage, &scope)
+            .await
+            .into_iter()
+            .filter(|n| {
+                n.core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|l| l.file_path == "dropped.rs")
+            })
+            .collect();
+        assert!(
+            !closed.is_empty() && closed.iter().all(|n| n.version.version_end.is_some()),
+            "its rows stay as history, every window closed: {closed:?}"
+        );
+    }
+
+    /// The path of every open file root in `rows`: a row whose id is the path
+    /// id of its name, which is how the store's eviction reaches it.
+    fn open_file_roots(artifact: &ArtifactRef, rows: &[Node]) -> BTreeSet<String> {
+        rows.iter()
+            .filter(|n| n.version.version_end.is_none())
+            .filter(|n| n.core.id == crate::builder::code::file_node_id(artifact, &n.core.name))
+            .map(|n| n.core.name.to_string())
+            .collect()
+    }
+
+    /// A file deleted from the branch closes with the next ingest, located
+    /// rows and file root alike. An empty Markdown file, whose only row is its
+    /// locator-less `doc.File` root, closes too: no located row names it.
+    #[tokio::test]
+    async fn a_file_deleted_from_the_branch_is_closed_by_the_next_ingest() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_main(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("gone.rs", "fn gone() -> i32 {\n    2\n}\n"),
+                ("empty.md", ""),
+            ],
+        );
+        let artifact = ArtifactRef::new("github.com/me/delete-evicts", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        p.ingest_allow_dirty(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            true,
+        )
+        .await
+        .expect("first");
+        let first = node_rows(&storage, &scope, None).await;
+        assert_eq!(
+            open_file_roots(&artifact, &first),
+            BTreeSet::from([
+                "empty.md".to_owned(),
+                "gone.rs".to_owned(),
+                "lib.rs".to_owned()
+            ]),
+            "precondition: every file has an open root"
+        );
+        assert!(
+            !first.iter().any(|n| n
+                .core
+                .locator
+                .as_ref()
+                .is_some_and(|l| l.file_path == "empty.md")),
+            "precondition: the empty file has no located row, only its root"
+        );
+
+        commit_removing(&root, &["gone.rs", "empty.md"]);
+        p.ingest_allow_dirty(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(2).unwrap(),
+            true,
+        )
+        .await
+        .expect("second");
+        let open = node_rows(&storage, &scope, None).await;
+        assert_eq!(
+            open_file_roots(&artifact, &open),
+            BTreeSet::from(["lib.rs".to_owned()]),
+            "no deleted file keeps an open root"
+        );
+        let located: BTreeSet<String> = open
+            .iter()
+            .filter_map(|n| n.core.locator.as_ref())
+            .map(|l| l.file_path.to_string())
+            .collect();
+        assert_eq!(located, BTreeSet::from(["lib.rs".to_owned()]));
+    }
+
+    /// A directory may be one of several subtrees sharing an artifact, so a
+    /// directory ingest closes only what it walked: ingesting a second subtree
+    /// into the artifact leaves the first one's rows open.
+    #[tokio::test]
+    async fn a_directory_ingest_leaves_another_subtree_of_its_artifact_open() {
+        let alpha = TempDir::new().expect("alpha");
+        let beta = TempDir::new().expect("beta");
+        std::fs::write(alpha.path().join("a.rs"), "fn a() -> i32 {\n    1\n}\n").unwrap();
+        std::fs::write(beta.path().join("b.rs"), "fn b() -> i32 {\n    2\n}\n").unwrap();
+        let artifact = ArtifactRef::new("github.com/me/two-subtrees", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        p.ingest(
+            &utf8_root(&alpha),
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("alpha");
+        p.ingest(
+            &utf8_root(&beta),
+            artifact.clone(),
+            Snapshot::committed(2).unwrap(),
+        )
+        .await
+        .expect("beta");
+        assert_eq!(
+            open_file_roots(&artifact, &node_rows(&storage, &scope, None).await),
+            BTreeSet::from(["a.rs".to_owned(), "b.rs".to_owned()]),
+            "the subtree the second ingest never walked stays open"
+        );
+    }
+
+    /// A commit whose only change is a committed `.ignore` dropping a file
+    /// writes no row: nothing else changed, so every other row is kept. The
+    /// ingest must still close the dropped file at its own snapshot rather
+    /// than refuse an eviction that carries no row to date it.
+    #[tokio::test]
+    async fn an_ingest_whose_only_change_drops_a_file_still_closes_it() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_main(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("notes.md", "# Notes\n\nKept out later.\n"),
+            ],
+        );
+        let artifact = ArtifactRef::new("github.com/me/evict-only", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        p.ingest_allow_dirty(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            true,
+        )
+        .await
+        .expect("first");
+        assert!(
+            open_file_roots(&artifact, &node_rows(&storage, &scope, None).await)
+                .contains("notes.md"),
+            "precondition: the markdown file is in the graph"
+        );
+
+        commit_next(&root, &[(".ignore", "notes.md\n")]);
+        let report = p
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                true,
+            )
+            .await
+            .expect("an ingest that only drops a file publishes");
+        let open = node_rows(&storage, &scope, None).await;
+        assert!(
+            open.iter()
+                .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
+            "precondition: no row was rewritten, so the batch dated nothing: {report:?}"
+        );
+        assert!(
+            !open_file_roots(&artifact, &open).contains("notes.md"),
+            "the dropped file's root is closed"
+        );
+        assert!(
+            !open.iter().any(|n| n
+                .core
+                .locator
+                .as_ref()
+                .is_some_and(|l| l.file_path == "notes.md")),
+            "and every located row of it"
+        );
     }
 
     /// Ingest and its language servers both read the declared branch's
@@ -6010,6 +6308,33 @@ while True:
             time: "1700000001 +0000",
         };
         repo.commit_as(sig, sig, "HEAD", "next", tree, [head.id])
+            .expect("commit");
+    }
+
+    /// Commits the head tree less `names` onto `main`, and removes them from
+    /// the checkout, as `git rm` and a commit would.
+    fn commit_removing(root: &Utf8Path, names: &[&str]) {
+        let repo = gix::open(root.as_std_path()).expect("open");
+        let head = repo.head_commit().expect("head");
+        let mut tree: gix::objs::Tree = head.tree().expect("tree").decode().expect("decode").into();
+        let before = tree.entries.len();
+        tree.entries
+            .retain(|e| !names.iter().any(|name| e.filename == *name));
+        assert_eq!(
+            tree.entries.len(),
+            before - names.len(),
+            "every name was committed"
+        );
+        for name in names {
+            std::fs::remove_file(root.join(name).as_std_path()).expect("remove from checkout");
+        }
+        let tree = repo.write_object(&tree).expect("tree").detach();
+        let sig = gix::actor::SignatureRef {
+            name: "T".into(),
+            email: "t@t.test".into(),
+            time: "1700000002 +0000",
+        };
+        repo.commit_as(sig, sig, "HEAD", "remove", tree, [head.id])
             .expect("commit");
     }
 

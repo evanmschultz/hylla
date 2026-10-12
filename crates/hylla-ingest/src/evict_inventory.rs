@@ -19,11 +19,11 @@
 //! kind filter at all, which is what recovers those paths whatever the
 //! declaration says.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use futures::StreamExt;
-use hylla_model::{NodeQuery, Scope};
+use hylla_model::{ArtifactRef, Node, NodeIdBuilder, NodeQuery, Scope};
 use hylla_storage::{Storage, StorageError};
 use smol_str::SmolStr;
 
@@ -125,6 +125,56 @@ where
         }
     }
     Ok(paths.into_iter().collect())
+}
+
+/// The file roots among the OPEN `rows` of `artifact`, grouped by kind in kind
+/// order: every row whose id is the path id of the path it names.
+///
+/// The in-memory twin of [`file_root_inventory`] for a caller already holding
+/// the rows. It keys on identity rather than on a kind list, because the path
+/// id is what eviction closes by: a row passing this test is exactly a row an
+/// eviction of its name reaches, whatever kind minted it, and a locator-less
+/// root — the only row an empty file has — is found like any other.
+#[must_use]
+pub fn file_roots_in<'a>(
+    artifact: &ArtifactRef,
+    rows: impl IntoIterator<Item = &'a Node>,
+) -> FileRootInventory {
+    let mut by_kind: BTreeMap<SmolStr, BTreeSet<Utf8PathBuf>> = BTreeMap::new();
+    for row in rows {
+        if row.version.version_end.is_some() {
+            continue;
+        }
+        let name = row.core.name.as_str();
+        if row.core.id == NodeIdBuilder::new(artifact).segment(name).build() {
+            by_kind
+                .entry(row.core.kind.clone())
+                .or_default()
+                .insert(Utf8PathBuf::from(name));
+        }
+    }
+    FileRootInventory {
+        kinds: by_kind
+            .into_iter()
+            .map(|(kind, paths)| KindRoots {
+                kind,
+                paths: paths.into_iter().collect(),
+            })
+            .collect(),
+    }
+}
+
+/// Every distinct path a LOCATED open row among `rows` points at, sorted: the
+/// in-memory twin of [`located_file_paths`].
+#[must_use]
+pub fn located_paths_in<'a>(rows: impl IntoIterator<Item = &'a Node>) -> Vec<Utf8PathBuf> {
+    rows.into_iter()
+        .filter(|row| row.version.version_end.is_none())
+        .filter_map(|row| row.core.locator.as_ref())
+        .map(|locator| locator.file_path.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Which of this artifact's open paths an eviction pass may retire.
