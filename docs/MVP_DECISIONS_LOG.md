@@ -19269,3 +19269,23 @@ any openai compat api through hylla".
 Broken if: the server exits or the board fails because an embedding key or declaration is missing;
 an embedding feature without its declaration returns anything but the loud typed refusal; two code
 paths resolve an embedding route.
+
+## DL-628 · EVERY LANE MAPS WHAT IT CAN BREAK WITH GRAPHIFY, AND TESTS PAYLOADS AGAINST THEIR TRANSPORT'S BOUND (dev-ruled 2026-10-12)
+
+In the developer's words: "you NEED to make sure that you use graphify right with your / workflows
+to make sure this kind of breaking shit when adding shit NEVER happens again!" The trigger: the phone
+board stopped loading because lanes added data to the board read, archived threads and receipts, and
+no lane checked what that read crosses, the phone link's 4 MiB frame bound, until the live board
+outgrew it.
+
+1. **Before it builds**, every lane uses graphify (`query`, `path`, `explain`, neighbours) to list
+   every caller and consumer of each thing it changes, across crates, the desktop app, the phone
+   app and the MCP. The list is in the build report.
+2. **The check stage repeats it on the real diff** and proves each listed consumer still works, by
+   a test or by seeing it run. A consumer missing from the list fails the check.
+3. **A payload that crosses a bounded transport** (the phone link's frame bound, an MCP reply, an
+   HTTP body) gets a test at a realistic, growing size against that bound. Growth past the bound
+   pages, streams or splits; it never fails on size.
+
+Broken if: a lane's report has no graphify consumer list; a consumer of changed code breaks with no
+test or check having covered it; a bounded payload has no size test.
