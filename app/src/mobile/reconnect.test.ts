@@ -163,6 +163,22 @@ describe("retryDelay", () => {
     expect(waits).toEqual([100, 200, 400, 700, 700, null]);
     expect(retryDelay(POLICY, 0)).toBe(null);
   });
+
+  /**
+   * A desktop that restarts takes minutes to answer again. A budget spent
+   * before then leaves a paired phone on "Can't reach the desktop" until a
+   * person taps, for a drop nobody on the phone caused.
+   */
+  it("the shipped budget keeps redialling through a desktop restart of five minutes", () => {
+    const d = shipped();
+    const read = readRetryPolicy((k) => d[k]);
+    if (!read.ok) throw new Error(read.problem);
+    let waited = 0;
+    for (let n = 1; retryDelay(read.policy, n) !== null; n++) {
+      waited += retryDelay(read.policy, n) as number;
+    }
+    expect(waited).toBeGreaterThanOrEqual(5 * 60_000);
+  });
 });
 
 describe("refusedBy", () => {

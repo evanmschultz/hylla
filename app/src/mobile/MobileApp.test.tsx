@@ -768,9 +768,9 @@ function shippedPhoneStore(): Record<string, unknown> {
 /** A redial waits out the shipped first backoff step before it dials. */
 const REDIAL = { timeout: 10_000 };
 
-async function bootPaired() {
+async function bootPaired(changes: Record<string, unknown> = {}) {
   desktop.link.paired = PINNED;
-  mockPhoneLocal(shippedPhoneStore());
+  mockPhoneLocal({ ...shippedPhoneStore(), ...changes });
   const MobileApp = await freshMobileApp();
   render(<MobileApp />);
   // The status bar is App's own: nothing in the phone shell draws a footer.
@@ -1008,7 +1008,12 @@ describe("phone boot", () => {
   }, 90_000);
 
   it("a desktop that stays away is retried, then named with a Try again that dials it", async () => {
-    const socket = await bootPaired();
+    // The shipped number of retries, on waits made small: the shipped waits
+    // add up to minutes, and their sum is `reconnect.test.ts`'s to hold.
+    const socket = await bootPaired({
+      "link.retry_first_ms": 5,
+      "link.retry_max_ms": 5,
+    });
     socket.link.unreachable = true;
     act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
 

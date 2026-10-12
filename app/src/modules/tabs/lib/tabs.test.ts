@@ -225,7 +225,8 @@ describe("desktop sessions in the drawer", () => {
       "close:session-ended",
     ]);
 
-    await pty.write("ls\r");
+    // An ended session takes no typing, and says so rather than dropping it.
+    await expect(pty.write("ls\r")).rejects.toThrow(/Typing was not sent/);
     const write = invoke.mock.calls.find(([c]) => c === "pty_write");
     expect(write).toBeUndefined();
   });

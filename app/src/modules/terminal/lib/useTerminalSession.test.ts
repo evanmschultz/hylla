@@ -1438,6 +1438,21 @@ describe("useTerminalSession writes that fail", () => {
     expect(shown).toContain("[hylla] Typing did not reach this shell:");
   });
 
+  /**
+   * A mirrored terminal whose attach has ended refuses the keystroke in plain
+   * words. Read out behind a generic heading and an error's type name, they
+   * are words a reader has to decode before they can act.
+   */
+  it("typing into an ended mirror is said in its own words, with no error name in front", async () => {
+    const { NOT_SENT, TypingNotSent } = await import("./remote-bridge");
+    const { leafId } = await mountRefusing(() => new TypingNotSent());
+    termOf(leafId).type("ls\r");
+    const shown = await shownIn(leafId);
+    expect(shown).toContain(`[hylla] ${NOT_SENT}`);
+    expect(shown).not.toContain("ConnectionError");
+    expect(shown).not.toContain("Typing did not reach this shell");
+  });
+
   it("a link that is away says Not sent once, not per keystroke", async () => {
     const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
     const { leafId } = await mountRefusing(

@@ -780,10 +780,15 @@ test.describe("answering a board question (live devserver)", () => {
     await expect(
       detail.getByText("The card above is the question."),
     ).toHaveCount(0);
-    // No fold over nothing: its reply box is the one pinned below.
+    // No fold over nothing: its reply box is the one pinned below. Its
+    // details stay on request, as every entry's are, under a name of their
+    // own.
     await expect(
-      question.getByRole("button", { name: /question by/ }),
+      question.getByRole("button", { name: /^(Show|Hide) question by/ }),
     ).toHaveCount(0);
+    await expect(
+      question.getByRole("button", { name: /^Details of question by/ }),
+    ).toHaveCount(1);
     // The one pinned box does not restate the question, and is heard as
     // replying to the card's title.
     const box = detail.getByRole("textbox", {
@@ -799,8 +804,12 @@ test.describe("answering a board question (live devserver)", () => {
     await expect(detail.getByRole("textbox")).toHaveCount(1);
     // Nothing copied: one title, one Details.
     await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
-    await detail.getByRole("button", { name: "Show details" }).click();
+    // Details and no comment: it opens with Details open (DL-613).
+    await expect(
+      detail.getByRole("button", { name: "Hide details" }),
+    ).toHaveAttribute("aria-expanded", "true");
     await expect(detail.getByText(BODY, { exact: true })).toHaveCount(1);
+    await expect(detail.getByText(BODY, { exact: true })).toBeVisible();
     const axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-detail"]')
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])

@@ -280,6 +280,29 @@ describe("hydrateTabs", () => {
     expect(restored.paneTree).toMatchObject({ kind: "split", sizes: [70, 30] });
   });
 
+  // DL-615: what the build before an update saved, read back from the real
+  // app (`tests/real-app/layout-update.test.ts`), the home folder made
+  // generic. The build after it opens the split as the person left it.
+  it("opens a split saved by the build before an update at its sizes", () => {
+    const saved = [
+      {
+        kind: "terminal",
+        tree: {
+          dir: "row",
+          sizes: [35, 65],
+          kind: "split",
+          children: [
+            { pty: 1, kind: "leaf", cwd: "/work/workspace" },
+            { kind: "leaf", active: true, pty: 2, cwd: "/work/workspace" },
+          ],
+        },
+      },
+    ] as unknown as SerializedTab[];
+    const [restored] = hydrateTabs(saved, "s2", counter());
+    if (restored.kind !== "terminal") throw new Error("not a terminal");
+    expect(restored.paneTree).toMatchObject({ kind: "split", sizes: [35, 65] });
+  });
+
   it("drops stored sizes that do not fit the split's panes", () => {
     const saved = [
       {

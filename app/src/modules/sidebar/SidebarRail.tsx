@@ -86,11 +86,22 @@ function useIconsOnly(
     // The labels' width changes once the webfont lands, the row's does not.
     void document.fonts?.ready.then(check);
     // A page with no layout engine, such as a unit test's, measures once.
+    // Measured on the next frame, never inside the observer's own report:
+    // a sidebar at its least width crosses where the labels fit as a window
+    // is dragged, and labels changed inside the report make WebKit report a
+    // loop and drop the rest of that frame's sizes.
+    let frame = 0;
     const ro =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check);
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(check);
+          });
     ro?.observe(el);
     return () => {
       live = false;
+      cancelAnimationFrame(frame);
       ro?.disconnect();
     };
   }, [row, enabled, content]);

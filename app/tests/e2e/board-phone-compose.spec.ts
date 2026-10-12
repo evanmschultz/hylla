@@ -372,6 +372,17 @@ test.describe("the composer on a phone (live devserver)", () => {
     const plain = detail
       .locator("[data-entry-id]")
       .filter({ hasText: "Plain words only." });
+    // Not the last comment, so it opens folded to its line (DL-613).
+    await expect(plain.getByText("Plain words only.")).toBeHidden();
+    // On its arrow, as a finger presses it: the line's middle is Respond.
+    await pressOn(
+      page,
+      plain
+        .getByRole("button", { name: "Show comment by e2e-builder" })
+        .locator("xpath=..")
+        .locator("[data-fold-arrow]"),
+    );
+    await expect(plain.getByText("Plain words only.")).toBeVisible();
     await expect(plain.getByRole("group", { name: /as$/ })).toHaveCount(0);
     const marked = detail
       .locator("[data-entry-id]")

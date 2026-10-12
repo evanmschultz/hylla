@@ -249,7 +249,8 @@ its subsystem.**
   declare provider, model, dimension, guards and fallback; Hylla chooses NONE. A missing declaration
   on an embedding-enabled ingest is rejected before publication; oversized units split (DL-320 item
   2); code embeds by declared mode and the language's declared unit rule (DL-328, DL-348 item 6); an
-  ingest with eligible content never publishes vector-less.
+  ingest with eligible content never publishes vector-less, unless the user declares a loud override
+  that publishes it labelled limited (DL-625 item 4).
   - **VERIFY BY READING ROWS**, never a success report, never `sqlite3` `count(*)` on
     `node_embeddings` (DL-192, §11).
   - **WHEN EMBEDDINGS FAIL, THEY FAIL LOUDLY AND THE PROCESS STOPS** (dev-ruled 2026-09-10). A hang
@@ -384,6 +385,9 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   abuses the real app or simulator the way careless people do, then checks the app relaunches with
   its data and old behaviour intact. Each failure becomes a reproducing test, then a fix. A sweep
   of the whole app runs before every release.
+- **EVERY LANE MAPS WHAT IT CAN BREAK, WITH GRAPHIFY, BEFORE IT BUILDS AND AGAIN IN ITS CHECK (DL-628)**:
+  every caller and consumer of what it changes, desktop and phone included. A payload that crosses a
+  bounded transport gets a test at a realistic size against that bound.
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
 - **AT MOST TWO RUST WORKFLOWS AT ONCE, AND TWO IS THE TARGET; UP TO THREE FRONT-END-ONLY ONES BESIDE
   THEM (DL-431).** A front-end-only lane closes with no cargo test, clippy or nextest, after a check

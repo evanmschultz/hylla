@@ -36,8 +36,12 @@ import {
   type SidebarViewId,
 } from "./types";
 
-export const SIDEBAR_DEFAULT_WIDTH = 260;
 export const SIDEBAR_MIN_WIDTH = 220;
+/**
+ * Where the person has set no width, a sidebar opens at the narrowest it can
+ * be dragged before it folds, leaving the workspace the most room (DL-615).
+ */
+export const SIDEBAR_DEFAULT_WIDTH = SIDEBAR_MIN_WIDTH;
 export const SIDEBAR_MAX_WIDTH = 480;
 
 function clampSidebarWidth(width: number): number {
@@ -202,6 +206,15 @@ export function useSidebarLayout<Ctx>(
       const panel = refs[group].current;
       if (!panel) return;
       if (panel.isCollapsed()) panel.expand();
+      // A window too narrow for both: the layout keeps this one folded, so
+      // the press would do nothing. The other folds to make the room, still
+      // the person's choice, and comes back when the window has room
+      // (`giveBack`).
+      const other = refs[group === "primary" ? "secondary" : "primary"].current;
+      if (panel.isCollapsed() && other && !other.isCollapsed()) {
+        other.collapse();
+        panel.expand();
+      }
       panel.resize(`${widths[group].current}px`);
       if (panel.isCollapsed())
         console.warn(`sidebar: ${group} did not unfold`, panel.getSize());

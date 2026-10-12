@@ -13,6 +13,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unfold } from "./cardOpening.test-support";
 import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 import { openPinnedBox } from "./pinnedBox.test-support";
@@ -417,6 +418,11 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
         document.querySelector('[data-question-id="q-open"]') as HTMLElement,
       ).queryByRole("button", { name: /^Respond/ }),
     ).toBeNull();
+    // Answered, the other question opens folded (DL-613).
+    unfold(
+      `question by ${ME}`,
+      document.querySelector('[data-question-id="q-done"]') as HTMLElement,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Respond to builder" }));
     expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
     expect(chips()).toEqual(["builder"]);
@@ -889,6 +895,8 @@ describe("how far each item has got (DL-439 item 7)", () => {
 
   it("shows the times only when the line is opened, with the one fold arrow", () => {
     panel(sent);
+    // Not the last comment, so it opens folded (DL-613).
+    unfold(`comment by ${ME}`, entry("c-mine"));
     const delivery = entry("c-mine").querySelector(
       "[data-testid='delivery']",
     ) as HTMLElement;

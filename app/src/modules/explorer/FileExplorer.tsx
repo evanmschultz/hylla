@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { ClippedText } from "@/components/ui/clipped-text";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -1217,9 +1218,7 @@ export const FileExplorer = memo(
             // The panel's title bar names the folder: a panel title, the size
             // of every panel's.
             <span
-              className="flex flex-1 items-center truncate text-panel text-foreground/80"
-              // A pointer hovers for the full path.
-              title={shownPath}
+              className="flex min-w-0 flex-1 items-center text-panel text-foreground/80"
               data-panel-title=""
               data-testid="explorer-folder-name"
             >
@@ -1228,9 +1227,11 @@ export const FileExplorer = memo(
                 alt=""
                 height={15}
                 width={15}
-                className="mx-1.5"
+                className="mx-1.5 shrink-0"
               />
-              {basename(shownPath)}
+              {/* Cut with an ellipsis in a narrow sidebar; the full path on
+                  hover or focus. */}
+              <ClippedText text={basename(shownPath)} full={shownPath} />
             </span>
           )}
 

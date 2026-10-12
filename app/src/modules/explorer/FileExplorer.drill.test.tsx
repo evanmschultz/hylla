@@ -781,10 +781,9 @@ describe("the desktop's file tree is unchanged", () => {
       "panel",
       true,
     ]);
-    // A pointer hovers for the full path.
-    expect(
-      screen.getByTestId("explorer-folder-name").getAttribute("title"),
-    ).toBe(ROOT);
+    // Cut to the sidebar with an ellipsis, the full path shown on hover or
+    // focus (`clipped-text.test.tsx`).
+    expect(title.querySelector(".truncate")?.textContent).toBe("proj");
     expect(screen.getByRole("tree", { name: "File explorer" })).toBeTruthy();
 
     // A second click folds it again, in place.

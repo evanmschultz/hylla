@@ -4,7 +4,11 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { ViewSlot } from "@/modules/workbench/keepAlive";
-import { type MainViews, TABS_VIEW } from "@/modules/workbench/mainViews";
+import {
+  type MainViews,
+  sizeKey,
+  TABS_VIEW,
+} from "@/modules/workbench/mainViews";
 import { saveUiSize, uiSize } from "@/modules/workbench/store";
 import { Fragment, type ReactNode, useEffect, useRef } from "react";
 import type {
@@ -12,7 +16,7 @@ import type {
   LayoutChangedMeta,
   PanelImperativeHandle,
 } from "react-resizable-panels";
-import { useGiveBack } from "../giveBack";
+import { sizeSetByPerson, useGiveBack } from "../giveBack";
 import { holdFocus } from "./holdFocus";
 
 /** A minimized view's edge: wide enough to read and to hit (WCAG 2.2 target size). */
@@ -27,12 +31,8 @@ const USABLE_PX = 320;
 /** The least share of the row the tab stack keeps (its `minSize`). */
 const TABS_MIN_SHARE = 0.25;
 
-/**
- * The name a view's width is kept under, with the rest of the layout
- * (`ui.workbench`), so it outlives the panel shell, which is re-created when
- * a view moves across the tab stack, and a restart.
- */
-function sizeKey(id: string): string {
+/** A view's panel in the row, as the layout names it in what it reports. */
+function panelIdOf(id: string): string {
   return `main-${id}`;
 }
 
@@ -91,13 +91,20 @@ export function MainViewsArea({
   // A width the window forced is given back once there is room, by fit, so
   // a fast window shake ends at the person's widths (DL-606, `giveBack.ts`).
   const giveBack = useGiveBack();
-  const onLayoutChanged = (_layout: Layout, meta: LayoutChangedMeta) => {
+  const group = useRef<HTMLDivElement | null>(null);
+  const onLayoutChanged = (layout: Layout, meta: LayoutChangedMeta) => {
     if (meta.isUserInteraction) {
       for (const [id, p] of shells)
         if (!minimizedNow.current.includes(id) && !p.isCollapsed())
-          saveUiSize(sizeKey(id), p.getSize().inPixels);
+          saveUiSize(
+            sizeKey(id),
+            sizeSetByPerson(layout, group.current, panelIdOf(id), p).inPixels,
+          );
       return;
     }
+    askGiveBack();
+  };
+  const askGiveBack = () =>
     giveBack(
       () =>
         [...shells].flatMap(([id, panel]) => {
@@ -110,7 +117,19 @@ export function MainViewsArea({
         }),
       TABS_MIN_SHARE,
     );
-  };
+  const ask = useRef(askGiveBack);
+  ask.current = askGiveBack;
+  // The row growing or shrinking keeps every view's share, so the layout
+  // reports no change: a view drawn narrower than its width while the row
+  // was smaller, as the app's window opens, would keep that share for good.
+  // Asked from the row's own size instead; the ask itself waits a frame.
+  useEffect(() => {
+    const el = group.current;
+    if (el === null || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => ask.current());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const panel = (id: string) => (
     <ViewPanel
       id={id}
@@ -126,6 +145,7 @@ export function MainViewsArea({
     <ResizablePanelGroup
       orientation="horizontal"
       className="min-h-0"
+      elementRef={group}
       onLayoutChanged={onLayoutChanged}
     >
       {left.map((id) => (
@@ -245,7 +265,7 @@ function ViewPanel({
   // fold a view the user did not minimize.
   return (
     <ResizablePanel
-      id={`main-${id}`}
+      id={panelIdOf(id)}
       panelRef={panelRef}
       defaultSize={
         minimized

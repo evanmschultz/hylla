@@ -9,17 +9,25 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import type {
+  GroupImperativeHandle,
   Layout,
   LayoutChangedMeta,
   PanelImperativeHandle,
   PanelSize,
 } from "react-resizable-panels";
-import { useGiveBack } from "./giveBack";
+import {
+  foldLayout,
+  planWindowFolds,
+  rowOf,
+  sizeSetByPerson,
+  useGiveBack,
+} from "./giveBack";
 
 /** Below 768 CSS px a docked sidebar leaves the workspace too narrow to use. */
 export const COMPACT_QUERY = "(max-width: 767.98px)";
@@ -114,7 +122,8 @@ export type DockedSidebar = {
   id: string;
   panelRef: RefObject<PanelImperativeHandle | null>;
   defaultSize: string;
-  minSize: string;
+  /** The least it can be dragged to before it folds, px. */
+  minPx: number;
   maxSize: string;
   /** Folded width. A thin edge stays clickable; 0 needs another way back. */
   collapsedSize: number;
@@ -131,6 +140,8 @@ export type DockedSidebar = {
 
 /** The least share of the row the workspace keeps (its `minSize`). */
 const WORKSPACE_MIN_SHARE = 0.3;
+/** The workspace panel: what a fold gives the folded sidebar's room to. */
+const WORKSPACE_ID = "workspace";
 
 /**
  * Keeps each sidebar at the width the person gave it (DL-606): only their own
@@ -140,24 +151,61 @@ const WORKSPACE_MIN_SHARE = 0.3;
 function useSizesThePersonSet(
   docked: readonly [DockedSidebar, DockedSidebar],
   workspaceMinShare: number,
+  group: RefObject<HTMLDivElement | null>,
+  groupHandle: RefObject<GroupImperativeHandle | null>,
 ): (layout: Layout, meta: LayoutChangedMeta) => void {
   const latest = useRef(docked);
   latest.current = docked;
   const giveBack = useGiveBack();
+  const fold = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(fold.current), []);
   return useCallback(
-    (_layout: Layout, meta: LayoutChangedMeta) => {
+    (layout: Layout, meta: LayoutChangedMeta) => {
       const panels = () =>
         latest.current.flatMap((d) => {
           const panel = d.panelRef.current;
           return panel === null ? [] : [{ d, panel }];
         });
       if (meta.isUserInteraction) {
-        for (const { d, panel } of panels()) d.onSizedByPerson(panel.getSize());
+        for (const { d, panel } of panels())
+          d.onSizedByPerson(
+            sizeSetByPerson(layout, group.current, d.id, panel),
+          );
         return;
       }
+      // The row this report was laid out for. A window that moved again
+      // before the frame below has a row the layout has not measured yet:
+      // an ask made then is scaled by the layout from the old row to the new
+      // one, overflows it, and folds both sidebars inside its own report. The
+      // layout reports the new row too; the ask waits for that report.
+      const reported = group.current?.offsetWidth ?? 0;
+      const current = () => (group.current?.offsetWidth ?? 0) === reported;
+      // A window too narrow for the sidebars open folds one, rather than
+      // the layout drawing each under its least. Outside the layout's own
+      // report, as a give-back is asked.
+      cancelAnimationFrame(fold.current);
+      fold.current = requestAnimationFrame(() => {
+        if (!current()) return;
+        const open = panels();
+        const row = rowOf(open.map(({ panel }) => panel));
+        const sidebars = open.map(({ d, panel }) => ({
+          id: d.id,
+          minPx: d.minPx,
+          collapsedPx: d.collapsedSize,
+          collapsed: panel.isCollapsed(),
+          fold: false,
+        }));
+        const folds = planWindowFolds(row, sidebars, workspaceMinShare);
+        const handle = groupHandle.current;
+        if (folds.length === 0 || handle === null) return;
+        for (const i of folds) sidebars[i].fold = true;
+        handle.setLayout(
+          foldLayout(handle.getLayout(), row, sidebars, WORKSPACE_ID),
+        );
+      });
       giveBack(
         () =>
-          panels().map(({ d, panel }) => ({
+          (current() ? panels() : []).map(({ d, panel }) => ({
             panel,
             wantPx: d.wantedPx(),
             open: d.openByPerson(),
@@ -165,7 +213,7 @@ function useSizesThePersonSet(
         workspaceMinShare,
       );
     },
-    [giveBack, workspaceMinShare],
+    [giveBack, workspaceMinShare, group, groupHandle],
   );
 }
 
@@ -195,12 +243,21 @@ export function WorkspaceLayout({
   workspace,
 }: Props) {
   const [leading, trailing] = docked;
-  const onLayoutChanged = useSizesThePersonSet(docked, WORKSPACE_MIN_SHARE);
+  const group = useRef<HTMLDivElement | null>(null);
+  const groupHandle = useRef<GroupImperativeHandle | null>(null);
+  const onLayoutChanged = useSizesThePersonSet(
+    docked,
+    WORKSPACE_MIN_SHARE,
+    group,
+    groupHandle,
+  );
   return (
     <>
       <ResizablePanelGroup
         orientation="horizontal"
         className="min-h-0 flex-1"
+        elementRef={group}
+        groupRef={groupHandle}
         onLayoutChanged={onLayoutChanged}
       >
         {compact ? null : (
@@ -208,7 +265,7 @@ export function WorkspaceLayout({
             id={leading.id}
             panelRef={leading.panelRef}
             defaultSize={leading.defaultSize}
-            minSize={leading.minSize}
+            minSize={`${leading.minPx}px`}
             maxSize={leading.maxSize}
             collapsible
             collapsedSize={leading.collapsedSize}
@@ -225,7 +282,7 @@ export function WorkspaceLayout({
         )}
         {compact ? null : <ResizableHandle withHandle />}
         <ResizablePanel
-          id="workspace"
+          id={WORKSPACE_ID}
           defaultSize={compact ? "100%" : "60%"}
           minSize={`${WORKSPACE_MIN_SHARE * 100}%`}
         >
@@ -237,7 +294,7 @@ export function WorkspaceLayout({
             id={trailing.id}
             panelRef={trailing.panelRef}
             defaultSize={trailing.defaultSize}
-            minSize={trailing.minSize}
+            minSize={`${trailing.minPx}px`}
             maxSize={trailing.maxSize}
             collapsible
             collapsedSize={trailing.collapsedSize}

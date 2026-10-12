@@ -16,6 +16,16 @@ export type MainViews = {
 
 export const DEFAULT_MAIN: MainViews = { order: [TABS_VIEW], minimized: [] };
 
+/**
+ * The name a view's width is kept under, with the rest of the layout
+ * (`ui.workbench`), so it outlives the panel shell, which is re-created when
+ * a view moves across the tab stack, a restart and an update: a row an
+ * earlier build saved names each width by this key.
+ */
+export function sizeKey(id: string): string {
+  return `main-${id}`;
+}
+
 function unique(ids: readonly string[]): string[] {
   return [...new Set(ids)];
 }

@@ -336,8 +336,9 @@ describe("moving a folder asks first, names both paths, and can be undone", () =
       const shown = within(ask).getByTestId(id);
       const parts = (shown.textContent ?? "").split("/");
       // Every name is one unbreakable piece; the only break chances are the
-      // <wbr> after each slash.
-      const pieces = [...shown.querySelectorAll("span.whitespace-nowrap")];
+      // <wbr> after each slash; a name wider than the box ends in an
+      // ellipsis (`truncate` keeps it on one line too).
+      const pieces = [...shown.querySelectorAll("span.truncate")];
       expect(pieces.map((p) => p.textContent)).toEqual(parts);
       expect(shown.querySelectorAll("wbr")).toHaveLength(parts.length - 1);
       for (const wbr of shown.querySelectorAll("wbr")) {

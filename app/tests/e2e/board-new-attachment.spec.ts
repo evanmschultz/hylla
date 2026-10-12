@@ -302,6 +302,8 @@ test.describe("a new file (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     const files = detail.getByRole("region", { name: "Linked files (1)" });
+    // It opens on its Details; its file is one press away (DL-613).
+    await files.getByRole("button", { name: "Show linked files" }).click();
     const linked = files.getByRole("button", {
       name: "Open linked file made.png",
     });

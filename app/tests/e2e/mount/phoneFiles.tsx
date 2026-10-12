@@ -115,7 +115,7 @@ function answerDesktopFiles(): void {
 const unused = {
   panelRef: createRef<never>(),
   defaultSize: "0px",
-  minSize: "0px",
+  minPx: 0,
   maxSize: "0px",
   collapsedSize: 0,
   onResize: () => {},

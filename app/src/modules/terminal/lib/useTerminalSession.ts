@@ -38,7 +38,11 @@ import {
   reattachOwnPty,
   reattachPty,
 } from "./pty-bridge";
-import { attachRemote, type RemoteTarget } from "./remote-bridge";
+import {
+  attachRemote,
+  type RemoteTarget,
+  TypingNotSent,
+} from "./remote-bridge";
 import { noteTerminalActivity } from "./terminalNames";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
@@ -238,6 +242,19 @@ function writePty(
 // RemoteError only ever come from its router.
 const LINK_AWAY_WORDS = `This device can't reach your computer. ${TYPING_NOT_SENT}`;
 
+/**
+ * A refused keystroke in the pane's words. An ended mirror already says what
+ * happened in plain words; anything else is the desktop's own text, flattened
+ * to one line and headed so it reads as the reason typing failed.
+ */
+function refusalWords(e: unknown): string {
+  if (e instanceof TypingNotSent) return e.message;
+  const said = String(e)
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    .slice(0, 300);
+  return `Typing did not reach this shell: ${said}`;
+}
+
 function writeFailed(
   leafId: number,
   s: Session,
@@ -255,11 +272,7 @@ function writeFailed(
   // and the reattach replay shows what it printed. "Not sent" would be a
   // guess, and a wrong one gets the command typed twice.
   if (link && !neverSent(e)) return;
-  const fault = link
-    ? LINK_AWAY_WORDS
-    : `Typing did not reach this shell: ${String(e)
-        .replace(/[\x00-\x1f\x7f]/g, " ")
-        .slice(0, 300)}`;
+  const fault = link ? LINK_AWAY_WORDS : refusalWords(e);
   if (s.writeFault === fault) return;
   s.writeFault = fault;
   const tone = link ? 33 : 31;

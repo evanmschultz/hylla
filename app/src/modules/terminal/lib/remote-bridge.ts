@@ -30,6 +30,20 @@ export type RemoteHandlers = {
   onClose: (info: CloseInfo | null, error: ConnectionError | null) => void;
 };
 
+/** Why a keystroke into an attach that has ended reached nobody. */
+export const NOT_SENT =
+  "This terminal is no longer connected to your computer. Typing was not sent.";
+
+/**
+ * A keystroke refused because the attach has ended. Its own type, so the pane
+ * says these words as they are, with no error name in front of them.
+ */
+export class TypingNotSent extends ConnectionError {
+  constructor() {
+    super("state", NOT_SENT);
+  }
+}
+
 /**
  * Attaches the connection to `sessionId` and exposes it as a PtySession.
  * The connection is single-attach, so the returned session owns it: close()
@@ -92,9 +106,13 @@ export function attachRemote(
   return {
     id: sessionId,
     write: async (data) => {
-      // The socket closes before its close event lands; keystrokes in that gap
-      // have nowhere to go, and the close event reports the detach.
-      if (closed || data.length === 0 || connection.state === "closed") return;
+      if (data.length === 0) return;
+      // The socket closes before its close event lands, and an ended attach
+      // takes nothing: either way the keystroke reached nobody, so the caller
+      // is told and says so in the pane rather than it looking typed.
+      if (closed || connection.state === "closed") {
+        throw new TypingNotSent();
+      }
       try {
         connection.sendInput(data);
       } catch (e) {

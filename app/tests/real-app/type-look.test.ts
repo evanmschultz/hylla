@@ -342,19 +342,48 @@ describe.skipIf(WEBDRIVER === undefined)(
             : null,
         );
         await settled("board");
-        // Each text's first letter: its box, its size, its weight, its role's
-        // share of the base, and whether it needs attention.
-        const letters = await wd.run<
-          {
+        const at = `base ${base}`;
+        // Each text's first letter, measured on its own: at a large base a
+        // column can be taller than the panel, and bringing one card into view
+        // scrolls the column's name out of it.
+        const read: {
+          what: string;
+          box: Probe["box"];
+          px: number;
+          weight: number;
+          attention: boolean;
+          cap: number;
+          runs: number;
+        }[] = [];
+        let scale = 1;
+        for (const what of [
+          "column",
+          "panel title",
+          "quiet card",
+          "attention card",
+        ] as const) {
+          // Its box, its size, its weight, and whether it needs attention,
+          // once the text is in view; and what is drawn over its middle.
+          const letter = await wd.run<{
             what: string;
             box: Probe["box"];
             px: number;
             weight: number;
             attention: boolean;
-          }[]
-        >(
-          `const first = (el) => {
-           const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            uncovered: boolean;
+          }>(
+            `const [what, quiet, attention] = arguments;
+           const board = document.querySelector('[data-font-surface="board"]');
+           const card = (title) => [...board.querySelectorAll("[data-board-card-id]")]
+             .find((c) => c.textContent.includes(title));
+           const el = {
+             "column": () => board.querySelector("[data-column-label]"),
+             "panel title": () => board.querySelector("[data-board-header] [data-panel-title]"),
+             "quiet card": () => card(quiet),
+             "attention card": () => card(attention),
+           }[what]();
+           if (!el) return { what };
+           el.scrollIntoView({ block: "center", inline: "nearest" });           const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
            for (let n = walk.nextNode(); n; n = walk.nextNode()) {
              const i = n.textContent.search(/[A-Z]/);
              if (i < 0) continue;
@@ -363,36 +392,38 @@ describe.skipIf(WEBDRIVER === undefined)(
              range.setEnd(n, i + 1);
              const r = range.getBoundingClientRect();
              const cs = getComputedStyle(n.parentElement);
-             return { box: { left: r.left, top: r.top, width: r.width, height: r.height },
+             const x = r.left + r.width / 2;
+             const hits = [r.top + 1, r.top + r.height / 2, r.bottom - 1]
+               .map((y) => document.elementFromPoint(x, y));
+             return { what, box: { left: r.left, top: r.top, width: r.width, height: r.height },
                px: parseFloat(cs.fontSize), weight: parseFloat(cs.fontWeight),
-               attention: n.parentElement.closest("[data-attention]") !== null };
+               attention: n.parentElement.closest("[data-attention]") !== null,
+               uncovered: hits.every((h) => h !== null && el.contains(h)) };
            }
-           return null;
-         };
-         const board = document.querySelector('[data-font-surface="board"]');
-         const card = (title) => [...board.querySelectorAll("[data-board-card-id]")]
-           .find((c) => c.textContent.includes(title));
-         const items = [
-           ["column", board.querySelector("[data-column-label]")],
-           ["panel title", board.querySelector("[data-board-header] [data-panel-title]")],
-           ["quiet card", card(arguments[0])],
-           ["attention card", card(arguments[1])],
-         ];
-         for (const [, el] of items) el?.scrollIntoView({ block: "nearest" });
-         return items.map(([what, el]) => ({ what, ...(el ? first(el) : {}) }));`,
-          CARDS.quiet,
-          CARDS.attention,
-        );
-        const shot = await screen();
-        if (SHOTS) {
-          writeFileSync(
-            path.join(SHOTS, `type-board-${base}.png`),
-            await wd.screenshot(),
+           return { what };`,
+            what,
+            CARDS.quiet,
+            CARDS.attention,
           );
+          // The instrument reads ink only where the letter is drawn whole.
+          expect(
+            letter.uncovered,
+            `${at}: ${what}'s first letter in view, nothing over it`,
+          ).toBe(true);
+          const shot = await screen();
+          if (SHOTS) {
+            writeFileSync(
+              path.join(
+                SHOTS,
+                `type-board-${base}-${what.replace(" ", "-")}.png`,
+              ),
+              await wd.screenshot(),
+            );
+          }
+          scale = shot.scale;
+          read.push({ ...letter, ...glyph(shot, letter.box) });
         }
-        const read = letters.map((l) => ({ ...l, ...glyph(shot, l.box) }));
-        out[`base ${base}`] = read;
-        const at = `base ${base}`;
+        out[at] = read;
         const byWhat = (w: string) =>
           read.find((r) => r.what === w) as (typeof read)[number];
         for (const r of read) {
@@ -417,7 +448,7 @@ describe.skipIf(WEBDRIVER === undefined)(
         );
         expect(
           Math.abs(byWhat("attention card").cap - byWhat("quiet card").cap),
-        ).toBeLessThanOrEqual(1 / shot.scale + 0.01);
+        ).toBeLessThanOrEqual(1 / scale + 0.01);
       }
       if (SHOTS) {
         writeFileSync(
@@ -481,19 +512,22 @@ describe.skipIf(WEBDRIVER === undefined)(
           await wd.until("the card open", () =>
             wd.find('[data-testid="kanban-card-detail"]'),
           );
-          // Folded on opening (DL-605): its text shows once Details is open.
-          await wd.click(
-            await wd.until("the card's Details bar", async () =>
-              (await wd.run<boolean>(
-                `const b = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [aria-expanded="false"]')]
-                   .find((b) => /details/i.test((b.getAttribute("aria-label") ?? "") + b.textContent));
-                 b?.setAttribute("data-realapp-details", "");
-                 return b !== undefined;`,
-              ))
-                ? wd.find("[data-realapp-details]")
-                : null,
+          // Its text shows once Details is open: open as a card with no
+          // comment opens (DL-613), else opened here.
+          const detailsState = await wd.until("the card's Details bar", () =>
+            wd.run<string | null>(
+              `const b = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [aria-expanded]')]
+                 .find((b) => /details/i.test((b.getAttribute("aria-label") ?? "") + b.textContent));
+               b?.setAttribute("data-realapp-details", "");
+               return b?.getAttribute("aria-expanded") ?? null;`,
             ),
           );
+          if (detailsState === "false")
+            await wd.click(
+              await wd.until("the Details bar", () =>
+                wd.find("[data-realapp-details]"),
+              ),
+            );
           await wd.until("the card's text shown", async () =>
             (await wd.run<boolean>(
               `return [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-streamdown="strong"]')]
