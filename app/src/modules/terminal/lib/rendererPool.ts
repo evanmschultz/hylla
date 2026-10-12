@@ -311,6 +311,10 @@ function createSlot(): Slot {
   host.setAttribute("data-hylla-slot", String(slots.length));
   getRecycler().appendChild(host);
   term.open(host);
+  // xterm moves the row shown when the grid's rows change, as a phone turning
+  // does, but keeps the history's scroll offset where the old row was: the
+  // first drag back after it moved by the rows the grid gained or lost too.
+  term.onResize(() => resyncScrollArea(term));
   installDomCharMeasure(term);
   // Disposed with the terminal, as every addon is.
   if (isPhoneBuild()) term.loadAddon(new TextLayerAddon());

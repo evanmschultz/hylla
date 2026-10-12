@@ -1480,3 +1480,153 @@ describe("useMirrorFit keyboard up", () => {
     );
   });
 });
+
+/**
+ * Seen on a simulator, every time, both ways: reading back in the history, the
+ * phone turned, and the first drag of ten rows moved 33 back (portrait to
+ * landscape) or 13 forward (landscape to portrait). The second drag was exact.
+ * The grid is resized to the turned screen, and xterm moves the row shown by
+ * the rows the grid gained or lost but leaves its scroll offset where the old
+ * row was, so the first drag counted from there. A mirror's font passes
+ * through a fit of the old grid on the way and back, which re-placed the
+ * offset by luck; the phone's own shell keeps its font and showed it bare.
+ */
+describe("useMirrorFit turned while reading the history", () => {
+  const PORTRAIT = { width: 390, height: 700 };
+  const LANDSCAPE = { width: 700, height: 390 };
+  const finger = (y: number) => ({ touches: [{ clientX: 200, clientY: y }] });
+
+  /** Rows the terminal's own history is back from its newest. */
+  const scrolledBack = (term: Terminal) =>
+    term.buffer.active.baseY - term.buffer.active.viewportY;
+
+  /** The phone's own shell's grid, as the pool fits it to each box. */
+  const OWN_GRID = (shape: typeof PORTRAIT) =>
+    shape === PORTRAIT ? { cols: 43, rows: 38 } : { cols: 80, rows: 15 };
+
+  /**
+   * 300 lines deep in `kind`'s grid at `shape`, bound to the pane's drag as the
+   * pane binds it. A mirror is of desktop session `leaf` with this phone in
+   * control, its grid the screen it said; the phone's own shell is the pool's
+   * fit of its box, at the reader's font. The pane sits at its top, so a drag
+   * back goes on into the history.
+   */
+  async function reading(
+    leaf: number,
+    shape: typeof PORTRAIT,
+    kind: "mirror" | "own" = "mirror",
+  ) {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const { trackTouchScroll } = await import("./touchScroll");
+    const start = OWN_GRID(shape);
+    const desktop = kind === "mirror" ? await mirrored(leaf) : null;
+    const grid = desktop ?? (await own(leaf, start.cols, start.rows));
+    const box = { ...shape };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "clientWidth", { get: () => box.width });
+    Object.defineProperty(el, "clientHeight", { get: () => box.height });
+    Object.defineProperty(el, "scrollTop", {
+      get: () => 0,
+      set: () => {},
+    });
+    document.body.append(el);
+    renderHook(() => useMirrorFit(leaf, true, { current: el }, kind));
+    const off = trackTouchScroll(el, {
+      scroller: () => el,
+      term: () => grid.term,
+      rowHeight: () => 1.25 * (grid.term.options.fontSize as number),
+    });
+    await frame();
+    /** The grid's new size: the desktop's answer, or the pool's refit. */
+    const sizeTo = async (next: typeof PORTRAIT) => {
+      if (desktop) {
+        const [, c, r] = lastScreen(leaf);
+        await desktop.sizeTo(c, r);
+      } else {
+        const fit = OWN_GRID(next);
+        grid.term.resize(fit.cols, fit.rows);
+      }
+    };
+    await sizeTo(shape);
+    await grid.output("history\r\n".repeat(300));
+    await frame();
+    await frame();
+
+    const row = () => 1.25 * (grid.term.options.fontSize as number);
+    /** A finger dragging `count` rows back, held still, then lifted. */
+    const drag = async (count: number) => {
+      const to = 100 + (count + 0.5) * row();
+      fireEvent.touchStart(el, finger(100));
+      fireEvent.touchMove(el, finger(to));
+      for (let i = 0; i < 16; i += 1) fireEvent.touchMove(el, finger(to));
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+    };
+    /** The phone turning to `next`, and its grid resized to the turned box. */
+    const turn = async (next: typeof PORTRAIT) => {
+      const before = grid.term.rows;
+      Object.assign(box, next);
+      resized(el);
+      await frame();
+      await settled();
+      await sizeTo(next);
+      await frame();
+      await frame();
+      // A turn that moved no rows would test nothing here.
+      expect(grid.term.rows).not.toBe(before);
+    };
+    return { term: grid.term, grid, drag, turn, off };
+  }
+
+  let nextLeaf = 60;
+  for (const kind of ["mirror", "own"] as const) {
+    for (const [name, from, to] of [
+      ["portrait to landscape", PORTRAIT, LANDSCAPE],
+      ["landscape to portrait", LANDSCAPE, PORTRAIT],
+    ] as const) {
+      const leaf = ++nextLeaf;
+      it(`${kind}: the first drag after turning ${name} moves exactly the rows asked`, async () => {
+        const { term, drag, turn, off } = await reading(leaf, from, kind);
+        await drag(30);
+        expect(scrolledBack(term), "the drag before turning").toBe(30);
+
+        await turn(to);
+        if (kind === "own") {
+          // Nothing but the rows changed: no font for a resync to ride on.
+          expect(term.options.fontSize).toBe(13);
+        }
+        const turned = scrolledBack(term);
+        await drag(10);
+        expect(scrolledBack(term), "the first drag after turning").toBe(
+          turned + 10,
+        );
+        await drag(10);
+        expect(scrolledBack(term), "the second").toBe(turned + 20);
+        off();
+      });
+    }
+
+    const leaf = ++nextLeaf;
+    it(`${kind}: turned at the newest line, it stays on the newest line`, async () => {
+      const { term, grid, drag, turn, off } = await reading(
+        leaf,
+        PORTRAIT,
+        kind,
+      );
+      expect(scrolledBack(term)).toBe(0);
+
+      await turn(LANDSCAPE);
+      expect(scrolledBack(term), "after turning").toBe(0);
+      await grid.output("more\r\n".repeat(5));
+      await frame();
+      expect(scrolledBack(term), "new output followed").toBe(0);
+      await drag(10);
+      expect(scrolledBack(term), "a drag from there").toBe(10);
+
+      term.scrollToBottom();
+      await turn(PORTRAIT);
+      expect(scrolledBack(term), "turned back").toBe(0);
+      off();
+    });
+  }
+});
