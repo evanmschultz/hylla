@@ -19179,8 +19179,10 @@ query failed while keyword results exist; a failed embedding at ingest is silent
    same name a project expects (e.g. three OpenRouter keys, each able to become
    `OPENROUTER_API_KEY`); a mapping changes only with the user seeing it and explicitly approving it.
    **Agents see only a key's name and description**, never its value.
-4. **Valv is not a network or tool gate** (amends DL-621 item 4, "blocks certain agent commands"):
-   agents keep the internet, search and their tools. At MVP valv guards only the secrets it holds:
+4. **Valv is not a network or tool gate** (narrows DL-621 item 4, "blocks certain agent commands"):
+   agents keep the internet, search and their tools. It stops only tool calls that could harm the
+   user's system ("we just prevent tool calls that can fuck the usr's system") and anything that
+   could expose a secret it holds. At MVP its focus is the secrets it holds:
    it redacts them from outgoing calls and stops agents reading them; because it sees all traffic,
    it hands the consuming app what it needs to audit agents. Valv's docs and CONTRIBUTING ask
    whether it should guard more.
@@ -19199,6 +19201,7 @@ query failed while keyword results exist; a failed embedding at ingest is silent
    through without disabling it is research, not ruled.
 
 Broken if: a key valv holds is stored twice; an agent sees a key's value; a mapping changes without
-the user's approval; valv blocks a network call or tool that reaches no held secret; a held key or
+the user's approval; valv blocks a network call or tool that neither reaches a held secret nor could
+harm the user's system; a held key or
 known personal data leaves unredacted by default; an export happens without the warning; our dev
 workflow is made to wait on valv.
