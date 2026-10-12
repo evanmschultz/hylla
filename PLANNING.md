@@ -5959,7 +5959,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 80. DL-534 — your board answers of 2026-10-05 evening (attachments trusted; board-only messaging a default; alacritty_terminal; sticky folding board menu; corners and text sizes; @-sending; agent levels; outside docs; security patches).
 81. DL-535 — more board answers (UUIDv7 ids; both demos MVP; three protected folders; formatters stay for now; doc-comment rules 2-6; the system agent; memory files deleted; vision ideas in the walkthrough; the stopgap and the column peek; hylla_researcher stays; no deny rules for two guards).
 82. DL-536 — auto mode stays; safety guards are proven red-first.
-83. DL-537 — test windows park on AeroSpace workspace D; demos go on workspace 2; the auto-question pointer only when the words match.
+83. DL-537 — test windows park on a separate workspace the machine declares; demos go on another; the auto-question pointer only when the words match.
 84. DL-538 — a call out of the artifact stores a machine-free identity (package@version/path), never a path on this Mac.
 85. DL-539 — the attachment record carries `added_at` and `folder`, once.
 86. DL-540 — keep nothing stale, git is the archive; you can create cards and comment through the one composer.
