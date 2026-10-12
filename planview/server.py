@@ -14,11 +14,27 @@ Several `--md` files are served as SEPARATE graphs. The page shows one, or
 links. `--md Label=PATH` names a file on the page; a bare PATH is named after
 its file.
 
-Run:  python3 -B server.py --md <PLANNING.md> [--md <another md>] [--port 8765] [--lan]
+Run:  python3 -B server.py --md <PLANNING.md> [--md <another md>] [--port 8765]
+                          [--lan | --tailnet | --bind ADDR ...] [--graph-dist DIR]
 It listens on 127.0.0.1 only. With --lan it also listens on the Mac's LAN
 address, prints the URLs with a random token on one line, and refuses (403)
 every request, on either address, that does not carry that token. The page
 opened on this Mac shows the phone link; a request over the LAN never gets it.
+
+With --tailnet (the Mac's Tailscale address) or --bind ADDR it also listens on
+that address, which must be in 100.64.0.0/10: never 0.0.0.0, never a Wi-Fi or
+LAN address. Every request over that address needs the token, exactly as with
+--lan; a request from 127.0.0.1 needs none, so the Mac's own browser opens the
+plain URL. --graph-dist serves the graph prototype's build under /graph/,
+behind the same token.
+
+With --behind-tailscale-serve it listens on 127.0.0.1 only, and `tailscale
+serve` forwards the tailnet's HTTPS to it. Forwarded requests arrive FROM
+127.0.0.1, so in this mode every request needs the token, the Mac's own
+included, and the Host check also accepts this Mac's MagicDNS name. In every
+mode, a request carrying a forwarding header (Tailscale's identity headers,
+X-Forwarded-*, Forwarded) is treated as remote: it needs the token and never
+gets the phone link.
 """
 
 from __future__ import annotations
@@ -30,13 +46,16 @@ import datetime as dt
 import hashlib
 import hmac
 import http.cookies
+import ipaddress
 import json
 import mimetypes
 import os
 import re
 import secrets
+import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -80,6 +99,31 @@ USE_INTRO = "Written by the plan view: each option switched, and when, newest la
 BUILD_HEADING = "## Build into Hylla"
 BUILD_INTRO = "Written by the plan view's \"This should be in Hylla\" buttons, newest last."
 TOKEN_COOKIE = "planview_token"
+# Tailscale hands out IPv4 addresses from the shared CGNAT block only, so an
+# address outside it is not reachable over the tailnet and binding it would
+# expose the server somewhere else.
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+# The graph prototype's build, served under one path on this server.
+GRAPH_PREFIX = "/graph/"
+GRAPH_PAGE = "graphproto.html"
+# Headers a proxy adds. `tailscale serve` (ipn/ipnlocal/serve.go) always sets
+# X-Forwarded-Host and X-Forwarded-For, plus Tailscale-User-* for a signed-in
+# peer; the rest come from other proxies. Any one of them means the request
+# came from elsewhere, even though the socket says 127.0.0.1.
+FORWARD_HEADERS = (
+    "Forwarded",
+    "X-Forwarded-For",
+    "X-Forwarded-Host",
+    "X-Forwarded-Proto",
+    "X-Real-IP",
+    "Tailscale-User-Login",
+    "Tailscale-User-Name",
+    "Tailscale-User-Profile-Pic",
+    "Tailscale-Headers-Info",
+    "Tailscale-Funnel-Request",
+    "Tailscale-App-Capabilities",
+)
+MAGICDNS = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net$")
 
 ON_OFF = {"on": "on", "off": "off"}
 # Every option the page's options panel offers: key -> (name, {value: words}).
@@ -848,11 +892,46 @@ def save_picture(md: Path, req: dict) -> str:
     return f"{PICTURE_DIR.as_posix()}/{name}"
 
 
-def phone_link(client_ip: str, token: str | None, lan_host: str | None, port: int) -> str | None:
-    """The phone URL, for the page on this Mac only: never sent to a request that came over the LAN."""
+def phone_link(client_ip: str, token: str | None, lan_host: str | None, port: int, path: str = "/") -> str | None:
+    """The phone URL, for the page on this Mac only: never sent to a request that came over the LAN or tailnet."""
     if token is None or lan_host is None or client_ip != HOST:
         return None
-    return f"http://{lan_host}:{port}/?token={token}"
+    return f"http://{lan_host}:{port}{path}?token={token}"
+
+
+def serve_authority(serve_host: str, serve_port: int) -> str:
+    """The Host a browser sends for `tailscale serve`'s HTTPS: no port on 443, as browsers omit it."""
+    return serve_host if serve_port == 443 else f"{serve_host}:{serve_port}"
+
+
+def serve_link(token: str, serve_host: str, serve_port: int, path: str = "/") -> str:
+    return f"https://{serve_authority(serve_host, serve_port)}{path}?token={token}"
+
+
+def magicdns_host(raw: str) -> str:
+    """A MagicDNS name, lower case and without the trailing dot; anything else is refused."""
+    name = raw.strip().rstrip(".").lower()
+    if not MAGICDNS.match(name):
+        raise ValueError(f"'{raw}' is not a MagicDNS name (<machine>.<tailnet>.ts.net)")
+    return name
+
+
+def magicdns_name() -> str:
+    """This Mac's MagicDNS name, from `tailscale status --json` (Self.DNSName). Reads only."""
+    exe = shutil.which("tailscale")
+    if exe is None:
+        raise OSError("the tailscale CLI is not on PATH")
+    try:
+        out = subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=10, check=True).stdout
+        raw = json.loads(out)["Self"]["DNSName"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        raise OSError(f"cannot read Self.DNSName from 'tailscale status --json': {exc}") from exc
+    if not isinstance(raw, str) or not raw:
+        raise OSError("'tailscale status --json' has no Self.DNSName; is MagicDNS on?")
+    try:
+        return magicdns_host(raw)
+    except ValueError as exc:
+        raise OSError(str(exc)) from exc
 
 
 class Store:
@@ -924,21 +1003,110 @@ def lan_address() -> str:
     return addr
 
 
+def bind_address(raw: str) -> str:
+    """An address --bind may listen on: 127.0.0.1, or one inside the tailnet block.
+
+    Everything else is refused, loudly: 0.0.0.0 opens every interface, and a
+    Wi-Fi or LAN address lets anyone on that network reach the server.
+    """
+    try:
+        ip = ipaddress.ip_address(raw.strip())
+    except ValueError:
+        raise ValueError(f"'{raw}' is not an IP address") from None
+    if ip.is_unspecified:
+        raise ValueError(f"{raw} listens on every interface; name 127.0.0.1 and the tailnet address instead")
+    if ip.version != 4:
+        raise ValueError(f"{raw} is not IPv4; only 127.0.0.1 and tailnet addresses ({TAILNET}) are bound")
+    if str(ip) == HOST:
+        return HOST
+    if ip not in TAILNET:
+        raise ValueError(
+            f"{raw} is neither 127.0.0.1 nor a tailnet address ({TAILNET}); a Wi-Fi or LAN address is refused"
+        )
+    return str(ip)
+
+
+def tailnet_address() -> str:
+    """This Mac's one Tailscale IPv4 address: from the tailscale CLI, else from a utun interface.
+
+    Reads only; changes no Tailscale or system setting. Anything but exactly
+    one address in the tailnet block is an error, never a guess.
+    """
+    found: list[str] = []
+    exe = shutil.which("tailscale")
+    try:
+        if exe is not None:
+            out = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=10, check=True).stdout
+            found = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        else:
+            out = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=10, check=True).stdout
+            iface = ""
+            for ln in out.splitlines():
+                if ln and not ln[0].isspace():
+                    iface = ln.split(":", 1)[0]
+                    continue
+                parts = ln.split()
+                if iface.startswith("utun") and len(parts) >= 2 and parts[0] == "inet":
+                    found.append(parts[1])
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OSError(f"cannot read the tailnet address ({'tailscale ip -4' if exe else 'ifconfig'}): {exc}") from exc
+    inside = []
+    for a in found:
+        try:
+            if ipaddress.ip_address(a) in TAILNET:
+                inside.append(a)
+        except ValueError:
+            continue
+    if len(inside) != 1:
+        raise OSError(f"expected one tailnet address in {TAILNET}, found {inside or 'none'}; is Tailscale up?")
+    return bind_address(inside[0])
+
+
 def make_handler(
     store: Store | list[Source],
     port: int,
     token: str | None = None,
     lan_host: str | None = None,
     dist: Path = WEB_DIST,
+    *,
+    tailnet: tuple[str, ...] = (),
+    graph_dist: Path | None = None,
+    serve_host: str | None = None,
+    serve_port: int = 443,
 ):
-    """`store` is one md, or every served md in page order (the first is the default view)."""
+    """`store` is one md, or every served md in page order (the first is the default view).
+
+    `tailnet` names the extra addresses --tailnet/--bind listen on: a request
+    over them needs `token`, one from 127.0.0.1 does not. With `lan_host`
+    (--lan) every request needs it, as before. With `serve_host`
+    (--behind-tailscale-serve, the MagicDNS name) every request needs it too,
+    since `tailscale serve` delivers the tailnet's requests from 127.0.0.1.
+    """
     sources = sources_from(store)
     by_key = {s.key: s for s in sources}
-    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    loopback_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    allowed_hosts = set(loopback_hosts)
     logged: dict[str, list[str] | None] = {"fallbacks": None}
     logged_lock = threading.Lock()
+    if lan_host is not None and tailnet:
+        raise ValueError("--lan and --tailnet/--bind cannot be combined")
+    if tailnet and token is None:
+        raise ValueError("a tailnet address needs a token")
+    if serve_host is not None:
+        if lan_host is not None or tailnet:
+            raise ValueError("--behind-tailscale-serve listens on 127.0.0.1 only; it cannot be combined with --lan, --tailnet or --bind")
+        if token is None:
+            raise ValueError("--behind-tailscale-serve needs a token")
+        if not 1 <= serve_port <= 65535:
+            raise ValueError(f"the tailscale serve port {serve_port} is not a TCP port")
+        serve_host = magicdns_host(serve_host)
+        allowed_hosts.add(serve_authority(serve_host, serve_port))
     if lan_host is not None:
         allowed_hosts.add(f"{lan_host}:{port}")
+    for h in tailnet:
+        allowed_hosts.add(f"{h}:{port}")
+    phone_host = lan_host if lan_host is not None else (tailnet[0] if tailnet else None)
+    network = "lan" if lan_host is not None else ("tailnet" if tailnet or serve_host is not None else None)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "planview/1"
@@ -961,10 +1129,27 @@ def make_handler(
 
         def host_ok(self) -> bool:
             if self.headers.get("Host") not in allowed_hosts:
-                where = "127.0.0.1" if lan_host is None else f"127.0.0.1 and {lan_host}"
+                where = " and ".join([
+                    "127.0.0.1",
+                    *([lan_host] if lan_host else []),
+                    *tailnet,
+                    *([serve_authority(serve_host, serve_port)] if serve_host else []),
+                ])
                 self.send_json(HTTPStatus.FORBIDDEN, {"error": f"Wrong Host header; this server answers {where} only."})
                 return False
             return True
+
+        def forwarded(self) -> bool:
+            """True when a proxy (`tailscale serve` or any other) relayed this request."""
+            return any(self.headers.get(h) is not None for h in FORWARD_HEADERS)
+
+        def from_this_mac(self) -> bool:
+            """The Mac's own browser: from 127.0.0.1, by a loopback Host, through no proxy."""
+            return (
+                self.client_address[0] == HOST
+                and self.headers.get("Host") in loopback_hosts
+                and not self.forwarded()
+            )
 
         def token_from_query(self) -> str | None:
             query = urllib.parse.urlsplit(self.path).query
@@ -972,8 +1157,15 @@ def make_handler(
             return values[0] if values else None
 
         def token_ok(self) -> bool:
-            """With --lan every request carries the token: in the URL, a header, or the cookie the first page set."""
+            """The token, in the URL, a header, or the cookie the first page set.
+
+            With --lan or --behind-tailscale-serve every request needs it. With
+            --tailnet/--bind only a request from elsewhere does: the Mac's own
+            browser can read the md anyway. A proxied request is never the Mac's own.
+            """
             if token is None:
+                return True
+            if tailnet and serve_host is None and self.from_this_mac():
                 return True
             offered: list[str] = []
             q = self.token_from_query()
@@ -1024,7 +1216,27 @@ def make_handler(
                 self.send_json(HTTPStatus.OK, {"hash": hashes[sources[0].key], "hashes": hashes})
                 return
             if path == "/api/phone":
-                self.send_json(HTTPStatus.OK, {"url": phone_link(self.client_address[0], token, lan_host, port)})
+                # Only the Mac's own page gets the links; a proxied request never does.
+                local = self.from_this_mac()
+                if serve_host is not None:
+                    url = serve_link(token, serve_host, serve_port) if local else None
+                    graph = serve_link(token, serve_host, serve_port, GRAPH_PREFIX) if local and graph_dist is not None else None
+                else:
+                    client = self.client_address[0] if local else "remote"
+                    url = phone_link(client, token, phone_host, port)
+                    graph = phone_link(client, token, phone_host, port, GRAPH_PREFIX) if graph_dist is not None else None
+                self.send_json(HTTPStatus.OK, {"url": url, "graph": graph, "network": network if local else None})
+                return
+            if path == "/graph":
+                # The page fetches its data by a relative URL, which only resolves under /graph/.
+                query = urllib.parse.urlsplit(self.path).query
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", GRAPH_PREFIX + (f"?{query}" if query else ""))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path.startswith(GRAPH_PREFIX):
+                self.serve_graph(path[len(GRAPH_PREFIX):])
                 return
             if path == "/api/file":
                 query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -1057,6 +1269,32 @@ def make_handler(
                 return
             if not target.is_file():
                 target = dist / "index.html"
+            self.send_file(target)
+
+        def serve_graph(self, rel: str) -> None:
+            """The graph prototype's build: its one page, and the files beside it, nothing else."""
+            if graph_dist is None:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "No graph prototype on this server. Start it with --graph-dist <its build>."})
+                return
+            root = graph_dist.resolve()
+            if not (root / GRAPH_PAGE).is_file():
+                self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"No graph prototype build at {root} (no {GRAPH_PAGE}). Build it first."})
+                return
+            name = urllib.parse.unquote(rel) or GRAPH_PAGE
+            if "\x00" in name:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                return
+            target = (root / name).resolve()
+            if root not in target.parents or not target.is_file():
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                return
+            if target.suffix == ".html" and target != root / GRAPH_PAGE:
+                # The build also holds the app's own windows, which need the desktop app's backend.
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": f"Only the graph prototype ({GRAPH_PREFIX}) is served here."})
+                return
+            self.send_file(target)
+
+        def send_file(self, target: Path) -> None:
             raw = target.read_bytes()
             ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             self.send_response(HTTPStatus.OK)
@@ -1066,8 +1304,10 @@ def make_handler(
             if token is not None and self.token_from_query() is not None:
                 # The page's own script, style and API requests then carry the token
                 # without it being written into any URL the page builds.
+                # Over `tailscale serve` the browser is on HTTPS: keep the cookie off plain HTTP.
+                secure = "; Secure" if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https" else ""
                 self.send_header(
-                    "Set-Cookie", f"{TOKEN_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict"
+                    "Set-Cookie", f"{TOKEN_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict{secure}"
                 )
             self.end_headers()
             self.wfile.write(raw)
@@ -1164,7 +1404,7 @@ def make_handler(
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="Plan view: md files as graphs, on 127.0.0.1 only unless --lan.")
+    ap = argparse.ArgumentParser(description="Plan view: md files as graphs, on 127.0.0.1 only unless --lan, --tailnet or --bind.")
     ap.add_argument(
         "--md",
         required=True,
@@ -1177,8 +1417,70 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="also listen on this Mac's LAN address, for a phone on the same network; every request then needs the printed token",
     )
+    ap.add_argument(
+        "--tailnet",
+        action="store_true",
+        help="also listen on this Mac's Tailscale address (100.64.0.0/10); requests over it need the printed token",
+    )
+    ap.add_argument(
+        "--bind",
+        action="append",
+        default=[],
+        metavar="ADDR",
+        help="also listen on ADDR: 127.0.0.1 or a tailnet address only; 0.0.0.0 and LAN addresses are refused",
+    )
+    ap.add_argument(
+        "--behind-tailscale-serve",
+        action="store_true",
+        help="listen on 127.0.0.1 only, for 'tailscale serve' to forward the tailnet's HTTPS here; every request, this Mac's included, then needs the printed token",
+    )
+    ap.add_argument(
+        "--serve-port",
+        type=int,
+        default=443,
+        metavar="PORT",
+        help="with --behind-tailscale-serve: the tailnet HTTPS port 'tailscale serve' listens on (its --https value; default 443)",
+    )
     ap.add_argument("--dist", type=Path, default=WEB_DIST, help="the built web app to serve (default: web/dist)")
+    ap.add_argument(
+        "--graph-dist",
+        type=Path,
+        default=None,
+        help="the graph prototype's vite build (built with --base /graph/), served under /graph/",
+    )
     args = ap.parse_args(argv)
+    if args.lan and (args.tailnet or args.bind):
+        print("error: --lan cannot be combined with --tailnet or --bind", file=sys.stderr)
+        return 2
+    if args.behind_tailscale_serve and (args.lan or args.tailnet or args.bind):
+        print(
+            "error: --behind-tailscale-serve listens on 127.0.0.1 only; it cannot be combined with --lan, --tailnet or --bind",
+            file=sys.stderr,
+        )
+        return 2
+    if args.serve_port != 443 and not args.behind_tailscale_serve:
+        print("error: --serve-port needs --behind-tailscale-serve", file=sys.stderr)
+        return 2
+    if not 1 <= args.serve_port <= 65535:
+        print(f"error: --serve-port {args.serve_port} is not a TCP port", file=sys.stderr)
+        return 2
+    tailnet: list[str] = []
+    try:
+        for raw in args.bind:
+            addr = bind_address(raw)
+            if addr != HOST and addr not in tailnet:
+                tailnet.append(addr)
+    except ValueError as exc:
+        print(f"error: --bind: {exc}", file=sys.stderr)
+        return 2
+    if args.tailnet:
+        try:
+            addr = tailnet_address()
+        except OSError as exc:
+            print(f"error: --tailnet: {exc}", file=sys.stderr)
+            return 2
+        if addr not in tailnet:
+            tailnet.append(addr)
     sources: list[Source] = []
     for spec in args.md:
         label, sep, raw = spec.partition("=")
@@ -1203,14 +1505,70 @@ def main(argv: list[str]) -> int:
             print(f"error: --lan: {exc}", file=sys.stderr)
             return 2
         token = secrets.token_urlsafe(24)
-    handler = make_handler(sources, args.port, token, lan_host, args.dist.resolve())
-    servers = [ThreadingHTTPServer((HOST, args.port), handler)]
-    if lan_host is not None:
-        servers.append(ThreadingHTTPServer((lan_host, args.port), handler))
+    if tailnet:
+        token = secrets.token_urlsafe(24)
+    serve_host: str | None = None
+    if args.behind_tailscale_serve:
+        try:
+            serve_host = magicdns_name()
+        except OSError as exc:
+            print(f"error: --behind-tailscale-serve: {exc}", file=sys.stderr)
+            return 2
+        token = secrets.token_urlsafe(24)
+    graph_dist = args.graph_dist.resolve() if args.graph_dist is not None else None
+    handler = make_handler(
+        sources,
+        args.port,
+        token,
+        lan_host,
+        args.dist.resolve(),
+        tailnet=tuple(tailnet),
+        graph_dist=graph_dist,
+        serve_host=serve_host,
+        serve_port=args.serve_port,
+    )
+    listen = [HOST, *([lan_host] if lan_host is not None else []), *tailnet]
+    if serve_host is not None and listen != [HOST]:
+        # The mode's whole promise: nothing but loopback listens; tailscale serve does the rest.
+        print(f"error: --behind-tailscale-serve would listen on {listen}; 127.0.0.1 only", file=sys.stderr)
+        return 2
+    servers: list[ThreadingHTTPServer] = []
+    for addr in listen:
+        try:
+            servers.append(ThreadingHTTPServer((addr, args.port), handler))
+        except OSError as exc:
+            print(f"error: cannot listen on {addr}:{args.port}: {exc}", file=sys.stderr)
+            for s in servers:
+                s.server_close()
+            return 2
     for s in sources:
         print(f"planview: {s.label} ({s.key}): md={s.store.md}  sha256={s.store.read()[1][:12]}", flush=True)
+    graph_note = f"  ·  graph: {GRAPH_PREFIX}" if graph_dist is not None else ""
     if token is None:
-        print(f"planview: http://{HOST}:{args.port}  (this Mac only)", flush=True)
+        print(f"planview: http://{HOST}:{args.port}  (this Mac only){graph_note}", flush=True)
+    elif serve_host is not None:
+        # The one line that carries the token. This Mac needs it too: tailscale serve's requests also come from 127.0.0.1.
+        print(
+            f"planview: this Mac: http://{HOST}:{args.port}/?token={token}  ·  phone: {serve_link(token, serve_host, args.serve_port)}"
+            + (f"  ·  phone graph: {serve_link(token, serve_host, args.serve_port, GRAPH_PREFIX)}" if graph_dist is not None else ""),
+            flush=True,
+        )
+        print(
+            f"planview: listening on {HOST} only, for 'tailscale serve --https={args.serve_port}' to forward to. "
+            "Anyone on your tailnet with the phone link can read and write the md. Stop the server when done.",
+            flush=True,
+        )
+    elif tailnet:
+        # The one line that carries the token, as with --lan.
+        print(
+            f"planview: this Mac: http://{HOST}:{args.port}/ (no token needed)  ·  phone: http://{tailnet[0]}:{args.port}/?token={token}"
+            + (f"  ·  phone graph: http://{tailnet[0]}:{args.port}{GRAPH_PREFIX}?token={token}" if graph_dist is not None else ""),
+            flush=True,
+        )
+        print(
+            f"planview: listening on {', '.join([HOST, *tailnet])} only. Anyone on your tailnet with the phone link can read and write the md. Stop the server when done.",
+            flush=True,
+        )
     else:
         # The one line that carries the token. The page on this Mac shows the
         # phone link too ("Open on phone"); no other log line names the token.

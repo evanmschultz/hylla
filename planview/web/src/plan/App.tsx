@@ -33,6 +33,7 @@ import {
   fetchGraph,
   fetchHashes,
   fetchPhoneLink,
+  type PhoneLink,
   type PlanData,
   type PlanNode,
   postPicture,
@@ -244,7 +245,7 @@ export function App(): React.ReactElement {
   const [listOpen, setListOpen] = useState(false);
   const [announce, setAnnounce] = useState("");
   const [logged, setLogged] = useState<string | null>(null);
-  const [phoneLink, setPhoneLink] = useState<string | null>(null);
+  const [phoneLink, setPhoneLink] = useState<PhoneLink | null>(null);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [, setCameraTick] = useState(0);
   const [thought, setThought] = useState("");
@@ -353,8 +354,8 @@ export function App(): React.ReactElement {
     void load();
   }, [load]);
 
-  // The phone link exists only when the server runs with --lan, and only the
-  // page on the Mac is given it.
+  // The phone link exists only when the server runs with --lan or --tailnet,
+  // and only the page on the Mac is given it.
   useEffect(() => {
     fetchPhoneLink()
       .then(setPhoneLink)
@@ -1713,18 +1714,40 @@ export function App(): React.ReactElement {
             <h2 id={`${phoneId}-h`} className="font-semibold">
               Open on phone
             </h2>
-            <p>Same Wi-Fi only. Send this link to your phone (AirDrop or Messages), then open it there.</p>
+            <p>
+              {phoneLink.network === "tailnet"
+                ? "Over Tailscale: the phone must be on your tailnet."
+                : "Same Wi-Fi only."}{" "}
+              Send a link to your phone (AirDrop or Messages), then open it there.
+            </p>
             <label htmlFor={phoneId} className="text-xs font-medium text-muted-foreground">
-              Phone link
+              Plan view link
             </label>
             <Input
               id={phoneId}
               readOnly
-              value={phoneLink}
+              value={phoneLink.url}
               onFocus={(e) => e.currentTarget.select()}
               className="h-10 border-muted-foreground/50 font-mono text-xs"
             />
-            <p className="text-muted-foreground">Anyone on this network with the link can read and write the md. Stop the server when done.</p>
+            {phoneLink.graph && (
+              <>
+                <label htmlFor={`${phoneId}-graph`} className="text-xs font-medium text-muted-foreground">
+                  Graph prototype link
+                </label>
+                <Input
+                  id={`${phoneId}-graph`}
+                  readOnly
+                  value={phoneLink.graph}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="h-10 border-muted-foreground/50 font-mono text-xs"
+                />
+              </>
+            )}
+            <p className="text-muted-foreground">
+              Anyone on {phoneLink.network === "tailnet" ? "your tailnet" : "this network"} with a link can read and
+              write the md. Stop the server when done.
+            </p>
             <Button size="sm" variant="ghost" className="self-end" onClick={() => setPhoneOpen(false)}>
               Close
             </Button>

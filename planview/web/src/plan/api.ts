@@ -221,12 +221,26 @@ export async function fetchHashes(): Promise<Record<string, string>> {
   return body.hashes ?? { "": body.hash };
 }
 
-/** The phone link (the LAN URL with its token), given only to the page on the Mac when the server runs with --lan. */
-export async function fetchPhoneLink(): Promise<string | null> {
+/** The phone links, given only to the page on the Mac when the server runs with --lan or --tailnet. */
+export interface PhoneLink {
+  /** The plan view, with its token. */
+  url: string;
+  /** The graph prototype under /graph/, when the server serves one. */
+  graph: string | null;
+  /** Which network the links reach the Mac over; the panel's words follow it. */
+  network: "lan" | "tailnet";
+}
+
+export async function fetchPhoneLink(): Promise<PhoneLink | null> {
   const res = await fetch("/api/phone", { cache: "no-store" });
   if (!res.ok) return null;
-  const url = ((await res.json()) as { url?: unknown }).url;
-  return typeof url === "string" ? url : null;
+  const body = (await res.json()) as { url?: unknown; graph?: unknown; network?: unknown };
+  if (typeof body.url !== "string") return null;
+  return {
+    url: body.url,
+    graph: typeof body.graph === "string" ? body.graph : null,
+    network: body.network === "tailnet" ? "tailnet" : "lan",
+  };
 }
 
 export type WritePath = "/api/comment" | "/api/choose" | "/api/thought" | "/api/use" | "/api/build";

@@ -38,6 +38,26 @@ python3 -B planview/server.py --md Plan=/path/to/PLANNING.md "--md=Other file=/p
 - A new token each start. Anyone on the network with the link can read and write the md: stop the server when done.
 - Without `--lan` nothing changes: 127.0.0.1 only, no token, no phone panel.
 
+**From your phone, anywhere, over Tailscale:** add `--tailnet` (or `--bind <tailnet address>`).
+- The server listens on 127.0.0.1 and the Mac's Tailscale address only. `--tailnet` reads it from `tailscale ip -4` (or a `utun` interface); it changes no setting.
+- `--bind` takes 127.0.0.1 or an address in `100.64.0.0/10`. It refuses `0.0.0.0`, IPv6 and any Wi-Fi or LAN address, before anything listens. `--lan` cannot be combined with either.
+- Every request over the tailnet needs the token, as with `--lan`. A request from 127.0.0.1 needs none: the Mac's browser opens the plain URL.
+- **Open on phone** gives the tailnet link, and the graph prototype's link when there is one.
+- Anyone on your tailnet with a link can read and write the md: stop the server when done.
+
+**From your phone, over Tailscale, with `tailscale serve` in front:** add `--behind-tailscale-serve` (and `--serve-port <N>` when serve is not on 443).
+- The server listens on 127.0.0.1 only. `tailscale serve --bg --https=<N> http://127.0.0.1:<port>` forwards the tailnet's HTTPS to it, so no other address listens and the firewall is not asked.
+- Serve's requests arrive from 127.0.0.1. So in this mode EVERY request needs the token, the Mac's own too: open the "this Mac" URL the server prints.
+- The Host check also accepts this Mac's MagicDNS name (read from `tailscale status --json`, `Self.DNSName`), with `:<N>` unless serve is on 443. No other mode accepts it.
+- **Open on phone** gives `https://<machine>.<tailnet>.ts.net[:N]/?token=…` and the graph link.
+- In every mode, a request carrying a forwarding header (`Tailscale-User-*`, `X-Forwarded-*`, `Forwarded`, `X-Real-IP`) counts as remote: it needs the token, and it never gets the phone links.
+- It cannot be combined with `--lan`, `--tailnet` or `--bind`.
+
+**The graph prototype, on the same server:** add `--graph-dist <dir>`, a vite build of the app's graphproto page made with `--base /graph/`.
+- It is served at `/graph/`, behind the same token. Only its page and the files beside it are served; the app's other pages need the desktop app.
+- Its data is baked in when it is built: rebuild it to see a newer plan. The server reads the build from disk on every request, so no restart is needed.
+- Tests: `PLANVIEW_REAL_TAILNET=1 python3 -B planview/test_server.py --fresh <dir>` also runs the bind test over the real Tailscale address. It is opt-in because listening there can raise the macOS firewall's "accept incoming connections?" dialog.
+
 Checks:
 - `python3 -B planview/edges.py <md>` — the graph checker (step 1).
 - `python3 -B planview/test_server.py <a COPY of the md>` — the write tests. It refuses the live file.
@@ -205,7 +225,7 @@ New here: `server.py`, `test_server.py`, `web/src/plan/*` (App, chain, chains, f
 - Knowledge graph: a big chain still sits close; after `Fit chain` a few members of a tight knot stay unnamed (the side list names them all).
 - Knowledge graph, both files: at `Whole graph` zoom many links cannot be routed between dots that touch (measured: 76 of 159 not drawn at whole zoom, every one counted in the note); one or two `+` steps draw them.
 - The phone keyboard was not seen on a real phone. The bottom bar follows `visualViewport`; a 390×450 window (standing for the keyboard) keeps it on screen.
-- The page was not opened on a real phone over the LAN.
+- The page was not opened on a real phone over the LAN or the tailnet. The tailnet token rule is proven by `test_server.py` with the client address set to a tailnet one; the real-address tier is opt-in.
 - The "Open on phone" panel was seen with its `/api/phone` answer stubbed to a fake link. That only the Mac gets the real link, with its token, is proven by `test_server.py` over HTTP, not in a browser.
 - A pinned chain of fifty fills the view, but at about 0.45 zoom: ids read, full names need zooming in or the side list.
 - A click on a node with many immediate neighbours (P1: 12) cannot fit them all beside the box at 0.8 zoom; then the node is centred and a few sit outside the view.

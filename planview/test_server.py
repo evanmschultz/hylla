@@ -190,6 +190,11 @@ def main(path: str, board: str | None = None, live_copy: bool = False) -> int:
 
     test_use_and_build(md, store)
     test_http(md, store)
+    test_bind_rules(md)
+    test_tailnet_http(md, store)
+    test_serve_http(md, store)
+    test_serve_main(md)
+    test_real_tailnet(md, store)
     test_brief()
     test_images(md)
     test_pictures(md)
@@ -361,6 +366,489 @@ def test_http(md: Path, store: server.Store) -> None:
     if "/api/hash?token=<token>" not in log.getvalue():
         fail("the request log was not captured, so the token check proves nothing")
     print("PASS over HTTP: phone link to this Mac only, with the token; writes checked; token never in the log")
+
+
+def test_bind_rules(md: Path) -> None:
+    """--bind takes 127.0.0.1 or a tailnet address; 0.0.0.0, IPv6 and LAN addresses are refused before anything listens."""
+    import contextlib
+    import io
+
+    for raw, want in (("127.0.0.1", "127.0.0.1"), ("100.64.0.1", "100.64.0.1"), ("100.127.255.254", "100.127.255.254"), (" 100.109.253.88 ", "100.109.253.88")):
+        if server.bind_address(raw) != want:
+            fail(f"--bind {raw!r} gave {server.bind_address(raw)}, wanted {want}")
+    for raw in ("0.0.0.0", "::", "::1", "192.168.1.20", "10.0.0.5", "172.16.0.9", "100.63.255.255", "100.128.0.0", "127.0.0.2", "8.8.8.8", "localhost", ""):
+        try:
+            server.bind_address(raw)
+        except ValueError:
+            continue
+        fail(f"--bind {raw!r} was accepted")
+    print("PASS --bind: 127.0.0.1 and 100.64.0.0/10 accepted; 0.0.0.0, ::, LAN, public, outside the block and names refused")
+
+    # Through main(): refused with exit 2 and the reason, before any socket is opened.
+    for argv, words in (
+        (["--bind", "0.0.0.0"], "every interface"),
+        (["--bind", "192.168.1.20"], "LAN address is refused"),
+        (["--bind", "127.0.0.1", "--bind", "10.1.2.3"], "LAN address is refused"),
+        (["--lan", "--tailnet"], "cannot be combined"),
+        (["--lan", "--bind", "100.64.0.1"], "cannot be combined"),
+    ):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = server.main(["--md", str(md), "--port", "1", *argv])
+        if code != 2 or words not in err.getvalue():
+            fail(f"main {argv}: exit {code}, stderr {err.getvalue()!r}; wanted exit 2 naming {words!r}")
+    print("PASS main refuses --bind 0.0.0.0, a LAN address, and --lan with --tailnet/--bind: exit 2, reason named")
+
+    try:
+        server.make_handler(server.Store(md), 1, "t", "192.0.2.5", tailnet=("100.64.0.1",))
+        fail("make_handler took --lan and a tailnet address together")
+    except ValueError:
+        pass
+    try:
+        server.make_handler(server.Store(md), 1, None, tailnet=("100.64.0.1",))
+        fail("make_handler took a tailnet address with no token")
+    except ValueError:
+        pass
+    print("PASS make_handler refuses a tailnet address without a token, or with --lan")
+
+
+def graph_fixture(root: Path) -> Path:
+    """A stand-in for the graph prototype's vite build: its page, an asset, its data, and the app's other page."""
+    d = root / "graph-dist"
+    (d / "assets").mkdir(parents=True, exist_ok=True)
+    (d / "graphproto").mkdir(exist_ok=True)
+    (d / server.GRAPH_PAGE).write_text("<!doctype html><title>graph prototype page</title>")
+    (d / "index.html").write_text("<!doctype html><title>the app window</title>")
+    (d / "assets" / "page.js").write_text("export const x = 1;")
+    (d / "graphproto" / "board.json").write_text('{"nodes": []}')
+    (root / "outside.txt").write_text("outside the build")
+    return d
+
+
+class FakeClientServer:
+    """Builds a server on 127.0.0.1 whose handler sees each request as coming from `client_ip`.
+
+    Lets the token rule for a tailnet client be tested on any machine; the
+    real tailnet tier (test_real_tailnet) runs it over the real address.
+    """
+
+    @staticmethod
+    def make(client_ip: str):
+        from http.server import ThreadingHTTPServer
+
+        class Srv(ThreadingHTTPServer):
+            def get_request(self):
+                sock, addr = super().get_request()
+                return sock, (client_ip, addr[1])
+
+        return Srv
+
+
+def http_client(port: int, host_header: str | None = None):
+    import json
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect)
+
+    def call(path: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, dict | bytes, dict]:
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method="GET" if body is None else "POST")
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
+        if host_header is not None:
+            req.add_header("Host", host_header)
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        try:
+            with opener.open(req, timeout=5) as res:
+                raw, status, hdrs = res.read(), res.status, dict(res.headers)
+        except urllib.error.HTTPError as exc:
+            raw, status, hdrs = exc.read(), exc.code, dict(exc.headers)
+        ctype = hdrs.get("Content-Type", "")
+        return status, (json.loads(raw) if ctype.startswith("application/json") and raw else raw), hdrs
+
+    return call
+
+
+def test_tailnet_http(md: Path, store: server.Store) -> None:
+    """With a tailnet address: 127.0.0.1 needs no token, a tailnet client does, on every path including /graph/."""
+    import io
+    import threading
+
+    token = "tailnet-token-0123456789"
+    tail = "100.64.0.7"
+    dist = graph_fixture(md.parent)
+    log = io.StringIO()
+    real_err = sys.stderr
+    sys.stderr = log
+    started = []
+
+    def start(cls, graph_dist):
+        httpd = cls(("127.0.0.1", 0), server.BaseHTTPRequestHandler)
+        port = httpd.server_address[1]
+        httpd.RequestHandlerClass = server.make_handler(store, port, token, tailnet=(tail,), graph_dist=graph_dist)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        started.append(httpd)
+        return port
+
+    try:
+        from http.server import ThreadingHTTPServer
+
+        # From this Mac (127.0.0.1): no token needed; the phone panel gets the tailnet links.
+        port = start(ThreadingHTTPServer, dist)
+        local = http_client(port)
+        status, g, _ = local("/api/graph")
+        if status != 200 or "nodes" not in g:
+            fail(f"loopback without a token: {status}")
+        status, phone, _ = local("/api/phone")
+        if status != 200 or phone != {
+            "url": f"http://{tail}:{port}/?token={token}",
+            "graph": f"http://{tail}:{port}/graph/?token={token}",
+            "network": "tailnet",
+        }:
+            fail(f"phone panel on this Mac: {status} {phone}")
+        status, page, _ = local("/graph/")
+        if status != 200 or b"graph prototype page" not in page:
+            fail(f"loopback /graph/: {status} {page[:80]!r}")
+        status, _, hdrs = local("/graph?token=abc")
+        if status != 302 or hdrs.get("Location") != "/graph/?token=abc":
+            fail(f"/graph does not redirect to /graph/ with its query: {status} {hdrs.get('Location')}")
+        for path, want, what in (
+            ("/graph/graphproto/board.json", 200, "the page's data"),
+            ("/graph/assets/page.js", 200, "a script"),
+            ("/graph/index.html", 404, "the app's other window"),
+            ("/graph/../outside.txt", 404, "a path that climbs out"),
+            ("/graph/%2e%2e/outside.txt", 404, "an encoded climb"),
+            ("/graph/%00", 404, "a null byte"),
+            ("/graph/nope.js", 404, "a missing file"),
+        ):
+            status, _, _ = local(path)
+            if status != want:
+                fail(f"loopback {what} ({path}): {status}, wanted {want}")
+        status, _, hdrs = local("/graph/assets/page.js")
+        if "javascript" not in hdrs.get("Content-Type", ""):
+            fail(f"a module script is served as {hdrs.get('Content-Type')}; the browser would refuse it")
+        status, _, _ = http_client(port, f"192.168.1.20:{port}")("/api/graph")
+        if status != 403:
+            fail(f"a LAN Host header was accepted: {status}")
+        print("PASS tailnet mode, from 127.0.0.1: no token needed; the phone panel gets the tailnet page and graph links; /graph/ serves only its page and files")
+
+        # From a tailnet client: the token on every path, /graph/ included; never the phone link.
+        port = start(FakeClientServer.make(tail), dist)
+        remote = http_client(port, f"{tail}:{port}")
+        for path in ("/", "/api/graph", "/api/hash", "/api/phone", "/graph/", "/graph/assets/page.js", "/graph/graphproto/board.json"):
+            status, _, _ = remote(path)
+            if status != 403:
+                fail(f"tailnet client without a token got {status} for {path}")
+        status, _, _ = remote("/api/thought", {"text": "x", "hash": "h"})
+        if status != 403:
+            fail(f"tailnet write without a token gave {status}")
+        status, _, _ = remote("/graph/", headers={"X-Planview-Token": "wrong"})
+        if status != 403:
+            fail(f"tailnet /graph/ with a wrong token gave {status}")
+        status, page, hdrs = remote(f"/graph/?token={token}")
+        cookie = hdrs.get("Set-Cookie", "")
+        if status != 200 or b"graph prototype page" not in page or f"{server.TOKEN_COOKIE}={token}" not in cookie or "HttpOnly" not in cookie:
+            fail(f"tailnet /graph/ with the token: {status} cookie {cookie!r}")
+        jar = {"Cookie": f"{server.TOKEN_COOKIE}={token}"}
+        for path in ("/graph/assets/page.js", "/graph/graphproto/board.json", "/api/graph"):
+            status, _, _ = remote(path, headers=jar)
+            if status != 200:
+                fail(f"tailnet client with the cookie got {status} for {path}")
+        status, phone, _ = remote("/api/phone", headers=jar)
+        if status != 200 or phone.get("url") is not None or phone.get("graph") is not None:
+            fail(f"a tailnet client was given the phone link: {phone}")
+        print("PASS tailnet mode, from a tailnet client: 403 without the token on every path (/graph/ included); the token or its cookie opens them; never the phone link")
+
+        # No --graph-dist: /graph/ says so, and the panel offers no graph link.
+        port = start(ThreadingHTTPServer, None)
+        local = http_client(port)
+        status, err, _ = local("/graph/")
+        if status != 404 or "--graph-dist" not in err.get("error", ""):
+            fail(f"/graph/ with no graph build: {status} {err}")
+        status, phone, _ = local("/api/phone")
+        if phone.get("graph") is not None:
+            fail(f"a graph link with no graph build: {phone}")
+        port = start(ThreadingHTTPServer, md.parent / "no-such-build")
+        status, err, _ = http_client(port)("/graph/")
+        if status != 500 or "Build it first" not in err.get("error", ""):
+            fail(f"/graph/ with a missing build dir: {status} {err}")
+        print("PASS /graph/ without a build: 404 naming --graph-dist, or 500 naming the missing build; no graph link offered")
+    finally:
+        for h in started:
+            h.shutdown()
+            h.server_close()
+        sys.stderr = real_err
+    if token in log.getvalue():
+        fail("the token reached the request log")
+
+
+SERVE_HOST = "planview-test.tail0000.ts.net"
+# What `tailscale serve` adds to a request it forwards (ipn/ipnlocal/serve.go): the
+# original Host passes through, and these ride along.
+SERVE_HEADERS = {
+    "X-Forwarded-Host": SERVE_HOST,
+    "X-Forwarded-For": "100.101.102.103",
+    "X-Forwarded-Proto": "https",
+    "Tailscale-User-Login": "someone@example.com",
+}
+
+
+def test_serve_http(md: Path, store: server.Store) -> None:
+    """Behind `tailscale serve`: every request, loopback included, needs the token; a forwarded one never gets the phone link."""
+    import io
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    token = "serve-token-0123456789"
+    dist = graph_fixture(md.parent)
+    log = io.StringIO()
+    real_err = sys.stderr
+    sys.stderr = log
+    started = []
+
+    def start(**kw) -> int:
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BaseHTTPRequestHandler)
+        port = httpd.server_address[1]
+        tok = kw.pop("token", token)
+        httpd.RequestHandlerClass = server.make_handler(store, port, tok, **kw)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        started.append(httpd)
+        return port
+
+    with_token = {"X-Planview-Token": token}
+    try:
+        port = start(graph_dist=dist, serve_host=SERVE_HOST)
+        local = http_client(port)
+        # The Mac's own browser, no proxy: the token is still required.
+        for path in ("/", "/api/graph", "/api/hash", "/api/phone", "/graph/", "/graph/assets/page.js"):
+            status, _, _ = local(path)
+            if status != 403:
+                fail(f"serve mode: loopback without a token got {status} for {path}")
+        status, _, _ = local("/api/thought", {"text": "x", "hash": "h"})
+        if status != 403:
+            fail(f"serve mode: loopback write without a token gave {status}")
+        status, g, _ = local("/api/graph", headers=with_token)
+        if status != 200 or "nodes" not in g:
+            fail(f"serve mode: loopback with the token: {status}")
+        status, phone, _ = local("/api/phone", headers=with_token)
+        want = {
+            "url": f"https://{SERVE_HOST}/?token={token}",
+            "graph": f"https://{SERVE_HOST}/graph/?token={token}",
+            "network": "tailnet",
+        }
+        if status != 200 or phone != want:
+            fail(f"serve mode: the Mac's phone panel: {status} {phone}, wanted {want}")
+        print("PASS serve mode, the Mac's own browser: 403 without the token on every path; with it, the panel gives the https MagicDNS links")
+
+        # One forwarding header, from loopback: remote. 403 without the token, on /api and /graph/ alike.
+        for name in server.FORWARD_HEADERS:
+            fwd = {name: "x"}
+            for path in ("/api/graph", "/graph/", "/api/phone"):
+                status, _, _ = local(path, headers=fwd)
+                if status != 403:
+                    fail(f"serve mode: loopback with {name} and no token got {status} for {path}")
+            status, _, _ = local("/api/graph", headers={**fwd, **with_token})
+            if status != 200:
+                fail(f"serve mode: loopback with {name} and the token got {status}")
+            status, page, _ = local("/graph/", headers={**fwd, **with_token})
+            if status != 200 or b"graph prototype page" not in page:
+                fail(f"serve mode: /graph/ with {name} and the token got {status}")
+            status, phone, _ = local("/api/phone", headers={**fwd, **with_token})
+            if status != 200 or phone != {"url": None, "graph": None, "network": None}:
+                fail(f"serve mode: a request with {name} was given the phone panel: {phone}")
+        print(f"PASS serve mode, a forwarded request from loopback ({len(server.FORWARD_HEADERS)} headers, each alone): 403 without the token on /api and /graph/; 200 with it; never the phone link")
+
+        # A request as tailscale serve sends it: Host = the MagicDNS name, its headers along.
+        relayed = http_client(port, SERVE_HOST)
+        for path in ("/", "/api/graph", "/graph/"):
+            status, _, _ = relayed(path, headers=SERVE_HEADERS)
+            if status != 403:
+                fail(f"serve mode: a relayed request without the token got {status} for {path}")
+        status, page, hdrs = relayed(f"/graph/?token={token}", headers=SERVE_HEADERS)
+        cookie = hdrs.get("Set-Cookie", "")
+        if status != 200 or b"graph prototype page" not in page or "Secure" not in cookie or "HttpOnly" not in cookie:
+            fail(f"serve mode: a relayed /graph/ with the token: {status} cookie {cookie!r}")
+        jar = {"Cookie": f"{server.TOKEN_COOKIE}={token}", **SERVE_HEADERS}
+        for path in ("/api/graph", "/graph/assets/page.js"):
+            status, _, _ = relayed(path, headers=jar)
+            if status != 200:
+                fail(f"serve mode: a relayed request with the cookie got {status} for {path}")
+        status, phone, _ = relayed("/api/phone", headers=jar)
+        if phone.get("url") is not None or phone.get("graph") is not None:
+            fail(f"serve mode: a relayed request was given the phone link: {phone}")
+        # The Host alone marks it, even if a proxy sent none of the headers.
+        status, phone, _ = relayed("/api/phone", headers=with_token)
+        if status != 200 or phone.get("url") is not None:
+            fail(f"serve mode: Host = MagicDNS without headers was given the phone link: {status} {phone}")
+        for host in (f"{SERVE_HOST}:443", f"{SERVE_HOST}:{port}", "other.tail0000.ts.net", f"100.64.0.7:{port}", f"192.168.1.20:{port}"):
+            status, _, _ = http_client(port, host)("/api/graph", headers=jar)
+            if status != 403:
+                fail(f"serve mode (port 443): Host {host} accepted: {status}")
+        print("PASS serve mode, a request as tailscale serve relays it: Host = MagicDNS accepted, token or cookie required, cookie marked Secure, no phone link; other Hosts 403")
+
+        # tailscale serve on another HTTPS port: the Host carries it, and the links name it.
+        port = start(graph_dist=dist, serve_host=SERVE_HOST, serve_port=8443)
+        status, _, _ = http_client(port, f"{SERVE_HOST}:8443")("/api/graph", headers={**SERVE_HEADERS, **with_token})
+        if status != 200:
+            fail(f"serve mode (8443): Host {SERVE_HOST}:8443 refused: {status}")
+        status, _, _ = http_client(port, SERVE_HOST)("/api/graph", headers={**SERVE_HEADERS, **with_token})
+        if status != 403:
+            fail(f"serve mode (8443): the bare MagicDNS Host accepted: {status}")
+        status, phone, _ = http_client(port)("/api/phone", headers=with_token)
+        if phone.get("url") != f"https://{SERVE_HOST}:8443/?token={token}" or phone.get("graph") != f"https://{SERVE_HOST}:8443/graph/?token={token}":
+            fail(f"serve mode (8443): phone links {phone}")
+        print("PASS serve mode on --https=8443: Host name:8443 accepted, the bare name refused; links carry :8443")
+
+        # Other modes never accept the MagicDNS Host.
+        for kw, what in (({"token": None}, "plain"), ({"tailnet": ("100.64.0.7",)}, "--tailnet"), ({"lan_host": "192.0.2.5"}, "--lan")):
+            p = start(**kw)
+            status, _, _ = http_client(p, SERVE_HOST)("/api/graph", headers={**SERVE_HEADERS, **with_token})
+            if status != 403:
+                fail(f"{what}: the MagicDNS Host was accepted: {status}")
+        print("PASS without --behind-tailscale-serve the MagicDNS Host is refused (plain, --tailnet, --lan)")
+
+        # --tailnet mode: loopback needs no token, unless a proxy relayed the request.
+        p = start(tailnet=("100.64.0.7",), graph_dist=dist)
+        lo = http_client(p)
+        status, _, _ = lo("/api/graph")
+        if status != 200:
+            fail(f"--tailnet: plain loopback lost its no-token access: {status}")
+        for name in server.FORWARD_HEADERS:
+            for path in ("/api/graph", "/graph/"):
+                status, _, _ = lo(path, headers={name: "x"})
+                if status != 403:
+                    fail(f"--tailnet: loopback with {name} and no token got {status} for {path}")
+            status, phone, _ = lo("/api/phone", headers={name: "x", **with_token})
+            if status != 200 or phone.get("url") is not None or phone.get("graph") is not None:
+                fail(f"--tailnet: a loopback request with {name} was given the phone panel: {status} {phone}")
+        status, phone, _ = lo("/api/phone")
+        if phone.get("url") != f"http://100.64.0.7:{p}/?token={token}":
+            fail(f"--tailnet: the Mac's own page lost its phone link: {phone}")
+        print("PASS --tailnet: a loopback request carrying any forwarding header needs the token and never gets the phone link; the plain one still does")
+
+        for kw, what in (
+            ({"tailnet": ("100.64.0.7",)}, "a tailnet address"),
+            ({"lan_host": "192.0.2.5"}, "--lan"),
+            ({"token": None}, "no token"),
+        ):
+            try:
+                server.make_handler(store, 1, kw.pop("token", token), serve_host=SERVE_HOST, **kw)
+                fail(f"make_handler took --behind-tailscale-serve with {what}")
+            except ValueError:
+                pass
+        for bad in ("evil.example.com", "100.64.0.7", "ts.net", "a b.ts.net", ""):
+            try:
+                server.make_handler(store, 1, token, serve_host=bad)
+                fail(f"make_handler took {bad!r} as a MagicDNS name")
+            except ValueError:
+                pass
+        if server.magicdns_host("Evans-MacBook.tail39f179.ts.net.") != "evans-macbook.tail39f179.ts.net":
+            fail("the trailing dot and case are not normalised")
+        print("PASS make_handler refuses serve mode with a tailnet address, --lan, no token, or a name that is not MagicDNS")
+    finally:
+        for h in started:
+            h.shutdown()
+            h.server_close()
+        sys.stderr = real_err
+    if token in log.getvalue():
+        fail("the token reached the request log")
+
+
+def test_serve_main(md: Path) -> None:
+    """main(): serve mode refuses any other listener, and listens on 127.0.0.1 alone."""
+    import contextlib
+    import io
+
+    for argv, words in (
+        (["--behind-tailscale-serve", "--tailnet"], "127.0.0.1 only"),
+        (["--behind-tailscale-serve", "--bind", "100.64.0.1"], "127.0.0.1 only"),
+        (["--behind-tailscale-serve", "--bind", "127.0.0.1"], "127.0.0.1 only"),
+        (["--behind-tailscale-serve", "--lan"], "127.0.0.1 only"),
+        (["--serve-port", "8443"], "needs --behind-tailscale-serve"),
+        (["--behind-tailscale-serve", "--serve-port", "0"], "not a TCP port"),
+    ):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = server.main(["--md", str(md), "--port", "1", *argv])
+        if code != 2 or words not in err.getvalue():
+            fail(f"main {argv}: exit {code}, stderr {err.getvalue()!r}; wanted exit 2 naming {words!r}")
+    print("PASS main refuses --behind-tailscale-serve with --tailnet, --bind (any), --lan; --serve-port alone; a bad port")
+
+    # Every address main tries to listen on, recorded; the first refusal stops it before serving.
+    tried: list[tuple[str, int]] = []
+
+    class Recorder:
+        def __init__(self, addr, handler):
+            tried.append(addr)
+            raise OSError("recorded, not opened")
+
+    real_server, real_name = server.ThreadingHTTPServer, server.magicdns_name
+    server.ThreadingHTTPServer = Recorder
+    server.magicdns_name = lambda: SERVE_HOST
+    err, out = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            code = server.main(["--md", str(md), "--port", "8767", "--behind-tailscale-serve"])
+    finally:
+        server.ThreadingHTTPServer, server.magicdns_name = real_server, real_name
+    if code != 2 or tried != [("127.0.0.1", 8767)] or "cannot listen on 127.0.0.1:8767" not in err.getvalue():
+        fail(f"serve mode tried to listen on {tried} (exit {code}, {err.getvalue()!r}); wanted 127.0.0.1:8767 alone")
+    print("PASS main in serve mode listens on 127.0.0.1 alone")
+
+
+def test_real_tailnet(md: Path, store: server.Store) -> None:
+    """Over this Mac's real Tailscale address, when it has one: 403 without the token, 200 with it.
+
+    Opt-in (PLANVIEW_REAL_TAILNET=1): listening on a non-loopback address can
+    raise the macOS firewall's "accept incoming connections?" dialog, which
+    takes the developer's focus.
+    """
+    import io
+    import os
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    if os.environ.get("PLANVIEW_REAL_TAILNET") != "1":
+        print("SKIP real tailnet tier: set PLANVIEW_REAL_TAILNET=1 to listen on the real Tailscale address")
+        return
+    try:
+        tail = server.tailnet_address()
+    except OSError as exc:
+        print(f"SKIP real tailnet tier: {exc}")
+        return
+    token = "real-tailnet-token-0123456789"
+    httpd = ThreadingHTTPServer((tail, 0), server.BaseHTTPRequestHandler)
+    port = httpd.server_address[1]
+    httpd.RequestHandlerClass = server.make_handler(store, port, token, tailnet=(tail,), graph_dist=graph_fixture(md.parent))
+    real_err = sys.stderr
+    sys.stderr = io.StringIO()
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    import urllib.error
+    import urllib.request
+
+    def get(path: str) -> int:
+        try:
+            with urllib.request.urlopen(f"http://{tail}:{port}{path}", timeout=5) as res:
+                return res.status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    try:
+        got = {p: get(p) for p in ("/api/hash", "/graph/", f"/api/hash?token={token}", f"/graph/?token={token}")}
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        sys.stderr = real_err
+    want = {"/api/hash": 403, "/graph/": 403, f"/api/hash?token={token}": 200, f"/graph/?token={token}": 200}
+    if got != want:
+        fail(f"over the real tailnet address {tail}: {got}, wanted {want}")
+    print(f"PASS over the real tailnet address {tail}: 403 without the token, 200 with it, /graph/ included")
 
 
 BRIEF_SAMPLE = """\
