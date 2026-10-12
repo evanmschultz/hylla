@@ -750,6 +750,11 @@ describe("useMirrorFit opens on the latest output", () => {
       const { term, output } = await mirrored(leaf, { rows: 120 });
       // The prompt on row 115, nothing under it.
       await output(`${"history\r\n".repeat(200)}${at(115)}\x1b[J`);
+      // xterm places its history's scroll offset a frame after output, at the
+      // font it draws then; the view's fit changes the font after that. Taken
+      // in this order every time: the other order hid a stale offset that a
+      // loaded machine's frame timing exposed.
+      await frame();
       const { el, box } = scroller(390, 700);
       box.reach = 10_000;
       let back: boolean | null = null;
