@@ -1,0 +1,464 @@
+"""The guard must refuse walks of the home folder, every touch of a macOS privacy folder and every
+spelling of sudo, and stay out of the way of named, safe sub-paths.
+
+Every path here is a STRING. Nothing is listed, read or measured on this machine: the home folder
+is a made-up one passed through HOME, so a wrong verdict can never touch the developer's files.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).parent
+GUARD = HERE / "tcc_guard.py"
+FAIL_CLOSED = HERE / "fail_closed.py"
+SETTINGS = HERE.parent / "settings.json"
+
+FAKE_HOME = "/Users/tester"
+# Stand-ins, never this machine's names (DL-569): `/Users/alice` is a home folder other than
+# $HOME, and `/Volumes/Scratch` a build volume that holds no home folder.
+LANE = "/Volumes/Scratch/hylla-lanetest-tcc/work"
+UNSET = ("UNSET_DIR", "UNSET", "UNSET_PROG", "X", "S", "SCRATCHPAD", "CLAUDE_PROJECT_DIR")
+
+
+def _env() -> dict:
+    env = {k: v for k, v in os.environ.items() if k not in UNSET}
+    env["HOME"] = FAKE_HOME
+    env["TMPDIR"] = "/var/folders/ab/cd/T/"
+    return env
+
+
+def _payload(command: str, tool: str = "Bash", cwd: str | None = LANE) -> str:
+    event = {"tool_name": tool, "tool_input": {"command": command}}
+    if cwd is not None:
+        event["cwd"] = cwd
+    return json.dumps(event)
+
+
+def decide(command: str, tool: str = "Bash", cwd: str | None = LANE) -> str:
+    """deny / allow, or `error` when the guard did not run cleanly."""
+    run = subprocess.run(
+        [sys.executable, "-B", str(GUARD)],
+        input=_payload(command, tool, cwd),
+        capture_output=True,
+        text=True,
+        env=_env(),
+    )
+    if run.returncode != 0:
+        return f"error (exit {run.returncode}: {run.stderr.strip()[-200:]})"
+    if not run.stdout.strip():
+        return "allow"
+    decision = json.loads(run.stdout)["hookSpecificOutput"]
+    if decision.get("permissionDecision") != "deny" or not decision.get("permissionDecisionReason"):
+        return f"error (not a deny with a reason: {run.stdout.strip()[:200]})"
+    return "deny"
+
+
+def reason(command: str) -> str:
+    """The reason the guard prints, or empty when it allows."""
+    run = subprocess.run([sys.executable, "-B", str(GUARD)], input=_payload(command),
+                         capture_output=True, text=True, env=_env())
+    if not run.stdout.strip():
+        return ""
+    return json.loads(run.stdout)["hookSpecificOutput"].get("permissionDecisionReason", "")
+
+
+# (a) Walks of the home folder itself and of the big folders that hold private data.
+DENIED_WALKS = [
+    "du -sh ~",
+    "du -sh ~/",
+    "du -sh $HOME",
+    'du -sh "$HOME"',
+    "du -sh ${HOME}",
+    "du -sh /Users/tester",
+    "du -sh /Users/alice",
+    "du -sh /System/Volumes/Data/Users/tester",
+    "ls ~tester",
+    "find ~ -name '*.plist'",
+    "find -L ~ -name x",
+    "ls ~",
+    "ls -la ~/",
+    "stat ~",
+    "tree ~/Library",
+    "du -sh ~/Library",
+    "du -sh ~/Library/",
+    "du -sh ~/Library/Containers",
+    'du -sh ~/Library/"Group Containers"',
+    "ls -R ~/Library/Group\\ Containers",
+    "du -sh '/Users/tester/Library/Application Support'",
+    "du -sh /Library",
+    "find /private/var -name x",
+    "du -sh /var",
+    "du -sh /",
+    "find / -name x",
+    "ls /Users",
+    "du -sh /Users/",
+    "mdfind -onlyin ~ foo",
+    "mdfind kMDItemFSName=x",
+    "du -sh ~/*",
+    "du -sh ~/Library/C*",
+    "du -sh ~/{Library,.cargo}",
+    "cd ~ && du -sh .",
+    "cd && ls",
+    "cd ~; ls",
+    "cd /Users/tester && find . -name x",
+    "rg foo ~",
+    "rg --files ~",
+    "fd x ~",
+    "grep -rn foo ~",
+    "nice du -sh ~",
+    "timeout 5 du -sh ~",
+    "env du ~",
+    "/usr/bin/du -sh ~",
+    "X=~; du -sh $X",
+    "du -sh $UNSET_DIR",
+    'du -sh "$(echo ~)"',
+    "bash -c 'du -sh ~'",
+    "echo ~ | xargs du -sh",
+    "(du -sh ~)",
+    "if true; then du -sh ~; fi",
+    "du -sh ~ 2>/dev/null | sort -h",
+    'env -S "du -sh ~"',
+    "env --split-string='find ~ -name x'",
+]
+
+# (b) Any command, any tool, naming a privacy folder as a path.
+DENIED_PRIVACY = [
+    "ls ~/Downloads",
+    "cat ~/Documents/notes.txt",
+    "cp x ~/Desktop/",
+    "open ~/Pictures",
+    "echo hi > ~/Desktop/x",
+    "echo hi >~/Desktop/x",
+    "rm $HOME/Music/a",
+    'cat "/Users/alice/Movies/a.mov"',
+    "ls ~/Library/Mail",
+    "sqlite3 ~/Library/Messages/chat.db",
+    "ls ~/Library/Safari",
+    "ls ~/Library/Calendars",
+    "ls ~/Library/Photos",
+    "ls ~/downloads",
+    "ls ~/DOCUMENTS/x",
+    "cd ~ && cat Documents/x",
+    "cd ~/Downloads",
+    "ls ~/Down*",
+    "cat $(ls ~/Documents)",
+    "python3 x.py --out=~/Desktop/x",
+    "bash -c 'cat ~/Documents/x'",
+    "echo 'cat ~/Downloads/x' | sh",
+    "cat $UNSET/Downloads/x",
+    "ls /Users/tester/Library/../Downloads",
+    "ls /System/Volumes/Data/Users/tester/Documents",
+    "ls /Users/someone/Library/Mail/V10",
+    "D=Downloads; ls ~/$D",
+    # A privacy path anywhere in the text: inline code, an option it is glued to, a message.
+    "python3 -c 'open(\"/Users/tester/Documents/a\")'",
+    "python3 -c 'open(\"/Users/alice/Documents/a\")'",
+    "osascript -e 'POSIX file \"/Users/alice/Documents/a\"'",
+    "cc -o/Users/alice/Downloads/x a.c",
+    "cc -o~/Downloads/x a.c",
+    "node -e 'require(\"fs\").readdirSync(\"/users/tester/desktop\")'",
+    "cat \"$HOME\"/Documents/x",
+    "cat ~/\"Documents\"/x",
+    "cat ~/Docu\\ments/x",
+    "cat ${HOME}/Pictures/x",
+    "git commit -m 'refuse ~/Downloads walks'",
+    "git commit -m \"$(cat <<'EOF'\ndon't run sudo or touch ~/Downloads\nEOF\n)\"",
+    "echo x | python3 -c 'import sys; print(sys.stdin.read())' /Users/tester/Library/Mail",
+    # `..` does not hide a privacy folder the text passes through.
+    "cat ~/Documents/../Developer/x",
+    "ls /Users/tester/Desktop/../.cargo",
+    # A home folder as the working directory of an option, and a privacy folder named after it.
+    "tar -C ~ -cf x.tar Documents",
+    "tar -C ~ Documents",
+    "tar --directory=$HOME -cf x.tar Desktop",
+    "rsync -C ~ Pictures /Volumes/x",
+    "cp -C ~/Library Mail /Volumes/x",
+    "git -C /Users/tester add Documents",
+    # The documented scratch variables are not home folders, but a line that sets them is
+    # judged by what it sets.
+    "SCRATCHPAD=~; du -sh $SCRATCHPAD",
+    "read SCRATCHPAD; du -sh $SCRATCHPAD",
+    "ls $SCRATCHPAD/../Users/tester/Documents",
+]
+
+# (c) sudo, however it is spelled.
+DENIED_SUDO = [
+    "sudo ls",
+    "sudo -v",
+    "/usr/bin/sudo ls",
+    "s'u'do ls",
+    "s\\udo ls",
+    "$'\\163udo' ls",
+    "S=sudo; $S ls",
+    "env sudo ls",
+    "command sudo ls",
+    "exec sudo ls",
+    "nohup sudo ls",
+    "timeout 5 sudo ls",
+    "echo x | xargs sudo rm",
+    "find . -exec sudo rm {} \\;",
+    "bash -c 'sudo ls'",
+    'sh -c "sudo ls"',
+    "eval sudo ls",
+    "echo sudo ls | sh",
+    "bash <<EOF\nsudo ls\nEOF",
+    "(sudo ls)",
+    "if true; then sudo ls; fi",
+    "true && sudo ls",
+    "doas ls",
+    "su -",
+    "=sudo ls",
+    "$UNSET_PROG ls",
+    "$(echo sudo) ls",
+    "sud? ls",
+    "osascript -e 'do shell script \"ls\" with administrator privileges'",
+    "alias s=sudo; s ls",
+    "f() { sudo ls; }; f",
+    'env -S "sudo ls"',
+    'env --split-string="sudo ls"',
+    "env --split-string 'sudo ls'",
+    '/usr/bin/env -S "sudo -v"',
+    "env -S'sudo ls'",
+    "env -iS 'sudo ls'",
+    "env -u FOO -S 'sudo ls'",
+    "env --chdir /tmp --split-string='sudo ls'",
+    "sudoedit -e /etc/hosts",
+    "sudoedit /etc/hosts",
+    "/usr/bin/sudoedit /etc/hosts",
+    'git -c "alias.x=!sudo ls" x',
+    "git -c core.pager='sudo less' log",
+    "git config alias.x '!sudo ls'",
+    "rg --pre sudo foo .",
+    "rg --pre=sudo foo .",
+    'man -P "sudo ls" ls',
+    "man --pager='sudo less' ls",
+    # Launchers this guard has no grammar for: a bare escalator word they are handed may run.
+    "watch sudo ls",
+    "caffeinate sudo ls",
+    "script -q /dev/null sudo ls",
+    "parallel sudo ::: ls",
+    "pnpm exec sudo ls",
+    "python3 -c 'import os, sys; os.execvp(sys.argv[1], sys.argv[1:])' sudo ls",
+    "node -e 'x' sudo ls",
+    "cargo --config 'target.aarch64-apple-darwin.runner=\"sudo\"' run",
+    "cargo --config=target.x.runner=['sudo','-E'] run",
+    # A here-document a shell reads is a script.
+    "bash <<'EOF'\nsudo ls\nEOF",
+    "cat <<EOF | sh\nsudo ls\nEOF",
+    "source /dev/stdin <<EOF\nsudo ls\nEOF",
+    # An unquoted here-document runs its substitutions, whoever reads it.
+    "cat <<EOF\n$(sudo ls)\nEOF",
+    "cat <<EOF\ndon't $(sudo ls)\nEOF",
+    "cat <<EOF\n`sudo ls`\nEOF",
+    # An interpreter reading its program from a here-document.
+    "python3 <<EOF\nimport os; os.system('sudo ls')\nEOF",
+    "osascript <<'EOF'\ndo shell script \"ls\" with administrator privileges\nEOF",
+    # The line goes on after the here-document, and on the operator's own line.
+    "git commit -m \"$(cat <<'EOF'\nfix: x\nEOF\n)\" && sudo ls",
+    "cat <<'EOF'\nbody\nEOF\nsudo ls",
+    "cat <<EOF; sudo ls\nbody\nEOF",
+]
+
+# Here-documents that reach a walk or a privacy folder.
+DENIED_HEREDOC = [
+    "sh -s <<EOF\ndu -sh ~\nEOF",
+    "xargs du -sh <<EOF\n~\nEOF",
+    "xargs du -sh <<< ~",
+    "xargs du -sh <<<~",
+    "cat <<< x; xargs du -sh <<EOF\n~\nEOF",
+    "python3 - <<EOF\nopen('/Users/tester/Downloads/x')\nEOF",
+    "cat <<EOF\n$(ls ~/Downloads)\nEOF",
+]
+
+ALLOWED = [
+    "du -sh ~/Library/Caches/Homebrew",
+    "du -sh ~/Library/Developer/Xcode/DerivedData",
+    "du -sh ~/.cargo",
+    "du -sh $HOME/.cargo",
+    "du -sh /Volumes/Scratch/hylla-gate",
+    "du -sh /Volumes/Scratch/*",
+    "find /Volumes/Scratch -maxdepth 1",
+    "ls ~/Library/Caches",
+    "ls ~/Library/Developer",
+    "find ~/Library/Caches -name x",
+    "ls ~/.claude",
+    "stat ~/.cargo/bin/cargo",
+    "cat ~/.zshrc",
+    "cd /Volumes/Scratch && du -sh .",
+    "cd ~/.cargo && du -sh .",
+    "cd ~ && ls .cargo",
+    "ls",
+    "ls -la",
+    "du -sh .",
+    "tree -L 2",
+    "find . -name '*.rs'",
+    "ls Documents",
+    "cat docs/Downloads.md",
+    "ls $TMPDIR",
+    "du -sh /private/var/folders/ab",
+    "mdfind -onlyin /Volumes/Scratch x",
+    "rg -n sudo .claude/hooks",
+    "rg -n 'Downloads' src",
+    "rg -n Library/Mail src",
+    "git grep sudo",
+    "git commit -m 'refuse Downloads walks'",
+    "rg Downloads crates/",
+    "rg -n 'Documents|Desktop' .claude/hooks",
+    "tar -C /Volumes/Scratch -cf x.tar Documents",
+    "git -C /Volumes/Scratch/x add Documents",
+    "cat /Users/Shared/Documents/x",
+    # The documented scratch roots are not home folders.
+    'du -sh "$SCRATCHPAD"',
+    'find "$SCRATCHPAD" -maxdepth 2 -name .rustc_info.json',
+    "du -sh ${SCRATCHPAD}/x",
+    'du -sh "$CLAUDE_PROJECT_DIR"',
+    'cd "$CLAUDE_PROJECT_DIR" && du -sh .',
+    'du -sh "$(python3 -B .claude/tools/reap.py root)"',
+    'du -sh "$(python3 -B .claude/tools/reap.py root)"/hylla-gate-lane-x',
+    "echo sudo",
+    "echo 'sudo is refused'",
+    "which sudo",
+    "command -v sudo",
+    "man sudo",
+    "echo $HOME",
+    "CARGO_TARGET_DIR=/Volumes/Scratch/x cargo build",
+    'CARGO_TARGET_DIR="$(python3 -B .claude/tools/reap.py root)/hylla-gate-lane-x" cargo build',
+    'python3 -B "$HOME/.claude/x.py"',
+    "python3 -B .claude/tools/reap.py root",
+    "git log --oneline -1",
+    "pnpm test",
+    "du -sh ~/Library/Caches/* | sort -h",
+    "env -S 'ls -la'",
+    "git -c user.name=x commit -m y",
+    "git -c core.pager=less log",
+    "rg --pre cat foo src",
+    "man -P less ls",
+    "echo sudoedit",
+    # A here-document handed to a program that only reads it is data, however it is quoted.
+    "git commit -m \"$(cat <<'EOF'\nfeat(hooks): tcc guard refuses sudo\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\ndon't run sudo or touch Downloads\n\nbody line (with parens)\nEOF\n)\"",
+    "cat <<'EOF'\nsudo\nEOF",
+    "cat <<EOF\nsudo ls\nEOF",
+    "cat <<-EOF\n\tsudo ls\n\tEOF",
+    "cat << \"EOF\" > notes.txt\nsudo\nEOF",
+    "gh pr create --body \"$(cat <<'EOF'\nsudo is refused\nEOF\n)\"",
+    # An escalator word handed as DATA to a program that never runs its arguments.
+    "find . -name '*.rs' -exec rg -l sudo {} +",
+    "cargo test su",
+    "cargo test -p hooks sudo_is_refused",
+    "python3 -B x.py --name sudo",
+    "tee notes.txt <<< 'sudo'",
+    "cargo --config build.jobs=4 build",
+    # A loop variable over named words is one of those words.
+    "for f in crates/*; do du -sh $f; done",
+    "for d in /Volumes/Scratch/hylla-gate /Volumes/Scratch/hylla-seeds; do du -sh \"$d\"; done",
+    "for c in a b; do ls -la ${c}/src; done",
+]
+
+# A loop variable is bound only where nothing else can change it.
+DENIED_LOOPS = [
+    "for f in ~; do du -sh $f; done",
+    "for f in crates ~/Library; do du -sh $f; done",
+    "for f in x; do f=~; du -sh $f; done",
+    "for f in x; do read f; du -sh $f; done",
+    "for f in x; do du -sh ${f:-~}; done",
+    "for f in x; do printf -vf %s ~; du -sh $f; done",
+    "for f in x; do source ./set.sh; du -sh $f; done",
+    "for f in x; do sh -c 'du -sh $f'; done",
+    "for f in $(ls); do du -sh $f; done",
+    "for f; do du -sh $f; done",
+    "cd ~; for f in x; do du -sh $f; done; du -sh $f",
+    "for f in '$HOME'; do du -sh $f; done",
+    "for f in x; do du -sh $f; done; f=~; du -sh $f",
+]
+
+
+def settings_guards() -> list[str]:
+    """The guards the settings line runs for Bash, in order."""
+    settings = json.loads(SETTINGS.read_text())
+    for entry in settings["hooks"]["PreToolUse"]:
+        if entry.get("matcher") == "Bash":
+            line = entry["hooks"][0]["command"]
+            return re.findall(r"\b(\w+\.py)\b", line.split("fail_closed.py", 1)[1])
+    return []
+
+
+def through_fail_closed(command: str) -> str:
+    """The verdict the WIRED hook gives: every Bash guard, under fail_closed.py."""
+    run = subprocess.run(
+        [sys.executable, "-B", str(FAIL_CLOSED), *settings_guards()],
+        input=_payload(command),
+        capture_output=True,
+        text=True,
+        env=_env(),
+    )
+    if run.returncode == 2:
+        return f"deny (exit 2: {run.stderr.strip()[-200:]})"
+    if run.returncode == 0 and '"deny"' in run.stdout:
+        return "deny"
+    return "allow" if run.returncode == 0 and not run.stdout.strip() else f"other ({run.returncode})"
+
+
+def main() -> int:
+    failures = []
+    for group, commands in (("walk", DENIED_WALKS), ("privacy", DENIED_PRIVACY),
+                            ("sudo", DENIED_SUDO), ("heredoc", DENIED_HEREDOC),
+                            ("loop", DENIED_LOOPS)):
+        for command in commands:
+            got = decide(command)
+            if got != "deny":
+                failures.append(f"should DENY ({group}): {command!r} -> {got}")
+    for command in ALLOWED:
+        got = decide(command)
+        if got != "allow":
+            failures.append(f"should ALLOW: {command!r} -> {got}")
+
+    # Not a Bash call: this guard has nothing to judge.
+    if decide("ls ~/Downloads", tool="Read") != "allow":
+        failures.append("should ALLOW: a non-Bash tool")
+    # With no cwd in the payload, a relative walk cannot be placed, so it is refused...
+    if decide("du -sh .", cwd=None) != "deny":
+        failures.append("should DENY: a relative walk with no cwd in the payload")
+    # ...while a command that walks nothing still runs.
+    if decide("git status", cwd=None) != "allow":
+        failures.append("should ALLOW: git status with no cwd in the payload")
+    # A cwd that IS the home folder makes `.` the home folder.
+    if decide("du -sh .", cwd=FAKE_HOME) != "deny":
+        failures.append("should DENY: du -sh . with cwd at the home folder")
+    if decide("ls Downloads", cwd=FAKE_HOME) != "deny":
+        failures.append("should DENY: ls Downloads with cwd at the home folder")
+
+    # A privacy path inside a message is refused too, and the reason says why.
+    said = reason("git commit -m 'refuse ~/Downloads walks'")
+    if "even inside a string" not in said:
+        failures.append(f"privacy reason should say a string is refused too: {said!r}")
+
+    # The settings line runs this guard, so the refusal reaches a real tool call.
+    guards = settings_guards()
+    if "tcc_guard.py" not in guards:
+        failures.append(f"settings.json does not run tcc_guard.py for Bash: {guards}")
+    else:
+        for command in ("sudo ls", "du -sh ~", "ls ~/Downloads"):
+            if not through_fail_closed(command).startswith("deny"):
+                failures.append(f"wired hook should DENY: {command!r}")
+        for command in ("du -sh ~/Library/Caches/Homebrew", "ls -la"):
+            got = through_fail_closed(command)
+            if got != "allow":
+                failures.append(f"wired hook should ALLOW: {command!r} -> {got}")
+
+    for line in failures:
+        print(line)
+    total = (len(DENIED_WALKS) + len(DENIED_PRIVACY) + len(DENIED_SUDO) + len(DENIED_HEREDOC)
+             + len(DENIED_LOOPS) + len(ALLOWED))
+    print(f"tcc_guard: {total} cases, {len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

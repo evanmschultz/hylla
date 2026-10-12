@@ -19018,3 +19018,123 @@ with Details folded; anything else opens unfolded.
 
 Broken if: a restart empties the bell; a notice disappears without being cleared or opened; old
 notices are dropped without the person clearing them.
+
+## DL-615 · EVERY LAYOUT CHOICE IS KEPT; SIDEBARS OPEN AT THEIR MINIMUM WIDTH (dev-ruled 2026-10-11; extends DL-606)
+
+1. **Every layout choice stays exactly as the person last left it**: sidebar and right-sidebar
+   widths, terminal splits, board size and the rest. It survives closing and reopening, quitting
+   and relaunching, and an app update.
+2. **Both sidebars, when open, default to their minimum width**: the narrowest they can be dragged
+   before they close. A default is used only where the person has set nothing.
+
+Broken if: a size the person set is lost after a close, relaunch or update; a sidebar first opens
+wider than its minimum.
+
+## DL-616 · BOARD ORDER FOLLOWS ACTIVITY; ELK IS REMOVED; PEOPLE ARE ADDRESSED BY THEIR OWN USERNAME (dev-ruled 2026-10-11, card 81834898; amends DL-574 item 2 and DL-452 item 1; supersedes DL-523 item 9)
+
+1. **The board lists cards by their last update, newest first, not by when they were made.** A
+   comment, message, answer or other change on a card moves it to the top. A new card starts at the
+   top. Pinned cards stay above the rest (DL-574 item 2 keeps that). This replaces "Your order" as
+   the default sort (DL-574 item 2) and DL-452 item 1's "newest first" by creation.
+2. **ELK is removed: not needed and not wanted.** No ELK layout and no ELK comparison (supersedes
+   DL-523 item 9; with DL-594 item 3). The greyed ELK slot and any ELK code or dependency come out.
+3. **People are addressed by the username they chose, never by a fixed word like "developer"**
+   (restates DL-414 items 1–2). At first launch the person sets a username and is told plainly that
+   Hylla Inc never sees it. The username maps to the person's UUID. Agents and, later, linked people
+   (Discord, Jira and the like, after MVP) address them with `@username`. Audits and history link to
+   the UUID.
+4. **Names are human-readable and map to UUIDs, for agents and people alike** (restates DL-438
+   items 4–5). A finished agent's name can be taken by a new agent, which gets a new UUID. Every
+   record stores the UUID and the name it had at that moment.
+
+Open: how a message gets its recipients (picker, typed `@name`, or both; DL-534 item 6 vs DL-554
+item 2), and whether a dragged card keeps its spot when new activity arrives. Both are asked on
+card 81834898.
+
+Broken if: a card with new activity does not rise to the top (a dragged card excepted, if he so
+rules); a new card does not start at the top; any ELK layout, option or dependency remains; a
+person is addressed or recorded as "developer" or any name they did not choose; an audit row links
+a name without its UUID.
+
+## DL-617 · THE PROTOTYPE'S CODE GRAPH SHOWS A FRESH STRUCTURAL INGEST OF HYLLA (dev-ruled 2026-10-11, cards 398c3714 and 6e500426; extends DL-494 item 1)
+
+1. **A new structural ingest of Hylla is run, and the developer can see that code graph in the
+   prototype** ("Make sure a new structural ingest is done and I can see the code graph in
+   prototype").
+2. **The prototype's code graph always shows the most recent structural ingest** ("I want the
+   prototype code graph to have the most recent structural ingest"), not a stale or third-party
+   graph.
+
+Broken if: the prototype's code graph shows anything but the latest structural ingest of Hylla.
+
+## DL-619 · A MESSAGE IS ADDRESSED BY PICKING OR BY TYPING @NAME; ACTIVITY ALWAYS MOVES A CARD TO THE TOP; PINNING MEANS THE TOP (dev-ruled 2026-10-11, card 81834898; settles DL-616's open items; amends DL-554 item 2 and DL-534 item 6; keeps DL-574 item 2's pinned-on-top)
+
+1. **A message gets its recipients either way: picked from a list, or typed as `@name` in the
+   text.** Hylla resolves each name to its UUID when the message is sent. People may do either;
+   agents type `@name` or set the recipient field. This replaces DL-554 item 2's "never parsed from
+   the text" and DL-534 item 6's "only the agents @-mentioned"; both ways now address. Respond /
+   Respond all (DL-554 item 3) stay.
+2. **New activity always moves a card to the top, even one the person dragged elsewhere.** A drag
+   places a card only until its next comment, message, answer or other change.
+3. **Pinning keeps a card at the top of its column, and nowhere else.** There is no pinning to a
+   chosen spot. Pinned cards sit above the rest, ordered among themselves by newest activity.
+   Pinning is the only way to keep a card from moving.
+
+Broken if: a typed `@name` or a picked recipient fails to reach exactly that UUID; a name that
+resolves to no live agent or person is sent silently (DL-534 item 7 keeps the refusal, the kept
+text and the forward option); a card with new activity does not rise to the top; a pinned card
+falls below an unpinned one; a card can be pinned anywhere but the top.
+
+## DL-620 · A BRANCH'S `/` BECOMES `.` IN AGENT AND AUTHOR NAMES (dev-ruled 2026-10-11, card bca00d4f; settles how DL-597 item 2 applies to branch names)
+
+1. **A branch's `/` becomes `.` in an agent or author name** (`work/planview` → `work.planview`),
+   because `-` already separates a name's parts (DL-597 item 2).
+
+Broken if: a name built from a branch keeps a `/` or maps it to anything but `.`.
+
+## DL-618 · PLANNING.MD IS TRACKED AND TEMPORARY; THE PROTOTYPES EXIST ONLY FOR PLANNING (dev-ruled 2026-10-11, card 4d08728e "Git track planning"; extends DL-468 item 6)
+
+1. **`PLANNING.md` is tracked in git**, at the repository root where it already lives, so the
+   links from `BOARD-QUESTIONS.md` and `DB.md` and the planning prototype's reader keep working.
+   It is no longer in the bare repository's `info/exclude`.
+2. **It is temporary.** Each item becomes a board card once nothing blocks it; the file is
+   deleted when planning is done (DL-540). Its links into `.hylla/evidence/` point at untracked
+   files and resolve only on the developer's machine.
+3. **The prototypes (`work/planview`, `work/graphproto`) exist only for planning.** They never
+   merge into main and are deleted afterwards. They are exempt from DL-566, but every change still
+   gets its own independent check and an entropy pass (DL-576).
+4. `BOARD-QUESTIONS.md` and `DB.md` stay untracked until the developer says otherwise.
+
+Broken if: `PLANNING.md` is untracked or excluded again before planning ends; it outlives
+planning; a prototype branch merges into main; a prototype change lands without a check.
+
+## DL-621 · VALV IS MVP AND HYLLA'S MVP WAITS ON IT; VALV IS LOCAL SECURITY, SAFETY AND TRAFFIC LOGGING, NOT A ROUTER (dev-ruled 2026-10-12, cards 03fc4e1a and fcdd8c97)
+
+1. **Valv is MVP, all of it, and Hylla's MVP waits on it** ("hylla waits on valv … it is all
+   mvp!"). Valv is a package: security, safety, and traffic logging for audit, with how much is
+   logged chosen by the consuming app; Hylla wants all of it.
+2. **Valv is not a router** ("valv is JUST security, safety and allows easy logging of traffic. it
+   is NOT a router!"). Agent routing (API endpoints, model pickers, the Codex-sign-in idea from the
+   router guides) is native to Hylla.
+3. **Everything runs locally**, never through a hosted security service ("we can and will do it
+   locally!").
+4. **Hylla's terminals are sandboxed by default** (details open). The sandbox also blocks
+   certain agent commands, not only secrets leaving.
+5. **What valv is and isn't is decided with the developer** in the planning walkthrough, before
+   any valv build.
+
+Broken if: a valv build starts before the walkthrough settles its scope; valv routes model
+traffic; a security check sends data to a hosted service; MVP ships without valv.
+
+## DL-622 · VALV IS A VAULT WITH A RELEASE CHANNEL, A CRATE INSIDE HYLLA'S PROCESS (dev-ruled 2026-10-12, cards 40b98c4e and b9800e33; extends DL-621)
+
+1. **Valv releases a held secret into the outgoing call** ("valv is the channel that the calls go
+   through, oauth or api … valv system puts it there … a kind of 'withdrawal' so the external api
+   endpoint gets the keys"). Every OAuth or API call that uses a secret valv holds passes through
+   valv, which puts the secret into the call (for example its header). Nothing else sees it. This
+   is a vault, not a router, and not LLM infrastructure under HYLLA §1.
+2. **Valv is a crate Hylla depends on and runs inside Hylla's process** ("valv is just a crate that
+   we use as a dep for hylla. it is NOT a separate process!"), never a separate process or user.
+
+Broken if: an agent or person can read a secret valv holds; a call carries a valv secret without
+passing through valv; valv runs as its own process.

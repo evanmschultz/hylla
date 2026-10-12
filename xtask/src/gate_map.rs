@@ -249,6 +249,11 @@ pub const RULES: &[Rule] = &[
         why: "governance prose",
     },
     Rule {
+        pat: Pat::File("PLANNING.md"),
+        effects: &[Prose],
+        why: "planning prose",
+    },
+    Rule {
         pat: Pat::File("README.md"),
         effects: &[Prose],
         why: "project prose; READS routes the tests that read it",
@@ -1368,6 +1373,7 @@ mod tests {
                 "docs/constitution/process.md",
                 "docs/evidence/run.json",
                 "HYLLA.md",
+                "PLANNING.md",
                 "graphify-out/graph.json",
             ],
         );
