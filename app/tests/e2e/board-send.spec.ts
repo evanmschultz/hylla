@@ -259,8 +259,11 @@ test.describe("who the person's writes go to (live devserver)", () => {
     const built = entry(detail, "Built it.");
     await built.focus();
     await page.keyboard.press("Tab");
+    // Folded or not as the card opened on its last comment (DL-613).
     await expect(
-      built.getByRole("button", { name: `Hide comment by ${builder}` }),
+      built.getByRole("button", {
+        name: new RegExp(`^(Show|Hide) comment by ${builder}$`),
+      }),
     ).toBeFocused();
     await page.keyboard.press("Tab");
     const respond = built.getByRole("button", {

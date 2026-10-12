@@ -1,4 +1,5 @@
 import {
+  type APIRequestContext,
   expect,
   type Locator,
   type Page,
@@ -763,4 +764,166 @@ test.describe("the layout row in settings.db", () => {
       expect(reset.ok()).toBe(true);
     }
   });
+
+  /**
+   * DL-615: with nothing saved, both sidebars open at their least width; a
+   * width the person sets, by key as by drag, is the width saved and the one
+   * the next launch opens at, the last press included.
+   */
+  test("both sidebars open at their least on a fresh row, and keep the widths set by key through the next launch", async ({
+    page,
+    request,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "one shared row per backend: one project owns it",
+    );
+    test.setTimeout(120_000);
+    const row = `http://${BACKEND}/ui_layout`;
+    await request.delete(row);
+    const width = (name: string) =>
+      page
+        .getByRole("complementary", { name })
+        .evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    try {
+      await openShell(page, UI_LAYOUT_ROUTES);
+      await expect.poll(() => width("Workspace")).toBe(220);
+      await expect.poll(() => width("Hylla")).toBe(220);
+      await shot(page, testInfo, "fresh-least-widths");
+
+      // The person's own keys on each sidebar's edge.
+      const edges = page.locator('[data-slot="resizable-handle"]');
+      await edges.nth(0).focus();
+      await page.keyboard.press("ArrowRight");
+      await edges.nth(1).focus();
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("ArrowLeft");
+      const set = {
+        Workspace: await width("Workspace"),
+        Hylla: await width("Hylla"),
+      };
+      expect(set.Workspace).toBeGreaterThan(220);
+      expect(set.Hylla).toBeGreaterThan(set.Workspace);
+
+      // Saved as drawn: the last press too.
+      await expect
+        .poll(async () => {
+          const body = (await (await request.get(row)).json()) as {
+            sizes: Record<string, number>;
+          } | null;
+          return (
+            body && {
+              primary: Math.round(body.sizes.primary),
+              secondary: Math.round(body.sizes.secondary),
+            }
+          );
+        })
+        .toEqual({ primary: set.Workspace, secondary: set.Hylla });
+
+      await page.reload();
+      await expect.poll(() => width("Workspace")).toBe(set.Workspace);
+      await expect.poll(() => width("Hylla")).toBe(set.Hylla);
+      await shot(page, testInfo, "widths-after-relaunch");
+    } finally {
+      const reset = await request.delete(row);
+      expect(reset.ok()).toBe(true);
+    }
+  });
+
+  /**
+   * DL-615: the board beside the tabs keeps the width the person set by key
+   * through the next launch, the last press included: in a wide window, and
+   * in the app's own 800-wide first window, where the Hylla sidebar starts
+   * folded and the row the board is drawn in grows as the app starts.
+   */
+  for (const [w, h, presses] of [
+    [1280, 800, 3],
+    [800, 600, 2],
+  ] as const)
+    test(`the board beside the tabs keeps the width set by key through the next launch, ${w} wide`, async ({
+      page,
+      request,
+    }, testInfo) => {
+      test.skip(
+        testInfo.project.name !== "desktop-1280x800",
+        "one shared row per backend: one project owns it",
+      );
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: w, height: h });
+      await boardKeptThroughRelaunch(page, request, testInfo, presses);
+    });
 });
+
+async function boardKeptThroughRelaunch(
+  page: Page,
+  request: APIRequestContext,
+  testInfo: TestInfo,
+  presses: number,
+): Promise<void> {
+  {
+    const row = `http://${BACKEND}/ui_layout`;
+    await request.delete(row);
+    const board = page.locator('[data-main-view="board"]');
+    const boardWidth = () =>
+      board.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    try {
+      const hylla = await openShell(page, UI_LAYOUT_ROUTES);
+      await hylla
+        .getByRole("toolbar", { name: "Hylla panels" })
+        .getByRole("button", { name: "Board" })
+        .click();
+      await page
+        .locator('aside [data-feature-surface="kanban"]')
+        .getByRole("button", { name: "Expand board" })
+        .click();
+      await expect(board).toBeVisible();
+      const before = await boardWidth();
+      // Opening the board puts focus in it; then the person's own keys on
+      // the board's edge.
+      await expect(board.getByRole("region", { name: "Board" })).toBeFocused();
+      const edge = board.locator(
+        "xpath=ancestor::*[@data-panel][1]/preceding-sibling::*[@data-slot='resizable-handle'][1]",
+      );
+      await expect(async () => {
+        await edge.focus();
+        await expect(edge).toBeFocused({ timeout: 500 });
+      }).toPass({ timeout: 10_000 });
+      for (let i = 0; i < presses; i++) await page.keyboard.press("ArrowLeft");
+      await expect.poll(boardWidth).toBeGreaterThan(before);
+      const set = await boardWidth();
+
+      // Saved as drawn: the last press too.
+      await expect
+        .poll(async () => {
+          const body = (await (await request.get(row)).json()) as {
+            sizes: Record<string, number>;
+          } | null;
+          return body?.sizes?.["main-board"];
+        })
+        .toBe(set);
+
+      await page.reload();
+      await expect(board).toBeVisible();
+      await expect.poll(boardWidth).toBe(set);
+      await shot(page, testInfo, "board-width-after-relaunch");
+
+      // A launch whose window starts narrower and then grows, as the app's
+      // own window can as it opens: the row grows under a board drawn
+      // narrower than its width, and gives that width back once it fits.
+      const size = page.viewportSize();
+      if (size === null) throw new Error("no viewport");
+      await page.setViewportSize({
+        width: size.width - 100,
+        height: size.height,
+      });
+      await page.reload();
+      await expect(board).toBeVisible();
+      await page.waitForTimeout(400);
+      await page.setViewportSize(size);
+      await expect.poll(boardWidth).toBe(set);
+    } finally {
+      const reset = await request.delete(row);
+      expect(reset.ok()).toBe(true);
+    }
+  }
+}

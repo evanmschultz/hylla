@@ -1817,7 +1817,7 @@ export default function App() {
       defaultSize: folded
         ? `${collapsedSize}px`
         : `${group.widthRef.current}px`,
-      minSize: `${SIDEBAR_MIN_WIDTH}px`,
+      minPx: SIDEBAR_MIN_WIDTH,
       maxSize: `${SIDEBAR_MAX_WIDTH}px`,
       collapsedSize,
       onResize: (size) => {

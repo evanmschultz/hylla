@@ -22,6 +22,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { ClippedText } from "@/components/ui/clipped-text";
 import {
   Fragment,
   type ReactElement,
@@ -69,7 +70,7 @@ export function inProject(path: string, root: string | null): string {
 /**
  * A path that wraps only after a "/", so every folder name is read whole: a
  * name broken across two lines reads as two names. A name wider than the box
- * scrolls sideways on its line rather than breaking.
+ * ends in an ellipsis, so the cut is seen, and shows whole on hover or focus.
  */
 export function PathText({ path }: { path: string }): ReactElement {
   const parts = path.split("/");
@@ -84,7 +85,7 @@ export function PathText({ path }: { path: string }): ReactElement {
               /<wbr />
             </>
           ) : null}
-          <span className="whitespace-nowrap">{part}</span>
+          <ClippedText text={part} inline />
         </Fragment>
       ))}
     </span>
@@ -96,11 +97,11 @@ function FromTo({ from, to }: { from: string; to: string }): ReactElement {
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-left">
       <dt className="text-foreground">From</dt>
-      <dd className="overflow-x-auto" data-testid="explorer-move-from">
+      <dd className="min-w-0" data-testid="explorer-move-from">
         <PathText path={from} />
       </dd>
       <dt className="text-foreground">To</dt>
-      <dd className="overflow-x-auto" data-testid="explorer-move-to">
+      <dd className="min-w-0" data-testid="explorer-move-to">
         <PathText path={to} />
       </dd>
     </dl>
@@ -249,21 +250,31 @@ export function useConfirmedMove({
       // A failure is said at once; a done move waits its turn in the
       // polite region around it.
       role={notice.kind === "failed" ? "alert" : undefined}
-      className="w-auto"
+      // The paths scroll; the title and the buttons never leave view, so
+      // Undo is always within reach, however long the paths.
+      className="flex max-h-full min-h-0 w-auto flex-col"
     >
-      <AlertTitle>
+      <AlertTitle className="shrink-0">
         {notice.kind === "failed"
           ? notice.title
           : `Moved ${notice.name}${notice.back ? " back" : ""}`}
       </AlertTitle>
-      <AlertDescription>
+      <AlertDescription
+        className="min-h-0 overflow-y-auto rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
+        data-testid="explorer-move-detail"
+        // A key reaches what scrolls here, as a pointer does: WebKit gives
+        // a scrolled box no stop of its own.
+        tabIndex={0}
+        role="group"
+        aria-label={notice.kind === "failed" ? "Why" : "From and to"}
+      >
         {notice.kind === "failed" ? (
           notice.reason
         ) : (
           <FromTo from={said(notice.from)} to={said(notice.to)} />
         )}
       </AlertDescription>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      <div className="mt-2 flex shrink-0 flex-wrap items-center gap-2">
         {notice.kind === "moved" && !notice.back ? (
           <Button
             type="button"
@@ -290,12 +301,17 @@ export function useConfirmedMove({
   ) : null;
 
   // On the page before it has words: a live region added with its words
-  // already in it is not read out.
+  // already in it is not read out. Never more than half the explorer: long
+  // paths in a narrow sidebar scroll inside it, and the tree keeps its room.
   const region = (
     <div
       aria-live="polite"
       data-testid="explorer-move-notice"
-      className={notice ? "shrink-0 border-t border-border/60 p-2" : "shrink-0"}
+      className={
+        notice
+          ? "flex max-h-1/2 min-h-0 shrink-0 flex-col border-t border-border/60 p-2"
+          : "shrink-0"
+      }
     >
       {shown}
     </div>

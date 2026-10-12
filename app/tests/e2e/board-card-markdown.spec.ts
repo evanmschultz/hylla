@@ -91,7 +91,12 @@ test.describe("card text as Markdown (live devserver)", () => {
     await expect(detail).toBeVisible();
     // The title read whole, as the person opens it (DL-607 item 1).
     await openCardHeader(detail);
+    // The card opens on its comment; the rest is folded (DL-613), the
+    // answered question to its line.
     await detail.getByRole("button", { name: "Show details" }).click();
+    await detail
+      .getByRole("button", { name: `Show question by ${ORCH}` })
+      .click();
     await detail.getByRole("button", { name: /^Show full question/ }).click();
 
     // Rendered: the marks are gone and what they mean is drawn.
@@ -280,7 +285,10 @@ test.describe("card text as Markdown (live devserver)", () => {
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
     await openCardHeader(detail);
-    await detail.getByRole("button", { name: "Show details" }).click();
+    // Only Details: it opens with them open (DL-613).
+    await expect(
+      detail.getByRole("button", { name: "Hide details" }),
+    ).toHaveAttribute("aria-expanded", "true");
 
     await expect(
       detail.getByRole("heading", { level: 3, name: "Why" }),

@@ -19,17 +19,39 @@ import { SidebarRail } from "./SidebarRail";
 let room = 300;
 const LABELLED = 240;
 let resize: () => void = () => {};
+/** Frames asked for, each run once: by the next frame, or by `resize`. */
+let pendingFrames: FrameRequestCallback[] = [];
 
 beforeEach(() => {
   room = 300;
   resize = () => {};
+  pendingFrames = [];
+  const nextFrame = globalThis.requestAnimationFrame.bind(globalThis);
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    let ran = false;
+    const once: FrameRequestCallback = (t) => {
+      if (ran) return;
+      ran = true;
+      cb(t);
+    };
+    pendingFrames.push(once);
+    return nextFrame(once);
+  });
   vi.stubGlobal(
     "ResizeObserver",
     class {
       constructor(private cb: () => void) {}
-      // Only the rail's own observer; a tooltip brings one of its own.
+      // Only the rail's own observer; a tooltip brings one of its own. The
+      // rail measures on the frame after the report, so a report here is
+      // followed by that frame.
       observe(el: Element) {
-        if (el.getAttribute("role") === "toolbar") resize = this.cb;
+        if (el.getAttribute("role") !== "toolbar") return;
+        resize = () => {
+          const before = pendingFrames.length;
+          this.cb();
+          const due = pendingFrames.splice(before);
+          for (const run of due) run(performance.now());
+        };
       }
       disconnect() {}
     },

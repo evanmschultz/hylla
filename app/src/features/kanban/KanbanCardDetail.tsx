@@ -302,10 +302,13 @@ function Entry({
   under,
   fresh = false,
   linked = false,
+  startsFolded = false,
   respond,
 }: {
   entry: KanbanEntry;
   kind: string;
+  /** Folded at first: one the card did not open on (DL-613). */
+  startsFolded?: boolean;
   /** The level of the heading the entry is listed under. */
   under: HeadingLevel;
   /** Written by someone else while the card was open. */
@@ -320,7 +323,7 @@ function Entry({
   respond?: Respond;
 }): ReactElement {
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
-  const [folded, setFolded] = useState(false);
+  const [folded, setFolded] = useState(startsFolded);
   const bodyId = useId();
   const what = `${kind} by ${entry.author}`;
   return (
@@ -462,8 +465,7 @@ function CardBody({ text }: { text: string }): ReactElement {
 /**
  * A part of the open card under a heading of its own, which folds and
  * unfolds from its whole heading line with the shared arrow (DL-610 item 3).
- * Open at first: what a card holds is what the reader came to read; only
- * Details and the reply box start folded (DL-605 item 3).
+ * Folded at first unless it holds what the card opens on (DL-613).
  *
  * @param what the arrow's name, "comments" for "Hide comments", where the
  *   heading carries a count
@@ -471,10 +473,12 @@ function CardBody({ text }: { text: string }): ReactElement {
 function Section({
   title,
   what,
+  startsFolded,
   children,
 }: {
   title: string;
   what: string;
+  startsFolded: boolean;
   children: ReactNode;
 }): ReactElement {
   const id = useId();
@@ -483,7 +487,7 @@ function Section({
       <Fold
         title={title}
         what={what}
-        defaultFolded={false}
+        defaultFolded={startsFolded}
         label={
           <h3 id={id} className="text-section">
             {title}
@@ -1122,7 +1126,9 @@ function QuestionItem({
   const { headline, detail } = questionShown(question, cardWords);
   // One switch for the whole question: its first line and the rest of it.
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
-  const [folded, setFolded] = useState(false);
+  // An open question is what the card waits on, so it shows with its Reply;
+  // an answered one folds to its line, unless a push named it (DL-613).
+  const [folded, setFolded] = useState(!open && !linked);
   const bodyId = useId();
   // Only where its Markdown shows differently is there anything to switch.
   const switchToRaw = rendersDifferently(
@@ -1330,16 +1336,22 @@ function Entries({
   kind,
   entries,
   empty,
+  startsFolded,
 }: {
   title: string;
   /** What one of them is called: "outcome". */
   kind: string;
   entries: KanbanEntry[];
   empty: string | null;
+  startsFolded: boolean;
 }): ReactElement | null {
   if (entries.length === 0 && empty === null) return null;
   return (
-    <Section title={`${title} (${entries.length})`} what={title.toLowerCase()}>
+    <Section
+      title={`${title} (${entries.length})`}
+      what={title.toLowerCase()}
+      startsFolded={startsFolded}
+    >
       {entries.length === 0 ? (
         <p className="text-muted-foreground">{empty}</p>
       ) : (
@@ -1606,6 +1618,50 @@ function useOwnCommentInView(
     requestAnimationFrame(() => el.scrollIntoView?.({ block: "nearest" }));
   });
   return setWaiting;
+}
+
+/**
+ * What a card opens on (DL-613): its last comment; with none, its Details;
+ * with neither, what else it holds, so it never opens with nothing showing.
+ * Everything else starts folded. Held from the moment it opens: what arrives
+ * later is new, and shows.
+ */
+export interface CardOpening {
+  cardId: string;
+  on: "comment" | "details" | "outcome" | "files" | null;
+  lastComment: string | null;
+  /** The comments that start folded: every one there at opening but the last. */
+  folds: ReadonlySet<string>;
+  /** The parts the card held as it opened; a part that comes later is new. */
+  held: ReadonlySet<NonNullable<CardOpening["on"]>>;
+}
+
+/** Whether a part starts folded: held as the card opened, and not what it opened on. */
+export function startsFolded(
+  opening: CardOpening | null,
+  part: NonNullable<CardOpening["on"]>,
+): boolean {
+  return (opening?.held.has(part) ?? false) && opening?.on !== part;
+}
+
+export function cardOpening(card: DetailCard): CardOpening {
+  const ids = card.comments.map((c) => c.id);
+  const lastComment = ids.length > 0 ? ids[ids.length - 1] : null;
+  const board = isBoardCard(card);
+  const held = new Set<NonNullable<CardOpening["on"]>>();
+  if (lastComment !== null) held.add("comment");
+  if (board && card.body.trim() !== "") held.add("details");
+  // A run's card says "No outcome yet." where it has none.
+  if (card.outcomes.length > 0 || !board) held.add("outcome");
+  if ((card.attachments?.length ?? 0) > 0) held.add("files");
+  const order = ["comment", "details", "outcome", "files"] as const;
+  return {
+    cardId: card.id,
+    on: order.find((part) => held.has(part)) ?? null,
+    lastComment,
+    folds: new Set(ids.slice(0, -1)),
+    held,
+  };
 }
 
 /** Every thread node a delete takes: questions, their answers, comments, outcomes. */
@@ -2650,6 +2706,29 @@ export function KanbanCardDetail({
     setSaved({ cardId, text }),
   );
   const keepInView = useOwnCommentInView(cardBody);
+  // Decided once per card shown; closed and opened again, decided afresh.
+  const [openedAs, setOpenedAs] = useState<CardOpening | null>(null);
+  let openOn = openedAs;
+  if (card === null ? openedAs !== null : openedAs?.cardId !== card.id) {
+    openOn = card === null ? null : cardOpening(card);
+    setOpenedAs(openOn);
+  }
+  // The card opens with its last comment in sight, unless a push named a
+  // question, which then takes the reader's eye.
+  const broughtFor = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (openOn === null || cardBody === null) {
+      broughtFor.current = null;
+      return;
+    }
+    if (broughtFor.current === openOn.cardId) return;
+    broughtFor.current = openOn.cardId;
+    if (focusQuestionId !== null || openOn.lastComment === null) return;
+    const el = entryIn(cardBody, openOn.lastComment);
+    // Taller than the thread's room, from its start, so its first line shows.
+    const tall = el !== null && el.offsetHeight > cardBody.clientHeight;
+    el?.scrollIntoView?.({ block: tall ? "start" : "nearest" });
+  });
   const head = useCardHeader(panel, cardId);
   useTouchOutsidePutsKeyboardAway(panel);
   useLayoutEffect(() => {
@@ -2930,8 +3009,13 @@ export function KanbanCardDetail({
           className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3"
         >
           {isBoardCard(card) && card.body.trim() !== "" && (
-            <More title="Details" testId="kanban-card-details">
-              <CardBody key={card.id} text={card.body} />
+            <More
+              key={`${card.id}\ndetails`}
+              title="Details"
+              testId="kanban-card-details"
+              startsOpen={!startsFolded(openOn, "details")}
+            >
+              <CardBody text={card.body} />
             </More>
           )}
           {/* In the part that scrolls, so it never takes the thread's or the
@@ -2995,8 +3079,10 @@ export function KanbanCardDetail({
               so it shows with the words it came with (DL-532 item 3). */}
           {cardFiles.length > 0 && (
             <Section
+              key={`${card.id}\nfiles`}
               title={`Linked files (${cardFiles.length})`}
               what="linked files"
+              startsFolded={startsFolded(openOn, "files")}
             >
               <p className="text-muted-foreground">{LINK_NOTE}</p>
               <AttachmentList attachments={cardFiles} />
@@ -3034,8 +3120,10 @@ export function KanbanCardDetail({
           )}
           {card.comments.length > 0 && (
             <Section
+              key={`${card.id}\ncomments`}
               title={`Comments (${card.comments.length})`}
               what="comments"
+              startsFolded={startsFolded(openOn, "comment")}
             >
               <ul data-testid="kanban-thread" className="flex flex-col gap-3">
                 {card.comments.map((e) => (
@@ -3046,6 +3134,10 @@ export function KanbanCardDetail({
                     under={SECTION_LEVEL}
                     fresh={arriving.fresh.has(e.id)}
                     linked={e.id === focusQuestionId}
+                    startsFolded={
+                      e.id !== focusQuestionId &&
+                      (openOn?.folds.has(e.id) ?? false)
+                    }
                     respond={respond(e)}
                   />
                 ))}
@@ -3055,7 +3147,14 @@ export function KanbanCardDetail({
           {/* No box shows this text: its question is gone, or closed with
               other words while the box is on another. */}
           {orphaned.length > 0 && (
-            <Section title="Text kept from this card" what="kept text">
+            <Section
+              key={`${card.id}\nkept`}
+              title="Text kept from this card"
+              what="kept text"
+              // The reader's own unsent words: never tucked out of sight,
+              // as an open question is not.
+              startsFolded={false}
+            >
               <KeptList
                 kept={orphaned}
                 onDiscard={(questionId) => {
@@ -3067,6 +3166,8 @@ export function KanbanCardDetail({
             </Section>
           )}
           <Entries
+            key={`${card.id}\noutcome`}
+            startsFolded={startsFolded(openOn, "outcome")}
             title="Outcome"
             kind="outcome"
             entries={card.outcomes}

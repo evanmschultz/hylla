@@ -54,7 +54,8 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     const detail = await openCard(page, info);
     const press = detail.getByRole("button", { name: /^(Show|Hide) details$/ });
     const words = detail.getByText(WORDS);
-    await expect(press).toHaveAttribute("aria-expanded", "false");
+    // Only Details: the card opens with them open (DL-613).
+    await expect(press).toHaveAttribute("aria-expanded", "true");
 
     // Reached by Tab, as a keyboard reaches it: from the card's header
     // onward, never by a focus() a person cannot make.
@@ -75,6 +76,12 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     const before = await scrolled();
 
     await page.keyboard.press(" ");
+    await expect(press).toHaveAttribute("aria-expanded", "false");
+    await expect(press).toHaveAccessibleName("Show details");
+    await expect(words).toBeHidden();
+    expect(await scrolled()).toEqual(before);
+
+    await page.keyboard.press(" ");
     await expect(press).toHaveAttribute("aria-expanded", "true");
     await expect(press).toHaveAccessibleName("Hide details");
     await expect(words).toBeVisible();
@@ -87,12 +94,10 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     expect(await scrolled()).toEqual(before);
     await picture(page, info, "details-open-by-space");
 
-    await page.keyboard.press(" ");
+    await page.keyboard.press("Enter");
     await expect(press).toHaveAttribute("aria-expanded", "false");
     await expect(words).toBeHidden();
     expect(await scrolled()).toEqual(before);
-    await page.keyboard.press("Enter");
-    await expect(press).toHaveAttribute("aria-expanded", "true");
   });
 
   test("the ring and the tint start left of the bar's words, which stay in line with the text under it", async ({
@@ -100,7 +105,8 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
   }, info) => {
     desktopOnly(info);
     const detail = await openCard(page, info);
-    const press = detail.getByRole("button", { name: "Show details" });
+    // Open as the card opens (DL-613); the bar is the same either way.
+    const press = detail.getByRole("button", { name: "Hide details" });
     const bar = press.locator("xpath=..");
     const word = bar.getByText("Details", { exact: true });
     const at = async () => ({

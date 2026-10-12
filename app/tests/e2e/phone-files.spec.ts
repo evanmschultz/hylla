@@ -660,6 +660,94 @@ test.describe("the phone's Files panel", () => {
     await expect(row(page, "src")).toBeVisible();
   });
 
+  /**
+   * A move's notice names whole paths, and a long one in a narrow panel runs
+   * many lines: it never takes more than half the panel, and its paths scroll
+   * there, so the folder list keeps room to read and to drag in. Undo stays
+   * in view however long the paths, and a folder name too wide for the panel
+   * ends in an ellipsis rather than being cut with no sign.
+   */
+  test("a move's notice with a long path takes at most half the panel, scrolls its paths, and keeps Undo in view", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    // A phone held sideways: the least height the panel is drawn at.
+    await page.setViewportSize({ width: 375, height: 400 });
+    await mount(page, "files");
+    await into(page, "fxc");
+    await into(page, "zeta");
+    const centre = async (name: string) => {
+      const box = await row(page, name).boundingBox();
+      if (!box) throw new Error(`no box for ${name}`);
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    await finger(
+      page,
+      await centre("z.txt"),
+      await centre("a-very-long-folder-name"),
+      600,
+    );
+    const notice = drawer(page).getByTestId("explorer-move-notice");
+    const undo = notice.getByRole("button", { name: "Undo" });
+    await expect(undo).toBeVisible();
+    const sizes = await notice.evaluate((el) => {
+      const panel = el.parentElement as HTMLElement;
+      const detail = el.querySelector(
+        '[data-testid="explorer-move-detail"]',
+      ) as HTMLElement;
+      const box = el.getBoundingClientRect();
+      const undoBox = (
+        el.querySelector('[data-move-action="undo"]') as HTMLElement
+      ).getBoundingClientRect();
+      return {
+        notice: box.height,
+        panel: panel.getBoundingClientRect().height,
+        detailWords: detail.scrollHeight,
+        detailShown: detail.clientHeight,
+        scrolls: getComputedStyle(detail).overflowY,
+        undoInside:
+          undoBox.top >= box.top - 1 && undoBox.bottom <= box.bottom + 1,
+      };
+    });
+    await picture(page, info, "files-move-notice-capped");
+    // The paths need more room than the notice has: the case is real.
+    expect(sizes.detailWords, JSON.stringify(sizes)).toBeGreaterThan(
+      sizes.detailShown,
+    );
+    expect(sizes.notice, JSON.stringify(sizes)).toBeLessThanOrEqual(
+      sizes.panel / 2 + 1,
+    );
+    expect(sizes.scrolls).toBe("auto");
+    expect(sizes.undoInside, JSON.stringify(sizes)).toBe(true);
+    await expect(undo).toBeInViewport({ ratio: 1 });
+    // The long name is cut with an ellipsis, and is all there to be read.
+    const cut = notice
+      .getByTestId("explorer-move-to")
+      .locator("[data-clipped]");
+    await expect(cut).toHaveText("a-very-long-folder-name-that-will-not-fit");
+    expect(await cut.evaluate((el) => getComputedStyle(el).textOverflow)).toBe(
+      "ellipsis",
+    );
+    await cut.focus();
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "a-very-long-folder-name-that-will-not-fit",
+    );
+    // Drawn whole on screen, past its fade in.
+    const whole = page.locator('[data-slot="tooltip-content"]');
+    await expect(whole).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() => whole.evaluate((el) => getComputedStyle(el).opacity))
+      .toBe("1");
+    await picture(page, info, "files-move-notice-name-on-focus");
+    // Escape puts it away, the focus staying where it was.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await expect(cut).toBeFocused();
+    expect(await page.evaluate(() => window.__phoneFiles)).toEqual([
+      "moved /walk/fxc/zeta/z.txt to /walk/fxc/zeta/a-very-long-folder-name-that-will-not-fit/z.txt",
+    ]);
+  });
+
   test("search keeps the panel's one left edge: box, scope, hits and what it says", async ({
     page,
   }, info) => {

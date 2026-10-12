@@ -184,9 +184,10 @@ describe("one fold control on a card (DL-546 item 1)", () => {
   });
 
   it("folds each comment with the same arrow, at the right edge of its first line", () => {
-    render(
-      <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
-    );
+    // The last comment, which the card opens on (DL-613).
+    const card = boardCard();
+    card.comments = [...card.comments].reverse();
+    render(<KanbanCardDetail card={card} client={client()} {...props} />);
     const entry = entryWith("Plain words only.");
     const arrow = within(entry).getByRole("button", {
       name: "Hide comment by builder",
@@ -266,13 +267,19 @@ describe("one fold control on a card (DL-546 item 1)", () => {
     });
     render(<KanbanCardDetail card={shown} client={client()} {...props} />);
     const item = screen.getByRole("listitem", { name: "Which layout?" });
+    // Answered, it opens folded (DL-613).
     const arrow = within(item).getByRole("button", {
-      name: "Hide question by orchestrator",
+      name: "Show question by orchestrator",
     });
+    const reply = within(item).getByText("The narrow one.");
+    expect(reply.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(arrow);
     expect(arrow.getAttribute("aria-expanded")).toBe("true");
+    expect(arrow.getAttribute("aria-label")).toBe(
+      "Hide question by orchestrator",
+    );
     const head = headEndingIn(arrow);
     expect(head.textContent).toContain("asked by orchestrator");
-    const reply = within(item).getByText("The narrow one.");
     expect(reply.closest("[hidden]")).toBeNull();
     fireEvent.click(arrow);
     expect(arrow.getAttribute("aria-expanded")).toBe("false");
@@ -336,7 +343,7 @@ describe("a fold on a card opens from its whole bar (DL-564)", () => {
     expect(arrow.getAttribute("aria-label")).toBe("Show comment by reviewer");
   });
 
-  it("a question folds from its asked-by line", () => {
+  it("a question opens and folds from its asked-by line", () => {
     const shown = boardCard({
       questions: [
         {
@@ -354,8 +361,13 @@ describe("a fold on a card opens from its whole bar (DL-564)", () => {
     render(<KanbanCardDetail card={shown} client={client()} {...props} />);
     const item = screen.getByRole("listitem", { name: "Which layout?" });
     const arrow = within(item).getByRole("button", {
-      name: "Hide question by orchestrator",
+      name: "Show question by orchestrator",
     });
+    fireEvent.click(within(item).getByText(/asked by orchestrator/));
+    expect(arrow.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(item).getByText("The narrow one.").closest("[hidden]"),
+    ).toBeNull();
     fireEvent.click(within(item).getByText(/asked by orchestrator/));
     expect(arrow.getAttribute("aria-expanded")).toBe("false");
     expect(
@@ -443,21 +455,26 @@ describe("an open card's sections (DL-610 items 2 and 3)", () => {
       details.compareDocumentPosition(comments) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    for (const [what, inside] of [
-      ["comments", "Plain words only."],
-      ["linked files", "notes.md"],
-      ["outcome", "Shipped."],
+    // Open at first only where the card opens: on its last comment (DL-613).
+    for (const [what, inside, open] of [
+      ["comments", "bold", true],
+      ["linked files", "notes.md", false],
+      ["outcome", "Shipped.", false],
     ] as const) {
-      const hide = within(body).getByRole("button", { name: `Hide ${what}` });
+      const arrow = within(body).getByRole("button", {
+        name: `${open ? "Hide" : "Show"} ${what}`,
+      });
       const shown = within(body).getAllByText(inside, { exact: false })[0];
-      expect(shown.closest("[hidden]")).toBeNull();
-      fireEvent.click(hide);
-      expect(hide.getAttribute("aria-expanded")).toBe("false");
-      expect(hide.getAttribute("aria-label")).toBe(`Show ${what}`);
-      expect(shown.closest("[hidden]")).not.toBeNull();
+      expect(shown.closest("[hidden]") === null).toBe(open);
+      fireEvent.click(arrow);
+      expect(arrow.getAttribute("aria-expanded")).toBe(String(!open));
+      expect(arrow.getAttribute("aria-label")).toBe(
+        `${open ? "Show" : "Hide"} ${what}`,
+      );
+      expect(shown.closest("[hidden]") === null).toBe(!open);
       // Folded, the section still says what it is.
-      fireEvent.click(hide);
-      expect(shown.closest("[hidden]")).toBeNull();
+      fireEvent.click(arrow);
+      expect(shown.closest("[hidden]") === null).toBe(open);
     }
   });
 });

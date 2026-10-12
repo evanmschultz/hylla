@@ -804,8 +804,12 @@ test.describe("answering a board question (live devserver)", () => {
     await expect(detail.getByRole("textbox")).toHaveCount(1);
     // Nothing copied: one title, one Details.
     await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
-    await detail.getByRole("button", { name: "Show details" }).click();
+    // Details and no comment: it opens with Details open (DL-613).
+    await expect(
+      detail.getByRole("button", { name: "Hide details" }),
+    ).toHaveAttribute("aria-expanded", "true");
     await expect(detail.getByText(BODY, { exact: true })).toHaveCount(1);
+    await expect(detail.getByText(BODY, { exact: true })).toBeVisible();
     const axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-detail"]')
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])

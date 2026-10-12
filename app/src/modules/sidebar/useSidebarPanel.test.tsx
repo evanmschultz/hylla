@@ -11,7 +11,7 @@ import type { PanelImperativeHandle } from "react-resizable-panels";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LEGACY_SIDEBAR_LAYOUT_KEY } from "./layout";
 import type { SidebarPanel } from "./types";
-import { useSidebarLayout } from "./useSidebarPanel";
+import { SIDEBAR_MIN_WIDTH, useSidebarLayout } from "./useSidebarPanel";
 
 /**
  * A sidebar remembers which view the person chose in it: folding it, by hand
@@ -121,6 +121,68 @@ describe("a sidebar keeps the view the person chose", () => {
     expect(second.secondary().activeView).toBeNull();
     act(() => second.secondary().toggle());
     expect(second.secondary().activeView).toBe("board");
+    second.unmount();
+    await initWorkbench({ persist: false });
+  });
+});
+
+describe("unfolding a sidebar where the window has no room for both", () => {
+  it("folds the other one, so the press always opens what was asked", () => {
+    const explorer = { current: null };
+    const hook = renderHook(() => useSidebarLayout(PANELS, explorer));
+    const groups = () => hook.result.current.groups;
+    const primary = fakePanel(false);
+    // The layout cannot fit the second beside the first: it refuses to
+    // unfold it, as the real one does, until the first is folded.
+    let secondaryCollapsed = true;
+    const secondary = {
+      ...fakePanel(true),
+      expand: () => {
+        if (primary.isCollapsed()) secondaryCollapsed = false;
+      },
+      isCollapsed: () => secondaryCollapsed,
+    } as unknown as PanelImperativeHandle;
+    groups().primary.panelRef.current = primary;
+    groups().secondary.panelRef.current = secondary;
+    act(() => groups().secondary.toggle());
+    expect(secondary.isCollapsed()).toBe(false);
+    expect(primary.isCollapsed()).toBe(true);
+    // The first stays the person's choice, given back when room comes.
+    expect(groups().primary.activeView).toBe("explorer");
+    hook.unmount();
+  });
+});
+
+describe("a sidebar's width (DL-615)", () => {
+  it("opens at its minimum on a fresh install, both sidebars", async () => {
+    const { client } = layoutRowIpc();
+    await initWorkbench({ persist: true, client });
+    const explorer = { current: null };
+    const hook = renderHook(() => useSidebarLayout(PANELS, explorer));
+    expect(hook.result.current.groups.primary.widthRef.current).toBe(
+      SIDEBAR_MIN_WIDTH,
+    );
+    expect(hook.result.current.groups.secondary.widthRef.current).toBe(
+      SIDEBAR_MIN_WIDTH,
+    );
+    hook.unmount();
+    await initWorkbench({ persist: false });
+  });
+
+  it("keeps the width the person dragged each to through a relaunch", async () => {
+    const { client } = layoutRowIpc();
+    await initWorkbench({ persist: true, client });
+    const explorer = { current: null };
+    const first = renderHook(() => useSidebarLayout(PANELS, explorer));
+    act(() => first.result.current.groups.primary.persistWidth(333));
+    act(() => first.result.current.groups.secondary.persistWidth(401));
+    await flushWorkbench();
+    first.unmount();
+
+    await initWorkbench({ persist: true, client });
+    const second = renderHook(() => useSidebarLayout(PANELS, explorer));
+    expect(second.result.current.groups.primary.widthRef.current).toBe(333);
+    expect(second.result.current.groups.secondary.widthRef.current).toBe(401);
     second.unmount();
     await initWorkbench({ persist: false });
   });

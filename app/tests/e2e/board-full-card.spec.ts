@@ -246,12 +246,15 @@ test("the open card fills the board's place under one bar, with nothing open", a
     name: "Hide comments",
     exact: true,
   });
-  await hideComments.click();
+  // It opens on its last comment, the one before folded (DL-613).
+  await expect(card.getByText("Second comment.")).toBeVisible();
   await expect(card.getByText("First comment.")).toBeHidden();
+  await hideComments.click();
+  await expect(card.getByText("Second comment.")).toBeHidden();
   await card
     .getByRole("button", { name: "Show comments", exact: true })
     .click();
-  await expect(card.getByText("First comment.")).toBeVisible();
+  await expect(card.getByText("Second comment.")).toBeVisible();
 
   // The title is one line, cut, until pressed.
   const toggle = card.getByTestId("kanban-card-head-toggle");
