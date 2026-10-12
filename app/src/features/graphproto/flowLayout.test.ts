@@ -1,17 +1,11 @@
 import { describe, expect, it } from "vitest";
-import {
-  type ElkApi,
-  type ElkGraph,
-  elkFlowEngine,
-  FLOW_ENGINES,
-  handFlowEngine,
-} from "./flowLayout";
+import { layoutFlow } from "./flowLayout";
 
 const box = (id: string) => ({ id, width: 100, height: 40 });
 
-describe("handFlowEngine", () => {
-  it("puts foundations left of what relies on them, and nothing on top of anything", async () => {
-    const r = await handFlowEngine.run({
+describe("layoutFlow", () => {
+  it("puts foundations left of what relies on them, and nothing on top of anything", () => {
+    const r = layoutFlow({
       nodes: ["a", "b", "c", "d", "lone"].map(box),
       edges: [
         { from: "a", to: "b" },
@@ -34,8 +28,8 @@ describe("handFlowEngine", () => {
       }
   });
 
-  it("names the block of nodes no edge reaches, below the flow", async () => {
-    const r = await handFlowEngine.run({
+  it("names the block of nodes no edge reaches, below the flow", () => {
+    const r = layoutFlow({
       nodes: ["a", "b", "lone"].map(box),
       edges: [{ from: "a", to: "b" }],
     });
@@ -47,8 +41,8 @@ describe("handFlowEngine", () => {
     );
   });
 
-  it("ends on a cycle", async () => {
-    const r = await handFlowEngine.run({
+  it("ends on a cycle", () => {
+    const r = layoutFlow({
       nodes: ["x", "y"].map(box),
       edges: [
         { from: "x", to: "y" },
@@ -56,41 +50,5 @@ describe("handFlowEngine", () => {
       ],
     });
     expect(r.positions.size).toBe(2);
-  });
-});
-
-describe("elkFlowEngine", () => {
-  it("hands ELK edges pointing from the foundation, and reads its positions back as centres", async () => {
-    const calls: ElkGraph[] = [];
-    const elk: ElkApi = {
-      async layout(g) {
-        calls.push(g);
-        return {
-          ...g,
-          children: (g.children ?? []).map((c, i) => ({
-            ...c,
-            x: i * 200,
-            y: 0,
-          })),
-        };
-      },
-    };
-    const r = await elkFlowEngine(elk).run({
-      nodes: ["a", "b"].map(box),
-      edges: [{ from: "a", to: "b" }],
-    });
-    expect(calls).toHaveLength(1);
-    expect(calls[0].edges).toEqual([
-      { id: "e0", sources: ["b"], targets: ["a"] },
-    ]);
-    expect(calls[0].layoutOptions?.["elk.direction"]).toBe("RIGHT");
-    expect(r.positions.get("a")).toEqual({ x: 50, y: 20 });
-    expect(r.column.get("b")).toBe(1);
-  });
-
-  it("is offered only with the reason it cannot run until elkjs is approved", () => {
-    const slot = FLOW_ENGINES.find((e) => e.id === "elk");
-    expect(slot?.engine).toBeNull();
-    expect(slot?.unavailable).toContain("DL-382");
   });
 });

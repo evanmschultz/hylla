@@ -1,10 +1,6 @@
 /**
  * Flow layout: foundations on the left, what relies on them to the right.
- *
- * Two engines sit behind one interface so they can be compared on the same
- * data (DL-523 item 9): one written here, and one on elkjs. elkjs is not a
- * dependency yet: it waits on the developer's yes (DL-382), so its slot says
- * so instead of running.
+ * One layout, written here (DL-616 item 2).
  */
 
 export interface FlowNodeIn {
@@ -39,20 +35,6 @@ export interface FlowResult {
   /** Column per node; 0 is the far left. */
   column: Map<string, number>;
   blocks: FlowBlock[];
-}
-
-export interface FlowEngine {
-  id: string;
-  label: string;
-  run(input: FlowInput): Promise<FlowResult>;
-}
-
-/** A layout choice on screen: an engine, or the reason it cannot run. */
-export interface FlowEngineSlot {
-  id: string;
-  label: string;
-  engine: FlowEngine | null;
-  unavailable: string | null;
 }
 
 const GAP_X = 72;
@@ -167,185 +149,93 @@ function mean(values: number[]): number | null {
 }
 
 /**
- * The hand-written engine: longest-path columns, barycentre ordering sweeps,
- * then each node pulled level with its neighbours.
+ * Longest-path columns, barycentre ordering sweeps, then each node pulled
+ * level with its neighbours.
  */
-export const handFlowEngine: FlowEngine = {
-  id: "hand",
-  label: "Ours",
-  async run(input) {
-    const { linked, isolated } = splitIsolated(input);
-    const out = new Map<string, string[]>();
-    const into = new Map<string, string[]>();
-    for (const e of input.edges) {
-      out.set(e.from, [...(out.get(e.from) ?? []), e.to]);
-      into.set(e.to, [...(into.get(e.to) ?? []), e.from]);
-    }
-    const column = columns(linked, out);
-    const maxCol = Math.max(0, ...column.values());
-    const layers: string[][] = Array.from({ length: maxCol + 1 }, () => []);
-    for (const n of linked) layers[column.get(n.id) ?? 0].push(n.id);
+export function layoutFlow(input: FlowInput): FlowResult {
+  const { linked, isolated } = splitIsolated(input);
+  const out = new Map<string, string[]>();
+  const into = new Map<string, string[]>();
+  for (const e of input.edges) {
+    out.set(e.from, [...(out.get(e.from) ?? []), e.to]);
+    into.set(e.to, [...(into.get(e.to) ?? []), e.from]);
+  }
+  const column = columns(linked, out);
+  const maxCol = Math.max(0, ...column.values());
+  const layers: string[][] = Array.from({ length: maxCol + 1 }, () => []);
+  for (const n of linked) layers[column.get(n.id) ?? 0].push(n.id);
 
-    // Order: sweep right using what each node relies on, then left using what
-    // relies on it, so crossing edges untangle from both sides.
-    const rank = new Map<string, number>();
-    const rankLayer = (layer: string[]) => {
-      for (let i = 0; i < layer.length; i += 1) rank.set(layer[i], i);
-    };
-    for (const layer of layers) rankLayer(layer);
-    for (let s = 0; s < SWEEPS; s += 1) {
-      const rightward = s % 2 === 0;
-      const range = rightward
-        ? layers.map((_, i) => i).slice(1)
-        : layers
-            .map((_, i) => i)
-            .reverse()
-            .slice(1);
-      for (const li of range) {
-        const by = rightward ? out : into;
-        const bary = new Map<string, number>();
-        for (const id of layers[li]) {
-          const m = mean((by.get(id) ?? []).map((n) => rank.get(n) ?? 0));
-          bary.set(id, m ?? rank.get(id) ?? 0);
-        }
-        layers[li].sort((a, b) => (bary.get(a) ?? 0) - (bary.get(b) ?? 0));
-        rankLayer(layers[li]);
-      }
-    }
-
-    const height = new Map(linked.map((n) => [n.id, n.height]));
-    const width = Math.max(1, ...linked.map((n) => n.width));
-    const y = new Map<string, number>();
-    for (const layer of layers) {
-      let cursor = 0;
-      for (const id of layer) {
-        const h = height.get(id) ?? 0;
-        y.set(id, cursor + h / 2);
-        cursor += h + GAP_Y;
-      }
-    }
-    // Straighten: each node wants the mean height of its neighbours.
-    for (let s = 0; s < SWEEPS; s += 1) {
-      const order = s % 2 === 0 ? layers : [...layers].reverse();
-      for (const layer of order) {
-        const want = new Map<string, number>();
-        for (const id of layer) {
-          const near = [...(out.get(id) ?? []), ...(into.get(id) ?? [])].map(
-            (n) => y.get(n) ?? 0,
-          );
-          want.set(id, mean(near) ?? y.get(id) ?? 0);
-        }
-        for (const [id, v] of pack(layer, want, height)) y.set(id, v);
-      }
-    }
-    let top = 0;
-    for (const n of linked)
-      top = Math.min(top, (y.get(n.id) ?? 0) - n.height / 2);
-    const result: FlowResult = { positions: new Map(), column, blocks: [] };
-    let bottom = 0;
-    for (const n of linked) {
-      const cy = (y.get(n.id) ?? 0) - top;
-      result.positions.set(n.id, {
-        x: (column.get(n.id) ?? 0) * (width + GAP_X) + width / 2,
-        y: cy,
-      });
-      bottom = Math.max(bottom, cy + n.height / 2);
-    }
-    const flowWidth = (maxCol + 1) * (width + GAP_X) - GAP_X;
-    placeIsolated(
-      isolated,
-      result,
-      flowWidth,
-      linked.length ? bottom + BLOCK_GAP : 0,
-    );
-    return result;
-  },
-};
-
-/** The part of elkjs's API this engine calls (`new ELK().layout`). */
-export interface ElkApi {
-  layout(graph: ElkGraph): Promise<ElkGraph>;
-}
-
-export interface ElkGraph {
-  id: string;
-  width?: number;
-  height?: number;
-  x?: number;
-  y?: number;
-  layoutOptions?: Record<string, string>;
-  children?: ElkGraph[];
-  edges?: { id: string; sources: string[]; targets: string[] }[];
-}
-
-/** ELK's layered algorithm, left to right, foundations first. */
-export function elkFlowEngine(elk: ElkApi): FlowEngine {
-  return {
-    id: "elk",
-    label: "ELK",
-    async run(input) {
-      const { linked, isolated } = splitIsolated(input);
-      const laid = await elk.layout({
-        id: "root",
-        layoutOptions: {
-          "elk.algorithm": "layered",
-          "elk.direction": "RIGHT",
-          "elk.layered.spacing.nodeNodeBetweenLayers": String(GAP_X),
-          "elk.spacing.nodeNode": String(GAP_Y),
-          "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
-          "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
-        },
-        children: linked.map((n) => ({
-          id: n.id,
-          width: n.width,
-          height: n.height,
-        })),
-        // ELK points an edge the way the flow runs: from the foundation.
-        edges: input.edges.map((e, i) => ({
-          id: `e${i}`,
-          sources: [e.to],
-          targets: [e.from],
-        })),
-      });
-      const result: FlowResult = {
-        positions: new Map(),
-        column: new Map(),
-        blocks: [],
-      };
-      const xs = new Set<number>();
-      let bottom = 0;
-      let right = 0;
-      for (const c of laid.children ?? []) {
-        const w = c.width ?? 0;
-        const h = c.height ?? 0;
-        const x = (c.x ?? 0) + w / 2;
-        result.positions.set(c.id, { x, y: (c.y ?? 0) + h / 2 });
-        xs.add(Math.round(c.x ?? 0));
-        bottom = Math.max(bottom, (c.y ?? 0) + h);
-        right = Math.max(right, (c.x ?? 0) + w);
-      }
-      const sorted = [...xs].sort((a, b) => a - b);
-      for (const c of laid.children ?? [])
-        result.column.set(c.id, sorted.indexOf(Math.round(c.x ?? 0)));
-      placeIsolated(
-        isolated,
-        result,
-        right,
-        linked.length ? bottom + BLOCK_GAP : 0,
-      );
-      return result;
-    },
+  // Order: sweep right using what each node relies on, then left using what
+  // relies on it, so crossing edges untangle from both sides.
+  const rank = new Map<string, number>();
+  const rankLayer = (layer: string[]) => {
+    for (let i = 0; i < layer.length; i += 1) rank.set(layer[i], i);
   };
-}
+  for (const layer of layers) rankLayer(layer);
+  for (let s = 0; s < SWEEPS; s += 1) {
+    const rightward = s % 2 === 0;
+    const range = rightward
+      ? layers.map((_, i) => i).slice(1)
+      : layers
+          .map((_, i) => i)
+          .reverse()
+          .slice(1);
+    for (const li of range) {
+      const by = rightward ? out : into;
+      const bary = new Map<string, number>();
+      for (const id of layers[li]) {
+        const m = mean((by.get(id) ?? []).map((n) => rank.get(n) ?? 0));
+        bary.set(id, m ?? rank.get(id) ?? 0);
+      }
+      layers[li].sort((a, b) => (bary.get(a) ?? 0) - (bary.get(b) ?? 0));
+      rankLayer(layers[li]);
+    }
+  }
 
-/** The layout choices the page offers, in order. */
-export const FLOW_ENGINES: readonly FlowEngineSlot[] = [
-  { id: "hand", label: "Ours", engine: handFlowEngine, unavailable: null },
-  {
-    id: "elk",
-    label: "ELK",
-    engine: null,
-    unavailable:
-      "elkjs is not installed. It is a new dependency and waits on your yes (DL-382).",
-  },
-];
+  const height = new Map(linked.map((n) => [n.id, n.height]));
+  const width = Math.max(1, ...linked.map((n) => n.width));
+  const y = new Map<string, number>();
+  for (const layer of layers) {
+    let cursor = 0;
+    for (const id of layer) {
+      const h = height.get(id) ?? 0;
+      y.set(id, cursor + h / 2);
+      cursor += h + GAP_Y;
+    }
+  }
+  // Straighten: each node wants the mean height of its neighbours.
+  for (let s = 0; s < SWEEPS; s += 1) {
+    const order = s % 2 === 0 ? layers : [...layers].reverse();
+    for (const layer of order) {
+      const want = new Map<string, number>();
+      for (const id of layer) {
+        const near = [...(out.get(id) ?? []), ...(into.get(id) ?? [])].map(
+          (n) => y.get(n) ?? 0,
+        );
+        want.set(id, mean(near) ?? y.get(id) ?? 0);
+      }
+      for (const [id, v] of pack(layer, want, height)) y.set(id, v);
+    }
+  }
+  let top = 0;
+  for (const n of linked)
+    top = Math.min(top, (y.get(n.id) ?? 0) - n.height / 2);
+  const result: FlowResult = { positions: new Map(), column, blocks: [] };
+  let bottom = 0;
+  for (const n of linked) {
+    const cy = (y.get(n.id) ?? 0) - top;
+    result.positions.set(n.id, {
+      x: (column.get(n.id) ?? 0) * (width + GAP_X) + width / 2,
+      y: cy,
+    });
+    bottom = Math.max(bottom, cy + n.height / 2);
+  }
+  const flowWidth = (maxCol + 1) * (width + GAP_X) - GAP_X;
+  placeIsolated(
+    isolated,
+    result,
+    flowWidth,
+    linked.length ? bottom + BLOCK_GAP : 0,
+  );
+  return result;
+}

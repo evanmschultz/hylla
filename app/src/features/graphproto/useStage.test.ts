@@ -80,6 +80,27 @@ describe("stageKey", () => {
     expect(stageKey("a", at("mid"), nav)).toBeNull();
     expect(stageKey("Tab", at("mid"), nav)).toBeNull();
   });
+
+  // The code graph holds 22,000 nodes at one level; walking every level on
+  // every key cost 175 ms a press.
+  it("reads the levels once per picture, not once per key", () => {
+    let walks = 0;
+    class Counting extends Map<string, number> {
+      override [Symbol.iterator]() {
+        walks += 1;
+        return super[Symbol.iterator]();
+      }
+    }
+    const counted: KeyNav = {
+      levels: new Counting(nav.levels),
+      where: nav.where,
+    };
+    let sel = none;
+    for (const k of ["ArrowRight", "ArrowDown", "ArrowRight", "ArrowLeft"])
+      sel = stageKey(k, sel, counted) ?? sel;
+    expect(sel.cursor).toBe("low");
+    expect(walks).toBe(1);
+  });
 });
 
 describe("useStage", () => {
@@ -116,6 +137,21 @@ describe("useStage", () => {
     expect(moved).toBe("base");
     expect(result.current.cursor).toBe("base");
     expect(result.current.hover).toBeNull();
+  });
+
+  // A pointer gesture away is "done": a cursor left behind kept the picture
+  // grey and its hover card on screen with no pointer near it.
+  it("clears the cursor too when the panel closes or the background is clicked", () => {
+    const { result } = renderHook(() => useStage());
+    act(() => result.current.pick("mid"));
+    act(() => result.current.unpin());
+    expect(result.current.pinned).toBeNull();
+    expect(result.current.cursor).toBeNull();
+
+    act(() => result.current.pick("top"));
+    act(() => result.current.pick(null));
+    expect(result.current.pinned).toBeNull();
+    expect(result.current.cursor).toBeNull();
   });
 
   it("takes two keys inside one frame from each other's result", () => {

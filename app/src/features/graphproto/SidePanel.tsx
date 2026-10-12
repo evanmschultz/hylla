@@ -42,7 +42,10 @@ export function SidePanel(props: Props) {
   return (
     <aside
       aria-label={`Pinned: ${face.tag ? `${face.tag} ` : ""}${face.title}`}
-      className="flex w-[25rem] shrink-0 flex-col border-l border-border bg-card text-card-foreground"
+      // Docked right when there is room; on a narrow screen it takes the
+      // lower part of the stage at full width, and the graph keeps the larger
+      // share, since its view starts readable and is panned (see ProtoCanvas).
+      className="flex max-h-[45%] w-full shrink-0 flex-col border-t border-border bg-card text-card-foreground md:max-h-none md:w-[25rem] md:border-t-0 md:border-l"
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;
         e.preventDefault();

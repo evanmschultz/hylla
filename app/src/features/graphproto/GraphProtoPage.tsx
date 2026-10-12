@@ -30,7 +30,7 @@ import {
 } from "./chain";
 import { type Choice, useChoices } from "./choices";
 import { type BoardNode, CODE_ORIGIN_LABEL } from "./compact";
-import { FLOW_ENGINES, type FlowResult, isolatedLabel } from "./flowLayout";
+import { type FlowResult, isolatedLabel, layoutFlow } from "./flowLayout";
 import {
   BOX_H,
   BOX_W,
@@ -91,6 +91,10 @@ const CODE_KIND_LABEL: Record<string, string> = {
   unresolved: "Not resolved",
 };
 
+/**
+ * Loads once, the first time `on` is true, and keeps the result: the code
+ * graph is 9 MB and 49k nodes, so leaving its tab must not cost a reload.
+ */
 function useLoaded<T>(
   load: (signal: AbortSignal) => Promise<T>,
   on: boolean,
@@ -99,13 +103,16 @@ function useLoaded<T>(
     data: null,
     error: null,
   });
-  const started = useRef(false);
+  // Latches: once asked for, the load is wanted for the page's life.
+  const [wanted, setWanted] = useState(on);
+  if (on && !wanted) setWanted(true);
   useEffect(() => {
-    if (!on || started.current) return;
-    started.current = true;
+    if (!wanted) return;
     const ac = new AbortController();
     load(ac.signal).then(
-      (data) => setState({ data, error: null }),
+      (data) => {
+        if (!ac.signal.aborted) setState({ data, error: null });
+      },
       (e: unknown) => {
         if (ac.signal.aborted) return;
         setState({
@@ -114,11 +121,8 @@ function useLoaded<T>(
         });
       },
     );
-    return () => {
-      ac.abort();
-      started.current = false;
-    };
-  }, [load, on]);
+    return () => ac.abort();
+  }, [load, wanted]);
   return state;
 }
 
@@ -229,34 +233,24 @@ function BoardView({
   onChoose: (node: string, option: string) => void;
 }) {
   const [mode, setMode] = useState<Mode>("flow");
-  const [engineId, setEngineId] = useState("hand");
-  const [flow, setFlow] = useState<FlowResult | null>(null);
-  const [flowError, setFlowError] = useState<string | null>(null);
-  const engine = FLOW_ENGINES.find((e) => e.id === engineId) ?? FLOW_ENGINES[0];
-
-  useEffect(() => {
-    if (engine.engine === null) return;
-    let alive = true;
+  const { flow, flowError } = useMemo((): {
+    flow: FlowResult | null;
+    flowError: string | null;
+  } => {
     const nodes = data.graph
       .nodes()
       .map((id) => ({ id, width: BOX_W, height: BOX_H }));
     const edges: { from: string; to: string }[] = [];
     data.graph.forEachEdge((_e, _a, from, to) => edges.push({ from, to }));
-    engine.engine.run({ nodes, edges }).then(
-      (r) => {
-        if (alive) {
-          setFlow(r);
-          setFlowError(null);
-        }
-      },
-      (e: unknown) => {
-        if (alive) setFlowError(e instanceof Error ? e.message : String(e));
-      },
-    );
-    return () => {
-      alive = false;
-    };
-  }, [data, engine]);
+    try {
+      return { flow: layoutFlow({ nodes, edges }), flowError: null };
+    } catch (e) {
+      return {
+        flow: null,
+        flowError: e instanceof Error ? e.message : String(e),
+      };
+    }
+  }, [data]);
 
   const face = useCallback(
     (id: string): NodeFace => {
@@ -293,7 +287,9 @@ function BoardView({
   }));
 
   // Graph draws the board as the Code graph draws code; each section is one
-  // cluster, as each crate is there.
+  // cluster, as each crate is there. A decision linked to nothing stays in its
+  // section's cluster too: freed, the unlinked ones were pushed out to a far
+  // ring and the linked rest shrank to a knot.
   const sectionIndex = useMemo(() => {
     const index = new Map<string, number>();
     for (const id of data.sections.keys()) index.set(id, index.size);
@@ -341,42 +337,6 @@ function BoardView({
               <ToggleGroupItem value="graph">Graph</ToggleGroupItem>
             </ToggleGroup>
           </Field>
-          {mode === "flow" ? (
-            <Field label="Layout" id="gp-layout">
-              <ToggleGroup
-                type="single"
-                variant="outline"
-                size="sm"
-                value={engineId}
-                onValueChange={(v) => {
-                  if (v !== "") setEngineId(v);
-                }}
-                aria-labelledby="gp-layout"
-              >
-                {FLOW_ENGINES.map((e) => (
-                  <ToggleGroupItem
-                    key={e.id}
-                    value={e.id}
-                    disabled={e.engine === null}
-                    aria-describedby={
-                      e.unavailable === null ? undefined : `gp-why-${e.id}`
-                    }
-                  >
-                    {e.label}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
-              {FLOW_ENGINES.filter((e) => e.unavailable !== null).map((e) => (
-                <span
-                  key={e.id}
-                  id={`gp-why-${e.id}`}
-                  className="text-xs text-muted-foreground"
-                >
-                  {e.label}: {e.unavailable}
-                </span>
-              ))}
-            </Field>
-          ) : null}
           {flowError !== null ? (
             <span
               role="alert"
@@ -518,7 +478,8 @@ function GraphStage(props: StageProps) {
     [graph, pinned, depth],
   );
   // In a graph of thousands a pinned chain is a speck at full view, so the
-  // camera goes to it. The board fits on screen and keeps its camera.
+  // camera goes to it, with the picture around it still in view. Flow's
+  // boxes fit on screen and keep their camera.
   useEffect(() => {
     if (look !== "dots" || pinnedChain === null) return;
     canvas.current?.frame(chainIds(pinnedChain));
@@ -613,8 +574,18 @@ function GraphStage(props: StageProps) {
         <span className="ml-auto text-xs text-muted-foreground">
           {props.sourceNote}
         </span>
+        {/* Off the canvas, so it never sits on a node or a name. */}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => canvas.current?.fit()}
+        >
+          Fit
+        </Button>
       </div>
-      <div className="relative flex min-h-0 flex-1">
+      {/* Side by side when there is room; below the graph on a narrow screen,
+          so the graph keeps its width and nothing scrolls sideways. */}
+      <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
         <div
           ref={region}
           role="application"
@@ -623,7 +594,7 @@ function GraphStage(props: StageProps) {
           tabIndex={0}
           aria-label={`${props.what} graph. Left and right move a level, up and down move a node, Enter pins, Escape unpins.`}
           onKeyDown={onKey}
-          className="relative min-w-0 flex-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/40 focus-visible:ring-inset"
+          className="relative min-h-0 min-w-0 flex-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/40 focus-visible:ring-inset"
         >
           <ProtoCanvas
             ref={canvas}
@@ -663,28 +634,17 @@ function GraphStage(props: StageProps) {
               kind={describe(data, card)}
             />
           ) : null}
-          <Legend
-            rows={props.legend}
-            colors={colors}
-            leftOut={props.leftOut}
-            drawn={{ nodes: graph.order, edges: graph.size }}
-          />
           <p className="sr-only" aria-live="polite">
             {cursorFace === null
               ? ""
               : `${cursorFace.tag ? `${cursorFace.tag} ` : ""}${cursorFace.title}. Level ${levelOfCursor ?? "?"}. ${chain?.up.size ?? 0} up, ${chain?.down.size ?? 0} down.`}
           </p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="absolute top-3 right-3"
-            onClick={() => canvas.current?.fit()}
-          >
-            Fit
-          </Button>
         </div>
         {pinned !== null && pinnedChain !== null ? (
           <SidePanel
+            // A new pin is a new panel: "Show all" on one node is not a
+            // choice about the next.
+            key={pinned}
             data={data}
             id={pinned}
             face={face(pinned)}
@@ -716,14 +676,23 @@ function GraphStage(props: StageProps) {
           />
         ) : null}
       </div>
-      {/* The keys get a strip of their own, so they never sit on a node. */}
-      <div
-        data-testid="gp-keys"
-        className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border px-4 py-1.5 text-xs text-muted-foreground"
-      >
-        <Kbd>←</Kbd>
-        <Kbd>→</Kbd> level <Kbd>↑</Kbd>
-        <Kbd>↓</Kbd> node <Kbd>Enter</Kbd> pin <Kbd>Esc</Kbd> unpin
+      {/* The legend and the keys get a strip of their own, so they never sit
+          on a node, a name or a control. */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-border px-4 py-1.5">
+        <Legend
+          rows={props.legend}
+          colors={colors}
+          leftOut={props.leftOut}
+          drawn={{ nodes: graph.order, edges: graph.size }}
+        />
+        <div
+          data-testid="gp-keys"
+          className="ml-auto flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+        >
+          <Kbd>←</Kbd>
+          <Kbd>→</Kbd> level <Kbd>↑</Kbd>
+          <Kbd>↓</Kbd> node <Kbd>Enter</Kbd> pin <Kbd>Esc</Kbd> unpin
+        </div>
       </div>
     </div>
   );
@@ -815,7 +784,7 @@ function Legend({
   const notDrawn = leftOut.reduce((a, l) => a + l.nodes, 0);
   const notDrawnEdges = leftOut.reduce((a, l) => a + l.edges, 0);
   return (
-    <div className="absolute top-3 left-3 max-w-[calc(100%-6rem)] rounded-xl border border-border bg-card/95 px-3 py-2 text-sm shadow-sm">
+    <div className="min-w-0 text-sm">
       <ul className="flex flex-wrap items-center gap-x-4 gap-y-1">
         {rows.map((r) => (
           <li key={r.label} className="flex items-center gap-1.5">

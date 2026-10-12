@@ -10,6 +10,7 @@ import {
   nameRectAt,
   nameRects,
   overlaps,
+  pickDotNames,
   pickNames,
   placeCard,
   type Rect,
@@ -462,5 +463,46 @@ describe("placeCard", () => {
     expect(hidden(p, avoid)).toBeLessThan(
       hidden({ left: 472, top: 265 }, avoid),
     );
+  });
+});
+
+describe("pickDotNames", () => {
+  const dot = (index: number, x: number, y: number, rank = 0) => ({
+    index,
+    text: `name ${index}`,
+    width: 80,
+    circle: C(x, y, 4),
+    must: false,
+    rank,
+  });
+
+  // Points closer than their names are wide: each name under its point met
+  // the next, so only the best ranked was written.
+  it("writes a name beside or above its point when below is taken", () => {
+    const sites = [dot(0, 500, 300, 2), dot(1, 560, 300, 1), dot(2, 440, 300)];
+    const picked = pickDotNames(sites, [], 10, VIEW, 18, 4);
+    expect(picked.size).toBe(3);
+    const rects = [...picked.values()];
+    for (const a of rects)
+      for (const b of rects) if (a !== b) expect(overlaps(a, b)).toBe(false);
+  });
+
+  // At 390 px the names of the unlinked block's dots lay over the block's own name.
+  it("keeps every name, asked for or not, off text already on the canvas", () => {
+    const label: Rect = { left: 300, top: 250, right: 700, bottom: 290 };
+    const sites = [dot(0, 500, 300), { ...dot(1, 520, 240), must: true }];
+    const rects = [
+      ...pickDotNames(sites, [], 10, VIEW, 18, 4, [label]).values(),
+    ];
+    expect(rects.length).toBeGreaterThan(0);
+    for (const r of rects) expect(overlaps(r, label)).toBe(false);
+  });
+
+  it("still never writes a name over another when no side is clear", () => {
+    const sites = Array.from({ length: 8 }, (_, i) => dot(i, 500, 300, -i));
+    const rects = [...pickDotNames(sites, [], 10, VIEW, 18, 4).values()];
+    for (const a of rects)
+      for (const b of rects) if (a !== b) expect(overlaps(a, b)).toBe(false);
+    expect(rects.length).toBeLessThan(8);
   });
 });

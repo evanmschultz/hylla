@@ -298,6 +298,117 @@ export function pickNames(
   return { spots, covering };
 }
 
+/** A name in the dots look: written under its point, never past the canvas. */
+export interface DotName {
+  index: number;
+  text: string;
+  /** Its width as drawn, padding included, in px. */
+  width: number;
+  /** Its point, and the point's drawn radius. */
+  circle: Circle;
+  /** The reader asked for this one (pinned, cursor): always written. */
+  must: boolean;
+  /** Higher is written first among the rest. */
+  rank: number;
+}
+
+/** Space kept between a point and its name, and between two names, in px. */
+const DOT_NAME_GAP_PX = 4;
+const DOT_NAME_PAD_PX = 2;
+
+/**
+ * The names to write in the dots look, each as the box it takes. A name takes
+ * the first side of its point (below, above, right, left) where it covers no
+ * name already written or text in `blocked`, no point in `points` and not its own point, slid along
+ * to stay whole inside `view` less `edge`. One the reader asked for is always
+ * written, below when no side is clear. The rest, best ranked first and never
+ * the same text twice, are written only where a side is clear, until `budget`
+ * of them are written.
+ */
+export function pickDotNames(
+  sites: readonly DotName[],
+  points: readonly { index: number; circle: Circle }[],
+  budget: number,
+  view: Rect,
+  height: number,
+  edge: number,
+  blocked: readonly Rect[] = [],
+): Map<number, Rect> {
+  const order = [...sites].sort(
+    (a, b) =>
+      Number(b.must) - Number(a.must) || b.rank - a.rank || a.index - b.index,
+  );
+  const kept = new Map<number, Rect>();
+  // Text already on the canvas (a block's own name) is kept clear like a name.
+  blocked.forEach((r, k) => {
+    kept.set(-1 - k, r);
+  });
+  const spoken = new Set<string>();
+  const place = (s: DotName, side: Side): Rect => {
+    const { x, y, r } = s.circle;
+    const off = r + DOT_NAME_GAP_PX;
+    const left =
+      side === "right"
+        ? x + off
+        : side === "left"
+          ? x - off - s.width
+          : x - s.width / 2;
+    const top =
+      side === "below"
+        ? y + off
+        : side === "above"
+          ? y - off - height
+          : y - height / 2;
+    const l = Math.min(
+      Math.max(left, view.left + edge),
+      view.right - edge - s.width,
+    );
+    const t = Math.max(
+      view.top + edge,
+      Math.min(top, view.bottom - edge - height),
+    );
+    return { left: l, top: t, right: l + s.width, bottom: t + height };
+  };
+  const pad = (r: Rect): Rect => ({
+    left: r.left - DOT_NAME_PAD_PX,
+    top: r.top - DOT_NAME_PAD_PX,
+    right: r.right + DOT_NAME_PAD_PX,
+    bottom: r.bottom + DOT_NAME_PAD_PX,
+  });
+  const clear = (s: DotName, r: Rect) => {
+    if (coversCircle(s.circle, r)) return false;
+    const room = pad(r);
+    for (const k of kept.values()) if (overlaps(k, room)) return false;
+    for (const p of points)
+      if (p.index !== s.index && coversCircle(p.circle, r)) return false;
+    return true;
+  };
+  const firstClear = (s: DotName): Rect | null => {
+    for (const side of SIDES) {
+      const r = place(s, side);
+      if (clear(s, r)) return r;
+    }
+    return null;
+  };
+  let rest = 0;
+  for (const s of order) {
+    if (s.must) {
+      kept.set(s.index, firstClear(s) ?? place(s, "below"));
+      spoken.add(s.text);
+      continue;
+    }
+    if (rest >= budget) break;
+    if (spoken.has(s.text)) continue;
+    const r = firstClear(s);
+    if (r === null) continue;
+    kept.set(s.index, r);
+    spoken.add(s.text);
+    rest += 1;
+  }
+  for (let k = 0; k < blocked.length; k += 1) kept.delete(-1 - k);
+  return kept;
+}
+
 const CARD_GAP = 10;
 const EDGE = 8;
 const GRID_STEP = 24;

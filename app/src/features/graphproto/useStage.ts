@@ -49,6 +49,35 @@ function escapeStep(sel: Selection): Selection {
   return { ...sel, cursor: null };
 }
 
+/**
+ * Nodes by level, built once per levels map: the code graph holds 22,000
+ * nodes at one level, too many to regroup on every key.
+ */
+const levelIndex = new WeakMap<
+  ReadonlyMap<string, number>,
+  { byLevel: Map<number, string[]>; levelList: number[] }
+>();
+
+function indexLevels(levels: ReadonlyMap<string, number>): {
+  byLevel: Map<number, string[]>;
+  levelList: number[];
+} {
+  const known = levelIndex.get(levels);
+  if (known !== undefined) return known;
+  const byLevel = new Map<number, string[]>();
+  for (const [id, l] of levels) {
+    const at = byLevel.get(l);
+    if (at === undefined) byLevel.set(l, [id]);
+    else at.push(id);
+  }
+  const index = {
+    byLevel,
+    levelList: [...byLevel.keys()].sort((a, b) => a - b),
+  };
+  levelIndex.set(levels, index);
+  return index;
+}
+
 /** Nodes at one level, top to bottom on screen, then left to right. */
 function sortedAt(
   level: number,
@@ -79,10 +108,7 @@ export function stageKey(
   if (key === "Enter" || key === " ")
     return here === null ? sel : { ...sel, pinned: here };
 
-  const byLevel = new Map<number, string[]>();
-  for (const [id, l] of nav.levels)
-    byLevel.set(l, [...(byLevel.get(l) ?? []), id]);
-  const levelList = [...byLevel.keys()].sort((a, b) => a - b);
+  const { byLevel, levelList } = indexLevels(nav.levels);
   const go = (id: string | undefined): Selection =>
     id === undefined ? sel : { ...sel, cursor: id };
 
@@ -153,15 +179,16 @@ export function useStage() {
     setHover,
     ...sel,
     key,
+    /** Esc: one step back, so a keyboard reader keeps their place. */
     escape: () => setSel(escapeStep),
-    /** Pins a node (null unpins); a click also puts the cursor there and drops any preview. */
+    /**
+     * A click: pins the node and puts the cursor on it. A click on nothing
+     * clears the selection whole, as the pointer has left the picture.
+     */
     pick: (id: string | null) =>
-      setSel((s) => ({
-        cursor: id ?? s.cursor,
-        pinned: id,
-        preview: null,
-      })),
-    unpin: () => setSel((s) => ({ ...s, pinned: null, preview: null })),
+      setSel({ cursor: id, pinned: id, preview: null }),
+    /** The panel's close button: done with this node, nothing stays selected. */
+    unpin: () => setSel({ cursor: null, pinned: null, preview: null }),
     setPreview: (preview: Preview | null) => setSel((s) => ({ ...s, preview })),
   };
 }
