@@ -364,10 +364,18 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
     );
     let q = &out["answered"]["free_card"]["questions"][0];
     assert_eq!(q["answers"][0]["body"], json!("Yes, go ahead."), "{out}");
-    assert_eq!(q["answers"][0]["to"], json!(["orchestrator"]), "{out}");
+    // The client names the old alias; the store keeps the one name it currently goes by.
+    let current = hylla_settings::BoardNames::new(
+        hylla_settings::shipped_board_aliases().expect("shipped aliases"),
+        Vec::new(),
+    )
+    .current("orchestrator")
+    .to_owned();
+    assert_ne!(current, "orchestrator", "the shipped aliases rename it");
+    assert_eq!(q["answers"][0]["to"], json!([current]), "{out}");
 
-    assert_eq!(out["shown"]["to"], json!(["orchestrator"]), "{out}");
-    assert_eq!(out["shown"]["comments"][0]["to"], json!(["orchestrator"]));
+    assert_eq!(out["shown"]["to"], json!([current]), "{out}");
+    assert_eq!(out["shown"]["comments"][0]["to"], json!([current]));
     let stale = out["staleDelete"]["err"].as_str().unwrap_or_default();
     assert!(
         stale.contains("moved it to ready") && stale.contains("was not deleted"),
