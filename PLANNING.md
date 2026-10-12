@@ -4858,6 +4858,11 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - Valv's sandbox stops agents reading the secrets valv holds (DL-624 item 4).
   - **Ruled (DL-624 item 4, card 003ef3d1 item 7):** the sandbox also stops tool calls that could harm your system.
     - Your words (card 003ef3d1 item 7): "we just prevent tool calls that can fuck the usr's system, but for mvp, it is mostly we prevent secret leakage, and allow auditing!"
+  - **Your requirement, relayed by orch (2026-10-12):** destructive MCP actions, including card or record deletes and settings changes, prompt you for approval by default, governed by your settings. Agents cannot delete records silently.
+    - Your words: "depending on configs in user settings, any delete commands from mcp, like settings changes, should go to user as a prompt so agents can't delete records without user knowing".
+    - This is Hylla's MCP approval boundary, not a new valv network gate. DL-624 keeps valv focused on held secrets and system harm; DL-626's biometric reveal is a separate action, not approval for a delete.
+    - Existing approval work: card 3836e5c2 (DL-483 scopes and MCP approval) and card b8928791 (each settings request approved in the app on desktop and phone, changes shown before applying, denial returned to the agent).
+    - **Still to reconcile:** the setting's exact scope with the earlier "no always allow" rule and DL-483's timed board-channel-shape exception. Do not infer a blanket bypass from "configurable". The specifically approved pre-MVP archived-card cleanup is not standing permission for other deletes.
   - **Ruled (DL-624 item 6):** strict by default and configurable, your own terminals included.
   - **Ruled (DL-624 item 8):** our own development keeps today's setup until valv ships. No new agent limits now; today's gaps are stated plainly (orch's note on card 003ef3d1).
   - **Ruled (DL-624 item 9):** Remote Control is off on your machine, at your request.
