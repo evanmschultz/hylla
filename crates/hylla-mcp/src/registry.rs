@@ -591,7 +591,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_comment",
-        summary: "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it or the card is archived, when notify says archived. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column; an escalation on an archived card, or written as developer, is refused. The body is Markdown, shown rendered.",
+        summary: "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it or the card is archived, when notify says archived. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column; an escalation on an archived card, or written as developer, is refused. The orchestrator may address it with to, e.g. [\"planner\"]: each named session gets it over its board channel, and the developer's phone is told only when to is omitted or names developer (notify says elsewhere). The body is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -663,7 +663,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // the author is a free argument rather than a pin.
     ToolSpec {
         wire_name: "hylla_card_create",
-        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question.",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -762,7 +762,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_question_ask",
-        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered.",
+        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered. Omitted to asks the developer and pushes to his phone; to, e.g. [\"planner\"], asks each named session over its board channel instead, pushing to his phone only when it names developer too.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -773,7 +773,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // batch writes only onto the pinned card as the pinned agent, so it is `Wc`.
     ToolSpec {
         wire_name: "hylla_board_batch",
-        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does unless its card is archived, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
+        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does unless its card is archived or its to names other sessions and not him, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
