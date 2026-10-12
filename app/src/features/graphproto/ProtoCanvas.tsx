@@ -67,9 +67,12 @@ export interface ProtoCanvasHandle {
   footprints(ids: Iterable<string>): Rect[];
   /** The canvas's size on screen. */
   size(): { w: number; h: number };
-  /** Moves the camera to show these nodes with the picture around them (see `FRAME_CONTEXT_NODES`). */
-  frame(ids: readonly string[]): void;
-  /** Pans so the node is on screen, keeping the zoom. */
+  /**
+   * Moves the camera to show these nodes with the picture around them (see
+   * `frameViewRef`); `focus`, the node they were walked from, is always in view.
+   */
+  frame(ids: readonly string[], focus: string): void;
+  /** Pans just far enough that the node is wholly on screen, keeping the zoom. */
   reveal(id: string): void;
   fit(): void;
 }
@@ -116,11 +119,22 @@ const LIT_LABELS = 24;
  */
 const MAX_ZOOM = 40;
 /**
- * Framing a pinned chain also takes in this many of the nodes nearest it, so
- * the picture around the chain stays in view wherever it sits: a small graph
- * stays whole, a big one is entered only as far as a neighbourhood.
+ * Framing a pinned chain in a big graph reaches past this many of the nodes
+ * nearest it, so the picture around the chain stays in view wherever it sits
+ * without the camera leaving its neighbourhood.
  */
 const FRAME_CONTEXT_NODES = 150;
+/** How far past the farthest of those nodes the frame reaches, so they sit inside it, not on its edge. */
+const CONTEXT_ROOM = 1.25;
+/**
+ * The least share of the canvas's short side a framed board fills. A board
+ * shaped for one canvas, framed whole on a canvas of another shape (a phone's
+ * pinned panel takes the lower half), would otherwise leave most of it empty.
+ */
+const SHAPE_FILL = 0.8;
+/** Room kept between a revealed node and the canvas's edge, in px. */
+const REVEAL_MARGIN_PX = 24;
+const REVEAL_MS = 400;
 /** Below this many nodes a Graph is a board, not a codebase: bigger dots, a quicker settle. */
 const SMALL_GRAPH = 1000;
 /**
@@ -131,13 +145,13 @@ const SMALL_GRAPH = 1000;
 const CONTEXT_GREYOUT = 0.3;
 const FAR_GREYOUT = 0.1;
 /**
- * Flow is shown whole only while a box's title reads at this share of its
- * size or more (a 14 px title at 4 px); below it, as on a phone, the camera
- * starts at `FLOW_READ_SCALE` on the pinned box or the start of the lineage,
- * and the reader pans. Fit still shows it all.
+ * The least size, in screen px, the camera draws a Flow title at on its own:
+ * a Flow that fits whole only below it opens at this size on the pinned box
+ * or the start of the lineage, and the reader pans. Fit still shows it all.
  */
-const MIN_FLOW_FIT_SCALE = 0.3;
-const FLOW_READ_SCALE = 0.75;
+const FLOW_TITLE_MIN_PX = 12;
+/** `.gp-box .gp-title`'s size in rem, as graphproto.css sets it. */
+const FLOW_TITLE_REM = 0.875;
 /** Screen px between the dots of a board's block of unlinked decisions. */
 const ASIDE_SPACING_PX = 28;
 /** Room left around a Flow window's first box, in layout units. */
@@ -209,6 +223,79 @@ function nearest(
   return near.slice(0, count).map((n) => n.i);
 }
 
+/** A span of `size` on one axis around `mid`, kept inside `lo`..`hi` where it fits. */
+function spanWithin(
+  mid: number,
+  size: number,
+  lo: number,
+  hi: number,
+): [number, number] {
+  let a = mid - size / 2;
+  if (a + size > hi) a = hi - size;
+  if (a < lo) a = lo;
+  return [a, a + size];
+}
+
+/**
+ * `view` cut along its long side, around `keep`, so that fitted to a canvas
+ * of `aspect` (width over height) it fills at least `fill` of the canvas's
+ * short side. `keep` stays whole, and nothing outside `view` is added.
+ */
+function cropToShape(
+  view: Bounds,
+  keep: Bounds,
+  aspect: number,
+  fill: number,
+): Bounds {
+  const w = view.right - view.left;
+  const h = view.bottom - view.top;
+  if (!(aspect > 0) || !(w > 0) || !(h > 0)) return view;
+  if (w / h > aspect / fill) {
+    const [left, right] = spanWithin(
+      (keep.left + keep.right) / 2,
+      Math.max((h * aspect) / fill, keep.right - keep.left),
+      view.left,
+      view.right,
+    );
+    return { ...view, left, right };
+  }
+  if (w / h < aspect * fill) {
+    const [top, bottom] = spanWithin(
+      (keep.top + keep.bottom) / 2,
+      Math.max(w / (aspect * fill), keep.bottom - keep.top),
+      view.top,
+      view.bottom,
+    );
+    return { ...view, top, bottom };
+  }
+  return view;
+}
+
+/**
+ * How far to move what spans `lo`..`hi` on one screen axis so it sits inside
+ * `0`..`size` with `REVEAL_MARGIN_PX` to spare; 0 when it already does. What
+ * cannot fit is centred.
+ */
+function intoView(lo: number, hi: number, size: number): number {
+  const m = REVEAL_MARGIN_PX;
+  if (hi - lo > size - 2 * m) {
+    const d = size / 2 - (lo + hi) / 2;
+    return Math.abs(d) < 0.5 ? 0 : d;
+  }
+  if (lo < m) return m - lo;
+  if (hi > size - m) return size - m - hi;
+  return 0;
+}
+
+/** d3-zoom's wheel step, which cosmos.gl keeps: a wheel takes the zoom to zoom × 2^step. */
+function wheelStep(e: WheelEvent): number {
+  return (
+    -e.deltaY *
+    (e.deltaMode === 1 ? 0.05 : e.deltaMode ? 1 : 0.002) *
+    (e.ctrlKey ? 10 : 1)
+  );
+}
+
 function union(a: Bounds, b: Bounds | null): Bounds {
   return b === null
     ? a
@@ -278,6 +365,11 @@ function rootRemPx(): number {
   );
 }
 
+/** The Flow scale its titles are drawn at `FLOW_TITLE_MIN_PX`, at the reader's font size. */
+function flowReadScale(): number {
+  return FLOW_TITLE_MIN_PX / (FLOW_TITLE_REM * rootRemPx());
+}
+
 export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
   function ProtoCanvas(props, ref) {
     const { graph, look, mode, flow, colors, face, lit, cursor, pinned } =
@@ -317,12 +409,31 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       whole: true,
     }));
     /** The chain the camera framed last, until the reader moves it or unpins. */
-    const framedRef = useRef<readonly string[] | null>(null);
+    const framedRef = useRef<{
+      ids: readonly string[];
+      focus: string;
+    } | null>(null);
     const frameViewRef = useRef<
       (
         ids: readonly string[],
+        focus: string,
       ) => { positions: number[]; padding: number } | null
     >(() => null);
+    /**
+     * Pans just far enough that the first node is wholly in view, with the
+     * rest when all of them fit, after first moving the picture by `pending`
+     * screen px; true when the camera moved.
+     */
+    const revealRef = useRef<
+      (ids: readonly string[], pending?: { dx: number; dy: number }) => boolean
+    >(() => false);
+    /** The canvas's size as the renderer last took it, when a resize was handled. */
+    const sizeSeen = useRef({ w: 0, h: 0 });
+    /**
+     * Set when the camera moves on its own, until the pointer next moves:
+     * what then lands under a still pointer is not what the reader points at.
+     */
+    const hoverHeld = useRef(false);
     const [placed, setPlaced] = useState(false);
     const propsRef = useRef(props);
     propsRef.current = props;
@@ -397,9 +508,21 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           if (userDriven) {
             fittedRef.current = false;
             framedRef.current = null;
+          } else if (!hoverHeld.current) {
+            hoverHeld.current = true;
+            propsRef.current.onHover(null);
           }
           dirtyRef.current = true;
           propsRef.current.onCamera();
+        },
+        // A touch pinch never passes the wheel guard below, so a zoom the
+        // reader leaves past the ceiling is taken back to it.
+        onZoomEnd: (_e, userDriven) => {
+          if (!userDriven || cosmos.getZoomLevel() <= MAX_ZOOM * 1.001) return;
+          // After the gesture that ended, never inside it.
+          window.setTimeout(() => {
+            if (alive) cosmos.setZoomLevel(MAX_ZOOM, MOVE_MS);
+          }, 0);
         },
         onSimulationTick: () => {
           dirtyRef.current = true;
@@ -415,7 +538,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           if (id !== undefined) propsRef.current.onPick(id);
         },
         onPointMouseOver: (index) => {
-          if (look !== "dots") return;
+          if (look !== "dots" || hoverHeld.current) return;
           propsRef.current.onHover(inputRef.current.indexToId[index] ?? null);
         },
         onPointMouseOut: () => {
@@ -529,14 +652,48 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       }
       settleRef.current = settle;
 
-      // A wheel-in or double-click past the ceiling never reaches cosmos.gl's
-      // zoom; zooming out always does.
+      /** Wheels sent on here in place of one that would pass the ceiling. */
+      const capped = new WeakSet<Event>();
+      // A zoom-in that would land past the ceiling never reaches cosmos.gl's
+      // zoom. A wheel goes on in its place that lands on the ceiling itself,
+      // at the same pointer, so one big wheel or a fast pinch still zooms in
+      // as far as it may. Zooming out always passes.
       const ceiling = (e: Event) => {
-        const zoomingIn =
-          e.type === "dblclick" || (e instanceof WheelEvent && e.deltaY < 0);
-        if (!zoomingIn || cosmos.getZoomLevel() < MAX_ZOOM) return;
-        e.preventDefault();
-        e.stopPropagation();
+        if (capped.has(e)) return;
+        const k = cosmos.getZoomLevel();
+        if (e instanceof WheelEvent) {
+          const step = wheelStep(e);
+          if (step <= 0 || k * 2 ** step <= MAX_ZOOM) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!(k > 0) || k >= MAX_ZOOM) return;
+          const rest = new WheelEvent("wheel", {
+            bubbles: true,
+            cancelable: true,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            screenX: e.screenX,
+            screenY: e.screenY,
+            ctrlKey: e.ctrlKey,
+            shiftKey: e.shiftKey,
+            altKey: e.altKey,
+            metaKey: e.metaKey,
+            deltaMode: 0,
+            deltaY: -Math.log2(MAX_ZOOM / k) / (0.002 * (e.ctrlKey ? 10 : 1)),
+          });
+          capped.add(rest);
+          e.target?.dispatchEvent(rest);
+          return;
+        }
+        // A double-click doubles the zoom; with Shift it halves it.
+        if (
+          e.type === "dblclick" &&
+          !(e as MouseEvent).shiftKey &&
+          k * 2 > MAX_ZOOM
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
       };
       host.addEventListener("wheel", ceiling, {
         capture: true,
@@ -591,22 +748,36 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       // opening or closing), with the fit's margin kept on every side. The
       // renderer takes the new size on its next frame, so the fit waits for it.
       // A framed chain stays framed the same way when its room changes (on a
-      // phone the pinned panel opens under the graph just after the frame).
+      // phone the pinned panel opens under the graph just after the frame),
+      // and a box pinned in a Flow window stays in view.
       let refit = 0;
+      sizeSeen.current = { w: host.clientWidth, h: host.clientHeight };
       const resized = new ResizeObserver(() => {
         window.cancelAnimationFrame(refit);
         refit = window.requestAnimationFrame(() => {
           refit = window.requestAnimationFrame(() => {
+            const was = sizeSeen.current;
+            const now = { w: host.clientWidth, h: host.clientHeight };
+            sizeSeen.current = now;
             if (!cosmos.isReady || settleTimer.current !== null) return;
             if (look === "boxes" && !placedRef.current) return;
             const framed = framedRef.current;
             const flowing =
               look === "boxes" && propsRef.current.mode === "flow";
+            if (flowing && (framed !== null || !fittedRef.current)) {
+              // cosmos.gl keeps the view's centre when the canvas changes
+              // size. A Flow window keeps its top-left corner instead, so
+              // the boxes stay where the reader saw them and the panel
+              // covers, or gives back, only the side it opens on.
+              revealRef.current(framed?.ids ?? [], {
+                dx: (was.w - now.w) / 2,
+                dy: (was.h - now.h) / 2,
+              });
+              return;
+            }
             const view =
               framed !== null
-                ? flowing
-                  ? flowViewRef.current(cosmos.getPointPositions())
-                  : frameViewRef.current(framed)
+                ? frameViewRef.current(framed.ids, framed.focus)
                 : !fittedRef.current
                   ? null
                   : flowing
@@ -879,7 +1050,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
             el.style.transform = `translate3d(${s[0]}px, ${s[1]}px, 0) translate(-50%, -50%)`;
           }
         }
-        placeBlockLabel(scr, p.mode === "flow" ? (BOX_H / 2) * k : d / 2);
+        placeBlockLabel(scr, p.mode === "flow" ? (BOX_H / 2) * k : d / 2, k);
         edges.forEach(([a, b], li) => {
           const el = edgeRefs.current[li];
           if (!el) return;
@@ -1137,12 +1308,19 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         rootRef.current.dataset.namesCovering = String(covering);
     };
 
-    /** The block of nodes linked to nothing gets its name above it, in both views. */
-    const placeBlockLabel = (scr: [number, number][], r: number) => {
+    /**
+     * The block of nodes linked to nothing gets its name above it, in both
+     * views. In Flow it is full size while the titles read, and shrinks with
+     * the boxes once the Flow is drawn smaller than that, so it keeps inside
+     * the gap between the block and the rows above it however small the Flow
+     * is drawn.
+     */
+    const placeBlockLabel = (scr: [number, number][], r: number, k: number) => {
       const el = blockLabelRef.current;
       if (el === null) return;
       const p = propsRef.current;
       let at: [number, number] | null = null;
+      let scale = 1;
       if (p.mode === "flow") {
         const b = p.flow?.blocks[0];
         if (b !== undefined) {
@@ -1152,7 +1330,8 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
             o.x + b.x,
             o.y + flipRef.current * b.y,
           ]);
-          if (s) at = [s[0], s[1] - 8];
+          scale = Math.min(1, k / flowReadScale());
+          if (s) at = [s[0], s[1] - 8 * scale];
         }
       } else {
         let left = Number.POSITIVE_INFINITY;
@@ -1166,7 +1345,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       }
       el.style.display = at === null ? "none" : "";
       if (at !== null)
-        el.style.transform = `translate3d(${at[0]}px, ${at[1]}px, 0) translate(0, -100%)`;
+        el.style.transform = `translate3d(${at[0]}px, ${at[1]}px, 0) scale(${scale}) translate(0, -100%)`;
     };
 
     const paintRef = useRef(paint);
@@ -1174,8 +1353,8 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
 
     /**
      * Where Flow's camera goes on its own: the whole lineage while its titles
-     * read whole (see `MIN_FLOW_FIT_SCALE`), else a window at `FLOW_READ_SCALE`
-     * on the pinned box, or on the first box of the lineage.
+     * read whole (see `FLOW_TITLE_MIN_PX`), else a window at that size on the
+     * pinned box, or on the first box of the lineage.
      */
     flowViewRef.current = (pos) => {
       const all = {
@@ -1195,7 +1374,8 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         (w * room) / (b.right - b.left || 1),
         (h * room) / (b.bottom - b.top || 1),
       );
-      if (k >= MIN_FLOW_FIT_SCALE) return all;
+      const read = flowReadScale();
+      if (k >= read) return all;
       // The content, boxes and all, that a window may show.
       const box = {
         left: b.left - BOX_W / 2 - FLOW_WINDOW_MARGIN,
@@ -1203,8 +1383,8 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         top: b.top - BOX_H / 2 - FLOW_WINDOW_MARGIN,
         bottom: b.bottom + BOX_H / 2 + FLOW_WINDOW_MARGIN,
       };
-      const ww = w / FLOW_READ_SCALE;
-      const wh = h / FLOW_READ_SCALE;
+      const ww = w / read;
+      const wh = h / read;
       const pinnedAt =
         propsRef.current.pinned === null
           ? undefined
@@ -1220,55 +1400,170 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       const at = pinnedAt ?? first;
       const ax = pos[at * 2];
       const ay = pos[at * 2 + 1];
-      /** A span of `size` on one axis around `mid`, kept inside the content where it fits. */
-      const span = (mid: number, size: number, lo: number, hi: number) => {
-        let a = mid - size / 2;
-        if (a + size > hi) a = hi - size;
-        if (a < lo) a = lo;
-        return [a, a + size];
-      };
       const [x0, x1] =
         pinnedAt === undefined
           ? [box.left, box.left + ww]
-          : span(ax, ww, box.left, box.right);
-      const [y0, y1] = span(ay, wh, box.top, box.bottom);
+          : spanWithin(ax, ww, box.left, box.right);
+      const [y0, y1] = spanWithin(ay, wh, box.top, box.bottom);
       return { positions: [x0, y0, x1, y1], padding: 0, whole: false };
     };
 
-    /** What the camera shows to frame a chain: the chain and the nodes nearest it. */
-    frameViewRef.current = (ids) => {
+    /**
+     * What the camera shows to frame a chain. A board is shown whole, cut
+     * around the chain only as far as its shape must be to fill the canvas
+     * (see `SHAPE_FILL`). Across a codebase the chain sits in the middle of a
+     * window reaching past the nodes nearest it: counted in nodes, not in
+     * space, so a chain in an empty stretch still gets the picture around it.
+     */
+    frameViewRef.current = (ids, focus) => {
       const cosmos = cosmosRef.current;
+      const host = hostRef.current;
       if (cosmos === null || !cosmos.isReady) return null;
-      // A context node (an unresolved name) can sit far off; framing it
-      // would shrink the chain the camera came to show.
+      const f = input.idToIndex.get(focus);
+      // An unresolved name in the chain can sit far off, and framing it
+      // would shrink the chain the camera came to show; the pinned node
+      // itself is framed whatever it is.
       const at = ids
         .map((id) => input.idToIndex.get(id))
-        .filter((i): i is number => i !== undefined && faces[i].hue !== null);
+        .filter(
+          (i): i is number =>
+            i !== undefined && (i === f || faces[i].hue !== null),
+        );
+      if (f !== undefined && !at.includes(f)) at.push(f);
       if (at.length === 0) return null;
       const pos = cosmos.getPointPositions();
       const chain = boundsOf(pos, at);
       if (chain === null) return null;
-      // Counted in nodes, not in space: a chain in an empty stretch still
-      // gets the picture around it.
+      const w = host?.clientWidth ?? 0;
+      const h = host?.clientHeight ?? 0;
+      // Never so small a window that the fit would zoom past the ceiling.
+      const perUnit = screenScale(cosmos) / (cosmos.getZoomLevel() || 1);
+      const least =
+        perUnit > 0 && Number.isFinite(perUnit)
+          ? (Math.max(w, h) * (1 - 2 * FIT_PADDING)) / (2 * perUnit * MAX_ZOOM)
+          : 0;
+      const cx = (chain.left + chain.right) / 2;
+      const cy = (chain.top + chain.bottom) / 2;
+      const atLeast = (b: Bounds): Bounds => ({
+        left: Math.min(b.left, cx - least),
+        right: Math.max(b.right, cx + least),
+        top: Math.min(b.top, cy - least),
+        bottom: Math.max(b.bottom, cy + least),
+      });
+      if (input.total < SMALL_GRAPH) {
+        const every = Array.from({ length: input.total }, (_, i) => i);
+        const view = atLeast(
+          cropToShape(
+            union(chain, boundsOf(pos, every)),
+            chain,
+            h > 0 ? w / h : 0,
+            SHAPE_FILL,
+          ),
+        );
+        return {
+          positions: [view.left, view.top, view.right, view.bottom],
+          padding: FIT_PADDING,
+        };
+      }
       const inChain = new Set(at);
       const around = nearest(
         pos,
         input.total,
-        (chain.left + chain.right) / 2,
-        (chain.top + chain.bottom) / 2,
+        cx,
+        cy,
         FRAME_CONTEXT_NODES,
         (i) => !inChain.has(i) && faces[i].hue !== null,
       );
-      const view = union(chain, boundsOf(pos, around));
+      let reach = 0;
+      for (const i of around)
+        reach = Math.max(
+          reach,
+          Math.hypot(pos[i * 2] - cx, pos[i * 2 + 1] - cy),
+        );
+      const hx = Math.max((chain.right - chain.left) / 2, reach * CONTEXT_ROOM);
+      const hy = Math.max((chain.bottom - chain.top) / 2, reach * CONTEXT_ROOM);
+      const view = atLeast({
+        left: cx - hx,
+        right: cx + hx,
+        top: cy - hy,
+        bottom: cy + hy,
+      });
       return {
         positions: [view.left, view.top, view.right, view.bottom],
         padding: FIT_PADDING,
       };
     };
 
-    // Unpinned, the camera stays where it is, and a resize no longer re-frames.
-    // A Flow too big to read whole brings a newly pinned box into its window,
-    // and keeps it there when the pinned panel takes room from the canvas.
+    revealRef.current = (ids, pending = { dx: 0, dy: 0 }) => {
+      const cosmos = cosmosRef.current;
+      const host = hostRef.current;
+      if (cosmos === null || host === null || !cosmos.isReady) return false;
+      const pos = cosmos.getPointPositions();
+      const k = screenScale(cosmos);
+      // The whole node, not its centre: a box a fit left near the edge is in
+      // view, and moving the camera for it shifts the whole picture.
+      const rects: Rect[] = [];
+      for (const id of ids) {
+        const i = input.idToIndex.get(id);
+        if (i === undefined) continue;
+        const [x, y] = cosmos.spaceToScreenPosition([
+          pos[i * 2],
+          pos[i * 2 + 1],
+        ]);
+        const r =
+          look === "boxes"
+            ? radiusRef.current
+            : cosmos.spaceToScreenRadius(
+                (cosmos.getPointRadiusByIndex(i) ?? 0) / 2,
+              );
+        const [hw, hh] =
+          look === "boxes" && mode === "flow"
+            ? [(BOX_W / 2) * k, (BOX_H / 2) * k]
+            : [r, r];
+        const cx = x + pending.dx;
+        const cy = y + pending.dy;
+        rects.push({
+          left: cx - hw,
+          top: cy - hh,
+          right: cx + hw,
+          bottom: cy + hh,
+        });
+      }
+      const w = host.clientWidth;
+      const h = host.clientHeight;
+      let dx = pending.dx;
+      let dy = pending.dy;
+      if (rects.length > 0) {
+        const all = rects.reduce((a, b) => ({
+          left: Math.min(a.left, b.left),
+          top: Math.min(a.top, b.top),
+          right: Math.max(a.right, b.right),
+          bottom: Math.max(a.bottom, b.bottom),
+        }));
+        const room = 2 * REVEAL_MARGIN_PX;
+        const target =
+          all.right - all.left <= w - room && all.bottom - all.top <= h - room
+            ? all
+            : rects[0];
+        dx += intoView(target.left, target.right, w);
+        dy += intoView(target.top, target.bottom, h);
+      }
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return false;
+      fittedRef.current = false;
+      // The same view moved by (dx, dy): its size, and so the zoom, kept.
+      const a = cosmos.screenToSpacePosition([-dx, -dy]);
+      const b = cosmos.screenToSpacePosition([w - dx, h - dy]);
+      cosmos.fitViewByPointPositions([a[0], a[1], b[0], b[1]], REVEAL_MS, 0);
+      dirtyRef.current = true;
+      return true;
+    };
+
+    // Unpinned, the camera stays where it is, and a resize does not re-frame
+    // (a Flow window keeps its top-left corner). A Flow too big to read whole
+    // pans a newly pinned box, with the boxes it links to where they fit, into
+    // view only as far as it must, so the board does not slide under the
+    // reader's click; and keeps them in view when the pinned panel takes room
+    // from the canvas.
     useEffect(() => {
       framedRef.current = null;
       const cosmos = cosmosRef.current;
@@ -1283,10 +1578,26 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         return;
       const view = flowViewRef.current(cosmos.getPointPositions());
       if (view.whole) return;
-      framedRef.current = [pinned];
-      cosmos.fitViewByPointPositions(view.positions, MOVE_MS, view.padding);
-      dirtyRef.current = true;
-    }, [pinned, ready, look, mode]);
+      const at = input.idToIndex.get(pinned);
+      const linked = new Set<string>();
+      for (const [a, b] of edges) {
+        if (a === at) linked.add(input.indexToId[b]);
+        if (b === at) linked.add(input.indexToId[a]);
+      }
+      linked.delete(pinned);
+      const ids = [pinned, ...linked];
+      framedRef.current = { ids, focus: pinned };
+      // When the panel this pin opens has just changed the canvas's size,
+      // the renderer has not taken it yet; the resize brings them into view.
+      const host = hostRef.current;
+      if (
+        host !== null &&
+        (host.clientWidth !== sizeSeen.current.w ||
+          host.clientHeight !== sizeSeen.current.h)
+      )
+        return;
+      revealRef.current(ids);
+    }, [pinned, ready, look, mode, input, edges]);
 
     useImperativeHandle(
       ref,
@@ -1388,35 +1699,17 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           }
           return out;
         },
-        frame(ids) {
+        frame(ids, focus) {
           const cosmos = cosmosRef.current;
-          const view = frameViewRef.current(ids);
+          const view = frameViewRef.current(ids, focus);
           if (cosmos === null || view === null) return;
-          framedRef.current = ids;
+          framedRef.current = { ids, focus };
           fittedRef.current = false;
           cosmos.fitViewByPointPositions(view.positions, MOVE_MS, view.padding);
         },
         reveal(id) {
-          const cosmos = cosmosRef.current;
-          const host = hostRef.current;
-          const i = input.idToIndex.get(id);
-          if (cosmos === null || host === null || i === undefined) return;
-          const pos = cosmos.getPointPositions();
-          const [x, y] = cosmos.spaceToScreenPosition([
-            pos[i * 2],
-            pos[i * 2 + 1],
-          ]);
-          const b = host.getBoundingClientRect();
-          const margin = 80;
-          if (
-            x > margin &&
-            y > margin &&
-            x < b.width - margin &&
-            y < b.height - margin
-          )
-            return;
-          fittedRef.current = false;
-          cosmos.zoomToPointByIndex(i, 400, cosmos.getZoomLevel(), true);
+          // The camera leaves any chain it framed.
+          if (revealRef.current([id])) framedRef.current = null;
         },
         fit() {
           const cosmos = cosmosRef.current;
@@ -1453,8 +1746,23 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       canvas.dispatchEvent(new WheelEvent("wheel", e.nativeEvent));
     };
 
+    /** The pointer moved, so what is under it is what the reader points at again. */
+    const pointerMoved = (e: React.PointerEvent) => {
+      if (!hoverHeld.current) return;
+      hoverHeld.current = false;
+      if (look !== "boxes" || !(e.target instanceof Element)) return;
+      const id = e.target
+        .closest("[data-node-id]")
+        ?.getAttribute("data-node-id");
+      if (id != null) propsRef.current.onHover(id);
+    };
+
     return (
-      <div ref={rootRef} className="relative h-full w-full overflow-hidden">
+      <div
+        ref={rootRef}
+        className="relative h-full w-full overflow-hidden"
+        onPointerMove={pointerMoved}
+      >
         <div
           ref={hostRef}
           className="absolute inset-0 bg-background"
@@ -1536,7 +1844,9 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
                           ? "var(--muted-foreground)"
                           : colors.hue[f.hue],
                     }}
-                    onPointerEnter={() => propsRef.current.onHover(id)}
+                    onPointerEnter={() => {
+                      if (!hoverHeld.current) propsRef.current.onHover(id);
+                    }}
                     onPointerLeave={() => propsRef.current.onHover(null)}
                     onClick={(e) => {
                       e.stopPropagation();

@@ -13,9 +13,9 @@ import { forwardRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BoardData, CodeData } from "./protoData";
 
-// The entropy pass found the Code tab fetching and rebuilding its whole graph
-// (9 MB, 49k nodes) on every return to it. The loaders stand in at the module
-// boundary so the test counts calls; the canvas is WebGL, which jsdom lacks.
+// The Code tab's graph is 9 MB and 49k nodes, too costly to fetch and build
+// again on every return to it. The loaders stand in at the module boundary so
+// the test counts calls; the canvas is WebGL, which jsdom lacks.
 const loadBoard = vi.fn<(s: AbortSignal) => Promise<BoardData>>();
 const loadCode = vi.fn<(s: AbortSignal) => Promise<CodeData>>();
 vi.mock("./protoData", async (orig) => ({

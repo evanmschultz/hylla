@@ -10,7 +10,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { forwardRef } from "react";
+import { forwardRef, useImperativeHandle } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BoardNode } from "./compact";
 import type { BoardData } from "./protoData";
@@ -19,6 +19,8 @@ import type { BoardData } from "./protoData";
 // callbacks the real canvas calls on a click.
 const canvasProps = vi.hoisted(() => ({
   current: null as null | { onPick: (id: string | null) => void },
+  /** Each `frame` call the page made: the ids, then the node to keep in view. */
+  frames: [] as [readonly string[], string][],
 }));
 const loadBoard = vi.fn<(s: AbortSignal) => Promise<BoardData>>();
 vi.mock("./protoData", async (orig) => ({
@@ -27,10 +29,22 @@ vi.mock("./protoData", async (orig) => ({
 }));
 vi.mock("./ProtoCanvas", async (orig) => ({
   ...(await orig<typeof import("./ProtoCanvas")>()),
-  ProtoCanvas: forwardRef(function Stub(props: {
-    onPick: (id: string | null) => void;
-  }) {
+  ProtoCanvas: forwardRef<
+    import("./ProtoCanvas").ProtoCanvasHandle,
+    { onPick: (id: string | null) => void }
+  >(function Stub(props, ref) {
     canvasProps.current = props;
+    useImperativeHandle(ref, () => ({
+      screenOf: () => null,
+      screenOfMany: () => new Map(),
+      footprints: () => [],
+      size: () => ({ w: 800, h: 600 }),
+      frame: (ids, focus) => {
+        canvasProps.frames.push([ids, focus]);
+      },
+      reveal: () => {},
+      fit: () => {},
+    }));
     return <div data-testid="canvas-stub" />;
   }),
 }));
@@ -62,6 +76,7 @@ afterEach(() => {
   cleanup();
   loadBoard.mockReset();
   canvasProps.current = null;
+  canvasProps.frames = [];
 });
 
 /** Two decisions, `h1` and `h2`, each shaping the same 45 others. */
@@ -123,7 +138,7 @@ async function open() {
 }
 
 describe("GraphProtoPage", () => {
-  // DL-616 item 2: no ELK layout, option or comparison.
+  // The prototype offers one Flow layout, with no layout choice to make.
   it("offers one Flow layout and never names ELK", async () => {
     await open();
     expect(screen.queryByText(/ELK/)).toBeNull();
@@ -131,8 +146,8 @@ describe("GraphProtoPage", () => {
     expect(screen.getByRole("radio", { name: "Flow" })).toBeTruthy();
   });
 
-  // Drawn over the canvas, the legend hid the top Flow box, a Graph name and,
-  // at 390 px, the Fit button itself.
+  // Drawn over the canvas, the legend would hide a Flow box, a Graph name
+  // and, at 390 px, the Fit button itself.
   it("keeps the legend and Fit off the canvas, so nothing is drawn under them", async () => {
     await open();
     const graph = screen.getByRole("application");
@@ -142,7 +157,8 @@ describe("GraphProtoPage", () => {
     expect(screen.getByText(/lines drawn/)).toBeTruthy();
   });
 
-  // "Show all" on one pin stayed on for the next, showing thousands of rows.
+  // "Show all" is a choice about one node; carried to the next, it would
+  // show thousands of rows nobody asked for.
   it("starts each new pin's lists short again", async () => {
     await open();
     act(() => canvasProps.current?.onPick("h1"));
@@ -150,5 +166,37 @@ describe("GraphProtoPage", () => {
     expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
     act(() => canvasProps.current?.onPick("h2"));
     expect(screen.getByRole("button", { name: /Show all 45/ })).toBeTruthy();
+  });
+
+  // On a narrow screen the strip wraps; a key on one line and what it does
+  // on the next reads as two unrelated things.
+  it("keeps each key with what it does when the key strip wraps", async () => {
+    await open();
+    const keys = screen.getByTestId("gp-keys");
+    const pairs: [string[], string][] = [
+      [["←", "→"], "level"],
+      [["↑", "↓"], "node"],
+      [["Enter"], "pin"],
+      [["Esc"], "unpin"],
+    ];
+    for (const [ks, label] of pairs) {
+      const group = within(keys).getByText(label, { exact: true });
+      expect(group.parentElement).toBe(keys);
+      expect(group.textContent?.replace(/\s+/g, " ").trim()).toBe(
+        `${ks.join(" ")} ${label}`,
+      );
+      expect(group.className).toContain("whitespace-nowrap");
+    }
+  });
+
+  // The canvas leaves context names out of a chain's frame; told which node
+  // was pinned, it keeps that one in view even when it is such a name.
+  it("tells the canvas which node was pinned when it frames the chain", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("radio", { name: "Graph" }));
+    act(() => canvasProps.current?.onPick("h1"));
+    const last = canvasProps.frames[canvasProps.frames.length - 1];
+    expect(last?.[1]).toBe("h1");
+    expect(last?.[0]).toContain("h1");
   });
 });

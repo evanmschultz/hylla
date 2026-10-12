@@ -16,7 +16,7 @@ export type CodeEdgeRow = [number, number, number];
 /**
  * Where the code graph came from. Neither carries a Hylla summary: graphify
  * reads structure only, and a Hylla structural ingest embeds and summarises
- * nothing (DL-320 item 4).
+ * nothing.
  */
 export type CodeOrigin = "graphify" | "hylla-structural";
 

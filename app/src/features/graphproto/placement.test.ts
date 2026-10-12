@@ -114,7 +114,7 @@ describe("nameRectAt", () => {
 
 describe("pickNames", () => {
   it("never writes two names on each other, and always writes what was asked for", () => {
-    // A tight row of five, like the lit cluster a screenshot showed.
+    // A tight row of five, as a lit cluster on the board can be.
     const sites = [
       site(0, 100, 100, "How a link crosses stores", 3, true),
       site(1, 140, 100, "The address, and which file holds what", 9),
@@ -476,8 +476,8 @@ describe("pickDotNames", () => {
     rank,
   });
 
-  // Points closer than their names are wide: each name under its point met
-  // the next, so only the best ranked was written.
+  // Points closer than their names are wide: each name under its point meets
+  // the next, so with below as the only side only the best ranked is written.
   it("writes a name beside or above its point when below is taken", () => {
     const sites = [dot(0, 500, 300, 2), dot(1, 560, 300, 1), dot(2, 440, 300)];
     const picked = pickDotNames(sites, [], 10, VIEW, 18, 4);
@@ -487,7 +487,7 @@ describe("pickDotNames", () => {
       for (const b of rects) if (a !== b) expect(overlaps(a, b)).toBe(false);
   });
 
-  // At 390 px the names of the unlinked block's dots lay over the block's own name.
+  // On a narrow canvas the unlinked block's dots sit right under the block's own name.
   it("keeps every name, asked for or not, off text already on the canvas", () => {
     const label: Rect = { left: 300, top: 250, right: 700, bottom: 290 };
     const sites = [dot(0, 500, 300), { ...dot(1, 520, 240), must: true }];

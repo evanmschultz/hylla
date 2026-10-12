@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
 import { toGraphology } from "@/features/graph/toGraphology";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FlowResult } from "./flowLayout";
@@ -20,6 +26,12 @@ const cam = vi.hoisted(() => ({
   /** Every point's size, as `getPointRadiusByIndex` reports it. */
   size: 0,
   wheels: 0,
+  /** The zoom each wheel that reached the canvas lands on, as d3-zoom computes it. */
+  landings: [] as number[],
+  /** Zoom levels set directly, as `setZoomLevel` is asked. */
+  zoomSets: [] as number[],
+  /** Times the camera was centred on a point. */
+  centred: 0,
   starts: 0,
   /** Times the renderer's input was built from a graph. */
   inputs: 0,
@@ -49,8 +61,14 @@ vi.mock("@cosmos.gl/graph", () => {
       cam.last = this;
       // The canvas the zoom listens on, as cosmos.gl's d3 zoom does.
       const canvas = document.createElement("canvas");
-      canvas.addEventListener("wheel", () => {
+      canvas.addEventListener("wheel", (e) => {
         cam.wheels += 1;
+        // d3-zoom's own wheel step, which cosmos.gl keeps.
+        const step =
+          -e.deltaY *
+          (e.deltaMode === 1 ? 0.05 : e.deltaMode ? 1 : 0.002) *
+          (e.ctrlKey ? 10 : 1);
+        cam.landings.push(cam.zoom * 2 ** step);
       });
       canvas.addEventListener("dblclick", () => {
         cam.wheels += 1;
@@ -65,6 +83,12 @@ vi.mock("@cosmos.gl/graph", () => {
     }
     spaceToScreenPosition([x, y]: [number, number]): [number, number] {
       return [x * cam.k, y * cam.k];
+    }
+    screenToSpacePosition([x, y]: [number, number]): [number, number] {
+      return [x / cam.k, y / cam.k];
+    }
+    setZoomLevel(z: number) {
+      cam.zoomSets.push(z);
     }
     spaceToScreenRadius(r: number) {
       const across = 2 * r * cam.k;
@@ -99,7 +123,9 @@ vi.mock("@cosmos.gl/graph", () => {
     fitViewByPointIndices(at: number[]) {
       cam.fits.push(at.flatMap((i) => [this.pos[i * 2], this.pos[i * 2 + 1]]));
     }
-    zoomToPointByIndex() {}
+    zoomToPointByIndex() {
+      cam.centred += 1;
+    }
     destroy() {}
   }
   return { Graph };
@@ -122,6 +148,9 @@ beforeEach(() => {
   cam.zoom = 1;
   cam.size = 0;
   cam.wheels = 0;
+  cam.landings = [];
+  cam.zoomSets = [];
+  cam.centred = 0;
   cam.starts = 0;
   cam.inputs = 0;
   cam.fits = [];
@@ -259,8 +288,8 @@ describe("ProtoCanvas: data-names-covering, which the real-app check reads", () 
 
 describe("ProtoCanvas: Flow boxes at a narrow width", () => {
   // At 390 px the fitted camera is far out, and cosmos.gl's radius stops
-  // shrinking at one pixel: boxes sized from it came out four times too big
-  // and lay on top of each other.
+  // shrinking at one pixel: boxes sized from it would be too big and lie on
+  // top of each other.
   it("scales each box with the spacing between boxes, however far out the camera is", async () => {
     cam.k = 0.1;
     const { container } = render(canvas("flow", APART));
@@ -273,17 +302,25 @@ describe("ProtoCanvas: Flow boxes at a narrow width", () => {
 });
 
 describe("ProtoCanvas: zoom", () => {
-  // Sixty wheel-ins took cosmos.gl to a zoom of 2e21; Fit from there wrote
-  // thousands of NaN path errors.
-  it("stops zooming in at a ceiling, and still zooms out from it", async () => {
-    const { container } = render(canvas("flow", APART));
-    const el = await waitFor(() => {
+  // cosmos.gl sets no ceiling, and far past any useful view its camera
+  // overflows: Fit from there draws NaN paths.
+  const canvasEl = async (container: HTMLElement) =>
+    waitFor(() => {
       const c = container.querySelector("canvas");
       if (c === null) throw new Error("no canvas yet");
       return c;
     });
-    const wheel = (deltaY: number) =>
-      el.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+  const wheelOn =
+    (el: HTMLElement) =>
+    (deltaY: number, init: WheelEventInit = {}) =>
+      el.dispatchEvent(
+        new WheelEvent("wheel", { deltaY, bubbles: true, ...init }),
+      );
+
+  it("stops zooming in at a ceiling, and still zooms out from it", async () => {
+    const { container } = render(canvas("flow", APART));
+    const el = await canvasEl(container);
+    const wheel = wheelOn(el);
     cam.zoom = 1;
     wheel(-100);
     expect(cam.wheels).toBe(1);
@@ -293,6 +330,49 @@ describe("ProtoCanvas: zoom", () => {
     expect(cam.wheels).toBe(1);
     wheel(100);
     expect(cam.wheels).toBe(2);
+  });
+
+  it("lands one huge wheel-in, or a fast pinch, on the ceiling and never past it", async () => {
+    const { container } = render(canvas("flow", APART));
+    const el = await canvasEl(container);
+    const wheel = wheelOn(el);
+    cam.zoom = 1;
+    wheel(-60000);
+    cam.zoom = 20;
+    // A trackpad pinch arrives as a wheel with Ctrl held, ten times the step.
+    wheel(-600, { ctrlKey: true });
+    cam.zoom = 1;
+    // Counted in lines, as Firefox sends it.
+    wheel(-300, { deltaMode: 1 });
+    expect(cam.landings).toHaveLength(3);
+    for (const k of cam.landings) expect(k).toBeLessThanOrEqual(40 * 1.0001);
+    // Each still zooms in as far as the ceiling allows.
+    for (const k of cam.landings) expect(k).toBeGreaterThan(39);
+  });
+
+  it("refuses a double-click that would double the zoom past the ceiling", async () => {
+    const { container } = render(canvas("flow", APART));
+    const el = await canvasEl(container);
+    cam.zoom = 30;
+    el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(cam.wheels).toBe(0);
+    cam.zoom = 10;
+    el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(cam.wheels).toBe(1);
+  });
+
+  // A touch pinch never passes through a wheel event.
+  it("brings a zoom the reader left past the ceiling back to it", async () => {
+    render(canvas("flow", APART));
+    await waitFor(() => expect(cam.config).not.toBeNull());
+    const end = cam.config?.onZoomEnd as (e: unknown, user: boolean) => void;
+    cam.zoom = 300;
+    act(() => end({}, true));
+    await waitFor(() => expect(cam.zoomSets).toEqual([40]));
+    cam.zoom = 12;
+    act(() => end({}, true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(cam.zoomSets).toEqual([40]);
   });
 });
 
@@ -334,6 +414,7 @@ function dots(
   more: {
     pinned?: string | null;
     cluster?: (id: string) => number | undefined;
+    face?: (id: string) => NodeFace;
   } = {},
 ) {
   return (
@@ -344,7 +425,7 @@ function dots(
       mode="graph"
       flow={null}
       colors={colors}
-      face={hued}
+      face={more.face ?? hued}
       lit={null}
       cursor={null}
       pinned={more.pinned ?? null}
@@ -374,7 +455,7 @@ function sized() {
 }
 
 describe("ProtoCanvas: names in the dots look", () => {
-  // At 390 px names were cut off at the canvas's left edge.
+  // At 390 px a point near the edge leaves little room for its name.
   it("keeps a name whole inside the canvas when its point sits at the edge", async () => {
     sized();
     const { container } = render(dots(namedGraph(2)));
@@ -427,7 +508,7 @@ describe("ProtoCanvas: names in the dots look", () => {
       });
     });
 
-  // At 390 px a name kept inside the canvas slid onto its neighbour's name.
+  // A name slid inside the canvas can slide onto its neighbour's name.
   it("never writes one name over another, once each is kept inside the canvas", async () => {
     sized();
     const { container } = render(dots(namedGraph(2)));
@@ -440,7 +521,7 @@ describe("ProtoCanvas: names in the dots look", () => {
           expect(a.right <= b.left || b.right <= a.left).toBe(true);
   });
 
-  // On the board at 390 px names lay across the dots next to them.
+  // On a board every dot is a decision, so a name must not hide one.
   it("on a board, writes no name across another dot", async () => {
     sized();
     cam.size = 10;
@@ -463,8 +544,8 @@ describe("ProtoCanvas: names in the dots look", () => {
 });
 
 describe("ProtoCanvas: decisions linked to nothing, in a board Graph", () => {
-  // Pushed out by the forces, a few unlinked decisions sat far off, and the
-  // fit spent half the canvas on the space between them and the rest.
+  // Left to the forces, unlinked decisions drift far off, and the fit spends
+  // the canvas on the space between them and the rest.
   it("sets them in a named block under the rest, inside its width", async () => {
     sized();
     const ids = ["a", "b", "c", "d", "x", "y", "z"];
@@ -540,8 +621,8 @@ describe("ProtoCanvas: decisions linked to nothing, in a board Graph", () => {
 });
 
 describe("ProtoCanvas: a settled Graph fills the canvas's shape", () => {
-  // The board's force layout came out round on a wide canvas, so the fit left
-  // half the width empty; on a phone it came out wide on a tall canvas.
+  // A force layout comes out round whatever the canvas's shape, so a fit
+  // leaves the long side of a wide or tall canvas empty.
   it("spreads its groups along the canvas's long side, keeping each group's own shape", async () => {
     sized();
     const g = namedGraph(6);
@@ -595,14 +676,13 @@ describe("ProtoCanvas: framing a pinned chain", () => {
     return bounds(cam.last?.getPointPositions() ?? []);
   };
 
-  // Framing one node of the board zoomed onto that node alone, so the rest
-  // vanished instead of reading as context.
+  // The rest of a board is the context a pinned decision is read in.
   it("keeps a small graph whole in view around one pinned node", async () => {
     const ref = createRef<ProtoCanvasHandle>();
     render(dots(namedGraph(40), ref));
     const all = await placed(ref);
     cam.fits = [];
-    act(() => ref.current?.frame(["n7"]));
+    act(() => ref.current?.frame(["n7"], "n7"));
     expect(cam.fits).toHaveLength(1);
     const framed = bounds(cam.fits[0]);
     expect(framed.left).toBeLessThanOrEqual(all.left);
@@ -616,23 +696,21 @@ describe("ProtoCanvas: framing a pinned chain", () => {
     render(dots(namedGraph(2000), ref));
     const all = await placed(ref);
     cam.fits = [];
-    act(() => ref.current?.frame(["n7"]));
+    act(() => ref.current?.frame(["n7"], "n7"));
     const framed = bounds(cam.fits[0]);
     const width = all.right - all.left;
     expect(framed.right - framed.left).toBeLessThan(width / 2);
     expect(framed.right - framed.left).toBeGreaterThan(width / 20);
   });
 
-  // In Code, `release.yml` sits in an empty stretch: a frame sized as a share
-  // of the whole picture showed it and its two parents, and nothing else.
   // On a phone the pinned panel opens under the graph just after the camera
-  // framed the chain, so the canvas shrank and a parent fell off its edge.
+  // frames the chain, so the canvas shrinks under the frame.
   it("frames the chain again when the canvas changes size", async () => {
     const ref = createRef<ProtoCanvasHandle>();
     render(dots(namedGraph(2000), ref));
     await placed(ref);
     act(() => (cam.config?.onSimulationEnd as () => void)());
-    act(() => ref.current?.frame(["n7"]));
+    act(() => ref.current?.frame(["n7"], "n7"));
     const first = cam.fits[cam.fits.length - 1];
     cam.fits = [];
     act(() => {
@@ -642,28 +720,93 @@ describe("ProtoCanvas: framing a pinned chain", () => {
     expect(cam.fits[0]).toEqual(first);
   });
 
+  /** The rest on a 45-wide grid 22 apart; n7 at `at`, on its own. */
+  const gridWith = (at: [number, number]) =>
+    Array.from({ length: 2000 }, (_, i) =>
+      i === 7 ? at : [(i % 45) * 22, Math.floor(i / 45) * 22],
+    ).flat();
+  const inside = (b: ReturnType<typeof bounds>, x: number, y: number) =>
+    x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+
+  // A chain in an empty stretch still needs the picture around it, or the
+  // reader cannot tell where in the code it sits.
   it("frames a pin in an empty region with the nodes nearest it", async () => {
     const ref = createRef<ProtoCanvasHandle>();
     render(dots(namedGraph(2000), ref));
     await placed(ref);
-    // The rest on a 45-wide grid 22 apart; n7 far off on its own.
-    const pos = Array.from({ length: 2000 }, (_, i) =>
-      i === 7 ? [5000, 5000] : [(i % 45) * 22, Math.floor(i / 45) * 22],
-    ).flat();
+    const pos = gridWith([5000, 5000]);
     act(() => cam.last?.setPointPositions(pos));
     cam.fits = [];
-    act(() => ref.current?.frame(["n7"]));
+    act(() => ref.current?.frame(["n7"], "n7"));
     const b = bounds(cam.fits[0]);
     let around = 0;
-    for (let i = 0; i < 2000; i += 1) {
-      const [x, y] = [pos[i * 2], pos[i * 2 + 1]];
-      if (i !== 7 && x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)
-        around += 1;
-    }
+    for (let i = 0; i < 2000; i += 1)
+      if (i !== 7 && inside(b, pos[i * 2], pos[i * 2 + 1])) around += 1;
     expect(around).toBeGreaterThanOrEqual(150);
   });
 
-  // Greyed to a tenth, the nodes around a pinned code chain did not show at all.
+  // A chain framed at one edge reads as an afterthought and puts its names
+  // against the toolbar; in the middle it has room on every side.
+  it("puts the chain in the middle of the frame", async () => {
+    const ref = createRef<ProtoCanvasHandle>();
+    render(dots(namedGraph(2000), ref));
+    await placed(ref);
+    act(() => cam.last?.setPointPositions(gridWith([1500, -900])));
+    cam.fits = [];
+    act(() => ref.current?.frame(["n7"], "n7"));
+    const b = bounds(cam.fits[0]);
+    expect((b.left + b.right) / 2).toBeCloseTo(1500, 0);
+    expect((b.top + b.bottom) / 2).toBeCloseTo(-900, 0);
+  });
+
+  // An unresolved name is context and is left out of a chain's frame, but
+  // the node the reader pinned is never left out of view.
+  it("keeps a pinned node in view when it is an unresolved name", async () => {
+    const ref = createRef<ProtoCanvasHandle>();
+    const face = (id: string): NodeFace => ({
+      title: id,
+      tag: null,
+      hue: id === "n7" ? null : "blue",
+      flag: null,
+    });
+    render(dots(namedGraph(2000), ref, { face }));
+    await placed(ref);
+    act(() => cam.last?.setPointPositions(gridWith([-2700, -10700])));
+    cam.fits = [];
+    act(() => ref.current?.frame(["n7", "n3"], "n7"));
+    expect(cam.fits).toHaveLength(1);
+    expect(inside(bounds(cam.fits[0]), -2700, -10700)).toBe(true);
+  });
+
+  // A board laid out for a tall phone canvas, framed whole after the pinned
+  // panel takes the lower half, would use half the canvas's width.
+  it("fills most of a canvas whose shape the board no longer matches, keeping the chain", async () => {
+    sized();
+    const ref = createRef<ProtoCanvasHandle>();
+    render(dots(namedGraph(40), ref));
+    await placed(ref);
+    // 40 points in a column 100 wide and 780 tall; the canvas is 400 by 300.
+    const tall = Array.from({ length: 40 }, (_, i) => [
+      (i % 2) * 100,
+      i * 20,
+    ]).flat();
+    act(() => cam.last?.setPointPositions(tall));
+    cam.fits = [];
+    act(() => ref.current?.frame(["n30", "n31"], "n30"));
+    const b = bounds(cam.fits[0]);
+    const aspect = (b.right - b.left) / (b.bottom - b.top);
+    // Fitted to 400 by 300, the frame fills at least 80% of each side.
+    expect(aspect).toBeGreaterThanOrEqual((400 / 300) * 0.8 - 1e-9);
+    for (const n of [30, 31])
+      expect(inside(b, tall[n * 2], tall[n * 2 + 1])).toBe(true);
+    // Nothing outside the board is framed.
+    expect(b.left).toBeGreaterThanOrEqual(0);
+    expect(b.right).toBeLessThanOrEqual(100);
+    expect(b.top).toBeGreaterThanOrEqual(0);
+    expect(b.bottom).toBeLessThanOrEqual(780);
+  });
+
+  // Greyed to a tenth, the nodes around a pinned code chain do not show at all.
   it("greys the rest of a big graph only so far that it still reads while a node is pinned", async () => {
     const g = namedGraph(2000);
     const { rerender } = render(dots(g));
@@ -711,7 +854,7 @@ describe("ProtoCanvas: Flow on a narrow canvas", () => {
   const holds = (b: ReturnType<typeof lastFit>, s: { x: number; y: number }) =>
     s.x >= b.left && s.x <= b.right && s.y >= b.top && s.y <= b.bottom;
 
-  // At 390 px the whole board fitted at a fifth of full size: no title read.
+  // At 390 px the whole board fits only at a fifth of full size: no title reads.
   it("starts at a size its titles read at, on the start of the lineage", async () => {
     sized();
     render(canvas("flow", WIDE));
@@ -731,7 +874,7 @@ describe("ProtoCanvas: Flow on a narrow canvas", () => {
     expect(holds(b, spot(2))).toBe(true);
   });
 
-  // Pinned by the keys at 390 px, the box sat half off the canvas's edge.
+  // A box pinned by the keys can sit outside the window the camera shows.
   it("brings a box pinned later into view at that size", async () => {
     sized();
     const { rerender } = render(canvas("flow", WIDE));
@@ -743,15 +886,276 @@ describe("ProtoCanvas: Flow on a narrow canvas", () => {
 
   it("still fits a Flow whole when its titles read whole", async () => {
     sized();
-    render(canvas("flow", APART));
+    // 240 layout units tall: whole on 300 px at above full size.
+    const SHORT: FlowResult = {
+      positions: new Map([
+        ["a", { x: 0, y: 0 }],
+        ["b", { x: 0, y: 120 }],
+        ["c", { x: 0, y: 240 }],
+      ]),
+      column: new Map(),
+      blocks: [],
+    };
+    render(canvas("flow", SHORT));
     await waitFor(() => expect(cam.fits.length).toBeGreaterThan(0));
     const b = lastFit();
     for (const i of [0, 1, 2]) expect(holds(b, spot(i))).toBe(true);
   });
+
+  // Whole at under half size, a 14 px title is drawn about 6 px tall: the
+  // board is there, but nothing on it can be read.
+  it("opens a Flow that fits only at under half size at a size its titles read at", async () => {
+    sized();
+    // Whole on 400 px, this lineage is drawn at 0.45 of full size.
+    const HALF: FlowResult = {
+      positions: new Map([
+        ["a", { x: 0, y: 0 }],
+        ["b", { x: 390, y: 0 }],
+        ["c", { x: 780, y: 100 }],
+      ]),
+      column: new Map(),
+      blocks: [],
+    };
+    render(canvas("flow", HALF));
+    await waitFor(() => expect(cam.fits.length).toBeGreaterThan(0));
+    const b = lastFit();
+    // A 14 px title at 12 px or more: at most 400 / (12 / 14) layout units across.
+    expect(b.right - b.left).toBeLessThanOrEqual(400 / (12 / 14) + 1e-6);
+    expect(holds(b, spot(0))).toBe(true);
+  });
+});
+
+describe("ProtoCanvas: pinning a box in a Flow window", () => {
+  // A pinned box read without the boxes it links to says little; a window
+  // the reader pans can leave them just off its edge.
+  it("brings the boxes a pinned box links to into view with it, where they fit", async () => {
+    sized();
+    cam.k = 0.5;
+    const ids = ["a", "b", "c"];
+    const g = toGraphology({
+      nodes: ids.map((id) => ({
+        id,
+        name: id,
+        kind: "k",
+        has_children: false,
+        enriched: false,
+      })),
+      edges: [
+        {
+          from: "a",
+          to: "b",
+          edge_family: "depends_on",
+          relation_kind: "shaped by",
+        },
+      ],
+      node_total: 3,
+      edge_total: 1,
+      truncated: false,
+      excluded: {
+        nodes: 0,
+        nodes_by_kind: {},
+        edges_dangling_filtered: 0,
+        edges_dangling_unresolved: 0,
+      },
+      concept_groups: [],
+    });
+    // Too wide to read whole on 400 px, so the camera shows a window.
+    const LINE: FlowResult = {
+      positions: new Map([
+        ["b", { x: 0, y: 0 }],
+        ["a", { x: 308, y: 0 }],
+        ["c", { x: 3000, y: 0 }],
+      ]),
+      column: new Map(),
+      blocks: [],
+    };
+    const at = (pinned: string | null) => (
+      <ProtoCanvas
+        graph={g}
+        look="boxes"
+        mode="flow"
+        flow={LINE}
+        colors={colors}
+        face={face}
+        lit={null}
+        cursor={null}
+        pinned={pinned}
+        onHover={() => {}}
+        onPick={() => {}}
+        onCamera={() => {}}
+      />
+    );
+    const { rerender } = render(at(null));
+    await waitFor(() => expect(cam.fits.length).toBeGreaterThan(0));
+    // On screen at k 0.5: a's box spans x 71 to 189, wholly in view; b's,
+    // which a relies on, spans x -83 to 35, mostly off the left edge.
+    act(() => cam.last?.setPointPositions([260, 300, -48, 300, 6000, 300]));
+    cam.fits = [];
+    rerender(at("a"));
+    await waitFor(() => expect(cam.fits).toHaveLength(1));
+    const [x0, , x1] = cam.fits[0];
+    // b's box, 236 layout units wide, is wholly inside the view.
+    expect(x0).toBeLessThanOrEqual(-48 - 118);
+    expect(x1).toBeGreaterThanOrEqual(260 + 118);
+  });
+});
+
+describe("ProtoCanvas: moving the cursor to a box near the edge", () => {
+  /** `a` in the middle, `b` 35 px inside the bottom edge, as a fit leaves it. */
+  const EDGE: FlowResult = {
+    positions: new Map([
+      ["a", { x: 200, y: 100 }],
+      ["b", { x: 200, y: 240 }],
+      ["c", { x: 200, y: 400 }],
+    ]),
+    column: new Map(),
+    blocks: [],
+  };
+
+  it("leaves the camera alone when the whole box is already in view", async () => {
+    sized();
+    const ref = createRef<ProtoCanvasHandle>();
+    render(
+      <ProtoCanvas
+        ref={ref}
+        graph={graph}
+        look="boxes"
+        mode="flow"
+        flow={EDGE}
+        colors={colors}
+        face={face}
+        lit={null}
+        cursor={null}
+        pinned={null}
+        onHover={() => {}}
+        onPick={() => {}}
+        onCamera={() => {}}
+      />,
+    );
+    await waitFor(() => expect(cam.fits.length).toBeGreaterThan(0));
+    // Screen = space at k 1: b's box spans y 215 to 265 of a 300 px canvas.
+    act(() => cam.last?.setPointPositions([200, 100, 200, 240, 200, 400]));
+    cam.fits = [];
+    act(() => ref.current?.reveal("b"));
+    expect(cam.fits).toHaveLength(0);
+    expect(cam.centred).toBe(0);
+  });
+
+  it("pans only as far as brings a box off the edge into view, at the same zoom", async () => {
+    sized();
+    const ref = createRef<ProtoCanvasHandle>();
+    render(
+      <ProtoCanvas
+        ref={ref}
+        graph={graph}
+        look="boxes"
+        mode="flow"
+        flow={EDGE}
+        colors={colors}
+        face={face}
+        lit={null}
+        cursor={null}
+        pinned={null}
+        onHover={() => {}}
+        onPick={() => {}}
+        onCamera={() => {}}
+      />,
+    );
+    await waitFor(() => expect(cam.fits.length).toBeGreaterThan(0));
+    // c's box spans y 375 to 425: wholly below the 300 px canvas.
+    act(() => cam.last?.setPointPositions([200, 100, 200, 240, 200, 400]));
+    cam.fits = [];
+    act(() => ref.current?.reveal("c"));
+    expect(cam.centred).toBe(0);
+    expect(cam.fits).toHaveLength(1);
+    const [x0, y0, x1, y1] = cam.fits[0];
+    // The same 400 by 300 view, moved down just far enough.
+    expect(x1 - x0).toBeCloseTo(400);
+    expect(y1 - y0).toBeCloseTo(300);
+    expect(x0).toBeCloseTo(0);
+    expect(y1).toBeGreaterThanOrEqual(425);
+    expect(y1).toBeLessThan(425 + 40);
+  });
+});
+
+describe("ProtoCanvas: the name of Flow's block of unlinked decisions", () => {
+  // Drawn at full size over a Flow drawn small, the name would run into the
+  // row of boxes above it.
+  it("fits the gap above its block however small the Flow is drawn, and is full size while titles read", async () => {
+    const withBlock: FlowResult = {
+      ...APART,
+      blocks: [
+        {
+          label: "Linked to nothing (1)",
+          x: 0,
+          y: 500,
+          width: 236,
+          height: 50,
+        },
+      ],
+    };
+    const scaleAt = async (k: number) => {
+      cam.k = k;
+      const { container, unmount } = render(canvas("flow", withBlock));
+      const scale = await waitFor(() => {
+        const t =
+          container.querySelector<HTMLElement>(".gp-block-label")?.style
+            .transform ?? "";
+        const m = /scale\(([\d.]+)\)/.exec(t);
+        if (m === null) throw new Error(`not placed yet: ${t}`);
+        return Number(m[1]);
+      });
+      unmount();
+      return scale;
+    };
+    // flowLayout leaves 72 layout units between the rows and the block. The
+    // name is 0.8125rem on a 1.5 line with 2 px padding each side, drawn 8 px
+    // above the block: 31.5 px at full size.
+    const k = 0.2;
+    expect(
+      (await scaleAt(k)) * (0.8125 * 16 * 1.5 + 4 + 8),
+    ).toBeLessThanOrEqual(72 * k);
+    expect(await scaleAt(1)).toBe(1);
+  });
+});
+
+describe("ProtoCanvas: hovering after the camera moves on its own", () => {
+  // The camera moving under a still pointer is not the reader pointing at
+  // what lands there, and its hover card would hide the box just pinned.
+  it("takes no hover from a box the camera moved under the pointer, until the pointer moves", async () => {
+    const hovers: (string | null)[] = [];
+    const { container } = render(
+      <ProtoCanvas
+        graph={graph}
+        look="boxes"
+        mode="flow"
+        flow={APART}
+        colors={colors}
+        face={face}
+        lit={null}
+        cursor={null}
+        pinned={null}
+        onHover={(id) => hovers.push(id)}
+        onPick={() => {}}
+        onCamera={() => {}}
+      />,
+    );
+    await waitFor(() => expect(cam.config).not.toBeNull());
+    const b = container.querySelector<HTMLElement>('[data-node-id="b"]');
+    if (b === null) throw new Error("no box b");
+    act(() =>
+      (cam.config?.onZoom as (e: unknown, u: boolean) => void)({}, false),
+    );
+    hovers.length = 0;
+    fireEvent.pointerOver(b);
+    expect(hovers.filter((h) => h !== null)).toEqual([]);
+    fireEvent.pointerMove(b);
+    expect(hovers.filter((h) => h !== null)).toEqual(["b"]);
+  });
 });
 
 describe("ProtoCanvas: coming back to a graph", () => {
-  // Every return to the Code tab ran the 49k-node force layout again.
+  // The code graph's force layout takes seconds over 49k nodes.
   it("keeps the settled layout, and runs the forces only the first time", async () => {
     const g = namedGraph(3);
     const first = render(dots(g));
@@ -769,7 +1173,7 @@ describe("ProtoCanvas: coming back to a graph", () => {
     expect(cam.starts).toBe(1);
   });
 
-  // Each return to Code rebuilt the renderer's input for all 49k nodes.
+  // The renderer's input for 49k nodes is costly to build.
   it("builds the renderer's input once per graph, however often it is shown", async () => {
     const g = namedGraph(3);
     render(dots(g)).unmount();

@@ -82,7 +82,7 @@ describe("stageKey", () => {
   });
 
   // The code graph holds 22,000 nodes at one level; walking every level on
-  // every key cost 175 ms a press.
+  // every key makes each press visibly slow.
   it("reads the levels once per picture, not once per key", () => {
     let walks = 0;
     class Counting extends Map<string, number> {
@@ -139,8 +139,8 @@ describe("useStage", () => {
     expect(result.current.hover).toBeNull();
   });
 
-  // A pointer gesture away is "done": a cursor left behind kept the picture
-  // grey and its hover card on screen with no pointer near it.
+  // A pointer gesture away is "done": a cursor left behind would keep the
+  // picture grey and its hover card on screen with no pointer near it.
   it("clears the cursor too when the panel closes or the background is clicked", () => {
     const { result } = renderHook(() => useStage());
     act(() => result.current.pick("mid"));

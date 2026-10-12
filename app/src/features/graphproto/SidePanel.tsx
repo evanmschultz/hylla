@@ -45,7 +45,8 @@ export function SidePanel(props: Props) {
       // Docked right when there is room; on a narrow screen it takes the
       // lower part of the stage at full width, and the graph keeps the larger
       // share, since its view starts readable and is panned (see ProtoCanvas).
-      className="flex max-h-[45%] w-full shrink-0 flex-col border-t border-border bg-card text-card-foreground md:max-h-none md:w-[25rem] md:border-t-0 md:border-l"
+      // Whatever it holds scrolls inside it and never spills onto the legend.
+      className="flex max-h-[45%] w-full shrink-0 flex-col overflow-hidden border-t border-border bg-card text-card-foreground md:max-h-none md:w-[25rem] md:border-t-0 md:border-l"
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;
         e.preventDefault();

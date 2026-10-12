@@ -1,7 +1,7 @@
 /**
- * The graph prototype (DL-523): the planning board as a lineage Flow (or a
- * force Graph), and this repository's code as a force Graph, on the app's own
- * graph code and themes.
+ * The graph prototype: the planning board as a lineage Flow (or a force
+ * Graph), and this repository's code as a force Graph, on the app's own graph
+ * code and themes.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -136,7 +136,9 @@ export function GraphProtoPage() {
   const { choices, record } = useChoices();
 
   return (
-    <div className="flex h-dvh flex-col bg-background text-foreground">
+    // Scrolls up and down only when the screen is too short for the graph's
+    // least height under the controls (see GraphStage).
+    <div className="flex h-dvh flex-col overflow-y-auto bg-background text-foreground">
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-2">
         <h1 className="text-base font-semibold">Graph prototype</h1>
         <ToggleGroup
@@ -287,9 +289,8 @@ function BoardView({
   }));
 
   // Graph draws the board as the Code graph draws code; each section is one
-  // cluster, as each crate is there. A decision linked to nothing stays in its
-  // section's cluster too: freed, the unlinked ones were pushed out to a far
-  // ring and the linked rest shrank to a knot.
+  // cluster, as each crate is there. The decisions linked to nothing are set
+  // aside in their own block once the forces settle (see ProtoCanvas).
   const sectionIndex = useMemo(() => {
     const index = new Map<string, number>();
     for (const id of data.sections.keys()) index.set(id, index.size);
@@ -482,7 +483,7 @@ function GraphStage(props: StageProps) {
   // boxes fit on screen and keep their camera.
   useEffect(() => {
     if (look !== "dots" || pinnedChain === null) return;
-    canvas.current?.frame(chainIds(pinnedChain));
+    canvas.current?.frame(chainIds(pinnedChain), pinnedChain.focus);
   }, [look, pinnedChain]);
   const previewTargets = useMemo(() => {
     if (preview === null || !("node" in data)) return null;
@@ -584,8 +585,12 @@ function GraphStage(props: StageProps) {
         </Button>
       </div>
       {/* Side by side when there is room; below the graph on a narrow screen,
-          so the graph keeps its width and nothing scrolls sideways. */}
-      <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
+          so the graph keeps its width and nothing scrolls sideways. Stacked,
+          never shorter than room for a graph worth looking at and a pinned
+          panel with its heading and a few lines: on a short phone the page
+          scrolls down to it instead. Docked right, the panel scrolls on its
+          own and needs no such floor. */}
+      <div className="relative flex min-h-[24rem] flex-1 flex-col md:min-h-0 md:flex-row">
         <div
           ref={region}
           role="application"
@@ -678,7 +683,7 @@ function GraphStage(props: StageProps) {
       </div>
       {/* The legend and the keys get a strip of their own, so they never sit
           on a node, a name or a control. */}
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-border px-4 py-1.5">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-border bg-background px-4 py-1.5">
         <Legend
           rows={props.legend}
           colors={colors}
@@ -687,11 +692,21 @@ function GraphStage(props: StageProps) {
         />
         <div
           data-testid="gp-keys"
-          className="ml-auto flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+          className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
         >
-          <Kbd>←</Kbd>
-          <Kbd>→</Kbd> level <Kbd>↑</Kbd>
-          <Kbd>↓</Kbd> node <Kbd>Enter</Kbd> pin <Kbd>Esc</Kbd> unpin
+          {/* Each key stays on one line with what it does when the strip wraps. */}
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <Kbd>←</Kbd> <Kbd>→</Kbd> level
+          </span>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <Kbd>↑</Kbd> <Kbd>↓</Kbd> node
+          </span>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <Kbd>Enter</Kbd> pin
+          </span>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <Kbd>Esc</Kbd> unpin
+          </span>
         </div>
       </div>
     </div>

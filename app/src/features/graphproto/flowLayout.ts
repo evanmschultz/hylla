@@ -1,7 +1,4 @@
-/**
- * Flow layout: foundations on the left, what relies on them to the right.
- * One layout, written here (DL-616 item 2).
- */
+/** Flow layout: foundations on the left, what relies on them to the right. */
 
 export interface FlowNodeIn {
   id: string;
