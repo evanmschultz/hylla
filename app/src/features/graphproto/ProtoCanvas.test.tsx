@@ -1000,6 +1000,102 @@ describe("ProtoCanvas: pinning a box in a Flow window", () => {
   });
 });
 
+describe("ProtoCanvas: a Flow the reader fitted whole, then pinned", () => {
+  // Fit is the reader asking to see the whole board. A Flow too big to read
+  // whole is otherwise a window, and the panel the pin opens narrowed that
+  // window from the right, cutting off the far side of the board.
+  it("keeps every box in view when the pinned panel narrows the canvas", async () => {
+    sized();
+    cam.k = 0.1;
+    const ref = createRef<ProtoCanvasHandle>();
+    /** 3000 layout units wide: whole on 400 px only far below reading size. */
+    const WIDE: FlowResult = {
+      positions: new Map([
+        ["a", { x: 0, y: 0 }],
+        ["b", { x: 1500, y: 0 }],
+        ["c", { x: 3000, y: 400 }],
+      ]),
+      column: new Map(),
+      blocks: [],
+    };
+    const at = (pinned: string | null) => (
+      <ProtoCanvas
+        ref={ref}
+        graph={graph}
+        look="boxes"
+        mode="flow"
+        flow={WIDE}
+        colors={colors}
+        face={face}
+        lit={null}
+        cursor={null}
+        pinned={pinned}
+        onHover={() => {}}
+        onPick={() => {}}
+        onCamera={() => {}}
+      />
+    );
+    const { rerender } = render(at(null));
+    await waitFor(() => expect(cam.fits.length).toBeGreaterThan(0));
+    // At k 0.1 the boxes sit at x 30, 180 and 330 of 400: all in view, as Fit leaves them.
+    const pos = [300, 1000, 1800, 1000, 3300, 1400];
+    act(() => cam.last?.setPointPositions(pos));
+    act(() => ref.current?.fit());
+    rerender(at("c"));
+    // The pinned panel takes half the canvas's width.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
+    cam.fits = [];
+    act(() => {
+      for (const cb of cam.resized) cb();
+    });
+    await waitFor(() => expect(cam.fits.length).toBeGreaterThan(0));
+    const view = cam.fits[cam.fits.length - 1];
+    const xs = view.filter((_, i) => i % 2 === 0);
+    const ys = view.filter((_, i) => i % 2 === 1);
+    for (let i = 0; i < 3; i += 1) {
+      expect(pos[i * 2]).toBeGreaterThanOrEqual(Math.min(...xs));
+      expect(pos[i * 2]).toBeLessThanOrEqual(Math.max(...xs));
+      expect(pos[i * 2 + 1]).toBeGreaterThanOrEqual(Math.min(...ys));
+      expect(pos[i * 2 + 1]).toBeLessThanOrEqual(Math.max(...ys));
+    }
+  });
+});
+
+describe("ProtoCanvas: a wheel over a Flow box", () => {
+  // The page scrolls when the graph and panel are stacked on a short screen.
+  // A wheel over a box zooms the graph; it must not scroll the page as well.
+  it("zooms the graph and is kept from scrolling the page", async () => {
+    const { container } = render(canvas("flow", APART));
+    const box = await waitFor(() => {
+      const b = container.querySelector<HTMLElement>('[data-node-id="b"]');
+      if (b === null || container.querySelector("canvas") === null)
+        throw new Error("not drawn yet");
+      return b;
+    });
+    const wheel = new WheelEvent("wheel", {
+      deltaY: 100,
+      bubbles: true,
+      cancelable: true,
+    });
+    box.dispatchEvent(wheel);
+    expect(cam.wheels).toBe(1);
+    expect(wheel.defaultPrevented).toBe(true);
+  });
+
+  it("leaves a wheel on the canvas itself to the renderer, sent once", async () => {
+    const { container } = render(canvas("flow", APART));
+    const el = await waitFor(() => {
+      const c = container.querySelector("canvas");
+      if (c === null) throw new Error("no canvas yet");
+      return c;
+    });
+    el.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true }),
+    );
+    expect(cam.wheels).toBe(1);
+  });
+});
+
 describe("ProtoCanvas: moving the cursor to a box near the edge", () => {
   /** `a` in the middle, `b` 35 px inside the bottom edge, as a fit leaves it. */
   const EDGE: FlowResult = {

@@ -394,6 +394,12 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
     const rootRef = useRef<HTMLDivElement>(null);
     /** The camera shows the whole picture, as a fit left it; a reader's own zoom or a pan clears it. */
     const fittedRef = useRef(true);
+    /**
+     * The reader pressed Fit: every box stays in view, at whatever size, while
+     * the canvas changes room, until they zoom or the camera moves elsewhere.
+     * A Flow too big to read whole would otherwise go back to being a window.
+     */
+    const fitAskedRef = useRef(false);
     const baseLinkColors = useRef<Float32Array | null>(null);
     const placedRef = useRef(false);
     /** Flow's own camera; `whole` says it shows every box rather than a window. */
@@ -507,6 +513,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         onZoom: (_e, userDriven) => {
           if (userDriven) {
             fittedRef.current = false;
+            fitAskedRef.current = false;
             framedRef.current = null;
           } else if (!hoverHeld.current) {
             hoverHeld.current = true;
@@ -647,6 +654,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           );
         }
         fittedRef.current = true;
+        fitAskedRef.current = false;
         dirtyRef.current = true;
         propsRef.current.onLayout?.(false);
       }
@@ -780,7 +788,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
                 ? frameViewRef.current(framed.ids, framed.focus)
                 : !fittedRef.current
                   ? null
-                  : flowing
+                  : flowing && !fitAskedRef.current
                     ? flowViewRef.current(cosmos.getPointPositions())
                     : {
                         positions: Array.from(cosmos.getPointPositions()),
@@ -922,6 +930,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         const view = flowViewRef.current(pos);
         cosmos.fitViewByPointPositions(view.positions, move, view.padding);
         fittedRef.current = true;
+        fitAskedRef.current = false;
         dirtyRef.current = true;
         propsRef.current.onLayout?.(false);
         return;
@@ -1550,6 +1559,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       }
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return false;
       fittedRef.current = false;
+      fitAskedRef.current = false;
       // The same view moved by (dx, dy): its size, and so the zoom, kept.
       const a = cosmos.screenToSpacePosition([-dx, -dy]);
       const b = cosmos.screenToSpacePosition([w - dx, h - dy]);
@@ -1576,6 +1586,8 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         !placedRef.current
       )
         return;
+      // Every box is already in view, and a resize keeps them so.
+      if (fitAskedRef.current) return;
       const view = flowViewRef.current(cosmos.getPointPositions());
       if (view.whole) return;
       const at = input.idToIndex.get(pinned);
@@ -1705,6 +1717,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           if (cosmos === null || view === null) return;
           framedRef.current = { ids, focus };
           fittedRef.current = false;
+          fitAskedRef.current = false;
           cosmos.fitViewByPointPositions(view.positions, MOVE_MS, view.padding);
         },
         reveal(id) {
@@ -1716,6 +1729,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           if (cosmos === null) return;
           cosmos.fitView(MOVE_MS, FIT_PADDING);
           fittedRef.current = true;
+          fitAskedRef.current = true;
           framedRef.current = null;
         },
       }),
@@ -1740,11 +1754,25 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       if (isolatedText !== null) dirtyRef.current = true;
     }, [isolatedText]);
 
-    const wheelToCanvas = (e: React.WheelEvent) => {
-      const canvas = hostRef.current?.querySelector("canvas");
-      if (!canvas) return;
-      canvas.dispatchEvent(new WheelEvent("wheel", e.nativeEvent));
-    };
+    // A wheel over a box, a name or a label zooms the graph under it. React
+    // listens for wheels passively and cannot stop the page scrolling too, so
+    // this listens natively: stacked on a short screen, the page scrolls.
+    useEffect(() => {
+      const root = rootRef.current;
+      if (root === null) return;
+      const toCanvas = (e: WheelEvent) => {
+        const host = hostRef.current;
+        if (host === null || !(e.target instanceof Node)) return;
+        // The renderer handles a wheel on its own canvas, the copy sent on included.
+        if (host.contains(e.target)) return;
+        const canvas = host.querySelector("canvas");
+        if (canvas === null) return;
+        e.preventDefault();
+        canvas.dispatchEvent(new WheelEvent("wheel", e));
+      };
+      root.addEventListener("wheel", toCanvas, { passive: false });
+      return () => root.removeEventListener("wheel", toCanvas);
+    }, []);
 
     /** The pointer moved, so what is under it is what the reader points at again. */
     const pointerMoved = (e: React.PointerEvent) => {
@@ -1852,7 +1880,6 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
                       e.stopPropagation();
                       propsRef.current.onPick(id);
                     }}
-                    onWheel={wheelToCanvas}
                   >
                     {mode === "flow" ? (
                       <>
