@@ -11,8 +11,11 @@ export function More({
   summary,
   ofId,
   testId,
+  startsOpen = false,
   children,
 }: {
+  /** Open at first, where what it holds is what the reader came for. */
+  startsOpen?: boolean;
   /** The bar's words, which also name the arrow: "Details" gives "Show details". */
   title: string;
   /**
@@ -34,6 +37,7 @@ export function More({
       label={summary}
       ofId={ofId}
       testId={testId}
+      defaultFolded={!startsOpen}
       labelClassName={summary === undefined ? "text-label" : undefined}
       // A path or a long reason has no spaces to break at, and would run out
       // of the box it is in, however narrow: it breaks anywhere it must. Its

@@ -481,19 +481,22 @@ describe.skipIf(WEBDRIVER === undefined)(
           await wd.until("the card open", () =>
             wd.find('[data-testid="kanban-card-detail"]'),
           );
-          // Folded on opening (DL-605): its text shows once Details is open.
-          await wd.click(
-            await wd.until("the card's Details bar", async () =>
-              (await wd.run<boolean>(
-                `const b = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [aria-expanded="false"]')]
-                   .find((b) => /details/i.test((b.getAttribute("aria-label") ?? "") + b.textContent));
-                 b?.setAttribute("data-realapp-details", "");
-                 return b !== undefined;`,
-              ))
-                ? wd.find("[data-realapp-details]")
-                : null,
+          // Its text shows once Details is open: open as a card with no
+          // comment opens (DL-613), else opened here.
+          const detailsState = await wd.until("the card's Details bar", () =>
+            wd.run<string | null>(
+              `const b = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [aria-expanded]')]
+                 .find((b) => /details/i.test((b.getAttribute("aria-label") ?? "") + b.textContent));
+               b?.setAttribute("data-realapp-details", "");
+               return b?.getAttribute("aria-expanded") ?? null;`,
             ),
           );
+          if (detailsState === "false")
+            await wd.click(
+              await wd.until("the Details bar", () =>
+                wd.find("[data-realapp-details]"),
+              ),
+            );
           await wd.until("the card's text shown", async () =>
             (await wd.run<boolean>(
               `return [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-streamdown="strong"]')]

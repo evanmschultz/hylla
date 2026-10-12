@@ -103,6 +103,10 @@ async function openPanel(page: Page, card: FreeCard) {
   await button.click();
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
+  // A card opens on its comment or Details; its files are folded unless they
+  // are all it holds (DL-613), and a person opens them by their fold.
+  const show = detail.getByRole("button", { name: "Show linked files" });
+  if ((await show.count()) > 0) await show.click();
   return { button, detail };
 }
 

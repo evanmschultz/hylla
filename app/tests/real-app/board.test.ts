@@ -162,10 +162,49 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
    * (‹ is history back, DL-607), until the board itself shows; `keepCard`
    * leaves it open.
    */
+  /**
+   * Opens one part of the open card, `what` as its arrow names it. A card
+   * opens on its last comment, or its Details with none, everything else
+   * folded (DL-613), and what it held is decided from the read it opened
+   * on, which may not yet hold what this test just wrote: the part is
+   * opened only where it is folded.
+   */
+  async function unfoldOnCard(what: string): Promise<void> {
+    const state = await wd.until(`the card's ${what} arrow`, () =>
+      wd.run<string | null>(
+        `const b = document.querySelector('[data-testid="kanban-card-detail"] button[aria-label="Show ' + arguments[0] + '"], [data-testid="kanban-card-detail"] button[aria-label="Hide ' + arguments[0] + '"]');
+         if (!b) return null;
+         b.setAttribute("data-realapp-unfold", "");
+         return b.getAttribute("aria-expanded");`,
+        what,
+      ),
+    );
+    if (state === "false")
+      await wd.click(
+        await wd.until(`the ${what} arrow`, () =>
+          wd.find("[data-realapp-unfold]"),
+        ),
+      );
+    await wd.until(`the card's ${what}, open`, () =>
+      wd.find(
+        `[data-testid="kanban-card-detail"] button[aria-label="Hide ${what}"]`,
+      ),
+    );
+    await wd.run(
+      `document.querySelector("[data-realapp-unfold]")?.removeAttribute("data-realapp-unfold"); return true;`,
+    );
+  }
+
   async function showBoard({ keepCard = false } = {}): Promise<void> {
     if (!(await wd.find("[data-board-page]"))) {
       const tab = await wd.hyllaTab("Board");
-      if (!(await wd.find("[data-board-page]"))) await wd.click(tab);
+      // Unfolding the Hylla sidebar may bring the board back by itself, a
+      // frame later; a press on the tab of the board already showing would
+      // fold the sidebar again.
+      const back = await wd
+        .until("the board, unfolded", () => wd.find("[data-board-page]"), 2_000)
+        .catch(() => null);
+      if (back === null) await wd.click(tab);
       await wd.until("the board in the page", () =>
         wd.find("[data-board-page]"),
       );
@@ -376,11 +415,10 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     // sits one level under the card's title, never two, and reads smaller
     // than the title shown whole.
     await openHeader();
-    await wd.click(
-      await wd.until("the card's Details arrow", () =>
-        wd.find(
-          '[data-testid="kanban-card-detail"] button[aria-label="Show details"]',
-        ),
+    // A card with no comment opens with its Details open (DL-613).
+    await wd.until("the card's Details, open", () =>
+      wd.find(
+        '[data-testid="kanban-card-detail"] button[aria-label="Hide details"]',
       ),
     );
     const outline = await wd.until("the body's heading", async () => {
@@ -813,13 +851,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     await wd.until("the card open", () =>
       wd.find('[data-testid="kanban-card-detail"]'),
     );
-    await wd.click(
-      await wd.until("the card's Details arrow", () =>
-        wd.find(
-          '[data-testid="kanban-card-detail"] button[aria-label="Show details"]',
-        ),
-      ),
-    );
+    await unfoldOnCard("details");
     await wd.until("the comment rendered", () =>
       wd.find('[data-card-text="rendered"] em'),
     );
@@ -992,7 +1024,14 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
            height: b.height,
          };`,
       );
-    const closed = await wd.until("the Details bar", details);
+    // Folded where the read the card opened on held its comment (DL-613);
+    // one that did not yet opens on Details, folded here first by its word.
+    const first = await wd.until("the Details bar", details);
+    if (first.open === "true") await click(first.word);
+    const closed = await wd.until("the Details bar, folded", async () => {
+      const d = await details();
+      return d?.open === "false" ? d : null;
+    });
     expect(closed.open).toBe("false");
     expect(closed.shown).toBe(false);
     expect(closed.height).toBeGreaterThanOrEqual(44);
@@ -1445,6 +1484,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       30_000,
     );
     await wd.click(opener);
+    await unfoldOnCard("linked files");
     const chip = await wd.until(
       "the file on the card",
       () =>
@@ -1576,6 +1616,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         30_000,
       ),
     );
+    await unfoldOnCard("linked files");
 
     /** Opens one of the card's files, trusting it first, as a person would. */
     async function openFromCard(name: string): Promise<void> {
@@ -1660,7 +1701,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         workWrite("hylla_card_comment", { card_key: key, author: ORCH, body });
       await wd.click(
         await wd.until(
-          "the card on the board",
+          `the card on the board (${what})`,
           () => wd.find(`[data-board-card-id="${card.node_id}"]`),
           30_000,
         ),
@@ -1695,6 +1736,18 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         await wd.setSize(width, height);
         const at = await wd.size();
         const size = `${at.width}x${at.height}`;
+        // A window too narrow for both sidebars folds one, a frame or two
+        // after the size lands: the board is looked for once it is settled.
+        let last = "";
+        await wd.until("the sidebars settled", async () => {
+          const now = await wd.run<string>(
+            `return [...document.querySelectorAll("[data-panel]")].map((p) => Math.round(p.getBoundingClientRect().width)).join(",");`,
+          );
+          const same = now === last;
+          last = now;
+          await new Promise((r) => setTimeout(r, 150));
+          return same ? true : null;
+        });
         await showBoard();
         await openCard(`typed-${width}`, []);
         // Opened by a press on its title: kept open for reading (DL-607).

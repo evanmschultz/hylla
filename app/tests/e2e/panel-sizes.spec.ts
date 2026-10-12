@@ -422,4 +422,132 @@ test.describe("panel sizes are the person's (DL-606)", () => {
       await page.waitForTimeout(600);
     }
   });
+
+  /**
+   * At every window width, each sidebar left open is drawn at least at its
+   * least width (DL-615), or is folded: never squeezed under it, where the
+   * layout would fold it later from inside its own size report and the
+   * browser reports a size-watcher loop. Widths step through the edge where
+   * two sidebars at their least stop fitting.
+   */
+  test("at every window width, an open sidebar is never drawn under its least width", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.use.viewport?.width !== 1280,
+      "steps the window down from 1280: the desktop projects run it",
+    );
+    test.setTimeout(120_000);
+    await openShell(page);
+    const hylla = page.getByRole("complementary", { name: "Hylla" });
+    const unfold = hylla.getByRole("button", { name: "Show Hylla" });
+    if (await unfold.isVisible()) await unfold.click();
+    const squeezed: string[] = [];
+    for (let w = 900; w >= 600; w -= 4) {
+      await page.setViewportSize({ width: w, height: 800 });
+      await settle(page);
+      await settle(page);
+      for (const name of ["Workspace", "Hylla"]) {
+        const aside = page.getByRole("complementary", { name });
+        if ((await aside.getAttribute("data-folded")) === "true") continue;
+        const px = await width(page, name);
+        if (px < 219)
+          squeezed.push(
+            `${w}: ${name} ${px}, row ${await page
+              .locator("[data-group]")
+              .first()
+              .evaluate((g) =>
+                [...g.children]
+                  .map((c) => Math.round(c.getBoundingClientRect().width))
+                  .join("+"),
+              )}`,
+          );
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await settle(page);
+    await page.waitForTimeout(600);
+    expect(squeezed, "open sidebars drawn under 220 px").toEqual([]);
+  });
+
+  /**
+   * Both sidebars open at their least width (DL-615) in a window too narrow
+   * for both: one folds and the other stays wide enough to use, never both
+   * drawn too narrow to use; with room back, both are open at the widths the
+   * person gave them (DL-606).
+   */
+  test("a window too narrow for both sidebars folds one, and gives both back with room", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "sets its own window size: one project runs it",
+    );
+    // The app's own first window; the person opens the second sidebar.
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openShell(page);
+    const sides = ["Workspace", "Hylla"] as const;
+    const hylla = page.getByRole("complementary", { name: "Hylla" });
+    const unfold = hylla.getByRole("button", { name: "Show Hylla" });
+    await expect(async () => {
+      if (await unfold.isVisible()) await unfold.click();
+      for (const name of sides)
+        await expect(
+          page.getByRole("complementary", { name }),
+        ).not.toHaveAttribute("data-folded", "true", { timeout: 1_000 });
+    }).toPass({ timeout: 20_000 });
+    await settle(page);
+    await page.waitForTimeout(300);
+    const before = {
+      Workspace: await width(page, "Workspace"),
+      Hylla: await width(page, "Hylla"),
+    };
+    const state = async () => {
+      const out: Record<string, string> = {};
+      for (const name of sides) {
+        const aside = page.getByRole("complementary", { name });
+        out[name] =
+          (await aside.getAttribute("data-folded")) === "true"
+            ? "folded"
+            : String(await width(page, name));
+      }
+      return out;
+    };
+    for (const w of [480, 800, 480]) {
+      await page.setViewportSize({ width: w, height: 600 });
+      await settle(page);
+      await page.waitForTimeout(400);
+    }
+    // One folds; the other stays at least as wide as the person left it.
+    const narrow = await state();
+    await page.screenshot({
+      path: testInfo.outputPath("narrow-one-folded.png"),
+    });
+    const folded = sides.filter((s) => narrow[s] === "folded");
+    expect(folded, JSON.stringify({ before, narrow })).toHaveLength(1);
+    const kept = sides.find((s) => s !== folded[0]) ?? "Hylla";
+    expect(
+      Number(narrow[kept]),
+      JSON.stringify({ before, narrow }),
+    ).toBeGreaterThanOrEqual(before[kept]);
+    // The folded one opens on a press, still too narrow for both: the other
+    // folds to give it the room.
+    if (folded[0] === "Hylla") await unfold.click();
+    else await page.getByRole("button", { name: "Toggle sidebar" }).click();
+    await settle(page);
+    await page.waitForTimeout(400);
+    const pressed = await state();
+    expect(pressed[kept], JSON.stringify(pressed)).toBe("folded");
+    expect(
+      Number(pressed[folded[0]]),
+      JSON.stringify(pressed),
+    ).toBeGreaterThanOrEqual(before[folded[0]]);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await settle(page);
+    await page.waitForTimeout(600);
+    expect(await state()).toEqual({
+      Workspace: String(before.Workspace),
+      Hylla: String(before.Hylla),
+    });
+  });
 });

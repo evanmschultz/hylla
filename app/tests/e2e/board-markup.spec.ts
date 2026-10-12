@@ -142,6 +142,8 @@ test.describe("marking up a card's file (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
+    // It opens on its Details; its file is one press away (DL-613).
+    await detail.getByRole("button", { name: "Show linked files" }).click();
     await detail.getByRole("button", { name: "Mark up shot.png" }).click();
 
     const sheet = page.getByTestId("markup-sheet");
