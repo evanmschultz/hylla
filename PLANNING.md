@@ -38,12 +38,24 @@ Code facts checked at e84b10e60.
 **Added 2026-10-11:** section [K](#sec-k) (keys, egress and capture: valv) and [P13](#p13) (which models Claude Code may reach), from your two guides. Planning only; nothing is ruled.
 - The two guides are in `.hylla/attachments/`: "OpenRouter Claude Code Guide.md" and "OrcaRouter Security and Privacy Guide.md".
 
+**Synced 2026-10-12, DL-626 pass** with DL-626, DL-625 item 3 and the chain check:
+- [K11](#k11), [K8](#k8) and [K7](#k7) ruled (DL-626): the phone does every vault action with Face ID; a reveal takes Touch ID or Face ID; valv captures, Hylla stores.
+- [K1](#k1) and [P11](#p11): the RM34 binding (6a) is ruled MVP (DL-624 item 3, your answer 5). Only short-lived minted keys stay later.
+- New box [V4](#v4): the right sidebar folds first (DL-625 item 3).
+- Links fixed: T7 no longer shapes B4 (DL-445 item 4 allows one data step per schema change); T1 now shapes K3.
+
 **Synced 2026-10-12, later** with DL-623 and DL-624 and your answers on cards 003ef3d1 and 0ed8797b:
-- Section [K](#sec-k) rewritten to DL-624: valv is a vault, not a router, not a network gate. Every K box updated; three points still open on card "Q: valv — 3 last yeses".
-- For orch: the sandbox stopping system-harming actions comes from card 003ef3d1 item 7, not DL-624. DL-624's "Broken if" says the opposite (K intro). RM34 6a as MVP is inferred, not ruled ([K1](#k1)).
+- Section [K](#sec-k) rewritten to DL-624: valv is a vault, not a router, not a network gate. Every K box updated; the last three points are ruled since (DL-626).
+- The sandbox's harm clause is ruled in DL-624 item 4.
 - [P13](#p13) answered (DL-623 item 2): Hylla builds its own routing channel.
-- [B14](#b14) cites DL-623 item 4; the DL-161 override stays open (card 0ed8797b item 8).
+- [B14](#b14) cites DL-623 item 4; the DL-161 override is ruled since (DL-625 item 4).
 - Style: ASD-STE100 is our default (DL-623 item 3); see "How to use this file", item 9. EPUB: DL-623 item 1 ([B19](#b19)).
+
+**Synced 2026-10-12, chain pass** with DL-625 and an audit of the links between decisions:
+- 127 Shapes links added and 2 removed (F4 → F2; P11 → K1, now K1 → P11). Every Map 'Answer first' cell now lists exactly the boxes whose Shapes name that row.
+- Each new link has a 'Depends on' line in the box it reaches, saying why.
+- [B14](#b14): the DL-161 override is ruled (DL-625 item 4). [K8](#k8): the harm clause is in DL-624 item 4; the clash is gone.
+- Build order: B3 split across Waves 2 and 3; P6 and part of S1 move to Wave 2, part of S4 to Wave 3, part of U1 to Wave 6; boxes with no wave are named.
 
 **Synced 2026-10-12** with DL-616 to DL-622 and your answers on cards 03fc4e1a, 40b98c4e, b9800e33 and fcdd8c97:
 - [K1](#k1), [K2](#k2), [K3](#k3) and [K8](#k8) answered (DL-621, DL-622); [P13](#p13) reframed as native routing.
@@ -234,7 +246,7 @@ When Hylla works right and is done. Ruled lines cite a DL. **Open** lines link t
      - Board enrichment is embeddings only for now; full graph enrichment waits for the board graph (DL-531 item 7).
      - Example, once on: searching 'slow login' finds a card titled 'auth takes 4 seconds', with no shared word.
      - Also ruled: while on, a failed embedding fails loudly and stops (HYLLA §1).
-     - Ruled (DL-623 item 4): a failed embed fails loudly; a search falls back and warns ([B14](#b14)). Still open: whether accepting a limited search amends DL-161 (card 0ed8797b item 8).
+     - Ruled (DL-623 item 4): a failed embed fails loudly; a search falls back and warns ([B14](#b14)). Ruled (DL-625 item 4): your override may publish a limited ingest, declared and loud; it amends DL-161.
    - **Words used:**
      - *embedding*: A list of numbers that captures what a text means, so similar meanings can be found.
      - *search by meaning*: Finding text that means the same thing even when the words differ.
@@ -558,7 +570,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - This is not a choice. It is the index: one row per decision.
   - Rows marked **Ruled** or **Answered** are settled; read them only for the detail.
   - Each row: the id (tap to open), the question in a few words, the Rec, and 'Answer first'.
-  - Start with rows whose 'Answer first' is a dash (—). Nothing comes before them, e.g. F2, P1, T1, Q1.
+  - Start with rows whose 'Answer first' is a dash (—). Nothing comes before them, e.g. F2, P6, Q1, T2.
   - Write your answers at the bottom, in YOUR ANSWERS. 'ok' accepts the Rec.
   - The rows, by section:
     - F foundation: how links cross files, addresses, version ids, the walker, link kinds, function ids, comments on code, what a change affects, a current graph per branch, the top-level summary.
@@ -570,7 +582,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
     - K keys, egress and capture (valv), 11: what of valv the MVP needs, where valv sits, where the key holder runs, how a key reaches the call, the scan, what capture reads, the API watcher, the sandbox (held secrets and system harm, not a network gate), levels, the red-team list, the phone.
     - T terminal: listing and killing terminals, scroll-back, phone wrapping, names, a terminal's project, phone Paste, terminals in the graph, silent commands, protected folders, small items, controlling every process Hylla starts, terminal history.
     - A applets · S sharing, search, navigation · Q code quality · D tooling · V visual · O other.
-  - Rows with nothing to answer first: F2, F6, F7, F11, P1, P6, P9, P11, P13, I5, B17, B20, B21, B22, U3, K11, T1, T2, T3, T6, T8, T9, T10, T11, S8, Q1, Q3, Q5, D1, D2, D3, V1, V2, V3, O1, O3, O4, O5, O6.
+  - Rows with nothing to answer first: F2, F6, F11, P6, P9, P13, I5, B17, K1, T2, T3, T6, T10, Q1, Q3, Q5, D1, D2, D3, V1, V2, V3, V4, O1, O3, O5.
 - **Words used:**
   - *Rec*: the writers' recommendation.
   - *Answer first*: decisions to settle before this one. This is NOT the DEPENDS ON link.
@@ -581,113 +593,113 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 |---|---|---|---|
 | [F1](#f1) | How a link crosses stores | Needs you: a link to a small stand-in node (anchor) in the card's own file, holding the far address; it also keeps the last-seen title, as a hint | [F2](#f2) |
 | [F2](#f2) | The address; which file holds what | Needs you: the address names the thing, never the file: artifact, branch and path (`artifact@branch/path`), plus an optional pin to one version; a small table in settings says which file holds each artifact (store registry) | — |
-| [F3](#f3) | Target changed: follow or pin | Needs you: the link follows the code and is marked when it changed; it follows renames and moves; 'made' links (what a card produced) and audit links stay fixed to the version they saw (1c). You decide: a card keeps its version id when the code it relies on changes (2a), which narrows DL-217 | [F2](#f2) [F4](#f4) |
-| [F4](#f4) | When version ids get their own columns (DL-217 UUID columns) | Needs you: on cards and board links in the one data step; on code at the doc-comment re-ingest (D3, board Q21); code summaries that re-ingest does not touch are kept | [D3](#d3) (corpus half) |
-| [F5](#f5) | One walker | Grow today's walker, the code that follows links (`neighbourhood`): check reach at every step; count and name every link it cannot follow | [F1](#f1) [L3](#l3) |
+| [F3](#f3) | Target changed: follow or pin | Needs you: the link follows the code and is marked when it changed; it follows renames and moves; 'made' links (what a card produced) and audit links stay fixed to the version they saw (1c). You decide: a card keeps its version id when the code it relies on changes (2a), which narrows DL-217 | [F2](#f2) [F4](#f4) [F1](#f1) |
+| [F4](#f4) | When version ids get their own columns (DL-217 UUID columns) | Needs you: on cards and board links in the one data step; on code at the doc-comment re-ingest (D3, board Q21); code summaries that re-ingest does not touch are kept | [D3](#d3) (corpus half) [Q2](#q2) |
+| [F5](#f5) | One walker | Grow today's walker, the code that follows links (`neighbourhood`): check reach at every step; count and name every link it cannot follow | [F1](#f1) [L3](#l3) [F6](#f6) |
 | [F6](#f6) | Edge kinds fixed or declared | Link kinds fixed; you declare card kinds | — |
-| [F7](#f7) | Do code ids survive re-parse | Partly proven: renames keep the first id. Still owed: the probe after the doc-comment change (D3) | — |
-| [F8](#f8) | Comments on any node | A board comment, linked to a stand-in node (anchor) for the code | [F1](#f1) |
-| [F9](#f9) | A change shows everything it affects | New (2026-10-09): GDD finds a changed node's consumers automatically, for summaries and for the agent, so it fixes and tests what the change touches | [F1](#f1) |
-| [F10](#f10) | Every branch and workflow gets its own always-current graph | Discuss in the session: freshness proved per answer; a stale graph refuses | [F9](#f9) |
+| [F7](#f7) | Do code ids survive re-parse | Partly proven: renames keep the first id. Still owed: the probe after the doc-comment change (D3) | [D3](#d3) |
+| [F8](#f8) | Comments on any node | A board comment, linked to a stand-in node (anchor) for the code | [F1](#f1) [F7](#f7) [L1](#l1) [U2](#u2) |
+| [F9](#f9) | A change shows everything it affects | New (2026-10-09): GDD finds a changed node's consumers automatically, for summaries and for the agent, so it fixes and tests what the change touches | [F1](#f1) [F3](#f3) [F11](#f11) |
+| [F10](#f10) | Every branch and workflow gets its own always-current graph | Discuss in the session: freshness proved per answer; a stale graph refuses | [F9](#f9) [P4](#p4) [U3](#u3) |
 | [F11](#f11) | The top-level summary ("summary of summaries") | Plan together; the fixtures show what works (DL-586, DL-590) | — |
-| [P1](#p1) | Where a project lives | Needs you: a typed table of projects in settings.db (`projects`); needs a new ruling amending DL-294 | — |
-| [P2](#p2) | What a project can be | Folder, artifacts, or both | [P1](#p1) |
+| [P1](#p1) | Where a project lives | Needs you: a typed table of projects in settings.db (`projects`); needs a new ruling amending DL-294 | [F2](#f2) [P6](#p6) |
+| [P2](#p2) | What a project can be | Folder, artifacts, or both | [P1](#p1) [Q3](#q3) |
 | [P3](#p3) | Sub-projects | Stored parent, filled from folders | [P2](#p2) |
 | [P4](#p4) | A project's artifact branches | Each entry names its branch | [P2](#p2) |
-| [P5](#p5) | Resources | Listed on the project; cards link by DEPENDS ON (name: B5) | [P1](#p1) [F1](#f1) |
+| [P5](#p5) | Resources | Listed on the project; cards link by DEPENDS ON (name: B5) | [P1](#p1) [F1](#f1) [F2](#f2) [B4](#b4) |
 | [P6](#p6) | "Branches or spaces" | a: you meant git-style branches for any work; only you can confirm | — |
 | [P7](#p7) | Importing a project's own settings folder (`.hylla/`) | Ruled (DL-491 item 4): imported into settings.db for that project, with your approval; your local settings win; an imported agent limit (lagom policy) can only narrow (proposed) | [P1](#p1) |
-| [P8](#p8) | What the first import carries | Ruled (DL-491 item 4): the five kinds plus skills and project defaults. Needs you: each applet's description file (manifest) | [P7](#p7) |
+| [P8](#p8) | What the first import carries | Ruled (DL-491 item 4): the five kinds plus skills and project defaults. Needs you: each applet's description file (manifest) | [P7](#p7) [A1](#a1) |
 | [P9](#p9) | Move this Mac's own files out of the project folder (`.hylla/`) | Check Claude Code's memory docs first (with Context7), then move the files | — |
-| [P10](#p10) | Move or delete a card's files once projects exist | Discuss in the walkthrough; build after projects. A move carries the card's link; a delete leaves "attachment deleted"; a missing file gets its own "can't be found" error; never slows the app | [P1](#p1), [P2](#p2), [P7](#p7) |
-| [P11](#p11) | Secrets: where keys live and who can read them | Mostly answered by DL-624: valv the only key holder; one stored copy per key, mapped per project, level, space, agent or applet with your approval; RM34 binding MVP (6a, inferred, not ruled), short-lived keys later (6b). Still to discuss: sources, rotation reminders, Linux | — |
-| [P12](#p12) | Which Claude account a project's agents use (work and personal) | Needs you. NOT built today. Seats split: b, map a name to a name (keeps DL-164), or c, store a folder path for listed account-folder names in local settings only (amends DL-164). Stopgap a: one account per Hylla launch, labelled. Live check first | [P1](#p1) [P11](#p11) |
+| [P10](#p10) | Move or delete a card's files once projects exist | Discuss in the walkthrough; build after projects. A move carries the card's link; a delete leaves "attachment deleted"; a missing file gets its own "can't be found" error; never slows the app | [P1](#p1), [P2](#p2), [P7](#p7), [F3](#f3), [P9](#p9), [B16](#b16) |
+| [P11](#p11) | Secrets: where keys live and who can read them | Mostly answered by DL-624: valv the only key holder; one stored copy per key, mapped per project, level, space, agent or applet with your approval; RM34 binding MVP (6a, ruled, DL-624 item 3); only short-lived minted keys later (6b, DL-624 item 7). Still to discuss: sources, rotation reminders, Linux | [P7](#p7) [K1](#k1) |
+| [P12](#p12) | Which Claude account a project's agents use (work and personal) | Needs you. NOT built today. Seats split: b, map a name to a name (keeps DL-164), or c, store a folder path for listed account-folder names in local settings only (amends DL-164). Stopgap a: one account per Hylla launch, labelled. Live check first | [P1](#p1) [P11](#p11) [P13](#p13) [K2](#k2) [K8](#k8) [K9](#k9) [T5](#t5) |
 | [P13](#p13) | Native agent routing: addresses, models, pickers | Answered (DL-623 item 2): Hylla builds its own routing channel, modelled on opencodex; ChatGPT sign-in included; users follow each endpoint's terms; MVP harness Claude Code only | — |
-| [L1](#l1) | What a level is | You chose a: project › branch (Rec was c: project › sub-project › branch › card); three side questions still open | [P3](#p3) |
+| [L1](#l1) | What a level is | You chose a: project › branch (Rec was c: project › sub-project › branch › card); three side questions still open | [P3](#p3) [P6](#p6) |
 | [L2](#l2) | Is the main branch above the other branches (`main`) | Needs you: yes, main is the top level, and a read of one branch shows only that branch; needs a new ruling | [L1](#l1) |
-| [L3](#l3) | Where reach is enforced | lagom locks each agent to a project, a level and its id (a pin), and the board code checks reach on every read and write (`reach()`); fix the four reads that skip the fence | [L1](#l1) [I7](#i7) |
+| [L3](#l3) | Where reach is enforced | lagom locks each agent to a project, a level and its id (a pin), and the board code checks reach on every read and write (`reach()`); fix the four reads that skip the fence | [L1](#l1) [I7](#i7) [L2](#l2) [L4](#l4) [B1](#b1) [U2](#u2) |
 | [L4](#l4) | Parent reaches children | Needs you: your L1 a has no sub-project step. Rec a: the parent's orchestrator reads and writes its sub-projects' cards | [P3](#p3) [B1](#b1) [L1](#l1) |
-| [L5](#l5) | An agent's level, and who approves it (board Q24 points 2-5, plus one) | Answered 1-4 (DL-534 item 7): you OR the orchestrator above sets the level; no reading the level above; sibling boards hidden; you are above every level. Point 5 (who approves a new orchestrator) open | [L1](#l1) |
+| [L5](#l5) | An agent's level, and who approves it (board Q24 points 2-5, plus one) | Answered 1-4 (DL-534 item 7): you OR the orchestrator above sets the level; no reading the level above; sibling boards hidden; you are above every level. Point 5 (who approves a new orchestrator) open | [L1](#l1) [L2](#l2) [I7](#i7) |
 | [I1](#i1) | People, agents, authors | People and agents as two lists; each write keeps id + name | [P1](#p1) |
-| [I2](#i2) | What one agent is | Answered (DL-535 item 1): ids are UUIDv7; a restarted or compacted agent keeps its id, each restart logged. Open: when a terminal agent's id is minted | [I1](#i1) |
+| [I2](#i2) | What one agent is | Answered (DL-535 item 1): ids are UUIDv7; a restarted or compacted agent keeps its id, each restart logged. Open: when a terminal agent's id is minted | [I1](#i1) [T1](#t1) |
 | [I3](#i3) | Names | Default template; freed at session end (unique everywhere is ruled); names may repeat over time (DL-534 item 7, DL-438 item 5) | [I2](#i2) |
-| [I4](#i4) | `@` mentions | Answered q2 (DL-534 item 7): an @ to an ended agent is refused, the text kept, with an option to forward it. Open: whom an agent may @ | [I2](#i2) [L3](#l3) |
+| [I4](#i4) | `@` mentions | Answered q2 (DL-534 item 7): an @ to an ended agent is refused, the text kept, with an option to forward it. Open: whom an agent may @ | [I2](#i2) [L3](#l3) [L5](#l5) [I3](#i3) [I5](#i5) [I8](#i8) [B1](#b1) [B8](#b8) |
 | [I5](#i5) | Headless mentions | Run a small test first: does a mention reach an agent with no terminal through the channel | — |
-| [I6](#i6) | Target before Send | Button names target and project; another project's agent: switch to that project first | [I3](#i3) |
-| [I7](#i7) | Pinning an agent | The app locks the agent in each Hylla terminal; an agent started outside Hylla is matched by its exact folder | [P1](#p1) [P2](#p2) |
+| [I6](#i6) | Target before Send | Button names target and project; another project's agent: switch to that project first | [I3](#i3) [B8](#b8) [S1](#s1) [S7](#s7) |
+| [I7](#i7) | Pinning an agent | The app locks the agent in each Hylla terminal; an agent started outside Hylla is matched by its exact folder | [P1](#p1) [P2](#p2) [P3](#p3) [I2](#i2) [K8](#k8) [T5](#t5) |
 | [I8](#i8) | Retire the author word `orchestrator` | Needs you: yes, each orchestrator writes under its own id and name; needs a new ruling replacing DL-413 item 3 | [I1](#i1) [I2](#i2) |
 | [B1](#b1) | Board file per project | Yes, one file each | [P1](#p1) [F2](#f2) |
-| [B2](#b2) | The board's branch | One board on main; each card names its branch | [B1](#b1) |
-| [B3](#b3) | BLOCKED BY (a wait) rules | Refuse loops, even across boards; a wait on another project's card goes through an anchor (a stand-in); a capacity group is a parent card; you, or a workflow step you declared, may shift a wait | [F6](#f6) |
-| [B4](#b4) | DEPENDS ON targets and storage | Board links get their own stored label; targets must exist | [F1](#f1) [F7](#f7) |
+| [B2](#b2) | The board's branch | One board on main; each card names its branch | [B1](#b1) [F2](#f2) [L5](#l5) |
+| [B3](#b3) | BLOCKED BY (a wait) rules | Refuse loops, even across boards; a wait on another project's card goes through an anchor (a stand-in); a capacity group is a parent card; you, or a workflow step you declared, may shift a wait | [F6](#f6) [F1](#f1) [F5](#f5) [L3](#l3) [B1](#b1) |
+| [B4](#b4) | DEPENDS ON targets and storage | Board links get their own stored label; targets must exist | [F1](#f1) [F7](#f7) [F2](#f2) [F3](#f3) |
 | [B5](#b5) | DEPENDS ON's name | Rename, and store the new word too; the word is chosen in [Naming](#naming) | [B4](#b4) |
-| [B6](#b6) | Plans and made links | Keep both; plans may not exist yet, DEPENDS ON must; a typed mention stays text | [B4](#b4) [F3](#f3) |
+| [B6](#b6) | Plans and made links | Keep both; plans may not exist yet, DEPENDS ON must; a typed mention stays text | [B4](#b4) [F3](#f3) [F2](#f2) |
 | [B7](#b7) | Card kinds and fields (board Q22 e) | Answered (DL-534 item 6): Tillsyn's set as sensible defaults, discussed with you, customised per project. Open: card title prefixes (Q:/N:/C:) | [P7](#p7) |
 | [B8](#b8) | What you send (board Q22 a-c) | Answered (DL-534 item 6, DL-619 item 1): a message goes to the recipients you pick or type as @name, each resolved to its UUID, no others; Respond / Respond all stay; unsent text never enters the board; an answer closes a question | [I1](#i1) |
 | [B9](#b9) | Drafts across devices (board Q22 d) | Answered (DL-534 item 6): "last keystroke wins" across devices for MVP | [S2](#s2) [B8](#b8) |
-| [B10](#b10) | Card rules | Agreed card rules; you decide if a parent can finish while a child is open | [L1](#l1) [B3](#b3) |
-| [B11](#b11) | The board view | Ruled (DL-531, DL-534 item 4): Waiting on you is the first column; columns reorder and hide; Trello-like on phone and iPad. Order: last update, newest first; activity always moves a card to the top; pinning = top only (DL-616 item 1, DL-619 items 2-3). Still open: path line, branch chips, sub-project rows | [P3](#p3) [B2](#b2) |
-| [B12](#b12) | Board graph view, one step to code | Build plan a; agents reach code in one step (e1b); if the F7 test fails, links reach only the file until the doc-comment fix (D3) lands (e2a). Needs you: both exceptions and the hover clash. Answered since: ELK removed (DL-616 item 2); cosmos to the latest stable older than 72 h (DL-593 item 2); the board Graph moves onto the Code renderer; the Code tab shows the most recent structural ingest of Hylla (DL-617) | [F1](#f1) [F5](#f5) |
-| [B13](#b13) | The decision chain | Each new ruling gets a decision card; the chain is a live query from it | [B3](#b3) [B4](#b4) [F5](#f5) |
-| [B14](#b14) | Board embeddings | Ruled off by default, opt-in in the tutorial (DL-531 item 6). Ruled (DL-623 item 4): fail loud at ingest; search falls back to keyword plus what did embed, warns of the limits, never refuses. Open: may your override publish an ingest without embeddings (DL-161; card 0ed8797b item 8) | [B7](#b7) |
-| [B15](#b15) | Board search | Ruled (DL-531 item 5, DL-560): one search call, MCP and app; any mix of column, state, group, keyword, vector; keyword only while embeddings are off; one shared ranking | [B14](#b14) [F5](#f5) |
-| [B16](#b16) | Move to project | Create there, then archive here; crash-safe order | [B1](#b1) |
+| [B10](#b10) | Card rules | Agreed card rules; you decide if a parent can finish while a child is open | [L1](#l1) [B3](#b3) [B1](#b1) [B2](#b2) |
+| [B11](#b11) | The board view | Ruled (DL-531, DL-534 item 4): Waiting on you is the first column; columns reorder and hide; Trello-like on phone and iPad. Order: last update, newest first; activity always moves a card to the top; pinning = top only (DL-616 item 1, DL-619 items 2-3). Still open: path line, branch chips, sub-project rows | [P3](#p3) [B2](#b2) [L1](#l1) [S1](#s1) |
+| [B12](#b12) | Board graph view, one step to code | Build plan a; agents reach code in one step (e1b); if the F7 test fails, links reach only the file until the doc-comment fix (D3) lands (e2a). Needs you: both exceptions and the hover clash. Answered since: ELK removed (DL-616 item 2); cosmos to the latest stable older than 72 h (DL-593 item 2); the board Graph moves onto the Code renderer; the Code tab shows the most recent structural ingest of Hylla (DL-617) | [F1](#f1) [F5](#f5) [F3](#f3) [F7](#f7) [B4](#b4) [S4](#s4) |
+| [B13](#b13) | The decision chain | Each new ruling gets a decision card; the chain is a live query from it | [B3](#b3) [B4](#b4) [F5](#f5) [F9](#f9) [B6](#b6) [B7](#b7) [B10](#b10) [T7](#t7) |
+| [B14](#b14) | Board embeddings | Ruled off by default, opt-in in the tutorial (DL-531 item 6). Ruled (DL-623 item 4): fail loud at ingest; search falls back to keyword plus what did embed, warns of the limits, never refuses. Ruled (DL-625 item 4): your override may publish a limited ingest, declared, loud and labelled; amends DL-161 | [B7](#b7) [K3](#k3) [K5](#k5) [Q2](#q2) |
+| [B15](#b15) | Board search | Ruled (DL-531 item 5, DL-560): one search call, MCP and app; any mix of column, state, group, keyword, vector; keyword only while embeddings are off; one shared ranking | [B14](#b14) [F5](#f5) [B1](#b1) |
+| [B16](#b16) | Move to project | Create there, then archive here; crash-safe order | [B1](#b1) [F3](#f3) [B10](#b10) |
 | [B17](#b17) | An old 'fold' rule that clashes with a newer one (clash C4) | Record that the newer ruling (DL-336 item 5) replaces it; delete the unused fold code (`Board::fold`) | — |
-| [B18](#b18) | A card linked to a GitHub issue, kept in sync (your idea, 2026-10-06) | Discuss first. Debated Rec: after the board push; Hylla polls each linked issue, no webhooks; a narrow key; GitHub alone closes the card; a clash asks you | [F1](#f1) [P1](#p1) [P11](#p11) [B7](#b7) [I1](#i1) |
-| [B19](#b19) | Mark up any file from a card, and comment on a part (DL-571, DL-577, MVP) | Ruled: native tools on a copy, linked to the comment and the original; copies only for MVP; DL-585, eight calls (carries out DL-577); probes first | [F8](#f8) [B7](#b7) [P10](#p10) |
-| [B20](#b20) | Notifications carry different weights | Keep equal weight briefly; plan it with DL-582 and the board view | — |
-| [B21](#b21) | Communication cards vs execution cards | Ruled (DL-584); plan how Hylla offers it to users | — |
-| [B22](#b22) | A "Waiting for agent" column | Plan with the board view; the orchestrator moves answered cards meanwhile (DL-561) | — |
-| [U1](#u1) | What the audit log holds, as a graph | Needs you: each run and session is a node; the raw tool calls stay rows under their run; nothing is ever edited, only added (append-only); the log holds no findings of its own | [F1](#f1) |
-| [U2](#u2) | Audit per project; corpus shared or per project | Audit per project (DL-301); one shared corpus needs you | [F2](#f2) |
-| [U3](#u3) | No judge built into audit | Needs you: the engine stops judging now; ship one example judging workflow, off by default; a run whose log record is missing still counts as failed ('fails closed') | — |
+| [B18](#b18) | A card linked to a GitHub issue, kept in sync (your idea, 2026-10-06) | Discuss first. Debated Rec: after the board push; Hylla polls each linked issue, no webhooks; a narrow key; GitHub alone closes the card; a clash asks you | [F1](#f1) [P1](#p1) [P11](#p11) [B7](#b7) [I1](#i1) [P12](#p12) [B10](#b10) [K4](#k4) [K5](#k5) [D1](#d1) |
+| [B19](#b19) | Mark up any file from a card, and comment on a part (DL-571, DL-577, MVP) | Ruled: native tools on a copy, linked to the comment and the original; copies only for MVP; DL-585, eight calls (carries out DL-577); probes first | [F8](#f8) [B7](#b7) [P10](#p10) [A5](#a5) |
+| [B20](#b20) | Notifications carry different weights | Keep equal weight briefly; plan it with DL-582 and the board view | [I4](#i4) [B7](#b7) [B11](#b11) [K5](#k5) |
+| [B21](#b21) | Communication cards vs execution cards | Ruled (DL-584); plan how Hylla offers it to users | [I1](#i1) [B7](#b7) [B11](#b11) |
+| [B22](#b22) | A "Waiting for agent" column | Plan with the board view; the orchestrator moves answered cards meanwhile (DL-561) | [I4](#i4) [I8](#i8) [B11](#b11) |
+| [U1](#u1) | What the audit log holds, as a graph | Needs you: each run and session is a node; the raw tool calls stay rows under their run; nothing is ever edited, only added (append-only); the log holds no findings of its own | [F1](#f1) [F3](#f3) [P11](#p11) [P13](#p13) [I1](#i1) [T11](#t11) |
+| [U2](#u2) | Audit per project; corpus shared or per project | Audit per project (DL-301); one shared corpus needs you | [F2](#f2) [P2](#p2) [P5](#p5) |
+| [U3](#u3) | No judge built into audit | Needs you: the engine stops judging now; ship one example judging workflow, off by default; a run whose log record is missing still counts as failed ('fails closed') | [B7](#b7) |
 | [U4](#u4) | Workflow event log | Into the audit log, in the workflow redesign | [U1](#u1) |
-| [U5](#u5) | Retention against links | Raw rows prune; run nodes stay; say "pruned" | [U1](#u1) |
+| [U5](#u5) | Retention against links | Raw rows prune; run nodes stay; say "pruned" | [U1](#u1) [K7](#k7) [T7](#t7) |
 | [U6](#u6) | Interactive agents in the log | Needs you: yes, an agent you start in a terminal is logged too, as a live run under its id; this widens a ruled scope | [I2](#i2) |
-| [U7](#u7) | How your workflows search the log | Fields plus keywords, both in Wave 7; cross-project search needs you | [U1](#u1) |
-| [K1](#k1) | What of valv Hylla's MVP needs | Answered (DL-621 item 1, DL-624): all of valv is MVP for the product; Hylla's MVP waits on it; our dev keeps today's setup until valv ships. RM34 binding MVP (6a, inferred, not ruled); short-lived keys later (6b) | [P11](#p11) |
+| [U7](#u7) | How your workflows search the log | Fields plus keywords, both in Wave 7; cross-project search needs you | [U1](#u1) [L3](#l3) [B14](#b14) [B15](#b15) [K7](#k7) [S6](#s6) |
+| [K1](#k1) | What of valv Hylla's MVP needs | Answered (DL-621 item 1, DL-624): all of valv is MVP for the product; Hylla's MVP waits on it; our dev keeps today's setup until valv ships. RM34 binding MVP (6a, ruled, DL-624 item 3); only short-lived minted keys later (6b, DL-624 item 7) | — |
 | [K2](#k2) | Where valv sits; who holds provider keys | Answered a (DL-622 item 1, DL-624 item 2): a vault with a release channel and the only key holder; a held secret reaches only the outgoing call; export warns first; not a router, not a network gate | [K1](#k1) [P13](#p13) |
-| [K3](#k3) | Where valv's key holder runs, and as which user | Answered a (DL-622 item 2, DL-624 item 1): a crate inside Hylla's process; a separate process only if evidence after MVP warrants it; passphrase now, Touch ID later (no App Store needed); proven by test (a) | [K1](#k1) [K2](#k2) |
+| [K3](#k3) | Where valv's key holder runs, and as which user | Answered a (DL-622 item 2, DL-624 item 1): a crate inside Hylla's process; a separate process only if evidence after MVP warrants it; passphrase until Hylla is signed, then Touch ID (no App Store needed); proven by test (a). Ruled (DL-626 item 2): a reveal takes Touch ID or Face ID, no typed "sudo" key; MVP supports biometric devices only; AI control of the computer is a stated known weakness | [K1](#k1) [K2](#k2) [T1](#t1) |
 | [K4](#k4) | How a key reaches the model call | Answered b (DL-624 items 2 and 8): a held key reaches only the outgoing call; agents see names and descriptions only; DL-206 item 4 stands until valv ships, then only for keys valv does not hold | [K1](#k1) [K2](#k2) [K9](#k9) [P11](#p11) [P13](#p13) |
-| [K5](#k5) | The local scan: what it covers, what a hit does | Answered 1d (DL-624 item 5): redact known keys and personal data, send, warn loudly; a look-alike fails loud (test fakes excluded); configurable. Rec 2b: Hylla's own model calls scanned too. Built-in rules add-only: for the valv talk | [K1](#k1) |
+| [K5](#k5) | The local scan: what it covers, what a hit does | Answered 1d (DL-624 item 5): redact known keys and personal data, send, warn loudly; a look-alike fails loud (test fakes excluded); configurable. Rec 2b: Hylla's own model calls scanned too. Built-in rules add-only: for the valv talk | [K1](#k1) [K3](#k3) |
 | [K6](#k6) | What capture reads | Both Anthropic Messages and OpenAI-compatible requests, plus OpenAI Responses for the ChatGPT route (DL-623 item 2); a copy of each answer, streams included; a secret in an answer is converted before the agent sees it (round 2) | [K2](#k2) [U1](#u1) [P13](#p13) |
-| [K7](#k7) | Valv's capture and Hylla's API watcher | Needs you: a yes on "Q: valv — 3 last yeses" item 3: valv catches each call and strips; Hylla's watcher stores and counts | [K1](#k1) [K6](#k6) [U1](#u1) [U6](#u6) |
-| [K8](#k8) | Valv's sandbox: held secrets and system harm | Ruled (DL-624 items 4, 6, 9): not a network or tool gate; the sandbox stops reading held secrets; system-harming actions too (card 003ef3d1 item 7; clash with DL-624, for orch); egress open, through valv; strict by default. Needs you: the Touch ID reveal ("Q: valv — 3 last yeses" item 2). Walkthrough: a local CA | [K1](#k1) |
-| [K9](#k9) | Who tells valv an agent's level | Hylla passes project, branch and id at spawn. Levels are a declared chain holding key mappings per project, level, space, agent or applet (DL-624 item 3); a profile is not a level | [L1](#l1) [L3](#l3) [L5](#l5) [I2](#i2) |
+| [K7](#k7) | Valv's capture and Hylla's API watcher | Ruled (DL-626 item 3): valv captures each model call and strips it; Hylla stores it, one record per call in its audit; Hylla's watcher counts and searches | [K1](#k1) [K6](#k6) [U1](#u1) [U6](#u6) |
+| [K8](#k8) | Valv's sandbox: held secrets and system harm | Ruled (DL-624 items 4, 6, 9): not a network or tool gate; the sandbox stops reading held secrets and tool calls that could harm your system (DL-624 item 4); egress open, through valv; strict by default. Ruled (DL-626 item 2): a reveal takes Touch ID or Face ID, no typed key. Walkthrough: a local CA | [K1](#k1) |
+| [K9](#k9) | Who tells valv an agent's level | Hylla passes project, branch and id at spawn. Levels are a declared chain holding key mappings per project, level, space, agent or applet (DL-624 item 3); a profile is not a level | [L1](#l1) [L3](#l3) [L5](#l5) [I2](#i2) [P6](#p6) [T5](#t5) [A1](#a1) |
 | [K10](#k10) | Valv's red-team list | The OrcaRouter guide's tests (a)-(e) and steps 5, 6, 8 and 9, with (b), (c) and step 6 rewritten for DL-624, plus Hylla's own | [K1](#k1) [K3](#k3) [K4](#k4) [K5](#k5) [K7](#k7) [K8](#k8) [K11](#k11) |
-| [K11](#k11) | The phone and valv | Needs you: a yes on "Q: valv — 3 last yeses" item 1: the phone may add keys with Face ID (amends DL-349 item 4) | — |
-| [T1](#t1) | Who lists and kills terminals | One source for all: the background program that keeps terminals alive (session daemon) lists and kills them for the app, the phone and agents | — |
+| [K11](#k11) | The phone and valv | Ruled (DL-626 item 1): the phone can do everything valv allows on the Mac, a new key after a leak included, with Face ID plus your Hylla identity; narrows DL-349 item 4 to the hidden API-key chat | [K8](#k8) |
+| [T1](#t1) | Who lists and kills terminals | One source for all: the background program that keeps terminals alive (session daemon) lists and kills them for the app, the phone and agents | [K8](#k8) |
 | [T2](#t2) | Scroll-back after restart | Ruled (DL-534 item 3): full phone history in the sessions daemon with `alacritty_terminal`; the redraw stopgap is deleted in that lane (DL-535 item 9). Ruled DL-573 item 1: the cover bar never hides history rows | — |
 | [T3](#t3) | Wrapping on the phone | Needs you: measure with real Claude Code and keep DL-361; taking the size on open needs a new ruling | — |
-| [T4](#t4) | Terminal name vs agent name | Needs you: the terminal keeps its folder-and-command name (DL-462), with the agent's name beside it | [I3](#i3) [T1](#t1) |
-| [T5](#t5) | A terminal's project | The folder it opened in; the active project as fallback | [P1](#p1) |
+| [T4](#t4) | Terminal name vs agent name | Needs you: the terminal keeps its folder-and-command name (DL-462), with the agent's name beside it | [I3](#i3) [T1](#t1) [T5](#t5) |
+| [T5](#t5) | A terminal's project | The folder it opened in; the active project as fallback | [P1](#p1) [P3](#p3) [T1](#t1) [S1](#s1) |
 | [T6](#t6) | Phone Paste | Ruled (DL-522), not proven on device: long-press paste landed; the Paste KEY is not proven fixed (card 89ee857a) | — |
-| [T7](#t7) | Terminals in the graph | 1a: the audit log keeps the one run record; 2a: a terminal is not a node, the agent in it is an identity | [I2](#i2) [U1](#u1) |
-| [T8](#t8) | Silent commands | Keep your NOTIFY answer (tell you, never stop it); extend the long-command notice; a "quiet is normal" mark | — |
-| [T9](#t9) | Protected folders for agents (board Q12) | Answered (DL-535 items 3, 6): an editable default rule keeps agents out of Downloads, Documents and Desktop | — |
+| [T7](#t7) | Terminals in the graph | 1a: the audit log keeps the one run record; 2a: a terminal is not a node, the agent in it is an identity | [I2](#i2) [U1](#u1) [F1](#f1) [I1](#i1) [U6](#u6) |
+| [T8](#t8) | Silent commands | Keep your NOTIFY answer (tell you, never stop it); extend the long-command notice; a "quiet is normal" mark | [Q1](#q1) |
+| [T9](#t9) | Protected folders for agents (board Q12) | Answered (DL-535 items 3, 6): an editable default rule keeps agents out of Downloads, Documents and Desktop | [K8](#k8) [Q1](#q1) |
 | [T10](#t10) | Smaller terminal items | Keys panel never covers the terminal; one keyboard tracker; counted work (DL-547). Open: key labels (card 28bf1880). Drop catch built (DL-542); Photos and Safari drops: card aa0e64c8. Terminal font: card e7164c53 | — |
-| [T11](#t11) | Every process Hylla starts is controllable | Decide with valv's research in hand (DL-553) | — |
-| [T12](#t12) | What terminal history Hylla keeps | Decide items 1–4 in the prototype talk; item 5 maybe after release | [T2](#t2) |
-| [A1](#a1) | What an applet is | An applet is a normal project tagged 'applet'; listed in Projects with a filter; running it does not switch your device's project | [P1](#p1) |
-| [A2](#a2) | What an applet reads | Needs you: its own saved data, plus read-only reads fixed to one artifact, branch and version (pinned queries), answered by the Mac while linked | [A1](#a1) [P5](#p5) |
-| [A3](#a3) | Applet data and the graph | Needs you: an applet's saved data stays its own, outside the 'every store is a graph' rule (DL-466); what it does is logged in audit | [A1](#a1) |
-| [A4](#a4) | Applet sync | Each side owns its data: the Mac sends the applet's files, data written on the phone is the phone's; the rule is named in the applet's description file (manifest) | [A1](#a1) |
-| [A5](#a5) | Applet settings, hosting, sharing | Accept all five parts: settings, one way to run, close the any-file hole, share by git with the trust prompt, no gallery | [P8](#p8) |
-| [A6](#a6) | The applet-session list | Wait for the applet design session; run the device test first | [A1](#a1) |
-| [A7](#a7) | AI from applets: agent API, tool builder, read-aloud, mods | New (2026-10-09): one easy local Hylla API for agents (harness or direct OpenAI-compatible), a tool builder, a read-aloud voice, and Hylla's own mods. Plan in the prototype session | [A1](#a1) [A2](#a2) [P13](#p13) |
+| [T11](#t11) | Every process Hylla starts is controllable | Decide with valv's research in hand (DL-553) | [L5](#l5) [K8](#k8) [T1](#t1) |
+| [T12](#t12) | What terminal history Hylla keeps | Decide items 1–4 in the prototype talk; item 5 maybe after release | [T2](#t2) [U5](#u5) [K5](#k5) |
+| [A1](#a1) | What an applet is | An applet is a normal project tagged 'applet'; listed in Projects with a filter; running it does not switch your device's project | [P1](#p1) [P2](#p2) [P3](#p3) [B1](#b1) [S4](#s4) |
+| [A2](#a2) | What an applet reads | Needs you: its own saved data, plus read-only reads fixed to one artifact, branch and version (pinned queries), answered by the Mac while linked | [A1](#a1) [P5](#p5) [P4](#p4) [U2](#u2) |
+| [A3](#a3) | Applet data and the graph | Needs you: an applet's saved data stays its own, outside the 'every store is a graph' rule (DL-466); what it does is logged in audit | [A1](#a1) [U1](#u1) |
+| [A4](#a4) | Applet sync | Each side owns its data: the Mac sends the applet's files, data written on the phone is the phone's; the rule is named in the applet's description file (manifest) | [A1](#a1) [A2](#a2) |
+| [A5](#a5) | Applet settings, hosting, sharing | Accept all five parts: settings, one way to run, close the any-file hole, share by git with the trust prompt, no gallery | [P8](#p8) [A2](#a2) [S9](#s9) |
+| [A6](#a6) | The applet-session list | Wait for the applet design session; run the device test first | [A1](#a1) [B19](#b19) [K8](#k8) [A2](#a2) [A7](#a7) |
+| [A7](#a7) | AI from applets: agent API, tool builder, read-aloud, mods | New (2026-10-09): one easy local Hylla API for agents (harness or direct OpenAI-compatible), a tool builder, a read-aloud voice, and Hylla's own mods. Plan in the prototype session | [A1](#a1) [A2](#a2) [P13](#p13) [L3](#l3) [K2](#k2) [O2](#o2) |
 | [S1](#s1) | Active project | Per device; never moves itself | [P1](#p1) |
-| [S2](#s2) | Open files across devices | The Mac holds the list of open files, the phone mirrors it, the typist has control; grouped by project | [S1](#s1) |
-| [S3](#s3) | The bell | Board items as nodes; measure notices; no cap. Comment notices and escalation are ruled and built (DL-546 item 5); notices kept with no hidden limit (DL-614) | [B1](#b1) [I4](#i4) |
+| [S2](#s2) | Open files across devices | The Mac holds the list of open files, the phone mirrors it, the typist has control; grouped by project | [S1](#s1) [T3](#t3) |
+| [S3](#s3) | The bell | Board items as nodes; measure notices; no cap. Comment notices and escalation are ruled and built (DL-546 item 5); notices kept with no hidden limit (DL-614) | [B1](#b1) [I4](#i4) [B14](#b14) [B20](#b20) [T8](#t8) |
 | [S4](#s4) | What a tap does | Switch that device, open in place, one Back | [S1](#s1) [S8](#s8) |
-| [S5](#s5) | Cmd+F | One search box with small visible buttons for what to search (chips), Files first | [S6](#s6) |
+| [S5](#s5) | Cmd+F | One search box with small visible buttons for what to search (chips), Files first | [S6](#s6) [B15](#b15) [T1](#t1) |
 | [S6](#s6) | Search scope | Needs you: search the folder open in the explorer, never your whole home folder; Widen may reach all your projects (DL-521 items 4-5 support this). Ruled DL-573 item 2: no file-count cap | [P2](#p2) |
-| [S7](#s7) | Project marker | Each project stores one colour slot from the theme's palette; the theme draws it | [P1](#p1) |
-| [S8](#s8) | One way back | One list per device of where you have been (nav store): every open adds a step (a push), Back removes one (a pop) | — |
+| [S7](#s7) | Project marker | Each project stores one colour slot from the theme's palette; the theme draws it | [P1](#p1) [T4](#t4) [V3](#v3) |
+| [S8](#s8) | One way back | One list per device of where you have been (nav store): every open adds a step (a push), Back removes one (a pop) | [Q3](#q3) |
 | [S9](#s9) | Which sharing is MVP (board Q10 c) | Devices now; people by git + `.hylla/` | [P7](#p7) |
 | [Q1](#q1) | Look for existing code before writing new (board Q35 A) | Yes, and a check enforces it: a lane that writes a second version of an existing job fails its independent check, unless a written reason (WHY) says the first cannot be extended | — |
-| [Q2](#q2) | Which code clean-ups come first (board Q35 B) | Only the clean-ups the board push would otherwise copy, done by growing the one SQLite storage code (`hylla-sqlite`); the lane that touches the rest cleans it | [Q1](#q1) |
+| [Q2](#q2) | Which code clean-ups come first (board Q35 B) | Only the clean-ups the board push would otherwise copy, done by growing the one SQLite storage code (`hylla-sqlite`); the lane that touches the rest cleans it | [Q1](#q1) [I2](#i2) |
 | [Q3](#q3) | Front-end prerequisites | The six front-end clean-ups get their own lanes, not the board lane | — |
-| [Q4](#q4) | Show the spaghetti | Import the code review's findings as cards | [B4](#b4) [B7](#b7) |
+| [Q4](#q4) | Show the spaghetti | Import the code review's findings as cards | [B4](#b4) [B7](#b7) [B6](#b6) |
 | [Q5](#q5) | Rust skips | Install what each test needs; if it is still missing, the test fails, never a quiet skip | — |
 | [D1](#d1) | The daily 07:00 watch (board Q28) | Ruled on card 924816fc (no DL yet): a scheduled GitHub workflow, nothing installed on the Mac; opens an issue and pushes to your phone | — |
 | [D2](#d2) | When to take a named security patch (board Q10 b) | Answered a (DL-534 item 9): take it at once; tell your phone | — |
@@ -695,12 +707,13 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [V1](#v1) | Board Q15 corner radius | Ruled no pills (DL-545), moderate not square corners (DL-551), rem units (DL-550); one --radius moves every corner. Corner size: confirm 0.625rem in the walkthrough | — |
 | [V2](#v2) | Board Q16 text sizes | Answered a (DL-534 item 5): name the sizes now, cut one area at a time with screenshots; in rem (DL-550) | — |
 | [V3](#v3) | Board Q17 status colours | Status colours become theme variables, with defaults and a contrast test | — |
+| [V4](#v4) | A narrow window: which sidebar folds first | Ruled (DL-625 item 3): the right sidebar folds first; the left is navigation. Your set widths are kept (DL-606, DL-615) | — |
 | [O1](#o1) | Board Q8 cont.: docs in summaries | Answered (DL-534 item 8): all six Recs stand | — |
 | [O2](#o2) | Agent side panel, run-time workflows, a judge that combines several agents' answers (fusion judge) (board Q29 items 1-3) | Settle in the walkthrough (DL-535 item 8) | [U3](#u3) |
 | [O3](#o3) | Board Q10 a: the two demos | Answered a (DL-535 item 2): both demos are release-blocking MVP | — |
-| [O4](#o4) | How code formatters are set up (board Q33) | Answered (DL-535 item 4): the 8 compiled formatters stay for now; declared rows are decided before release. Open: the Rust edition bug | — |
+| [O4](#o4) | How code formatters are set up (board Q33) | Answered (DL-535 item 4): the 8 compiled formatters stay for now; declared rows are decided before release. Open: the Rust edition bug | [Q1](#q1) |
 | [O5](#o5) | Board Q14 when to talk | Close it | — |
-| [O6](#o6) | Comparison extras | Only C6 is open (agents told only through the channel). C7 is overtaken by Apple push (DL-549); the memory-file delete is done (DL-535 item 7) | — |
+| [O6](#o6) | Comparison extras | Only C6 is open (agents told only through the channel). C7 is overtaken by Apple push (DL-549); the memory-file delete is done (DL-535 item 7) | [I5](#i5) |
 
 ---
 
@@ -735,10 +748,10 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - But SQLite, our database, cannot draw a link from a row in one file to a row in another.
   - So: how do we store 'this card is about parse_x'?
   - Today the card just keeps the address written inside its own text data (a field called refs). It is not a real link, so the graph view cannot walk it.
-  - Why it matters: nine other decisions build on what we pick here:
+  - Why it matters: eleven other decisions build on what we pick here:
     - F3 what a link shows when the code changes; F5 the walker; F8 comments on code;
     - P5 resources; B3 waits across boards; B4 how DEPENDS ON is stored;
-    - B12 the board graph view; T7 terminal runs in the graph; U1 audit links.
+    - B12 the board graph view; T7 terminal runs in the graph; U1 audit links; B18 cards linked to GitHub issues; F9 what a change affects.
   - If left alone: card-to-code stays text only, which DL-466 lists as 'broken'.
 - **Words used:**
   - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
@@ -848,7 +861,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Only you can: (1) write the new ruling replacing DL-301's 'unique only within a project' (DL-301 tied this to per-project TOML files, which later rulings removed); (2) pick c or d. Not designed: how a 'not ingested' URL link is checked or kept fresh.
 - **Card:** none (new).
 - **Unblocks:** Wave 1, Rust lane A: the table of which file holds what. Every Wave 2 link is built on it.
-- **Shapes:** [F1](#f1), [F3](#f3), [P5](#p5), [B1](#b1), [B2](#b2), [B4](#b4), [B6](#b6), [U2](#u2)
+- **Note:** two more address kinds are coming: a per-branch or per-copy store (DL-322, [F10](#f10) item 5) and an outside-tracker id such as `github:owner/repo#12` ([B18](#b18)).
+- **Shapes:** [F1](#f1), [F3](#f3), [P5](#p5), [B1](#b1), [B2](#b2), [B4](#b4), [B6](#b6), [U2](#u2), [P1](#p1)
 
 <a id="f3"></a>
 ### F3 · When the target changes
@@ -916,7 +930,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Only you can narrow your DL-217 rule (DL-348 item 11): pick 2a or 2b. Not sized: the cross-file write 2b needs.
 - **Card:** none (new).
 - **Unblocks:** Wave 2, the one data step: what a card's link shows when the code changes, and the version-id rule for cards.
-- **Shapes:** [B6](#b6), [B12](#b12), [B16](#b16), [U1](#u1)
+- **Shapes:** [B6](#b6), [B12](#b12), [B16](#b16), [U1](#u1), [P10](#p10), [B4](#b4), [F9](#f9)
 
 <a id="f4"></a>
 ### F4 · DL-217 UUID columns: when
@@ -973,7 +987,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Whether a full ingest still wipes summaries today. A probe can tell, and none has been run. Separately: if code version ids after dogfood is too late for you, the Rec becomes 1b. New since: the GDD copy plan (card c251b115) schedules the code version-id columns and the DL-219 rename as a GDD lane before dogfood, which is earlier than 1a's "at the D3 re-ingest". That is a plan, not a ruling. New since this box was written: DL-474 and DL-477 (a GDD merge is a fast-forward that promotes the copy's graph and never re-ingests), so the 2a Why no longer leans on GDD needing the ingest carry-over; whether the GDD step can be reused for D3 is not checked.
 - **Card:** none (new).
 - **Unblocks:** Wave 2, the one data step: version-id columns on cards and board links. Code gets them at the D3 re-read, after dogfood.
-- **Shapes:** [F2](#f2), [F3](#f3)
+- **Depends on:** [Q2](#q2) — the version-id columns land in the one data step on Q2's single UUID maker and migration ladder.
+- **Shapes:** [F3](#f3)
 
 <a id="f5"></a>
 ### F5 · One walker
@@ -1015,7 +1030,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** None.
 - **Card:** none (new).
 - **Unblocks:** Wave 1, Rust lane A: one walk from many start points at once. Its step into other files comes with B12 in Wave 3.
-- **Shapes:** [B12](#b12), [B13](#b13), [B15](#b15)
+- **Depends on:** [F6](#f6) — F6 b changes this box: a declared link kind must tell the walker what it means.
+- **Note:** B3 a1 and B10 2a (both Wave 2) need the cross-file hop this Rec puts in Wave 3; see Build order.
+- **Shapes:** [B12](#b12), [B13](#b13), [B15](#b15), [B3](#b3)
 
 <a id="f6"></a>
 ### F6 · Edge kinds: fixed or declared
@@ -1052,7 +1069,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** None.
 - **Card:** none (new).
 - **Unblocks:** Wave 2, the one data step: which link kinds the board stores.
-- **Shapes:** [B3](#b3)
+- **Shapes:** [B3](#b3), [F5](#f5)
 
 <a id="f7"></a>
 ### F7 · Do code ids survive a re-parse?
@@ -1102,7 +1119,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** None. Object only if you do not want the probe.
 - **Card:** `9e62a1a8` (board Q21).
 - **Unblocks:** Wave 1, Rust lane A: the id test on today's bage. If ids hold, cards may link to functions in Wave 2.
-- **Shapes:** [B4](#b4), [B12](#b12)
+- **Shapes:** [B4](#b4), [B12](#b12), [F8](#f8)
 
 <a id="f8"></a>
 ### F8 · Comments on any node
@@ -1141,6 +1158,10 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** How a comment shows in the code view is not designed. How authority to comment is declared per level is also open (DL-415). DL-415 starts comments on GDD nodes, then every node kind.
 - **Card:** none.
 - **Unblocks:** Wave 2, the one data step: comments on code, stored as board comments on an anchor. Release needs it (DL-415).
+- **Depends on:** [L1](#l1) — authority to comment 'at a level' (DL-415) needs L1's levels; enforcing it is L3, in Wave 3.
+- **Depends on:** [F7](#f7) — a comment on code sits on an anchor holding the code's id; if ids move at re-parse, comments on functions break like card links.
+- **Depends on:** [U2](#u2) — with one shared corpus (U2 a) and one board file per project, the code view opens every project's board to show comments on one node.
+- **Depends on:** DL-415 — authority to comment 'at a level' is enforced by reach ([L3](#l3), Wave 3); say who may comment in Wave 2.
 - **Shapes:** [B19](#b19)
 
 <a id="f9"></a>
@@ -1157,7 +1178,10 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   3. Does a merge refuse until each affected consumer's tests pass?
 - **Rests on:** DL-348 item 3 (a change re-summarises everything above it), DL-217 (a dependency change gives a dependant a new uuid), DL-489 (GDD agents edit through Hylla, with language-server edges).
 - **Unblocks:** GDD merge checks; safer lanes.
-- **Shapes:** [F10](#f10)
+- **Depends on:** [F3](#f3) — F3 2a narrows DL-217 for cards, which this box rests on; F3 2b's new card versions are a consumer walk into board files.
+- **Depends on:** [F11](#f11) — say whether a child F11 keeps out of the top summary (a CI file) still triggers the artifact's re-summary.
+- **Depends on:** [F1](#f1) — say whether a card that relies on code through an anchor counts as 'affected'.
+- **Shapes:** [F10](#f10), [B13](#b13)
 
 <a id="f10"></a>
 ### F10 · Every branch and workflow gets its own always-current graph, never updated by trusting an agent
@@ -1175,6 +1199,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Questions for the session:** how fresh is "current" (before every query, or at a commit)? Where does freshness live (snapshot id on every answer)? Who checks use (the workflow engine, or a definition)?
 - **Until Hylla does this:** the graphify research team's recommendations (card ae8a9cc9) go into lanes.py, the hooks and every brief.
 - **Unblocks:** safer lanes; GDD merge checks; graphify retirement (HYLLA §7)
+- **Depends on:** [U3](#u3) — the engine judges nothing (DL-467 item 4), so 'use is checked' is a declared definition reading audit rows (U1, U7).
+- **Depends on:** [P4](#p4) — P4 refuses a branch that was not ingested; this box keeps every branch's graph current, so they are one freshness rule.
+- **Depends on:** HYLLA §1, 'the lagom seal plus pinned branch/snapshot args' — that is the endpoint an agent cannot point at the wrong graph; reach itself is [L3](#l3).
 - **Shapes:** none
 
 <a id="f11"></a>
@@ -1188,7 +1215,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Rests on:** DL-348 items 2-3 (levels, re-summarising upward); DL-586 (fixtures with books and papers).
 - **Ruled since:** DL-590 (fixtures finished in order; the book, papers and scale fixture repos approved).
 - **Unblocks:** an artifact summary that is top-level by meaning, not by folder
-- **Shapes:** none
+- **Depends on:** DL-348 item 2 — a node summarises from its IMMEDIATE summaries; a model that picks which children reach the top narrows a ruled requirement only you can change (DL-348 item 11).
+- **Note:** [O1](#o1) question 1 ruled out a separate cheap-model pass at MVP for library docs (DL-534 item 8), the nearest precedent.
+- **Shapes:** [F9](#f9)
 
 ---
 
@@ -1219,7 +1248,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - A space is {id, name, root folder, environment, colour}. On the Mac all spaces are one untyped blob of JSON in settings.db; on the phone a file, hylla-spaces.json.
   - No Rust code can read it as real data, so no agent, MCP tool or reach check can use it.
   - Your rule DL-294: reuse terax; never make a second store for a fact terax already holds.
-  - Why it matters: ten other decisions use the project record (P2, P5, P7, I1, I7, B1, T5, A1, S1, S7).
+  - Why it matters: thirteen other decisions use the project record (P2, P5, P7, P10, P12, I1, I7, B1, B18, T5, A1, S1, S7).
   - Needs you (for b): a new ruling that changes DL-294. In plain words: 'A project's name, root folder and colour live in Hylla's projects table, not in terax's space. A space is only one device's open tabs. The word space leaves the screen.'
     - Why it needs you: DL-294 forbids renaming a terax idea, replacing a working terax structure, or storing a fact twice that terax already holds. Option b does all three.
 - **Words used:**
@@ -1255,6 +1284,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Which space fields move and which stay. How the phone file moves over.
 - **Card:** `8b5adad3` (earlier draft's P1), `d53ad635`.
 - **Unblocks:** Wave 2, the one data step: the projects table that boards, people, agents and applets hang on.
+- **Depends on:** [P6](#p6) — P6 b ('you meant something else') may change where a project lives.
+- **Depends on:** [F2](#f2) — F2's store registry says which file holds each artifact; b's 'its store files' on the project record must point at it, not copy it (DL-203).
+- **Depends on:** DL-624 item 3 — valv maps keys to a project, level, space, agent or applet; this Rec retires 'space' from the screen, so say what a 'space' mapping means.
 - **Shapes:** [P2](#p2), [P5](#p5), [P7](#p7), [P10](#p10), [P12](#p12) (a per-project account needs a project record to hang on; `harness_profiles` and `agent_routes` carry no project key today), [I1](#i1), [I7](#i7), [B1](#b1), [B18](#b18), [T5](#t5), [A1](#a1), [S1](#s1), [S7](#s7)
 
 <a id="p2"></a>
@@ -1288,7 +1320,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** DL-419 leaves 'reasonable constraints' open; nobody has listed them.
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 2, the one data step: the projects table, and "Open as project" after the trust prompt.
-- **Shapes:** [P3](#p3), [P4](#p4), [P10](#p10), [I7](#i7), [S6](#s6), [U2](#u2)
+- **Depends on:** [Q3](#q3) — Q3 wants one trust prompt (three exist); the 'Open as project' step must fit inside it.
+- **Shapes:** [P3](#p3), [P4](#p4), [P10](#p10), [I7](#i7), [S6](#s6), [U2](#u2), [A1](#a1)
 
 <a id="p3"></a>
 ### P3 · Sub-projects
@@ -1323,7 +1356,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Not designed: what happens when the stored parent and the folders later disagree (a folder is moved).
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 2, the one data step: each project's stored parent, so sub-projects exist.
-- **Shapes:** [L1](#l1), [L4](#l4), [B11](#b11)
+- **Depends on:** DL-403 item 11 — boards per project and nested sub-project; say whether each sub-project gets its own board file ([B1](#b1)) and audit log ([U2](#u2)).
+- **Shapes:** [L1](#l1), [L4](#l4), [B11](#b11), [I7](#i7), [T5](#t5), [A1](#a1)
 
 <a id="p4"></a>
 ### P4 · A project's artifact branches
@@ -1355,7 +1389,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** None.
 - **Card:** none (new).
 - **Unblocks:** Wave 2, the one data step: each artifact in a project names its own branch.
-- **Shapes:** none
+- **Shapes:** [F10](#f10), [A2](#a2)
 
 <a id="p5"></a>
 ### P5 · Resources
@@ -1385,6 +1419,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** None here; F2 (c or d) and the link's name (B5) are decided there.
 - **Card:** `251f7ce2`.
 - **Unblocks:** Wave 2, the one data step: a project's list of resources, and cards that link to one.
+- **Depends on:** [B4](#b4) — a resource link is a DEPENDS ON through an anchor; B4 sets its storage and the 'target must exist' rule.
 - **Shapes:** [A2](#a2), [U2](#u2)
 
 <a id="p6"></a>
@@ -1416,7 +1451,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Only your words settle it.
 - **Card:** none.
 - **Unblocks:** No build step: it fixes what "branches or spaces" means, so every later word about projects reads one way.
-- **Shapes:** none
+- **Shapes:** [K9](#k9), [P1](#p1), [L1](#l1)
 
 <a id="p7"></a>
 ### P7 · The `.hylla/` import
@@ -1455,7 +1490,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** 'Narrows only' for an imported lagom policy is the plan's proposal, not ruled. Export back to the folder (DL-465 item 5) is not designed.
 - **Card:** `ffe71824`.
 - **Unblocks:** Wave 5: the `.hylla/` import into settings.db.
-- **Shapes:** [P8](#p8), [P10](#p10), [B7](#b7), [S9](#s9)
+- **Note:** an imported .hylla/ may not set or change a valv key mapping unless you see it and explicitly approve it (DL-624 item 3).
+- **Shapes:** [P8](#p8), [P10](#p10), [B7](#b7), [S9](#s9), [P11](#p11)
 
 <a id="p8"></a>
 ### P8 · What the first import carries
@@ -1529,7 +1565,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** The exact new paths for MACHINE.md and the evidence are not named.
 - **Card:** `ffe71824`.
 - **Unblocks:** Wave 5: moving machine-only files out of a project's `.hylla/` folder.
-- **Shapes:** none
+- **Shapes:** [P10](#p10)
 
 <a id="p10"></a>
 ### P10 · Card attachments in a project
@@ -1565,12 +1601,15 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Your answer so far:** Discuss in the walkthrough; build after projects (2026-10-05).
 - **Missing to decide:** where moved files may go (any path in the repo, or declared folders); what "attachment deleted" keeps (name, size, who, when).
 - **Unblocks:** card attachments that survive a project being reorganised.
+- **Depends on:** [P9](#p9) — once .hylla/ holds tracked declarations, .hylla/attachments/ is committed and shared unless the ignore rule splits it: a privacy risk.
+- **Depends on:** [B16](#b16) — a card B16 moves leaves its attachments in the old project's .hylla/attachments/; say how they move or relink.
+- **Depends on:** [F3](#f3) — F3 already defines link states (gone, changed, moved, pruned, outside reach); attachment states should reuse them (DL-546 item 3: one solution per job).
 - **Shapes:** [B19](#b19)
 
 <a id="p11"></a>
 ### P11 · Secrets: where keys live and who can read them
 
-- **In short:** What is asked: nothing yet. This box holds the secrets topic so we can talk it through later. Should API keys reach only the projects and agents that need them, and how?
+- **In short:** What is asked: questions 1 and 2 are answered (DL-624). The rest stays for the talk: should API keys reach only the projects and agents that need them, and how?
   - Today your keys sit in `~/.zshrc` and in the macOS Keychain app.
   - Anything in `~/.zshrc` is in every shell, so every terminal and every agent started from one can read every key.
   - What you want: a key reaches only the projects and processes that need it. Never global in the shell. Never in argv. Never in settings.db.
@@ -1581,9 +1620,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - **Since DL-553:** valv, a separate package Hylla depends on, is the planned vault and key broker, with its own store apart from settings.db (DL-553 items 2-3). Question 3's "Keychain first" Rec below was written before it. See [K1](#k1) and [K4](#k4).
   - **Since your answers (2026-10-12):** all of valv is MVP, and Hylla's MVP waits on it (DL-621 item 1). Valv holds keys and releases them into the outgoing call (DL-622 item 1). Question 3's "Keychain first" is outdated: valv's own vault holds values (DL-553 item 3).
   - **Since DL-624 (card 003ef3d1):** valv is the only holder of keys (item 2). Each key is stored once; a project, level, space, agent or applet maps to it; a mapping changes only with your approval; agents see only names and descriptions (item 3).
-  - Question 1 (RM34) is answered, split in two (orch's split of the old valv card's item 6; [K1](#k1)): **6a**, the per-project and per-agent binding, is MVP, inferred from DL-624 items 3 and 8 (no DL moves RM34; for orch); **6b**, short-lived per-task keys, is after MVP (DL-624 item 7).
+  - Question 1 (RM34) is answered, split in two (orch's split of the old valv card's item 6; [K1](#k1)): **6a**, the binding per project, level, space, agent or applet, is MVP, ruled (DL-624 item 3; your answer 5 on card 003ef3d1: "each project, level, space, or agent, or applet, gets its own set of keys … pointers to the global valv"); **6b**, short-lived minted per-task keys, is after MVP (DL-624 item 7). Only 6b stays later.
   - Our own development keeps today's setup until valv ships; DL-206 item 4 stands until then (DL-624 item 8).
-  - Nothing is decided here. Questions and Recs below are for the talk.
+  - Questions 1 and 2 are answered (DL-624 items 2, 3 and 7). The rest are for the talk.
 - **Words used:**
   - *secret / key*: an API key or token. Its VALUE is the secret; its NAME (e.g. `OPENROUTER_API_KEY`) is not.
   - *env (environment)*: the named values a program gets when it starts. A child process inherits its parent's.
@@ -1625,7 +1664,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
     - *Opens or blocks:* fixes "global in every shell"; does not scope per agent or log who read what.
   - **b** per-project secret scopes, resolved at spawn from declared references.
     - *Means:* a project (or route, or workflow) declares "this agent gets `OPENROUTER_API_KEY` from Keychain item X" or "from `op://…`". At spawn Hylla resolves only those and puts them in that agent's env. No value is ever in a file.
-    - *Costs:* a scope table on the project record (needs [P1](#p1)); a resolver per source (Keychain, 1Password CLI, Bitwarden CLI) declared as data, never compiled in.
+    - *Costs:* outdated by DL-624 item 3: mappings live in valv, through [K9](#k9)'s chain, not a scope table on the project record; a resolver per source (Keychain, 1Password CLI, Bitwarden CLI) declared as data, never compiled in.
     - *Opens or blocks:* the RM34 answer. A command-based source re-opens the DL-206 `key_command` risk unless set only from your local layer.
   - **c** per-agent RunDir env under lagom.
     - *Means:* every agent Hylla starts gets a clean env: only the keys its declaration names, nothing inherited from your shell. lagom seals it so the agent cannot widen it.
@@ -1642,14 +1681,14 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Debaters:** not debated yet.
 - **Open questions for you** (each Rec is a first thought, not a ruling):
   1. Is scoped secrets MVP, or stays roadmap (RM34 says roadmap)? Only you can move a ruled requirement's scope (DL-348 item 11).
-     - **Answered:** 6a, the binding, is MVP, inferred from DL-624 items 3 and 8, not ruled; 6b, short-lived keys, is after MVP (DL-624 item 7). See [K1](#k1).
+     - **Answered:** 6a, the binding, is MVP, ruled (DL-624 item 3, your answer 5); 6b, short-lived minted keys, is after MVP (DL-624 item 7). See [K1](#k1).
      - The earlier Rec here (keep RM34 roadmap) came before DL-621. It is withdrawn.
      - Still worth doing now on your own Mac, with no Hylla code: **a** (keys out of `~/.zshrc`). Our own dev keeps today's setup until valv ships (DL-624 item 8).
   2. What is the unit of scope: project, route, workflow, or agent? **Answered (DL-624 item 3):** project, level, space, agent or applet, each holding mappings to one stored key.
   3. Which sources first: macOS Keychain only, or also 1Password CLI and Bitwarden CLI? *Rec* (written before DL-553): Keychain first. **Since DL-624 item 2:** valv is the only key holder, so other sources would feed valv, not agents.
   4. May a declared source run a command (1Password, Bitwarden)? *Rec:* only from your local settings layer, never from an imported `.hylla/` or shared workflow, with a per-command approval, as DL-206 requires.
   5. Should agents start with a clean env (**c**), not your shell's? *Rec:* yes for agents Hylla starts; terminals you open yourself keep your shell.
-     - Your answer since: your own terminals are sandboxed by default (DL-621 item 4), strict by default and configurable (DL-624 item 6). The reveal step is open on card "Q: valv — 3 last yeses" item 2.
+     - Your answer since: your own terminals are sandboxed by default (DL-621 item 4), strict by default and configurable (DL-624 item 6). A reveal takes Touch ID or Face ID, never a typed key (DL-626 item 2).
   6. Log key reads in audit (**d**)? *Rec:* yes, names and source only, never values.
   7. Rotation reminders? *Rec:* not now; references make rotation a Keychain edit.
   8. Linux plain-file fallback? *Rec:* name it on the Linux roadmap; no MVP claim (RM34 says Linux is part of this work).
@@ -1657,7 +1696,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Your answer so far:** raised by you 2026-10-06: keys only where needed, never global, never argv, never settings.db. Questions 1 and 2 answered on card 003ef3d1 (DL-624 items 2, 3 and 7).
 - **Missing to decide:** the sources that feed valv; rotation reminders; the Linux fallback.
 - **Unblocks:** a written secrets design: key scopes per project and agent, and the audit of who read which key (RM34).
-- **Shapes:** [B18](#b18), [P12](#p12), [K1](#k1), [K4](#k4)
+- **Depends on:** [P7](#p7) — the .hylla/ import is the 'structural import boundary' DL-206 needs before key_command; an imported file may set a valv key mapping only with your explicit approval (DL-624 item 3).
+- **Depends on:** [K1](#k1) — K1 holds the one Rec for 'MVP or roadmap'; question 1 here is answered there (DL-621 item 1, DL-624).
+- **Shapes:** [B18](#b18), [P12](#p12), [K4](#k4), [U1](#u1)
 
 <a id="p12"></a>
 ### P12 · Which Claude account a project's agents use (work and personal)
@@ -1729,6 +1770,10 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Your answer so far:** raised by you 2026-10-06: "a simple agent env var prefix which we should have built into all workflow agents calls already... we will need to confirm that". Confirmed: not built. No answer yet.
 - **Card:** none yet.
 - **Unblocks:** work and personal projects on one Mac, each agent on the right account and rate limit.
+- **Depends on:** [K2](#k2) — every call that uses a held secret passes through valv (DL-622 item 1); if valv holds the Claude sign-in, options b and c point at a login valv holds, not a folder.
+- **Depends on:** [K8](#k8) — valv's proposed floor starts terminals with a clean env (valv's notes; terminals sandboxed by default, DL-621 item 4, DL-624 item 6), so code fact 6 would stop holding [inferred].
+- **Depends on:** [P13](#p13) — DL-623 item 2 rules a declared prefix on the harness call, the natural carrier for a per-project CLAUDE_CONFIG_DIR; code fact 4 says no prefix can be declared today.
+- **Depends on:** [T5](#t5) — a terminal's Claude account folder follows its project, which T5 decides.
 - **Shapes:** [B18](#b18)
 
 <a id="p13"></a>
@@ -1798,7 +1843,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - probe first: "no adapter applies `api_base_url`" rests on `rg` alone (HYLLA §12).
 - **Card:** e1219b8e; 0ed8797b item 3 (answered).
 - **Unblocks:** how every agent call picks its address and model; pointing Claude Code at valv.
-- **Shapes:** [K2](#k2), [K4](#k4), [K6](#k6), [A7](#a7)
+- **Note:** [P12](#p12) code fact 4 — no harness prefix can be declared today, and the claude adapter refuses an unvouched program word; the channel's prefix must clear both.
+- **Shapes:** [K2](#k2), [K4](#k4), [K6](#k6), [A7](#a7), [P12](#p12), [U1](#u1)
 
 ---
 
@@ -1900,7 +1946,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** nothing beyond your answers above (keep a or switch to c; the three side questions).
 - **Card:** `fe2f05f2` point 1.
 - **Unblocks:** Wave 2, the one data step: levels stored with each project and branch. Wave 3 then locks agents to them.
-- **Shapes:** [L2](#l2), [L3](#l3), [L4](#l4), [L5](#l5), [B10](#b10), [K9](#k9)
+- **Depends on:** [P6](#p6) — P6 b ('you meant something else') may change what a level is.
+- **Depends on:** DL-624 item 3 — valv also uses 'level' (one step of a declared key chain, [K9](#k9)) and lists 'project' and 'level' as separate places; weigh this third meaning in side question 3.
+- **Shapes:** [L2](#l2), [L3](#l3), [L4](#l4), [L5](#l5), [B10](#b10), [K9](#k9), [F8](#f8), [B11](#b11)
 
 <a id="l2"></a>
 ### L2 · Is `main` above the branches?
@@ -1933,7 +1981,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** nothing; it needs your ruling, in a new DL that cites both DL-438 item 2 and DL-423 item 6.
 - **Card:** `d53ad635`.
 - **Unblocks:** Wave 2, the one data step: whether orch-main-1 may read and change the branch boards.
-- **Shapes:** none
+- **Note:** ruled [L5](#l5) 3a, [I4](#i4) 3a, reach() in [L3](#l3), [B2](#b2)'s one board on main and [K9](#k9)'s chain all assume an answer here.
+- **Shapes:** [L5](#l5), [L3](#l3)
 
 <a id="l3"></a>
 ### L3 · Where reach is enforced
@@ -1978,7 +2027,12 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** locking an agent in a Hylla terminal needs I7, and I7 needs a test first (does Claude Code's --mcp-config work with the channel on? Not proven).
 - **Card:** `8b5adad3` (earlier draft's L3).
 - **Unblocks:** Wave 3, Rust lane A: levels and agent locks, after the `--mcp-config` test.
-- **Shapes:** [F5](#f5), [I4](#i4), [K9](#k9)
+- **Depends on:** [L2](#l2) — L2 a splits 'which reads a caller may make' (DL-438) from 'what one read returns' (DL-423); reach() enforces that split.
+- **Depends on:** [L4](#l4) — under L4 a the access check also follows the parent link.
+- **Depends on:** [B1](#b1) — with one file per project (B1 a) the four unscoped reads leak across projects; under b or c, separation rests on the board_for handle.
+- **Depends on:** [U2](#u2) — under one shared corpus (U2 a), which artifacts a project-locked agent may read is a filter; today's AuthorityBinding holds one artifact and branch.
+- **Depends on:** [T1](#t1) — agents list and kill terminals over MCP (DL-429 item 5); which ones they may see or kill is a reach question.
+- **Shapes:** [F5](#f5), [I4](#i4), [K9](#k9), [B3](#b3), [U7](#u7), [A7](#a7)
 
 <a id="l4"></a>
 ### L4 · Does a parent project reach its children?
@@ -2009,7 +2063,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** how deep sub-projects may nest is not ruled (DL-403 item 11 wants them; nothing defines them).
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 3, Rust lane A: whether a parent project's orchestrator reaches its sub-projects' cards.
-- **Shapes:** none
+- **Shapes:** [L3](#l3)
 
 <a id="l5"></a>
 ### L5 · An agent's level, and who approves it (board Q24 points 2-5, plus one)
@@ -2089,7 +2143,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - 2b and 3b are declined, so they leave "Rulings this file asks you to change".
 - **Still open:** point 5, who approves a new orchestrator. **Needs you.**
 - **Unblocks:** Wave 3, Rust lane A: who sets an agent's level, and who approves a new orchestrator.
-- **Shapes:** [K9](#k9)
+- **Depends on:** [L2](#l2) — ruled 3a (siblings go through the level above) needs a level above both: main under L2 a, a project root under L2 b.
+- **Depends on:** [I7](#i7) — I7 b changes this box: 1a needs I7's folder lookup, and 5a's outside-Hylla half goes away under I7 b.
+- **Shapes:** [K9](#k9), [I4](#i4), [B2](#b2), [T11](#t11)
 
 ---
 
@@ -2147,7 +2203,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** how a name history looks on screen is not designed.
 - **Card:** `8b5adad3`, `d53ad635`.
 - **Unblocks:** Wave 2, the one data step: the people and agents tables; the name 'developer' leaves the code.
-- **Shapes:** [I2](#i2), [I8](#i8), [B8](#b8), [B18](#b18), [T7](#t7)
+- **Shapes:** [I2](#i2), [I8](#i8), [B8](#b8), [B18](#b18), [T7](#t7), [U1](#u1), [B21](#b21)
 
 <a id="i2"></a>
 ### I2 · What one agent is (board Q24 point 7)
@@ -2194,7 +2250,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - Your concern, kept: "the question is if uuid is too heavy and id system for agents or if it is the right options. … But 10’s of thousands of agents could run through hylla in a month". DL-535 answers it with UUIDv7.
 - **Still open:** when a terminal agent's id is minted (1a vs 1b). 2a (each workflow step its own agent) is unchanged.
 - **Unblocks:** Wave 2, the one data step: when an agent gets its id, so a restart keeps it.
-- **Shapes:** [I3](#i3), [I4](#i4), [I8](#i8), [T7](#t7), [U6](#u6), [K9](#k9)
+- **Depends on:** [T1](#t1) — 1a ties the agent id to the terminal's session key, which T1's daemon list holds.
+- **Note:** option 1b needs [I7](#i7)'s terminal match. MCP serve already calls `start_live_run` (crates/hylla-mcp/src/lib.rs), so minting the id there would tie it to [U6](#u6)'s live run.
+- **Shapes:** [I3](#i3), [I4](#i4), [I8](#i8), [T7](#t7), [U6](#u6), [K9](#k9), [Q2](#q2), [I7](#i7)
 
 <a id="i3"></a>
 ### I3 · Names
@@ -2242,7 +2300,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** say yes to the default template, and what 'kind' is (or accept 'orch' for orchestrators).
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 2, the one data step: agents' default names, and when a name is free again.
-- **Shapes:** [I6](#i6), [T4](#t4)
+- **Note:** [I8](#i8) keeps 'orchestrator' as a lagom policy name and caller role while retiring it as an author; say whether 'orch' is a kind.
+- **Shapes:** [I6](#i6), [T4](#t4), [I4](#i4)
 
 <a id="i4"></a>
 ### I4 · `@` mentions (board Q24 point 6)
@@ -2300,7 +2359,14 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - Also ruled: a message goes only to the recipients picked or typed as @name, each resolved to its UUID when sent; agents type @name or set the recipient field; Respond / Respond all stay (DL-619 item 1, amending DL-534 item 6 and DL-554 item 2). Names map to UUIDs (DL-414, DL-438); people use the username they chose (DL-616 item 3).
 - **Still open:** question 3, whom an agent may @. **Needs you.**
 - **Unblocks:** Wave 3, Rust lane B: @ mentions with receipts, after the channel test.
-- **Shapes:** [S3](#s3)
+- **Depends on:** [L5](#l5) — 3a rests on ruled L5 2a and 3a (DL-534 item 7); L5 point 1 (you or the orchestrator above sets the level) defines 'one level up'.
+- **Depends on:** [B8](#b8) — several recipients per send (DL-619 item 1): the mention record holds many recipients, each with its own receipt.
+- **Depends on:** [I5](#i5) — if the spike works, mentions reach headless agents too; if it fails, mentions reach terminal agents only.
+- **Depends on:** [I8](#i8) — I8 retires the shared --board-channel author; 1a has each agent's channel watch its own id. One BoardChannel change, designed together.
+- **Depends on:** [I3](#i3) — when a name is freed (b1 or b2) decides whether 'the next agent of that name' exists to forward to (DL-534 item 7).
+- **Depends on:** [B1](#b1) — each agent's channel must watch mentions across many board files; Board::read in board_channel.rs is one of the unscoped reads.
+- **Depends on:** DL-582 item 4 — a mention is a thread entry that notifies whoever it names; that points Q1 to 1a.
+- **Shapes:** [S3](#s3), [B22](#b22), [B20](#b20)
 
 <a id="i5"></a>
 ### I5 · Mentions to headless agents
@@ -2331,7 +2397,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** no plan exists for a failed test; you would rule then.
 - **Card:** `0c9b28da`.
 - **Unblocks:** Wave 3, Rust lane B: @ mentions that reach agents running without a terminal.
-- **Shapes:** none
+- **Shapes:** [I4](#i4), [O6](#o6)
 
 <a id="i6"></a>
 ### I6 · Seeing the target before Send
@@ -2370,6 +2436,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** nothing. 'ok' accepts a + 2a; pick 2b if you want other projects' agents in the picker.
 - **Card:** `4233791c`.
 - **Unblocks:** Wave 3, front end: the Send guard (Send names the agent and the project).
+- **Depends on:** [B8](#b8) — B8 is ruled: several recipients, picked or typed as @name and resolved anywhere (DL-534 item 6, DL-619 item 1). A one-target label and a project-filtered picker no longer fit; a typed @name skips 2a's 'switch first'.
+- **Depends on:** [S7](#s7) — option a needs the project colour marker.
+- **Depends on:** [S1](#s1) — 2a has you switch the device to the other project.
 - **Shapes:** none
 
 <a id="i7"></a>
@@ -2405,7 +2474,13 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** no plan if the launch-option test (--mcp-config) fails.
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 3, Rust lane A: each terminal locked to its project, after the `--mcp-config` test.
-- **Shapes:** [L3](#l3)
+- **Depends on:** [T5](#t5) — I7 a locks each Hylla terminal to its project, which is T5's answer (folder, then the active project); outside agents need an exact match. Say whether Hylla terminals keep T5's fallback.
+- **Depends on:** [P3](#p3) — nested sub-projects (P3 c) make one folder match two project roots, which I7 a refuses.
+- **Depends on:** [K8](#k8) — I7 a mints a lock when a terminal opens; under K8 d valv starts that terminal, so both act at one spawn point.
+- **Depends on:** [I2](#i2) — the lock holds the agent's id; I2's open point (id minted at terminal open, 1a, or at first MCP connect, 1b) decides when the lock can be minted.
+- **Depends on:** DL-534 item 7 (L5 point 1, ruled) — you or the orchestrator above sets an agent's level, so the lock needs an assign path, not only the folder.
+- **Depends on:** DL-438 item 2 — one orchestrator per branch: a lane worktree (lanes/wt-ka) is another folder of the same project; say how it matches.
+- **Shapes:** [L3](#l3), [L5](#l5)
 
 <a id="i8"></a>
 ### I8 · Retire the author word `orchestrator`
@@ -2439,7 +2514,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Whether the permission set named 'orchestrator' (lagom policy name) and the code's caller kind (BoardCaller::Orchestrator) should also be renamed is not asked anywhere.
 - **Card:** `d53ad635`.
 - **Unblocks:** Wave 2, the one data step: the shared author 'orchestrator' goes; each orchestrator asks under its own id.
-- **Shapes:** none
+- **Shapes:** [I4](#i4), [B22](#b22)
 
 ---
 
@@ -2508,7 +2583,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Not measured: whether opening one file per project makes the bell and search too slow.
 - **Card:** `8b5adad3`, `d53ad635`.
 - **Unblocks:** Wave 2, the one data step: one board file per project, then the one hand-run change to your cards.
-- **Shapes:** [L4](#l4), [B2](#b2), [B3](#b3), [B10](#b10), [B16](#b16), [S3](#s3)
+- **Depends on:** DL-614 item 1 — bell notices are kept in work.db beside the board; with one file per project, say which file holds them (and B18's outbox).
+- **Shapes:** [L4](#l4), [B2](#b2), [B3](#b3), [B10](#b10), [B16](#b16), [S3](#s3), [L3](#l3), [B15](#b15), [A1](#a1), [I4](#i4)
 
 <a id="b2"></a>
 ### B2 · The board's branch
@@ -2545,7 +2621,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Not measured: how often cards really move between branches. If rarely, a becomes more attractive.
 - **Card:** none (new).
 - **Unblocks:** Wave 2, the one data step: a branch field on each card of main's board.
-- **Shapes:** [B11](#b11)
+- **Depends on:** [L5](#l5) — ruled L5 point 3 ('sibling branches' boards are hidden', DL-534 item 7) means, under b, the branch filter on one board.
+- **Shapes:** [B11](#b11), [B10](#b10)
 
 <a id="b3"></a>
 ### B3 · BLOCKED BY
@@ -2617,6 +2694,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Nothing. c and d are new: no designer argued them, so check that c1 and d2 match what you meant in DL-469.
 - **Card:** `d0926-owed-work-graph-view-with-blocker-navigation`.
 - **Unblocks:** Wave 2, the one data step: the blocked-by rules. Wave 3 then shows blockers and names a refused move.
+- **Depends on:** [F5](#f5) — a1 walks waits across boards in Wave 2; that is the walker's cross-file hop, which F5 puts in Wave 3 with B12.
+- **Depends on:** [L3](#l3) — a1 refuses when a board on the path cannot be read, and rule 3 shows 'an item outside your reach'; both need the reach check L3 builds in Wave 3.
+- **Note:** under [B10](#b10) 1a, walking a group card's children (c1) is redundant; under 1b it is required. A moved blocker leaves a moved-to link ([B16](#b16), [F3](#f3)) the move-time check must follow.
 - **Shapes:** [B10](#b10), [B13](#b13)
 
 <a id="b4"></a>
@@ -2676,7 +2756,10 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** not proven: whether any reader walks board links by the broad label. Code readers do; none found reads work.db.
 - **Card:** `251f7ce2`.
 - **Unblocks:** Wave 2, the one data step: board links in their own family; links to functions if the F7 test passes.
-- **Shapes:** [B5](#b5), [B6](#b6), [B12](#b12), [B13](#b13), [Q4](#q4)
+- **Note:** [T7](#t7) 1a retires step_of in Wave 7; that is its own data step (DL-445 item 4: each schema change ships with one).
+- **Depends on:** [F3](#f3) — rule 1 refuses a target that does not exist; F3 has a 'not ingested' state and F2 c links not-ingested papers by URL. Say whether those count as existing.
+- **Note:** [B6](#b6) b would make this storage accept targets that do not exist yet; answer B4 and B6 together.
+- **Shapes:** [B5](#b5), [B6](#b6), [B12](#b12), [B13](#b13), [Q4](#q4), [P5](#p5)
 
 <a id="b5"></a>
 ### B5 · DEPENDS ON's name
@@ -2830,7 +2913,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - A card that only informs is labelled "note" or "attention", never "question".
   - Today's cards use QUESTION: / NOTE: / ATTENTION:. Record the Q:/N:/C: form as a ruling, or keep today's words? **Needs you.**
 - **Unblocks:** Wave 2, the one data step: card kinds and fields for all projects. A project's own `.hylla/` changes come in Wave 5.
-- **Shapes:** [B14](#b14), [B18](#b18), [Q4](#q4), [B19](#b19)
+- **Depends on:** [P7](#p7) — DL-491 item 4: your local settings win, so a project's imported kinds never override your global ones.
+- **Shapes:** [B14](#b14), [B18](#b18), [Q4](#q4), [B19](#b19), [B13](#b13), [B20](#b20), [B21](#b21), [U3](#u3)
 
 <a id="b8"></a>
 ### B8 · What you can send (board Q22 a-c)
@@ -2886,7 +2970,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - An open card shows what it holds: its last comment, or Details if it has none (DL-613).
 - **Open point:** card 28bf1880 item 2 proposes moving `work.answer` rows to `work.comment` rows (Rec a). The orchestrator read DL-546 item 2 as answering it; you have not answered 2a. Today `WorkNodeKind::Answer` still exists ([lib.rs](crates/hylla-work/src/lib.rs)). Either way, a comment that answers must still close its question (c1). How is it marked?
 - **Unblocks:** Wave 3, front end: your card actions: send to picked or @name recipients (DL-619 item 1), private drafts, an answer closes a question.
-- **Shapes:** [B9](#b9)
+- **Depends on:** DL-625 item 2 — when a card opens, an open question or your unsent draft stays open, never folded.
+- **Shapes:** [B9](#b9), [I6](#i6), [I4](#i4)
 
 <a id="b9"></a>
 ### B9 · Half-typed card text across devices (board Q22 d)
@@ -2919,6 +3004,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - This replaces this box's Rec b (drafts kept per device).
   - Backlog card 15ba2208 (shared typed text for all communication) stays as the wider pre-release research.
 - **Unblocks:** Wave 6: typed card text shared across devices, last keystroke wins.
+- **Depends on:** DL-625 item 2 — when a card opens, an open question or your unsent draft stays open, never folded.
 - **Shapes:** none
 
 <a id="b10"></a>
@@ -2970,7 +3056,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** Not measured: whether the reverse lookup across project files is fast enough.
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 3, front end: the card rules (a parent cannot finish with a child open; a refused move is named).
-- **Shapes:** none
+- **Depends on:** [B2](#b2) — under B2 b a branch move is only a field; moving to another branch is yours alone, so that field write is guarded.
+- **Shapes:** [B16](#b16), [B18](#b18), [B13](#b13)
 
 <a id="b11"></a>
 ### B11 · The board view
@@ -3023,7 +3110,10 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Tillsyn:** a "path: project -> …" line (Tillsyn D7).
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 3, front end: the board view: one project at a time, the path line, branch buttons.
-- **Shapes:** none
+- **Depends on:** [S1](#s1) — 'one project at a time' is S1's per-device active project.
+- **Depends on:** [L1](#l1) — L1 side question 3 recommends the path line 'hylla › work/ka › fix paste'; it gains a sub-project step only under L1 c.
+- **Depends on:** DL-625 item 2 — when a card opens, an open question or your unsent draft stays open, never folded.
+- **Shapes:** [B20](#b20), [B21](#b21), [B22](#b22)
 
 <a id="b12"></a>
 ### B12 · The board graph view, and one step into code
@@ -3097,6 +3187,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Ruled (DL-617, extending DL-494 item 1):** the prototype's Code tab shows a fresh structural ingest of Hylla, and always the most recent one (your words, cards 6e500426 and 398c3714). The ingest runs in a scratch data dir.
 - **Card:** `d0926-owed-work-graph-view-with-blocker-navigation`.
 - **Unblocks:** Wave 3, the release point: the board graph view, with one tap from a card into code.
+- **Depends on:** [S4](#s4) — 'one tap opens the real thing' follows S4 when the target is in another project: switch that device, open in place, one Back.
 - **Shapes:** none
 
 <a id="b13"></a>
@@ -3143,12 +3234,17 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** DL-336 item 5 says the records of the old cascade tool (the retired planning tool) become board rows once Hylla runs on itself. Whether that also covers the decisions log is not said: that is question 2.
 - **Card:** `251f7ce2`.
 - **Unblocks:** Wave 5: the decision chain at file level.
+- **Depends on:** [B7](#b7) — the chain starts at a card of kind 'decision'; whether that kind ships is B7's open list (DL-534 item 6).
+- **Depends on:** [F9](#f9) — walk item 3 ('the code that depends on those nodes', DL-348 item 3) is F9's consumer finding; F9's reach sets this chain's totals.
+- **Depends on:** [B10](#b10) — under B10 1a Hylla adds a wait from a parent to each child; the walk lists children and waits, so a child could show twice.
+- **Depends on:** [T7](#t7) — a decision shows its 'total work' (DL-466 item 7); under T7 1a a card links to its audit run, which holds cost and tokens.
+- **Depends on:** DL-618 — PLANNING.md is temporary; each item becomes a board card once nothing blocks it, which bears on Q2 and 1a.
 - **Shapes:** none
 
 <a id="b14"></a>
 ### B14 · Board embeddings
 
-- **In short:** What is asked: one point, on card 0ed8797b item 8: may your override publish an ingest without embeddings? The rest is ruled (DL-623 item 4): what happens when an embed fails.
+- **In short:** What is asked: nothing; it is all ruled. DL-623 item 4: what happens when an embed fails. DL-625 item 4: your override may publish a limited ingest, declared and loud.
   - **Your ruling (relayed by orch, 2026-10-12):**
     - An embed fails loudly at ingest or embedding time, when it happens.
     - A search never refuses. It falls back to keyword plus whatever embeddings did succeed.
@@ -3188,10 +3284,13 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - Reuse one of Hylla's two existing embedding engines; never build a third.
 - **Missing to decide:**
   - where you override a failed ingest, and how the warning reads on each surface (MCP, app, phone);
-  - **open, asked on card 0ed8797b item 8:** may your override publish an ingest without embeddings? That would amend DL-161 and HYLLA §1's "an ingest with eligible content never publishes vector-less". Orch's Rec there: yes, as a declared, loud choice; the ingest publishes labelled as limited, and every search on it says so. DL-623 item 4 leaves this open.
+  - **Ruled (DL-625 item 4, card 0ed8797b "A"):** your override may publish an ingest without full embeddings, as a declared, loud choice. It is labelled limited and every search on it says so. This amends DL-161 and HYLLA §1's "an ingest with eligible content never publishes vector-less" for this override only.
 - **Card:** `251f7ce2`.
 - **Unblocks:** Wave 3, Rust lane A: embeddings offered in the tutorial, off by default; while on, embed at search; a failed embed is loud, and a search falls back and warns.
-- **Shapes:** [B15](#b15)
+- **Depends on:** [K5](#k5) — valv redacts personal data from every outgoing model call, embeddings included, and fails loud on a look-alike key (DL-624 item 5): card text is embedded redacted, and a look-alike is a new embed failure.
+- **Depends on:** [K3](#k3) — if only the app holds valv, hylla serve and CLI embeddings fail while the app is closed; name that failure source.
+- **Depends on:** DL-625 item 4 — ruled: your override may publish an ingest without full embeddings, declared and loud; it is labelled limited and every search on it says so (amends DL-161).
+- **Shapes:** [B15](#b15), [U7](#u7), [S3](#s3)
 
 <a id="b15"></a>
 ### B15 · Board search
@@ -3227,7 +3326,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Ruled since (DL-560):** prefix on the last word, meaning above the model's threshold, one shared ranking with the corpus, instant filter plus deeper matches.
 - **Card:** 889e94d3.
 - **Unblocks:** Wave 4: one board search call, MCP and app.
-- **Shapes:** none
+- **Depends on:** [B1](#b1) — with one file per project, a cross-project board search spans files and may never mix raw scores (RM10 d).
+- **Shapes:** [S5](#s5), [U7](#u7)
 
 <a id="b16"></a>
 ### B16 · Move to project
@@ -3267,7 +3367,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** not proven: nobody has run the crash test.
 - **Card:** `8b5adad3` (earlier draft's B7).
 - **Unblocks:** Wave 2, the one data step: the moved-to link, so moving a card to another project leaves exactly one card.
-- **Shapes:** none
+- **Depends on:** [B10](#b10) — B10's agreed rule: moving a card to another project is yours alone; the move needs that actor rule.
+- **Shapes:** [P10](#p10)
 
 <a id="b17"></a>
 ### B17 · The fold (clash C4)
@@ -3511,6 +3612,10 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Your answer so far:** your words, 2026-10-06: "a config option, for card items to be created as "issues" and then have them link a gh repo issues and both card and gh issue gets kept in sync … but gh NEEDS to actually be closed, like if it is connected to a pr for the hylla board card to close. it starts the "connect" to other things in board like jira, but gh is the most logical and easiest start... it requires planning and discussion".
 - **Card:** none (new; your idea in chat, 2026-10-06).
 - **Unblocks:** No build wave yet: a written design for linking a card to a GitHub issue, the first outside tracker; Jira later reuses it.
+- **Depends on:** [B10](#b10) — q5a adds a second gate that can refuse a move (the issue is still open); B10's case rests on one link kind holding a card back.
+- **Depends on:** [D1](#d1) — the 07:00 watch opens GitHub issues that a session turns into cards, a hand-made version of this sync; one GitHub reader could serve both [inferred].
+- **Depends on:** [K5](#k5) — card text synced to GitHub leaves through valv, so personal data is redacted by default (DL-624 item 5).
+- **Depends on:** DL-622 item 1, DL-624 item 2 — valv is the only key holder and a call using a held secret passes through it; recheck q3b (env or Keychain) and q3a (gh's own credential store) against that.
 - **Shapes:** none
 
 <a id="b19"></a>
@@ -3537,7 +3642,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** the probes' results (DL-585): whether iOS's native markup can be reached from the Tauri app. Card text cannot be edited yet (card "Board: let the orchestrator (and you) edit a card's title and text").
 - **Card:** the board card "Q: Marking up images and text (DL-571)".
 - **Unblocks:** the markup lane; the applet markup tools; comments on any part of a card.
-- **Shapes:** none
+- **Depends on:** [A5](#a5) — A5 part 3 narrows the asset protocol; files opened from a card full screen load through it (MediaView's convertFileSrc).
+- **Shapes:** [A6](#a6)
 
 <a id="b20"></a>
 ### B20 · Notifications carry different weights
@@ -3548,7 +3654,11 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Rests on:** DL-582 (each thread entry carries its kind, label and notify flag); the board view ([B11](#b11)).
 - **Rec:** keep equal weight briefly; plan it with DL-582 and the board view.
 - **Unblocks:** notices that say what they are, set per kind and per board
-- **Shapes:** none
+- **Depends on:** [B7](#b7) — weights per kind need B7's kind list and its alert heading text per kind.
+- **Depends on:** [B11](#b11) — this box rests on the board view (B11).
+- **Depends on:** [I4](#i4) — 're-notified for a question already answered' comes from the channel's at-least-once delivery and receipts.
+- **Depends on:** [K5](#k5) — a valv warning is a new notice kind; K5 leaves 'how loud on each surface' open.
+- **Shapes:** [S3](#s3)
 
 <a id="b21"></a>
 ### B21 · Communication cards vs execution cards (DL-584)
@@ -3559,6 +3669,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Ruled:** DL-584 (how Hylla offers this to users is planned in this file and the prototype, item 5).
 - **Rests on:** DL-582 (entry kinds, labels, notify); the board view ([B11](#b11)).
 - **Unblocks:** Hylla's shipped defaults and tutorial for splitting a stream of thought into cards
+- **Depends on:** [B11](#b11) — this box rests on the board view (B11).
+- **Depends on:** [I1](#i1) — each piece is kept with its author and id (DL-584 item 2): I1's author model.
+- **Depends on:** [B7](#b7) — communication versus execution cards (DL-584) is a split by card kind, beside the Q:/N:/C: prefixes.
 - **Shapes:** none
 
 <a id="b22"></a>
@@ -3570,6 +3683,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - Until the board is planned, the orchestrator moves answered cards by hand (DL-561).
 - **Rests on:** the board view ([B11](#b11)); the board control rulings (DL-574); columns are yours (DL-568).
 - **Unblocks:** answered cards that reach an agent without the orchestrator moving them
+- **Depends on:** [I4](#i4) — DL-534 item 7 already rules the dead-agent case: refuse, keep the text, offer to forward to the orchestrator or the next agent of that name; a restart keeps the id (DL-535 item 1).
+- **Depends on:** [B11](#b11) — this box rests on the board view (B11).
+- **Depends on:** [I8](#i8) — the 'right agent' is the one that asked, which works once each orchestrator asks under its own id.
 - **Shapes:** none
 
 ---
@@ -3804,7 +3920,13 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Missing to decide:** nobody measured how big the log grows. Nobody tried giving the storage port a real delete. Not proven the walker can read option c's view.
 - **Card:** none (new).
 - **Unblocks:** Wave 7: the per-project audit log as a graph.
-- **Shapes:** [U4](#u4), [U5](#u5), [U7](#u7), [T7](#t7), [K6](#k6), [K7](#k7)
+- **Depends on:** [P13](#p13) — the routing channel (DL-623 item 2) decides where model calls went, the serving provider, and the model asked for and served.
+- **Depends on:** [P11](#p11) — P11 d and question 6 log which agent got which key name, and from what source; rule 1 has no field for it.
+- **Depends on:** [I1](#i1) — rule 1 records the agent's id and its name at the time: I1's author model.
+- **Depends on:** [T11](#t11) — 'every Allow or Deny is audited' needs a record kind rule 1 does not have.
+- **Depends on:** DL-169 — a secret never reaches a log line; say whether tool arguments and error text are scanned before they are stored.
+- **Note:** rule 1 has no field for which Claude account or profile a run used ([P12](#p12)).
+- **Shapes:** [U4](#u4), [U5](#u5), [U7](#u7), [T7](#t7), [K6](#k6), [K7](#k7), [A3](#a3)
 
 <a id="u2"></a>
 ### U2 · The corpus: one shared, or one per project
@@ -3844,7 +3966,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Missing to decide:** no cost estimate for b. No design for a library two projects share under b. No reviewer recorded a view on the corpus half.
 - **Card:** `8b5adad3` (earlier draft's B2), `d53ad635`.
 - **Unblocks:** Wave 2, the one data step: one shared corpus, or one per project, when the projects table lands.
-- **Shapes:** none
+- **Shapes:** [L3](#l3), [A2](#a2), [F8](#f8)
 
 <a id="u3"></a>
 ### U3 · No judge built into audit
@@ -3903,7 +4025,8 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Missing to decide:** nothing says what happens to the reports already stored in the workflow_audits table. Not settled whether HYLLA §1's shipped 'judge' is this log judge.
 - **Card:** `35a6123d` (board Q29 item 4).
 - **Unblocks:** Wave 3: the audit engine stops judging every run. Wave 7: the audit log, with or without an example judging definition.
-- **Shapes:** [O2](#o2)
+- **Depends on:** [B7](#b7) — 1a's example judge writes 'finding' cards; whether a 'finding' kind ships is B7's list.
+- **Shapes:** [O2](#o2), [F10](#f10)
 
 <a id="u4"></a>
 ### U4 · The workflow event log
@@ -3974,7 +4097,9 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - Retention reaches only audit.db. A hosted service keeps its own records: OpenRouter keeps call metadata, and no prompts unless you opt in (its privacy docs, checked 2026-10-11). Say so where retention is set.
 - **Card:** none.
 - **Unblocks:** Wave 7: what a link to a cleaned-out run shows.
-- **Shapes:** none
+- **Depends on:** [T7](#t7) — the tombstone is about a card's link to its run; under T7 1b the board keeps its own run, and nothing says what it shows after a prune.
+- **Depends on:** DL-480 item 3 — direct-route bodies compact to counts after 7 days and delete after 30, cleanup only after app approval; this rule must match it.
+- **Shapes:** [T12](#t12)
 
 <a id="u6"></a>
 ### U6 · Interactive agents in the log
@@ -4008,7 +4133,8 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Missing to decide:** No storage figure, and no privacy view. Only Hylla's own tool calls are seen for an interactive agent; its file edits and shell commands are not. That is inferred from where live tool calls are recorded, not tested.
 - **Card:** none (raised in [whole-terminal](.hylla/evidence/2026-10-02-planning/whole-terminal.md) §4.4).
 - **Unblocks:** Wave 7: agents you start yourself are logged as live runs.
-- **Shapes:** [K7](#k7)
+- **Depends on:** DL-624 items 4 and 6 — your own terminals are sandboxed and all traffic passes valv, so an interactive agent's model calls can be captured too ([K7](#k7) a).
+- **Shapes:** [K7](#k7), [T7](#t7)
 
 <a id="u7"></a>
 ### U7 · How your workflows search the log
@@ -4056,6 +4182,10 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Missing to decide:** no cost for b or c. No Rec on cross-project search.
 - **Card:** none (new).
 - **Unblocks:** Wave 7: searching the audit log by named fields and by words.
+- **Depends on:** [B14](#b14) — B14 is ruled: a failed embed fails loud at ingest, search falls back and warns (DL-623 item 4); a declared limited ingest is allowed (DL-625 item 4). 1c must say the same.
+- **Depends on:** [L3](#l3) — cross-project audit search (2b) needs a reach rule for audit (DL-438); L3 is where reach is enforced.
+- **Depends on:** [B15](#b15) — B15 rules one search call and one ranking; say whether audit search joins it or is its own tool.
+- **Depends on:** [S6](#s6) — the cross-project question is asked three times: S6 w-yes, U7 question 2, B15 (DL-423 item 6); answer it once.
 - **Shapes:** none
 
 ---
@@ -4063,7 +4193,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 <a id="sec-k"></a>
 ## K · Keys, egress and capture (valv)
 
-- **In short:** What is asked: context: what valv is, what it guards, and the three points still open. Most of it is ruled (DL-621, DL-622, DL-624).
+- **In short:** What is asked: context: what valv is and what it guards. It is ruled (DL-621, DL-622, DL-624, DL-626); one walkthrough item is left.
   - **What valv is (ruled):**
     - A vault for your secrets, inside Hylla. Not a router, not a network gate, not a second "auto mode" (DL-621 item 2, DL-624 item 4).
     - A crate in Hylla's process. Its own repository exists only so others can use and harden it. A separate process comes only if evidence after MVP warrants it (DL-622 item 2, DL-624 item 1). Mac only (DL-553 item 2).
@@ -4075,8 +4205,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - Routing (addresses, models, pickers, the ChatGPT sign-in route) is Hylla's own, not valv's: [P13](#p13) (DL-621 item 2, DL-623 item 2).
   - **What valv guards at MVP (ruled, DL-624 items 4-6):**
     - Only the secrets it holds. It redacts them from outgoing calls and stops agents reading them (DL-624 item 4).
-    - Its sandbox also stops actions that could harm your system. Source: card 003ef3d1 item 7, your answer 7. DL-624 does not say this.
-    - **For orch (a clash, not a question):** DL-624 item 4 and its "Broken if" leave out the system-harm clause. "Broken if: valv blocks a network call or tool that reaches no held secret" forbids it. The DL or this plan must change. [K8](#k8) and [K10](#k10) follow the card until then.
+    - Its sandbox also stops tool calls that could harm your system (DL-624 item 4).
     - Agents keep the internet, search and their tools.
     - It sees all traffic, so it gives Hylla what Hylla needs to audit agents.
     - Known keys and your personal data are redacted by default. The call still goes, and you get a loud warning.
@@ -4088,10 +4217,12 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - Many stored keys may map to one name a project expects, e.g. three OpenRouter keys, each able to become `OPENROUTER_API_KEY`. A mapping changes only when you see it and approve it.
     - Agents see only a key's name and description, never its value.
     - You may export a key. Valv refuses first, with an error and a warning; then you decide.
-  - **Still open, on card "Q: valv — 3 last yeses" (e5735f9e):**
-    - 1: the phone may add keys, with Face ID. This amends DL-349 item 4 ([K11](#k11)).
-    - 2: to see a redacted value, you tap Touch ID in Hylla's own window. Until Hylla is signed, your passphrase does it. Each reveal is logged ([K8](#k8)).
-    - 3 (item 14 of card 003ef3d1): valv catches each model call; Hylla stores it ([K7](#k7)).
+  - **The phone, the reveal and the record (ruled, DL-626, card e5735f9e):**
+    - The phone can do everything "Valv (Vault)" allows on the Mac, including making a new key after a leak. It needs Face ID plus your Hylla identity. Securing the phone is your job, as for a banking app; the docs say so. This narrows DL-349 item 4: that rule covers the hidden API-key chat only ([K11](#k11); DL-626 item 1).
+    - To see a redacted value takes biometrics: Touch ID on the Mac, Face ID on iPhone and iPad, in Hylla's own window. There is no typed "sudo" key. Your passphrase stands in only until Hylla is signed ([K8](#k8); DL-626 item 2).
+    - MVP supports devices with biometrics only (DL-626 item 2).
+    - Known weakness: an AI that controls your computer. The docs state it, and CONTRIBUTING asks for help to harden it (DL-626 item 2).
+    - Valv captures each model call; Hylla stores it, one record per call in Hylla's audit ([K7](#k7); DL-626 item 3).
   - **For the walkthrough (one item):** a local certificate authority (CA) for non-model HTTPS. Valv needs it to redact personal data in those bodies, and to keep Remote Control working beside valv ([K8](#k8)).
   - Its job: agents USE secrets without SEEING them. Only you read, see or edit a secret (DL-553 item 3).
   - **The chain:** agent → Hylla's routing ([P13](#p13)) → valv (redact, release the key, capture) → provider or hosted router.
@@ -4125,7 +4256,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - the trust prompt before ingest or opening a file (DL-420, DL-428).
   - **MVP:** Claude Code only, proven (DL-417). All of valv is MVP (DL-621 item 1).
     - Scoped keys (RM34) split in two (orch's split of the old valv card's item 6): **6a**, binding a key per project, level, space, agent or applet; **6b**, short-lived per-task keys, after MVP (DL-624 item 7).
-    - **6a as MVP is inferred, not ruled.** DL-624 item 3 rules the mappings; item 8 makes valv MVP. No DL moves RM34 to MVP, and only you move a ruled requirement's scope (DL-348 item 11). Orch records it or asks you ([K1](#k1)).
+    - **6a is MVP, ruled (DL-624 item 3).** Your answer 5 on card 003ef3d1, to "Yes, at launch": "each project, level, space, or agent, or applet, gets its own set of keys. Those can be simple pointers to the global valv…" ([K1](#k1)). Only 6b, short-lived minted keys, stays later (DL-624 item 7).
   - Your two guides shape K2, K3, K5, K8 and K10. Both are in `.hylla/attachments/`:
     - the OpenRouter guide (with OpenCodex): "OpenRouter Claude Code Guide.md";
     - the OrcaRouter guide (security): "OrcaRouter Security and Privacy Guide.md".
@@ -4142,7 +4273,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - **Not chosen (DL-624):** "deny server-side tools" (valv's round 3, request shape).
   - **Not chosen (DL-624):** "agent network = model API only" (the old K8 Rec and the old valv card's item 7).
 - **Valv's round-3 design (proposed by valv's research, 2026-10-12; not ruled; read with the lines above):**
-  - The sandbox is the wall. The scan is a tripwire. Since DL-624, the wall guards held secrets, not the network. It also guards your system per card 003ef3d1 item 7 (see "For orch" above).
+  - The sandbox is the wall. The scan is a tripwire. Since DL-624, the wall guards held secrets, not the network. It also stops tool calls that could harm your system (DL-624 item 4).
   - Round 3's network line (the model route only, no tunnel, no local CA) is not chosen (DL-624 item 4).
     - Shipped agents run no builds: they have no shell (`--tools ""` in [deny_sets.json](crates/hylla-settings/seed/deny_sets.json)).
   - **Request shape:** the model route takes POST `/v1/messages` (and `count_tokens`), matched by path.
@@ -4170,8 +4301,8 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - Valv's round-3 judge wanted a separate broker process. Settled: a crate in Hylla's process; a separate process only if evidence after MVP warrants it (DL-624 item 1). Red-team test (a) checks a same-user agent cannot reach the key ([K10](#k10)).
   - Valv's round-3 judge proposed cuts to valv's MVP. DL-621 item 1 rules all of valv is MVP; DL-624 sets what valv is and isn't.
 - **Asked on the board:**
-  - card 003ef3d1 ("Valv in plain words: your 14 answers"): answered; 11 ruled, 3 open.
-  - card "Q: valv — 3 last yeses" (e5735f9e): the 3 open points, waiting on you.
+  - card 003ef3d1 ("Valv in plain words: your 14 answers"): answered; 11 ruled in DL-624, the last 3 in DL-626.
+  - card "Q: valv — 3 last yeses" (e5735f9e): answered (DL-626).
   - card 'Q: VALV — all 14 decisions…' (98335ecd): replaced by 003ef3d1.
   - card 3b44acab, unlocking valv before Hylla is signed: answered on 003ef3d1 item 1 (a passphrase now; Touch ID later).
   - card fcdd8c97, sandboxing your own terminals: answered (DL-621 item 4, narrowed by DL-624 item 4; strict by default, DL-624 item 6).
@@ -4182,7 +4313,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - *mapping*: a pointer from a project, level, space, agent or applet to one stored key, under the name that place expects.
   - *redact*: replace a secret in an outgoing call with a blank; the call still goes.
   - *look-alike*: something shaped like a real key that valv does not hold. Declared test fakes are not look-alikes.
-  - *reveal*: the deliberate step to see a redacted value (open: a Touch ID tap).
+  - *reveal*: the deliberate step to see a redacted value: Touch ID or Face ID (DL-626 item 2).
   - *local CA*: a certificate authority on your Mac, so valv can read HTTPS bodies to hosts other than the model route.
   - *OpenRouter guide*: `.hylla/attachments/OpenRouter Claude Code Guide.md`.
   - *OrcaRouter guide*: `.hylla/attachments/OrcaRouter Security and Privacy Guide.md`.
@@ -4193,7 +4324,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - *guard / scan*: a fast local check of outgoing traffic for secrets and personal data.
   - *capture*: valv copies model traffic, strips secrets, and hands it to Hylla's audit.
   - *egress*: any network traffic leaving the agent. Open, but through valv (DL-624 item 4).
-  - *jail / sandbox*: an OS limit on what a process can reach. Your word: "really its a sandbox right?" Valv's sandbox stops reading held secrets (DL-624 item 4) and actions that could harm your system (card 003ef3d1 item 7).
+  - *jail / sandbox*: an OS limit on what a process can reach. Your word: "really its a sandbox right?" Valv's sandbox stops reading held secrets and actions that could harm your system (DL-624 item 4).
   - *gateway*: a third-party service between caller and provider that routes and often holds keys (OpenCodex, OrcaRouter). Not in the plan: routing is Hylla's own ([P13](#p13)).
   - *tripwire*: a check that catches a leak the wall missed, and alerts. It is not the wall.
   - *hosted hop*: any service off your Mac that sees the request (OpenRouter, a hosted router).
@@ -4209,8 +4340,8 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - **Your answer (card 03fc4e1a, 2026-10-12):** "hylla waits on valv … we want it all, and it is all mvp! … we need to discuss and decide what valv actually is, and isn't!"
   - **Since DL-624:** valv is MVP for the product; our own development of Hylla keeps today's setup until valv ships (item 8).
   - **Scoped keys (RM34), split (orch's split of the old valv card's item 6):**
-    - 6a, a key bound per project, level, space, agent or applet: MVP, **inferred**. Your answer 5 on card 003ef3d1 rules these mappings into valv (DL-624 item 3), and valv is MVP (DL-624 item 8). No DL moves RM34 itself.
-    - 6b, short-lived per-task keys: after MVP (DL-624 item 7).
+    - 6a, a key bound per project, level, space, agent or applet: MVP, **ruled** (DL-624 item 3). Your answer 5 on card 003ef3d1, to "Yes, at launch": "each project, level, space, or agent, or applet, gets its own set of keys. Those can be simple pointers to the global valv…"
+    - 6b, short-lived minted per-task keys: after MVP (DL-624 item 7). Only these stay later.
   - The text below was written before your answer. It stays for the record.
   - Valv has six parts. Hylla could ship with none, some, or all.
   - At MVP the exposure is narrow: no model key sits in a shipped agent's environment (see "Today's exposure" above).
@@ -4226,8 +4357,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - All of valv is MVP; Hylla's MVP waits on it; what valv is and isn't is decided first, in the walkthrough (DL-621 items 1 and 5).
   - Valv is a crate only for MVP; Mac only (DL-553 item 2).
   - Hylla uses all of valv through its settings (DL-553 item 4).
-  - Scoped credentials were roadmap (RM34, dev-ruled 2026-09-07). Your answer 5 (DL-624 item 3) puts the per-project and per-agent binding into valv. Short-lived keys stay later (DL-624 item 7; 6b).
-  - That 6a is therefore MVP is inferred (DL-624 items 3 and 8), not ruled. Only you move RM34's scope (DL-348 item 11).
+  - Scoped credentials were roadmap (RM34, dev-ruled 2026-09-07). Your answer 5 (DL-624 item 3) moves the binding per project, level, space, agent or applet (6a) into MVP. Short-lived minted keys stay later (DL-624 item 7; 6b).
   - Valv is MVP for the product; our dev keeps today's setup until valv ships (DL-624 item 8).
   - Only you move a ruled requirement's scope (DL-348 item 11).
 - **Options:**
@@ -4246,12 +4376,12 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Debaters:** not debated yet.
 - **Rec: c, your answer.** All six parts at MVP; Hylla's MVP waits on valv; the walkthrough decides what valv is and isn't first.
   - *Why:* your words (DL-621 item 1). The planner's earlier Rec a is withdrawn.
-- **Answered since:** scoped keys (RM34). 6a, the binding: MVP, inferred from DL-624 items 3 and 8. 6b, short-lived keys: after MVP (DL-624 item 7).
-  - **For orch:** no DL moves RM34 to MVP. Record it with his yes, or ask him (DL-348 item 11). RM34 still sits in DEFERRED.md (the roadmap).
+- **Answered since:** scoped keys (RM34). 6a, the binding: MVP, ruled (DL-624 item 3, your answer 5). 6b, short-lived minted keys: after MVP (DL-624 item 7).
+  - **For orch:** RM34 still sits in DEFERRED.md as one roadmap item. Its 6a half is now MVP (DL-624 item 3); only 6b stays there.
 - **Missing to decide:** a written order. Valv's notes propose vault + gate → sandbox floor → broker for Claude → presence/length API → red-team test (valv's notes §2 item 13); not approved.
 - **Card:** 2173ecbb (Valv in Hylla: signing, one launcher, jail-deny for Hylla's sockets); 03fc4e1a (answered).
 - **Unblocks:** where valv sits in Hylla's build order.
-- **Shapes:** [K2](#k2), [K3](#k3), [K4](#k4), [K5](#k5), [K7](#k7), [K8](#k8), [K10](#k10)
+- **Shapes:** [K2](#k2), [K3](#k3), [K4](#k4), [K5](#k5), [K7](#k7), [K8](#k8), [K10](#k10), [P11](#p11)
 
 <a id="k2"></a>
 ### K2 · Where valv sits in the chain, and who holds provider keys
@@ -4302,7 +4432,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - Valv must forward `anthropic-beta`, `anthropic-version` and `cache_control` unchanged, and stream answers unbuffered (Anthropic's gateway guide).
 - **Card:** 2173ecbb; 40b98c4e (answered).
 - **Unblocks:** valv's release design (release point plus wrapper).
-- **Shapes:** [K3](#k3), [K4](#k4), [K6](#k6), [A7](#a7)
+- **Shapes:** [K3](#k3), [K4](#k4), [K6](#k6), [A7](#a7), [P12](#p12)
 
 <a id="k3"></a>
 ### K3 · Where valv's key holder runs, and as which user
@@ -4311,6 +4441,9 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - **Your answer (card b9800e33):** "A. valv is just a crate that we use as a dep for hylla. it is NOT a separate process!"
   - **Since DL-624 item 1:** valv has its own repository only so others can use and harden it. A separate process comes only if evidence after MVP warrants it. This settles the round-3 judge's separate broker.
   - **Unlocking (card 003ef3d1 item 1, ruled):** a passphrase in Hylla's secure box now. Touch ID on the Mac and Face ID on the phone later.
+  - **Reveal (ruled, DL-626 item 2):** to see a redacted value takes biometrics (Touch ID on Mac, Face ID on iPhone and iPad) in Hylla's own window. There is no typed "sudo" key. The passphrase stands in only until Hylla is signed.
+    - MVP supports devices with biometrics only.
+    - An AI that controls your computer is a known weakness. The docs state it, and CONTRIBUTING asks for help to harden it.
   - **Touch ID needs no App Store** (Apple TN3125, TN3137; the planner's check on card 003ef3d1):
     - a plain Touch ID check needs a Developer ID signed, notarized app;
     - keys locked in the Secure Enclave also need a Developer ID provisioning profile inside the app;
@@ -4359,7 +4492,8 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - which Hylla program holds valv: the app, the CLI and the MCP server are separate programs, and the Touch ID gate needs the signed app (valv's review). Inferred: the app holds the vault; the others ask it, or fail loud. For the orchestrator and valv.
 - **Card:** 2173ecbb; b9800e33 (answered).
 - **Unblocks:** how valv is packaged inside Hylla.app.
-- **Shapes:** [K10](#k10)
+- **Depends on:** [T1](#t1) — the session daemon owns every terminal and outlives the app; say whether it holds valv or asks the app (DL-622 item 2: never a separate valv process).
+- **Shapes:** [K10](#k10), [K5](#k5), [B14](#b14)
 
 <a id="k4"></a>
 ### K4 · How a key reaches the model call
@@ -4497,7 +4631,8 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - measured false-positive rates and scan time (valv aims "well under a millisecond"). None exist.
 - **Card:** none yet.
 - **Unblocks:** red-team test (c), a planted secret is redacted and you are warned.
-- **Shapes:** [K10](#k10), [T12](#t12)
+- **Depends on:** [K3](#k3) — option 2b is costed on valv running inside Hylla's process (K3 a); if test (a) moves valv out of process, 2b's cost changes.
+- **Shapes:** [K10](#k10), [T12](#t12), [B14](#b14), [B18](#b18), [B20](#b20)
 
 <a id="k6"></a>
 ### K6 · What capture reads: formats and direction
@@ -4543,7 +4678,8 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 <a id="k7"></a>
 ### K7 · Valv's capture and Hylla's API watcher
 
-- **In short:** What is asked: does valv's capture feed the API watcher Hylla is ruled to build, or replace it?
+- **In short:** What is asked: answered (a). Valv captures each model call; Hylla stores it, one record per call in Hylla's audit (DL-626 item 3).
+  - Broken if a model call has no audit record, or two (DL-626).
   - You ruled "The API-call watcher (the capture proxy) is built into Hylla" (DL-494 item 4). In that ruling the proxy IS the watcher.
   - Your words there: "The Matt pocock should be a hardcoded part of hylla itself."
   - "Broken if: ... the watcher lives only outside Hylla" (DL-494).
@@ -4553,13 +4689,13 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - Valv's review: capture is a by-product the app using valv can subscribe to.
   - Your words (card 03fc4e1a): logging for audit, "we want it all" (DL-621 item 1). You chose valv as a crate inside Hylla's process (DL-622 item 2), so capture runs inside Hylla.
   - **Since DL-624 item 4:** valv sees all traffic, so it gives the app that uses it what it needs to audit agents.
-  - **Open, asked on card "Q: valv — 3 last yeses" item 3** (item 14 of card 003ef3d1): valv catches each model call; Hylla stores it, one record per call in Hylla's audit. That is option a.
+  - **Ruled (DL-626 item 3, card e5735f9e; item 14 of card 003ef3d1):** valv captures each model call; Hylla stores it, one record per call in Hylla's audit. That is option a.
   - Request and response bodies on the direct route go into audit.db (DL-480 item 3). Not built (card 4ed80513).
 - **Words used:**
   - *API watcher*: Hylla's ruled tool that records every model call.
   - *strip*: remove secrets before anything is stored.
-- **Ruled:** DL-494 item 4, DL-495 item 5, DL-480 item 3, SPEC INV-213, INV-214.
-- **Options:**
+- **Ruled:** DL-626 item 3 (valv captures, Hylla stores, one record per call); DL-494 item 4, DL-495 item 5, DL-480 item 3, SPEC INV-213, INV-214.
+- **Options:** b and c are kept for the record; your answer is a.
   - **a** Valv captures and strips; Hylla's watcher stores, counts and customises.
     - *Means:* the valv crate, linked into Hylla, hands stripped traffic to Hylla's watcher code. The watcher writes audit.db.
     - *Costs:* one hand-off API between them.
@@ -4573,9 +4709,9 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - *Costs:* amends DL-494 item 4 and DL-495 item 5.
     - *Opens or blocks:* the least Hylla code; breaks your "part of hylla itself".
 - **Debaters:** not debated yet.
-- **Rec: a.** Valv catches and strips; Hylla's own watcher code stores, counts and searches what valv hands it.
-  - *Why:* it matches valv's "only strips, catches and routes", and keeps storage, counting and search in Hylla (DL-495 item 5). Whether it keeps DL-494 whole is your answer below.
-- **Needs you:** a yes on card "Q: valv — 3 last yeses" item 3 (valv catches, Hylla stores).
+- **Rec: a, your answer.** Valv catches and strips; Hylla's own watcher code stores, counts and searches what valv hands it.
+  - *Why:* your answer (DL-626 item 3). It matches valv's "only strips, catches and routes", and keeps storage, counting and search in Hylla (DL-495 item 5).
+- **Answered since:** DL-626 item 3 (card e5735f9e): valv captures, Hylla stores, one record per call.
   - Does a crate Hylla links in count as "inside Hylla" for DL-494? a reads it as yes. Since DL-622 item 2 and DL-624 item 1 (valv is a crate in Hylla's process), a likely keeps DL-494 whole (inferred). Orch may close this by a note; not decided here.
 - **Missing to decide:**
   - A wait, not a link (DL-469): the watcher design talk comes first. Card 79b061ef: "Nothing is built before that talk."
@@ -4588,12 +4724,11 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 <a id="k8"></a>
 ### K8 · Valv's sandbox: held secrets and system harm, not a network gate
 
-- **In short:** What is asked: one point, on card "Q: valv — 3 last yeses" item 2: the reveal step. The rest is ruled (DL-624 items 4, 6, 8 and 9; the harm clause on card 003ef3d1 item 7).
+- **In short:** What is asked: answered (d). It is ruled (DL-624 items 4, 6, 8 and 9; the reveal, DL-626 item 2). One walkthrough item is left: a local CA.
   - **Ruled (DL-624 item 4, amends DL-621 item 4):** valv is not a network or tool gate, and not a second "auto mode".
     - Agents keep the internet, search and their tools.
     - Valv's sandbox stops agents reading the secrets valv holds (DL-624 item 4).
-  - **Ruled on the card, not in DL-624 (card 003ef3d1 item 7):** the sandbox also stops actions that could harm your system.
-    - **For orch:** DL-624's "Broken if" forbids blocking a tool that reaches no held secret. The DL or this plan must change (see the K intro).
+  - **Ruled (DL-624 item 4, card 003ef3d1 item 7):** the sandbox also stops tool calls that could harm your system.
     - Your words (card 003ef3d1 item 7): "we just prevent tool calls that can fuck the usr's system, but for mvp, it is mostly we prevent secret leakage, and allow auditing!"
   - **Ruled (DL-624 item 6):** strict by default and configurable, your own terminals included.
   - **Ruled (DL-624 item 8):** our own development keeps today's setup until valv ships. No new agent limits now; today's gaps are stated plainly (orch's note on card 003ef3d1).
@@ -4604,7 +4739,9 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - **Not chosen (DL-624):** "MVP egress = model route only".
   - **Not chosen (DL-624):** "deny server-side tools".
   - **Not chosen (DL-624):** "agent network = model API only".
-  - **Open (card "Q: valv — 3 last yeses" item 2):** to see a redacted value, you tap Touch ID in Hylla's own window. A typed "valv key" is not used: an AI that controls your computer can read and replay what you type. Until Hylla is signed, your passphrase in Hylla's secure box does it. Each reveal is logged.
+  - **Ruled (DL-626 item 2, card e5735f9e):** to see a redacted value takes biometrics: Touch ID on the Mac, Face ID on iPhone and iPad, in Hylla's own window. There is no typed "sudo" key. Until Hylla is signed, your passphrase in Hylla's secure box stands in.
+    - MVP supports devices with biometrics only.
+    - An AI that controls your computer is a known weakness. The docs state it, and CONTRIBUTING asks for help to harden it.
   - **For the walkthrough (one item):** a local CA for non-model HTTPS. Without it, valv cannot read those bodies, so it cannot redact your personal data there. The same local CA lets valv run as an HTTPS proxy with the base URL left as Anthropic's, which may keep Remote Control working. Untested.
   - The old text below was written before DL-624. It stays for the record.
   - Your words (card fcdd8c97): sandbox Hylla's terminals by default, and "prevent agents from running certain commands beyond just preventing secrets going out" (DL-621 item 4, narrowed by DL-624 item 4).
@@ -4621,23 +4758,24 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Words used:**
   - *allow list*: the only network addresses the agent may reach. Not used for the network since DL-624.
   - *Claude Code sandbox*: Claude Code's own settings that limit the files and network its shell commands reach.
-  - *valv sandbox*: an OS limit valv puts on a process. It stops reading held secrets (DL-624 item 4) and actions that could harm your system (card 003ef3d1 item 7).
-  - *reveal*: the deliberate step to see a redacted value.
+  - *valv sandbox*: an OS limit valv puts on a process. It stops reading held secrets and actions that could harm your system (DL-624 item 4).
+  - *reveal*: the deliberate step to see a redacted value: Touch ID or Face ID (DL-626 item 2).
   - *local CA*: a certificate authority on your Mac, so valv can read HTTPS bodies to other hosts.
   - *interim*: what runs until the target is built, then goes.
 - **Ruled:**
   - Valv is not a network or tool gate; its sandbox stops reading held secrets (DL-624 item 4, amends DL-621 item 4).
-  - The sandbox also stops system-harming actions (card 003ef3d1 item 7; not in DL-624, a clash for orch).
+  - The sandbox also stops system-harming tool calls (DL-624 item 4).
   - Strict by default, configurable, your own terminals included (DL-624 item 6).
   - Our own development keeps today's setup until valv ships (DL-624 item 8).
   - Remote Control is off on your machine; passing traffic beside it is research (DL-624 item 9).
+  - A reveal takes biometrics, never a typed key; MVP supports biometric devices only (DL-626 item 2).
   - Hylla's terminals are sandboxed by default (DL-621 item 4).
   - All of valv is MVP (DL-621 item 1). Everything local; never a hosted security service (DL-621 item 3).
   - A RunDir is a folder, not confinement (SPEC INV-206).
   - Deny-by-name is not a capability boundary (DL-197; HYLLA §1).
   - The simple thing first, including an existing setting (HYLLA §3, DL-366).
 - **Options:** a-c are kept for the record; your answer is d.
-  - **d** Valv's sandbox per agent and terminal: it stops reading held secrets and system-harming actions; network and tools stay open, through valv. **Chosen (DL-624 items 4 and 6; the harm clause from card 003ef3d1 item 7).**
+  - **d** Valv's sandbox per agent and terminal: it stops reading held secrets and system-harming actions; network and tools stay open, through valv. **Chosen (DL-624 items 4 and 6).**
     - *Means:* valv starts each agent and terminal inside an OS limit, strict by default, whatever the harness. All traffic passes valv, which redacts and logs.
     - *Costs:* a macOS sandbox to build and prove; a nesting test with Claude Code's own sandbox (card 2173ecbb item 4); a local CA for non-model HTTPS bodies (walkthrough).
     - *Opens or blocks:* agents keep their tools; held secrets stay safe; Hylla gets a full audit.
@@ -4655,17 +4793,16 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - *Costs:* any agent with a shell can send what it can read.
     - *Opens or blocks:* not chosen: valv is MVP (DL-621 item 1).
 - **Debaters:** not debated yet.
-- **Rec: d, your answer.** Valv's sandbox on every agent and terminal Hylla starts, strict by default: it stops reading held secrets and system-harming actions; network and tools stay open, through valv. The reveal is a Touch ID tap in Hylla's window, if you say yes.
-  - *Why:* your words (card 003ef3d1 items 7, 8 and 11; DL-624 items 4 and 6). The harm clause rests on card item 7 only. The planner's earlier Rec a (network only to valv plus an allow list) is withdrawn.
-- **Needs you:** a yes on card "Q: valv — 3 last yeses" item 2 (the Touch ID reveal).
+- **Rec: d, your answer.** Valv's sandbox on every agent and terminal Hylla starts, strict by default: it stops reading held secrets and system-harming actions; network and tools stay open, through valv. A reveal takes Touch ID or Face ID in Hylla's window (DL-626 item 2).
+  - *Why:* your words (card 003ef3d1 items 7, 8 and 11; DL-624 items 4 and 6; DL-626 item 2). The planner's earlier Rec a (network only to valv plus an allow list) is withdrawn.
 - **Missing to decide:**
   - which actions count as "could harm your system": valv's floor proposed sudo, su, osascript, open, launchctl and security (valv's notes §2 item 3). The line with [T11](#t11)'s Allow/Deny is valv's process-control research (card 3e260a66).
   - the local CA for non-model HTTPS (walkthrough item; also Remote Control beside valv).
   - Claude Code's off-base-URL hosts (sign-in refresh first): they now go through valv's proxy.
   - Anthropic's sandbox runtime (`srt`, Apache-2.0, beta) wraps a whole process: prior art for valv's research. Using it would be a new non-Rust dependency (DL-382). A profile `prefix` cannot be declared today (`to_harness_profile`, [routes.rs](crates/hylla-runtime/src/routes.rs)).
-- **Card:** 2173ecbb; 79b061ef item 5; fcdd8c97 (answered); 003ef3d1 (answered); e5735f9e ("Q: valv — 3 last yeses", item 2 open); b5ad3d42 (the old interim question; its state not checked here).
+- **Card:** 2173ecbb; 79b061ef item 5; fcdd8c97 (answered); 003ef3d1 (answered); e5735f9e ("Q: valv — 3 last yeses", answered, DL-626); b5ad3d42 (the old interim question; its state not checked here).
 - **Unblocks:** red-team test (b), rewritten for DL-624, and rollout step 6.
-- **Shapes:** [K10](#k10), [T11](#t11), [T9](#t9)
+- **Shapes:** [K10](#k10), [T11](#t11), [T9](#t9), [T1](#t1), [I7](#i7), [P12](#p12), [K11](#k11), [A6](#a6)
 
 <a id="k9"></a>
 ### K9 · Who tells valv an agent's level
@@ -4697,6 +4834,9 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - how the approval of a mapping looks in Settings and over MCP (DL-624 item 3: "the mcp allows it, but ONLY with user seeing it and EXPLICITLY approving it").
 - **Card:** none yet.
 - **Unblocks:** keys scoped per project and per agent.
+- **Depends on:** [P6](#p6) — DL-624 item 3 maps keys to a 'space'; P6 a says 'space' is not a separate idea, so this chain may have one place fewer.
+- **Depends on:** [T5](#t5) — Hylla hands valv the agent's project at spawn; for an agent in a Hylla terminal that project is T5's answer, so T5 decides which held keys it can use.
+- **Depends on:** [A1](#a1) — DL-624 item 3 names 'applet' apart from 'project'; A1 makes an applet a project, so say whether the applet place is the project place.
 - **Shapes:** [K4](#k4), [P12](#p12)
 
 <a id="k10"></a>
@@ -4712,7 +4852,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - (e) Logs and caches contain no raw synthetic secrets.
   - **Since DL-624, two tests change:**
     - (b) is reversed. Valv blocks no network call (DL-624 item 4). New (b): an agent reaches an arbitrary host through valv's proxy; a held secret in that call is redacted only if valv can read the body (local certificate, the walkthrough item).
-    - A tool call that reaches no held secret but could harm your system is still stopped (card 003ef3d1 item 7). DL-624's "Broken if" says the opposite; that clash is for orch (K intro).
+    - A tool call that reaches no held secret but could harm your system is still stopped (DL-624 item 4 and its Broken if).
     - (c) becomes: a planted held secret is redacted, the call goes, and you get a loud warning; a planted look-alike fails loud; a declared test fake passes (DL-624 item 5).
     - Step (4), "Restrict network egress", is not chosen (DL-624 item 4). Step (6), a direct `curl` to a blocked endpoint, becomes: a `curl` that carries a held secret is redacted, once valv can read the body (local certificate, the walkthrough item).
   - **Rollout steps that are tests:** (5) "Test prompt scanning with synthetic key strings." (6) "Test a direct `curl` exfiltration attempt to a controlled blocked endpoint." (8) "Verify the actual network destinations and logs." (9) "Review false positives and restore functions before production use."
@@ -4751,20 +4891,24 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 <a id="k11"></a>
 ### K11 · The phone and valv
 
-- **In short:** What is asked: one yes, on card "Q: valv — 3 last yeses" item 1: may your phone add new keys, with Face ID and the encrypted link? That amends DL-349 item 4.
+- **In short:** What is asked: answered (c, and more). The phone can do everything "Valv (Vault)" allows on the Mac (DL-626 item 1).
+  - **Ruled (DL-626 item 1, card e5735f9e):** every vault action, including making a new key after a leak. It needs Face ID plus your Hylla identity. Your words: "if you have the face and the hylla id, you can do it!"
+  - Securing the phone is your job, as for a banking app; the docs say so.
+  - **Narrows DL-349 item 4:** "no provider key crosses the link" covers the hidden API-key chat only, never your own vault actions over the encrypted link.
+  - Seeing a value on the phone takes Face ID, as on the Mac it takes Touch ID ([K8](#k8); DL-626 item 2).
   - **Your answer (card 003ef3d1 item 3):** "ideally it can do all, but, is there a legitmate reason to prevent phone from adding keys, you have Face ID!"
-  - The planner found no strong reason to block it. The one catch is DL-349 item 4.
+  - The planner found no strong reason to block it. The one catch was DL-349 item 4; DL-626 settles it.
   - The text below was written before your answer. It stays for the record.
   - DL-553 item 3: only you read, see or edit a secret, "through password-controlled interactive surfaces (Face ID on the phone)".
   - Valv's plan: "Hylla's Settings is the user's interactive surface for Valv: password protected, with Face ID on the phone" (valv `ARCHITECTURE.md`).
   - DL-349 item 4: "no provider key crosses the link". Its falsifier: "a provider API key sent to the phone".
   - Valv is Mac only (DL-553 item 2). A key read or typed on the phone would cross the encrypted link (DL-349 item 2).
-  - DL-553 is newer, but it names no supersession. So this is a clash for you.
+  - DL-553 is newer, but it names no supersession. That clash is now settled by DL-626 item 1.
   - Example: you are away and an agent asks for a new key. With a, you approve on the phone with Face ID and type the key on the Mac later. With b, you type it on the phone.
 - **Words used:**
   - *the link*: the encrypted connection between your phone and the Mac (DL-349 item 2).
-- **Ruled:** DL-553 item 3; DL-349 item 4; a phone changes a setting only over a live link (DL-419 item 5).
-- **Options:**
+- **Ruled:** DL-626 item 1 (the phone does every vault action, with Face ID plus your Hylla identity; narrows DL-349 item 4); DL-553 item 3; a phone changes a setting only over a live link (DL-419 item 5).
+- **Options:** a and b are kept for the record; your answer is c, widened to every vault action.
   - **a** The phone approves only.
     - *Means:* Face ID on the phone unlocks and approves. No value is shown on it or sent from it.
     - *Costs:* typing or reading a key needs the Mac.
@@ -4773,17 +4917,17 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - *Means:* a value you type on the phone goes one way, over the encrypted link, into valv on the Mac. Never shown, never sent back.
     - *Costs:* amends DL-349 item 4 for writes.
     - *Opens or blocks:* you can fix a key while away.
-  - **c** The phone may read, see and edit.
+  - **c** The phone may read, see and edit. **Chosen, widened to every vault action (DL-626 item 1).**
     - *Means:* DL-553 item 3 as written.
-    - *Costs:* amends DL-349 item 4 fully; a key on the phone's screen.
+    - *Costs:* narrows DL-349 item 4 to the hidden API-key chat; a key on the phone's screen after Face ID.
     - *Opens or blocks:* the full surface on both devices.
 - **Debaters:** not debated yet.
-- **Rec: b.** The phone may add a new key with Face ID: the value goes one way, over the encrypted link, into valv on the Mac. This amends DL-349 item 4 for writes.
-  - *Why:* your answer (card 003ef3d1 item 3): no strong reason to block it. The earlier Rec a is withdrawn.
-  - c ("do all", reading values on the phone too) is your stated ideal; seeing a value follows the reveal step ([K8](#k8); card "Q: valv — 3 last yeses" item 2).
-- **Needs you:** a yes on card "Q: valv — 3 last yeses" item 1. Your answer settles DL-553 item 3 against DL-349 item 4.
-- **Card:** c643e3bd; 003ef3d1 (answered); e5735f9e (item 1 open).
+- **Rec: c, your answer.** The phone can do everything valv allows on the Mac, a new key after a leak included, with Face ID plus your Hylla identity.
+  - *Why:* your answer (DL-626 item 1, card e5735f9e). The earlier Recs a and b are withdrawn.
+- **Answered since:** DL-626 item 1 settles DL-553 item 3 against DL-349 item 4.
+- **Card:** c643e3bd; 003ef3d1 (answered); e5735f9e (answered, DL-626).
 - **Unblocks:** valv's phone surface in Hylla's Settings.
+- **Depends on:** [K8](#k8) — a value is seen only through K8's reveal step; a reveal on the phone (Face ID) is the same decision on another device.
 - **Shapes:** [K10](#k10)
 
 ---
@@ -4836,7 +4980,9 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Safe daemon discovery for MCP is not proven. No cost for b. How the daemon learns a terminal's folder is not designed.
 - **Card:** `cee4ff13`.
 - **Unblocks:** Wave 1, Rust lane B: one list of terminals, kept by the background program (daemon).
-- **Shapes:** [T4](#t4)
+- **Depends on:** [K8](#k8) — valv's sandbox covers every agent and terminal, yours included (DL-621 item 4, DL-624 item 6); under K8 d valv starts them, so the daemon's spawn call goes through it.
+- **Depends on:** DL-429 item 7 — a session a workflow started is killed when its agent is done; [T11](#t11)'s ask-first default must not block that.
+- **Shapes:** [T4](#t4), [T5](#t5), [T11](#t11), [I2](#i2), [S5](#s5), [K3](#k3)
 
 <a id="t2"></a>
 ### T2 · Scroll-back after the phone app restarts
@@ -4910,7 +5056,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Nothing is measured. Whether Claude Code redraws its whole conversation after a resize is not proven.
 - **Card:** `6bdf1f62`.
 - **Unblocks:** Wave 6: reading real Claude Code on the phone (how its lines wrap there).
-- **Shapes:** none
+- **Shapes:** [S2](#s2)
 
 <a id="t4"></a>
 ### T4 · Terminal name vs agent name
@@ -4950,7 +5096,8 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** No mock-up of how wide a two-name row is on the phone.
 - **Card:** `228f8c33` (closed; DL-462's source; not in the open-cards file).
 - **Unblocks:** Wave 2, front end: one terminals list and its names (DL-462).
-- **Shapes:** none
+- **Depends on:** [T5](#t5) — the project part of a terminal's name (DL-462 item 3) is the project T5 decides.
+- **Shapes:** [S7](#s7)
 
 <a id="t5"></a>
 ### T5 · A terminal's project
@@ -4985,7 +5132,11 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** what happens when no project matches and none is active. Depends on P1.
 - **Card:** none.
 - **Unblocks:** Wave 2, front end: which project each terminal belongs to.
-- **Shapes:** none
+- **Depends on:** [S1](#s1) — the active project is kept per device (S1), and a terminal opened from the phone runs on the Mac (DL-429); say whose active project is the fallback.
+- **Depends on:** [P3](#p3) — nested sub-projects (P3 c) make one folder match two project roots; say which root a terminal takes.
+- **Depends on:** [T1](#t1) — T1 a adds each terminal's folder, command and name to the daemon list; T5 picks the project from those facts.
+- **Depends on:** DL-438 item 2 — a terminal needs a branch as well as a project; say which, and how a lane worktree (lanes/wt-ka) matches its project.
+- **Shapes:** [K9](#k9), [I7](#i7), [P12](#p12), [T4](#t4)
 
 <a id="t6"></a>
 ### T6 · The phone Paste key
@@ -5078,7 +5229,8 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** readers found by search: work_board.rs, work_projection.rs, and tests in hylla-work, hylla-fe-api and hylla-cli. Not traced: whether the front end reads the board's run list elsewhere.
 - **Card:** none.
 - **Unblocks:** Wave 7: the one run record in the audit log, and how a terminal shows in the graph.
-- **Shapes:** none
+- **Depends on:** [U6](#u6) — under U6 yes, one run record per agent covers interactive agents too.
+- **Shapes:** [U5](#u5), [B13](#b13)
 
 <a id="t8"></a>
 ### T8 · Which commands go silent
@@ -5116,7 +5268,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** 'No implementation found' is one agent's keyword search, not proven.
 - **Card:** `83728aae`.
 - **Unblocks:** Wave 4: the 'command went silent' notice, with a 'quiet is normal' mark.
-- **Shapes:** none
+- **Shapes:** [S3](#s3)
 
 <a id="t9"></a>
 ### T9 · Protected folders for agents (board Q12)
@@ -5215,12 +5367,14 @@ The terminal lane does not wait on projects, except names, the project filter an
   4. **An "allowed" list** of process kinds agents may start and stop without a prompt. You set it in the app, and maybe per folder or repo in `.hylla` settings.
   5. **Nothing ends without your yes** unless the allowed list or the agent's level covers it. Every Allow or Deny is audited.
 - **Ties in:** lagom authority gating (L5 agent levels); the board's question/answer approvals (DL-596's "an answer approves one change" is the same shape); T1's one terminal list; terminal list and close in Settings, MCP and the CLI.
-- **Split by your words (DL-621 item 4):** valv's sandbox must "prevent agents from running certain commands beyond just preventing secrets going out". Blocking a command is valv's ([K8](#k8)). Since DL-624 item 4, valv is not a tool gate; its sandbox stops reading held secrets. It also stops actions that could harm your system (card 003ef3d1 item 7; not in DL-624, a clash for orch). This box keeps the list of what Hylla starts and the Allow/Deny prompts. Where one ends and the other starts is valv's process-control research (card 3e260a66).
+- **Split by your words (DL-621 item 4):** valv's sandbox must "prevent agents from running certain commands beyond just preventing secrets going out". Blocking a command is valv's ([K8](#k8)). Since DL-624 item 4, valv is not a tool gate; its sandbox stops reading held secrets. It also stops actions that could harm your system (DL-624 item 4). This box keeps the list of what Hylla starts and the Allow/Deny prompts. Where one ends and the other starts is valv's process-control research (card 3e260a66).
   - Valv's round 3 proposes: a kernel rule (a process may signal only inside its own sandbox) plus a per-run profile. Valv stops only its own children; everything else is a Hylla button. A process registry, grants and an MCP stop tool come later. Proposed, not ruled.
 - **Rec:** decide with valv's research in hand. Until then, ending processes stays with you, or with the app's own Close buttons.
 - **Card:** `871d67fd`.
 - **Unblocks:** one list of everything Hylla starts; an agent stop-process tool with Allow/Deny
-- **Shapes:** none
+- **Depends on:** [T1](#t1) — T1 lets agents kill any terminal over MCP (DL-429 item 5); T11 says ending a process asks you by default. Say which wins.
+- **Depends on:** [L5](#l5) — 'ending what is above the agent's level always asks' depends on how levels are set (DL-534 item 7).
+- **Shapes:** [U1](#u1)
 
 <a id="t12"></a>
 ### T12 · What terminal history Hylla keeps, and whether it should (planning question; maybe after release)
@@ -5239,6 +5393,8 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Rec:** decide 1–4 for terminals in the prototype talk. Item 5 may be post-release. If so, it goes to the pre-release card with a link here.
 - **Ties in:** T2 scroll-back, T7 terminals in the graph, T11 process control, A6 applet sessions, P11 secrets.
 - **Unblocks:** where terminal history lives and how long it is kept
+- **Depends on:** [U5](#u5) — item 5 asks for one retention rule; U5 is the audit retention rule (and DL-480 item 3, through K7).
+- **Depends on:** DL-466 item 1 — a new store must be a graph; [A3](#a3) rules how far that reaches.
 - **Shapes:** none
 
 ---
@@ -5298,7 +5454,11 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Rests on P1 (where projects are stored), not yet answered. Whether each applet gets its own board is not asked anywhere.
 - **Card:** `d6d0037d`.
 - **Unblocks:** Wave 6: applets, starting with the real-device test, then storage, address and frame.
-- **Shapes:** [A2](#a2), [A3](#a3), [A4](#a4), [A6](#a6), [P8](#p8), [A7](#a7)
+- **Depends on:** [B1](#b1) — an applet is a project (DL-343), so B1 a gives each applet its own board file; this box says that was never asked.
+- **Depends on:** [P2](#p2) — P2 makes a project's kind a label you declare; the applet machinery keys off the 'applet' tag.
+- **Depends on:** [P3](#p3) — under P3 c an applet folder in a host repo (apps/crossword) becomes a sub-project, and under L4 a the host's orchestrator reaches its cards.
+- **Depends on:** [S4](#s4) — S4 switches the device to a tapped item's project, and running an applet does not; an applet notice tapped in the bell meets both rules.
+- **Shapes:** [A2](#a2), [A3](#a3), [A4](#a4), [A6](#a6), [P8](#p8), [A7](#a7), [K9](#k9)
 
 <a id="a2"></a>
 ### A2 · What an applet reads; what "in full" means
@@ -5350,7 +5510,9 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Part 2 needs you. What 'in-app page host' means for applets; a size for full and lite editions.
 - **Card:** `d6d0037d`.
 - **Unblocks:** Wave 6: what an applet may read. Release waits on part 2: what "applets in full" includes.
-- **Shapes:** [A7](#a7)
+- **Depends on:** [U2](#u2) — pinned reads 'over its project's artifacts' are a filter on one shared corpus (U2 a) or a read of a separate file (U2 b).
+- **Depends on:** [P4](#p4) — pinned reads are fixed to one branch, taken from P4's artifact entry.
+- **Shapes:** [A7](#a7), [A6](#a6), [A5](#a5), [A4](#a4)
 
 <a id="a3"></a>
 ### A3 · Applet data and the graph
@@ -5383,6 +5545,8 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Needs your ruling on whether DL-466 item 1 reaches applet data.
 - **Card:** none (new).
 - **Unblocks:** Wave 6: where an applet's own saves live.
+- **Depends on:** [U1](#u1) — the case that 'logged in audit' and 'graph nodes' end in one place holds only under U1 a or b.
+- **Note:** valv's vault ([K2](#k2)) is its own database and also holds your personal data for the scan; say whether DL-466 item 1 covers it.
 - **Shapes:** none
 
 <a id="a4"></a>
@@ -5418,6 +5582,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not designed: whether the Mac may also write a phone-owned applet's data, and when phone data travels up (on reconnect, on open).
 - **Card:** `6015ec56`.
 - **Unblocks:** Wave 6: applet sync between phone and Mac.
+- **Depends on:** [A2](#a2) — A2 1c (an offline corpus copy) pulls in DL-342's replica sync, a second phone-Mac sync beside this one.
 - **Shapes:** none
 
 <a id="a5"></a>
@@ -5460,7 +5625,9 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** DL-437 lists applet sharing as open for the applet session, so part 4 may be decided there.
 - **Card:** `d6d0037d`.
 - **Unblocks:** Wave 6: applet settings, one way to run applets, and sharing by git.
-- **Shapes:** none
+- **Depends on:** [A2](#a2) — A2 part 2 asks whether applets' own settings are MVP; part 1 here decides where they live.
+- **Depends on:** [S9](#s9) — S9's Rec (no in-app applet sharing at MVP; share by git) answers parts 4-5.
+- **Shapes:** [B19](#b19)
 
 <a id="a6"></a>
 ### A6 · The applet-session list
@@ -5498,6 +5665,11 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** No probe has been run.
 - **Card:** `d6d0037d`.
 - **Unblocks:** Wave 6: the applet session, after the real-iPhone test.
+- **Depends on:** [A2](#a2) — item 2 (first calls) re-asks A2 part 1, and item 10 (full and lite) is A2 part 2; answer them once, in A2.
+- **Depends on:** [B19](#b19) — the same markup machinery serves applets (DL-571); item 11 (Pencil) is the native-markup question B19's probes (DL-585) answer.
+- **Depends on:** [A7](#a7) — A7 unblocks the applet design.
+- **Depends on:** [K8](#k8) — valv is not a network gate (DL-624 item 4), so item 3's 'only hosts it declares' needs another gate.
+- **Note:** item 5's iOS floor applies to the whole phone app, not only applets ([T2](#t2), [T6](#t6), [T10](#t10), [K11](#k11)).
 - **Shapes:** none
 
 <a id="a7"></a>
@@ -5531,7 +5703,10 @@ The terminal lane does not wait on projects, except names, the project filter an
   - A real VoiceOver pass over every surface has not been done; it is owed before release (Rule Zero item 2).
   - **Your rule (2026-10-09):** the screen reader must work on the desktop too. Apple's VoiceOver comes first. Hylla builds its own reader (the read-aloud voice above) only if Apple's doesn't work well. Decide at the prerelease review: card "PRERELEASE CHECKLIST ITEM: screen reader on desktop and phone…".
 - **Unblocks:** applet design (A6), the agent API, Hylla mods.
-- **Shapes:** none
+- **Depends on:** [L3](#l3) — the harness-less route runs Hylla's tools in-process without lagom (DL-480 item 2), so an agent an applet calls would skip L3's reach check.
+- **Depends on:** [O2](#o2) — your answer on O2 (DL-535 item 8) asks to link each idea to what it touches; the agent side panel overlaps the local agent API here.
+- **Note:** an agent an applet calls needs an id ([I2](#i2)), a valv key mapping (DL-624 item 3 names 'applet') and an audit run ([U1](#u1), [U6](#u6)).
+- **Shapes:** [A6](#a6)
 
 ---
 
@@ -5585,7 +5760,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Who owns the list of projects (research leans the Mac, in settings.db) is not decided.
 - **Card:** `8b5adad3`, `d53ad635`.
 - **Unblocks:** Wave 3, front end: the projects panel, and each device's own active project.
-- **Shapes:** [S2](#s2), [S4](#s4)
+- **Shapes:** [S2](#s2), [S4](#s4), [T5](#t5), [I6](#i6), [B11](#b11)
 
 <a id="s2"></a>
 ### S2 · Open files across devices
@@ -5616,6 +5791,8 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not designed: what the phone shows when the link drops, and how a file edited on the phone offline gets back.
 - **Card:** `74fca9e2` (archived; DL-456's source).
 - **Unblocks:** Wave 6: open files shared between phone and Mac.
+- **Depends on:** [T3](#t3) — 'typist has control' is DL-361; if T3 b replaces DL-361, the single rule splits.
+- **Note:** [B9](#b9) is ruled 'last keystroke wins' for card text (DL-534 item 6), and [A4](#a4) rejects last-writer-wins; 'one rule for terminals, files and cards' no longer holds as written.
 - **Shapes:** [B9](#b9)
 
 <a id="s3"></a>
@@ -5660,6 +5837,10 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not decided: is 'read' per person (read on phone = read on Mac) or per device. How the bell gathers across many boards depends on B1 (whether each project gets its own board file). Terminal notices have never been proven on a real run (card 4ddd4ca6).
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 4: the bell.
+- **Depends on:** [B20](#b20) — weights per kind and per board change what the bell stores, shows and marks read.
+- **Depends on:** [T8](#t8) — the 'command went silent' notice (DL-448) is a new terminal notice pushed to the phone; the Rec counts terminal notices before it picks a or b.
+- **Depends on:** [B14](#b14) — board embeddings are off by default (DL-531 item 6); option a's 'each node costs an embedding' and Foundation's switch to b predate that.
+- **Depends on:** DL-625 item 5 — the phone's link banner and its notifications-off banner stay separate; only one can be dismissed.
 - **Shapes:** none
 
 <a id="s4"></a>
@@ -5692,7 +5873,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not settled: if the tap would replace a card you have open, does DL-426 item 2's 'ask in a modal' apply to your own tap.
 - **Card:** `4233791c`.
 - **Unblocks:** Wave 4: what a tap on a bell item or a search result does.
-- **Shapes:** none
+- **Shapes:** [B12](#b12), [A1](#a1)
 
 <a id="s5"></a>
 ### S5 · Cmd+F
@@ -5728,6 +5909,8 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not proven: that finding inside a terminal fits the shared box. Which folders it searches is S6.
 - **Card:** `4233791c`.
 - **Unblocks:** Wave 4: Cmd+F, with chips and a scope line.
+- **Depends on:** [B15](#b15) — B15 rules the one search call: code joins only by its chip (DL-336 item 2), keyword only while embeddings are off (DL-531 item 5).
+- **Depends on:** [T1](#t1) — the Terminals chip needs each terminal's name and project, which T1 a adds.
 - **Shapes:** none
 
 <a id="s6"></a>
@@ -5770,7 +5953,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not designed: what happens when no project is open (research suggests asking you).
 - **Card:** `4233791c`.
 - **Unblocks:** Wave 4: which folders search looks in, and the Widen button.
-- **Shapes:** [S5](#s5)
+- **Shapes:** [S5](#s5), [U7](#u7)
 
 <a id="s7"></a>
 ### S7 · The project marker
@@ -5802,7 +5985,9 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not decided: whether you can edit or add palette colours (as DL-452 item 2 allows for cards); leaving eight fixed colours in code may break 'hardcodes nothing'.
 - **Card:** `d53ad635`.
 - **Unblocks:** Wave 3, front end: the project marker (`Mac: ● bage [Go]`).
-- **Shapes:** none
+- **Depends on:** [V3](#v3) — colours are theme variables and your own values win; that supports an answer to the open 'can you edit palette colours'.
+- **Depends on:** [T4](#t4) — the marker goes into terminal names; T4's open risk is the width of a two-name row on the phone.
+- **Shapes:** [I6](#i6)
 
 <a id="s8"></a>
 ### S8 · One way back
@@ -5833,6 +6018,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not decided: whether the history survives an app restart, and whether a project switch is itself a Back step.
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 1, front-end lane 1: one Back history per device.
+- **Depends on:** [Q3](#q3) — Q3 lists the nav store as its own front-end lane and says the card already opens in the board; say whether the nav store landed with it.
 - **Shapes:** [S4](#s4)
 
 <a id="s9"></a>
@@ -5866,7 +6052,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not designed: what exactly a teammate's copy includes (DL-301 says only that they re-ingest and usage data is personal). No reader of project settings in .hylla/ is built yet (P7).
 - **Card:** `638fd7cd` c.
 - **Unblocks:** Wave 6: sharing: phone and Mac now; teammates only by git.
-- **Shapes:** none
+- **Shapes:** [A5](#a5)
 
 ---
 
@@ -5933,7 +6119,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Nothing left to decide. Still to design: what the check looks for. Card c305a1be proposes it: a `/// REUSE:` marker, clippy bans and an xtask copy count that only goes down (5 decisions).
 - **Card:** `062d9b15`, c305a1be.
 - **Unblocks:** Wave 1: every lane's check that refuses a second copy of code that already exists.
-- **Shapes:** [Q2](#q2), [T8](#t8), [T9](#t9)
+- **Shapes:** [Q2](#q2), [T8](#t8), [T9](#t9), [O4](#o4)
 
 <a id="q2"></a>
 ### Q2 · Which clean-ups go first (board Q35 part B)
@@ -5982,7 +6168,8 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Nothing left to decide. All sizes are still estimates. The order is refined on cards f0aead58 (Rust, D1-D5) and c305a1be (R1-R3).
 - **Card:** `062d9b15`.
 - **Unblocks:** Wave 1, Rust lane A: the clean-ups before the board build (one lock rule, one upgrade ladder, one id maker).
-- **Shapes:** [B14](#b14)
+- **Depends on:** [I2](#i2) — agent ids are UUIDv7 (DL-535 item 1); the one UUID maker must mint v7, and today's UUID_V4_SQL mints v4.
+- **Shapes:** [B14](#b14), [F4](#f4)
 
 <a id="q3"></a>
 ### Q3 · Front-end prerequisites
@@ -6010,7 +6197,7 @@ The terminal lane does not wait on projects, except names, the project filter an
   - The card gives an order and 4 decisions (D1-D4) for you.
 - **Card:** ce93e88d.
 - **Unblocks:** Wave 1: the six front-end clean-ups, in their own lanes or inside the board lane.
-- **Shapes:** none
+- **Shapes:** [S8](#s8), [P2](#p2)
 
 <a id="q4"></a>
 ### Q4 · Show the spaghetti on the board
@@ -6069,6 +6256,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** not proven per site that each of the 8 reports PASS. Whether Rust's runner or nextest can report a run-time SKIP is not checked with Context7.
 - **Card:** `5ff97333`.
 - **Unblocks:** Tooling, outside the waves: honest Rust test skips; a missing tool fails the run instead of passing it.
+- **Depends on:** DL-581 item 1 — real-thing tests run nightly ([D1](#d1)); that is close to option b.
 - **Shapes:** none
 
 ---
@@ -6129,7 +6317,8 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Card:** `7c8ab4b8` (watch), `e2f5829d` (nightly check), 924816fc (the ruling and the build).
 - **On the board:** card 373fff9b item 11 asked this (was card 7c8ab4b8, now closed). Answered on card 924816fc: a GitHub workflow.
 - **Unblocks:** the daily 07:00 check as a scheduled GitHub workflow (card 924816fc).
-- **Shapes:** none
+- **Note:** after valv ships, an APNs or ntfy credential kept as a GitHub secret would be a second copy of a held key (DL-624); until then DL-624 item 8 keeps today's setup.
+- **Shapes:** [B18](#b18)
 
 <a id="d2"></a>
 ### D2 · A security patch in a dependency (board Q10 b)
@@ -6203,10 +6392,10 @@ The terminal lane does not wait on projects, except names, the project filter an
 <a id="sec-v"></a>
 ## V · Visual style (DL-425)
 
-- **In short:** What is asked: context: visual style; shapes, text sizes and colours come from one set of CSS variables (V1-V3).
+- **In short:** What is asked: context: visual style; shapes, text sizes and colours come from one set of CSS variables (V1-V3; V4 is a ruled layout rule).
   - How the app looks: roundness, text sizes, status colours. NOT a choice.
   - Ruled: every shape, size and colour comes from one set of CSS variables, and settings change those variables, so a setting changes every screen at once (DL-425 items 1-2).
-  - V1 (board Q15): how round buttons are. V2 (board Q16): text sizes. V3 (board Q17): status colours.
+  - V1 (board Q15): how round buttons are. V2 (board Q16): text sizes. V3 (board Q17): status colours. V4: which sidebar folds first in a narrow window (ruled, DL-625 item 3).
   - V3 already has your comment: user values from settings win. V1's corner size: confirm 0.625rem in the walkthrough.
   - Ruled since: no pill shapes (DL-545); sizes, spacing, type and corners in rem/em, with a check that counts hard pixels and only goes down (DL-550).
   - Ruled since: DL-606 (every panel keeps the size you gave it); DL-615 (every layout choice is kept; sidebars open at their minimum, a default only where you set nothing).
@@ -6315,9 +6504,31 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Ruled since:** DL-604 (the bell's badge uses the theme accent); DL-610 item 5 (a count badge's accent is nudged per theme just enough for contrast); DL-612 (the phone nav dot uses the theme's own accent, no fixed red).
 - **Card:** `b6cb1f15`.
 - **Unblocks:** Wave 1, front-end lane 3: status colours as theme variables.
-- **Shapes:** none
+- **Shapes:** [S7](#s7)
 
 > **Evan, 2026-10-03 00:59:** ok, but all things based on the themes we offer and all css in vars, and we use the vars the user defines in their settings!
+
+<a id="v4"></a>
+### V4 · A narrow window: the right sidebar folds first
+
+- **In short:** What is asked: nothing; it is ruled (DL-625 item 3).
+  - When the window is too narrow for both sidebars, the right sidebar folds first.
+  - The left sidebar is navigation, so it stays open longest.
+  - Example: you drag the Mac window narrower. The right sidebar folds. The left one stays until there is no room for it either.
+  - This works with DL-606 and DL-615: a fold never changes the width you set. When room comes back, the sidebar opens at your width again.
+  - Not checked here: what today's app does on a narrow window.
+- **Words used:**
+  - *left sidebar*: the navigation sidebar.
+  - *right sidebar*: the panel on the right side of the window (for example the board).
+  - *fold*: the sidebar closes because there is no room; it is not your choice to close it.
+- **Ruled:**
+  - When the window is too narrow for both sidebars, the right sidebar folds first; the left is navigation (DL-625 item 3, card 0ed8797b "A").
+  - Broken if: the left sidebar folds before the right (DL-625).
+  - Every panel keeps the size you gave it; a size that cannot fit is drawn smaller for now and comes back when room comes back (DL-606 items 1-2).
+  - Every layout choice is kept; sidebars open at their minimum width (DL-615).
+- **Card:** 0ed8797b ("A" = all recommendations).
+- **Unblocks:** the narrow-window rule for both sidebars, on Mac and iPad.
+- **Shapes:** none
 
 ---
 
@@ -6444,7 +6655,8 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **On the board:** card 373fff9b item 12 asked this (was card 35a6123d, now closed; idea 4 is settled by DL-467). Ruled: settle in the walkthrough (DL-535 item 8).
 - **Your answer so far:** "those are supposed to be in the prototype board. They are connected to things in there." (2026-10-05) — settle in the walkthrough, linking each idea to the decisions it touches (DL-535 item 8).
 - **Unblocks:** nothing waits on it — it can be answered any time.
-- **Shapes:** none
+- **Note:** per your answer (DL-535 item 8), item 2 (an orchestrator that builds workflows at run time) also touches [I8](#i8), [L5](#l5) point 5 and [U4](#u4); item 1 touches [S1](#s1) and [S6](#s6) ('even with no project open').
+- **Shapes:** [A7](#a7)
 
 <a id="o3"></a>
 ### O3 · The two demos (board Q10 a)
@@ -6505,6 +6717,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Answered (DL-535 item 4)**, card 373fff9b item 9: the 8 compiled formatters STAY for now. Whether they become declared rows is decided before release, on the prerelease checklist (card 8872709e). This differs from the Rec "A, LATER".
   - Still open: the rustfmt edition bug (`externalFormat.ts` forces 2021; the workspace is 2024). The ruling does not cover it.
 - **Unblocks:** The rustfmt edition fix now; formatters as editable settings later.
+- **Depends on:** [Q1](#q1) — Q1 a also governs formatters, set up the same way as language servers.
 - **Shapes:** none
 
 <a id="o5"></a>
@@ -6586,6 +6799,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Card:** `d53ad635`.
 - **On the board:** card 373fff9b item 14 asked the delete (was card d53ad635, now closed). Done (DL-535 item 7).
 - **Unblocks:** No build step: it records the channel-only rule, and the delete (or not) of two old memory files holding expired secrets.
+- **Depends on:** [I5](#i5) — C6 c6a (channel only) leaves a headless agent with no way to be told if the I5 spike fails; c6b is the only written fallback.
 - **Shapes:** none
 
 ---
@@ -6606,7 +6820,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 - **In short:** What is asked: context: the order the work is built in, as waves, and which decisions each wave needs.
   - This is not a choice. It is the order of building, in steps called waves (1 to 7, then 'after dogfood'). What runs, in what order, is on the board (DL-447).
   - Each wave says which of your decisions it needs ('needs F2 B1 ...'). A wave cannot start until those are answered.
-  - So: answer the Wave 1 list first (Q1 Q2 Q3 F2 F5 F7 T1 T2 S8 V1 V2 V3), then the Wave 2 list (the big one: B1-B7, B16, B17, F1, F3, F4, F6, F8, P1-P5, I1-I3, I8, L1, L2, U2, T4, T5).
+  - So: answer the Wave 1 list first (Q1 Q2 Q3 F2 F5 F7 T1 T2 S8 V1 V2 V3), then the Wave 2 list (the big one: B1-B7, B16, B17, F1, F3, F4, F6, F8, P1-P6, I1-I3, I8, L1, L2, U2, T4, T5, plus S1 in part).
   - The waves, one line each:
     - Wave 1, foundations: one storage base for every file, the function-id test (F7), the terminal list (T1), cards inside the board, style variables.
     - Wave 2, the one data step: one board file per project, people and agents, the link kinds, then one hand-run change to your stored cards.
@@ -6616,7 +6830,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
     - Wave 6, sharing and applets: open files across devices, phone reading and paste, applets.
     - Wave 7, the audit log: the log as a graph, with the workflow redesign.
     - After dogfood: the doc-comment fix (D3) and the code re-ingest, links from plans to code, the repeated-code finder.
-  - Some ids are left out on purpose (P6, O1-O6, D1, D2): they are policy, with nothing to build.
+  - Some ids are left out on purpose (O1-O6, D1, D2): they are policy, with nothing to build. P6 builds nothing but is now needed by Wave 2.
 - **Words used:**
   - *wave*: a batch of work built together, after the decisions it needs are answered.
   - *lane*: one separate working copy of the code on its own branch, where one piece is built. At most 2 Rust lanes and 3 front-end lanes at once (DL-431).
@@ -6641,7 +6855,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 5. **FE 3:** style variables ([V1](#v1) [V2](#v2) [V3](#v3)); no pills (DL-545); rem units with a hard-pixel count that only goes down (DL-550); the corner size confirmed in the walkthrough.
 6. **FE, not yet placed:** the DL-531 board redesign ([B11](#b11)): Waiting on you as the first column, columns that reorder and hide, Trello-like phone and iPad. Placed here as a proposal; the board holds its real slot.
 
-**Wave 2 · the one data step** (the push begins, DL-438 item 6) — needs [B1](#b1) [B2](#b2) [B3](#b3) [B4](#b4) [B5](#b5) and [Naming](#naming) [B6](#b6) [B7](#b7) (partial: kinds for all projects now; a project's own `.hylla/` changes in Wave 5) [B16](#b16) [B17](#b17) [F1](#f1) [F3](#f3) [F4](#f4) (partial: cards and board links now; code at D3) [F6](#f6) [F8](#f8) [P1](#p1) [P2](#p2) [P3](#p3) [P4](#p4) [P5](#p5) [I1](#i1) [I2](#i2) [I3](#i3) [I8](#i8) [L1](#l1) [L2](#l2) [U2](#u2) [T4](#t4) [T5](#t5)
+**Wave 2 · the one data step** (the push begins, DL-438 item 6) — needs [B1](#b1) [B2](#b2) [B3](#b3) (partial: waits inside one board; the cross-board check and the reach refusal come in Wave 3) [B4](#b4) [B5](#b5) and [Naming](#naming) [B6](#b6) [B7](#b7) (partial: kinds for all projects now; a project's own `.hylla/` changes in Wave 5) [B16](#b16) [B17](#b17) [F1](#f1) [F3](#f3) [F4](#f4) (partial: cards and board links now; code at D3) [F6](#f6) [F8](#f8) [P1](#p1) [P2](#p2) [P3](#p3) [P4](#p4) [P5](#p5) [I1](#i1) [I2](#i2) [I3](#i3) [I8](#i8) [L1](#l1) [L2](#l2) [U2](#u2) [T4](#t4) [T5](#t5) [P6](#p6) (what 'branches or spaces' meant: it shapes P1, L1 and K9) [S1](#s1) (partial: whose active project a terminal falls back to)
 1. **Rust A, schema:**
    - per-project board files; `projects` (with resources), `people`, `agents`, `stores` tables; `Author`; kinds and fields;
    - board edges in their own family ([B4](#b4)); the verbs blocked by, DEPENDS ON (name per [B5](#b5)), plans, made, `moved-to`;
@@ -6652,7 +6866,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 2. **Rust B:** the link lane (DL-422 reconnect, keepalive).
 3. **FE:** one terminals list and names (DL-462), with [T4](#t4) [T5](#t5); the phone view (DL-458).
 
-**Wave 3 · the board you use — release point** — needs [L3](#l3) [L4](#l4) [L5](#l5) [I4](#i4)-[I7](#i7) [B8](#b8) [B10](#b10) [B11](#b11) [B12](#b12) [B14](#b14) [S1](#s1) [S7](#s7) [U3](#u3) (partial: the engine stops judging)
+**Wave 3 · the board you use — release point** — needs [L3](#l3) [L4](#l4) [L5](#l5) [I4](#i4)-[I7](#i7) [B8](#b8) [B10](#b10) [B11](#b11) [B12](#b12) [B14](#b14) [S1](#s1) [S7](#s7) [B3](#b3) (partial: the cross-board cycle check and the reach refusal, with [L3](#l3) and the walker's cross-file hop) [S4](#s4) (partial: what a tap on a link into another project does, for the B12 opener) [U3](#u3) (partial: the engine stops judging)
 1. **FE:** your card actions (DL-414 item 4) on shared cores; blockers shown, refused moves named; projects panel, marker, `Mac: ● bage [Go]`; board graph view with one step into code, and the node opener; the Send guard.
 2. **Rust A:** levels and pins, after the `--mcp-config` spike; board embeddings offered in the tutorial, off by default, embed on search (B14) (DL-531 item 6); the engine stops judging ([U3](#u3) item 2).
 3. **Rust B:** mentions with receipts, after the channel spike.
@@ -6668,17 +6882,17 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 1. One board search call, MCP and app, keyword only while embeddings are off (DL-531 item 5); Cmd+F with chips and scope line.
 2. The bell (comment notices and escalation are built; notices kept with no hidden limit, DL-614); phone notices through Apple push, ntfy deprecated behind the DL-549 gates; silent-command notices (DL-448).
 
-**Wave 5 · the whole in view** — needs [B13](#b13) [Q4](#q4) [P7](#p7) [P8](#p8) [P9](#p9) [T9](#t9)
+**Wave 5 · the whole in view** — needs [B13](#b13) (partial: the chain without run totals; total work joins in Wave 7) [Q4](#q4) [P7](#p7) [P8](#p8) [P9](#p9) [T9](#t9)
 1. Decision chain at file level; plans and made side by side on the card.
 2. Findings imported as cards.
 3. `.hylla/` import; machine files moved; protected folders for agents.
 
-**Wave 6 · sharing and applets** — needs [S2](#s2) [B9](#b9) [T3](#t3) [T6](#t6) [T10](#t10) [A1](#a1)-[A6](#a6) [S9](#s9)
+**Wave 6 · sharing and applets** — needs [S2](#s2) [B9](#b9) [T3](#t3) [T6](#t6) [T10](#t10) [A1](#a1)-[A6](#a6) [S9](#s9) [U1](#u1) (partial: a, b or c, which A3's case rests on)
 1. Shared open files; typed card text shared live, last keystroke wins (DL-534 item 6).
 2. Phone reading with real Claude Code, full history via `alacritty_terminal` (DL-534 item 3); phone paste; the smaller terminal items.
 3. Applets: device probe → storage, scheme, frame → examples and templates.
 
-**Wave 7 · the audit log** (with the workflow redesign) — needs [U1](#u1) [U3](#u3) [U4](#u4) [U5](#u5) [U6](#u6) [U7](#u7) [T7](#t7)
+**Wave 7 · the audit log** (with the workflow redesign) — needs [U1](#u1) [U3](#u3) [U4](#u4) [U5](#u5) [U6](#u6) [U7](#u7) [T7](#t7); the decision chain's total work from runs ([B13](#b13), DL-466 item 7) joins here
 1. Per-project audit log as a graph, append-only; event log moved in; one run record; search fields; an example judging definition if you say so.
 
 **After dogfood** — needs [D3](#d3)
@@ -6686,7 +6900,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 2. Plans and made links to graph nodes (DL-466 item 5); the far hop into nodes; chain to code dependants.
 3. The repeated-logic detector, benchmarked on the imported findings.
 
-**No wave, on purpose:** [P6](#p6), [O1](#o1)-[O6](#o6), [D2](#d2) are decisions or policy with nothing to build here. [B18](#b18) (a card linked to a GitHub issue) and [P12](#p12) (accounts per project) get a wave only after the talk. Section [K](#sec-k) (valv) is MVP and Hylla's MVP waits on it (DL-621 item 1); it gets a wave after the walkthrough decides what valv is and isn't (DL-621 item 5). [P13](#p13) is answered (DL-623 item 2); its wave comes after the channel's shape is planned. Applying the declared address is also what valv needs.
+**No wave, on purpose:** [O1](#o1)-[O6](#o6), [D2](#d2) are decisions or policy with nothing to build here. **Not yet in a wave, each needs a slot:** [F9](#f9)-[F11](#f11) (planned in the session), [P10](#p10) (after projects), [P11](#p11) (with valv), [B19](#b19) (MVP, DL-571; probes first), [B20](#b20)-[B22](#b22) (with the board view), [T11](#t11) and [T12](#t12) (with valv's research and the prototype talk), [A7](#a7) (the prototype session), [V4](#v4) (ruled; with the DL-606 and DL-615 layout work). [B18](#b18) (a card linked to a GitHub issue) and [P12](#p12) (accounts per project) get a wave only after the talk. Section [K](#sec-k) (valv) is MVP and Hylla's MVP waits on it (DL-621 item 1); it gets a wave after the walkthrough decides what valv is and isn't (DL-621 item 5). [P13](#p13) is answered (DL-623 item 2); its wave comes after the channel's shape is planned. Applying the declared address is also what valv needs.
 **[D1](#d1)** now has its own build: the scheduled GitHub workflow (card 924816fc "NEXT LANE"), outside the waves.
 
 ---
@@ -6708,17 +6922,15 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
     - Gone since: K4 (DL-624 items 2 and 8 rule it); P13 (DL-623 item 2 includes the ChatGPT sign-in route).
   - Also in Part 3, only if you pick that option:
     - T3 (DL-361); T4 (DL-462 item 1); B4 2-no, F7 b and F2 d (DL-467 item 2); B3 c2 (DL-467 item 1);
-    - P2 a and P5 b (DL-419 item 1); P7 b (DL-465 item 1); P8 b (DL-465 item 2); F8 b (DL-336 item 3); K7 c (DL-494 item 4, DL-495 item 5).
-    - Gone since: L5 2b and 3b (you chose 2a and 3a, DL-534 item 7); O1 2-yes (the Recs stand, DL-534 item 8); O6 C7 (DL-549); B14's options (you ruled it, DL-623 item 4; the DL-161 override is still open, card 0ed8797b item 8).
+    - P2 a and P5 b (DL-419 item 1); P7 b (DL-465 item 1); P8 b (DL-465 item 2); F8 b (DL-336 item 3).
+    - Gone since: K7 c (you chose a, DL-626 item 3); L5 2b and 3b (you chose 2a and 3a, DL-534 item 7); O1 2-yes (the Recs stand, DL-534 item 8); O6 C7 (DL-549); B14's options (you ruled it, DL-623 item 4 and DL-625 item 4).
   - **Clashes to settle (new, 2026-10-06). Each needs you:**
     - Hover: DL-469 item 3 and DL-471 (nothing on hover on graph nodes) vs DL-523 item 3 ("Hover lights the chain with a small popover"). By number DL-523 is newer and wins (HYLLA: resolve by DL number, most recent wins), but it names no supersession and contradicts your words, so confirm. Your words, 2026-10-02: "let's remove hover as a thing in our graph ... we won't have it."
     - Enrichment target: DL-498 item 1 (full enrichment, mean under ten minutes) vs DL-548 item 2 (under 20 minutes). By number DL-548 wins; confirm whether "mean under ten" still stands as a goal.
     - The status word: DL-406 "Needs you" vs DL-531's column "Waiting on you" ([B7](#b7)).
     - Card title prefixes Q:/N:/C: (your chat words; no DL) ([B7](#b7)).
-    - Valv on the phone: DL-553 item 3 (secrets read, seen or edited with "Face ID on the phone") vs DL-349 item 4 ("no provider key crosses the link"). DL-553 is newer but names no supersession ([K11](#k11)). Asked on card "Q: valv — 3 last yeses" item 1: may the phone add keys (amends DL-349 item 4)?
     - Your routing channel (DL-623 item 2, "we build the channel and infrastructure") vs HYLLA §1 "Hylla builds NO LLM infrastructure". DL-623 names no amendment of HYLLA §1. For orch ([P13](#p13)).
-    - Valv's sandbox stopping system-harming actions (card 003ef3d1 item 7, your answer 7) vs DL-624's "Broken if: valv blocks a network call or tool that reaches no held secret". DL-624 item 4 leaves the harm clause out. For orch ([K8](#k8)).
-    - RM34 binding (6a) at MVP: inferred from DL-624 items 3 and 8; no DL moves RM34 out of the roadmap. For orch ([K1](#k1)).
+    - Settled since: valv on the phone (DL-553 item 3 vs DL-349 item 4), by DL-626 item 1 ([K11](#k11)); RM34 binding (6a) at MVP, by DL-624 item 3 ([K1](#k1)).
   - **Speed targets side by side** (for the record, not a clash on ingest):
     - DL-494 item 2: a Hylla-sized structural ingest about 2 s, never over 10 s.
     - DL-498 item 1: cold structural ingest never over one minute; full enrichment mean under ten minutes; a first full ingest never over forty minutes.
@@ -6778,8 +6990,7 @@ Every ruling is in the [decisions log](docs/MVP_DECISIONS_LOG.md): resolve by DL
   - DL-467 item 2's papers to review narrowed to ingested only ([F2](#f2) d);
   - DL-467 item 1, BLOCKED BY points only at board items: a capacity group as a label ([B3](#b3) c2);
   - DL-164, names only: a stored folder path for listed account-folder names ([P12](#p12) c).
-  - DL-494 item 4 and DL-495 item 5, the watcher built into Hylla: valv's capture as the whole watcher ([K7](#k7) c).
-- Declined by your answers, so no longer asked: L5 2b and 3b (DL-534 item 7); O1 2-yes (DL-534 item 8).
+- Declined by your answers, so no longer asked: L5 2b and 3b (DL-534 item 7); O1 2-yes (DL-534 item 8); valv as the whole watcher ([K7](#k7) c; DL-626 item 3 chose a).
   - DL-419 item 1: folder-only projects ([P2](#p2) a); a project as a board node ([P5](#p5) b);
   - DL-465 item 1, settings.db the one truth: a settings file per project ([P7](#p7) b);
   - DL-465 item 2 narrowed: no taxonomies in the first import ([P8](#p8) b; out: DL-491 item 4 keeps taxonomies);
@@ -6877,7 +7088,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [P10](#p10) — once projects exist, how does a card's file move out of `.hylla/attachments/` (or get deleted) without breaking the card? First thoughts: a "Move…" and "Delete…" action on the attachment (a), plus a CLI/MCP command (b); discuss in the walkthrough, build after projects
 > 
 
-[P11](#p11) — secrets: questions 1 and 2 answered by DL-624 (valv the only key holder; one stored copy per key, mapped per project, level, space, agent or applet with your approval; RM34 binding MVP (inferred, not ruled), short-lived keys later). Still to discuss: sources, rotation reminders, Linux
+[P11](#p11) — secrets: questions 1 and 2 answered by DL-624 (valv the only key holder; one stored copy per key, mapped per project, level, space, agent or applet with your approval; RM34 binding MVP (ruled, DL-624 item 3); only short-lived minted keys later). Still to discuss: sources, rotation reminders, Linux
 > 
 
 [P12](#p12) — **Needs you** · which Claude account a project's agents use. Not built today. b (Foundation): a profile maps the agent's `CLAUDE_CONFIG_DIR` to a variable you export, names only, keeps DL-164 · c (Code, Person): store a folder path for listed account-folder names in your local settings only (amends DL-164) · a: one account per Hylla launch, as a labelled stopgap. A live sign-in check comes first
@@ -6973,8 +7184,8 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [B13](#b13) — **Needs you** · 1a every new ruling also gets a decision card, the chain a live query from it (Rec), or 1b none? Does DL-336 item 5 cover the decisions log: 2a no, it stays one file, or 2b yes, entries become decision cards (No Rec)?
 > 
 
-[B14](#b14) — Ruled (DL-623 item 4): a failed embed fails loudly; a search falls back to keyword plus what did embed, and warns. Open: accepting a limited search (DL-161, card 0ed8797b item 8)
-> **off by default, offered in the tutorial** ruled · [B14](#b14) · 2026-10-05, DL-531 item 6; **fail loud, search falls back and warns, never refuses** ruled 2026-10-12, DL-623 item 4; the DL-161 override still open (card 0ed8797b item 8)
+[B14](#b14) — Ruled (DL-623 item 4): a failed embed fails loudly; a search falls back to keyword plus what did embed, and warns. Ruled (DL-625 item 4): a declared, loud limited ingest, labelled
+> **off by default, offered in the tutorial** ruled · [B14](#b14) · 2026-10-05, DL-531 item 6; **fail loud, search falls back and warns, never refuses** ruled 2026-10-12, DL-623 item 4; **a declared, loud limited ingest, labelled; amends DL-161** ruled 2026-10-12, DL-625 item 4
 
 [B15](#b15) — a (Rec): one search engine for every graph; keyword first, then meaning; never mix raw scores across files · b: object and describe what you want
 > **one search call, any mix of filters, keyword only while embeddings are off** ruled · [B15](#b15) · 2026-10-05, DL-531 item 5; since then DL-560 (one shared ranking, instant filter plus deeper matches)
@@ -7025,14 +7236,14 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 
 **Keys, egress and capture (valv)**
 
-[K1](#k1) — Answered on card 03fc4e1a: c, all of valv is MVP and Hylla's MVP waits on it (DL-621 item 1). RM34 answered on card 003ef3d1: 6a binding MVP (inferred, not ruled), 6b short-lived keys later (also P11 question 1)
-> **all of valv is MVP; Hylla waits on it** ruled · [K1](#k1) · 2026-10-12, DL-621 item 1; **MVP for the product; our dev keeps today's setup until valv ships; key mappings in valv; short-lived keys later** ruled · 2026-10-12, DL-624 items 3, 7, 8; **RM34 binding MVP (6a)** inferred from DL-624 items 3 and 8 · no DL yet (for orch)
+[K1](#k1) — Answered on card 03fc4e1a: c, all of valv is MVP and Hylla's MVP waits on it (DL-621 item 1). RM34 answered on card 003ef3d1: 6a binding MVP (ruled, DL-624 item 3); only 6b, short-lived minted keys, later (also P11 question 1)
+> **all of valv is MVP; Hylla waits on it** ruled · [K1](#k1) · 2026-10-12, DL-621 item 1; **MVP for the product; our dev keeps today's setup until valv ships; key mappings in valv; short-lived keys later** ruled · 2026-10-12, DL-624 items 3, 7, 8; **RM34 binding MVP (6a): "each project, level, space, or agent, or applet, gets its own set of keys … pointers to the global valv"** ruled · 2026-10-12, DL-624 item 3 (your answer 5, card 003ef3d1)
 
 [K2](#k2) — Answered on card 40b98c4e: a, a vault with a release channel
 > **a vault with a release channel; not a router; not LLM infrastructure** ruled · [K2](#k2) · 2026-10-12, DL-622 item 1, DL-621 item 2; **the only key holder; export errors and warns, you decide; "Valv (Vault)" in settings** ruled · 2026-10-12, DL-624 item 2
 
 [K3](#k3) — Answered on card b9800e33: a, a crate inside Hylla's process
-> **a crate in Hylla's process, never a separate process** ruled · [K3](#k3) · 2026-10-12, DL-622 item 2; **own repo only to share it; a separate process only on post-MVP evidence** ruled · DL-624 item 1; **passphrase now, Touch ID and Face ID later** ruled · card 003ef3d1 item 1
+> **a crate in Hylla's process, never a separate process** ruled · [K3](#k3) · 2026-10-12, DL-622 item 2; **own repo only to share it; a separate process only on post-MVP evidence** ruled · DL-624 item 1; **passphrase until Hylla is signed, then Touch ID and Face ID** ruled · card 003ef3d1 item 1, DL-626 item 2; **a reveal takes biometrics, no typed "sudo" key; MVP supports biometric devices only; AI control of the computer is a known weakness in the docs, CONTRIBUTING asks for hardening help** ruled · 2026-10-12, DL-626 item 2
 
 [K4](#k4) — Answered on card 003ef3d1 item 4: b, only valv holds keys; a held key reaches only the outgoing call
 > **only valv holds keys; agents see names and descriptions only; DL-206 item 4 stands until valv ships, then only for keys valv does not hold** ruled · [K4](#k4) · 2026-10-12, DL-624 items 2, 3, 8
@@ -7043,11 +7254,11 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [K6](#k6) — c (Rec): read both formats, plus OpenAI Responses for the ChatGPT route (DL-623 item 2); keep a copy of each answer, streams included; a secret in an answer is converted before the agent sees it (round 2)
 > 
 
-[K7](#k7) — **Needs you** · a (Rec): valv catches each call and strips; Hylla's watcher stores and counts. Asked on card "Q: valv — 3 last yeses" item 3
-> 
+[K7](#k7) — Answered on card e5735f9e: a, valv catches each call and strips; Hylla stores it, one record per call; Hylla's watcher counts
+> **valv captures each model call, Hylla stores it, one record per call in its audit** ruled · [K7](#k7) · 2026-10-12, DL-626 item 3
 
-[K8](#k8) — Answered on cards fcdd8c97 and 003ef3d1: d, valv's sandbox stops reading held secrets and system-harming actions; not a network gate. **Needs you:** the Touch ID reveal, on card "Q: valv — 3 last yeses" item 2. Walkthrough: a local CA for non-model HTTPS
-> **terminals sandboxed by default** ruled · [K8](#k8) · 2026-10-12, DL-621 item 4; **not a network or tool gate; the sandbox stops reading held secrets; strict by default, configurable; Remote Control off on your machine** ruled · 2026-10-12, DL-624 items 4, 6, 9; **the sandbox also stops system-harming actions** ruled on card 003ef3d1 item 7 · not in DL-624 (a clash, for orch)
+[K8](#k8) — Answered on cards fcdd8c97 and 003ef3d1: d, valv's sandbox stops reading held secrets and system-harming actions; not a network gate. The reveal answered on card e5735f9e: Touch ID or Face ID. Walkthrough: a local CA for non-model HTTPS
+> **terminals sandboxed by default** ruled · [K8](#k8) · 2026-10-12, DL-621 item 4; **not a network or tool gate; the sandbox stops reading held secrets; strict by default, configurable; Remote Control off on your machine** ruled · 2026-10-12, DL-624 items 4, 6, 9; **the sandbox also stops system-harming tool calls** ruled · 2026-10-12, DL-624 item 4; **a reveal takes Touch ID or Face ID in Hylla's window, no typed key** ruled · 2026-10-12, DL-626 item 2
 > **Not chosen (DL-624):** "MVP egress = model route only" · "deny server-side tools" · "agent network = model API only"
 
 [K9](#k9) — a (Rec): Hylla passes project, branch and agent id at spawn; levels are a declared chain the orchestrator rules, holding key mappings per project, level, space, agent or applet (DL-624 item 3)
@@ -7056,8 +7267,8 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [K10](#k10) — a (Rec): the OrcaRouter guide's tests (a)-(e) and steps 5, 6, 8 and 9, with (b), (c) and step 6 rewritten for DL-624, plus Hylla's own, on the real binary
 > 
 
-[K11](#k11) — **Needs you** · b (Rec): the phone may add keys with Face ID (amends DL-349 item 4). Asked on card "Q: valv — 3 last yeses" item 1 · a the phone approves only · c the phone reads and edits too
-> 
+[K11](#k11) — Answered on card e5735f9e: c and more, the phone does every vault action with Face ID plus your Hylla identity
+> **the phone can do everything valv allows on the Mac, a new key after a leak included, with Face ID plus your Hylla identity; securing the phone is yours; DL-349 item 4 covers the hidden API-key chat only** ruled · [K11](#k11) · 2026-10-12, DL-626 item 1
 
 **Terminal**
 
@@ -7192,6 +7403,9 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 
 [V3](#v3) — a (Rec): status colours as theme variables, with defaults and a contrast test · b: every theme must define them · c: leave them fixed
 > 
+
+[V4](#v4) — Ruled: in a narrow window the right sidebar folds first; the left is navigation
+> **the right sidebar folds first; the left is navigation** ruled · [V4](#v4) · 2026-10-12, DL-625 item 3
 
 **Other**
 
