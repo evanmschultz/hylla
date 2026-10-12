@@ -19125,3 +19125,16 @@ planning; a prototype branch merges into main; a prototype change lands without 
 
 Broken if: a valv build starts before the walkthrough settles its scope; valv routes model
 traffic; a security check sends data to a hosted service; MVP ships without valv.
+
+## DL-622 · VALV IS A VAULT WITH A RELEASE CHANNEL, A CRATE INSIDE HYLLA'S PROCESS (dev-ruled 2026-10-12, cards 40b98c4e and b9800e33; extends DL-621)
+
+1. **Valv releases a held secret into the outgoing call** ("valv is the channel that the calls go
+   through, oauth or api … valv system puts it there … a kind of 'withdrawal' so the external api
+   endpoint gets the keys"). Every OAuth or API call that uses a secret valv holds passes through
+   valv, which puts the secret into the call (for example its header). Nothing else sees it. This
+   is a vault, not a router, and not LLM infrastructure under HYLLA §1.
+2. **Valv is a crate Hylla depends on and runs inside Hylla's process** ("valv is just a crate that
+   we use as a dep for hylla. it is NOT a separate process!"), never a separate process or user.
+
+Broken if: an agent or person can read a secret valv holds; a call carries a valv secret without
+passing through valv; valv runs as its own process.
