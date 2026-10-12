@@ -19243,3 +19243,49 @@ search on it does not say so; an ingest publishes without embeddings and no over
 Broken if: a vault action possible on the desktop is refused on the phone with Face ID; a value is
 revealed without biometrics (or, before signing, the passphrase); a model call has no audit record or
 two.
+
+## DL-627 · THE SERVER ALWAYS STARTS; A FEATURE THAT NEEDS EMBEDDINGS REFUSES LOUDLY WHEN USED (dev-ruled 2026-10-12, card dbe8822d; supersedes DL-162 F1 as carried by DL-239, the startup clause only)
+
+**SUPERSEDED, NAMED EXACTLY:** DL-162 F1 as DL-239 carries it, "`HyllaServer` carries a RESOLVED
+runtime, not an `Option` … resolved at `build_server` so a missing or broken embedding declaration
+fails at startup". Nothing else in DL-162 or DL-239 changes, and DL-161 is untouched.
+
+In the developer's words: the board MCP "should open no matter what, and users should be able to use
+any openai compat api through hylla".
+
+1. **`hylla serve` always starts.** The board, cards, comments, questions and keyword search work
+   whatever the embedding declaration's state. At startup the server says what is off and why,
+   naming the declared variable or setting that is missing.
+2. **Each feature that needs embeddings refuses loudly when it is used** (MCP ingest, summary
+   submit, vector and mixed search), returning the typed resolution error that names what is
+   missing. Nothing falls back silently and nothing publishes vector-less (DL-161 stands).
+3. **One embedding route.** Board search's own resolver (`hylla-work`) folds into the one
+   corpus resolver (`hylla-ingest` content runtime). Every surface embeds through the same user-declared,
+   OpenAI-compatible provider route; no provider is assumed.
+4. **Proof:** a test starts the server with the embedding key absent and drives the board through
+   it; a test per embedding feature shows the loud refusal; a test declares a second
+   OpenAI-compatible provider and embeds through it.
+
+Broken if: the server exits or the board fails because an embedding key or declaration is missing;
+an embedding feature without its declaration returns anything but the loud typed refusal; two code
+paths resolve an embedding route.
+
+## DL-628 · EVERY LANE MAPS WHAT IT CAN BREAK WITH GRAPHIFY, AND TESTS PAYLOADS AGAINST THEIR TRANSPORT'S BOUND (dev-ruled 2026-10-12)
+
+In the developer's words: "you NEED to make sure that you use graphify right with your / workflows
+to make sure this kind of breaking shit when adding shit NEVER happens again!" The trigger: the phone
+board stopped loading because lanes added data to the board read, archived threads and receipts, and
+no lane checked what that read crosses, the phone link's 4 MiB frame bound, until the live board
+outgrew it.
+
+1. **Before it builds**, every lane uses graphify (`query`, `path`, `explain`, neighbours) to list
+   every caller and consumer of each thing it changes, across crates, the desktop app, the phone
+   app and the MCP. The list is in the build report.
+2. **The check stage repeats it on the real diff** and proves each listed consumer still works, by
+   a test or by seeing it run. A consumer missing from the list fails the check.
+3. **A payload that crosses a bounded transport** (the phone link's frame bound, an MCP reply, an
+   HTTP body) gets a test at a realistic, growing size against that bound. Growth past the bound
+   pages, streams or splits; it never fails on size.
+
+Broken if: a lane's report has no graphify consumer list; a consumer of changed code breaks with no
+test or check having covered it; a bounded payload has no size test.

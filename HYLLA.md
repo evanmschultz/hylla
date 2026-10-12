@@ -385,6 +385,9 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   abuses the real app or simulator the way careless people do, then checks the app relaunches with
   its data and old behaviour intact. Each failure becomes a reproducing test, then a fix. A sweep
   of the whole app runs before every release.
+- **EVERY LANE MAPS WHAT IT CAN BREAK, WITH GRAPHIFY, BEFORE IT BUILDS AND AGAIN IN ITS CHECK (DL-628)**:
+  every caller and consumer of what it changes, desktop and phone included. A payload that crosses a
+  bounded transport gets a test at a realistic size against that bound.
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
 - **AT MOST TWO RUST WORKFLOWS AT ONCE, AND TWO IS THE TARGET; UP TO THREE FRONT-END-ONLY ONES BESIDE
   THEM (DL-431).** A front-end-only lane closes with no cargo test, clippy or nextest, after a check
