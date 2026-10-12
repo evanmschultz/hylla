@@ -780,10 +780,15 @@ test.describe("answering a board question (live devserver)", () => {
     await expect(
       detail.getByText("The card above is the question."),
     ).toHaveCount(0);
-    // No fold over nothing: its reply box is the one pinned below.
+    // No fold over nothing: its reply box is the one pinned below. Its
+    // details stay on request, as every entry's are, under a name of their
+    // own.
     await expect(
-      question.getByRole("button", { name: /question by/ }),
+      question.getByRole("button", { name: /^(Show|Hide) question by/ }),
     ).toHaveCount(0);
+    await expect(
+      question.getByRole("button", { name: /^Details of question by/ }),
+    ).toHaveCount(1);
     // The one pinned box does not restate the question, and is heard as
     // replying to the card's title.
     const box = detail.getByRole("textbox", {
