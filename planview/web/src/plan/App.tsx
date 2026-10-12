@@ -47,7 +47,7 @@ import { FlowCanvas } from "./FlowCanvas";
 import { AREA_GAP, FlowCycleError, type FlowDir, flowLayoutChains, flowLayoutParts } from "./flowLayout";
 import { nodeKind, planPalette } from "./kinds";
 import { FILE_LINK, IMAGE_PATH, type Known, Markdown } from "./Markdown";
-import { NodeBox } from "./NodeBox";
+import { type Draft, EMPTY_DRAFT, NodeBox } from "./NodeBox";
 import { type OptionChange, OptionsPanel } from "./OptionsPanel";
 import { type HeldPicture, holdPicture, PictureAttach, pastedFile } from "./PictureAttach";
 import { deriveView, loadOptions, maxDepth, saveOptions, sectionOf, type ViewOptions } from "./options";
@@ -63,6 +63,13 @@ const BOX_W = 340;
 const ZOOM_BAR_H = 72;
 /** Below this width the side list folds away and the box becomes a bottom sheet. */
 const NARROW_QUERY = "(max-width: 700px)";
+/**
+ * The docked box needs this much graph left beside it: a node at a click's
+ * zoom (236 × 0.8 = 189 px) with the 40 px framing margin each side. With
+ * less, the box is a bottom sheet there too, so the clicked node is never cut
+ * at the graph's edge.
+ */
+const DOCK_MIN_FREE = 280;
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 const THEME_KEY = "planview-theme";
 /** Which md the page shows: a served md's key, or "both". */
@@ -247,6 +254,17 @@ export function App(): React.ReactElement {
   const [pendingAt, setPendingAt] = useState<{ x: number; y: number } | null>(null);
   /** A picture a box links to, shown large over the page. */
   const [picture, setPicture] = useState<{ url: string; label: string } | null>(null);
+  /** Each node's unsent words, by node id: they stay with their node through a switch, a resize or a pin. */
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
+  const editDraft = useCallback((id: string, change: Partial<Draft>) => {
+    setDrafts((m) => {
+      const d = { ...(m.get(id) ?? EMPTY_DRAFT), ...change };
+      const next = new Map(m);
+      if (d.text === "" && d.picture === null && d.build === null) next.delete(id);
+      else next.set(id, d);
+      return next;
+    });
+  }, []);
 
   const canvasRef = useRef<CanvasHandle>(null);
   const regionRef = useRef<HTMLDivElement | null>(null);
@@ -274,6 +292,8 @@ export function App(): React.ReactElement {
   const listRef = useRef<HTMLUListElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   const legendRef = useRef<HTMLDivElement>(null);
+  const panelFullRef = useRef<HTMLDetailsElement>(null);
+  const optionsButtonRef = useRef<HTMLButtonElement>(null);
   const followRef = useRef(false);
   const thoughtId = useId();
   const jumpId = useId();
@@ -296,6 +316,8 @@ export function App(): React.ReactElement {
       setData(d);
       setLoadError(null);
       setDiskChanged(null);
+      // A refused write asked for this reload; once it is done the ask is stale.
+      setNotice((n) => (n?.conflict ? null : n));
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     }
@@ -672,15 +694,17 @@ export function App(): React.ReactElement {
   }, [chain, chains, byId, both, sources]);
 
   const boxOpen = !navList && !pinned && selected !== null && fullText !== selected;
+  /** The box is a bottom sheet: on a phone, and wherever docking it would leave too little graph beside it. */
+  const asSheet = narrow || (regionSize !== null && regionSize.width - BOX_W - 16 < DOCK_MIN_FREE);
 
   /** What covers the canvas right now, so framing and revealing avoid it. */
   const coveredBy = useCallback((): Insets => {
     const legend = legendRef.current?.offsetHeight ?? 0;
     const top = legend > 0 ? legend + 16 : 0;
-    if (narrow) return { top, bottom: sheetRef.current?.offsetHeight ?? 0 };
+    if (asSheet) return { top, bottom: sheetRef.current?.offsetHeight ?? 0 };
     if (boxOpen || preview) return { top, right: BOX_W + 16 };
     return { top };
-  }, [narrow, preview, boxOpen]);
+  }, [asSheet, preview, boxOpen]);
 
   // ------------------------------------------------------------ actions
 
@@ -852,10 +876,16 @@ export function App(): React.ReactElement {
     if (followRef.current) setCameraTick((t) => t + 1);
   }, []);
 
+  // The phone's list unmounts with whatever had focus in it; focus goes back to the button that opened it.
+  const closeList = useCallback(() => {
+    setListOpen(false);
+    window.requestAnimationFrame(() => optionsButtonRef.current?.focus());
+  }, []);
+
   const stepBack = useCallback(() => {
     if (picture) return setPicture(null);
     if (phoneOpen) return setPhoneOpen(false);
-    if (listOpen) return setListOpen(false);
+    if (listOpen) return closeList();
     if (navList) {
       setNavList(null);
       regionRef.current?.focus({ preventScroll: true });
@@ -873,7 +903,7 @@ export function App(): React.ReactElement {
       setSelected(null);
       setAnnounce("Nothing selected.");
     }
-  }, [picture, phoneOpen, listOpen, navList, preview, fullText, pinned, selected]);
+  }, [picture, phoneOpen, listOpen, closeList, navList, preview, fullText, pinned, selected]);
 
   const togglePin = useCallback(() => {
     if (!selected) return;
@@ -923,6 +953,12 @@ export function App(): React.ReactElement {
     if (navList) listRef.current?.focus({ preventScroll: true });
   }, [navList]);
 
+  // The full text opened beside a pinned box can sit below the fold of the panel.
+  const fullBesidePin = pinned !== null && fullText === pinned;
+  useEffect(() => {
+    if (fullBesidePin) panelFullRef.current?.scrollIntoView({ block: "nearest" });
+  }, [fullBesidePin]);
+
   // Pinning filters the view to the chain, and the chain then fills what is
   // left of the canvas, in both layouts. Runs after the top panel has taken
   // its height, before the browser paints.
@@ -951,18 +987,26 @@ export function App(): React.ReactElement {
   // sheet leaves free. fitNear moves nothing when they already show there.
   // A change of height alone (a notice under a write, a phone keyboard) moves
   // nothing, so it never undoes a pan or zoom the user chose.
-  const lastWidthRef = useRef<number | null>(null);
+  // With nothing clicked, the start picture is framed again for the new shape,
+  // or, after a pan or zoom, the same middle stays in the middle.
+  const lastSizeRef = useRef<{ width: number; height: number } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: on a size change only
   useLayoutEffect(() => {
     if (regionSize === null || !index) return;
-    const widthChanged = lastWidthRef.current !== null && lastWidthRef.current !== regionSize.width;
-    lastWidthRef.current = regionSize.width;
-    if (!widthChanged) return;
+    const last = lastSizeRef.current;
+    lastSizeRef.current = regionSize;
+    if (last === null || last.width === regionSize.width) return;
     if (pinnedChain) {
       canvasRef.current?.fit(layout === "graph" ? [...pinnedChain.all] : null, coveredBy());
       return;
     }
-    if (!selected) return;
+    if (!selected) {
+      canvasRef.current?.keepPlace?.(
+        { dx: (regionSize.width - last.width) / 2, dy: (regionSize.height - last.height) / 2 },
+        coveredBy(),
+      );
+      return;
+    }
     const near = [selected, ...stepFrom(selected, "up"), ...stepFrom(selected, "down")];
     canvasRef.current?.fitNear(near, coveredBy());
   }, [regionSize]);
@@ -1007,12 +1051,18 @@ export function App(): React.ReactElement {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (t?.closest("input, textarea, select, [contenteditable='true'], [role='listbox']")) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Esc steps back from anywhere but a place that takes typing: a radio,
+      // a checkbox or a closed select has no use for it, and a keyboard user
+      // there must not have to Tab back to the graph first.
       if (e.key === "Escape") {
-        stepBack();
+        const typing =
+          t?.closest("textarea, [contenteditable='true'], [role='listbox']") ||
+          (t instanceof HTMLInputElement && !["radio", "checkbox", "button", "submit", "reset", "range", "color", "file"].includes(t.type));
+        if (!typing) stepBack();
         return;
       }
+      if (t?.closest("input, textarea, select, [contenteditable='true'], [role='listbox']")) return;
       const inRegion = t === document.body || (t !== null && regionRef.current?.contains(t));
       if (e.key === "p" || e.key === "P") {
         e.preventDefault();
@@ -1216,7 +1266,7 @@ export function App(): React.ReactElement {
   // CSS against the region itself, so it follows every change of the region's
   // size in the same frame; a size read in render would lag one render behind.
   const boxPlace =
-    boxId === null || narrow ? null : { right: 8, top: 8, maxHeight: `calc(100% - ${8 + ZOOM_BAR_H}px)` };
+    boxId === null || asSheet ? null : { right: 8, top: 8, maxHeight: `calc(100% - ${8 + ZOOM_BAR_H}px)` };
   const listPlace = navList ? place(navList.from, navList.dir, Math.min(300, (region?.width ?? 300) - 16)) : null;
 
   const boxNode = boxId ? byId.get(boxId) : undefined;
@@ -1268,15 +1318,19 @@ export function App(): React.ReactElement {
       setAnnounce("Unpinned.");
       regionRef.current?.focus({ preventScroll: true });
     },
+    // Pinned, the full text opens beside the box in the same panel and the pin
+    // stays, so Esc steps back full text, then the pin, then the selection.
     onFullText: () => {
-      setSelected(id);
+      if (pinned !== id) setSelected(id);
       setFullText((f) => (f === id ? null : id));
-      if (pinned === id) setPinned(null);
     },
+    fullTextOpen: fullBesidePin && pinned === id,
     onClose: () => {
       setSelected(null);
       setPreview(null);
     },
+    draft: drafts.get(id) ?? EMPTY_DRAFT,
+    onDraft: (change: Partial<Draft>) => editDraft(id, change),
     nav: {
       keys: keys,
       up: stepFrom(id, "up").length,
@@ -1580,6 +1634,7 @@ export function App(): React.ReactElement {
           )}
           {narrow && (
             <Button
+              ref={optionsButtonRef}
               size="sm"
               variant="outline"
               aria-expanded={listOpen}
@@ -1689,6 +1744,7 @@ export function App(): React.ReactElement {
               </Button>
               <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                 <NodeBox
+                  key={panelNode.id}
                   node={panelNode}
                   mode="panel"
                   up={panelChain.up.size}
@@ -1696,7 +1752,15 @@ export function App(): React.ReactElement {
                   pinned
                   {...boxProps(panelNode.id)}
                 />
-                <details className="text-sm">
+                <details
+                  ref={panelFullRef}
+                  className="text-sm"
+                  open={fullBesidePin}
+                  onToggle={(e) => {
+                    const open = e.currentTarget.open;
+                    if (open !== fullBesidePin) setFullText(open ? panelNode.id : null);
+                  }}
+                >
                   <summary className="cursor-pointer rounded font-medium focus-visible:outline-2 focus-visible:outline-ring">
                     Full text of {panelNode.ident ?? panelNode.title}
                   </summary>
@@ -1772,8 +1836,10 @@ export function App(): React.ReactElement {
             </div>
           )}
 
+          {/* Keyed by node, as is the sheet below: another node's box opens at its title, not at the last one's scroll. */}
           {boxNode && boxChain && boxPlace && (
             <div
+              key={boxNode.id}
               className="absolute z-30 overflow-y-auto overscroll-contain rounded-2xl"
               style={{ right: boxPlace.right, top: boxPlace.top, width: BOX_W, maxHeight: boxPlace.maxHeight }}
               data-testid="box-frame"
@@ -1789,8 +1855,9 @@ export function App(): React.ReactElement {
             </div>
           )}
 
-          {boxNode && boxChain && narrow && (
+          {boxNode && boxChain && asSheet && (
             <div
+              key={boxNode.id}
               ref={sheetRef}
               // Above the zoom strip, so Fit and Whole file stay in reach while the sheet is open.
               className="absolute inset-x-0 bottom-14 z-30 max-h-[55%] overflow-y-auto overscroll-contain rounded-t-2xl"
@@ -1930,7 +1997,7 @@ export function App(): React.ReactElement {
             aria-label="Options and the chain as a list"
           >
             {narrow && (
-              <Button size="sm" variant="outline" className="self-end" onClick={() => setListOpen(false)}>
+              <Button size="sm" variant="outline" className="self-end" onClick={closeList}>
                 Close
               </Button>
             )}

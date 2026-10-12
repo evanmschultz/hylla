@@ -507,12 +507,19 @@ export function FlowCanvas({
    * and the rest is a scroll away, rather than everything shrunk past reading.
    */
   const fitTo = useCallback(
-    (ids: readonly string[] | null, floor = MIN_K, insets: Insets = {}) => {
+    (ids: readonly string[] | null, floor = MIN_K, insets: Insets = {}): View | null => {
       const host = hostRef.current;
-      if (host === null) return;
+      if (host === null) return null;
       const b = host.getBoundingClientRect();
       const ext = extentOf(ids);
-      if (ext === null) return;
+      if (ext === null) return null;
+      // Set at once, not on the next render, so a framing the page asks for in
+      // the same commit (a resize's fitNear) starts from this one.
+      const put = (v: View) => {
+        viewRef.current = v;
+        setView(v);
+        return v;
+      };
       const { pts, minX, minY, maxX, maxY } = ext;
       const l = insets.left ?? 0;
       const t = insets.top ?? 0;
@@ -553,16 +560,33 @@ export function FlowCanvas({
         const tops = pts.filter((p) => p.y === boxMinY);
         const roots = tops.some(inFirst) ? tops.filter(inFirst) : tops;
         const rootX = roots.reduce((s, p) => s + p.x + NODE_W / 2, 0) / roots.length;
-        setView({ k, x: fitsW ? centreX : l + w / 2 - rootX * k, y: fitsH ? centreY : t + PAD - minY * k });
-        return;
+        return put({ k, x: fitsW ? centreX : l + w / 2 - rootX * k, y: fitsH ? centreY : t + PAD - minY * k });
       }
       const lefts = pts.filter((p) => p.x === boxMinX);
       const roots = lefts.some(inFirst) ? lefts.filter(inFirst) : lefts;
       const rootY = roots.reduce((s, p) => s + p.y + NODE_H / 2, 0) / roots.length;
-      setView({ k, x: fitsW ? centreX : l + PAD - minX * k, y: fitsH ? centreY : t + h / 2 - rootY * k });
+      return put({ k, x: fitsW ? centreX : l + PAD - minX * k, y: fitsH ? centreY : t + h / 2 - rootY * k });
     },
     [layout, extentOf],
   );
+
+  /**
+   * The Whole file zoom for the host as it is now, less what covers it: the
+   * floor a resize brings the view back to, so a zoom out at a small size
+   * never leaves a tiny picture on a large one.
+   */
+  const wholeK = useCallback(
+    (insets: Insets = {}) => {
+      const host = hostRef.current;
+      if (host === null || whole === null) return MIN_K;
+      const w = host.clientWidth - (insets.left ?? 0) - (insets.right ?? 0);
+      const h = host.clientHeight - (insets.top ?? 0) - (insets.bottom ?? 0);
+      return Math.max(0.01, Math.min(1, (w - 2 * PAD) / (whole.maxX - whole.minX), (h - 2 * PAD) / (whole.maxY - whole.minY)));
+    },
+    [whole],
+  );
+  /** The view the start framing set; while the view is still it, nobody has moved it. */
+  const startViewRef = useRef<View | null>(null);
 
   // A new layout (pin or filter change) starts framed and readable, before the
   // first paint so it never shows unframed. Keyed on where the boxes stand,
@@ -574,7 +598,7 @@ export function FlowCanvas({
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the shape on purpose
   useLayoutEffect(() => {
-    fitTo(null, READABLE_K);
+    startViewRef.current = fitTo(null, READABLE_K);
   }, [shapeKey]);
 
   useImperativeHandle(
@@ -629,14 +653,26 @@ export function FlowCanvas({
         fitTo(ids, MIN_K, insets);
       },
       // A click: the node and its immediate neighbours, in the part the box
-      // leaves free. Never zooms in, and never below NEAR_K; when they cannot
+      // leaves free. Never zooms in past where the view is (or the Whole file
+      // floor, if it is below that), and never below NEAR_K; when they cannot
       // all fit, the node itself is centred.
       fitNear(ids, insets = {}) {
         const host = hostRef.current;
         const pts = ids.map((id) => layout.pos.get(id)).filter((p): p is Point => p !== undefined);
         if (host === null || pts.length === 0) return;
         const b = host.getBoundingClientRect();
-        const v = viewRef.current;
+        // Zoomed out past the Whole file picture (a zoom out at a smaller
+        // size): back to it first, about the middle, then frame from there.
+        const v0 = viewRef.current;
+        const floor = wholeK(insets);
+        const v =
+          v0.k >= floor * 0.999
+            ? v0
+            : {
+                k: floor,
+                x: b.width / 2 - ((b.width / 2 - v0.x) * floor) / v0.k,
+                y: b.height / 2 - ((b.height / 2 - v0.y) * floor) / v0.k,
+              };
         const l = insets.left ?? 0;
         const t = insets.top ?? 0;
         const w = b.width - l - (insets.right ?? 0);
@@ -650,7 +686,10 @@ export function FlowCanvas({
           y + minY * k >= t + PAD / 2 &&
           x + maxX * k <= l + w - PAD / 2 &&
           y + maxY * k <= t + h - PAD / 2;
-        if (inside(v.k, v.x, v.y)) return;
+        if (inside(v.k, v.x, v.y)) {
+          if (v !== v0) setView(v);
+          return;
+        }
         const fitK = Math.min((w - 2 * PAD) / (maxX - minX), (h - 2 * PAD) / (maxY - minY));
         const k = Math.min(v.k, Math.max(NEAR_K, fitK));
         if (fitK >= NEAR_K || fitK >= v.k) {
@@ -660,8 +699,26 @@ export function FlowCanvas({
         const f = pts[0];
         setView({ k, x: l + w / 2 - (f.x + NODE_W / 2) * k, y: t + h / 2 - (f.y + NODE_H / 2) * k });
       },
+      keepPlace(shift, insets = {}) {
+        const v = viewRef.current;
+        if (v === startViewRef.current) {
+          startViewRef.current = fitTo(null, READABLE_K);
+          return;
+        }
+        const host = hostRef.current;
+        if (host === null) return;
+        const moved = { k: v.k, x: v.x + shift.dx, y: v.y + shift.dy };
+        const floor = wholeK(insets);
+        if (moved.k >= floor * 0.999) {
+          setView(moved);
+          return;
+        }
+        const cx = host.clientWidth / 2;
+        const cy = host.clientHeight / 2;
+        setView({ k: floor, x: cx - ((cx - moved.x) * floor) / moved.k, y: cy - ((cy - moved.y) * floor) / moved.k });
+      },
     }),
-    [layout, fitTo],
+    [layout, fitTo, wholeK],
   );
 
   // Wheel: a passive React listener cannot stop the page scrolling, so this

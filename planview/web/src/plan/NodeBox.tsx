@@ -9,7 +9,7 @@
  * when pinned. Styled after app/src/features/graph/NodeDetailPanel.tsx.
  */
 
-import { useId, useRef, useState } from "react";
+import { useId, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -24,6 +24,20 @@ import { type HeldPicture, holdPicture, PictureAttach, pastedFile } from "./Pict
 export type BoxMode = "beside" | "sheet" | "panel";
 
 const SECTION_HEAD = "text-sm font-semibold text-foreground";
+
+/**
+ * What is typed in a box and not yet sent. The page keeps it per node, not the
+ * box: the box is drawn in three places (beside, sheet, pinned panel) and a
+ * resize or a pin moves it, and each node's words must stay with that node.
+ */
+export interface Draft {
+  text: string;
+  picture: HeldPicture | null;
+  /** The "This should be in Hylla" note; null while that form is closed. */
+  build: string | null;
+}
+
+export const EMPTY_DRAFT: Draft = { text: "", picture: null, build: null };
 
 export interface NodeBoxProps {
   node: PlanNode;
@@ -44,7 +58,12 @@ export interface NodeBoxProps {
   onPin: () => void;
   onUnpin: () => void;
   onFullText: () => void;
+  /** The full text is open beside the pinned box. */
+  fullTextOpen?: boolean;
   onClose: () => void;
+  /** This node's unsent words. */
+  draft: Draft;
+  onDraft: (change: Partial<Draft>) => void;
   /** What this node waits on (blocked by) and what waits on it; null when the file has no waits. */
   waits: { on: string[]; by: string[] } | null;
   /** "This should be in Hylla" for this item. */
@@ -231,8 +250,9 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
   const { node, mode, up, down, preview, pinned, busy, known, titleOf, onGo } = props;
   const headingId = useId();
   const commentId = useId();
-  const [draft, setDraft] = useState("");
-  const [picture, setPicture] = useState<HeldPicture | null>(null);
+  const { text: draft, picture } = props.draft;
+  const setDraft = (text: string) => props.onDraft({ text });
+  const setPicture = (pic: HeldPicture | null) => props.onDraft({ picture: pic });
   const sendingRef = useRef(false);
   const cannotAdd = busy || (draft.trim() === "" && picture === null);
   const context = node.kind === "context";
@@ -281,15 +301,21 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
               Pin <Kbd>P</Kbd>
             </Button>
           )}
-          <Button size="sm" variant="outline" onClick={props.onFullText}>
-            Open full text
+          <Button size="sm" variant="outline" onClick={props.onFullText} aria-expanded={mode === "panel" ? !!props.fullTextOpen : undefined}>
+            {props.fullTextOpen ? "Hide full text" : "Open full text"}
           </Button>
           {!pinned && (
             <Button size="sm" variant="ghost" onClick={props.onClose} aria-label="Close the box">
               Close
             </Button>
           )}
-          <IntoHylla about={about} busy={busy} onWrite={props.onBuild} />
+          <IntoHylla
+            about={about}
+            busy={busy}
+            onWrite={props.onBuild}
+            note={props.draft.build}
+            onNote={(build) => props.onDraft({ build })}
+          />
         </div>
         <NavButtons nav={props.nav} about={about} />
       </div>
@@ -359,7 +385,7 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
           <h3 className={SECTION_HEAD}>Options</h3>
           <p className="text-sm text-muted-foreground">
             {mode === "sheet"
-              ? "Tap an option: what it means, costs and opens. Tap again to hide."
+              ? "Tap or click an option: what it means, costs and opens. Once more hides it."
               : "Point at an option, or Tab to it: what it means, costs and opens. Click it to see what it would change."}
           </p>
           <ul className="mt-1 flex flex-col gap-1.5">
@@ -549,10 +575,8 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
                 if (path === null) return;
                 text = `${text}${text ? "\n" : ""}![Screenshot](${path})`;
               }
-              if (await props.onComment(text)) {
-                setDraft("");
-                setPicture(null);
-              }
+              // `props` is this submit's: the node it was typed for, even if another is open by now.
+              if (await props.onComment(text)) props.onDraft({ text: "", picture: null });
             } finally {
               sendingRef.current = false;
             }

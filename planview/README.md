@@ -90,14 +90,16 @@ Checks:
 **First click** on a node: an info box, in the order you decide (DL-471): title · In short · Words used · the options as cards · Recommended, with its Why · Your answer so far · Missing to decide · waits · Full text (folded) · comments. A read-first page lists its items instead of options.
 - **Option cards**: each shows its letter and one short line. Point at a card, Tab to it, or tap it (phone): what it means, costs, and opens or blocks, in a popover beside it (under it on a phone). The pointer can move onto the popover; Esc closes it. This is the only hover: graph nodes still do nothing.
 - On a wide screen the box docks to the right edge. The view moves so the node and its immediate neighbours sit in the part the box leaves free, zooming out to 0.8 at most; when they cannot all fit there, the node is centred.
+- When docking would leave under 280 px of graph beside the box (a window from about 700 to 955 px wide), the box is a sheet at the bottom instead, as on a phone, and the node sits above it.
 - Its chain, up and down, is lit. Everything else is dimmed: the boxes fade, the names turn grey and stay readable.
 - **Waits:** "Waits on" (its blocked-by targets) and "Waited on by", as buttons. The side list says the same for the focus, and a screen reader hears "Waits on 2. 1 waits on it." Shown only when the file has waits.
 - `This should be in Hylla`: an optional note, then `Write it`.
 - Only edges on a path through the clicked node are lit. An edge that skips past it stays dim.
-- A long box scrolls inside itself.
-- `Open full text` in the box shows the whole section from the md.
+- A long box scrolls inside itself. Another node's box opens at its title, whatever the last one was scrolled to.
+- `Open full text` in the box shows the whole section from the md. On a pinned node it opens beside the pinned box, and the pin stays.
 - Click empty space: clears it. A screen reader hears "Nothing selected.", as with `Esc`.
-- A resize keeps your place: the box stays docked inside the graph, and when the width changes (a window dragged, a phone turned) the clicked node and its neighbours are framed again in the part the box (or a phone's sheet) leaves free. A change of height alone (a notice, a phone keyboard) moves nothing.
+- **Unsent words stay with their node.** A comment (and its picture) or a "This should be in Hylla" note typed and not sent is kept for that node: open another node and its box is empty; come back and the words are there. A resize, a pin, an unpin or `Fold the box` keeps them too. They live in the page only: a reload of the page loses them.
+- A resize keeps your place: the box stays docked inside the graph, and when the width changes (a window dragged, a phone turned) the clicked node and its neighbours are framed again in the part the box (or a phone's sheet) leaves free. With nothing clicked, the start picture is framed again for the new shape; after a pan or zoom, the same middle stays in the middle. A zoom out made at a small size is brought back to the `Whole file` picture at a larger one. A change of height alone (a notice, a phone keyboard) moves nothing.
 - A write (comment, choice, thought) leaves the view where it is, pinned or not; only a change in which boxes show (a pin, a filter, a collapse) frames it again.
 - While a write runs, its buttons are dimmed but keep keyboard focus (`aria-disabled`); a second click or `Enter` does nothing. So does `Add comment` with nothing typed.
 
@@ -105,7 +107,7 @@ Checks:
 - The box moves to a panel at the top. `Fold the box` shrinks it to one line, for more graph.
 - The graph shows only that node's chain, framed to fill the view, in both layouts. A change of width frames it again.
 - Click another node in the chain: it is pinned instead.
-- `Esc` steps back: list → preview → full text → unpin → deselect.
+- `Esc` steps back: list → preview → full text → unpin → deselect. It works with focus anywhere but a text field: on the graph, a button, an Options radio or checkbox, or the `Jump to` list.
 
 **Loading mark**: if a click's work takes time, a small ring sits by the pointer until the new picture is ready. No delay is added anywhere.
 
@@ -114,7 +116,7 @@ Checks:
 **Phone width** (700 px and less):
 - Tap = first click. Tap again = pin. One finger pans, two fingers pinch.
 - The box is a sheet at the bottom, above the zoom strip (so Fit stays in reach); it scrolls inside itself. The tapped node is kept above it.
-- The options and the side list fold into the `Options` button.
+- The options and the side list fold into the `Options` button. `Esc` or its `Close` closes it, and focus goes back to `Options`.
 - Knowledge-graph names near the screen edge move inward, so none is cut off.
 - The bottom bar follows the visible screen, so it stays above the keyboard.
 
@@ -148,7 +150,7 @@ Checks:
 
 **Counts**: "N up · M down" for the focus, in the header, the box and the side list.
 
-**Reload note**: the page checks the file every 2 s. If it changed on disk, a note offers Reload.
+**Reload note**: the page checks the file every 2 s. If it changed on disk, a note offers Reload. A reload, from either Reload button, also clears a refused write's "changed on disk" alert, since it asked for that reload.
 
 **Side list** (right): "Jump to" any node; the options; the chain as a list of buttons, by distance, and its waits; the colour key; the keys.
 
@@ -220,3 +222,7 @@ New here: `server.py`, `test_server.py`, `web/src/plan/*` (App, chain, chains, f
 - In Latte, three kind colours on the stripe measure under 3:1 against the page: section yellow 1.73, read-first cyan 1.62, answered red 2.73 (Mocha's in use: 3.49 and up). Each kind is also shown another way (double outline, a section's bold name, ✓, the dot's ring in the text colour), so the stripe is never the only cue.
 - The knowledge graph's `+` and `−` are never dimmed: this code sets them no floor or ceiling (cosmos.gl's own zoom limits were not checked). Only the flow's stop and dim.
 - axe-core could not decide the contrast of some text (it reports it as overlapped by another element); that text was not checked by hand.
+- Unsent words are kept in the page, not the browser: a reload or a closed tab loses them, with no warning. Nothing on screen lists the nodes that hold unsent words.
+- The knowledge graph does not keep its place on a resize with nothing clicked; only the flow does.
+- On a phone, opening the full text of a pinned node scrolls the top panel to it, so `Unpin` and `Hide full text` sit above, a scroll or `Esc` away.
+- `Fit start` at 1440×900 cuts three boxes outside the start set (P11, P13, K11) through their names at the graph's right edge. The start view on load does not; `Fit` lines its edge up only with the boxes it frames.

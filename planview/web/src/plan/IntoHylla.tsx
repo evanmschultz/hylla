@@ -17,17 +17,31 @@ export interface IntoHyllaProps {
   onWrite: (note: string) => Promise<boolean>;
   /** A small button for the options panel's rows. */
   compact?: boolean;
+  /**
+   * The note kept by the caller (null: the form is closed), so it outlives
+   * this button being drawn again elsewhere. Left out, the form keeps its own.
+   */
+  note?: string | null;
+  onNote?: (note: string | null) => void;
 }
 
-export function IntoHylla({ about, busy, onWrite, compact = false }: IntoHyllaProps): React.ReactElement {
-  const [open, setOpen] = useState(false);
-  const [note, setNote] = useState("");
+export function IntoHylla({ about, busy, onWrite, compact = false, ...kept }: IntoHyllaProps): React.ReactElement {
+  const [ownNote, setOwnNote] = useState<string | null>(null);
+  const held = kept.onNote ? (kept.note ?? null) : ownNote;
+  const setHeld = kept.onNote ?? setOwnNote;
+  const open = held !== null;
+  const note = held ?? "";
   const noteId = useId();
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  /** Focus moves to the note only when the user opens it, never when a kept note is drawn again. */
+  const focusNext = useRef(false);
 
   useEffect(() => {
-    if (open) areaRef.current?.focus();
+    if (open && focusNext.current) {
+      focusNext.current = false;
+      areaRef.current?.focus();
+    }
   }, [open]);
 
   if (!open) {
@@ -38,7 +52,10 @@ export function IntoHylla({ about, busy, onWrite, compact = false }: IntoHyllaPr
         size={compact ? "xs" : "sm"}
         variant="outline"
         aria-label={`This should be in Hylla: ${about}`}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          focusNext.current = true;
+          setHeld("");
+        }}
         className={cn(compact && "shrink-0")}
       >
         {compact ? "Into Hylla" : "This should be in Hylla"}
@@ -47,8 +64,7 @@ export function IntoHylla({ about, busy, onWrite, compact = false }: IntoHyllaPr
   }
 
   const close = () => {
-    setOpen(false);
-    setNote("");
+    setHeld(null);
     window.requestAnimationFrame(() => buttonRef.current?.focus());
   };
 
@@ -76,7 +92,7 @@ export function IntoHylla({ about, busy, onWrite, compact = false }: IntoHyllaPr
         id={noteId}
         ref={areaRef}
         value={note}
-        onChange={(e) => setNote(e.target.value)}
+        onChange={(e) => setHeld(e.target.value)}
         placeholder="Written under “Build into Hylla” at the end of the md"
         className="border-muted-foreground/50"
       />

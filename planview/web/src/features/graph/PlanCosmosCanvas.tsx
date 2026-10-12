@@ -91,6 +91,11 @@ export interface CanvasHandle {
   fit(ids: readonly string[] | null, insets?: Insets): void;
   /** After a click: keeps the first node, and its neighbours where they fit, in the uncovered part. */
   fitNear(ids: readonly string[], insets?: Insets): void;
+  /**
+   * After a resize with nothing clicked: the start picture again if the view
+   * still shows it, else the same middle (moved by `shift`, half the size change).
+   */
+  keepPlace?(shift: { dx: number; dy: number }, insets?: Insets): void;
 }
 
 interface PlacedLabel {
