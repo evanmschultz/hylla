@@ -24,8 +24,12 @@ import { workWrite } from "./work-writes";
  */
 
 const ORCH = "e2e-orchestrator";
-/** The board's declared default recipient (`board_recipients.json`). */
-const TO = "orchestrator";
+/**
+ * The current name of the board's declared default recipient: the shipped
+ * `orchestrator` (`board_recipients.json`) is an alias of `orch`
+ * (`board_aliases.json`), and a write is stored under the current name.
+ */
+const TO = "orch";
 const CLIENT = "/src/lib/hylla/client.ts";
 
 function openDir(): string {

@@ -51,7 +51,8 @@ reqwest = { workspace = true }
 ring = { workspace = true }
 url = { workspace = true }
 schemars = { workspace = true }
-uuid = { workspace = true }
+# WHY v7: a board identity's id is a UUIDv7 (DL-535 item 1).
+uuid = { workspace = true, features = ["v7"] }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }

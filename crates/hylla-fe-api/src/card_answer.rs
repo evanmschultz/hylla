@@ -17,9 +17,7 @@ use hylla_storage::StorageError;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 use crate::attachment_save::{self, AttachmentSaveError};
-use crate::card_write::{
-    RecipientError, check_recipients, pickable_recipients, unpicked_recipients,
-};
+use crate::card_write::{RecipientError, addressed, unpicked_recipients};
 use crate::dto::CardAnswerOutcome;
 use crate::parse_node_id;
 use crate::work_board::{KanbanBoardError, card_run_step};
@@ -242,7 +240,7 @@ impl CardAnswerRunner {
                 card_id: card_id.to_owned(),
             });
         }
-        let to = match to {
+        let picked = match to {
             Some(to) => to,
             None => {
                 unpicked_recipients(
@@ -253,8 +251,15 @@ impl CardAnswerRunner {
                 .await?
             }
         };
-        let pickable = pickable_recipients(&self.work, &self.settings, Some(card_id)).await?;
-        check_recipients(&to, &self.developer, &pickable)?;
+        let to = addressed::<CardAnswerError>(
+            &self.work,
+            &self.settings,
+            &self.developer,
+            Some(card_id),
+            &picked,
+            text,
+        )
+        .await?;
         let files = attachment_save::probe(&self.work, &self.settings, attachments).await?;
 
         // A card with its own column is a board card: no gate waits on it, so it needs neither

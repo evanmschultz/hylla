@@ -216,7 +216,7 @@ async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_
         (
             "unknown",
             json!(["stranger"]),
-            "stranger cannot get this. Pick from the list.",
+            "No one here is called stranger. Pick from the list.",
         ),
     ] {
         for (route, body) in routes(Some(to), "", &questions[0]) {
@@ -268,7 +268,14 @@ async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_
             .expect("the new card");
         landed.push(made.to);
     }
-    assert_eq!(landed, vec![vec![shipped_default()]; 6]);
+    // Stored by the one name it currently goes by, through the shipped aliases.
+    let current = hylla_settings::BoardNames::new(
+        hylla_settings::shipped_board_aliases().expect("shipped aliases"),
+        Vec::new(),
+    )
+    .current(&shipped_default())
+    .to_owned();
+    assert_eq!(landed, vec![vec![current]; 6]);
 }
 
 /// THE NAMED TEST. Over a declared data dir the devserver resumes the suspended run to

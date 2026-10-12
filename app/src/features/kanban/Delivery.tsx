@@ -21,6 +21,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactElement, useId } from "react";
+import { useBoardNames } from "./boardNames";
 import { andMore } from "./Composer";
 import {
   DELIVERY_LINE,
@@ -30,6 +31,7 @@ import {
   deliveryOf,
   receiptAt,
   type Sent,
+  sentTo,
 } from "./recipients";
 
 const ICON: Readonly<Record<Delivery, IconSvgElement>> = {
@@ -53,7 +55,8 @@ function When({ at }: { at: string }): ReactElement {
 
 export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
   const summaryId = useId();
-  const groups = deliveryGroups(item);
+  const { aliases } = useBoardNames();
+  const groups = deliveryGroups(item, aliases);
   if (groups.length === 0) return null;
   return (
     <div data-testid="delivery">
@@ -105,13 +108,13 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
               <When at={item.sent_at} />
             )}
           </li>
-          {(item.to ?? []).map((name) => {
-            const delivered = receiptAt(item, name, "delivered");
-            const received = receiptAt(item, name, "received");
+          {sentTo(item, aliases).map((name) => {
+            const delivered = receiptAt(item, name, "delivered", aliases);
+            const received = receiptAt(item, name, "received", aliases);
             return (
               <li key={name} className="wrap-anywhere">
                 {name}:{" "}
-                {deliveryOf(item, name) === "pending" ? (
+                {deliveryOf(item, name, aliases) === "pending" ? (
                   DELIVERY_WORDS.pending.toLowerCase()
                 ) : (
                   <>

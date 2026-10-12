@@ -963,6 +963,16 @@ pub struct KanbanBoard {
     /// declared, so the person picks every recipient.
     #[serde(default)]
     pub recipients_default: Vec<String>,
+    /// Everyone the person may address on any card, each by the one name it
+    /// currently goes by: every session that bound a board name, the
+    /// person, and the declared defaults. A card's writers are pickable on
+    /// that card too.
+    #[serde(default)]
+    pub participants: Vec<String>,
+    /// Older names, each mapped to the current name it means: shown as that
+    /// name, and an item addressed to it reaches that session.
+    #[serde(default)]
+    pub aliases: std::collections::BTreeMap<String, String>,
     /// Cards off the board, the most recently archived first: the Archived
     /// lane, last on the board, each with Restore.
     #[serde(default)]

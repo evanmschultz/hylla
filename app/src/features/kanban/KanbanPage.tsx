@@ -886,6 +886,8 @@ export default function KanbanPage({
           columns={board.columns}
           person={board.person ?? null}
           recipientsDefault={board.recipients_default}
+          participants={board.participants}
+          aliases={board.aliases}
           onClose={() => closeNew("button")}
           onCreated={(title) => {
             setNotice(`Created “${title}”.`);
@@ -903,6 +905,8 @@ export default function KanbanPage({
         columns={board?.columns}
         person={board?.person ?? null}
         recipientsDefault={board?.recipients_default}
+        participants={board?.participants}
+        aliases={board?.aliases}
         client={seam}
         focusQuestionId={focusQuestionId}
         onClose={back}

@@ -48,11 +48,61 @@ export const DELIVERY_LINE: Readonly<Record<Delivery, string>> = {
 /** The board filter's words for cards still waiting on a receipt. */
 export const NOT_YET_RECEIVED = "Not yet received";
 
-/** `names` once each, in the order first seen, leaving out `person`. */
-function onceEach(names: Iterable<string>, person: string | null): string[] {
+/** Older names, each mapped to the current name it means. */
+export type Aliases = Readonly<Record<string, string>>;
+
+const NO_ALIASES: Aliases = {};
+
+/**
+ * Who the board knows, from its read (DL-438 item 5, DL-619): the declared
+ * defaults, everyone the person may address on any card, and the older names
+ * that still lead to someone.
+ */
+export interface BoardNames {
+  defaults: readonly string[];
+  participants: readonly string[];
+  aliases: Aliases;
+}
+
+/** The names a board read carries; a field it lacks is none. */
+export function boardNamesOf(
+  board: {
+    recipients_default?: readonly string[];
+    participants?: readonly string[];
+    aliases?: Aliases;
+  } | null,
+): BoardNames {
+  return {
+    defaults: board?.recipients_default ?? [],
+    participants: board?.participants ?? [],
+    aliases: board?.aliases ?? NO_ALIASES,
+  };
+}
+
+/** The one name `name` goes by now: what it is an alias of, else itself. */
+export function currentName(name: string, names: { aliases: Aliases }): string {
+  // Own keys only: a name such as "constructor" is no alias.
+  const to: unknown = Object.getOwnPropertyDescriptor(
+    names.aliases,
+    name,
+  )?.value;
+  return typeof to === "string" ? to : name;
+}
+
+/**
+ * `names` by their current names, once each, in the order first seen,
+ * leaving out `person`.
+ */
+function onceEach(
+  names: Iterable<string>,
+  person: string | null,
+  aliases: Aliases,
+): string[] {
+  const me = person === null ? null : currentName(person, { aliases });
   const out: string[] = [];
   for (const name of names) {
-    if (name !== person && !out.includes(name)) out.push(name);
+    const current = currentName(name, { aliases });
+    if (current !== me && !out.includes(current)) out.push(current);
   }
   return out;
 }
@@ -62,10 +112,10 @@ function onceEach(names: Iterable<string>, person: string | null): string[] {
  * declared default recipients.
  */
 export function defaultRecipients(
-  defaults: readonly string[],
+  names: BoardNames,
   person: string | null,
 ): string[] {
-  return onceEach(defaults, person);
+  return onceEach(names.defaults, person, names.aliases);
 }
 
 /**
@@ -74,27 +124,36 @@ export function defaultRecipients(
  */
 export function replyRecipients(
   asker: string,
-  defaults: readonly string[],
+  names: BoardNames,
   person: string | null,
 ): string[] {
-  return onceEach([asker, ...defaults], person);
+  return onceEach([asker, ...names.defaults], person, names.aliases);
 }
 
 /**
- * Who the person may pick on a card: the default recipients and everyone who
- * has written on it, the same names the desktop checks a write against.
+ * Everyone the person may pick, the one list every picker shows (new card,
+ * comment, reply, question): the defaults, every session and person the
+ * board knows, and whoever has written on this card (none on a new one). The
+ * same names the desktop accepts.
  */
-export function pickableRecipients(
-  defaults: readonly string[],
+export function recipientChoices(
+  names: BoardNames,
   writers: readonly string[],
   person: string | null,
 ): string[] {
-  return onceEach([...defaults, ...writers], person);
+  return onceEach(
+    [...names.defaults, ...names.participants, ...writers],
+    person,
+    names.aliases,
+  );
 }
 
 /** Respond: exactly the entry's author (DL-555 item 3). */
-export function respondTo(author: string): string[] {
-  return [author];
+export function respondTo(
+  author: string,
+  names: { aliases: Aliases },
+): string[] {
+  return [currentName(author, names)];
 }
 
 /**
@@ -104,8 +163,9 @@ export function respondTo(author: string): string[] {
 export function respondAllTo(
   writers: readonly string[],
   person: string | null,
+  names: { aliases: Aliases },
 ): string[] {
-  return onceEach(writers, person);
+  return onceEach(writers, person, names.aliases);
 }
 
 /**
@@ -116,14 +176,25 @@ export function respondAllDiffers(
   writers: readonly string[],
   author: string,
   person: string | null,
+  names: { aliases: Aliases },
 ): boolean {
-  return respondAllTo(writers, person).some((name) => name !== author);
+  const one = currentName(author, names);
+  return respondAllTo(writers, person, names).some((name) => name !== one);
+}
+
+/** Whether a receipt to `to` is one from `name`'s session. */
+function sameSession(to: string, name: string, aliases: Aliases): boolean {
+  return currentName(to, { aliases }) === currentName(name, { aliases });
 }
 
 /** How far `item` has got with `name`. */
-export function deliveryOf(item: Sent, name: string): Delivery {
+export function deliveryOf(
+  item: Sent,
+  name: string,
+  aliases: Aliases = NO_ALIASES,
+): Delivery {
   const stages = (item.receipts ?? [])
-    .filter((r) => r.to === name)
+    .filter((r) => sameSession(r.to, name, aliases))
     .map((r) => r.stage);
   if (stages.includes("received")) return "received";
   if (stages.includes("delivered")) return "delivered";
@@ -135,24 +206,32 @@ export function receiptAt(
   item: Sent,
   name: string,
   stage: KanbanReceipt["stage"],
+  aliases: Aliases = NO_ALIASES,
 ): string | null {
   return (
-    (item.receipts ?? []).find((r) => r.to === name && r.stage === stage)?.at ??
-    null
+    (item.receipts ?? []).find(
+      (r) => sameSession(r.to, name, aliases) && r.stage === stage,
+    )?.at ?? null
   );
+}
+
+/** An item's recipients by their current names, once each. */
+export function sentTo(item: Sent, aliases: Aliases = NO_ALIASES): string[] {
+  return onceEach(item.to ?? [], null, aliases);
 }
 
 /**
  * An item's recipients grouped by how far it has got with them, each group in
  * the order its first name was picked: one line each, so two states are never
- * run together in one sentence.
+ * run together in one sentence. An older name is shown by its current name.
  */
 export function deliveryGroups(
   item: Sent,
+  aliases: Aliases = NO_ALIASES,
 ): { state: Delivery; names: string[] }[] {
   const groups: { state: Delivery; names: string[] }[] = [];
-  for (const name of item.to ?? []) {
-    const state = deliveryOf(item, name);
+  for (const name of sentTo(item, aliases)) {
+    const state = deliveryOf(item, name, aliases);
     const group = groups.find((g) => g.state === state);
     if (group === undefined) groups.push({ state, names: [name] });
     else group.names.push(name);
@@ -161,20 +240,25 @@ export function deliveryGroups(
 }
 
 /** Whether `item` went to someone who has not said they received it. */
-export function unreceived(item: Sent): boolean {
-  return (item.to ?? []).some((name) => deliveryOf(item, name) !== "received");
+export function unreceived(item: Sent, aliases: Aliases = NO_ALIASES): boolean {
+  return (item.to ?? []).some(
+    (name) => deliveryOf(item, name, aliases) !== "received",
+  );
 }
 
 /**
  * Whether anything on `card` (the card itself, a comment, a question or a
  * reply) is still waiting on a recipient's receipt.
  */
-export function cardUnreceived(card: AnyCard): boolean {
+export function cardUnreceived(
+  card: AnyCard,
+  aliases: Aliases = NO_ALIASES,
+): boolean {
   const items: Sent[] = [
     // A run's step card is made by its run and sent to no one.
     ...(isBoardCard(card) ? [card] : []),
     ...card.comments,
     ...card.questions.flatMap((q) => [q, ...q.answers]),
   ];
-  return items.some(unreceived);
+  return items.some((item) => unreceived(item, aliases));
 }

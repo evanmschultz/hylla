@@ -112,12 +112,21 @@ function client() {
   return { client: d.client, comment, answer };
 }
 
-function panel(card: KanbanFreeCard, c = client()) {
+function panel(
+  card: KanbanFreeCard,
+  c = client(),
+  known: {
+    participants?: readonly string[];
+    aliases?: Record<string, string>;
+  } = {},
+) {
   render(
     <KanbanCardDetail
       card={card}
       person={ME}
       recipientsDefault={DEFAULT_TO}
+      participants={known.participants}
+      aliases={known.aliases}
       client={c.client}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
@@ -200,9 +209,113 @@ describe("the comment box's recipients", () => {
         .map((o) => o.textContent),
     ).toEqual(["lead", "builder", "planner"]);
   });
+
+  it("offer every session the board knows too, though it has not written here (DL-619)", async () => {
+    const c = panel(boardCard(), client(), {
+      participants: ["lead", "valv", "orch", ME],
+    });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
+      key: "Enter",
+    });
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitemcheckbox")
+        .map((o) => o.textContent),
+    ).toEqual(["lead", "valv", "orch", "builder", "planner"]);
+    fireEvent.click(
+      within(menu).getByRole("menuitemcheckbox", { name: "valv" }),
+    );
+    await sendComment("Valv, see this.");
+    expect(c.comment).toHaveBeenCalledWith(
+      CARD,
+      expect.any(String),
+      "Valv, see this.",
+      ["lead", "valv"],
+      [],
+    );
+  });
+
+  it("send with no one picked when the text types an @name, and leave the name to the desktop (DL-619 item 1)", async () => {
+    const c = panel(boardCard());
+    fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
+    expect(chips()).toEqual([]);
+    await sendComment("@planner can you look?");
+    expect(c.comment).toHaveBeenCalledWith(
+      CARD,
+      expect.any(String),
+      "@planner can you look?",
+      [],
+      [],
+    );
+  });
+
+  it("show an older name once, by the name it goes by now", async () => {
+    panel(
+      boardCard({
+        author: "orchestrator",
+        comments: [
+          { id: "c-orch", author: "orch", body: "Renamed." },
+          { id: "c-old", author: "hylla-main", body: "Before." },
+        ],
+        writers: ["orchestrator", "orch", "hylla-main"],
+      }),
+      client(),
+      {
+        participants: ["orch", ME],
+        aliases: { orchestrator: "orch", "hylla-main": "orch" },
+      },
+    );
+    fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
+      key: "Enter",
+    });
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitemcheckbox")
+        .map((o) => o.textContent),
+    ).toEqual(["lead", "orch"]);
+    // One session wrote all three: Respond is all there is.
+    expect(
+      within(entry("c-old")).getByRole("button", {
+        name: "Respond to hylla-main",
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Respond all/ })).toBeNull();
+  });
 });
 
 describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
+  it("Respond all on a card another session started reaches everyone on it but the reader (DL-619 item 4)", async () => {
+    const c = panel(
+      boardCard({
+        author: "valv",
+        comments: [
+          { id: "c-orch", author: "orch", body: "Over to planner." },
+          { id: "c-mine", author: ME, body: "Planner, take it." },
+          { id: "c-planner", author: "planner", body: "On it." },
+        ],
+        writers: ["valv", "orch", ME, "planner"],
+      }),
+      client(),
+      { participants: ["orch", "planner", "valv", ME] },
+    );
+    fireEvent.click(
+      within(entry("c-planner")).getByRole("button", {
+        name: "Respond all: valv, orch, planner",
+      }),
+    );
+    expect(chips()).toEqual(["valv", "orch", "planner"]);
+    await sendComment("Thanks, all.");
+    expect(c.comment).toHaveBeenCalledWith(
+      CARD,
+      expect.any(String),
+      "Thanks, all.",
+      ["valv", "orch", "planner"],
+      [],
+    );
+  });
+
   it("sit in the first line of each comment someone else wrote, and not on the reader's own", () => {
     panel(boardCard());
     const builder = entry("c-builder");
@@ -367,6 +480,49 @@ describe("writing in a short window", () => {
   });
 });
 
+describe("a typed name nobody has", () => {
+  it("is refused with every unknown name said, the text kept, and no stale 'Comment saved.' above it", async () => {
+    let tries = 0;
+    const comment = vi.fn(() => {
+      tries += 1;
+      if (tries === 2)
+        throw {
+          error:
+            "No one here is called @media or @ghost. Fix the name or pick from the list. Nothing was sent.",
+          detail: "no session or person on this board is called @media, @ghost",
+        };
+      return {
+        node_id: "hylla.work@main/comment/new",
+        card_id: CARD,
+        attached: 0,
+      };
+    });
+    const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+      hylla_card_comment: () => comment(),
+    });
+    panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+    await sendComment("First.");
+    expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+      "Comment saved.",
+    );
+    await sendComment("Ask @media and @ghost.");
+    const form = screen.getByTestId("kanban-comment-form");
+    const alert = await within(form).findByRole("alert");
+    expect(alert.textContent).toContain("@media or @ghost");
+    // Over the box it is about, where a pinned area keeps it in sight; under
+    // Send it went below the area's foot.
+    expect(alert.closest("[data-composer-alerts]")).not.toBeNull();
+    expect(
+      alert.compareDocumentPosition(within(form).getByRole("textbox")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      (within(form).getByRole("textbox") as HTMLTextAreaElement).value,
+    ).toBe("Ask @media and @ghost.");
+    expect(screen.getByTestId("kanban-answer-status").textContent).toBe("");
+  });
+});
+
 describe("who it goes to is kept with the text", () => {
   it("Respond all survives the card being drawn afresh, as moving the board can, and goes with the text when sent", async () => {
     panel(boardCard());
@@ -413,7 +569,7 @@ describe("who it goes to is kept with the text", () => {
     panel(boardCard());
     expect(chips()).toEqual([]);
     expect(screen.getByTestId("composer-to-none").textContent).toBe(
-      "Pick who gets this.",
+      "Pick who gets this, or type @name.",
     );
   });
 

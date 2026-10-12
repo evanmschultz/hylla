@@ -37,7 +37,7 @@ const CARD: &str = "c-board";
 const OTHER_CARD: &str = "c-other";
 const TITLE: &str = "channel card";
 /// The channel author, and the board's one default recipient.
-const ASKER: &str = "orchestrator";
+const ASKER: &str = "orch";
 /// Who the person's writes are written as.
 const PERSON: &str = "developer";
 const INTERVAL_MS: u64 = 50;
@@ -257,6 +257,13 @@ impl Serve {
         Self::spawn_command(command)
     }
 
+    /// `hylla serve`, watching for `session`.
+    fn spawn_as(data_dir: &Path, session: &str) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.args(["serve", "--board-channel", session]);
+        Self::spawn_command(command)
+    }
+
     /// `hylla serve` pinned to `card` as `agent`, watching for `agent`.
     fn spawn_pinned(data_dir: &Path, card: &str, agent: &str) -> Self {
         let mut command = settings_rows::hylla(data_dir);
@@ -440,6 +447,91 @@ async fn a_comment_the_person_sends_reaches_the_session_once_and_its_ack_is_reco
     assert_comment_event(&serve.next_event(), &sentinel, "done");
     let rest = serve.finish();
     assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
+}
+
+/// Two sessions, each one name (DL-438 item 5, DL-619). Bound serves are
+/// known the moment they start, so the person can send a new card to one
+/// that has never written; and an older name of a session reaches it under
+/// its current name: an item stored before the rename, and a reply the
+/// person addresses to that older name now. Each serve gets only its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_sessions_each_get_what_names_them_and_an_old_name_reaches_its_session() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let old = raw_comment(&work, CARD, "c-old", PERSON, &["hylla-main"]).await;
+
+    let mut orch = Serve::spawn_as(&fixture.data_dir, ASKER);
+    orch.initialize();
+    let mut planner = Serve::spawn_as(&fixture.data_dir, "planner");
+    planner.initialize();
+
+    let event = orch.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(old.id.to_string()),
+        "{event}"
+    );
+    let acked = orch.ack(CARD, old.id.as_str());
+    assert_eq!(
+        acked["result"]["structuredContent"]["written"],
+        json!(true),
+        "an item addressed to an older name is the session's own to acknowledge: {acked}"
+    );
+    assert_eq!(
+        receipts(&work, old.id.as_str()).await.last(),
+        Some(&(ASKER.to_owned(), ReceiptStage::Received))
+    );
+
+    let reply = fixture
+        .comment(CARD, "c-reply", "Over to you.", &["orchestrator"])
+        .await;
+    let event = orch.next_event();
+    assert_eq!(event["meta"]["item_id"], json!(reply), "{event}");
+    assert_eq!(
+        event["meta"]["to"],
+        json!(ASKER),
+        "stored as the current name: {event}"
+    );
+
+    let made = card_create(
+        &work,
+        &fixture.settings().await,
+        &author(PERSON),
+        CardCreateRequest {
+            key: "c-for-planner".to_owned(),
+            title: "For the planner".to_owned(),
+            body: "Plan this.".to_owned(),
+            column: COLUMN.to_owned(),
+            to: Some(names(&["planner"])),
+            attachments: Vec::new(),
+        },
+    )
+    .await
+    .expect("a new card to a session that has never written");
+    let event = planner.next_event();
+    assert_eq!(event["meta"]["kind"], json!("card"), "{event}");
+    assert_eq!(event["meta"]["item_id"], json!(made.card_id), "{event}");
+    assert_eq!(event["meta"]["to"], json!("planner"), "{event}");
+
+    let orch_sentinel = fixture.comment(CARD, "z-orch", "done", &[ASKER]).await;
+    let event = orch.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(orch_sentinel),
+        "orch got something else first: {event}"
+    );
+    let planner_sentinel = fixture
+        .comment("c-for-planner", "z-planner", "done", &["planner"])
+        .await;
+    let event = planner.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(planner_sentinel),
+        "planner got something else first: {event}"
+    );
+    assert!(channel_events(&orch.finish()).is_empty());
+    assert!(channel_events(&planner.finish()).is_empty());
 }
 
 /// A card the person makes arrives as `card`, and an answer they send through
@@ -878,6 +970,43 @@ fn refused_serve_with(mut command: Command, args: &[&str]) -> String {
     assert!(!output.status.success(), "{args:?} must refuse: {stderr}");
     assert!(output.stdout.is_empty(), "served bytes before refusing");
     stderr
+}
+
+/// A serve that never starts takes no name: one whose client is gone before
+/// the handshake leaves no identity behind, so the name is never offered as
+/// someone to send to. One that does start takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_that_never_starts_records_no_board_name() {
+    let fixture = Fixture::new();
+    let stderr = refused_serve(&fixture.data_dir, &["--board-channel", "planner"]);
+    assert!(stderr.contains("failed to initialize"), "{stderr}");
+    let bound: Vec<String> = fixture
+        .settings()
+        .await
+        .board_identities()
+        .await
+        .expect("identities")
+        .into_iter()
+        .map(|i| i.name)
+        .collect();
+    assert!(
+        bound.is_empty(),
+        "a serve that never started took {bound:?}"
+    );
+
+    let mut serve = Serve::spawn_as(&fixture.data_dir, "planner");
+    serve.initialize();
+    serve.finish();
+    let bound: Vec<String> = fixture
+        .settings()
+        .await
+        .board_identities()
+        .await
+        .expect("identities")
+        .into_iter()
+        .map(|i| i.name)
+        .collect();
+    assert_eq!(bound, ["planner"]);
 }
 
 #[test]

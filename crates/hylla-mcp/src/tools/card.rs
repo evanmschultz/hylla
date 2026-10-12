@@ -526,6 +526,98 @@ fn recipients(
     Ok(to)
 }
 
+/// Everyone who has written on `card`: its maker and each entry's writer.
+/// A card an earlier item of the same batch makes is not written yet, so
+/// no one has written on it.
+fn card_writers(head: &hylla_work::WorkHead, card: &NodeId) -> Result<Vec<String>, WorkError> {
+    let maker = match head.node(card) {
+        Ok(node) => node.author,
+        Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
+            return Ok(Vec::new());
+        }
+        Err(other) => return Err(other),
+    };
+    let mut names = vec![maker.as_str().to_owned()];
+    for entry in head.sources_into(card, WorkEdgeKind::On) {
+        names.push(head.node(&entry)?.author.as_str().to_owned());
+        for answer in head.sources_into(&entry, WorkEdgeKind::Answers) {
+            names.push(head.node(&answer)?.author.as_str().to_owned());
+        }
+    }
+    Ok(names)
+}
+
+impl HyllaServer {
+    /// Who a write by `author` reaches: each of `to`, then each `@name`
+    /// typed in `text` (DL-619 item 1), every one as the current name it
+    /// means. A write naming no one, but typing `@name`s, still goes to the
+    /// developer as an unaddressed write always has. Every name must be a
+    /// bound session, the developer, a declared default, or a writer on
+    /// `card`; anything else is refused before anything is written.
+    async fn addressed(
+        &self,
+        tool: &'static str,
+        author: &Author,
+        to: Vec<String>,
+        text: &str,
+        card: Option<&NodeId>,
+    ) -> Result<Vec<String>, CardToolError> {
+        let to = recipients(tool, author, to)?;
+        let typed = hylla_work::typed_mentions(text);
+        if to.is_empty() && typed.is_empty() {
+            return Ok(to);
+        }
+        let settings = self
+            .settings
+            .as_ref()
+            .ok_or(CardToolError::SettingsNotConfigured { tool })?;
+        let names = settings
+            .board_names()
+            .await
+            .map_err(|source| CardToolError::settings(tool, source))?;
+        let mut others = vec![hylla_work::DEVELOPER.to_owned()];
+        others.extend(
+            settings
+                .board_recipients()
+                .await
+                .map_err(|source| CardToolError::settings(tool, source))?
+                .map(|r| r.default)
+                .unwrap_or_default(),
+        );
+        if let Some(card) = card {
+            let work = self.work_for(tool)?;
+            let head = work
+                .head()
+                .await
+                .map_err(|source| CardToolError::work(tool, source))?;
+            others.extend(
+                card_writers(&head, card).map_err(|source| CardToolError::work(tool, source))?,
+            );
+        }
+        let picked = if to.is_empty() {
+            vec![hylla_work::DEVELOPER.to_owned()]
+        } else {
+            to
+        };
+        hylla_work::address(&names, &others, author.as_str(), &picked, text).map_err(|e| {
+            let (name, reason) = match e {
+                hylla_work::AddressError::Unknown { names } => (
+                    names.join(", "),
+                    "no session or person on this board has that name (an @name is one typed in the text): a session gets one when its serve binds --board-channel",
+                ),
+                hylla_work::AddressError::Repeated { name } => {
+                    (name, "it names a session already named under another name")
+                }
+                hylla_work::AddressError::ToSelf { name } => (
+                    name,
+                    "it is another name of the writer, and no session is handed what it wrote",
+                ),
+            };
+            CardToolError::refused_or_work(tool, WorkError::BadRecipient { name, reason })
+        })
+    }
+}
+
 /// Whether an item addressed to `to` is the developer's to hear about on his
 /// phone: one naming no one is his, as every agent write was before `to`.
 fn tells_developer(to: &[String]) -> bool {
@@ -2662,8 +2754,10 @@ impl HyllaServer {
                 writer(tool, named)?
             }
         };
-        let to = recipients(tool, &author, to)?;
         let card = self.existing_card(work, tool, &card_key).await?;
+        let to = self
+            .addressed(tool, &author, to, &params.body, Some(&card.id))
+            .await?;
         if params.body.trim().is_empty() {
             return Err(CardToolError::refused_or_work(
                 tool,
@@ -2942,7 +3036,9 @@ impl HyllaServer {
             None => None,
         };
         let author = writer(TOOL, author)?;
-        let to = recipients(TOOL, &author, to)?;
+        let to = self
+            .addressed(TOOL, &author, to, &format!("{title}\n{body}"), None)
+            .await?;
         let refs = parse_refs(refs).map_err(refuse)?;
         let related = parse_work_refs(work_refs);
         let parent = parent_card_key
@@ -3115,10 +3211,18 @@ impl HyllaServer {
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
         let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
         let author = writer(TOOL, author)?;
-        let to = recipients(TOOL, &author, to)?;
         let refs = parse_refs(refs).map_err(refuse)?;
         let related = parse_work_refs(work_refs);
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
+        let to = self
+            .addressed(
+                TOOL,
+                &author,
+                to,
+                &format!("{title}\n{body}"),
+                Some(&card.id),
+            )
+            .await?;
         let limits = self.limits_for(TOOL)?;
         if tells_developer(&to) {
             self.notify_for(TOOL)?;
@@ -3166,8 +3270,10 @@ impl HyllaServer {
     ) -> Result<NoteStep, CardToolError> {
         let card_key = self.reached(tool, Some(&card_key))?.to_owned();
         let author = writer(tool, author)?;
-        let to = recipients(tool, &author, to)?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
+        let to = self
+            .addressed(tool, &author, to, &body, Some(&card.id))
+            .await?;
         if body.trim().is_empty() {
             return Err(CardToolError::refused_or_work(
                 tool,
@@ -4211,7 +4317,16 @@ impl HyllaServer {
             return Err(not_on_card());
         }
         let recipient = channel.author();
-        if !item.to.iter().any(|to| to == recipient.as_str()) {
+        // An item addressed to an older name of this session is its own too.
+        let names = match &self.settings {
+            Some(settings) => settings
+                .board_names()
+                .await
+                .map_err(|source| CardToolError::settings(TOOL, source))?
+                .all_names_of(recipient.as_str()),
+            None => vec![recipient.as_str().to_owned()],
+        };
+        if !item.to.iter().any(|to| names.contains(to)) {
             return Err(CardToolError::NotAddressed {
                 tool: TOOL,
                 item_id: params.item_id,
@@ -7092,6 +7207,11 @@ mod tests {
     async fn an_item_addressed_to_another_session_reaches_it_and_not_the_phone() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (orch, log) = phone_server(&dir).await;
+        orch.settings_db()
+            .expect("settings")
+            .board_identity_bind("planner", "u-planner")
+            .await
+            .expect("planner's serve bound its name");
         let card = orch
             .run_card_create(CardCreateParams {
                 card_id: Some("plan".into()),
@@ -7209,6 +7329,11 @@ mod tests {
         })
         .await
         .expect("card");
+        orch.settings_db()
+            .expect("settings")
+            .board_identity_bind("planner", "u-planner")
+            .await
+            .expect("planner's serve bound its name");
         let before = channel_items(&dir, "planner").await;
         for to in [
             named(&["planner", "planner"]),
@@ -7216,6 +7341,7 @@ mod tests {
             named(&[""]),
             named(&["Planner"]),
             named(&["orchestrator"]),
+            named(&["ghost"]),
         ] {
             let err = orch
                 .run_card_comment(CardCommentParams {
@@ -7273,6 +7399,79 @@ mod tests {
             .await
             .expect_err("an agent names no one");
         assert_eq!(err.code(), "recipients-forbidden", "{err}");
+    }
+
+    /// An agent addresses a session by setting `to` or by typing `@name`, and
+    /// an older name reaches its session under its current name; a typed
+    /// name nobody has refuses the write with nothing written.
+    #[tokio::test]
+    async fn an_agent_addresses_by_typed_name_or_alias() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        let settings = orch.settings_db().expect("settings").clone();
+        settings
+            .seed_default_board_aliases()
+            .await
+            .expect("aliases");
+        settings
+            .board_identity_bind("planner", "u-planner")
+            .await
+            .expect("bind");
+        settings
+            .board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
+        orch.run_card_create(CardCreateParams {
+            card_id: Some("plan".into()),
+            author: "planner".into(),
+            column: "backlog".into(),
+            title: "plan".into(),
+            body: "b".into(),
+            ..CardCreateParams::default()
+        })
+        .await
+        .expect("card");
+        let say = |body: &str, to: &[&str]| CardCommentParams {
+            card_key: Some("plan".into()),
+            author: Some("planner".into()),
+            body: body.into(),
+            to: named(to),
+            ..CardCommentParams::default()
+        };
+        let typed = orch
+            .run_card_comment(say("@orch can you take this?", &[]))
+            .await
+            .expect("a typed known name");
+        let aliased = orch
+            .run_card_comment(say("over to you", &["orchestrator"]))
+            .await
+            .expect("an older name");
+        let err = orch
+            .run_card_comment(say("@ghost are you there?", &[]))
+            .await
+            .expect_err("nobody has that name");
+        assert_eq!(err.code(), "recipient-invalid", "{err}");
+
+        let thread = orch
+            .run_card_get(CardGetParams {
+                card_id: "plan".into(),
+            })
+            .await
+            .expect("read");
+        let to_of = |id: &str| {
+            thread
+                .comments
+                .iter()
+                .find(|c| c.node_id == id)
+                .map(|c| c.to.clone())
+        };
+        assert_eq!(to_of(&typed.node_id), Some(named(&["developer", "orch"])));
+        assert_eq!(to_of(&aliased.node_id), Some(named(&["orch"])));
+        assert_eq!(
+            thread.comments.len(),
+            2,
+            "the refused comment was not written"
+        );
     }
 
     /// Files named on create and on ask are probed before anything is written

@@ -845,6 +845,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_unsent_upload_keep().await?;
     // Insert-if-absent: a new attachment refuses without a declared folder.
     settings.seed_default_attachment_folder().await?;
+    // Insert-if-absent: older board names that still reach their session.
+    settings.seed_default_board_aliases().await?;
     // Insert-if-absent: what the person writes starts addressed to these.
     settings.seed_default_board_recipients().await?;
     settings.seed_default_notices().await?;
@@ -2394,7 +2396,7 @@ mod tests {
             (serde_json::json!([]), "Pick who gets this."),
             (
                 serde_json::json!(["stranger"]),
-                "stranger cannot get this. Pick from the list.",
+                "No one here is called stranger. Pick from the list.",
             ),
         ] {
             let err = card_answer_impl(
@@ -2423,7 +2425,9 @@ mod tests {
             .await
             .expect("the answer node exists");
         assert_eq!(answer.body, "from an old phone");
-        assert_eq!(answer.to, ["orchestrator", "planner"]);
+        // Stored by the name it goes by now: the shipped alias makes
+        // "orchestrator" mean "orch".
+        assert_eq!(answer.to, ["orch", "planner"]);
     }
 
     /// A settings.db from a newer build is refused naming the file and both

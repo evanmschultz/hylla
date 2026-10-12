@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  type BoardNames,
+  boardNamesOf,
+  currentName,
   DELIVERY_LINE,
   DELIVERY_WORDS,
   defaultRecipients,
   deliveryGroups,
   deliveryOf,
-  pickableRecipients,
   receiptAt,
+  recipientChoices,
   replyRecipients,
   respondAllDiffers,
   respondAllTo,
@@ -15,46 +18,103 @@ import {
 
 const ME = "developer";
 
+/** A board whose only names are its declared defaults. */
+const only = (defaults: string[]): BoardNames => ({
+  defaults,
+  participants: [],
+  aliases: {},
+});
+
+/** A board where orch, planner and valv have each bound a name. */
+const BOARD: BoardNames = {
+  defaults: ["orchestrator"],
+  participants: ["orch", "planner", "valv", ME],
+  aliases: { orchestrator: "orch", "hylla-main": "orch" },
+};
+
 describe("who a write goes to (DL-554, DL-555 item 3)", () => {
   it("a new card or comment goes to the default recipients, never to the person", () => {
-    expect(defaultRecipients(["lead", ME, "lead", "ops"], ME)).toEqual([
+    expect(defaultRecipients(only(["lead", ME, "lead", "ops"]), ME)).toEqual([
       "lead",
       "ops",
     ]);
-    expect(defaultRecipients([], ME)).toEqual([]);
+    expect(defaultRecipients(only([]), ME)).toEqual([]);
   });
 
   it("a reply goes to whoever asked, then the default recipients, each once", () => {
-    expect(replyRecipients("builder", ["lead", "builder"], ME)).toEqual([
+    expect(replyRecipients("builder", only(["lead", "builder"]), ME)).toEqual([
       "builder",
       "lead",
     ]);
     // A reply to the person's own question goes to the defaults alone.
-    expect(replyRecipients(ME, ["lead"], ME)).toEqual(["lead"]);
-  });
-
-  it("offers the default recipients and the card's writers, never the person", () => {
-    expect(
-      pickableRecipients(["lead"], ["builder", ME, "lead", "planner"], ME),
-    ).toEqual(["lead", "builder", "planner"]);
+    expect(replyRecipients(ME, only(["lead"]), ME)).toEqual(["lead"]);
   });
 
   it("Respond is the entry's author and nobody else", () => {
-    expect(respondTo("builder")).toEqual(["builder"]);
+    expect(respondTo("builder", only([]))).toEqual(["builder"]);
   });
 
   it("Respond all is every writer but the person, and adds no default", () => {
-    expect(respondAllTo(["builder", ME, "planner"], ME)).toEqual([
-      "builder",
-      "planner",
-    ]);
+    expect(
+      respondAllTo(["builder", ME, "planner"], ME, only(["lead"])),
+    ).toEqual(["builder", "planner"]);
   });
 
   it("Respond all is offered only when it reaches someone Respond does not", () => {
-    expect(respondAllDiffers(["builder", ME], "builder", ME)).toBe(false);
-    expect(respondAllDiffers(["builder", ME, "planner"], "builder", ME)).toBe(
-      true,
+    expect(respondAllDiffers(["builder", ME], "builder", ME, only([]))).toBe(
+      false,
     );
+    expect(
+      respondAllDiffers(["builder", ME, "planner"], "builder", ME, only([])),
+    ).toBe(true);
+  });
+});
+
+describe("anyone known is addable anywhere (DL-619)", () => {
+  it("offers every known session, the defaults and the card's writers, once each, never the person", () => {
+    expect(
+      recipientChoices(BOARD, ["orchestrator", ME, "builder"], ME),
+    ).toEqual(["orch", "planner", "valv", "builder"]);
+  });
+
+  it("a new card offers every known session, with only the defaults picked", () => {
+    expect(recipientChoices(BOARD, [], ME)).toEqual([
+      "orch",
+      "planner",
+      "valv",
+    ]);
+    expect(defaultRecipients(BOARD, ME)).toEqual(["orch"]);
+  });
+
+  it("an older name shows once, as its current name", () => {
+    expect(currentName("hylla-main", BOARD)).toBe("orch");
+    expect(currentName("planner", BOARD)).toBe("planner");
+    // Only a declared alias leads anywhere, never a name every object has.
+    expect(currentName("constructor", BOARD)).toBe("constructor");
+    expect(replyRecipients("orchestrator", BOARD, ME)).toEqual(["orch"]);
+    expect(respondTo("orchestrator", BOARD)).toEqual(["orch"]);
+    expect(
+      respondAllTo(["orchestrator", "orch", ME, "planner"], ME, BOARD),
+    ).toEqual(["orch", "planner"]);
+    expect(
+      respondAllDiffers(["orchestrator", "orch", ME], "orch", ME, BOARD),
+    ).toBe(false);
+  });
+
+  it("reads the names off a board read, absent fields as none", () => {
+    expect(
+      boardNamesOf({
+        recipients_default: ["orchestrator"],
+        participants: ["orch"],
+        aliases: { orchestrator: "orch" },
+      }),
+    ).toEqual({
+      defaults: ["orchestrator"],
+      participants: ["orch"],
+      aliases: { orchestrator: "orch" },
+    });
+    expect(boardNamesOf(null)).toEqual(only([]));
+    expect(boardNamesOf({})).toEqual(only([]));
   });
 });
 
@@ -90,6 +150,22 @@ describe("how far an item has got (DL-439 item 7)", () => {
       { state: "pending", names: ["planner"] },
     ]);
     expect(deliveryGroups({})).toEqual([]);
+  });
+
+  it("an item sent to an older name counts its session's receipts, shown once by its current name", () => {
+    const old = {
+      to: ["orchestrator", "hylla-main", "planner"],
+      receipts: [
+        { to: "orch", stage: "received" as const, at: at(5) },
+        { to: "planner", stage: "delivered" as const, at: at(6) },
+      ],
+    };
+    expect(deliveryOf(old, "orchestrator", BOARD.aliases)).toBe("received");
+    expect(receiptAt(old, "hylla-main", "received", BOARD.aliases)).toBe(at(5));
+    expect(deliveryGroups(old, BOARD.aliases)).toEqual([
+      { state: "received", names: ["orch"] },
+      { state: "delivered", names: ["planner"] },
+    ]);
   });
 
   it("says each state in its own words", () => {

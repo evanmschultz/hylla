@@ -386,6 +386,7 @@ pub(super) async fn kanban_board(
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
     free_cards.sort_by(|a, b| a.id.cmp(&b.id));
     let looks = board_looks(settings).await?;
+    let people = super::board_people(settings).await?;
     Ok(KanbanBoard {
         columns,
         runs,
@@ -393,6 +394,8 @@ pub(super) async fn kanban_board(
         free_cards,
         person: person.map(|p| p.as_str().to_owned()),
         recipients_default: default_recipients(settings).await?,
+        participants: people.participants,
+        aliases: people.aliases,
         archived_cards,
         archived_lane_shown: looks.archived_lane_shown,
         card_kinds: looks.card_kinds,

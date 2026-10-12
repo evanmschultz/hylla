@@ -1006,6 +1006,7 @@ pub async fn kanban_board(
 ) -> Result<KanbanBoard, KanbanBoardError> {
     let mut columns = declared_columns(settings).await?;
     let recipients_default = default_recipients(settings).await?;
+    let people = board_people(settings).await?;
     let looks = board_looks(settings).await?;
     let view = BoardView::read(work).await?;
     for column in &mut columns {
@@ -1048,6 +1049,8 @@ pub async fn kanban_board(
         free_cards,
         person: person.map(|p| p.as_str().to_owned()),
         recipients_default,
+        participants: people.participants,
+        aliases: people.aliases,
         archived_cards,
         archived_lane_shown: looks.archived_lane_shown,
         card_kinds: looks.card_kinds,
@@ -1094,6 +1097,39 @@ pub(crate) async fn board_looks(settings: &SettingsDb) -> Result<BoardLooks, Kan
             .into_iter()
             .map(|c| c.name)
             .collect(),
+    })
+}
+
+/// Who the board knows, as the screen's pickers read it.
+pub(crate) struct BoardPeople {
+    /// Every bound session, the person and the declared defaults, each once
+    /// by its current name, in that order.
+    pub(crate) participants: Vec<String>,
+    /// Each older name and the current name it means.
+    pub(crate) aliases: BTreeMap<String, String>,
+}
+
+/// Every name the person may address on any card, and the aliases that lead
+/// to them: the same names [`crate::card_write::addressed`] accepts.
+///
+/// # Errors
+/// A malformed `board.recipients`, `board.aliases` or identity row, or a
+/// settings read failure.
+pub(crate) async fn board_people(settings: &SettingsDb) -> Result<BoardPeople, KanbanBoardError> {
+    let names = settings.board_names().await?;
+    let mut participants: Vec<String> = Vec::new();
+    let sessions = names.identities().map(|i| i.name.clone());
+    let others = std::iter::once(hylla_work::DEVELOPER.to_owned())
+        .chain(default_recipients(settings).await?);
+    for name in sessions.chain(others) {
+        let current = names.current(&name).to_owned();
+        if !participants.contains(&current) {
+            participants.push(current);
+        }
+    }
+    Ok(BoardPeople {
+        participants,
+        aliases: names.aliases().clone(),
     })
 }
 
@@ -1250,14 +1286,22 @@ pub async fn kanban_board_mark(
     // declarations too, so a change to them must move the mark as a column
     // change does.
     let recipients = default_recipients(settings).await?;
+    let people = board_people(settings).await?;
+    let aliases: Vec<String> = people
+        .aliases
+        .iter()
+        .flat_map(|(alias, to)| [alias.clone(), to.clone()])
+        .collect();
     let looks = board_looks(settings).await?;
     let written = work.high_water().await?;
     Ok(KanbanBoardMark {
         mark: format!(
-            "{}:{:016x}:{:016x}:{:016x}",
+            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}",
             write_number(written),
             columns_fingerprint(&columns),
             names_fingerprint(&recipients),
+            names_fingerprint(&people.participants),
+            names_fingerprint(&aliases),
             looks_fingerprint(&looks)
         ),
     })
@@ -1742,6 +1786,51 @@ mod tests {
             body: body.to_owned(),
             to: Vec::new(),
         }
+    }
+
+    /// Everyone the person may address is on the board read, each once by
+    /// its current name: every bound session, then the person, then the
+    /// declared defaults; an older name shows only as an alias. A session
+    /// binding moves the change marker, so an open screen offers it at once.
+    #[tokio::test]
+    async fn the_board_offers_every_bound_session_once_and_a_bind_moves_the_mark() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_board_aliases()
+            .await
+            .expect("aliases");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["hylla-main".to_owned()],
+            })
+            .await
+            .expect("defaults");
+        let work = work().await;
+        settings
+            .board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
+        let before = kanban_board_mark(&work, &settings).await.expect("mark");
+        settings
+            .board_identity_bind("planner", "u-planner")
+            .await
+            .expect("bind");
+        let after = kanban_board_mark(&work, &settings).await.expect("mark");
+        assert_ne!(before, after, "a new session must move the mark");
+
+        let board = kanban_board(&work, &settings, None).await.expect("board");
+        assert_eq!(board.participants, ["orch", "planner", "developer"]);
+        assert_eq!(
+            board.aliases.get("hylla-main").map(String::as_str),
+            Some("orch")
+        );
+        assert_eq!(
+            super::legacy::kanban_board(&work, &settings, None)
+                .await
+                .expect("legacy board")
+                .participants,
+            board.participants
+        );
     }
 
     /// A column's declared label reaches the DTO beside its id, and a column

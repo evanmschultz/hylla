@@ -578,6 +578,55 @@ async fn the_default_board_recipients_are_read_set_and_reset() {
     assert_eq!(stored(data, KEY).await, Some(json!({"default": shipped})));
 }
 
+/// The board's older names are a whole row the CLI reads, sets and resets: a
+/// fresh root reads the shipped aliases and mints nothing, an alias of
+/// itself, of an alias, or outside the name set writes nothing, and reset
+/// returns to the shipped aliases.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_board_aliases_are_read_set_and_reset() {
+    const KEY: &str = "board.aliases";
+    const FIELD: &str = "board.aliases.aliases";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let shipped = hylla_settings::shipped_board_aliases()
+        .expect("shipped")
+        .aliases;
+
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(field(&got, FIELD)["value"], json!(shipped));
+    assert_eq!(field(&got, FIELD)["source"], "shipped");
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    settings_set(data, KEY, r#"{"aliases": {"old-planner": "planner"}}"#);
+    let mine = json!({"aliases": {"old-planner": "planner"}});
+    assert_eq!(stored(data, KEY).await, Some(mine.clone()));
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(field(&got, FIELD)["source"], format!("settings:{KEY}"));
+
+    for bad in [
+        r#"{"aliases": {"a": "a"}}"#,
+        r#"{"aliases": {"a": "b", "b": "c"}}"#,
+        r#"{"aliases": {"Old": "planner"}}"#,
+        r#"{"aliases": {"a": ""}}"#,
+        r#"{"to": {}}"#,
+        "orch",
+    ] {
+        let stderr = refused(data, KEY, bad);
+        assert!(stderr.contains("nothing was written"), "{bad}: {stderr}");
+        assert_eq!(
+            stored(data, KEY).await,
+            Some(mine.clone()),
+            "{bad}: a refusal wrote"
+        );
+    }
+
+    json_out(data, &["reset", KEY]);
+    assert_eq!(stored(data, KEY).await, Some(json!({"aliases": shipped})));
+}
+
 #[test]
 fn an_unknown_key_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");

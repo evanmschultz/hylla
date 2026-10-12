@@ -9,6 +9,7 @@
 import { InfoTip } from "@/components/ui/info-tip";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { ReactElement } from "react";
+import { useBoardNames } from "./boardNames";
 import { CopyText } from "./CopyText";
 import { type Detailed, detailRows } from "./itemDetails";
 
@@ -24,6 +25,7 @@ export function EntryDetails({
   what: string;
 }): ReactElement {
   const phone = isPhoneBuild();
+  const { aliases } = useBoardNames();
   return (
     <InfoTip label={`Details of ${what}`} touch={phone}>
       <dl
@@ -32,7 +34,7 @@ export function EntryDetails({
         data-readable=""
         className="flex flex-col gap-2"
       >
-        {detailRows(item).map((row) => (
+        {detailRows(item, aliases).map((row) => (
           <div key={row.label} className="flex min-w-0 flex-col gap-0.5">
             <dt className="text-muted-foreground wrap-anywhere">{row.label}</dt>
             <dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">

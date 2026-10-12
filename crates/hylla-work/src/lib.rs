@@ -5,6 +5,7 @@
 //! query cannot return a work node because the corpus connection never sees
 //! this file. That is the whole separation; there is no filter to forget.
 
+mod address;
 mod attachment;
 mod board;
 mod declared;
@@ -19,6 +20,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+pub use address::{AddressError, address, typed_mentions};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, ColumnChange, board_columns, board_order,
@@ -300,7 +302,7 @@ pub const AUTHOR_NAME_CHARS: &str = "lowercase ASCII letters, digits, '-', '_' a
 
 /// Whether `c` is one of [`AUTHOR_NAME_CHARS`].
 fn author_name_char(c: char) -> bool {
-    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.')
+    hylla_config::is_board_name_char(c)
 }
 
 /// What another writer changed between `read` and `now`, in words, for a

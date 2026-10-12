@@ -38,7 +38,22 @@ const CHANNEL_METHOD = "notifications/claude/channel";
 interface BoardRead {
   person?: string | null;
   recipients_default?: string[];
+  aliases?: Record<string, string>;
   free_cards: { id: string; writers?: string[] }[];
+}
+
+/**
+ * The default recipients as the composer shows them: each by the name it
+ * goes by now, once, never the person.
+ */
+function shownDefaults(read: BoardRead): string[] {
+  const person = read.person ?? null;
+  const out: string[] = [];
+  for (const name of read.recipients_default ?? []) {
+    const current = read.aliases?.[name] ?? name;
+    if (current !== person && !out.includes(current)) out.push(current);
+  }
+  return out;
 }
 
 /** The board as the desktop serves it to the screen. */
@@ -222,9 +237,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
       person,
       "the devserver names who the person writes as",
     ).not.toBeNull();
-    const defaults = (before.recipients_default ?? []).filter(
-      (n) => n !== person,
-    );
+    const defaults = shownDefaults(before);
     expect(
       defaults.length,
       "the devserver declares default recipients",
@@ -360,10 +373,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
     const read = await boardRead(page);
-    const person = read.person ?? null;
-    const defaults = (read.recipients_default ?? []).filter(
-      (n) => n !== person,
-    );
+    const defaults = shownDefaults(read);
 
     await page.goto(KANBAN_URL);
     await page.getByTestId("kanban-new-card-open").click();
