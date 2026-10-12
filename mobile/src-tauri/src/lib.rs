@@ -14,9 +14,10 @@ pub mod phone_lock;
 pub mod push;
 pub mod question_link;
 
-/// Every shipped declaration into a store holding none of it, then the lock that
-/// store declares, then a retired unlock method moved to the shipped one for the
-/// next launch — after the parse, so this launch tells the owner it changed.
+/// Every shipped declaration into a store holding none of it, and a retired seeded retry count
+/// up to the shipped one, then the lock that store declares, then a retired unlock method moved
+/// to the shipped one for the next launch — after the parse, so this launch tells the owner it
+/// changed. A shipped default that cannot be read stops the boot rather than seed nothing.
 /// `file` is a parameter so a test drives the real boot against its own store
 /// rather than the phone's.
 fn boot<R: tauri::Runtime>(
@@ -26,8 +27,9 @@ fn boot<R: tauri::Runtime>(
     use tauri::Manager;
     use tauri_plugin_store::StoreExt;
     let store = app.store(file)?;
-    let mut writes = phone_lock::seed(|key| store.get(key));
-    writes.extend(link_retry::seed(|key| store.get(key)));
+    let mut writes = phone_lock::seed(|key| store.get(key))?;
+    writes.extend(link_retry::seed(|key| store.get(key))?);
+    writes.extend(link_retry::lift(|key| store.get(key))?);
     for (key, value) in &writes {
         store.set(*key, value.clone());
     }
@@ -262,6 +264,45 @@ mod tests {
             "the user's own lock declaration was overwritten"
         );
         assert!(!saved.contains_key(phone_lock::KEY_KEYCHAIN_POLICY));
+    }
+
+    /// A phone paired under a retired retry count still holds it, and gives up before a
+    /// restarting desktop answers. Its boot lifts the count to the shipped one and saves it; a
+    /// count the user holds, and every other declaration, stays as it was.
+    #[test]
+    fn a_retired_retry_count_is_lifted_at_boot_and_a_users_count_is_not() {
+        let want = defaults(link_retry::SHIPPED_DEFAULT);
+
+        let scratch = Scratch::new("boot-lift");
+        let mut held = want.clone();
+        held.insert(
+            link_retry::KEY_RETRY_ATTEMPTS.into(),
+            json!(link_retry::RETIRED_RETRY_ATTEMPTS[0]),
+        );
+        held.insert(link_retry::KEY_RETRY_FIRST_MS.into(), json!(700));
+        held.insert(phone_lock::KEY_ENABLED.into(), json!(false));
+        std::fs::write(&scratch.0, json!(held).to_string()).expect("seed the held store");
+        boot(app().handle(), scratch.file()).expect("boot");
+        let saved = scratch.saved();
+        assert_eq!(
+            saved.get(link_retry::KEY_RETRY_ATTEMPTS),
+            want.get(link_retry::KEY_RETRY_ATTEMPTS),
+            "the retired count was not lifted"
+        );
+        assert_eq!(saved.get(link_retry::KEY_RETRY_FIRST_MS), Some(&json!(700)));
+        assert_eq!(saved.get(phone_lock::KEY_ENABLED), Some(&json!(false)));
+
+        let scratch = Scratch::new("boot-keep");
+        let mut held = want.clone();
+        held.insert(link_retry::KEY_RETRY_ATTEMPTS.into(), json!(20));
+        held.insert(phone_lock::KEY_ENABLED.into(), json!(false));
+        std::fs::write(&scratch.0, json!(held).to_string()).expect("seed the held store");
+        boot(app().handle(), scratch.file()).expect("boot");
+        assert_eq!(
+            scratch.saved().get(link_retry::KEY_RETRY_ATTEMPTS),
+            Some(&json!(20)),
+            "the user's count was changed"
+        );
     }
 
     /// A store still holding the retired Face ID only method: the boot that finds it
