@@ -1,6 +1,6 @@
 {
   "link.retry_first_ms": 500,
   "link.retry_max_ms": 5000,
-  "link.retry_attempts": 10,
+  "link.retry_attempts": 64,
   "link.alive_check_ms": 4000
 }
