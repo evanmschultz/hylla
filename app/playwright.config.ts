@@ -340,6 +340,22 @@ const dataDirPath = path.join(runDir, "hylla-data");
 const workDbPath = path.join(dataDirPath, "work.db");
 process.env.HYLLA_WORK_DB = workDbPath;
 
+/** The Chromium viewports every spec runs at unless it narrows itself. */
+export const CHROMIUM_VIEWPORTS = [
+  { name: "mobile-375x667", width: 375, height: 667 },
+  { name: "tablet-768x1024", width: 768, height: 1024 },
+  { name: "desktop-1280x800", width: 1280, height: 800 },
+] as const;
+
+/**
+ * Specs whose subject is a board that holds still. A run shares one board, and
+ * the rest of the suite writes it several times a second, so no still moment
+ * comes while it runs. This config never runs them;
+ * `playwright.quiet.config.ts` does, in a run of their own, against a board
+ * only they write.
+ */
+export const QUIET_BOARD_SPECS = /board-poll\.spec\.ts$/;
+
 /**
  * Playwright e2e harness (FE0e). Starts its own embeddings fixture, Rust
  * devserver (:4952) and Vite dev server (:1420, strictPort per
@@ -447,27 +463,14 @@ export default defineConfig({
     },
   ],
   projects: [
-    {
-      name: "mobile-375x667",
+    ...CHROMIUM_VIEWPORTS.map(({ name, width, height }) => ({
+      name,
+      testIgnore: QUIET_BOARD_SPECS,
       use: {
         ...devices["Desktop Chrome"],
-        viewport: { width: 375, height: 667 },
+        viewport: { width, height },
       },
-    },
-    {
-      name: "tablet-768x1024",
-      use: {
-        ...devices["Desktop Chrome"],
-        viewport: { width: 768, height: 1024 },
-      },
-    },
-    {
-      name: "desktop-1280x800",
-      use: {
-        ...devices["Desktop Chrome"],
-        viewport: { width: 1280, height: 800 },
-      },
-    },
+    })),
     // WebKit, the engine the desktop app and the phone render with, for the
     // specs whose subject is scrolling and layout, where the engines differ,
     // and for the console-collector controls that range WebKit's own reports.
