@@ -1,5 +1,5 @@
 // Copied from app/src/components/ui/button.tsx. `asChild` (radix Slot) and
-// `focusWithRing` are left out: nothing here uses them.
+// `focusWithRing` are left out: nothing here uses them. `inactive` is added.
 import { cn } from "@/lib/utils";
 import { cva, type VariantProps } from "class-variance-authority";
 import * as React from "react";
@@ -7,7 +7,7 @@ import * as React from "react";
 // Opacity is NOT transitioned: a fade out of `disabled:opacity-50` renders the
 // enabled label below AA contrast until it settles.
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-4xl border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,translate] outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 data-[focus-ring]:border-ring data-[focus-ring]:ring-3 data-[focus-ring]:ring-ring/30 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center rounded-4xl border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,translate] outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 data-[focus-ring]:border-ring data-[focus-ring]:ring-3 data-[focus-ring]:ring-ring/30 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -42,18 +42,28 @@ const buttonVariants = cva(
   },
 );
 
+/**
+ * `inactive`: the button cannot act now (a write is running, nothing to send),
+ * but it keeps keyboard focus. A `disabled` button that has focus drops it to
+ * the page, so a keyboard or screen-reader user loses their place; this one
+ * says "dimmed" (aria-disabled) and its click, a submit included, does nothing.
+ */
 function Button({
   className,
   variant = "default",
   size = "default",
+  inactive = false,
+  onClick,
   ...props
-}: React.ComponentProps<"button"> & VariantProps<typeof buttonVariants>) {
+}: React.ComponentProps<"button"> & VariantProps<typeof buttonVariants> & { inactive?: boolean }) {
   return (
     <button
       data-slot="button"
       data-variant={variant}
       data-size={size}
       className={cn(buttonVariants({ variant, size, className }))}
+      aria-disabled={inactive || undefined}
+      onClick={inactive ? (e) => e.preventDefault() : onClick}
       {...props}
     />
   );

@@ -274,7 +274,7 @@ export function OptionCard(props: OptionCardProps): React.ReactElement {
         <Button
           size="sm"
           variant="secondary"
-          disabled={busy}
+          inactive={busy}
           onClick={() => props.onChoose(o.label)}
           aria-label={`Choose option ${o.label} for ${about}`}
         >

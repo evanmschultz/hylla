@@ -101,7 +101,7 @@ export function PictureAttach({
           size="sm"
           variant="outline"
           className="h-10"
-          disabled={busy}
+          inactive={busy}
           onClick={() => input.current?.click()}
           aria-label={`Picture: add a screenshot to ${where}`}
         >

@@ -36,10 +36,8 @@ import {
 import { nodeKind } from "./kinds";
 import type { LabelMode } from "./options";
 
-/** The smallest a zoom by hand goes; Fit may go further, so every file shows whole, both frames included. */
+/** The smallest zoom a framing of named nodes picks (an option preview, a pin): they must all show. */
 const MIN_K = 0.05;
-/** Zooming out never jumps in: below MIN_K (after a Fit) the floor is where the view already is. */
-const floorFor = (k: number) => Math.min(MIN_K, k);
 /** The smallest zoom a framing picks by itself: 12.5px names stay at 11px or more. */
 const READABLE_K = 0.9;
 /** The smallest zoom a click's framing picks: names stay at 10px. */
@@ -354,22 +352,30 @@ function ChainHeader({
   c,
   k,
   dim,
+  shown,
   titleOf,
   unblocksOf,
 }: {
   c: FlowChain;
   k: number;
   dim: boolean;
+  /** The part of the drawing on screen, across, in layout units. */
+  shown: { x0: number; x1: number };
   titleOf: (id: string) => string;
   unblocksOf: (id: string) => string;
 }): React.ReactElement {
   // Readable when zoomed out, never larger than a line's room (HEAD_LINE).
   const font = Math.min(HEAD_LINE / 1.3, Math.max(13, MIN_SCREEN_PX / k));
+  // The words sit in the part of the header on screen, so a header running
+  // past the view's edge ends in "…" there, never cut through a letter.
+  const textX0 = Math.max(c.x, shown.x0);
+  const textX1 = Math.min(c.x + c.w, shown.x1);
   // Dimmed, the words turn grey but stay at full strength: see on the node boxes below.
   return (
     <g data-chain-head={c.key} data-dim={dim ? "true" : undefined} pointerEvents="none">
       <rect x={c.x - 6} y={c.y} width={c.w + 12} height={c.h} rx={10} fill="var(--background)" fillOpacity={0.94} stroke="var(--chain)" strokeOpacity={dim ? 0.15 : 0.45} />
-      <foreignObject x={c.x} y={c.y + 2} width={c.w} height={c.h - 4}>
+      {textX1 - textX0 > 0 && (
+      <foreignObject x={textX0} y={c.y + 2} width={textX1 - textX0} height={c.h - 4}>
         <div style={{ fontSize: font, lineHeight: 1.25, color: dim ? "var(--muted-foreground)" : "var(--foreground)" }}>
           {c.heads.map((id) => {
             const u = unblocksOf(id);
@@ -392,6 +398,7 @@ function ChainHeader({
           })}
         </div>
       </foreignObject>
+      )}
     </g>
   );
 }
@@ -428,6 +435,72 @@ export function FlowCanvas({
     onCamera();
   }, [view, onCamera]);
 
+  // The host's size as state, so the zoom floor and the part on screen follow a resize.
+  const [hostSize, setHostSize] = useState<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    const host = hostRef.current;
+    if (host === null) return;
+    const ro = new ResizeObserver(() => {
+      const next = { width: host.clientWidth, height: host.clientHeight };
+      setHostSize((s) => (s && s.width === next.width && s.height === next.height ? s : next));
+    });
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, []);
+
+  /**
+   * What a framing of these nodes (all when null) must hold, in layout units.
+   * Everything: the boxes, every file's frame (its name and border) and every
+   * chain header. Some nodes: their boxes, and the header over any chain they head.
+   */
+  const extentOf = useCallback(
+    (ids: readonly string[] | null) => {
+      const pts = (ids ?? [...layout.pos.keys()])
+        .map((id) => layout.pos.get(id))
+        .filter((p): p is Point => p !== undefined);
+      if (pts.length === 0) return null;
+      const named = ids === null ? null : new Set(ids);
+      const heads = layout.chains
+        .filter((c) => named === null || c.heads.some((id) => named.has(id)))
+        .map((c) => ({ x0: c.x - 6, y0: c.y, x1: c.x + c.w + 6, y1: c.y + c.h }));
+      const rects =
+        ids === null
+          ? [...layout.areas.map((a) => ({ x0: a.x - 24, y0: a.y - 8, x1: a.x + a.w + 24, y1: a.y + a.h + 16 })), ...heads]
+          : heads;
+      return {
+        pts,
+        minX: Math.min(...pts.map((p) => p.x), ...rects.map((r) => r.x0)),
+        minY: Math.min(...pts.map((p) => p.y), ...rects.map((r) => r.y0)),
+        maxX: Math.max(...pts.map((p) => p.x + NODE_W), ...rects.map((r) => r.x1)),
+        maxY: Math.max(...pts.map((p) => p.y + NODE_H), ...rects.map((r) => r.y1)),
+      };
+    },
+    [layout],
+  );
+
+  /**
+   * The smallest zoom by hand: the Whole file picture, where everything
+   * already shows. Past it a zoom out only shrinks the picture and its names.
+   */
+  const whole = useMemo(() => extentOf(null), [extentOf]);
+  const floorK =
+    whole && hostSize
+      ? Math.max(
+          0.01,
+          Math.min(
+            1,
+            (hostSize.width - 2 * PAD) / (whole.maxX - whole.minX),
+            (hostSize.height - 2 * PAD) / (whole.maxY - whole.minY),
+          ),
+        )
+      : MIN_K;
+  const floorRef = useRef(floorK);
+  floorRef.current = floorK;
+  /** Zooming out never jumps in: below the floor (a Whole file with the box open) the floor is where the view already is. */
+  const floorFor = (k: number) => Math.min(floorRef.current, k);
+  const atFloor = view.k <= floorK * 1.001;
+  const atMax = view.k >= MAX_K * 0.999;
+
   /**
    * Frames these nodes (all when null) in the uncovered part of the view.
    * `floor` keeps the names readable: below it the frame starts at the left
@@ -438,30 +511,30 @@ export function FlowCanvas({
       const host = hostRef.current;
       if (host === null) return;
       const b = host.getBoundingClientRect();
-      const pts = (ids ?? [...layout.pos.keys()])
-        .map((id) => layout.pos.get(id))
-        .filter((p): p is Point => p !== undefined);
-      if (pts.length === 0) return;
+      const ext = extentOf(ids);
+      if (ext === null) return;
+      const { pts, minX, minY, maxX, maxY } = ext;
       const l = insets.left ?? 0;
       const t = insets.top ?? 0;
       const w = b.width - l - (insets.right ?? 0);
       const h = b.height - t - (insets.bottom ?? 0);
-      // Everything: the boxes, every file's frame (its name and border) and every chain header.
-      // Some nodes: their boxes, and the header over any chain they head.
-      const named = ids === null ? null : new Set(ids);
-      const heads = layout.chains
-        .filter((c) => named === null || c.heads.some((id) => named.has(id)))
-        .map((c) => ({ x0: c.x - 6, y0: c.y, x1: c.x + c.w + 6, y1: c.y + c.h }));
-      const rects =
-        ids === null
-          ? [...layout.areas.map((a) => ({ x0: a.x - 24, y0: a.y - 8, x1: a.x + a.w + 24, y1: a.y + a.h + 16 })), ...heads]
-          : heads;
-      const minX = Math.min(...pts.map((p) => p.x), ...rects.map((r) => r.x0));
-      const minY = Math.min(...pts.map((p) => p.y), ...rects.map((r) => r.y0));
-      const maxX = Math.max(...pts.map((p) => p.x + NODE_W), ...rects.map((r) => r.x1));
-      const maxY = Math.max(...pts.map((p) => p.y + NODE_H), ...rects.map((r) => r.y1));
       const fitK = Math.min(1, (w - 2 * PAD) / (maxX - minX), (h - 2 * PAD) / (maxY - minY));
-      const k = Math.max(floor, fitK);
+      let k = Math.max(floor, fitK);
+      const boxMinX = Math.min(...pts.map((p) => p.x));
+      const boxMinY = Math.min(...pts.map((p) => p.y));
+      // Too wide, left to right: the frame starts at the left, and its right
+      // edge would cut through a level's boxes. Show that level whole instead,
+      // while names stay readable (READ_K); else keep the cut, as a hint.
+      if (layout.dir === "lr" && (maxX - minX) * k > w - 2 * PAD && floor > READ_K) {
+        const edge = (w - PAD) / k - (boxMinX - minX);
+        const level = Math.floor(edge / COL_W);
+        const into = edge - level * COL_W;
+        if (into > 2 && into < NODE_W) {
+          // The edge lands mid-gap after that level: the lines leaving it show, the next level's boxes do not.
+          const snapped = (w - PAD) / (boxMinX - minX + level * COL_W + NODE_W + (COL_W - NODE_W) / 2);
+          if (snapped >= READ_K) k = snapped;
+        }
+      }
       const spanW = (maxX - minX) * k;
       const spanH = (maxY - minY) * k;
       const fitsW = spanW <= w - 2 * PAD;
@@ -476,8 +549,6 @@ export function FlowCanvas({
       const inFirst = (p: Point) =>
         first === null ||
         (p.x >= first.x && p.x <= first.x + first.w && p.y >= first.y && p.y <= first.y + first.h);
-      const boxMinX = Math.min(...pts.map((p) => p.x));
-      const boxMinY = Math.min(...pts.map((p) => p.y));
       if (layout.dir === "tb") {
         const tops = pts.filter((p) => p.y === boxMinY);
         const roots = tops.some(inFirst) ? tops.filter(inFirst) : tops;
@@ -490,14 +561,21 @@ export function FlowCanvas({
       const rootY = roots.reduce((s, p) => s + p.y + NODE_H / 2, 0) / roots.length;
       setView({ k, x: fitsW ? centreX : l + PAD - minX * k, y: fitsH ? centreY : t + h / 2 - rootY * k });
     },
-    [layout],
+    [layout, extentOf],
   );
 
-  // A new layout (data, pin or filter change) starts framed and readable,
-  // before the first paint so it never shows unframed.
+  // A new layout (pin or filter change) starts framed and readable, before the
+  // first paint so it never shows unframed. Keyed on where the boxes stand,
+  // not on the layout object: every write reads the file back and builds a new
+  // one, and a comment or an answer must not throw the view back to the start.
+  const shapeKey = useMemo(
+    () => `${layout.dir}|${[...layout.pos].map(([id, p]) => `${id}:${p.x},${p.y}`).join(",")}`,
+    [layout],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the shape on purpose
   useLayoutEffect(() => {
     fitTo(null, READABLE_K);
-  }, [fitTo]);
+  }, [shapeKey]);
 
   useImperativeHandle(
     ref,
@@ -620,6 +698,11 @@ export function FlowCanvas({
   };
 
   const lit = chain?.all ?? null;
+  /** The drawing on screen, across, in layout units, less a small margin at each edge. */
+  const shown =
+    hostSize === null
+      ? { x0: Number.NEGATIVE_INFINITY, x1: Number.POSITIVE_INFINITY }
+      : { x0: (8 - view.x) / view.k, x1: (hostSize.width - 8 - view.x) / view.k };
   // Laid out by chain, a line from a read-first page or a section to a
   // decision would cross between chains; it is not drawn, and a click on the
   // page or section lights what it leads to instead.
@@ -790,11 +873,13 @@ export function FlowCanvas({
             strokeWidth={1.5}
           />
         )}
+        </g>
+        {/* The kind stripe and the Needs-you dot are not faded with the box: faded
+            to 0.22 they measured 1.1-1.7:1, under WCAG 1.4.11's 3:1 for a graphic. */}
         <rect x={0} y={0} width={6} height={NODE_H} rx={3} fill={palette.get(kind) ?? "#BBBBBB"} />
         {kind === "needs you" && (
           <circle cx={NODE_W - 12} cy={NODE_H / 2} r={4.5} fill={palette.get(kind) ?? "#BBBBBB"} stroke="var(--foreground)" strokeWidth={1} />
         )}
-        </g>
         {named && (
           <text
             x={12}
@@ -1091,6 +1176,7 @@ export function FlowCanvas({
               c={c}
               k={view.k}
               dim={lit !== null && !c.heads.some((h) => lit.has(h))}
+              shown={shown}
               titleOf={titleOf}
               unblocksOf={unblocksOf}
             />
@@ -1122,18 +1208,26 @@ export function FlowCanvas({
       data-testid="zoom-bar"
     >
       <div className="flex gap-1">
+        {/* At a limit a zoom button is dimmed (aria-disabled), never `disabled`, so a
+            keyboard user pressing it again keeps focus on it. */}
         <button
           type="button"
-          className="h-10 min-w-10 rounded-xl px-2 text-base hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
-          onClick={() => zoomBy(1.25)}
+          className="h-10 min-w-10 rounded-xl px-2 text-base hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          onClick={() => {
+            if (!atMax) zoomBy(1.25);
+          }}
+          aria-disabled={atMax || undefined}
           aria-label="Zoom in"
         >
           +
         </button>
         <button
           type="button"
-          className="h-10 min-w-10 rounded-xl px-2 text-base hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
-          onClick={() => zoomBy(0.8)}
+          className="h-10 min-w-10 rounded-xl px-2 text-base hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          onClick={() => {
+            if (!atFloor) zoomBy(0.8);
+          }}
+          aria-disabled={atFloor || undefined}
           aria-label="Zoom out"
         >
           −

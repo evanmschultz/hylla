@@ -57,6 +57,7 @@ export function IntoHylla({ about, busy, onWrite, compact = false }: IntoHyllaPr
       className="flex w-full flex-col gap-2 rounded-xl border-2 border-chain p-2"
       onSubmit={(e) => {
         e.preventDefault();
+        if (busy) return;
         void onWrite(note).then((ok) => {
           if (ok) close();
         });
@@ -80,7 +81,7 @@ export function IntoHylla({ about, busy, onWrite, compact = false }: IntoHyllaPr
         className="border-muted-foreground/50"
       />
       <div className="flex gap-2">
-        <Button type="submit" size="sm" disabled={busy}>
+        <Button type="submit" size="sm" inactive={busy}>
           Write it
         </Button>
         <Button type="button" size="sm" variant="ghost" onClick={close}>

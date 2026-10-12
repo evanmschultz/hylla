@@ -9,7 +9,7 @@
  * when pinned. Styled after app/src/features/graph/NodeDetailPanel.tsx.
  */
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -81,7 +81,7 @@ function NavButtons({ nav, about }: { nav: NodeBoxProps["nav"]; about: string })
       <Button
         size="sm"
         variant="outline"
-        disabled={nav.up === 0}
+        inactive={nav.up === 0}
         onClick={nav.onUp}
         aria-label={`${upWords}, from ${about}`}
         aria-keyshortcuts={upKey === "←" ? "ArrowLeft" : "ArrowUp"}
@@ -91,7 +91,7 @@ function NavButtons({ nav, about }: { nav: NodeBoxProps["nav"]; about: string })
       <Button
         size="sm"
         variant="outline"
-        disabled={nav.down === 0}
+        inactive={nav.down === 0}
         onClick={nav.onDown}
         aria-label={`${downWords}, from ${about}`}
         aria-keyshortcuts={downKey === "→" ? "ArrowRight" : "ArrowDown"}
@@ -233,6 +233,8 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
   const commentId = useId();
   const [draft, setDraft] = useState("");
   const [picture, setPicture] = useState<HeldPicture | null>(null);
+  const sendingRef = useRef(false);
+  const cannotAdd = busy || (draft.trim() === "" && picture === null);
   const context = node.kind === "context";
   const about = node.ident ?? node.title;
   const groups = [...new Set(node.items.map((i) => i.group ?? ""))];
@@ -442,7 +444,7 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
             node.answerSoFar.length === 0 && <p className="text-muted-foreground">None yet.</p>
           )}
           {node.rec.length > 0 && !context && (
-            <Button className="mt-1" size="sm" variant="outline" disabled={busy} onClick={() => props.onChoose("ok")}>
+            <Button className="mt-1" size="sm" variant="outline" inactive={busy} onClick={() => props.onChoose("ok")}>
               Accept the Rec (writes “ok”)
             </Button>
           )}
@@ -536,16 +538,23 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
         className="flex flex-col gap-2"
         onSubmit={(e) => {
           e.preventDefault();
+          // Two submits in one tick (a fast double click) see the same state; the ref sees the first.
+          if (cannotAdd || sendingRef.current) return;
+          sendingRef.current = true;
           void (async () => {
-            let text = draft.trim();
-            if (picture) {
-              const path = await props.onPicture(picture);
-              if (path === null) return;
-              text = `${text}${text ? "\n" : ""}![Screenshot](${path})`;
-            }
-            if (await props.onComment(text)) {
-              setDraft("");
-              setPicture(null);
+            try {
+              let text = draft.trim();
+              if (picture) {
+                const path = await props.onPicture(picture);
+                if (path === null) return;
+                text = `${text}${text ? "\n" : ""}![Screenshot](${path})`;
+              }
+              if (await props.onComment(text)) {
+                setDraft("");
+                setPicture(null);
+              }
+            } finally {
+              sendingRef.current = false;
             }
           })();
         }}
@@ -567,7 +576,7 @@ export function NodeBox(props: NodeBoxProps): React.ReactElement {
           className="border-muted-foreground/50"
         />
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" size="sm" disabled={busy || (draft.trim() === "" && picture === null)}>
+          <Button type="submit" size="sm" inactive={cannotAdd}>
             Add comment
           </Button>
           <PictureAttach

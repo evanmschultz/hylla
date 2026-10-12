@@ -74,7 +74,10 @@ Checks:
   - **Read first** pages (the whole picture, the 4/4, and the look-ups Map, Build order, Already decided) have a double outline and their place in the name: `1 ·`, `2 ·`, `Look-up ·`. They are context, never a choice.
   - The reading path, whole picture → 4/4 → each section, is one thick line.
   Scroll pans. Pinch or Ctrl+scroll zooms. Drag pans. `+`, `−`, `Fit` sit in their own strip under the drawing, so they never cover a node.
-  - Zoomed out, names stay at least 11px on screen and are cut shorter ("P1 · Whe…").
+  - Zoomed out, names stay at least 11px on screen and are cut shorter ("P1 · Whe…"), down to zoom 0.34; below that (near `Whole file` only) they shrink.
+  - `−` stops at the `Whole file` picture and is dimmed there; `+` stops at 2× and is dimmed there. A dimmed zoom button keeps keyboard focus.
+  - Left to right, the start view ends between two levels, not across a box, when that keeps names readable (zoom 0.55 or more); otherwise the cut stays, a hint that more lies to the right.
+  - A chain header wider than the view ends in "…" at the view's edge, never cut through a letter; pan to read the rest.
   - A long edge runs through a gap of its own in each column it crosses, so it never cuts across a box.
     Long edges from one node share one line until they branch off.
   - Sections stay in file order where that adds no crossings.
@@ -93,11 +96,14 @@ Checks:
 - Only edges on a path through the clicked node are lit. An edge that skips past it stays dim.
 - A long box scrolls inside itself.
 - `Open full text` in the box shows the whole section from the md.
-- Click empty space: clears it.
+- Click empty space: clears it. A screen reader hears "Nothing selected.", as with `Esc`.
+- A resize keeps your place: the box stays docked inside the graph, and when the width changes (a window dragged, a phone turned) the clicked node and its neighbours are framed again in the part the box (or a phone's sheet) leaves free. A change of height alone (a notice, a phone keyboard) moves nothing.
+- A write (comment, choice, thought) leaves the view where it is, pinned or not; only a change in which boxes show (a pin, a filter, a collapse) frames it again.
+- While a write runs, its buttons are dimmed but keep keyboard focus (`aria-disabled`); a second click or `Enter` does nothing. So does `Add comment` with nothing typed.
 
 **Second click** on the same node: **pin**. (Also: the `Pin` button, `Enter` on the graph, or `P`.)
 - The box moves to a panel at the top. `Fold the box` shrinks it to one line, for more graph.
-- The graph shows only that node's chain, framed to fill the view, in both layouts.
+- The graph shows only that node's chain, framed to fill the view, in both layouts. A change of width frames it again.
 - Click another node in the chain: it is pinned instead.
 - `Esc` steps back: list → preview → full text → unpin → deselect.
 
@@ -173,7 +179,7 @@ A write that would make the checker fail is refused (422), with the problems. Th
 | `web/src/plan/NodeBox.tsx` | styled after `src/features/graph/NodeDetailPanel.tsx` | new content |
 | `web/src/styles/globals.css` | `src/styles/globals.css` | theme, base kept; colour tokens hold Catppuccin Latte/Mocha from `src/modules/theme/themes/catppuccin.ts`; shadcn, tw-animate, code-highlight, terminal and editor rules left out; `--chain`, `--preview` and one focus ring added |
 | `web/src/styles/fonts.css` | `src/styles/fonts.css` | none |
-| `web/src/components/ui/button.tsx`, `badge.tsx` | `src/components/ui/` | radix `Slot` (`asChild`) left out |
+| `web/src/components/ui/button.tsx`, `badge.tsx` | `src/components/ui/` | radix `Slot` (`asChild`) left out; button: `inactive` added (`aria-disabled`, keeps focus, its click does nothing) — a candidate fix for app/ |
 | `web/src/components/ui/input.tsx`, `textarea.tsx`, `alert.tsx`, `kbd.tsx` | `src/components/ui/` | none (`kbd`: `KbdGroup` left out) |
 | `web/src/lib/utils.ts` | `src/lib/utils.ts` | `cn` only |
 | `web/src/lib/hylla.ts` | types in `src/lib/hylla` | cut to the fields the copies read |
@@ -208,7 +214,9 @@ New here: `server.py`, `test_server.py`, `web/src/plan/*` (App, chain, chains, f
 - Panels have a fixed width: a size you give a panel is not kept, and sidebars do not open at their minimum (DL-606 and DL-615 not shown).
 - The text scale predates DL-598 and DL-609: no one base size, no per-component steps, no bold-step setting.
 - No gated a11y check: the axe-core scans above were run by hand, and no gate runs them.
-- On a phone, `Fit start` shows the whole picture and the edge of the next column; the rest is a pan away, with empty space above and below. Left to right on a tall screen (DL-472) with names kept readable does that; `Top to bottom` or `Whole file` shows more.
-- On a wide screen the start view cuts a long chain header at the graph's right edge, beside the side panel; pan to read the rest.
-- A dimmed node keeps its name and ✓ readable (grey, full strength), but its kind stripe and Needs-you dot fade with the box. Their contrast was not measured against WCAG's 3:1 for graphics.
+- On a phone, the start view shows two whole levels (the whole picture, then the 4/4 and the look-ups), with empty space above and below. Left to right on a tall screen (DL-472) with names kept readable does that; `Top to bottom` or `Whole file` shows more.
+- On a phone, a pinned chain is framed whole: B (23 nodes) draws its boxes about 51 px wide, too small to read the names. Zoom in, or read the box's lists.
+- A dimmed node keeps its name, ✓, kind stripe and Needs-you dot at full strength; only the box fades. Faded with it, the stripe and dot measured 1.1-1.7:1, under WCAG 1.4.11's 3:1.
+- In Latte, three kind colours on the stripe measure under 3:1 against the page: section yellow 1.73, read-first cyan 1.62, answered red 2.73 (Mocha's in use: 3.49 and up). Each kind is also shown another way (double outline, a section's bold name, ✓, the dot's ring in the text colour), so the stripe is never the only cue.
+- The knowledge graph's `+` and `−` are never dimmed: this code sets them no floor or ceiling (cosmos.gl's own zoom limits were not checked). Only the flow's stop and dim.
 - axe-core could not decide the contrast of some text (it reports it as overlapped by another element); that text was not checked by hand.

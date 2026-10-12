@@ -211,6 +211,8 @@ export function App(): React.ReactElement {
   const pendingGoRef = useRef<{ src: string; local: string } | null>(null);
   const writingRef = useRef(false);
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** Writes queued or running, by what they send. */
+  const pendingRef = useRef(new Map<string, Promise<boolean>>());
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
 
@@ -247,7 +249,28 @@ export function App(): React.ReactElement {
   const [picture, setPicture] = useState<{ url: string; label: string } | null>(null);
 
   const canvasRef = useRef<CanvasHandle>(null);
-  const regionRef = useRef<HTMLDivElement>(null);
+  const regionRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * The graph region's size, kept as state. Read from the DOM during render it
+   * would be the size before this render's own changes (the side list coming
+   * back, a notice growing the footer), so whatever is placed from it lands in
+   * the old place until something else renders.
+   */
+  const [regionSize, setRegionSize] = useState<{ width: number; height: number } | null>(null);
+  const regionCallback = useCallback((el: HTMLDivElement | null) => {
+    regionRef.current = el;
+    if (el === null) return;
+    const ro = new ResizeObserver(() => {
+      const next = { width: el.clientWidth, height: el.clientHeight };
+      setRegionSize((s) => (s && s.width === next.width && s.height === next.height ? s : next));
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      regionRef.current = null;
+    };
+  }, []);
+  const thoughtSendingRef = useRef(false);
   const listRef = useRef<HTMLUListElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   const legendRef = useRef<HTMLDivElement>(null);
@@ -819,9 +842,11 @@ export function App(): React.ReactElement {
   const onBackgroundClick = useCallback(() => {
     setNavList(null);
     if (pinned) return;
+    // The same words Escape says, so a screen reader hears the box go.
+    if (selected !== null) setAnnounce("Nothing selected.");
     setSelected(null);
     setPreview(null);
-  }, [pinned]);
+  }, [pinned, selected]);
 
   const onCamera = useCallback(() => {
     if (followRef.current) setCameraTick((t) => t + 1);
@@ -902,12 +927,14 @@ export function App(): React.ReactElement {
   // left of the canvas, in both layouts. Runs after the top panel has taken
   // its height, before the browser paints.
   // coveredBy is read, not watched: a pin changes the frame, a sheet opening
-  // or closing does not.
+  // or closing does not. Keyed on the chain's members, not the chain object:
+  // a write reads the file back and builds a new one, and must not reframe.
+  const pinnedKey = pinnedChain ? [...pinnedChain.all].sort().join(",") : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: see above
   useLayoutEffect(() => {
     if (layout === "graph") canvasRef.current?.fit(pinnedChain ? [...pinnedChain.all] : null, coveredBy());
     else if (pinnedChain) canvasRef.current?.fit(null, coveredBy());
-  }, [pinnedChain, layout, panelFolded]);
+  }, [pinnedKey, layout, panelFolded]);
 
   // A click: the node and its immediate neighbours stay in the part the box
   // (docked right, or a sheet on a phone) leaves free.
@@ -917,6 +944,28 @@ export function App(): React.ReactElement {
     const near = [selected, ...stepFrom(selected, "up"), ...stepFrom(selected, "down")];
     canvasRef.current?.fitNear(near, coveredBy());
   }, [selected, pinned]);
+
+  // A resize (a window dragged, a phone turned, the side list folding into a
+  // sheet) keeps the user's place: a pinned chain is framed again to fill the
+  // view, and a clicked node and its neighbours stay in the part the box or
+  // sheet leaves free. fitNear moves nothing when they already show there.
+  // A change of height alone (a notice under a write, a phone keyboard) moves
+  // nothing, so it never undoes a pan or zoom the user chose.
+  const lastWidthRef = useRef<number | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: on a size change only
+  useLayoutEffect(() => {
+    if (regionSize === null || !index) return;
+    const widthChanged = lastWidthRef.current !== null && lastWidthRef.current !== regionSize.width;
+    lastWidthRef.current = regionSize.width;
+    if (!widthChanged) return;
+    if (pinnedChain) {
+      canvasRef.current?.fit(layout === "graph" ? [...pinnedChain.all] : null, coveredBy());
+      return;
+    }
+    if (!selected) return;
+    const near = [selected, ...stepFrom(selected, "up"), ...stepFrom(selected, "down")];
+    canvasRef.current?.fitNear(near, coveredBy());
+  }, [regionSize]);
 
   // A previewed option frames its node and every decision it would change, in
   // the part of the canvas the box and the legend leave free.
@@ -1037,8 +1086,18 @@ export function App(): React.ReactElement {
           setBusy(false);
         }
       };
+      // A choice or a "This should be in Hylla" line sent again while the same
+      // one is still pending is a double click, not a second answer: it is
+      // not sent twice. The use log is left out: on, off, on is three lines.
+      const key = path === "/api/use" ? null : `${src}\u0000${path}\u0000${JSON.stringify(body)}`;
+      const same = key === null ? undefined : pendingRef.current.get(key);
+      if (same !== undefined) return same;
       const next = queueRef.current.then(run, run);
       queueRef.current = next;
+      if (key !== null) {
+        pendingRef.current.set(key, next);
+        void next.finally(() => pendingRef.current.delete(key));
+      }
       return next;
     },
     [load],
@@ -1137,7 +1196,7 @@ export function App(): React.ReactElement {
 
   const boxId = boxOpen ? selected : null;
   followRef.current = navList !== null;
-  const region = regionRef.current?.getBoundingClientRect();
+  const region = regionSize;
   /** The arrow list opens on the side of the node it leads to: up (before it) or down (after it) in the flow. */
   const place = (id: string, dir: "up" | "down", w: number) => {
     const p = canvasRef.current?.screenPos(id);
@@ -1153,11 +1212,11 @@ export function App(): React.ReactElement {
     return { left, top, maxHeight: region.height - top - ZOOM_BAR_H };
   };
   // The box docks to the right edge, and a click frames the node and its
-  // neighbours in what is left, so the box never covers them.
+  // neighbours in what is left, so the box never covers them. It is placed by
+  // CSS against the region itself, so it follows every change of the region's
+  // size in the same frame; a size read in render would lag one render behind.
   const boxPlace =
-    boxId === null || narrow || !region
-      ? null
-      : { left: region.width - BOX_W - 8, top: 8, maxHeight: region.height - 8 - ZOOM_BAR_H };
+    boxId === null || narrow ? null : { right: 8, top: 8, maxHeight: `calc(100% - ${8 + ZOOM_BAR_H}px)` };
   const listPlace = navList ? place(navList.from, navList.dir, Math.min(300, (region?.width ?? 300) - 16)) : null;
 
   const boxNode = boxId ? byId.get(boxId) : undefined;
@@ -1240,6 +1299,7 @@ export function App(): React.ReactElement {
   const focusWaits = chain ? waitsFor(chain.focus) : null;
   const panelLink = panelNode ? linkFor(panelNode) : { known, onGo: goTo };
   const thoughtSrc = defaultSrc();
+  const cannotAddThought = busy || (thought.trim() === "" && thoughtPicture === null);
   const touchCount = view.edges.filter((e) => e.kind === "touches").length;
   /** Open calls only you can make: the same count the md gives, one per "Needs you" badge. */
   const needCount = data.nodes.filter((n) => n.needsYou).length;
@@ -1446,17 +1506,26 @@ export function App(): React.ReactElement {
       <header className="relative flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2 sm:px-4">
         <div className="min-w-0 basis-full sm:basis-auto">
           <h1 className="text-base font-semibold">Plan view</h1>
-          {/* Wraps on a phone, so the check status at its end is never cut off. */}
+          {/* Wraps on a phone, so the check status at its end is never cut off;
+              each item stays whole, so a line breaks only between items. */}
           <p className="text-xs text-muted-foreground sm:truncate" title={data.md}>
-            {shownFiles} · {data.check.counts.nodes} nodes · {data.check.counts.shapes} shapes
-            {both ? ` · ${touchCount} touches` : ""} ·{" "}
-            <span data-testid="needs-count">
+            <span className="whitespace-nowrap">{shownFiles}</span> ·{" "}
+            <span className="whitespace-nowrap">{data.check.counts.nodes} nodes</span> ·{" "}
+            <span className="whitespace-nowrap">{data.check.counts.shapes} shapes</span> ·{" "}
+            {both && (
+              <>
+                <span className="whitespace-nowrap">{touchCount} touches</span> ·{" "}
+              </>
+            )}
+            <span data-testid="needs-count" className="whitespace-nowrap">
               {needCount} need you
               {both &&
                 ` (${sources.map((s) => `${data.nodes.filter((n) => n.needsYou && n.src === s.key).length} ${s.label}`).join(" + ")})`}
             </span>{" "}
             ·{" "}
-            {data.check.ok ? "check passes" : `${data.check.problems.length} check problems`}
+            <span className="whitespace-nowrap">
+              {data.check.ok ? "check passes" : `${data.check.problems.length} check problems`}
+            </span>
           </p>
         </div>
         {sources.length > 1 && (
@@ -1467,7 +1536,7 @@ export function App(): React.ReactElement {
                 size="sm"
                 variant={data.view === s.key ? "default" : "outline"}
                 aria-pressed={data.view === s.key}
-                disabled={busy}
+                inactive={busy}
                 onClick={() => {
                   if (data.view !== s.key) switchView(s.key);
                 }}
@@ -1661,7 +1730,7 @@ export function App(): React.ReactElement {
 
       <main className="relative flex min-h-0 flex-1">
         <div
-          ref={regionRef}
+          ref={regionCallback}
           tabIndex={0}
           role="group"
           aria-roledescription="plan graph"
@@ -1706,7 +1775,7 @@ export function App(): React.ReactElement {
           {boxNode && boxChain && boxPlace && (
             <div
               className="absolute z-30 overflow-y-auto overscroll-contain rounded-2xl"
-              style={{ left: boxPlace.left, top: boxPlace.top, width: BOX_W, maxHeight: boxPlace.maxHeight }}
+              style={{ right: boxPlace.right, top: boxPlace.top, width: BOX_W, maxHeight: boxPlace.maxHeight }}
               data-testid="box-frame"
             >
               <NodeBox
@@ -1899,23 +1968,30 @@ export function App(): React.ReactElement {
           data-testid="thought-form"
           onSubmit={(e) => {
             e.preventDefault();
+            // Two submits in one tick (a fast double Enter) see the same state; the ref sees the first.
+            if (cannotAddThought || thoughtSendingRef.current) return;
+            thoughtSendingRef.current = true;
             void (async () => {
-              let text = thought.trim();
-              if (thoughtPicture) {
-                const path = await savePicture(thoughtSrc, thoughtPicture);
-                if (path === null) return;
-                text = `${text}${text ? "\n" : ""}![Screenshot](${path})`;
-              }
-              const ok = await write(
-                "/api/thought",
-                { text },
-                `Thought added at the end of ${fileOfSrc(thoughtSrc)}.`,
-                true,
-                thoughtSrc,
-              );
-              if (ok) {
-                setThought("");
-                setThoughtPicture(null);
+              try {
+                let text = thought.trim();
+                if (thoughtPicture) {
+                  const path = await savePicture(thoughtSrc, thoughtPicture);
+                  if (path === null) return;
+                  text = `${text}${text ? "\n" : ""}![Screenshot](${path})`;
+                }
+                const ok = await write(
+                  "/api/thought",
+                  { text },
+                  `Thought added at the end of ${fileOfSrc(thoughtSrc)}.`,
+                  true,
+                  thoughtSrc,
+                );
+                if (ok) {
+                  setThought("");
+                  setThoughtPicture(null);
+                }
+              } finally {
+                thoughtSendingRef.current = false;
               }
             })();
           }}
@@ -1948,7 +2024,7 @@ export function App(): React.ReactElement {
             onDrop={() => setThoughtPicture(null)}
             where="the thought"
           />
-          <Button type="submit" size="sm" className="h-10" disabled={busy || (thought.trim() === "" && thoughtPicture === null)}>
+          <Button type="submit" size="sm" className="h-10" inactive={cannotAddThought}>
             Add
           </Button>
         </form>
