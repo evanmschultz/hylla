@@ -396,6 +396,9 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   tests is never one separate job that blocks feature work; once lanes stop finding bad tests, a
   research team sweeps for the rest and one cleanup lane finishes them. The orchestrator uses the board ONLY
   through the MCP; a workaround is reported to the developer.
+- **EVERY AGENT TALKS TO THE DEVELOPER ON THE BOARD, NEVER IN CHAT.** A chat reply is 3-5 words
+  plus the card's title (truncated) and its column. Anything needing him is a `waiting_on_human`
+  card or a comment on one; never expect or wait for an answer in chat, since he is not watching it.
 - **The orchestrator does not write production Rust or TS**; it plans, dispatches, verifies,
   commits, and writes governance, docs and config.
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded (DL-337 item
