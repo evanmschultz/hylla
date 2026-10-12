@@ -91,9 +91,11 @@ export class FakeNativeLink {
         }
         if (this.refusing !== null) throw this.refusing;
         if (this.unreachable) {
+          // A dial no address took: `ClientError::Unreachable` in
+          // `crates/hylla-remote-link/src/client.rs`, every address and why.
           throw {
             kind: "unreachable",
-            message: "websocket failed: Connection refused (os error 61)",
+            message: `no desktop address answered: ${(this.paired ?? this.pairAnswer).host}: Connection refused (os error 61)`,
             ...(this.unreachableHint === null
               ? {}
               : { hint: this.unreachableHint }),

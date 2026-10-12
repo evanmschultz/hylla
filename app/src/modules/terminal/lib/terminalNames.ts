@@ -7,6 +7,7 @@
  */
 
 import { onLinkStatus } from "@/lib/remote/linkStatus";
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
@@ -132,6 +133,15 @@ export function refreshTerminalNames(): Promise<void> {
           loaded: true,
         });
       } catch (e) {
+        // The phone's link is away or coming back: its banner says so, the
+        // names shown stay, and the list is read again once the link is live.
+        if (isLinkFailure(e)) {
+          console.warn(
+            "[hylla] terminals not listed; listed again when the link is back:",
+            String(e),
+          );
+          continue;
+        }
         const error = String(e);
         console.error("[hylla] could not list the terminals:", error);
         useTerminalNames.setState({ error, loaded: true });

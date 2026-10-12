@@ -177,16 +177,19 @@ export function TerminalSessionsSection() {
         description="They keep running when Hylla quits."
       />
 
-      {/* A terminal's name may be one long word: these wrap it anywhere
-          rather than run off the page. */}
+      {/* The service's own words can be an OS error chain; they are in the
+          log (`refreshTerminalNames`), and the person reads plain words. */}
       {loadError ? (
         <Alert variant="destructive" data-tone="error">
           <AlertTitle>Could not list the terminals</AlertTitle>
-          <AlertDescription className="[overflow-wrap:anywhere]">
-            {loadError}
+          <AlertDescription>
+            The terminal service could not be read. Try Refresh.
           </AlertDescription>
         </Alert>
       ) : null}
+
+      {/* A terminal's name may be one long word: this wraps it anywhere
+          rather than run off the page. */}
 
       {actionError ? (
         <Alert variant="destructive" data-tone="error">

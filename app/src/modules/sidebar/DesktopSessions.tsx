@@ -1,4 +1,5 @@
 import { onLinkStatus } from "@/lib/remote/linkStatus";
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type DesktopSessionInfo,
@@ -11,7 +12,10 @@ export const LIST_REFRESH_MS = 3000;
 export type SessionListing =
   | { kind: "loading" }
   | { kind: "ready"; sessions: DesktopSessionInfo[] }
-  | { kind: "failed"; reason: string };
+  /** The link is away or coming back; the list is read once it is live. */
+  | { kind: "waiting" }
+  /** The desktop failed; its own words are in the console log, never shown. */
+  | { kind: "failed" };
 
 /**
  * The terminals running on the paired computer, read over the link. Read again
@@ -31,12 +35,31 @@ export function useDesktopSessions(
     // One ask at a time: a slow link must not queue an ask per tick behind it.
     if (!enabled || asking.current) return;
     asking.current = true;
-    // The rows already shown stay while the new answer is on its way.
-    setListing((now) => (now.kind === "ready" ? now : { kind: "loading" }));
+    // The rows already shown, or the line saying the link is away, stay while
+    // the new answer is on its way.
+    setListing((now) =>
+      now.kind === "ready" || now.kind === "waiting"
+        ? now
+        : { kind: "loading" },
+    );
     listDesktopSessions()
       .then(
         (sessions) => setListing({ kind: "ready", sessions }),
-        (e: unknown) => setListing({ kind: "failed", reason: String(e) }),
+        (e: unknown) => {
+          if (!isLinkFailure(e)) {
+            console.error("[hylla] terminals could not be listed:", String(e));
+            setListing({ kind: "failed" });
+            return;
+          }
+          // The banner says the link is away; the rows shown stay.
+          console.warn(
+            "[hylla] terminals not listed; listed again when the link is back:",
+            String(e),
+          );
+          setListing((now) =>
+            now.kind === "ready" ? now : { kind: "waiting" },
+          );
+        },
       )
       .finally(() => {
         asking.current = false;

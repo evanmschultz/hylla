@@ -13,6 +13,10 @@ type Call = { cmd: string; args: Record<string, unknown> };
 const calls: Call[] = [];
 let listed: unknown[] = [];
 let failing: string | null = null;
+/** What `failing` rejects with: by default the desktop's own refusal. */
+let failure: () => unknown = () => new Error(`${failing} is down`);
+/** What the person reads when the desktop itself failed: plain words only. */
+const DESKTOP_FAILED = "Something went wrong on your computer. Try again soon.";
 
 await vi.hoisted(async () => {
   const { mockIPC } = await import("@tauri-apps/api/mocks");
@@ -29,7 +33,7 @@ await vi.hoisted(async () => {
   args: Record<string, unknown>,
 ) => {
   calls.push({ cmd, args });
-  if (cmd === failing) throw new Error(`${cmd} is down`);
+  if (cmd === failing) throw failure();
   switch (cmd) {
     case "hylla_bell_list":
       return listed;
@@ -52,8 +56,19 @@ vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { error: toastError }),
 }));
 
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { RemoteError } from "@/lib/remote/rpcClient";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { PAGE_ORIGIN } from "../lib/bellApi";
 import { bellSettled, useAgentStore } from "./agentStore";
+
+/** The link dropped under a call already sent: the desktop may have run it. */
+const droppedUnder = () =>
+  new RemoteError(
+    "disconnected",
+    "link to the desktop failed: websocket failed: IO error: Broken pipe (os error 32)",
+  );
 
 const of = (cmd: string) => calls.filter((c) => c.cmd === cmd);
 
@@ -94,12 +109,19 @@ beforeEach(() => {
   calls.length = 0;
   listed = [];
   failing = null;
+  failure = () => new Error(`${failing} is down`);
   toastError.mockClear();
+  // A fresh device store per spec; a relaunch inside one spec keeps it.
+  stubDraftStorage();
   useAgentStore.setState({ notifications: [] });
+  // Each spec starts with the link away, so its own "live" is a change.
+  setLinkStatus("lost");
 });
 
 afterEach(async () => {
   await bellSettled();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("the bell's store", () => {
@@ -218,6 +240,7 @@ describe("the bell's store", () => {
   });
 
   it("a write that fails says so and shows the kept list again", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     listed = [stored("x")];
     await useAgentStore.getState().loadNotifications();
     failing = "hylla_bell_clear";
@@ -231,8 +254,232 @@ describe("the bell's store", () => {
     );
     expect(toastError).toHaveBeenCalledWith(
       "Your notifications could not be cleared.",
-      { description: "hylla_bell_clear is down" },
+      { description: DESKTOP_FAILED },
     );
+    // The desktop's own words go to the log, never to the person.
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringContaining("could not be cleared"),
+      "hylla_bell_clear is down",
+    );
+    vi.restoreAllMocks();
+  });
+
+  it("a list read while the link is away says nothing: the banner already does", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    push();
+    await bellSettled();
+    failing = "hylla_bell_list";
+    for (const away of [
+      () => new RemoteNotConnected("hylla_bell_list"),
+      droppedUnder,
+      () => new RemoteError("protocol", "desktop sent a non-binary rpc frame"),
+    ]) {
+      failure = away;
+      await useAgentStore.getState().loadNotifications();
+    }
+    expect(useAgentStore.getState().notifications).toHaveLength(1);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("a list the desktop refuses says so in plain words, and its reason goes to the log", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    failing = "hylla_bell_list";
+    failure = () => "work.db could not be read: disk I/O error";
+    await useAgentStore.getState().loadNotifications();
+    expect(toastError).toHaveBeenCalledWith(
+      "Your notifications could not be loaded.",
+      { description: DESKTOP_FAILED },
+    );
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringContaining("could not be loaded"),
+      "work.db could not be read: disk I/O error",
+    );
+    vi.restoreAllMocks();
+  });
+
+  it("a mark-read the link dropped under is kept, shown, and sent once more when the link is back", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    listed = [stored("x")];
+    await useAgentStore.getState().loadNotifications();
+    failing = "hylla_bell_read";
+    failure = droppedUnder;
+    useAgentStore.getState().markAllRead();
+    await bellSettled();
+    expect(toastError).not.toHaveBeenCalled();
+    // A list read before the resend lands still says unread: what shows is
+    // what the person did.
+    failing = null;
+    await useAgentStore.getState().loadNotifications();
+    expect(useAgentStore.getState().notifications[0].read).toBe(true);
+
+    setLinkStatus("live");
+    await bellSettled();
+    expect(of("hylla_bell_read").map((c) => c.args.ids)).toEqual([
+      ["x"],
+      ["x"],
+    ]);
+    // Sent once per link that comes back, never again once it landed.
+    setLinkStatus("lost");
+    setLinkStatus("live");
+    await bellSettled();
+    expect(of("hylla_bell_read")).toHaveLength(2);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("a clear made while the link is away is kept out and sent when it is back", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    listed = [stored("x"), stored("y")];
+    await useAgentStore.getState().loadNotifications();
+    failing = "hylla_bell_clear";
+    failure = () => new RemoteNotConnected("hylla_bell_clear");
+    useAgentStore.getState().dismissNotification("x");
+    await bellSettled();
+    await useAgentStore.getState().loadNotifications();
+    expect(useAgentStore.getState().notifications.map((n) => n.id)).toEqual([
+      "y",
+    ]);
+    failing = null;
+    setLinkStatus("live");
+    await bellSettled();
+    expect(of("hylla_bell_clear").map((c) => c.args.ids)).toEqual([
+      ["x"],
+      ["x"],
+    ]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("a clear and a read held for the link outlive a relaunch, and are sent once it is live", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    listed = [stored("x"), stored("y"), stored("z")];
+    await useAgentStore.getState().loadNotifications();
+    failing = "hylla_bell_clear";
+    failure = () => new RemoteNotConnected("hylla_bell_clear");
+    useAgentStore.getState().dismissNotification("x");
+    await bellSettled();
+    failing = "hylla_bell_read";
+    failure = droppedUnder;
+    useAgentStore.getState().markAllRead();
+    await bellSettled();
+    failing = null;
+
+    // iOS kills the app in the background: the modules load again from
+    // nothing, as on a relaunch, and only what the phone kept survives.
+    vi.resetModules();
+    const relaunched = await import("./agentStore");
+    const link = await import("@/lib/remote/linkStatus");
+    const before = of("hylla_bell_clear").length;
+
+    // A list read before the link is live still shows what the person did.
+    await relaunched.useAgentStore.getState().loadNotifications();
+    expect(
+      relaunched.useAgentStore.getState().notifications.map((n) => n.id),
+    ).toEqual(["y", "z"]);
+    expect(
+      relaunched.useAgentStore.getState().notifications.every((n) => n.read),
+    ).toBe(true);
+
+    link.setLinkStatus("live");
+    await relaunched.bellSettled();
+    expect(
+      of("hylla_bell_clear")
+        .slice(before)
+        .map((c) => c.args.ids),
+    ).toEqual([["x"]]);
+    const reads = of("hylla_bell_read");
+    expect(reads[reads.length - 1].args.ids).toEqual(["y", "z"]);
+    expect(toastError).not.toHaveBeenCalled();
+
+    // Landed: a later relaunch sends nothing again.
+    const sent = calls.length;
+    vi.resetModules();
+    const again = await import("./agentStore");
+    const link2 = await import("@/lib/remote/linkStatus");
+    link2.setLinkStatus("lost");
+    link2.setLinkStatus("live");
+    await again.bellSettled();
+    expect(calls.length).toBe(sent);
+
+    // The killed run's own copy still holds them in memory; let it land them
+    // here so the next spec starts with nothing held.
+    setLinkStatus("live");
+    await bellSettled();
+  });
+
+  it("a held change this phone cannot keep says so: a relaunch would lose it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("localStorage", undefined);
+    listed = [stored("x")];
+    await useAgentStore.getState().loadNotifications();
+    failing = "hylla_bell_clear";
+    failure = () => new RemoteNotConnected("hylla_bell_clear");
+    useAgentStore.getState().dismissNotification("x");
+    await bellSettled();
+    expect(toastError).toHaveBeenCalledWith(
+      "A notification change is not saved on this device yet.",
+      expect.objectContaining({
+        description:
+          "If Hylla closes before your computer is back, the change is lost.",
+      }),
+    );
+    // Still sent once the link is back, as long as the app stays open.
+    failing = null;
+    setLinkStatus("live");
+    await bellSettled();
+    expect(of("hylla_bell_clear")).toHaveLength(2);
+  });
+
+  it("kept changes that cannot be read on relaunch are told, never dropped quietly", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    localStorage.setItem("hylla:bell-unsent", "{not json");
+    vi.resetModules();
+    const relaunched = await import("./agentStore");
+    const link = await import("@/lib/remote/linkStatus");
+    await vi.waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "A notification change you made was not saved.",
+        { description: "Hylla closed before your computer was back." },
+      ),
+    );
+    expect(localStorage.getItem("hylla:bell-unsent")).toBeNull();
+    link.setLinkStatus("live");
+    await relaunched.bellSettled();
+    expect(calls).toEqual([]);
+  });
+
+  it("a notice that never left the phone is saved when the link is back", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    failing = "hylla_bell_add";
+    failure = () => new RemoteNotConnected("hylla_bell_add");
+    push();
+    await bellSettled();
+    expect(useAgentStore.getState().notifications).toHaveLength(1);
+    failing = null;
+    setLinkStatus("live");
+    await bellSettled();
+    expect(of("hylla_bell_add")).toHaveLength(2);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("a notice the link dropped under is never sent twice, and the person is told it may be lost", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    failing = "hylla_bell_add";
+    failure = droppedUnder;
+    push();
+    await bellSettled();
+    failing = null;
+    setLinkStatus("live");
+    await bellSettled();
+    // The desktop refuses a notice id it already keeps, so it is not resent.
+    expect(of("hylla_bell_add")).toHaveLength(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
+    const [title, opts] = toastError.mock.calls[0] as [
+      string,
+      { description: string },
+    ];
+    expect(title).toBe("A notification may not have been saved.");
+    expect(opts.description).not.toMatch(/os error|Broken pipe|websocket/i);
   });
 
   it("a list that cannot be read says so and keeps what is shown", async () => {
@@ -243,7 +490,7 @@ describe("the bell's store", () => {
     expect(useAgentStore.getState().notifications).toHaveLength(1);
     expect(toastError).toHaveBeenCalledWith(
       "Your notifications could not be loaded.",
-      { description: "hylla_bell_list is down" },
+      { description: DESKTOP_FAILED },
     );
   });
 });

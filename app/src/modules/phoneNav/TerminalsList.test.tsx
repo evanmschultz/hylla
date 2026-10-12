@@ -1,4 +1,11 @@
 // @vitest-environment jsdom
+
+import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { RemoteError } from "@/lib/remote/rpcClient";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
+import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
+import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
 import {
   act,
   cleanup,
@@ -8,10 +15,6 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setLinkStatus } from "@/lib/remote/linkStatus";
-import type { Tab } from "@/modules/tabs/lib/useTabs";
-import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
-import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
 import { TerminalsList } from "./TerminalsList";
 
 type Session = { id: number; cols: number; rows: number; shell_pid: number };
@@ -295,8 +298,11 @@ describe("the phone's terminal list", () => {
   });
 
   it("names no computer it was not told, and still lists what the phone shows", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     computer.name = new Error("desktop_name: not in the declared commands");
-    computer.sessions = new Error("link away");
+    computer.sessions = new Error(
+      "pty_sessions: daemon: IO error: Broken pipe (os error 32)",
+    );
     render(
       <TerminalsList
         terminals={[showing(2, 2, 200)]}
@@ -308,10 +314,16 @@ describe("the phone's terminal list", () => {
       />,
     );
     const alert = await screen.findByRole("alert");
+    // Plain words for the person; the desktop's own error chain is logged.
     expect(alert.textContent).toBe(
-      "Could not list the terminals on the paired computer: Error: link away",
+      "Could not list the terminals on the paired computer. Try Refresh.",
     );
     expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(logged).toHaveBeenCalledWith(
+      "[hylla] terminals could not be listed:",
+      "Error: pty_sessions: daemon: IO error: Broken pipe (os error 32)",
+    );
+    logged.mockRestore();
     expect(allLines()[0].slice(0, 2)).toEqual([
       "Terminal 2",
       "on the paired computer",
@@ -352,6 +364,53 @@ describe("the phone's terminal list", () => {
     } finally {
       setLinkStatus("connecting");
     }
+  });
+
+  // iOS kills the socket while the app is in the background: the listing on
+  // coming back fails on the dead link, or before the new one is up, while
+  // the banner already says the phone is reconnecting.
+  it("a listing the link failed under is no error: one plain line, and the list once the link is back", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const away of [
+      new RemoteError(
+        "disconnected",
+        "link to the desktop failed: websocket failed: IO error: Broken pipe (os error 32)",
+      ),
+      new RemoteNotConnected("remote_sessions"),
+    ]) {
+      computer.sessions = away;
+      setLinkStatus("connecting");
+      render(
+        <TerminalsList
+          terminals={[]}
+          activeId={0}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      const said = await screen.findByText(
+        "The terminals show once your computer connects.",
+      );
+      expect(said.getAttribute("role")).toBe("status");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(document.body.textContent).not.toMatch(
+        /os error|Broken pipe|websocket|hylla_|remote_sessions/,
+      );
+      // Not "no terminals": the phone has not been told yet.
+      expect(screen.queryByText(/No terminals yet/)).toBeNull();
+
+      computer.sessions = [session(1, 100)];
+      act(() => setLinkStatus("live"));
+      await waitFor(() => expect(allLines()).toHaveLength(1));
+      expect(
+        screen.queryByText("The terminals show once your computer connects."),
+      ).toBeNull();
+      cleanup();
+    }
+    setLinkStatus("connecting");
+    vi.restoreAllMocks();
   });
 
   // The computer says nothing when a terminal opens or closes there. A list

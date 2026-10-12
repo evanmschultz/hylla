@@ -170,6 +170,12 @@ describe("native link", () => {
     await settle();
     expect(errors).toHaveLength(1);
     expect(errors[0]).not.toBeInstanceOf(PhoneLinkError);
+    // A refused dial reaches no desktop: `ClientError::Unreachable` in
+    // `crates/hylla-remote-link/src/client.rs`, every address tried and why,
+    // never the websocket failing under a link that was up.
+    expect((errors[0] as Error).message).toBe(
+      "no desktop address answered: 192.168.1.20:4953: Connection refused (os error 61)",
+    );
   });
 
   // A desktop that answered no is not a desktop that was never reached: only

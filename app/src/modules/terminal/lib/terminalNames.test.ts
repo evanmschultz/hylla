@@ -4,11 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const service = vi.hoisted(() => ({ answer: [] as unknown }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string) => {
-    if (cmd === "pty_sessions") return service.answer;
+    if (cmd === "pty_sessions") {
+      if (service.answer instanceof Error) throw service.answer;
+      return service.answer;
+    }
     throw new Error(`unexpected ${cmd}`);
   }),
 }));
 
+import { RemoteError } from "@/lib/remote/rpcClient";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import {
   describedName,
   folderName,
@@ -113,6 +118,26 @@ describe("reading the terminals from the service", () => {
     const state = useTerminalNames.getState();
     expect(state).toMatchObject({ sessions: [], error: null, loaded: true });
     expect(logged).not.toHaveBeenCalled();
+  });
+
+  it("a listing the phone's link failed under is no error: the names shown stay", async () => {
+    service.answer = [session(1)];
+    await refreshTerminalNames();
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const away of [
+      new RemoteNotConnected("pty_sessions"),
+      new RemoteError(
+        "disconnected",
+        "link to the desktop failed: websocket failed: IO error: Broken pipe (os error 32)",
+      ),
+    ]) {
+      service.answer = away;
+      await refreshTerminalNames();
+    }
+    const state = useTerminalNames.getState();
+    expect(state.error).toBeNull();
+    expect([...state.names]).toEqual([[1, "hylla · zsh"]]);
+    expect(logged).toHaveBeenCalledTimes(2);
   });
 
   it("an answer that is not a list is the service's fault, said in those words", async () => {
