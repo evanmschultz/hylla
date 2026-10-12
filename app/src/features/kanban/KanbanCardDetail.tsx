@@ -136,7 +136,10 @@ import {
   SendRefused,
   sendFailure,
 } from "./Composer";
+import { CopyText } from "./CopyText";
 import { DeliveryLine } from "./Delivery";
+import { EntryDetails } from "./EntryDetails";
+import { detailsWhat } from "./itemDetails";
 import {
   answerToKey,
   commentToKey,
@@ -336,21 +339,19 @@ function Entry({
         what={what}
         bodyId={bodyId}
         controls={
-          (respond !== undefined ||
-            (!folded && rendersDifferently(entry.body))) && (
-            <>
-              {respond !== undefined && (
-                <RespondButtons respond={respond} author={entry.author} />
-              )}
-              {!folded && rendersDifferently(entry.body) && (
-                <ShownAsSwitch
-                  shownAs={shownAs}
-                  onChange={setShownAs}
-                  of={what}
-                />
-              )}
-            </>
-          )
+          <>
+            {respond !== undefined && (
+              <RespondButtons respond={respond} author={entry.author} />
+            )}
+            {!folded && rendersDifferently(entry.body) && (
+              <ShownAsSwitch
+                shownAs={shownAs}
+                onChange={setShownAs}
+                of={what}
+              />
+            )}
+            <EntryDetails item={entry} what={detailsWhat(entry, kind)} />
+          </>
         }
       >
         {fresh && (
@@ -568,53 +569,6 @@ function droppedUnderway(err: unknown): boolean {
 /** The phone's link was down, so the answer never left the phone. */
 function linkAway(err: unknown): boolean {
   return err instanceof HyllaClientError && neverSent(err.cause);
-}
-
-/**
- * Puts `text` on the clipboard and says so. Where the clipboard refuses, it
- * says that instead: the text beside it can still be selected by hand.
- */
-function CopyText({ text }: { text: string }): ReactElement {
-  const [copied, setCopied] = useState(false);
-  const [refused, setRefused] = useState<string | null>(null);
-  return (
-    <>
-      <Button
-        type="button"
-        variant="outline"
-        size="touch"
-        onClick={() => {
-          const said = (why: string | null) => {
-            setCopied(why === null);
-            setRefused(why);
-          };
-          const done = navigator.clipboard?.writeText(text);
-          if (done === undefined) said("this view has no clipboard");
-          else
-            done.then(
-              () => said(null),
-              (e: unknown) =>
-                said(e instanceof Error ? e.message || e.name : String(e)),
-            );
-        }}
-      >
-        Copy my text
-      </Button>
-      {/* Always mounted: a live region inserted with its text is not announced. */}
-      <span role="status" className="text-body text-muted-foreground">
-        {copied ? "Copied." : null}
-      </span>
-      {refused !== null && (
-        <p
-          role="alert"
-          data-tone="error"
-          className="text-body text-destructive"
-        >
-          Couldn't copy. Select the text and copy it. Reason: {refused}
-        </p>
-      )}
-    </>
-  );
 }
 
 /**
@@ -1260,7 +1214,13 @@ function QuestionItem({
         // the room between the question and its replies. One drawn in none
         // of its own words has nothing to switch.
         controls={
-          !folded && detail === null && headline !== null && switchToRaw
+          <>
+            {!folded && detail === null && headline !== null && switchToRaw}
+            <EntryDetails
+              item={question}
+              what={detailsWhat({ ...question, kind: "question" })}
+            />
+          </>
         }
         // Nothing under the line to fold: the line is only words.
         foldable={hasBody}
@@ -3012,8 +2972,24 @@ export function KanbanCardDetail({
           <DesktopMarkupStatus cardId={card.id} />
           {/* A copy from this card whose sheet was closed unsent. */}
           {isPhoneBuild() && <UnsentMarkup cardId={card.id} />}
-          {/* Who the card itself was sent to as it was made. */}
-          {isBoardCard(card) && <DeliveryLine item={card} />}
+          {/* Who made the card, with its details on request as every entry
+              in its thread has them, then whom it was sent to as it was
+              made. */}
+          <div className="flex flex-col gap-1">
+            <div className="flex min-h-(--touch-target) min-w-0 flex-wrap items-center gap-x-1">
+              <p
+                data-card-author=""
+                className="min-w-0 text-small text-muted-foreground wrap-anywhere"
+              >
+                Made by {card.author}
+              </p>
+              <EntryDetails
+                item={card}
+                what={detailsWhat({ ...card, kind: "card" })}
+              />
+            </div>
+            {isBoardCard(card) && <DeliveryLine item={card} />}
+          </div>
           {/* The files the card was made with, or that an agent put on the
               card itself. A file the person adds goes with a comment, below,
               so it shows with the words it came with (DL-532 item 3). */}
