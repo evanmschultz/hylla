@@ -45,8 +45,9 @@ every process the tooling starts, the Tauri suites' watcher included.
 
 THE HOOK'S CONTRACT: `<hook> <pid> <bundle id>` parks every window of that app and activates
 nothing. Exit 0: done, and each stdout line is logged as something it did (none when there was
-nothing to do). Exit HOOK_NO_WINDOW: the app has no window yet. Any other exit, or a run past
-HOOK_TIMEOUT_S: a failure, said loudly. It is called several times a second, so it must be quick
+nothing to do, which is how `park` confirms that every window of the app is parked). Exit
+HOOK_NO_WINDOW: the app has no window yet. Any other exit, or a run past HOOK_TIMEOUT_S: a
+failure, said loudly. It is called several times a second, so it must be quick
 and idempotent.
 
 WHY A WATCHER KEEPS THEM PARKED (`keep-parked`): `park` acts on the windows that exist at launch. A
@@ -580,28 +581,54 @@ def call_hook(hook, pid, bundle, timeout=HOOK_TIMEOUT_S):
     return p.returncode, lines, f"{hook} exited {p.returncode}: {said}"
 
 
-def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S, environ=None):
+def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S, environ=None,
+         alive=None):
     """Parks every window of app `pid` through the declared hook (module docstring), waiting up to
-    `wait_s` for its first window. Returns a line saying what it did.
+    `wait_s` for its first window, and returns a line saying what it did only once the park is
+    CONFIRMED: a hook call that exits 0 and moves nothing, after the last call that moved one.
 
-    No hook declared: nothing to do, and the line says so. A hook that fails, or no window of `pid`
-    within `wait_s`: FocusError, because a lane window left where the developer works is exactly
-    what hands the front over.
+    WHY A CONFIRMING CALL: a call that moved a window says only that it asked the window manager.
+    The window manager may place it again a moment later, as it does when the app activates; a
+    call that finds nothing to move is the hook's own word that every window is where it parks
+    them.
+
+    WHY THE APP'S LIFE IS WATCHED (`alive`, by default the `ps` identity of `pid` now): an app that
+    exits before it shows a window has nothing to park, and asking the hook about it until the
+    deadline blamed a window that never existed. That is its own loud failure, said at once.
+
+    No hook declared: nothing to do, and the line says so. A hook that fails, an app that exits,
+    no window of `pid` within `wait_s`, or a park not confirmed within `wait_s`: FocusError,
+    because a lane window left where the developer works is exactly what hands the front over.
     """
     hook = park_hook(environ)
     if hook is None:
         return no_hook("park")
-    deadline = clock() + wait_s
+    if alive is None:
+        alive = same_process(pid) or (lambda: False)
+    start = clock()
+    deadline = start + wait_s
+    moved, found = [], False
     while True:
+        if not alive():
+            when = "before its park was confirmed" if found else "before it showed a window"
+            raise FocusError(f"pid {pid} ({bundle}) exited after {clock() - start:g}s, {when}: "
+                             "nothing is left to park; see the app's log for why it ended")
         code, lines, why = call_hook(hook, pid, bundle)
         if why:
             raise FocusError(f"parking pid {pid} ({bundle}): {why}")
         if code == 0:
-            return f"window hook done for pid {pid} ({bundle})" + "".join(
-                f"\n  {line}" for line in lines)
+            found = True
+            if not lines:
+                return f"window of pid {pid} ({bundle}) confirmed parked" + "".join(
+                    f"\n  {line}" for line in moved)
+            moved += lines
         if clock() >= deadline:
-            raise FocusError(f"{hook} found no window of pid {pid} within {wait_s:g}s: it was not "
-                             "parked")
+            if found:
+                raise FocusError(f"{hook} kept moving windows of pid {pid} for {wait_s:g}s and "
+                                 "never found them all parked: the park is not confirmed"
+                                 + "".join(f"\n  {line}" for line in moved))
+            raise FocusError(f"{hook} found no window of pid {pid} within {wait_s:g}s while it "
+                             "ran: it was not parked")
         sleep(0.25)
 
 

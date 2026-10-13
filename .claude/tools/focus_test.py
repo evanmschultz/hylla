@@ -233,6 +233,10 @@ for w in wins:
     if w[1] != "P":
         print(f"moved window {w[0]} from {w[1]} to P")
         w[1] = "P"
+        # The window manager places it back where it was, as it does when the app activates.
+        if state.get("bounce", 0) > 0:
+            state["bounce"] -= 1
+            w[1] = "S"
 with open(path, "w") as fh:
     json.dump(state, fh)
 sys.exit(0 if wins else 75)
@@ -284,11 +288,20 @@ class Hook:
         self._save(state)
 
 
-def do_park(hook, wait_s=focus.PARK_WAIT_S):
+def do_park(hook, wait_s=focus.PARK_WAIT_S, alive=lambda: True):
+    """park on a fake clock. LANE_PID is no process on this host, so its life is given."""
     ticks = iter(range(0, 1000))
     return attempt(lambda: focus.park(LANE_PID, LANE_ID, sleep=lambda s: None,
                                       clock=ticks.__next__, wait_s=wait_s,
-                                      environ=hook.env() if hook else {}))
+                                      environ=hook.env() if hook else {}, alive=alive))
+
+
+def dead_pid():
+    """The pid of a process that has run and been reaped: a launch that ended on its own."""
+    import subprocess
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    return p.pid
 
 
 got, err = do_park(None)
@@ -298,15 +311,15 @@ check("park: no hook declared parks nothing and says so",
 hook = Hook({LANE_PID: [(15195, "S")], 98446: [(14777, "S")]})
 got, err = do_park(hook)
 check("park: the hook is given the app's pid and bundle id, and only that app's window moves",
-      err is None and hook.calls() == [[str(LANE_PID), LANE_ID]]
+      err is None and hook.calls() == [[str(LANE_PID), LANE_ID]] * 2
       and hook.ws(LANE_PID, 15195) == PARKED and hook.ws(98446, 14777) == "S",
       f"{got} {err} {hook.calls()}")
 check("park: what the hook did is said", "moved window 15195 from S to P" in (got or ""), str(got))
 
 hook = Hook({LANE_PID: [(15195, "S")]}, no_window_calls=3)
 got, err = do_park(hook)
-check("park: waits for a window that appears after launch",
-      err is None and len(hook.calls()) == 4 and hook.ws(LANE_PID, 15195) == PARKED,
+check("park: waits for a window that appears after launch, then confirms it",
+      err is None and len(hook.calls()) == 5 and hook.ws(LANE_PID, 15195) == PARKED,
       f"{got} {err} {hook.calls()}")
 
 hook = Hook({98446: [(14777, "S")]})
@@ -319,6 +332,47 @@ got, err = do_park(hook)
 check("park FIRES: a hook that fails is a failure, and its own words are said",
       isinstance(err, focus.FocusError) and "cannot reach the window manager" in str(err),
       f"{got} {err}")
+
+# An app that refuses its launch exits within seconds. A park that kept asking about its dead pid
+# for the whole wait would blame a window that never existed. This call names no `alive`, so the
+# park reads the pid's life itself, as a real launch does.
+gone = dead_pid()
+hook = Hook({98446: [(14777, "S")]})
+ticks = iter(range(0, 1000))
+got, err = attempt(lambda: focus.park(gone, LANE_ID, sleep=lambda s: None, clock=ticks.__next__,
+                                      environ=hook.env()))
+check("park FIRES: an app that exited before it showed a window is said to have EXITED, at once",
+      isinstance(err, focus.FocusError) and "exited" in str(err) and "no window" not in str(err)
+      and len(hook.calls()) <= 1, f"{got} {err} calls={len(hook.calls())}")
+
+life = iter([True, True, False])
+got, err = do_park(Hook({98446: [(14777, "S")]}), alive=lambda: next(life))
+check("park FIRES: an app that exits while park waits for its window is said to have exited",
+      isinstance(err, focus.FocusError) and "exited" in str(err), f"{got} {err}")
+
+# A call that moved a window only ASKED the window manager to move it. Here the window manager
+# places it back once, as it does when the app activates; only a later call that finds nothing to
+# move confirms the park. A live pid (this test's own) so the park reads a running app untold.
+me = os.getpid()
+hook = Hook({me: [(15195, "S")]}, bounce=1)
+ticks = iter(range(0, 1000))
+got, err = attempt(lambda: focus.park(me, LANE_ID, sleep=lambda s: None, clock=ticks.__next__,
+                                      environ=hook.env()))
+check("park FIRES: never says done while the window is back where the developer works",
+      err is None and hook.ws(me, 15195) == PARKED and len(hook.calls()) == 3
+      and "confirmed" in (got or ""), f"{got} {err} ws={hook.ws(me, 15195)} {hook.calls()}")
+
+hook = Hook({me: [(15195, "S")]}, bounce=10_000)
+ticks = iter(range(0, 1000))
+got, err = attempt(lambda: focus.park(me, LANE_ID, sleep=lambda s: None, clock=ticks.__next__,
+                                      wait_s=5, environ=hook.env()))
+check("park FIRES: a window the window manager keeps placing back is a loud unconfirmed park",
+      isinstance(err, focus.FocusError) and "not confirmed" in str(err), f"{got} {err}")
+
+hook = Hook({LANE_PID: [(15195, PARKED)]})
+got, err = do_park(hook)
+check("park: a window already parked (by a window-manager rule) is confirmed by one call",
+      err is None and len(hook.calls()) == 1 and "confirmed" in got, f"{got} {err}")
 
 noexec = Hook()
 os.chmod(noexec.path, 0o644)
@@ -475,6 +529,23 @@ got, err, said, asked = run_keep(hook, fake, polls=12, alive_s=1.0)
 check("keep: ends when what it serves ends, asking about that at most once a second",
       err is None and got == 0 and 3 <= asked <= 5 and fake.lists == 12,
       f"{got} {err} asked={asked} lists={fake.lists}")
+
+
+# A first window later than the park's wait: the park fails loudly while the app still runs, and
+# the lane's watcher, which outlives it, parks the window when it comes.
+hook = Hook({LANE_PID: [(15195, "S")]}, no_window_calls=10_000)
+got, err = do_park(hook, wait_s=5)
+late_fail = isinstance(err, focus.FocusError) and "no window" in str(err)
+state = hook._load()
+state["no_window_calls"] = 0
+hook._save(state)
+clock, said = [0.0], []
+got, err = attempt(lambda: focus.keep_parked(
+    lambda: clock[0] < 1.0, hook.path, FakeApps(hook), lambda m, **kw: said.append(m),
+    sleep=lambda s: clock.__setitem__(0, clock[0] + s), clock=lambda: clock[0], alive_s=0.0))
+check("park + keep: a first window later than the park's wait fails the park loudly, and the "
+      "watcher parks it when it comes", late_fail and err is None
+      and hook.ws(LANE_PID, 15195) == PARKED, f"{late_fail} {got} {err} {said}")
 
 
 def run_watch_parked(environ, alive_for=2):
