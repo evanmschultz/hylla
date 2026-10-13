@@ -96,7 +96,7 @@ pub struct IngestDecl {
     /// `--ignore` patterns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore: Vec<String>,
-    /// TOML declaring `[models.embed_content]` and its provider; required by, and
+    /// JSON settings rows declaring `models.embed_content` and its provider; required by, and
     /// only allowed with, an `embeddings` ingest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<PathBuf>,

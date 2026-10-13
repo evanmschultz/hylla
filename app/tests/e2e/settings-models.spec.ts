@@ -295,8 +295,8 @@ class RealBackend {
           HYLLA_FE_API_ADDR: `127.0.0.1:${this.port}`,
           // The devserver refuses to start without a COMPLETE embedding route:
           // every leaf is declared because each absent one is its own typed
-          // reject. Same values as hylla_test_support::embed_content_declaration,
-          // so the two fixtures cannot drift apart.
+          // reject. The same route as the rows hylla_test_support::embed_content_rows
+          // stores for Rust tests, with this spec's own token cap.
           HYLLA_MODELS__EMBED_CONTENT__MODEL: "fixture/text-embedding-fixture",
           HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM: String(EMBED_DIM),
           HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS: "8192",

@@ -2,8 +2,9 @@
 //! line live in `run`, where no library test can see them.
 //!
 //! The desktop settings file is retired: every setting is a settings.db row.
-//! One that still declares a value stops the launch, naming the file, rather
-//! than running on with that value silently ignored.
+//! One that still declares a value stops the launch, naming each key and the
+//! command that moves it, rather than running on with that value silently
+//! ignored.
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -57,11 +58,16 @@ fn a_retired_file_that_declares_a_value_stops_the_launch_naming_it() {
     let written = std::fs::read_to_string(data_root.path().join("desktop-settings-refusal.txt"))
         .unwrap_or_default();
 
+    let command = format!(
+        "explorer.protected_paths\n  HYLLA_DATA_DIR='{}' hylla settings set explorer \
+         '{{\"protected_paths\":[]}}'",
+        data_root.path().display()
+    );
     assert_eq!(
         (
             out.status.code(),
             stderr.contains(settings.to_str().expect("utf-8")),
-            stderr.contains("settings.db"),
+            stderr.contains(&command),
             !written.is_empty() && stderr.starts_with(&written),
         ),
         (Some(1), true, true, true),
@@ -94,7 +100,7 @@ fn the_refusal_dialog_is_shown_the_refusal_text() {
             !shown.is_empty(),
             shown == written,
             stderr.starts_with(&shown),
-            shown.contains("settings.db"),
+            shown.contains("hylla settings set explorer"),
         ),
         (Some(1), true, true, true, true),
         "dialog: {shown:?}\nstderr: {stderr}"

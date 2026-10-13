@@ -1556,9 +1556,11 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal, INSTANCE_REFUSAL_FILE),
     };
 
-    if let Err(refusal) = desktop_settings::refuse_a_declaring_file(&data_root) {
-        refuse_launch(&refusal, SETTINGS_REFUSAL_FILE);
-    }
+    let retired = match desktop_settings::refuse_a_declaring_file(&data_root, SETTINGS_REFUSAL_FILE)
+    {
+        Ok(retired) => retired,
+        Err(refusal) => refuse_launch(&refusal, SETTINGS_REFUSAL_FILE),
+    };
     let launch = match hylla::launch_cascade() {
         Ok(cascade) => cascade,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
@@ -1647,6 +1649,10 @@ pub fn run() {
             file_drop::macos::install(_app.handle(), drops);
             // Here, not in the seed: the seed runs before the log plugin exists.
             log_kept_edits(&kept_edits);
+            // Here for the same reason: the file is found before the plugin.
+            if let desktop_settings::Retired::CommentsOnly(path) = &retired {
+                log::info!("{path} holds only comments; nothing reads it, and it may be deleted");
+            }
             tauri::async_runtime::spawn(notices::warn_if_ntfy_declared(notify_settings));
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,

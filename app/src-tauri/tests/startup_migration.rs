@@ -209,6 +209,33 @@ fn a_launch_without_a_home_gets_one_of_its_own() {
     }
 }
 
+/// An older build's settings file holding only comments declares nothing, so
+/// the app starts, and says once in its log that the file may go. Logged from
+/// before the log plugin exists, the line is lost.
+#[test]
+fn a_comments_only_retired_settings_file_starts_and_is_logged_once() {
+    let launch = Launch::new();
+    std::fs::write(
+        launch.data_root.path().join("desktop-settings.toml"),
+        "# Hylla desktop settings\n\n# nothing set\n",
+    )
+    .expect("a retired file");
+    let line = "holds only comments; nothing reads it, and it may be deleted";
+
+    let mut app = launch.spawn();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !app.output().contains(line) && app.alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let seen = app.output().contains(line);
+    let alive = app.alive();
+    let output = app.output();
+    drop(app);
+
+    assert!(seen && alive, "alive: {alive}\noutput:\n{output}");
+    assert_eq!(output.matches(line).count(), 1, "{output}");
+}
+
 #[test]
 fn an_unreadable_forked_store_refuses_the_launch_and_says_what_to_do() {
     let launch = Launch::new();

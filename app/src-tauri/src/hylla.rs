@@ -77,12 +77,58 @@ impl std::error::Error for StoreOpenError {
     }
 }
 
+/// A stored row the launch cannot read. No Settings panel holds most rows, so
+/// the refusal carries the command that clears it.
+#[derive(Debug)]
+pub struct BrokenRow {
+    root: Utf8PathBuf,
+    row: String,
+    detail: String,
+}
+
+impl std::fmt::Display for BrokenRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let root = crate::desktop_settings::sh_quote(self.root.as_str());
+        let row = &self.row;
+        write!(
+            f,
+            "Hylla did not start.\n\n\
+             A setting in settings.db is broken:\n{row}: {}\n\n\
+             To fix it:\n\
+             1. Put it back to what Hylla ships:\n   HYLLA_DATA_DIR={root} hylla settings reset {row}\n\
+             2. Set it again if you need to:\n   HYLLA_DATA_DIR={root} hylla settings set {row} '<json>'\n\
+             3. Open Hylla again.",
+            self.detail
+        )
+    }
+}
+
+impl std::error::Error for BrokenRow {}
+
+/// `error` as a [`BrokenRow`] when it is one stored row that does not read,
+/// else unchanged.
+fn broken_row(root: &Utf8Path, error: SettingsError) -> Box<dyn std::error::Error> {
+    if let SettingsError::UnreadableDeclaration { source } = &error {
+        if let hylla_config::ConfigError::InvalidSettingsRow { key, detail } = source.as_ref() {
+            return Box::new(BrokenRow {
+                root: root.to_owned(),
+                row: key.clone(),
+                detail: detail.clone(),
+            });
+        }
+    }
+    Box::new(error)
+}
+
 /// Why the desktop's own state did not construct at launch.
 #[derive(Debug)]
 pub struct StartupError(Box<dyn std::error::Error>);
 
 impl std::fmt::Display for StartupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(row) = self.0.downcast_ref::<BrokenRow>() {
+            return write!(f, "{row}");
+        }
         match self.0.downcast_ref::<StoreOpenError>() {
             Some(store) => write!(f, "Hylla could not start: {store}"),
             None => write!(f, "Hylla could not start: {}", chain(&*self.0)),
@@ -470,7 +516,8 @@ async fn build_cascade_with_settings(
         open_settings(&bootstrap, path)
             .await?
             .declared_layer()
-            .await?
+            .await
+            .map_err(|e| broken_row(&dirs.root.path, e))?
     } else {
         Layer::default()
     };
@@ -1783,6 +1830,42 @@ mod tests {
     /// through the production reopen guard: a mismatched reopen names the
     /// persisted width in its typed refusal, and a vector-less startup would
     /// have persisted no index for that reopen to collide with.
+    /// A stored row that does not read refuses the launch naming the row and
+    /// the command that clears it, each once.
+    #[tokio::test]
+    async fn a_broken_stored_row_refuses_with_the_command_that_clears_it() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("create the data root");
+        let db = SettingsDb::open(&dirs.settings_db.path)
+            .await
+            .expect("open real settings.db");
+        db.setting_set("explorer", &serde_json::json!({"protected_paths": "~/x"}))
+            .await
+            .expect("the raw row store takes any JSON");
+        drop(db);
+
+        let refusal = StartupError(
+            build_cascade_with_settings(Some(base.as_path()))
+                .await
+                .expect_err("a broken row refuses"),
+        )
+        .to_string();
+        let reset = format!(
+            "HYLLA_DATA_DIR='{}' hylla settings reset explorer",
+            dirs.root.path
+        );
+        assert!(
+            refusal.starts_with("Hylla did not start.")
+                && refusal.contains("\nexplorer: ")
+                && refusal.matches("expected a sequence").count() == 1
+                && refusal.contains(&reset),
+            "{refusal}"
+        );
+    }
+
     #[tokio::test]
     async fn a_settings_db_model_row_is_honoured_at_app_startup() {
         assert_hermetic_env_unset();

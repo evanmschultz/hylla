@@ -1025,9 +1025,9 @@ builds — and that cascade holds exactly ONE layer, the `models_toml` STRING th
 on the tool call. `response_format` reaches the wire by the identical single route.
 
 **WHAT IS STILL OPEN #1 — EVERY OPERATOR-FACING DECLARATION ROUTE IS UNWIRED, and the tool argument
-is the only one that is not.** `hylla.toml`, `settings.db`, `hylla_settings_model_set` and the
-desktop Models panel all record the token and NOTHING reads it into a chat request. The settings
-projection exists and works — `settings_model_layer` (`crates/hylla-cli/src/cmd/common.rs`,
+is the only one that is not.** `settings.db`, `hylla settings set`, `hylla_settings_model_set` and
+the desktop Models panel all record the token and NOTHING reads it into a chat request. The settings
+projection exists and works — `hylla_config::settings_row_layer` (`crates/hylla-cli/src/cmd/common.rs`,
 `app/src-tauri/src/hylla.rs`) puts the row on the cascade, `to_layer_pairs` emits the
 `reasoning_effort` leaf, and `resolve_algo_model` would resolve it — but the ONLY client built from
 that cascade is the EMBEDDING route, and `/v1/embeddings` takes neither key. So an operator who sets

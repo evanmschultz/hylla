@@ -36,6 +36,7 @@ pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
+pub mod retired;
 pub mod rows;
 pub mod sessions_env;
 pub mod shipped;
@@ -106,6 +107,7 @@ pub use providers::{
     ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
     resolve_secret_from_env, split_provider_model,
 };
+pub use retired::{RetiredDeclarations, RowMove, place_retired_declarations};
 pub use rows::{MODEL_ROW_PREFIX, PROVIDER_ROW_PREFIX, cascade_over_rows, settings_row_layer};
 pub use shipped::{SHIPPED_DEFAULTS_TOML, push_shipped_defaults, shipped_defaults_document};
 pub use skip_list::{

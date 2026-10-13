@@ -308,5 +308,5 @@ re-seeding.
 `settings-models.spec.ts` is the one spec that does not use the harness devserver: it
 builds and spawns its own backend per worker, against its own loopback fixture, so it
 declares its own route with its own width and cap. Rust-side tests get theirs from
-`hylla_test_support::embed_content_declaration`, which emits TOML rather than `HYLLA_`
-env leaves and never reaches this harness.
+`hylla_test_support::embed_content_rows`, which returns `settings.db` rows rather than
+`HYLLA_` env leaves and never reaches this harness.

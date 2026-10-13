@@ -611,10 +611,11 @@ you know what you will be able to change. Do not store these keys in a row expec
   groups (as many as you want), per-node-type summary granularity, and full create/edit/delete in the
   desktop app **and** over MCP. Each ingest will record its artifact type and prompt group, and you
   will be able to filter searches by them.
-- **Project files.** A git-tracked `hylla.toml` for what a teammate should share (prompt groups,
-  workflows, embedding model and dimension, policies) and a gitignored `hylla.local.toml` for this
-  machine; corpus and audit databases per project, rebuildable from those declarations and your
-  source.
+- **Project declarations.** A git-tracked `.hylla/` folder of JSON declarations a teammate should
+  share (workflows, agent definitions, prompt groups, taxonomies, lagom policies). They apply to that
+  project only. Opening the project shows what would change in `settings.db` and asks before
+  applying. Machine settings and secret values never go in the folder. Corpus and audit databases
+  per project, rebuildable from those declarations and your source.
 - **Audit retention**, set by you, default 30 days, "forever" allowed.
 - **Agent launching.** Placeholders you write into `argv` for the run directory, settings and MCP
   config paths; declared tool inventories; separate editor and

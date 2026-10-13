@@ -1,10 +1,9 @@
 //! The stored half of the raw-to-semantic node-type taxonomy.
 //!
 //! `hylla-config` resolves that taxonomy over three layers — shipped defaults,
-//! an operator's `hylla.toml`, and a stored row — and this module is the third.
-//! It exists because an editing surface has nowhere to put a declaration a
-//! running process must honour without restarting it, and a taxonomy only an
-//! operator with file access can change is a compiled one for everybody else.
+//! the process environment, and a stored row — and this module is the third.
+//! It exists because an editing surface has nowhere else to put a declaration a
+//! running process must honour without restarting it.
 //!
 //! One row per RAW kind rather than one row holding the table: precedence is
 //! per kind, so redeclaring one kind must leave every other on its own layer,

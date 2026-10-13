@@ -69,13 +69,15 @@ will replace it with a live-registry-derived lock before dogfood.
 A workflow spawn is minted for you. A session you start by hand is not. Mint it:
 
 ```sh
-hylla --config /abs/hylla.toml policy mint \
+HYLLA_DATA_DIR=/abs/data-dir hylla policy mint \
   --ceiling orchestrator \
   --artifact-id github.com/me/repo --branch main --version-pin @LATEST \
   --serve unbound --session orch-1 > orch.mcp.json
 ```
 
 - Stdout is the `mcpServers` entry. Merge it into the session's `.mcp.json`.
+- `HYLLA_DATA_DIR` names the data directory whose `settings.db` the mint reads;
+  omit it for the platform default. Hylla reads no settings file.
 - It launches this `hylla` binary's gate over a persisted record, under
   `<data-dir>/agent-runs/runs/session-<name>/lagom/mint.json`.
 - Every kept corpus read has `artifact_id`, `branch` and `version_pin` pinned:
