@@ -1296,8 +1296,8 @@ pub struct DeclaredBodyGap {
     pub reason: DeclaredBodyGapReason,
 }
 
-/// One callable declaration its language server placed no call-hierarchy item
-/// at, asked again once the server was ready: rust-analyzer does this for code
+/// One callable declaration its language server, while ready, placed no
+/// call-hierarchy item at: rust-analyzer does this for code
 /// its build configuration leaves out. It carries no `calls` edge, which is
 /// not evidence that it calls nothing.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

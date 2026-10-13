@@ -104,6 +104,53 @@ impl std::fmt::Display for Meaning<'_> {
     }
 }
 
+/// What [`CallEdgeError::NotReady`] says: which server, about which file and
+/// request, which declared ready signal did not hold, how often the server
+/// withdrew it, and the declared bound that ran out with the command that
+/// declares a longer one.
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
+#[error(
+    "`{language}` server `{command}` never answered {request} for {path} while ready within the \
+     declared lsp.session_bounds.{bound} = {} ms: {}. It withdrew its ready signal {withdrawals} \
+     time(s) while the pass ran. A server that is reloading its project answers incompletely, so \
+     nothing it answered meanwhile was taken. Nothing was published. A reload of a large project \
+     on a loaded machine can outlast the bound: declare a longer one with \
+     `hylla settings set lsp.session_bounds '{{\"{bound}\": <ms>}}'`. Last seen: {cause}",
+    after.as_millis(),
+    signal.as_deref().map_or_else(
+        || "every declared ready signal held at the end, but one was withdrawn while the last \
+            answer was on its way"
+            .to_owned(),
+        |signal| format!("its declared ready signal {signal} did not hold")
+    )
+)]
+pub struct ServerNotReady {
+    /// Parser language name.
+    pub language: String,
+    /// Executable as declared.
+    pub command: String,
+    /// Root-relative file the unanswered request was about.
+    pub path: Utf8PathBuf,
+    /// The request method, quoted.
+    pub request: String,
+    /// The declared ready signal that did not hold when the bound ran out, as
+    /// its method and the params it waits for; `None` when every signal held
+    /// then and the last answer was refused for a withdrawal on its way.
+    pub signal: Option<String>,
+    /// The latest params the server sent for that signal, as JSON text.
+    pub latest: Option<String>,
+    /// How many times the server withdrew its ready signal while the batch
+    /// this request belongs to ran.
+    pub withdrawals: u64,
+    /// The declared session bound that ran out, by its settings name.
+    pub bound: &'static str,
+    /// The declared value of `bound`.
+    #[serde(rename = "after_ms", serialize_with = "millis")]
+    pub after: Duration,
+    /// bage's refusal, verbatim.
+    pub cause: String,
+}
+
 /// A bound as the milliseconds it is declared in.
 fn millis<S: serde::Serializer>(after: &Duration, to: S) -> Result<S::Ok, S::Error> {
     to.serialize_u128(after.as_millis())
@@ -143,6 +190,15 @@ pub enum CallEdgeError {
     /// that calls nothing.
     #[error(transparent)]
     TimedOut(Box<ServerTimedOut>),
+    /// A server stopped saying it was ready — it was reloading its project —
+    /// and did not say so again, with an answer, within the declared query
+    /// bound.
+    ///
+    /// Its own variant because its cause differs from a silent server: the
+    /// server answered, but only while its own ready signal said its answers
+    /// may be incomplete, so none of them was taken. Time can cure it.
+    #[error(transparent)]
+    NotReady(Box<ServerNotReady>),
     /// A server refused or failed a readiness probe or call-hierarchy query
     /// for a reason other than time.
     #[error("`{language}` server `{command}`: {cause}")]
@@ -182,8 +238,8 @@ pub struct CallEdges {
     /// Units whose name does not occur in their own span, so no position
     /// names them to a server.
     pub unnamed_units: Vec<NodeId>,
-    /// Units the server placed no call-hierarchy item at, asked again once it
-    /// was ready, sorted: never asked for their calls.
+    /// Units the server, while ready, placed no call-hierarchy item at,
+    /// sorted: never asked for their calls.
     pub unplaced: Vec<NodeId>,
     /// How long the slowest server took to load its project. Each server is
     /// asked for calls as soon as it is ready, so this overlaps the queries
@@ -459,10 +515,33 @@ fn still_loading(
 }
 
 /// The typed refusal for one server's failure: an expired declared bound is
-/// told apart from every other cause, because only it is cured by time.
+/// told apart from every other cause, because only it is cured by time, and a
+/// server that stayed not ready is told apart from one that stayed silent.
 fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration) -> CallEdgeError {
     let NotReady { path, source } = failed;
     let cause = source.to_string();
+    if let LspError::NotReadyDeadline {
+        method,
+        after,
+        signal,
+        latest,
+        withdrawals,
+        ..
+    } = *source
+    {
+        return CallEdgeError::NotReady(Box::new(ServerNotReady {
+            language: language.to_owned(),
+            command: command.to_owned(),
+            path,
+            request: format!("`{method}`"),
+            signal: signal.map(|s| format!("`{}` {}", s.method, s.when)),
+            latest: latest.map(|params| params.to_string()),
+            withdrawals,
+            bound: "query_deadline_ms",
+            after,
+            cause,
+        }));
+    }
     let expired = match *source {
         // One declared bound covers both halves of the readiness gate; which
         // half ran out decides what the refusal says: a signal that never held
@@ -565,15 +644,14 @@ fn keep_declared<'q>(
 /// one-at-a-time pass builds. The queries go in chunks so progress is still
 /// reported while a large pass runs.
 ///
-/// A declaration's own name with NO item is not taken as an answer at once.
-/// rust-analyzer reloads its workspace in the middle of a pass — measured on
-/// this repository: it withdrew its ready signal and, until it restored it,
-/// answered a quarter of these questions with an empty success, retried
-/// refusals included, where a ready server leaves only code its build
-/// configuration excludes without one. Taken as an answer, a unit is never
-/// asked for its calls and every edge from it is lost. So each such question
-/// is asked again once the server passes its ready gate again; what the ready
-/// server still places nowhere is returned, to be reported, not dropped.
+/// A declaration's own name with NO item is the ready server's own answer.
+/// rust-analyzer reloads its workspace in the middle of a pass and, until it
+/// is ready again, answers these questions with an empty success. bage takes
+/// an answer only while the server's declared ready signal held from the ask
+/// to the answer, and asks again otherwise, so an empty item here is code the
+/// server's build configuration leaves out. It is returned, to be reported,
+/// not dropped. A server with no declared signal cannot be told apart this
+/// way, and the report names it.
 fn outgoing(
     client: &mut Client,
     root: &Utf8Path,
@@ -596,24 +674,12 @@ fn outgoing(
         let mut asking: Vec<&symbols::Query> = Vec::new();
         let mut targets: Vec<CallTarget> = Vec::new();
         let all: Vec<&symbols::Query> = chunk.iter().collect();
-        let mut empty: Vec<&symbols::Query> = Vec::new();
         for (query, answer) in all.iter().zip(prepare(client, root, &all, in_flight)) {
             let found = answer.map_err(about(&query.path))?;
             if found.is_empty() {
-                empty.push(query);
+                unplaced.push(query.node.clone());
             } else {
                 keep_declared(query, found, root, &mut asking, &mut targets)?;
-            }
-        }
-        if let Some(gate) = empty.first() {
-            ready.wait(scope, client, root, Some(&gate.probe()))?;
-            for (query, answer) in empty.iter().zip(prepare(client, root, &empty, in_flight)) {
-                let found = answer.map_err(about(&query.path))?;
-                if found.is_empty() {
-                    unplaced.push(query.node.clone());
-                } else {
-                    keep_declared(query, found, root, &mut asking, &mut targets)?;
-                }
             }
         }
         let answers = client.outgoing_calls_many(&targets, in_flight);
@@ -658,6 +724,15 @@ fn outgoing(
         }
         chunk.iter().for_each(|_| progress.tick());
     }
+    // How often the server stopped being ready is what decides whether the
+    // declared query bound is long enough, and nothing else records it.
+    tracing::info!(
+        server = scope.label(),
+        queries = plan.queries.len(),
+        unplaced = unplaced.len(),
+        ready_withdrawals = client.ready_withdrawals(),
+        "call pass ended"
+    );
     Ok((callees, unplaced))
 }
 
@@ -817,6 +892,95 @@ mod tests {
             "outside the root: as reported"
         );
         assert_eq!(std_callee.name, "helper");
+    }
+
+    fn not_ready_deadline(signal: Option<bage::lsp::ReadySignal>) -> Failed {
+        NotReady {
+            path: Utf8PathBuf::from("src/lib.rs"),
+            source: Box::new(LspError::NotReadyDeadline {
+                method: "textDocument/prepareCallHierarchy".to_owned(),
+                path: "/root/src/lib.rs".to_owned(),
+                after: Duration::from_millis(45_000),
+                signal: signal.map(Box::new),
+                latest: Some(Box::new(serde_json::json!({"quiescent": false}))),
+                withdrawals: 3,
+            }),
+        }
+    }
+
+    /// A server that stayed not ready past the query bound is its own typed
+    /// refusal, naming the request, the signal, the bound and the setting
+    /// that declares it, never the generic query failure.
+    #[test]
+    fn a_server_not_ready_by_the_query_deadline_is_its_own_refusal() {
+        let signal = bage::lsp::ReadySignal {
+            method: "experimental/serverStatus".to_owned(),
+            when: serde_json::json!({"quiescent": true}),
+            mode: bage::lsp::ReadyMode::Latest,
+        };
+        let refused = refusal(
+            "rust",
+            "rust-analyzer",
+            not_ready_deadline(Some(signal)),
+            Duration::from_secs(30),
+        );
+        let CallEdgeError::NotReady(not_ready) = &refused else {
+            panic!("expected the not-ready refusal, got {refused:?}");
+        };
+        assert_eq!(
+            (
+                not_ready.path.as_str(),
+                not_ready.request.as_str(),
+                not_ready.bound,
+                not_ready.after,
+                not_ready.withdrawals,
+            ),
+            (
+                "src/lib.rs",
+                "`textDocument/prepareCallHierarchy`",
+                "query_deadline_ms",
+                Duration::from_millis(45_000),
+                3,
+            )
+        );
+        assert_eq!(
+            not_ready.signal.as_deref(),
+            Some(r#"`experimental/serverStatus` {"quiescent":true}"#)
+        );
+        assert_eq!(not_ready.latest.as_deref(), Some(r#"{"quiescent":false}"#));
+        let told = refused.to_string();
+        for needle in [
+            "`rust-analyzer`",
+            "`textDocument/prepareCallHierarchy` for src/lib.rs",
+            "lsp.session_bounds.query_deadline_ms = 45000 ms",
+            r#"its declared ready signal `experimental/serverStatus` {"quiescent":true} did not hold"#,
+            "withdrew its ready signal 3 time(s)",
+            r#"hylla settings set lsp.session_bounds '{"query_deadline_ms": <ms>}'"#,
+        ] {
+            assert!(told.contains(needle), "missing {needle:?} in {told}");
+        }
+    }
+
+    /// With every signal holding at the end, the refusal says a withdrawal
+    /// fell while the answer was on its way rather than naming a signal.
+    #[test]
+    fn a_withdrawal_while_the_answer_was_on_its_way_is_named() {
+        let refused = refusal(
+            "rust",
+            "rust-analyzer",
+            not_ready_deadline(None),
+            Duration::from_secs(30),
+        );
+        let CallEdgeError::NotReady(not_ready) = &refused else {
+            panic!("expected the not-ready refusal, got {refused:?}");
+        };
+        assert_eq!(not_ready.signal, None);
+        assert!(
+            refused
+                .to_string()
+                .contains("one was withdrawn while the last answer was on its way"),
+            "{refused}"
+        );
     }
 
     #[test]
