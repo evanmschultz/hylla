@@ -14,6 +14,7 @@
 pub mod authority;
 pub mod authority_gate;
 pub mod board_channel;
+pub mod board_columns;
 pub mod error;
 pub mod filter;
 pub mod notify;
@@ -322,6 +323,34 @@ impl TrustGate {
     }
 }
 
+/// This server cannot embed: the embedding declaration it started with did
+/// not resolve. Every tool that needs an embedding refuses with it, before it
+/// reads or writes, so nothing is published vector-less and nothing falls back.
+/// The message carries the whole cause chain, so it names the missing key or
+/// variable.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error(
+    "this server cannot embed, so nothing was done; fix the declaration and restart it: {}",
+    .0.explain()
+)]
+pub struct EmbeddingUnavailable(pub std::sync::Arc<hylla_ingest::ContentRuntimeError>);
+
+impl EmbeddingUnavailable {
+    /// The JSON-RPC refusal: caller-readable, tagged so a client branches on
+    /// the tag and never on the sentence, with the typed cause's own name as
+    /// `reason`.
+    #[must_use]
+    pub fn error_data(&self) -> rmcp::ErrorData {
+        rmcp::ErrorData::invalid_params(
+            self.to_string(),
+            Some(serde_json::json!({
+                "hylla_error": "embedding-unavailable",
+                "reason": self.0.kind(),
+            })),
+        )
+    }
+}
+
 /// No unit-rule declaration was wired into this server
 /// ([`HyllaServer::with_eligibility`]), so no node can be classed a summary
 /// target or not.
@@ -443,6 +472,9 @@ pub struct HyllaServer {
     /// board search setting turns embeddings on. `None` = vector and mixed
     /// board search refuse by name.
     board_cascade: Option<std::sync::Arc<hylla_config::Cascade>>,
+    /// settings.db rows left out of `board_cascade` as unreadable, row key to
+    /// reason. Empty when every row read.
+    unreadable_declarations: std::sync::Arc<std::collections::BTreeMap<String, String>>,
     /// Where a question to the developer is pushed. `None` = questions refuse
     /// by name, so an unwired push is never mistaken for a disabled one.
     notify: Option<hylla_config::NotifyConfig>,
@@ -504,14 +536,18 @@ pub struct HyllaServer {
     /// config-resolved `gdd.commit_*` keys when set; read-only / non-committing
     /// servers (and a serve with the keys unset) leave it `None`.
     commit_identity: Option<CommitIdentity>,
-    /// The resolved content-embedding runtime every ingest served here embeds
-    /// through. RESOLVED, never `Option`: EMBEDDINGS REQUIRED is a
-    /// graph-validity invariant, so a caller holding no declaration must be
-    /// unable to build a server at all — an absent runtime discovered mid-ingest
-    /// would already have published a vector-less result. Cloning shares the
-    /// same `Arc`'d embedder, so it rides the per-connection `Clone` without
-    /// ever meaning a second, differently-declared provider.
-    content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+    /// The content-embedding runtime every embedding served here goes through,
+    /// or the declaration's own typed reason it could not be resolved. Held,
+    /// never raised at startup: the board and every other non-embedding tool
+    /// serve whatever the declaration's state, and each tool that needs an
+    /// embedding refuses with this reason before it reads or writes anything,
+    /// so nothing is published vector-less. Cloning shares the same `Arc`'d
+    /// embedder or error, so it rides the per-connection `Clone` without ever
+    /// meaning a second, differently-declared provider.
+    content_embedding: Result<
+        hylla_ingest::embedding::ContentEmbeddingRuntime,
+        std::sync::Arc<hylla_ingest::ContentRuntimeError>,
+    >,
     /// The language-server sessions every ingest served here leases, shared by
     /// every per-connection clone so a branch's servers stay warm between
     /// ingests for as long as the declared pool policy allows.
@@ -638,7 +674,7 @@ impl HyllaServer {
             scope,
             storage,
             wal_dir,
-            crate::testing::content_embedding_runtime(),
+            Ok(crate::testing::content_embedding_runtime()),
         )
         .with_eligibility(crate::testing::eligibility_policy())
         .with_pairing_units(crate::testing::pairing_units())
@@ -656,15 +692,18 @@ impl HyllaServer {
     /// [`claiming_gdd_wal`](Self::claiming_gdd_wal) instead: recovery here
     /// replays every intent in `wal_dir`, a live writer's included.
     ///
-    /// `content_embedding` is a REQUIRED parameter, not a builder step: a
-    /// builder would have to leave the field absent between construction and the
-    /// call that fills it, which is the vector-less window EMBEDDINGS REQUIRED
-    /// forbids.
+    /// `content_embedding` is a REQUIRED parameter, not a builder step: the
+    /// caller hands over what its resolution produced, runtime or typed error,
+    /// so no server exists whose embedding state nobody decided. An error
+    /// keeps every tool that needs no embedding serving.
     pub fn with_gdd_wal(
         scope: ScopeBinding,
         storage: std::sync::Arc<dyn hylla_storage::Storage>,
         wal_dir: impl Into<std::path::PathBuf>,
-        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+        content_embedding: Result<
+            hylla_ingest::embedding::ContentEmbeddingRuntime,
+            hylla_ingest::ContentRuntimeError,
+        >,
     ) -> Self {
         Self::over_coordinator(
             scope,
@@ -686,7 +725,10 @@ impl HyllaServer {
         scope: ScopeBinding,
         storage: std::sync::Arc<dyn hylla_storage::Storage>,
         wal_root: impl Into<std::path::PathBuf>,
-        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+        content_embedding: Result<
+            hylla_ingest::embedding::ContentEmbeddingRuntime,
+            hylla_ingest::ContentRuntimeError,
+        >,
     ) -> Result<Self, hylla_gdd::CoordinatorError> {
         Ok(Self::over_coordinator(
             scope,
@@ -700,7 +742,10 @@ impl HyllaServer {
         scope: ScopeBinding,
         storage: std::sync::Arc<dyn hylla_storage::Storage>,
         gdd: hylla_gdd::Coordinator,
-        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+        content_embedding: Result<
+            hylla_ingest::embedding::ContentEmbeddingRuntime,
+            hylla_ingest::ContentRuntimeError,
+        >,
     ) -> Self {
         Self {
             scope: std::sync::Arc::new(scope),
@@ -719,6 +764,7 @@ impl HyllaServer {
             work: None,
             work_limits: None,
             board_cascade: None,
+            unreadable_declarations: std::sync::Arc::default(),
             notify: None,
             apns: notify::apns::ApnsSender::apple(),
             question_link: None,
@@ -732,7 +778,7 @@ impl HyllaServer {
             weights: default_weights(),
             vector_search: hylla_model::VectorSearchMode::Exact,
             commit_identity: None,
-            content_embedding,
+            content_embedding: content_embedding.map_err(std::sync::Arc::new),
             lsp_session_pool: hylla_ingest::LspSessionPool::new(),
             gdd_write_locks: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
@@ -965,6 +1011,22 @@ impl HyllaServer {
         self.board_cascade.as_deref()
     }
 
+    /// The settings.db rows left out of the board cascade because they could
+    /// not be read, row key to reason, so a board model refused for a key one
+    /// of them would have declared names that row.
+    #[must_use]
+    pub fn with_unreadable_declarations(
+        mut self,
+        unreadable: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        self.unreadable_declarations = std::sync::Arc::new(unreadable);
+        self
+    }
+
+    pub(crate) fn unreadable_declarations(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.unreadable_declarations
+    }
+
     /// Wires the declared sink questions to the developer are pushed to.
     #[must_use]
     pub fn with_notify(mut self, notify: hylla_config::NotifyConfig) -> Self {
@@ -1132,8 +1194,23 @@ impl HyllaServer {
     /// The ONE resolved embedding declaration this server serves. Summary and
     /// content facets share it, so neither can drift to a second provider,
     /// model or width behind the other.
-    pub(crate) fn content_embedding(&self) -> &hylla_ingest::embedding::ContentEmbeddingRuntime {
-        &self.content_embedding
+    ///
+    /// # Errors
+    /// [`EmbeddingUnavailable`] carrying the declaration's typed reason; every
+    /// tool that needs an embedding asks here first, before it reads or writes.
+    pub(crate) fn content_embedding(
+        &self,
+    ) -> Result<&hylla_ingest::embedding::ContentEmbeddingRuntime, EmbeddingUnavailable> {
+        self.content_embedding
+            .as_ref()
+            .map_err(|cause| EmbeddingUnavailable(std::sync::Arc::clone(cause)))
+    }
+
+    /// Why this server cannot embed, or `None` when it can: what a host
+    /// reports at startup, before any tool is called.
+    #[must_use]
+    pub fn embedding_unavailable(&self) -> Option<&hylla_ingest::ContentRuntimeError> {
+        self.content_embedding.as_ref().err().map(AsRef::as_ref)
     }
 
     /// An owned, `'static` clone of the storage handle — what
@@ -1384,11 +1461,50 @@ impl rmcp::ServerHandler for HyllaServer {
         let Some(channel) = &self.board_channel else {
             return info(capabilities);
         };
+        // The channel's watcher says when the person's columns change, so
+        // the tool list that names them is read again (DL-574 item 5).
+        if let Some(tools) = capabilities.tools.as_mut() {
+            tools.list_changed = Some(true);
+        }
         capabilities.experimental = Some(std::collections::BTreeMap::from([(
             board_channel::CHANNEL_CAPABILITY.to_owned(),
             rmcp::model::JsonObject::new(),
         )]));
         info(capabilities).with_instructions(channel.instructions())
+    }
+
+    /// rmcp's own handshake, after recording this session's board name: only
+    /// a client that asks to start a session gives a serve its name, so one
+    /// that never starts is never offered as someone to send to (DL-619). A
+    /// card-pinned serve is reached on its card and takes no name; one with no
+    /// `settings.db` has nowhere to record it.
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, rmcp::ErrorData> {
+        if let (Some(channel), Some(settings)) = (&self.board_channel, &self.settings)
+            && channel.card().is_none()
+        {
+            board_channel::bind_board_name(settings, channel.author())
+                .await
+                .map_err(|e| {
+                    rmcp::ErrorData::internal_error(
+                        format!(
+                            "could not record the board name {:?}: {e}",
+                            channel.author().as_str()
+                        ),
+                        None,
+                    )
+                })?;
+        }
+        context.peer.set_peer_info(request.clone());
+        let mut info = self.get_info();
+        // As rmcp does: the client's version when rmcp knows it.
+        if rmcp::model::ProtocolVersion::KNOWN_VERSIONS.contains(&request.protocol_version) {
+            info.protocol_version = request.protocol_version;
+        }
+        Ok(info)
     }
 
     /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
@@ -1462,6 +1578,16 @@ impl rmcp::ServerHandler for HyllaServer {
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
         let mut tools = self.visible_router_tools();
         self.advertise_board_search_modes(&mut tools).await;
+        // With no settings.db there are no declared columns to say.
+        if let Some(settings) = &self.settings {
+            let columns = hylla_work::board_columns(settings).await.map_err(|e| {
+                rmcp::ErrorData::internal_error(
+                    format!("could not read the board's columns for the tool list: {e}"),
+                    None,
+                )
+            })?;
+            board_columns::advertise(&mut tools, columns.list());
+        }
         Ok(rmcp::model::ListToolsResult {
             tools,
             next_cursor: None,
@@ -1917,13 +2043,14 @@ mod tests {
             ScopeBinding::unrestricted(),
             test_storage().await,
             std::env::temp_dir().join(format!("hylla-gdd-wal-{}", uuid::Uuid::new_v4())),
-            declared.clone(),
+            Ok(declared.clone()),
         );
 
-        assert_eq!(server.content_embedding.model(), CALLER_MODEL);
-        assert_eq!(server.content_embedding.dimension().get(), CALLER_DIMENSION);
-        let vectors = server
-            .content_embedding
+        let held = server.content_embedding().expect("a resolved runtime");
+        assert!(server.embedding_unavailable().is_none());
+        assert_eq!(held.model(), CALLER_MODEL);
+        assert_eq!(held.dimension().get(), CALLER_DIMENSION);
+        let vectors = held
             .embedder()
             .embed(&["alpha"])
             .await
@@ -1939,6 +2066,100 @@ mod tests {
             vectors[0],
             crate::testing::expected_vector(),
             "the held vector must be distinguishable from the crate fixture's"
+        );
+    }
+
+    /// A variable no test environment sets, so the refusal names it alone.
+    const ABSENT_KEY: &str = "HYLLA_MCP_TEST_ABSENT_EMBED_KEY";
+
+    async fn unembeddable() -> HyllaServer {
+        HyllaServer::with_gdd_wal(
+            ScopeBinding::unrestricted(),
+            test_storage().await,
+            std::env::temp_dir().join(format!("hylla-gdd-wal-{}", uuid::Uuid::new_v4())),
+            Err(hylla_ingest::ContentRuntimeError::ApiKeyEnvVarUnset {
+                algo: hylla_ingest::EMBED_CONTENT_ALGO.to_owned(),
+                var: ABSENT_KEY.to_owned(),
+            }),
+        )
+    }
+
+    /// A declaration that did not resolve still builds a server, and the
+    /// server can say why it cannot embed before any tool is called.
+    #[tokio::test]
+    async fn a_server_that_cannot_embed_still_builds_and_says_why() {
+        let server = unembeddable().await;
+        let why = server.embedding_unavailable().expect("the cause is held");
+        assert!(why.explain().contains(ABSENT_KEY), "{}", why.explain());
+        let refusal = server
+            .content_embedding()
+            .expect_err("no runtime to hand out");
+        assert!(refusal.to_string().contains(ABSENT_KEY), "{refusal}");
+    }
+
+    /// The wire refusal is the caller's, tagged, names the variable, and is
+    /// one short line: it rides an MCP reply and the phone link unchanged.
+    #[tokio::test]
+    async fn the_refusal_is_one_short_tagged_line_naming_the_variable() {
+        let server = unembeddable().await;
+        let data = server
+            .content_embedding()
+            .expect_err("refused")
+            .error_data();
+        assert_eq!(data.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            data.data.as_ref().expect("tagged")["hylla_error"],
+            serde_json::json!("embedding-unavailable")
+        );
+        assert_eq!(
+            data.data.as_ref().expect("tagged")["reason"],
+            serde_json::json!("api-key-env-var-unset"),
+            "the typed cause is named beside the tag"
+        );
+        assert!(data.message.contains(ABSENT_KEY), "{}", data.message);
+        assert!(!data.message.contains('\n'), "{}", data.message);
+        let wire = serde_json::to_vec(&data).expect("serializes");
+        assert!(wire.len() < 1024, "{} bytes: {}", wire.len(), data.message);
+    }
+
+    /// An embeddings ingest on a server that cannot embed refuses before it
+    /// reads the repository; a structural one is not refused for embeddings.
+    #[tokio::test]
+    async fn an_embeddings_ingest_refuses_and_a_structural_one_does_not() {
+        let server = unembeddable().await;
+        let params = |mode: &str| -> crate::tools::ingest::IngestParams {
+            serde_json::from_value(serde_json::json!({
+                "repo": "/nonexistent/hylla-mcp-unembeddable",
+                "artifact_id": "github.com/hylla-io/unembeddable",
+                "branch": "main",
+                "version": "0.0.1",
+                "mode": mode,
+                "artifact_type": "docs",
+                "prompt_profile": "default",
+            }))
+            .expect("params")
+        };
+        let refused = server
+            .run_ingest(params("embeddings"))
+            .await
+            .expect_err("cannot embed");
+        assert!(
+            matches!(
+                refused,
+                crate::tools::ingest::IngestToolError::EmbeddingUnavailable(_)
+            ),
+            "{refused:?}"
+        );
+        let structural = server
+            .run_ingest(params("structural"))
+            .await
+            .expect_err("the repository does not exist");
+        assert!(
+            !matches!(
+                structural,
+                crate::tools::ingest::IngestToolError::EmbeddingUnavailable(_)
+            ),
+            "a structural ingest needs no embedding: {structural:?}"
         );
     }
 

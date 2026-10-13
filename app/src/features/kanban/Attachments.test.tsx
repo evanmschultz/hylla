@@ -38,6 +38,7 @@ import {
   typeLabel,
 } from "./Attachments";
 import { attachmentCount } from "./board";
+import { unfold } from "./cardOpening.test-support";
 import { KanbanBoardView } from "./KanbanBoardView";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 
@@ -242,6 +243,8 @@ function panel(
       onOpenFile={onOpenFile}
     />,
   );
+  // The card opens on its comment; its own files are one press away.
+  unfold("linked files");
   return { onOpenFile, onClose };
 }
 
@@ -505,6 +508,7 @@ describe("board attachments", () => {
         />
       </MobileShell>,
     );
+    unfold("linked files");
     const chip = screen.getByRole("button", { name: PAPER_CHIP });
     fireEvent.click(chip);
     await screen.findByTestId("card-file-open");
@@ -539,6 +543,7 @@ describe("board attachments", () => {
         />
       </StrictMode>,
     );
+    unfold("linked files");
     fireEvent.click(
       screen.getByRole("button", { name: "Open linked file notes.md, 2.0 KB" }),
     );

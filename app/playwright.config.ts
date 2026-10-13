@@ -64,15 +64,16 @@ const PORT_OFFSET = resolvedOffset.offset;
 process.env.HYLLA_E2E_PORT_OFFSET = String(PORT_OFFSET);
 
 /**
- * Every cargo build lands under the declared scratch root, never in cargo's
- * default `<checkout>/target`; a worktree gets its own dir there, so two lanes
- * never queue on one target dir's build lock. Resolved before any build, so an
- * undeclared root fails here. Exported so every cargo child — webServer,
- * globalSetup, specs — inherits it.
+ * Where a scratch root is declared, every cargo build lands under it, a
+ * worktree in its own dir there, so two lanes never queue on one target dir's
+ * build lock; a declared root that does not resolve fails here, before any
+ * build. With none declared, cargo builds where it would. Exported so every
+ * cargo child — webServer, globalSetup, specs — inherits it.
  */
-process.env.CARGO_TARGET_DIR = cargoTargetDir(checkout, process.env, () =>
+const targetDir = cargoTargetDir(checkout, process.env, () =>
   scratchRootFromReap(checkout.toplevel),
 );
+if (targetDir !== undefined) process.env.CARGO_TARGET_DIR = targetDir;
 
 /** A cold build of the devserver under lock contention; matches its old webServer bound. */
 const PREBUILD_TIMEOUT_MS = 900_000;
@@ -251,7 +252,7 @@ if (mintedRunId) {
     `[hylla-e2e] ports: embeddings ${EMBEDDINGS_PORT}, devserver ${DEVSERVER_PORT}, ` +
       `vite ${VITE_PORT} (offset ${PORT_OFFSET}, ${resolvedOffset.source}` +
       `${resolvedOffset.claim ? `, sentinel ${resolvedOffset.claim.sentinel}` : ""}); ` +
-      `CARGO_TARGET_DIR=${process.env.CARGO_TARGET_DIR}`,
+      `CARGO_TARGET_DIR=${process.env.CARGO_TARGET_DIR ?? "(cargo's default)"}`,
   );
   prebuildCargoChildren();
 }
@@ -305,17 +306,6 @@ function prebuildCargoChildren(): void {
 }
 
 /**
- * The `settings.db` the devserver serves and `globalSetup` seeds kanban events
- * into. Lives in the run directory, so a run never reads another run's events
- * and nothing needs deleting out from under an open connection.
- *
- * Exported through the environment because `globalSetup` and the workers read
- * it there; unset means no live kanban leg, which the spec self-skips on.
- */
-const settingsDbPath = path.join(runDir, "e2e-settings.db");
-process.env.HYLLA_SETTINGS_DB = settingsDbPath;
-
-/**
  * The data dir the devserver declares. Ingest is language-server-first, and a
  * server is rooted at a COPY under this dir rather than at the checkout it is
  * reading — a server writes into the tree it is rooted at. Undeclared, the
@@ -328,6 +318,20 @@ process.env.HYLLA_SETTINGS_DB = settingsDbPath;
 const dataDirPath = path.join(runDir, "hylla-data");
 
 /**
+ * The `settings.db` the devserver serves and `globalSetup` seeds kanban events
+ * into: the data dir's own, the one a `hylla` command run against that dir
+ * reads and writes, as the desktop and its sessions share one root's settings.
+ * A session a spec starts with the CLI is then on the board the screen reads.
+ * Inside the run directory, so a run never reads another run's events and
+ * nothing needs deleting out from under an open connection.
+ *
+ * Exported through the environment because `globalSetup` and the workers read
+ * it there; unset means no live kanban leg, which the spec self-skips on.
+ */
+const settingsDbPath = path.join(dataDirPath, "settings.db");
+process.env.HYLLA_SETTINGS_DB = settingsDbPath;
+
+/**
  * The `work.db` the kanban board reads. Without it the devserver's work graph
  * is in-memory, so no out-of-process projection could ever reach the board.
  *
@@ -338,6 +342,22 @@ const dataDirPath = path.join(runDir, "hylla-data");
  */
 const workDbPath = path.join(dataDirPath, "work.db");
 process.env.HYLLA_WORK_DB = workDbPath;
+
+/** The Chromium viewports every spec runs at unless it narrows itself. */
+export const CHROMIUM_VIEWPORTS = [
+  { name: "mobile-375x667", width: 375, height: 667 },
+  { name: "tablet-768x1024", width: 768, height: 1024 },
+  { name: "desktop-1280x800", width: 1280, height: 800 },
+] as const;
+
+/**
+ * Specs whose subject is a board that holds still. A run shares one board, and
+ * the rest of the suite writes it several times a second, so no still moment
+ * comes while it runs. This config never runs them;
+ * `playwright.quiet.config.ts` does, in a run of their own, against a board
+ * only they write.
+ */
+export const QUIET_BOARD_SPECS = /board-poll\.spec\.ts$/;
 
 /**
  * Playwright e2e harness (FE0e). Starts its own embeddings fixture, Rust
@@ -446,27 +466,14 @@ export default defineConfig({
     },
   ],
   projects: [
-    {
-      name: "mobile-375x667",
+    ...CHROMIUM_VIEWPORTS.map(({ name, width, height }) => ({
+      name,
+      testIgnore: QUIET_BOARD_SPECS,
       use: {
         ...devices["Desktop Chrome"],
-        viewport: { width: 375, height: 667 },
+        viewport: { width, height },
       },
-    },
-    {
-      name: "tablet-768x1024",
-      use: {
-        ...devices["Desktop Chrome"],
-        viewport: { width: 768, height: 1024 },
-      },
-    },
-    {
-      name: "desktop-1280x800",
-      use: {
-        ...devices["Desktop Chrome"],
-        viewport: { width: 1280, height: 800 },
-      },
-    },
+    })),
     // WebKit, the engine the desktop app and the phone render with, for the
     // specs whose subject is scrolling and layout, where the engines differ,
     // and for the console-collector controls that range WebKit's own reports.

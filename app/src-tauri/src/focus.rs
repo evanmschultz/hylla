@@ -12,6 +12,39 @@ pub fn may_activate(identifier: &str) -> bool {
     !crate::notices::runs_unseen(identifier)
 }
 
+/// The bundle id this process runs under, else `compiled`, the identifier the
+/// build was compiled with. They differ when a suite wraps the compiled app in
+/// a bundle of its own id (`app.hylla.test.bg-<port>`), and the wrapper's id is
+/// the one that says whether this run is a test: read by the compiled id alone,
+/// such a launch would activate itself and show native dialogs.
+#[must_use]
+pub fn launch_identity(compiled: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let bundled = objc2_foundation::NSBundle::mainBundle()
+            .bundleIdentifier()
+            .map(|id| id.to_string())
+            .filter(|id| !id.is_empty());
+        if let Some(id) = bundled {
+            return id;
+        }
+    }
+    compiled.to_owned()
+}
+
+/// The log line naming the identity this launch runs under and whether it may
+/// come forward: the one account a suite has of which identity a wrapped
+/// launch took, since macOS keeps a background launch out of the front either
+/// way.
+#[must_use]
+pub fn launch_line(identifier: &str) -> String {
+    if may_activate(identifier) {
+        format!("focus: {identifier} may come forward")
+    } else {
+        format!("focus: {identifier} runs unseen")
+    }
+}
+
 /// Runs `raise` when the build named `identifier` [`may_activate`]. Returns
 /// whether it ran.
 ///
@@ -59,7 +92,7 @@ pub trait Window {
 impl<R: tauri::Runtime> Window for tauri::WebviewWindow<R> {
     fn build_identifier(&self) -> String {
         use tauri::Manager as _;
-        self.app_handle().config().identifier.clone()
+        launch_identity(&self.app_handle().config().identifier)
     }
     fn show_window(&self) -> tauri::Result<()> {
         self.show()
@@ -147,6 +180,249 @@ pub fn at_launch<B: Launch>(builder: B, identifier: &str) -> B {
     builder.activate_at_launch(may_activate(identifier))
 }
 
+/// Whether macOS lets the app become active and gives it a Dock icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// Never active, no Dock icon: AppKit's `Prohibited`.
+    Prohibited,
+    /// A regular app with a Dock icon.
+    Regular,
+}
+
+/// What [`hold_at_launch`] and [`release_after_launch`] set on a built app.
+/// A trait for the same reason as [`Window`].
+pub trait Activation {
+    /// The policy the runtime applies as AppKit finishes the launch. Only
+    /// before the event loop runs.
+    fn policy_at_launch(&mut self, policy: Policy);
+    /// The policy, applied at once. Only once the launch has finished.
+    ///
+    /// # Errors
+    /// The runtime could not be told.
+    fn policy_now(&self, policy: Policy) -> tauri::Result<()>;
+    /// What AppKit itself reports of the app now.
+    ///
+    /// # Errors
+    /// AppKit could not be read.
+    fn read_back(&self) -> Result<ReadBack, String>;
+}
+
+/// What AppKit reports of a running app: the policy it holds and its menu
+/// bar. A regular app with no main menu shows an empty menu bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadBack {
+    /// `NSApplicationActivationPolicy`'s raw value: 0 regular, 1 accessory,
+    /// 2 prohibited.
+    pub policy: isize,
+    /// The items of `NSApp.mainMenu`; `None` when it has none.
+    pub menu_items: Option<isize>,
+}
+
+impl ReadBack {
+    /// A regular app whose menu bar has something in it.
+    #[must_use]
+    pub fn is_regular_with_menu(&self) -> bool {
+        self.policy == 0 && self.menu_items.is_some_and(|n| n > 0)
+    }
+}
+
+/// The log line naming what a released build read back; a suite that runs
+/// the app asserts it, so it is the account of the app's own state.
+#[must_use]
+pub fn read_back_line(identifier: &str, read: &ReadBack) -> String {
+    format!(
+        "focus: {identifier} reads back activation policy {} and a main menu of {} items",
+        read.policy,
+        read.menu_items.map_or("no".to_owned(), |n| n.to_string())
+    )
+}
+
+/// Why [`release_after_launch`] did not leave a regular app with a menu bar.
+#[derive(Debug)]
+pub enum ReleaseError {
+    /// The runtime could not be told.
+    Runtime(tauri::Error),
+    /// AppKit could not be read, or read back something other than a regular
+    /// app with a main menu.
+    NotRegular(String),
+}
+
+impl std::fmt::Display for ReleaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Runtime(e) => write!(f, "the activation policy was not set: {e}"),
+            Self::NotRegular(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for ReleaseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Runtime(e) => Some(e),
+            Self::NotRegular(_) => None,
+        }
+    }
+}
+
+impl<R: tauri::Runtime> Activation for tauri::App<R> {
+    fn policy_at_launch(&mut self, policy: Policy) {
+        #[cfg(target_os = "macos")]
+        {
+            appkit_policy_now(policy);
+            self.set_activation_policy(macos_policy(policy));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = policy; // WHY: only macOS activates an app as its launch finishes.
+    }
+    fn policy_now(&self, policy: Policy) -> tauri::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            use tauri::Manager as _;
+            self.app_handle()
+                .set_activation_policy(macos_policy(policy))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = policy; // WHY: as in `policy_at_launch`.
+            Ok(())
+        }
+    }
+    fn read_back(&self) -> Result<ReadBack, String> {
+        #[cfg(target_os = "macos")]
+        {
+            appkit_read_back()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err("only macOS holds an app through its launch".to_owned())
+        }
+    }
+}
+
+/// AppKit's own account of the app: `NSApp.activationPolicy` and the items of
+/// `NSApp.mainMenu`.
+#[cfg(target_os = "macos")]
+fn appkit_read_back() -> Result<ReadBack, String> {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{msg_send, MainThreadMarker};
+    if MainThreadMarker::new().is_none() {
+        return Err("AppKit is read only on the main thread".to_owned());
+    }
+    let class = AnyClass::get(c"NSApplication").ok_or("AppKit has no NSApplication")?;
+    // SAFETY: on the main thread, checked above; `sharedApplication` returns
+    // the app tao made, `activationPolicy` an NSInteger, `mainMenu` an NSMenu
+    // or nil, and `numberOfItems` an NSInteger.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class, sharedApplication];
+        if app.is_null() {
+            return Err("NSApplication has no shared application".to_owned());
+        }
+        let policy: isize = msg_send![app, activationPolicy];
+        let menu: *mut AnyObject = msg_send![app, mainMenu];
+        let menu_items = if menu.is_null() {
+            None
+        } else {
+            Some(msg_send![menu, numberOfItems])
+        };
+        Ok(ReadBack { policy, menu_items })
+    }
+}
+
+/// Sets `policy` on AppKit's application at once. Before the event loop runs,
+/// tao only records a policy and applies it in `applicationDidFinishLaunching`,
+/// after AppKit's own launch has already asked to bring the app in front (seen
+/// in WindowServer's log before the launch signals ready). Set here, AppKit
+/// finishes the launch with the app already held.
+#[cfg(target_os = "macos")]
+fn appkit_policy_now(policy: Policy) {
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{msg_send, MainThreadMarker};
+    // NSApplicationActivationPolicy's raw values.
+    let value: isize = match policy {
+        Policy::Regular => 0,
+        Policy::Prohibited => 2,
+    };
+    if MainThreadMarker::new().is_none() {
+        log::error!("focus: the activation policy was not set: not on the main thread");
+        return;
+    }
+    let Some(class) = AnyClass::get(c"NSApplication") else {
+        log::error!("focus: the activation policy was not set: AppKit has no NSApplication");
+        return;
+    };
+    // SAFETY: on the main thread, checked above; `sharedApplication` returns
+    // the app tao already made, and `setActivationPolicy:` takes the raw value.
+    let set: Bool = unsafe {
+        let app: *mut AnyObject = msg_send![class, sharedApplication];
+        msg_send![app, setActivationPolicy: value]
+    };
+    if !set.as_bool() {
+        log::error!("focus: AppKit refused the activation policy {policy:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_policy(policy: Policy) -> tauri::ActivationPolicy {
+    match policy {
+        Policy::Prohibited => tauri::ActivationPolicy::Prohibited,
+        Policy::Regular => tauri::ActivationPolicy::Regular,
+    }
+}
+
+/// Holds a build that runs unseen out of the activation its launch asks for.
+/// Call between `build` and `run`. Returns whether it held it.
+///
+/// WHY: AppKit's launch asks WindowServer to bring the app in front, and tao's
+/// `applicationDidFinishLaunching` asks again (`activateIgnoringOtherApps`,
+/// whatever [`at_launch`] said; `false` only stops it ignoring other apps).
+/// macOS usually denies a request from an app launched with `open -g`, but not
+/// always, and when one is granted the developer's window manager follows the
+/// app to the workspace its windows are parked on, moving his screen. AppKit
+/// does not activate a `Prohibited` app. The requests are still sent: held,
+/// WindowServer rejects each one, where unheld it judged the app frontable.
+/// Setup is too late: tao runs it after both.
+pub fn hold_at_launch(app: &mut impl Activation, identifier: &str) -> bool {
+    if may_activate(identifier) {
+        return false;
+    }
+    app.policy_at_launch(Policy::Prohibited);
+    true
+}
+
+/// Makes a build [`hold_at_launch`] held a regular app again, with its Dock
+/// icon. Call first thing in setup: tao runs setup on the main thread right
+/// after its launch-time activation, within the same
+/// `applicationDidFinishLaunching`, and the runtime applies a policy set from
+/// the main thread at once, before any window shows (config windows are
+/// created hidden just before setup). The policy is then read back from
+/// AppKit with the menu bar: an app left held has no Dock icon and an empty
+/// menu bar. Returns whether it changed anything.
+///
+/// # Errors
+/// The runtime could not be told, or AppKit read back no regular app with a
+/// main menu.
+pub fn release_after_launch(app: &impl Activation, identifier: &str) -> Result<bool, ReleaseError> {
+    if may_activate(identifier) {
+        return Ok(false);
+    }
+    app.policy_now(Policy::Regular)
+        .map_err(ReleaseError::Runtime)?;
+    let read = app.read_back().map_err(|e| {
+        ReleaseError::NotRegular(format!(
+            "focus: {identifier}: AppKit could not be read: {e}"
+        ))
+    })?;
+    let line = read_back_line(identifier, &read);
+    if !read.is_regular_with_menu() {
+        return Err(ReleaseError::NotRegular(format!(
+            "{line}; a released build must be a regular app (0) with a main menu"
+        )));
+    }
+    log::info!("{line}");
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +479,36 @@ mod tests {
     impl Launch for Launched {
         fn activate_at_launch(self, activate: bool) -> Self {
             Self(Some(activate))
+        }
+    }
+
+    /// A built app that records each policy it is given, and when, and reads
+    /// back `read`, else a regular app with a menu of five items.
+    #[derive(Default)]
+    struct Held {
+        calls: RefCell<Vec<(&'static str, Policy)>>,
+        fail_now: bool,
+        read: Option<Result<ReadBack, String>>,
+    }
+
+    const REGULAR_WITH_MENU: ReadBack = ReadBack {
+        policy: 0,
+        menu_items: Some(5),
+    };
+
+    impl Activation for Held {
+        fn policy_at_launch(&mut self, policy: Policy) {
+            self.calls.borrow_mut().push(("at launch", policy));
+        }
+        fn policy_now(&self, policy: Policy) -> tauri::Result<()> {
+            self.calls.borrow_mut().push(("now", policy));
+            if self.fail_now {
+                return Err(tauri::Error::FailedToReceiveMessage);
+            }
+            Ok(())
+        }
+        fn read_back(&self) -> Result<ReadBack, String> {
+            self.read.clone().unwrap_or(Ok(REGULAR_WITH_MENU))
         }
     }
 
@@ -308,9 +614,19 @@ mod tests {
         }
     }
 
+    /// The lane builds `lanes.py app` makes and the ones the Tauri suites wrap
+    /// (`background::launch`).
+    const UNSEEN: [&str; 3] = [LANE, "app.hylla.test.shared", "app.hylla.test.bg-49651"];
+
     #[test]
     fn a_test_build_is_told_not_to_activate_at_launch() {
-        assert_eq!(at_launch(Launched(None), LANE), Launched(Some(false)));
+        for unseen in UNSEEN {
+            assert_eq!(
+                at_launch(Launched(None), unseen),
+                Launched(Some(false)),
+                "{unseen}"
+            );
+        }
     }
 
     #[test]
@@ -322,6 +638,146 @@ mod tests {
                 Launched(Some(!driven)),
                 "{shown}"
             );
+        }
+    }
+
+    #[test]
+    fn a_test_build_is_held_through_its_launch_then_made_regular() {
+        for unseen in UNSEEN {
+            let mut app = Held::default();
+            assert!(hold_at_launch(&mut app, unseen), "{unseen}");
+            assert_eq!(
+                release_after_launch(&app, unseen).ok(),
+                Some(true),
+                "{unseen}"
+            );
+            assert_eq!(
+                app.calls.into_inner(),
+                [("at launch", Policy::Prohibited), ("now", Policy::Regular)],
+                "{unseen}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_real_app_is_never_held_unless_driven() {
+        let driven = cfg!(feature = "wdio");
+        for shown in SHOWN {
+            let mut app = Held::default();
+            assert_eq!(hold_at_launch(&mut app, shown), driven, "{shown}");
+            assert_eq!(
+                release_after_launch(&app, shown).ok(),
+                Some(driven),
+                "{shown}"
+            );
+            let want: &[(&str, Policy)] = if driven {
+                &[("at launch", Policy::Prohibited), ("now", Policy::Regular)]
+            } else {
+                &[]
+            };
+            assert_eq!(app.calls.into_inner(), want, "{shown}");
+        }
+    }
+
+    /// A held app the runtime cannot release has no Dock icon: setup fails.
+    #[test]
+    fn a_failed_release_is_passed_up() {
+        let app = Held {
+            fail_now: true,
+            ..Held::default()
+        };
+        assert!(matches!(
+            release_after_launch(&app, LANE),
+            Err(ReleaseError::Runtime(_))
+        ));
+    }
+
+    /// A released build AppKit reads back held, as an accessory, with no main
+    /// menu or an empty one, or not at all, fails setup.
+    #[test]
+    fn a_release_appkit_reads_back_wrong_is_passed_up() {
+        for (name, read) in [
+            (
+                "held",
+                Ok(ReadBack {
+                    policy: 2,
+                    menu_items: Some(5),
+                }),
+            ),
+            (
+                "accessory",
+                Ok(ReadBack {
+                    policy: 1,
+                    menu_items: Some(5),
+                }),
+            ),
+            (
+                "no menu",
+                Ok(ReadBack {
+                    policy: 0,
+                    menu_items: None,
+                }),
+            ),
+            (
+                "empty menu",
+                Ok(ReadBack {
+                    policy: 0,
+                    menu_items: Some(0),
+                }),
+            ),
+            ("unreadable", Err("no AppKit".to_owned())),
+        ] {
+            let app = Held {
+                read: Some(read),
+                ..Held::default()
+            };
+            assert!(
+                matches!(
+                    release_after_launch(&app, LANE),
+                    Err(ReleaseError::NotRegular(_))
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_read_back_line_names_the_policy_and_the_menu() {
+        assert_eq!(
+            read_back_line(LANE, &REGULAR_WITH_MENU),
+            format!("focus: {LANE} reads back activation policy 0 and a main menu of 5 items")
+        );
+        let none = ReadBack {
+            policy: 2,
+            menu_items: None,
+        };
+        assert_eq!(
+            read_back_line(LANE, &none),
+            format!("focus: {LANE} reads back activation policy 2 and a main menu of no items")
+        );
+    }
+
+    #[test]
+    fn the_launch_line_names_the_identity_and_whether_it_runs_unseen() {
+        for unseen in UNSEEN {
+            assert_eq!(launch_line(unseen), format!("focus: {unseen} runs unseen"));
+        }
+        let driven = cfg!(feature = "wdio");
+        for shown in SHOWN {
+            let want = if driven {
+                "runs unseen"
+            } else {
+                "may come forward"
+            };
+            assert_eq!(launch_line(shown), format!("focus: {shown} {want}"));
+        }
+    }
+
+    /// A test binary runs as no bundle, so the compiled identifier stands.
+    #[test]
+    fn an_unbundled_process_keeps_its_compiled_identifier() {
+        for id in SHOWN.iter().chain(&UNSEEN) {
+            assert_eq!(launch_identity(id), *id);
         }
     }
 
@@ -340,12 +796,19 @@ mod tests {
         }
     }
 
-    /// Lines of the files under `dir` holding any of `calls`, apart from the
-    /// files `allowed` names.
+    /// `text` without any whitespace: Rust lets a call be spelled `.show ()`
+    /// or `. show(`, and each is the same call.
+    fn compact(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// Lines of the files under `dir` holding any of `calls`, whitespace
+    /// ignored, apart from the files `allowed` names.
     fn callers(dir: &Path, exts: &[&str], calls: &[&str], allowed: &[&str]) -> Vec<String> {
         let mut found = Vec::new();
         files(dir, exts, &mut found);
         assert!(!found.is_empty(), "no source read under {}", dir.display());
+        let calls: Vec<String> = calls.iter().map(|c| compact(c)).collect();
         let mut hits = Vec::new();
         for path in found {
             let name = path.to_string_lossy();
@@ -354,7 +817,8 @@ mod tests {
             }
             let text = std::fs::read_to_string(&path).expect("source");
             for (n, line) in text.lines().enumerate() {
-                if calls.iter().any(|c| line.contains(c)) {
+                let line_compact = compact(line);
+                if calls.iter().any(|c| line_compact.contains(c.as_str())) {
                     hits.push(format!("{name}:{}: {}", n + 1, line.trim()));
                 }
             }
@@ -366,9 +830,10 @@ mod tests {
     /// in each spelling: a method call, a path call such as
     /// `WebviewWindow::set_focus(&w)`, a builder flag, and AppKit's own
     /// selectors through objc2 or `msg_send!`.
-    const BACKEND_CALLS: [&str; 14] = [
+    const BACKEND_CALLS: [&str; 15] = [
         "set_focus(",
         "activate_ignoring_other_apps(",
+        "activation_policy(",
         "activateIgnoringOtherApps",
         "activateWithOptions",
         ".activate(",
@@ -392,6 +857,7 @@ mod tests {
             "w.set_focus()",
             "tauri::WebviewWindow::set_focus(&w)",
             "builder.activate_ignoring_other_apps(true)",
+            "app.handle().set_activation_policy(ActivationPolicy::Regular)",
             "app.activateIgnoringOtherApps(true)",
             "running.activateWithOptions(opts)",
             "NSApplication::sharedApplication(mtm).activate()",
@@ -424,6 +890,118 @@ mod tests {
         );
     }
 
+    /// Every way the backend can put a window or a dialog in front: a native
+    /// dialog (shown or blocking), showing a window, which on macOS orders it
+    /// front and makes it key, and a window builder told to be visible or
+    /// focused as it is created, which tao does with `makeKeyAndOrderFront`.
+    const SHOW_CALLS: [&str; 8] = [
+        "dialog()",
+        "MessageDialog",
+        ".show(",
+        "::show(",
+        "blocking_show(",
+        "set_visible(",
+        ".visible(true)",
+        ".focused(true)",
+    ];
+
+    /// The calls of [`SHOW_CALLS`] outside this module, each gated: `(file,
+    /// line, why)`. A line listed here that is gone fails too, so the list
+    /// never outlives the call it excuses.
+    const GATED_SHOWS: [(&str, &str, &str); 5] = [
+        (
+            "src/notices/mod.rs",
+            ".show()",
+            "a system notice off macOS, posted only through post_unless_unseen",
+        ),
+        (
+            "src/refusal.rs",
+            "use tauri_plugin_dialog::{DialogExt, MessageDialogKind};",
+            "the native dialog's import",
+        ),
+        (
+            "src/refusal.rs",
+            ".dialog()",
+            "only for DialogMode::Native, which a build that runs unseen never gets",
+        ),
+        (
+            "src/refusal.rs",
+            ".kind(MessageDialogKind::Error)",
+            "the same native dialog",
+        ),
+        (
+            "src/refusal.rs",
+            ".show(move |_| then()),",
+            "the same native dialog",
+        ),
+    ];
+
+    /// Lines of `hits` that no `(file, line)` of `gated` excuses, and the
+    /// entries of `gated` no hit matched.
+    fn ungated(hits: &[String], gated: &[(&str, &str, &str)]) -> (Vec<String>, Vec<String>) {
+        let excuses = |hit: &str, (file, line, _): &(&str, &str, &str)| {
+            hit.split_once(": ").is_some_and(|(at, text)| {
+                text == *line && at.rsplit_once(':').is_some_and(|(f, _)| f.ends_with(file))
+            })
+        };
+        let open = hits
+            .iter()
+            .filter(|h| !gated.iter().any(|g| excuses(h, g)))
+            .cloned()
+            .collect();
+        let stale = gated
+            .iter()
+            .filter(|g| !hits.iter().any(|h| excuses(h, g)))
+            .map(|(f, l, _)| format!("{f}: {l}"))
+            .collect();
+        (open, stale)
+    }
+
+    #[test]
+    fn the_show_scan_sees_every_spelling_and_excuses_only_listed_lines() {
+        let dir = tempfile::tempdir().expect("dir");
+        let samples = [
+            "app.dialog().message(t).show(|_| ())",
+            "MessageDialogBuilder::new(d, t, m)",
+            "w.show()",
+            "WebviewWindow::show(&w)",
+            "w.set_visible(true)",
+            "w.show ()",
+            "w . show(  )",
+            "WebviewWindow:: show (&w)",
+            "d.blocking_show()",
+            "WebviewWindowBuilder::new(a, l, u).visible(true)",
+            "    .visible( true )",
+            "WebviewWindowBuilder::new(a, l, u).focused(true)",
+            "    .focused (true)",
+        ];
+        for (i, sample) in samples.iter().enumerate() {
+            std::fs::write(dir.path().join(format!("s{i}.rs")), sample).expect("sample");
+        }
+        let hits = callers(dir.path(), &["rs"], &SHOW_CALLS, &[]);
+        assert_eq!(hits.len(), samples.len(), "{}", hits.join("\n"));
+        let gated = [("s2.rs", "w.show()", "a sample"), ("gone.rs", "x", "stale")];
+        let (open, stale) = ungated(&hits, &gated);
+        assert_eq!(open.len(), samples.len() - 1, "{open:#?}");
+        assert!(open.iter().all(|h| !h.contains("s2.rs")), "{open:#?}");
+        assert_eq!(stale, ["gone.rs: x"]);
+    }
+
+    /// No window or dialog comes forward in the backend but through this
+    /// module or a call gated on the build running unseen.
+    #[test]
+    fn nothing_in_the_backend_shows_a_window_ungated() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let hits = callers(&src, &["rs"], &SHOW_CALLS, &["src/focus.rs"]);
+        let (open, stale) = ungated(&hits, &GATED_SHOWS);
+        assert!(
+            open.is_empty(),
+            "shows a window or dialog ungated, outside focus.rs:\n{}",
+            open.join("\n")
+        );
+        assert!(stale.is_empty(), "excused lines that are gone: {stale:#?}");
+    }
+
     /// AppKit makes an app active as it finishes launching unless told not
     /// to, so every app this crate builds is told through [`at_launch`].
     #[test]
@@ -431,15 +1009,21 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let own = ["src/focus.rs"];
         let builders = callers(&src, &["rs"], &["tauri::Builder::default()"], &own);
-        let asked = callers(&src, &["rs"], &["focus::at_launch("], &own);
         assert!(!builders.is_empty(), "no app builder found to check");
-        assert_eq!(
-            builders.len(),
-            asked.len(),
-            "built:\n{}\nasked at launch:\n{}",
-            builders.join("\n"),
-            asked.join("\n")
-        );
+        for call in [
+            "focus::at_launch(",
+            "focus::hold_at_launch(",
+            "focus::release_after_launch(",
+        ] {
+            let asked = callers(&src, &["rs"], &[call], &own);
+            assert_eq!(
+                builders.len(),
+                asked.len(),
+                "built:\n{}\ncalling {call}:\n{}",
+                builders.join("\n"),
+                asked.join("\n")
+            );
+        }
     }
 
     /// The page cannot focus, float or bounce its window itself: its ways

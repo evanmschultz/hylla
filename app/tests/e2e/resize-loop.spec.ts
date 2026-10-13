@@ -119,6 +119,27 @@ async function watchLoops(page: Page): Promise<void> {
         super.observe(target, options);
       }
     };
+    // The outer row's panels each frame they change, so a failure shows how
+    // the row reached the size that looped.
+    const rows: string[] = [];
+    (window as unknown as { __rows: string[] }).__rows = rows;
+    let lastRow = "";
+    const sample = () => {
+      const group = document.querySelector("[data-group]");
+      if (group) {
+        const row = `${window.innerWidth}: ${[...group.children]
+          .filter((c) => c.hasAttribute("data-panel"))
+          .map((c) => `${c.id}=${Math.round(c.getBoundingClientRect().width)}`)
+          .join(" ")}`;
+        if (row !== lastRow) {
+          rows.push(`${Math.round(performance.now())} ${row}`);
+          if (rows.length > 60) rows.shift();
+          lastRow = row;
+        }
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
     window.addEventListener("error", (e) => {
       if (!/ResizeObserver loop/.test(e.message)) return;
       const now = performance.now();
@@ -218,5 +239,11 @@ test("moving views, resizing the window and opening a card never loop a size wat
   });
 
   const caught = await loops(page);
-  expect(caught, `every step:\n${steps.join("\n")}`).toBe("[]");
+  const rows = await page.evaluate(() =>
+    (window as unknown as { __rows: string[] }).__rows.join("\n"),
+  );
+  expect(
+    caught,
+    `every step:\n${steps.join("\n")}\nthe row, as it changed:\n${rows}`,
+  ).toBe("[]");
 });

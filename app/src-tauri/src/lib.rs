@@ -1352,25 +1352,27 @@ fn refuse_launch(rendered: &str, file: &str) -> ! {
 /// stderr and the refusal file; returns the dialog's text and mode. A malformed
 /// dialog declaration is reported beside the refusal and never hides it: the
 /// native dialog still shows, since only it reaches a Finder launch, except in
-/// a test process, where nobody is there to dismiss it.
+/// a test process, where nobody is there to dismiss it, and in a build that
+/// runs unseen, whose dialog would come in front of the developer's work.
 fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode) {
-    let delivered = hylla_config::resolve_data_dirs(&locating_cascade(), None)
-        .map_err(|why| why.to_string())
-        .and_then(|dirs| {
-            deliver_refusal(rendered, dirs.root.path.as_std_path(), file)
-                .map_err(|why| why.to_string())
-        });
+    let root = hylla_config::resolve_data_dirs(&locating_cascade(), None)
+        .map(|dirs| dirs.root.path.into_std_path_buf())
+        .map_err(|why| why.to_string());
+    let delivered = root
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|root| deliver_refusal(rendered, root, file).map_err(|why| why.to_string()));
     match delivered {
         Ok(path) => eprintln!("{rendered}\nrefusal written to {}", path.display()),
         Err(why) => eprintln!("{rendered}\nno durable copy written: {why}"),
     }
-    match refusal::dialog_mode(&locating_cascade()) {
-        Ok(mode) => (rendered.to_owned(), mode),
-        Err(why) => {
-            eprintln!("{why}");
-            (format!("{rendered}\n\n{why}"), refusal::fallback_mode())
-        }
-    }
+    let identifier = focus::launch_identity(&app_context().config().identifier);
+    refusal::presentation(
+        rendered,
+        &identifier,
+        root.as_deref().ok(),
+        &locating_cascade(),
+    )
 }
 
 /// One expansion: the macro embeds the frontend assets, and a second copy would
@@ -1430,10 +1432,12 @@ fn lane_dev_url(raw: Option<&str>) -> Result<Option<tauri::Url>, String> {
 fn show_windowless(text: String) -> ! {
     let mut context = app_context();
     context.config_mut().app.windows.clear();
-    let identifier = context.config().identifier.clone();
+    let identifier = focus::launch_identity(&context.config().identifier);
+    let held = identifier.clone();
     let built = focus::at_launch(tauri::Builder::default(), &identifier)
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
+            focus::release_after_launch(&*app, &held)?;
             let handle = app.handle().clone();
             refusal::present(
                 app.handle(),
@@ -1445,11 +1449,14 @@ fn show_windowless(text: String) -> ! {
         })
         .build(context);
     match built {
-        Ok(app) => app.run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                exit_refused(app);
-            }
-        }),
+        Ok(mut app) => {
+            focus::hold_at_launch(&mut app, &identifier);
+            app.run(|app, event| {
+                if let tauri::RunEvent::Exit = event {
+                    exit_refused(app);
+                }
+            });
+        }
         Err(e) => eprintln!("the refusal dialog could not open: {e}"),
     }
     std::process::exit(1);
@@ -1602,17 +1609,19 @@ pub fn run() {
     }
 
     let context = app_context();
-    let identifier = context.config().identifier.clone();
+    let identifier = focus::launch_identity(&context.config().identifier);
     let builder = focus::at_launch(tauri::Builder::default(), &identifier);
+    let launch_line = focus::launch_line(&identifier);
+    let held = identifier.clone();
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
     // only way a test reaches this app's real `invoke()` path on macOS. Behind
     // an off-by-default feature so it cannot reach a shipped binary.
     #[cfg(feature = "wdio")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
-    builder
+    let mut app = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
-        // Skip restoring VISIBLE — frontend calls window.show() after first
+        // Skip restoring VISIBLE: the front end shows the window after first
         // paint so the user never sees a transparent window-shadow flash on
         // Windows/Linux.
         .plugin(
@@ -1637,6 +1646,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            focus::release_after_launch(&*_app, &held)?;
+            log::info!("{launch_line}");
             #[cfg(all(feature = "wdio", target_os = "macos"))]
             wdio_native::install(_app.handle());
             // Here, after the log plugin, so each removal is logged; before
@@ -1737,28 +1748,29 @@ pub fn run() {
         // operator's to fix, so it gets the same refusal as ours.
         .unwrap_or_else(|e| {
             refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
-        })
-        .run(|app, event| {
-            // Servers exit on stdin EOF, but destructors are not guaranteed
-            // on process exit; kill explicitly.
-            match event {
-                tauri::RunEvent::ExitRequested {
-                    code: None, api, ..
-                } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
-                tauri::RunEvent::Exit => {
-                    if let Some(state) = app.try_state::<lsp::LspState>() {
-                        state.kill_all();
-                    }
-                    // Desktop terminals live in the session daemon and outlive
-                    // the quit; the next launch reattaches them.
-                    pty::quit_sessions();
-                    if LAUNCH_REFUSED.load(Ordering::SeqCst) {
-                        exit_refused(app);
-                    }
-                }
-                _ => {}
-            }
         });
+    focus::hold_at_launch(&mut app, &identifier);
+    app.run(|app, event| {
+        // Servers exit on stdin EOF, but destructors are not guaranteed
+        // on process exit; kill explicitly.
+        match event {
+            tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
+            tauri::RunEvent::Exit => {
+                if let Some(state) = app.try_state::<lsp::LspState>() {
+                    state.kill_all();
+                }
+                // Desktop terminals live in the session daemon and outlive
+                // the quit; the next launch reattaches them.
+                pty::quit_sessions();
+                if LAUNCH_REFUSED.load(Ordering::SeqCst) {
+                    exit_refused(app);
+                }
+            }
+            _ => {}
+        }
+    });
 }
 
 /// Points presence at this app's windows. Named for the same reason the
@@ -1988,6 +2000,9 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_card_history,
         settings_cmds::hylla_board_column,
         settings_cmds::hylla_board_archived_lane,
+        settings_cmds::hylla_board_session_remove,
+        settings_cmds::hylla_board_sessions_get,
+        settings_cmds::hylla_board_sessions_set,
         settings_cmds::hylla_board_tag,
         settings_cmds::hylla_workflow_upsert,
         settings_cmds::hylla_workflow_list,

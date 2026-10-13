@@ -277,7 +277,7 @@ function ArchivedCard({
       className="flex flex-col items-start gap-1 rounded-md border border-dashed bg-background px-2 py-1.5 text-body text-muted-foreground"
     >
       <span className="max-w-full wrap-anywhere">{card.title}</span>
-      <span className="text-small">by {card.author}</span>
+      <span className="max-w-full truncate text-small">by {card.author}</span>
       {onRestore && (
         <Button
           type="button"
@@ -294,6 +294,10 @@ function ArchivedCard({
   );
 }
 
+/** The ghost's width, `w-56`, and its gap from the pointer and the window. */
+const GHOST_WIDTH = 224;
+const GHOST_MARGIN = 8;
+
 /**
  * What a dragged card looks like under the pointer: its title, drawn only.
  * Drawn on the page's body: a panel the board sits in may carry a transform,
@@ -303,12 +307,21 @@ function ArchivedCard({
  */
 function DragGhost({ dragging }: { dragging: Dragging }): ReactElement {
   const nowhere = dragging.landing === null;
+  // Kept inside the window: on a phone a finger near the right edge would
+  // otherwise push the card's title off the screen.
+  const left = Math.max(
+    GHOST_MARGIN,
+    Math.min(
+      dragging.x + GHOST_MARGIN,
+      window.innerWidth - GHOST_WIDTH - GHOST_MARGIN,
+    ),
+  );
   return createPortal(
     <div
       aria-hidden
       data-drag-ghost=""
       data-nowhere={nowhere ? "" : undefined}
-      style={{ left: dragging.x + 8, top: dragging.y + 8 }}
+      style={{ left, top: dragging.y + GHOST_MARGIN }}
       className={cn(
         "pointer-events-none fixed z-50 w-56 max-w-[calc(100vw-1rem)] rounded-md border bg-background px-2 py-1.5 text-body text-foreground shadow-lg",
         nowhere ? "border-dashed border-muted-foreground" : "border-primary",

@@ -37,8 +37,8 @@ fn upstream_tools_probe_returns_every_input_schema_intact() {
         format!(
             "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
             data_dir.to_str().expect("utf8 tempdir"),
-            // Serve RESOLVES the embedding declaration and refuses to start without one; only an
-            // ingest would dial the route, and this run never ingests.
+            // Serve resolves the embedding declaration at startup; only an ingest would dial the
+            // route, and this run never ingests.
             hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
         ),
     )

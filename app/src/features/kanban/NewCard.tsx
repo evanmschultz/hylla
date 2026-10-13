@@ -32,12 +32,20 @@ import {
   sendFailure,
 } from "./Composer";
 import { keepRecipients, readKeptRecipients } from "./keptRecipients";
-import { defaultRecipients } from "./recipients";
+import {
+  type Aliases,
+  currentName,
+  defaultRecipients,
+  recipientChoices,
+} from "./recipients";
 
 /** The surface a new card's kept text is named under. */
 const NEW_CARD_SURFACE = "board-new-card";
 /** Where the new card's recipients are kept, beside its title and details. */
 const NEW_CARD_TO = fieldDraftKey(NEW_CARD_SURFACE, "to");
+
+const NO_NAMES: readonly string[] = [];
+const NO_ALIASES: Aliases = {};
 
 /** The heading level a card's Details sit under once it is made. */
 const TITLE_LEVEL = 2;
@@ -59,7 +67,9 @@ export function NewCardPanel({
   onClose,
   onCreated,
   person = null,
-  recipientsDefault = [],
+  recipientsDefault = NO_NAMES,
+  participants = NO_NAMES,
+  aliases = NO_ALIASES,
 }: {
   client: HyllaClient;
   columns: readonly KanbanColumn[];
@@ -67,11 +77,12 @@ export function NewCardPanel({
   onCreated: (title: string, cardId: string) => void;
   /** Who the desktop writes the card as; `null` where it names no one. */
   person?: string | null;
-  /**
-   * Who the card goes to unless the person picks otherwise, and all a new
-   * card may be sent to: it has no writers yet.
-   */
+  /** Who the card goes to unless the person picks otherwise. */
   recipientsDefault?: readonly string[];
+  /** Everyone else the person may send it to: every session the board knows. */
+  participants?: readonly string[];
+  /** Older names and the current name each means. */
+  aliases?: Aliases;
 }): ReactElement {
   const headingId = useId();
   const titleId = useId();
@@ -85,11 +96,17 @@ export function NewCardPanel({
   );
   const [column, setColumn] = useState(declared[0]?.name ?? "");
   const [files, setFiles] = useState<SavedAttachment[]>([]);
-  const choices = defaultRecipients(recipientsDefault, person);
-  // Kept with the title and details, so a kept card goes to whom was picked.
-  const [to, setToShown] = useState<string[]>(
-    () => readKeptRecipients(NEW_CARD_TO) ?? choices,
-  );
+  const names = { defaults: recipientsDefault, participants, aliases };
+  // Anyone the board knows may be picked; only the defaults start picked.
+  const choices = recipientChoices(names, [], person);
+  // Kept with the title and details, so a kept card goes to whom was picked,
+  // each by the name it goes by now.
+  const [to, setToShown] = useState<string[]>(() => {
+    const kept = readKeptRecipients(NEW_CARD_TO);
+    return kept === null
+      ? defaultRecipients(names, person)
+      : [...new Set(kept.map((n) => currentName(n, names)))];
+  });
   const setTo = (names: string[]): void => {
     keepRecipients(NEW_CARD_TO, names);
     setToShown(names);
@@ -110,7 +127,9 @@ export function NewCardPanel({
 
   const sendable = title.trim() !== "" && column !== "" && !sending;
   const send = async (): Promise<void> => {
-    if (inFlight.current || !sendable || to.length === 0) return;
+    // An empty pick still sends: a typed @name may address it, and when
+    // nothing does the desktop says so, keeping what was typed.
+    if (inFlight.current || !sendable) return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);

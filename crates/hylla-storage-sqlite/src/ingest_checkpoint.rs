@@ -15,7 +15,7 @@ use hylla_storage::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior};
 
-use crate::apply::{prevalidate_apply_batch, write_prevalidated_batch};
+use crate::apply::{prevalidate_apply_batch_at, write_prevalidated_batch};
 use crate::conn::returned_rows;
 use crate::{
     SqliteError, SqliteStorage,
@@ -756,7 +756,7 @@ fn prevalidate_candidate_request(
             ));
         }
     }
-    prevalidate_apply_batch(&request.changes)
+    prevalidate_apply_batch_at(&request.changes, Some(request.candidate))
 }
 
 fn checkpoint_in_transaction(
@@ -2399,6 +2399,73 @@ mod tests {
                 .expect("checkpoint read")
                 .is_none()
         );
+    }
+
+    /// A re-ingest whose only change is a file that left the ingest writes no
+    /// row, yet must still close that file's rows and vectors at its own
+    /// candidate snapshot.
+    #[tokio::test]
+    async fn an_eviction_only_candidate_closes_the_file_at_its_candidate() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let mut prior = eligible_node("gone", c1);
+        prior.core.locator = Some(hylla_model::Locator {
+            file_path: "src/gone.rs".into(),
+            start_byte: 0,
+            end_byte: 1,
+            start_line: 1,
+            start_col: 0,
+            end_line: 1,
+            end_col: 1,
+            region_hash: hylla_model::HashHex::parse("1111111111111111").unwrap(),
+            file_raw_hash: hylla_model::HashHex::parse("2222222222222222").unwrap(),
+            file_norm_hash: hylla_model::HashHex::parse("3333333333333333").unwrap(),
+        });
+        let first = digest('a');
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![prior.clone()],
+                vec![embedding_write(&prior, vec![1.0, 0.0])],
+                first.clone(),
+                digest('b'),
+            ))
+            .await
+            .expect("apply c1");
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, first, vec![1]))
+            .await
+            .expect("publish c1");
+
+        let mut eviction = at_epoch(
+            candidate_request(
+                Some(c1),
+                c2,
+                Vec::new(),
+                Vec::new(),
+                digest('c'),
+                digest('d'),
+            ),
+            2,
+        );
+        eviction.changes.evict_file_paths.push("src/gone.rs".into());
+        storage
+            .apply_ingest_candidate(eviction)
+            .await
+            .expect("an eviction-only candidate applies");
+        for table in ["nodes", "node_embeddings"] {
+            assert_eq!(
+                node_windows(&storage, table, prior.core.id.as_str()).await,
+                vec![(c1.value(), Some(c2.value()))],
+                "{table}: closed at the candidate"
+            );
+        }
     }
 
     #[tokio::test]

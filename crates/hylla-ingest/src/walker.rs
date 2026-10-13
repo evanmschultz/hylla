@@ -181,9 +181,10 @@ pub fn walk_source(source: &SourceTree) -> Result<Walk, WalkError> {
 /// routed and in path order.
 ///
 /// A git source lists the declared head's tree: tracked files are the branch
-/// whatever `.gitignore` says, and untracked ones never appear. The same
-/// not-read, skip-list and call-ignore rules as [`walk_declared`] apply, so
-/// one tree yields one file set whether read from git or from disk.
+/// whatever `.gitignore` says, and untracked ones never appear. The branch's
+/// own committed `.ignore` files leave files out as they do on a directory
+/// walk, and the same not-read, skip-list and call-ignore rules as
+/// [`walk_declared`] apply.
 ///
 /// # Errors
 /// As [`walk_declared`] for a directory source; a git source cannot fail here.
@@ -207,7 +208,7 @@ pub fn walk_source_routed(
     ignore: &CallIgnore,
     plain_text: bool,
 ) -> Result<Walk, WalkError> {
-    let Some(tracked) = source.tracked_files() else {
+    let Some(tracked) = source.declared_files() else {
         return walk_dir(source.root(), skip, ignore, plain_text);
     };
     let mut found = Walk::default();
@@ -590,6 +591,59 @@ mod tests {
         // directory now that `.git` exists names nothing new.
         assert!(root.join(".git/HEAD").is_file());
         assert_eq!(walk(&root).expect("walk"), on_disk);
+    }
+
+    /// A branch honours its committed `.ignore` files exactly as a directory
+    /// walk of the same tree does, nested files and negations included, and
+    /// an uncommitted edit to one changes nothing the branch reads.
+    #[test]
+    fn a_branch_and_its_directory_honour_the_same_ignore_files() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        for (path, body) in [
+            (".ignore", "evidence/\n*.json\n"),
+            ("app/.ignore", "!keep.json\nlocal.rs\n"),
+            ("lib.rs", "fn f() {}\n"),
+            ("data.json", "{}\n"),
+            ("evidence/run.rs", "fn r() {}\n"),
+            ("evidence/raw/out.md", "# out\n"),
+            ("app/keep.json", "{}\n"),
+            ("app/drop.json", "{}\n"),
+            ("app/local.rs", "fn l() {}\n"),
+            ("app/main.rs", "fn m() {}\n"),
+            ("local.rs", "fn top() {}\n"),
+        ] {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().expect("parent")).expect("dir");
+            std::fs::write(full, body).expect("write");
+        }
+        let on_disk = walk(&root).expect("walk");
+        let kept: Vec<&str> = on_disk.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(kept, ["app/keep.json", "app/main.rs", "lib.rs", "local.rs"]);
+
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-f", "."]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "init",
+        ]);
+        // On disk only: the branch still holds the committed rules.
+        std::fs::write(root.join(".ignore"), "").expect("edit");
+        let source = SourceTree::open(&root, "main").expect("git source");
+        assert_eq!(walk_source(&source).expect("walk"), on_disk);
     }
 
     /// A surface file the call ignores is not read another way: it counts as

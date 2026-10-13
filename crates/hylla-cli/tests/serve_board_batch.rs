@@ -25,7 +25,6 @@ fn env() -> Env {
     std::fs::create_dir_all(dir.path().join(".git")).expect("a repository");
     let data_dir = dir.path().join("state");
     std::fs::create_dir_all(&data_dir).expect("data dir");
-    settings_rows::declare_embedding(&data_dir);
     Env {
         _dir: dir,
         data_dir,

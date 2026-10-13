@@ -11,6 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unfold } from "./cardOpening.test-support";
 import { replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 
@@ -122,6 +123,14 @@ describe("an open card", () => {
 
   it("has a details button on the card and on every entry, each named for what it is", () => {
     const card = panel();
+    // Answered, the question opens folded to its line (DL-613): its reply,
+    // and that reply's details, show once a person opens it.
+    expect(
+      within(card).queryByRole("button", {
+        name: "Details of reply by developer: Blue.",
+      }),
+    ).toBeNull();
+    unfold("question by orch", card);
     for (const name of [
       "Details of card by planner: Ship the board",
       "Details of comment by builder: Built it.",

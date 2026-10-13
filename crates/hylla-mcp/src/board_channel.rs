@@ -41,6 +41,8 @@ pub struct BoardChannel {
     poll_interval: Duration,
     author: Author,
     card: Option<String>,
+    /// This serve's hold on its name, kept for as long as the channel lives.
+    _claim: Option<Arc<hylla_settings::BoardNameClaim>>,
 }
 
 impl BoardChannel {
@@ -52,6 +54,16 @@ impl BoardChannel {
             poll_interval,
             author,
             card,
+            _claim: None,
+        }
+    }
+
+    /// The same channel, holding `claim` on its name until the serve ends.
+    #[must_use]
+    pub fn holding(self, claim: hylla_settings::BoardNameClaim) -> Self {
+        Self {
+            _claim: Some(Arc::new(claim)),
+            ..self
         }
     }
 
@@ -60,6 +72,12 @@ impl BoardChannel {
     #[must_use]
     pub fn author(&self) -> &Author {
         &self.author
+    }
+
+    /// The same channel, speaking for `author` instead.
+    #[must_use]
+    pub fn speaking_as(self, author: Author) -> Self {
+        Self { author, ..self }
     }
 
     /// The card key a pinned serve is held to.
@@ -90,6 +108,66 @@ impl BoardChannel {
         )
     }
 }
+
+/// The name a `--board-channel` session goes by, read before it serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardName {
+    /// The name the session speaks and is addressed as: the one given, or
+    /// the current name it is an alias of.
+    pub author: Author,
+    /// The older name the serve was started with, when it was an alias.
+    pub alias: Option<String>,
+}
+
+/// The name a session started as `name` goes by: an older name means the
+/// identity it is an alias of, so one session never answers to two
+/// identities. Writes nothing: [`bind_board_name`] records it once the
+/// session has started.
+///
+/// # Errors
+/// [`hylla_settings::SettingsError`] for a read failure or a name outside
+/// the board's character set.
+pub async fn board_name(
+    settings: &hylla_settings::SettingsDb,
+    name: &Author,
+) -> Result<BoardName, hylla_settings::SettingsError> {
+    let names = settings.board_names().await?;
+    let current = names.current(name.as_str()).to_owned();
+    let alias = (current != name.as_str()).then(|| name.as_str().to_owned());
+    if !hylla_config::is_board_name(&current) {
+        return Err(hylla_settings::SettingsError::InvalidBoardNames {
+            reason: format!(
+                "{current:?} holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
+            ),
+        });
+    }
+    let author =
+        Author::named(current).map_err(|e| hylla_settings::SettingsError::InvalidBoardNames {
+            reason: e.to_string(),
+        })?;
+    Ok(BoardName { author, alias })
+}
+
+/// Records that a session bound `name`, so anyone on the board can address
+/// it from then on (DL-619); a name bound before keeps its first id (DL-535
+/// item 1). Called once the client has asked to start, so a serve that never
+/// starts leaves no name behind.
+///
+/// # Errors
+/// [`hylla_settings::SettingsError`] for a refused name or a failed write.
+pub async fn bind_board_name(
+    settings: &hylla_settings::SettingsDb,
+    name: &Author,
+) -> Result<hylla_settings::BoardIdentity, hylla_settings::SettingsError> {
+    settings
+        .board_identity_bind(name.as_str(), &uuid::Uuid::now_v7().to_string())
+        .await
+}
+
+/// How often a running session marks its name as still connected. The
+/// picker's window is counted in whole days, so an hour is far finer than
+/// anything it decides, and a long-lived session never drops off the list.
+const STILL_CONNECTED_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// A board-channel failure. Every one ends the serve: a watcher that stopped
 /// quietly would leave the session waiting on items that never arrive.
@@ -201,17 +279,20 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
     Ok(None)
 }
 
-/// What one scan found waiting for the channel's author. Nothing on a card in
-/// a column that is the person's alone (`private`) goes out (DL-574 item 3),
-/// whoever it names, save the one line saying the card went in; that line
-/// shows the card by its key alone, since its title may have changed inside.
+/// What one scan found waiting for the channel's author, who goes by every
+/// name in `names`: its current name and each alias of it (DL-438 item 5).
+/// Nothing on a card in a column that is the person's alone (`private`) goes
+/// out (DL-574 item 3), whoever it names, save the one line saying the card
+/// went in; that line shows the card by its key alone, since its title may
+/// have changed inside.
 fn due_events(
     head: &WorkHead,
     channel: &BoardChannel,
+    names: &[String],
     sent: &HashSet<NodeId>,
     private: &BTreeSet<String>,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
-    let me = channel.author.as_str();
+    let me = |name: &str| names.iter().any(|n| n == name);
     let mut events = Vec::new();
     for kind in [
         WorkNodeKind::Card,
@@ -225,8 +306,8 @@ fn due_events(
             }
             let item = head.node(&id)?;
             // An entry that says it notifies no one is recorded, never sent.
-            if item.author.as_str() == me
-                || !item.to.iter().any(|to| to == me)
+            if me(item.author.as_str())
+                || !item.to.iter().any(|to| me(to))
                 || item.notify == Some(false)
             {
                 continue;
@@ -251,7 +332,7 @@ fn due_events(
                 continue;
             }
             let receipts = head.receipts_of(&id)?;
-            let mine = |stage| receipts.iter().any(|r| r.to == me && r.stage == stage);
+            let mine = |stage| receipts.iter().any(|r| me(&r.to) && r.stage == stage);
             if mine(ReceiptStage::Received) {
                 continue;
             }
@@ -390,6 +471,11 @@ pub(crate) struct Watcher {
     /// Items this serve handed over: within one session an item goes once.
     sent: HashSet<NodeId>,
     rows_read: usize,
+    /// When this session last marked its name as still connected.
+    marked: Option<tokio::time::Instant>,
+    /// The person's columns as the session's tool list last named them;
+    /// `None` before the first look.
+    columns: Option<Vec<hylla_settings::BoardColumnDecl>>,
 }
 
 impl Watcher {
@@ -406,7 +492,41 @@ impl Watcher {
             last: None,
             sent: HashSet::new(),
             rows_read: 0,
+            marked: None,
+            columns: None,
         }
+    }
+
+    /// Whether the person's columns changed since the last look. The first
+    /// look only notes them: the session read its tool list as it started.
+    /// A serve with no `settings.db` declares no columns, so none change.
+    pub(crate) async fn columns_changed(&mut self) -> Result<bool, BoardChannelError> {
+        let Some(settings) = &self.settings else {
+            return Ok(false);
+        };
+        let now = hylla_work::board_columns(settings).await?.list().to_vec();
+        let changed = self.columns.as_ref().is_some_and(|was| *was != now);
+        self.columns = Some(now);
+        Ok(changed)
+    }
+
+    /// Marks the channel's name as still connected when the last mark is
+    /// [`STILL_CONNECTED_EVERY`] old, so a session running for days stays in
+    /// the recipient picker. A card-pinned serve is no session to pick, and a
+    /// serve with no `settings.db` has nowhere to mark it.
+    pub(crate) async fn mark_connected(&mut self) -> Result<(), BoardChannelError> {
+        let (Some(settings), None) = (&self.settings, &self.channel.card) else {
+            return Ok(());
+        };
+        if self
+            .marked
+            .is_some_and(|at| at.elapsed() < STILL_CONNECTED_EVERY)
+        {
+            return Ok(());
+        }
+        bind_board_name(settings, &self.channel.author).await?;
+        self.marked = Some(tokio::time::Instant::now());
+        Ok(())
     }
 
     /// Rows the last board read returned; shown, never gated on.
@@ -423,13 +543,27 @@ impl Watcher {
             return Ok(Vec::new());
         }
         let head = self.work.head().await?;
-        let private = match &self.settings {
-            Some(db) => hylla_work::board_columns(db).await?.private(),
-            None => BTreeSet::new(),
+        let (private, names) = match &self.settings {
+            Some(db) => (
+                hylla_work::board_columns(db).await?.private(),
+                db.board_names()
+                    .await?
+                    .all_names_of(self.channel.author.as_str()),
+            ),
+            None => (
+                BTreeSet::new(),
+                vec![self.channel.author.as_str().to_owned()],
+            ),
         };
         self.last = Some(head.at());
         self.rows_read = head.rows_read();
-        Ok(due_events(&head, &self.channel, &self.sent, &private)?)
+        Ok(due_events(
+            &head,
+            &self.channel,
+            &names,
+            &self.sent,
+            &private,
+        )?)
     }
 
     /// Records that `event` was handed over, so this serve never sends it
@@ -447,9 +581,21 @@ impl Watcher {
 
     /// Polls until the client goes away. A closed transport is the client
     /// leaving, which ends the serve on its own; every other failure is loud.
+    ///
+    /// A change to the person's columns is sent as a changed tool list, never
+    /// as a message (DL-574 item 5): the tools that take a column name them.
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
+        self.columns_changed().await?;
         loop {
             tokio::time::sleep(self.channel.poll_interval).await;
+            self.mark_connected().await?;
+            if self.columns_changed().await? {
+                match peer.notify_tool_list_changed().await {
+                    Ok(()) => {}
+                    Err(ServiceError::TransportClosed) => return Ok(()),
+                    Err(other) => return Err(BoardChannelError::Send(other)),
+                }
+            }
             for event in self.poll().await? {
                 match peer.send_notification(event.notification()).await {
                     Ok(()) => self.delivered(&event).await?,
@@ -624,6 +770,45 @@ mod tests {
             take(&mut watcher).await.is_empty(),
             "never twice in one session"
         );
+    }
+
+    /// Old names are aliases of one identity: an item addressed to
+    /// `orchestrator` or `hylla-main` reaches the channel bound to `orch`,
+    /// one already received under an old name is not offered again, and
+    /// orch's own writes under an old name never come back to it.
+    #[tokio::test]
+    async fn an_item_addressed_to_an_alias_reaches_its_identity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .seed_default_board_aliases()
+            .await
+            .expect("aliases");
+        let on = card(&work, "c1", "developer", &["orch"]).await;
+        let old = comment(&work, &on, "old", "developer", &["orchestrator"]).await;
+        let older = comment(&work, &on, "older", "developer", &["hylla-main"]).await;
+        let done = comment(&work, &on, "done", "developer", &["orchestrator"]).await;
+        work.record_receipt(&done.id, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("received under the old name");
+        comment(&work, &on, "own", "orchestrator", &["orch"]).await;
+        comment(&work, &on, "planner", "developer", &["planner"]).await;
+
+        let channel = BoardChannel::new(Duration::from_millis(1), author("orch"), None);
+        let mut watcher = Watcher::start(channel, Arc::clone(&work), Some(settings));
+        let items: BTreeSet<String> = take(&mut watcher)
+            .await
+            .iter()
+            .map(|e| e.meta["item_id"].clone())
+            .collect();
+        let expected: BTreeSet<String> = [&on.id, &old.id, &older.id]
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(items, expected);
     }
 
     /// An answer goes to its asker by default, so it reaches the asker as an
@@ -936,6 +1121,68 @@ mod tests {
         assert_eq!(
             events[0].content,
             "developer changed o1 \"o1\":\nMoved from Ready to Drafts."
+        );
+    }
+
+    /// A running session marks its name as connected when it starts and
+    /// again once the mark is old, never on every poll; a pinned serve marks
+    /// nothing.
+    #[tokio::test]
+    async fn a_running_session_marks_its_name_as_still_connected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .setting_set(
+                "board.identity.orch",
+                &serde_json::json!({"uuid": "u-orch", "bound_at": "2026-01-01T00:00:00Z"}),
+            )
+            .await
+            .expect("an old bind");
+        let seen = |db: hylla_settings::SettingsDb| async move {
+            db.board_identity("orch")
+                .await
+                .expect("read")
+                .expect("bound")
+                .last_seen
+        };
+        let channel = BoardChannel::new(Duration::from_millis(1), author("orch"), None);
+        let mut watcher = Watcher::start(channel, Arc::clone(&work), Some(settings.clone()));
+        watcher.mark_connected().await.expect("mark");
+        let marked = seen(settings.clone()).await;
+        assert!(marked.as_str() > "2026-01-01T00:00:00Z", "{marked}");
+        settings
+            .setting_set(
+                "board.identity.orch",
+                &serde_json::json!({"uuid": "u-orch", "bound_at": "2026-01-01T00:00:00Z",
+                                    "last_seen": "2026-01-02T00:00:00Z"}),
+            )
+            .await
+            .expect("reset");
+        watcher.mark_connected().await.expect("mark again");
+        assert_eq!(
+            seen(settings.clone()).await,
+            "2026-01-02T00:00:00Z",
+            "no second mark within the hour"
+        );
+        watcher.marked = watcher
+            .marked
+            .and_then(|at| at.checked_sub(STILL_CONNECTED_EVERY));
+        watcher.mark_connected().await.expect("mark when old");
+        assert!(seen(settings.clone()).await.as_str() > "2026-01-02T00:00:00Z");
+
+        let pinned = BoardChannel::new(
+            Duration::from_millis(1),
+            author("builder"),
+            Some("c1".to_owned()),
+        );
+        let mut watcher = Watcher::start(pinned, Arc::clone(&work), Some(settings.clone()));
+        watcher.mark_connected().await.expect("pinned");
+        assert_eq!(
+            settings.board_identity("builder").await.expect("read"),
+            None
         );
     }
 

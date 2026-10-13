@@ -45,7 +45,6 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = Utf8PathBuf::from_path_buf(dir.path().join("state")).expect("utf8 data dir");
         std::fs::create_dir_all(&data_dir).expect("data dir");
-        settings_rows::declare_embedding(data_dir.as_std_path());
         settings_rows::settings_set(
             data_dir.as_std_path(),
             "notify",

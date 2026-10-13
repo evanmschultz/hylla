@@ -28,8 +28,10 @@ export const BOARD_SORTS = [
 export type BoardSort = (typeof BOARD_SORTS)[number];
 
 /**
- * The board's own order is the default: the desktop keeps each card's place
- * in its column, so a card the person dragged shows where they put it.
+ * The board's own order is the default: the latest activity on top, and a
+ * card the person dragged where they put it until its next activity
+ * (DL-616 item 1, DL-619 item 2). The order is the desktop's, so every
+ * screen shows the same one.
  */
 export const DEFAULT_SORT: BoardSort = "board";
 

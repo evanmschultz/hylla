@@ -1,14 +1,13 @@
 import {
-  expect,
-  test,
   type APIRequestContext,
+  expect,
   type Locator,
   type Page,
+  test,
 } from "@playwright/test";
-
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
-import { CODE_DECLARATION, makeStandaloneRepo } from "./standalone-repo";
+import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE3 — artifact pane, vs the LIVE devserver (never a fixture/binding-less
@@ -73,19 +72,12 @@ async function provisionScopeArtifact(
   request: APIRequestContext,
 ): Promise<number> {
   scopeRepo.change();
-  const res = await request.post(`http://${BACKEND}/ingest`, {
-    data: {
-      ...CODE_DECLARATION,
-      repo: SCOPE_REPO,
-      artifact: SCOPE_ARTIFACT,
-      version: uniqueVersion(),
-    },
+  const report = await ingestStandalone(request, {
+    repo: SCOPE_REPO,
+    artifact: SCOPE_ARTIFACT,
+    version: uniqueVersion(),
   });
-  expect(
-    res.ok(),
-    `scope-artifact ingest failed: ${res.status()} ${await res.text()}`,
-  ).toBe(true);
-  return ((await res.json()) as { nodes_written: number }).nodes_written;
+  return report.nodes_written;
 }
 
 /** Installs a CORS passthrough for the devserver — real request, +ACAO header. */

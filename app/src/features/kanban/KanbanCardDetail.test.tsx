@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
 import { wordsOf } from "./CardText.test-support";
 import { pickCardAction } from "./cardActions.test-support";
+import { unfold } from "./cardOpening.test-support";
 import {
   type AnswerDesk,
   type DeleteDesk,
@@ -492,6 +493,8 @@ describe("KanbanCardDetail", () => {
     const done = within(questions).getByRole("listitem", {
       name: "which branch?",
     });
+    // Answered, it opens folded to its line (DL-613).
+    unfold("question by planner", done);
     expect(
       within(within(done).getByRole("list", { name: "Replies" })).getByText(
         "main",
@@ -2352,9 +2355,14 @@ describe("card text as Markdown (DL-464)", () => {
     "Show outcome by runtime as",
   ];
 
-  /** Opens the card's Details and its question's full text, folded at first. */
+  /**
+   * Opens what the card opens folded (DL-613): its Details, its answered
+   * question and that question's full text, and its outcome.
+   */
   function unfoldAll(): void {
-    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    unfold("details");
+    unfold("question by orchestrator");
+    unfold("outcome");
     fireEvent.click(
       screen.getByRole("button", { name: /^Show full question/ }),
     );

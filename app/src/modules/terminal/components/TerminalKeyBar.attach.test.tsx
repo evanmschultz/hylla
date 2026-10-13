@@ -10,7 +10,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 /** Imported once the IPC mock stands: the terminal modules listen at import. */
 const bar = () => import("./TerminalKeyBar");
@@ -34,6 +42,47 @@ const hosts: HTMLElement[] = [];
 const SAVED = "/work/project/.hylla/attachments/shot (2).png";
 /** `SAVED` as a dropped file's path is typed: shell-quoted, then a space. */
 const TYPED = "/work/project/.hylla/attachments/shot\\ \\(2\\).png ";
+
+/**
+ * The desktop's answers. Installed before the terminal modules first load,
+ * since they listen at import, and again before each test.
+ */
+function standInDesktop(): void {
+  mockIPC((cmd, args) => {
+    asked.push({ cmd, args });
+    if (cmd.startsWith("plugin:event|")) return null;
+    if (cmd === "hylla_attachment_place") {
+      return {
+        project: "/work/project",
+        in_repo: true,
+        folder: "/work/project/.hylla/attachments",
+        chosen: false,
+        choose_in: "/work/project/.hylla/attachments",
+      };
+    }
+    if (cmd === "hylla_attachment_save") return saveAnswer();
+    if (cmd === "desktop_platform") return "macos";
+    if (cmd === "pty_write") writes.push(decoder.decode(args as Uint8Array));
+    if (cmd === "pty_open") {
+      if (ptyOpenFails)
+        throw new Error("No such file or directory (os error 2)");
+      return 41;
+    }
+    if (cmd === "pty_cwd") return "/work/project/tools";
+    return null;
+  });
+  mockWindows("main");
+}
+
+// The first load of xterm and the session modules takes seconds on a busy
+// machine: paid here, under a hook's own allowance, rather than inside the
+// first test's.
+beforeAll(async () => {
+  standInDesktop();
+  await bar();
+  await session();
+  clearMocks();
+}, 60_000);
 
 beforeEach(() => {
   Object.defineProperty(document, "fonts", {
@@ -71,30 +120,7 @@ beforeEach(() => {
       media_type: "image/png",
     },
   });
-  mockIPC((cmd, args) => {
-    asked.push({ cmd, args });
-    if (cmd.startsWith("plugin:event|")) return null;
-    if (cmd === "hylla_attachment_place") {
-      return {
-        project: "/work/project",
-        in_repo: true,
-        folder: "/work/project/.hylla/attachments",
-        chosen: false,
-        choose_in: "/work/project/.hylla/attachments",
-      };
-    }
-    if (cmd === "hylla_attachment_save") return saveAnswer();
-    if (cmd === "desktop_platform") return "macos";
-    if (cmd === "pty_write") writes.push(decoder.decode(args as Uint8Array));
-    if (cmd === "pty_open") {
-      if (ptyOpenFails)
-        throw new Error("No such file or directory (os error 2)");
-      return 41;
-    }
-    if (cmd === "pty_cwd") return "/work/project/tools";
-    return null;
-  });
-  mockWindows("main");
+  standInDesktop();
 });
 
 afterEach(async () => {

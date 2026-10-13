@@ -342,26 +342,43 @@ function insideRoot(variable: string, dir: string, root: string): string {
   return dir;
 }
 
+/** The variable a machine declares its build scratch root in (`reap.py`). */
+const SCRATCH_ROOT_VAR = "CASCADE_SCRATCH_ROOT";
+
 /**
- * The target dir every cargo child of this run builds into, ALWAYS under the
- * declared scratch root: cargo's own default is `<checkout>/target`, outside
- * every sweep's reach. A worktree gets its own dir, since sharing the
- * primary's blocks on its build lock for a whole cold build; the primary uses
- * the gate's standing dir. The global package-cache lock is NOT removed by
- * this and is why the config prebuilds before any server waits.
+ * The target dir every cargo child of this run builds into.
+ *
+ * Where a machine declares a scratch root, ALWAYS under it: cargo's own
+ * default is `<checkout>/target`, outside every sweep's reach there. A
+ * worktree gets its own dir, since sharing the primary's blocks on its build
+ * lock for a whole cold build; the primary uses the gate's standing dir. A
+ * declared root that does not resolve fails loud.
+ *
+ * Where none is declared, the machine is a contributor's own to manage: the
+ * run builds where cargo would, or where they pointed it.
+ *
+ * The global package-cache lock is NOT removed by this and is why the config
+ * prebuilds before any server waits.
+ *
+ * @returns `undefined` when cargo's own default stands
  */
 export function cargoTargetDir(
   checkout: Checkout,
   env: Record<string, string | undefined>,
   scratchRoot: () => string,
-): string {
-  const root = scratchRoot();
+): string | undefined {
   const explicit = (env.CARGO_TARGET_DIR ?? "").trim();
+  const gate = (env.GATE_TARGET ?? "").trim();
+  if ((env[SCRATCH_ROOT_VAR] ?? "").trim() === "") {
+    if (explicit !== "") return explicit;
+    if (checkout.kind === "primary" && gate !== "") return gate;
+    return undefined;
+  }
+  const root = scratchRoot();
   if (explicit !== "") return insideRoot("CARGO_TARGET_DIR", explicit, root);
   if (checkout.kind === "worktree") {
     return path.join(root, `hylla-gate-lane-${checkout.lane}`);
   }
-  const gate = (env.GATE_TARGET ?? "").trim();
   if (gate !== "") return insideRoot("GATE_TARGET", gate, root);
   return path.join(root, STANDING_GATE_DIR);
 }
@@ -377,8 +394,8 @@ export function scratchRootFromReap(toplevel: string): string {
   } catch (cause) {
     const stderr = (cause as { stderr?: string }).stderr?.trim() ?? "";
     throw new Error(
-      `the e2e run's cargo builds must land under the declared scratch root, but ${tool} root failed: ${stderr}\n` +
-        `Declare the scratch root (CASCADE_SCRATCH_ROOT); cargo's default <checkout>/target is never used.`,
+      `${SCRATCH_ROOT_VAR} is declared, so the e2e run's cargo builds must land under it, but ${tool} root failed: ${stderr}\n` +
+        `Fix the declared root, or unset ${SCRATCH_ROOT_VAR} to build where cargo would.`,
       { cause },
     );
   }

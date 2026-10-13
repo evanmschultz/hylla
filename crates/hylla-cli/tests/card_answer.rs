@@ -403,7 +403,7 @@ async fn card_answer_goes_to_exactly_the_names_picked() {
         ),
         (
             names(&["stranger"]),
-            "stranger cannot get this. Pick from the list.",
+            "No one here is called stranger. Pick from the list.",
         ),
     ] {
         let err = runner

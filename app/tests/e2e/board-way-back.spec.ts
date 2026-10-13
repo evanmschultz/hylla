@@ -177,6 +177,7 @@ test("a card bar holds one ⋯ at the right, narrow or wide (DL-610 item 1)", as
     "Move left",
     "Move right",
     "Move to…",
+    "Pin",
     "Archive…",
     "Delete…",
   ]);

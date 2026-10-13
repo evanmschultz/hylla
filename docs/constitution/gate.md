@@ -334,8 +334,9 @@ from every crate it depends on, so the gate itself covers this.
 dependencies runs that crate's clippy and suite, and one reaching hylla-fe-api runs `e2e`.
 
 **`step e2e` SUPPLIES ITS OWN BACKEND — NOT ITS OWN CORPUS.** `test:e2e` type-checks the e2e project
-and then runs `playwright test`, and
-`playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
+and then runs `playwright test` and a second, quiet run, `playwright test -c
+playwright.quiet.config.ts`: board-poll needs a board no other spec writes, so it gets its own
+devserver; both runs always run and either failing fails the tier. `playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
 devserver on `:4952`, and Vite on `:1420` — so the tier RUNS with no operator setup
 (`app/playwright.config.ts`, `webServer`). **What it seeds is the committed standalone crate
 `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main` (`--seed-fixture`, no `--db`), plus the concept
@@ -444,7 +445,8 @@ in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regenerat
 `cargo xtask ci-job frontend-static` and each vitest project by its own binary, so tsc, biome, the
 licence lists and vitest reach `GATE_RESULT`. Its
 other FE step is `step e2e env -C app CARGO_TARGET_DIR="$GATE_TARGET" pnpm test:e2e`, which is
-`tsc --noEmit -p tsconfig.e2e.json && playwright test`. **Do not read a green `frontend-static` as
+`tsc --noEmit -p tsconfig.e2e.json` followed by the main run and the quiet run
+(`playwright.quiet.config.ts`). **Do not read a green `frontend-static` as
 "the frontend lints clean"** — see (1) and (2) above.
 
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read

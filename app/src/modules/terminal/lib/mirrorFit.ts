@@ -21,7 +21,7 @@ import {
 } from "@/modules/settings/store";
 import type { Terminal } from "@xterm/xterm";
 import { type RefObject, useEffect, useRef } from "react";
-import { drawnCell, glyphSize } from "./cellSize";
+import { drawnCell, glyphSize, resyncScrollArea } from "./cellSize";
 import { keysSheetOpen } from "./keysSlot";
 import { clampZoom, REFIT_MIN, trackPinch } from "./pinchGesture";
 import { getLiveSlotForLeaf } from "./rendererPool";
@@ -391,6 +391,9 @@ export function useMirrorFit(
       );
       if (term.options.fontSize !== size) {
         term.options.fontSize = size;
+        // The grid kept its rows, so xterm sees no resize to re-place its
+        // history's scroll offset by.
+        resyncScrollArea(term);
         // Drawn at the reader's font for the first time: the recount above
         // waits for the next frame's cell, so it must have one.
         if (size === font && !measuredAtReader) schedule();

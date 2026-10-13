@@ -963,6 +963,20 @@ pub struct KanbanBoard {
     /// declared, so the person picks every recipient.
     #[serde(default)]
     pub recipients_default: Vec<String>,
+    /// Everyone the person may pick on any card, each by the one name it
+    /// currently goes by: every session connected within the declared
+    /// `board.sessions` window, the person, and the declared defaults. A
+    /// card's writers are pickable on that card too.
+    #[serde(default)]
+    pub participants: Vec<String>,
+    /// The sessions among [`Self::participants`], each by its bound name:
+    /// the ones the person may remove from the board.
+    #[serde(default)]
+    pub sessions: Vec<String>,
+    /// Older names, each mapped to the current name it means: shown as that
+    /// name, and an item addressed to it reaches that session.
+    #[serde(default)]
+    pub aliases: std::collections::BTreeMap<String, String>,
     /// Cards off the board, the most recently archived first: the Archived
     /// lane, last on the board, each with Restore.
     #[serde(default)]
@@ -1134,9 +1148,10 @@ pub struct KanbanColumn {
     /// One of the board's colours; `None` for none.
     #[serde(default)]
     pub colour: Option<String>,
-    /// Its cards' ids in "Your order", top first: pinned cards, then new
-    /// arrivals newest first, then the cards in the order the person put
-    /// them. Empty for a column holding no card.
+    /// Its cards' ids in "Your order", top first: pinned cards, the latest
+    /// activity first; then every card with activity since the person last
+    /// ordered the column, the latest first; then the cards in the order the
+    /// person put them. Empty for a column holding no card.
     #[serde(default)]
     pub order: Vec<String>,
 }
@@ -1486,6 +1501,15 @@ pub enum BoardColumnRequest {
 pub struct ArchivedLaneRequest {
     /// `true` shows it.
     pub shown: bool,
+}
+
+/// The person takes a session off the board; the answer names the session
+/// removed, by its bound name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSessionRemoveRequest {
+    /// The session's name, or an older name of it.
+    pub name: String,
 }
 
 /// One change the person makes to the board's colours, card kinds or entry

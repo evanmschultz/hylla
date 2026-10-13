@@ -234,6 +234,39 @@ describe("moving cards on the board", () => {
     );
   });
 
+  // Found by the entropy pass on the real app: Restore pressed twice sent two
+  // restores, and the second was refused as "another writer restored it
+  // first", under the title "Card not moved".
+  it("Restore pressed twice restores once", async () => {
+    page();
+    const lane = await screen.findByRole("region", { name: "Archived" });
+    const restore = within(lane).getByRole("button", {
+      name: "Restore Card z",
+    });
+    fireEvent.click(restore);
+    fireEvent.click(restore);
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-notice").textContent).toBe(
+        "Restored “Card z”.",
+      ),
+    );
+    expect(calls("hylla_card_restore")).toHaveLength(1);
+    expect(screen.queryByTestId("kanban-move-error")).toBeNull();
+  });
+
+  it("a refused restore says it was not restored, as an error", async () => {
+    refuse = 'another writer restored it first, so card "z" was not changed';
+    page();
+    const lane = await screen.findByRole("region", { name: "Archived" });
+    fireEvent.click(
+      within(lane).getByRole("button", { name: "Restore Card z" }),
+    );
+    const alert = await screen.findByTestId("kanban-move-error");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Card not restored");
+    expect(alert.textContent).not.toContain("Card not moved");
+  });
+
   it("a Columns button in the header says how many are hidden and opens the list", async () => {
     page();
     const button = await screen.findByRole("button", {
@@ -303,6 +336,41 @@ describe("moving cards on the board", () => {
     expect(
       within(lane).getByRole("button", { name: "Restore Card z" }),
     ).toBeTruthy();
+  });
+
+  // An empty board says what to do, not that no workflow has run.
+  it("an empty board says it has no cards and how to make one", async () => {
+    board.free_cards = [];
+    board.archived_cards = [];
+    board.archived_lane_shown = false;
+    page();
+    const empty = await screen.findByTestId("kanban-empty");
+    expect(empty.textContent).toBe("No cards yet.Make one with New card.");
+    expect(screen.getByRole("button", { name: "New card" })).toBeTruthy();
+    expect(screen.queryByText("No workflow runs yet.")).toBeNull();
+  });
+
+  it("a board with cards and no run says only that no run has started", async () => {
+    page();
+    const said = await screen.findByTestId("kanban-empty");
+    expect(said.textContent).toBe("No workflow runs yet.");
+    expect(screen.queryByText("No cards yet.")).toBeNull();
+  });
+
+  // A pin keeps a card at the top and nowhere else (DL-619 item 3), so a
+  // move of a pinned card says where it will be.
+  it("moving a pinned card says it stays at the top", async () => {
+    board.free_cards = board.free_cards.map((c) =>
+      c.id === ID("b") ? { ...c, pinned: true } : c,
+    );
+    page();
+    const b = await screen.findByRole("button", { name: /^Open Card b/ });
+    fireEvent.keyDown(b, { key: "ArrowRight", altKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-notice").textContent).toBe(
+        "Moved “Card b” to Done. It is pinned, so it stays at the top.",
+      ),
+    );
   });
 
   // WCAG 2.4.7, the ring itself, is judged in a real engine by real keys:

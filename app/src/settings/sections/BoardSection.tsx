@@ -2,6 +2,7 @@ import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { SectionHeader } from "../components/SectionHeader";
 import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
 import { BoardSearchSetting } from "./BoardSearchSetting";
+import { BoardSessionsSetting } from "./BoardSessionsSetting";
 import { GroupLabel, OwnSizeSetting } from "./fontRows";
 
 /** The board's text size beside the board's other settings (DL-608 item 1). */
@@ -21,6 +22,7 @@ export function BoardSection() {
           <GroupLabel>Cards</GroupLabel>
           <AttachmentLimitSetting />
           <BoardSearchSetting />
+          <BoardSessionsSetting />
         </div>
       )}
     </div>

@@ -294,10 +294,20 @@ describe.skipIf(WEBDRIVER === undefined)(
           detail,
         ),
       ).toBe(0);
-      await press(
-        "the Details arrow",
-        `${detail} button[aria-label="Show details"]`,
+      // Opened here unless the card opened on them: a card opens on its
+      // last comment, or its Details with none in the read it opened on
+      // (DL-613), and this one's comment was written while it was open.
+      const details = await wd.until("the Details arrow", () =>
+        wd.run<string | null>(
+          `return document.querySelector(arguments[0] + ' button[aria-label$=" details"]')?.getAttribute("aria-expanded") ?? null;`,
+          detail,
+        ),
       );
+      if (details === "false")
+        await press(
+          "the Details arrow",
+          `${detail} button[aria-label="Show details"]`,
+        );
       await wd.until("the card's Details, shown", async () =>
         (await wd.run<boolean>(
           `const t = [...document.querySelectorAll(arguments[0] + " [data-fold-body]")]

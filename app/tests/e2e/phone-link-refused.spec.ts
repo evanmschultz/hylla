@@ -13,8 +13,10 @@ import { installTauriStub } from "./tauri-stub";
  * refused only once every declared redial was refused too.
  *
  * The phone's native link answers from a fixture shaped like
- * `mobile/src-tauri`'s refusal; the schedule is the one the phone ships
- * (`mobile/src-tauri/defaults/phone-link.json`). A link that comes back live
+ * `mobile/src-tauri`'s refusal; the number of redials is the one the phone
+ * ships (`mobile/src-tauri/defaults/phone-link.json`), on waits made small:
+ * the shipped waits add up to minutes, and their sum is `reconnect.test.ts`'s
+ * to hold. A link that comes back live
  * needs the native link and is proven in `PhoneDesktop.test.tsx`; this proves
  * the page in a real engine keeps dialling and what it shows meanwhile.
  */
@@ -28,6 +30,17 @@ const SHIPPED = JSON.parse(
     "utf8",
   ),
 ) as Record<string, number>;
+
+/**
+ * The shipped schedule with each wait cut to 100 ms. Long enough that the
+ * redialling state stays on screen for seconds across the shipped count, short
+ * enough that every redial is spent well inside the test's bound.
+ */
+const SCHEDULE: Record<string, number> = {
+  ...SHIPPED,
+  "link.retry_first_ms": 100,
+  "link.retry_max_ms": 100,
+};
 
 /**
  * The first dial and one per declared redial, plus the one React's StrictMode
@@ -71,7 +84,8 @@ async function openPhone(
     },
     phone_lock_state: { locked: false, enabled: false },
   });
-  // The phone's own store holds the shipped schedule, and every dial fails.
+  // The phone's own store holds the shipped count on short waits, and every
+  // dial fails.
   await page.addInitScript(
     ({ shipped, refused, unreachable, mode, last }) => {
       const w = window as unknown as {
@@ -98,7 +112,7 @@ async function openPhone(
       };
     },
     {
-      shipped: SHIPPED,
+      shipped: SCHEDULE,
       refused: REFUSED,
       unreachable: UNREACHABLE,
       mode: refusedAt,
@@ -142,8 +156,8 @@ test("a refused dial is redialled by itself, and named only once the declared re
   await expect(band.getByRole("button", { name: "Try again" })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("refused-375x667.png") });
 
-  // Nothing redials on its own after that.
-  await page.waitForTimeout(SHIPPED["link.retry_max_ms"] * 2);
+  // Nothing redials on its own after that: 20 of the longest waits pass.
+  await page.waitForTimeout(SCHEDULE["link.retry_max_ms"] * 20);
   expect(await dials()).toBe(DIALS);
 
   // The tap is the person asking.

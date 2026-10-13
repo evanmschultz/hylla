@@ -334,6 +334,261 @@ pub fn spawn_recording_echo_embeddings_server(
     (format!("http://{addr}"), seen)
 }
 
+/// One request to a [`spawn_embeddings_server`] endpoint, decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingsCall {
+    /// 1-based count of requests on the route, this one included.
+    pub call: usize,
+    /// The `model` the request named.
+    pub model: String,
+    /// The `input` texts, in order.
+    pub inputs: Vec<String>,
+}
+
+/// How a [`spawn_embeddings_server`] endpoint answers one request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EmbeddingsReply {
+    /// One vector per input, in order.
+    Vectors(Vec<Vec<f32>>),
+    /// A non-2xx status with this JSON body, as a provider refuses.
+    Status(u16, String),
+}
+
+/// A MULTI-connection `POST /v1/embeddings` endpoint that answers each request
+/// with `answer`, recording every decoded request. Returns its `http://addr`
+/// base URL and the log, newest last.
+///
+/// A PROVIDER DOUBLE at the wire: the caller's own client builds the request
+/// and parses the reply, so everything Hylla does is exercised; only the
+/// provider is stood in for. Its vectors are never evidence of a real model's
+/// behaviour.
+///
+/// Off-route requests get 404 and undecodable bodies 400, uncounted.
+///
+/// `std::net` only — deliberately no mock-HTTP crate anywhere in the tree.
+pub fn spawn_embeddings_server<F>(answer: F) -> (String, Arc<Mutex<Vec<EmbeddingsCall>>>)
+where
+    F: Fn(&EmbeddingsCall) -> EmbeddingsReply + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+
+    std::thread::spawn(move || {
+        let mut calls = 0_usize;
+        while let Ok((mut stream, _)) = listener.accept() {
+            let (request_line, _headers, request) = read_request(&stream);
+            let mut target = request_line.split_whitespace();
+            let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
+            let decoded = serde_json::from_slice::<serde_json::Value>(&request)
+                .ok()
+                .and_then(|v| {
+                    let inputs: Option<Vec<String>> = match &v["input"] {
+                        serde_json::Value::Array(items) => items
+                            .iter()
+                            .map(|t| t.as_str().map(str::to_owned))
+                            .collect(),
+                        serde_json::Value::String(s) => Some(vec![s.clone()]),
+                        _ => None,
+                    };
+                    Some((v["model"].as_str().unwrap_or_default().to_owned(), inputs?))
+                });
+            let (status, body) = match (on_route, decoded) {
+                (false, _) => (
+                    404,
+                    r#"{"error":{"message":"fixture serves POST /v1/embeddings only"}}"#.to_owned(),
+                ),
+                (true, None) => (
+                    400,
+                    r#"{"error":{"message":"request carried no decodable `input`"}}"#.to_owned(),
+                ),
+                (true, Some((model, inputs))) => {
+                    calls += 1;
+                    let call = EmbeddingsCall {
+                        call: calls,
+                        model,
+                        inputs,
+                    };
+                    let reply = answer(&call);
+                    // Logged BEFORE the reply, so a caller whose call returned
+                    // can read its own entry without racing this thread.
+                    if let Ok(mut entries) = log.lock() {
+                        entries.push(call);
+                    }
+                    match reply {
+                        EmbeddingsReply::Vectors(vectors) => {
+                            let data: Vec<serde_json::Value> = vectors
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, embedding)| {
+                                    serde_json::json!({
+                                        "object": "embedding",
+                                        "index": index,
+                                        "embedding": embedding,
+                                    })
+                                })
+                                .collect();
+                            (
+                                200,
+                                serde_json::json!({ "object": "list", "data": data }).to_string(),
+                            )
+                        }
+                        EmbeddingsReply::Status(status, body) => (status, body),
+                    }
+                }
+            };
+            let header = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                reason = reason_phrase(status),
+                len = body.len(),
+            );
+            // Best-effort write on a detached background thread — a client that
+            // already hung up leaves nowhere to surface a write failure.
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    });
+
+    (format!("http://{addr}"), seen)
+}
+
+/// A running [`spawn_bag_of_words_embeddings_server`]: its base URL and what it
+/// has served so far.
+#[derive(Debug)]
+pub struct BagOfWordsServer {
+    /// `http://addr`, to declare as the provider's `base_url` plus `/v1`.
+    pub base_url: String,
+    /// Requests accepted on the embeddings route, failed ones included.
+    pub calls: AtomicUsize,
+    /// Texts answered with a vector.
+    pub embedded: AtomicUsize,
+    /// Requests refused as too long because a text carried the marker.
+    pub refused_sends: AtomicUsize,
+}
+
+/// The vector the bag-of-words server answers `text` with: each word adds one
+/// to a slot chosen by its hash, so two texts sharing words point the same
+/// way. Public so a test can compute the vector a text will get.
+#[must_use]
+pub fn bag_of_words_vector(text: &str, dim: usize) -> Vec<f32> {
+    let mut v = vec![0.0_f32; dim];
+    for word in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        let slot = word
+            .to_lowercase()
+            .bytes()
+            .fold(7_u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+        v[slot as usize % dim] += 1.0;
+    }
+    v
+}
+
+/// The body an OpenAI-compatible provider answers an over-long input with,
+/// as OpenAI words it.
+pub const CONTEXT_LENGTH_EXCEEDED: &str = r#"{"error":{"message":"This model's maximum context length is 8192 tokens, however you requested 10247 tokens (10247 in your prompt). Please reduce the length of your input.","type":"invalid_request_error","param":null,"code":"context_length_exceeded"}}"#;
+
+/// A MULTI-connection `POST /v1/embeddings` endpoint that answers each text
+/// with [`bag_of_words_vector`], so a consumer's ranking can be exercised
+/// through its real HTTP client.
+///
+/// A PROVIDER DOUBLE at the wire, unlike the byte-replay fixtures above: it
+/// branches on content. Its vectors stand in for a model's meaning only in a
+/// test that asserts on word overlap; they are never evidence of a real
+/// model's behaviour.
+///
+/// From request `fail_from_call` (1-based) on, every request is answered 503.
+/// A request carrying `refuse_marker` in any text is answered 400
+/// `context_length_exceeded`, the way a provider refuses what a local token
+/// count let through.
+///
+/// `std::net` only — deliberately no mock-HTTP crate anywhere in the tree.
+pub fn spawn_bag_of_words_embeddings_server(
+    dim: usize,
+    fail_from_call: Option<usize>,
+    refuse_marker: &'static str,
+) -> Arc<BagOfWordsServer> {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let server = Arc::new(BagOfWordsServer {
+        base_url: format!("http://{addr}"),
+        calls: AtomicUsize::new(0),
+        embedded: AtomicUsize::new(0),
+        refused_sends: AtomicUsize::new(0),
+    });
+    let counters = Arc::clone(&server);
+
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let (request_line, _headers, request) = read_request(&stream);
+            let mut target = request_line.split_whitespace();
+            let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
+            let texts: Option<Vec<String>> = serde_json::from_slice::<serde_json::Value>(&request)
+                .ok()
+                .and_then(|v| match &v["input"] {
+                    serde_json::Value::Array(items) => items
+                        .iter()
+                        .map(|t| t.as_str().map(str::to_owned))
+                        .collect(),
+                    serde_json::Value::String(s) => Some(vec![s.clone()]),
+                    _ => None,
+                });
+            let (status, body) = match (on_route, texts) {
+                (false, _) => (
+                    404,
+                    r#"{"error":{"message":"fixture serves POST /v1/embeddings only"}}"#.to_owned(),
+                ),
+                (true, None) => (
+                    400,
+                    r#"{"error":{"message":"request carried no decodable `input`"}}"#.to_owned(),
+                ),
+                (true, Some(texts)) => {
+                    let call = counters.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if fail_from_call.is_some_and(|from| call >= from) {
+                        (
+                            503,
+                            r#"{"error":{"message":"fixture provider is down"}}"#.to_owned(),
+                        )
+                    } else if texts.iter().any(|t| t.contains(refuse_marker)) {
+                        counters.refused_sends.fetch_add(1, Ordering::SeqCst);
+                        (400, CONTEXT_LENGTH_EXCEEDED.to_owned())
+                    } else {
+                        counters.embedded.fetch_add(texts.len(), Ordering::SeqCst);
+                        let data: Vec<serde_json::Value> = texts
+                            .iter()
+                            .enumerate()
+                            .map(|(index, text)| {
+                                serde_json::json!({
+                                    "object": "embedding",
+                                    "index": index,
+                                    "embedding": bag_of_words_vector(text, dim),
+                                })
+                            })
+                            .collect();
+                        (
+                            200,
+                            serde_json::json!({ "object": "list", "data": data }).to_string(),
+                        )
+                    }
+                }
+            };
+            let header = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                reason = reason_phrase(status),
+                len = body.len(),
+            );
+            // Best-effort write on a detached background thread — a client that
+            // already hung up leaves nowhere to surface a write failure.
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    });
+
+    server
+}
+
 fn write_echo_reply(stream: &mut TcpStream, request_line: &str, request: &[u8], dim: usize) {
     let mut target = request_line.split_whitespace();
     let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
@@ -384,9 +639,12 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
+    use std::sync::atomic::Ordering;
+
     use super::{
-        spawn_echo_embeddings_server, spawn_fixture_server, spawn_recording_fixture_server,
-        spawn_repeating_fixture_server,
+        EmbeddingsReply, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
+        spawn_echo_embeddings_server, spawn_embeddings_server, spawn_fixture_server,
+        spawn_recording_fixture_server, spawn_repeating_fixture_server,
     };
 
     /// Real captured Ollama `/v1/embeddings` body — the SAME artifact
@@ -626,5 +884,68 @@ mod tests {
         let (status_line, _, _) = split_response(&raw);
 
         assert_eq!(status_line, "HTTP/1.1 400 ERROR");
+    }
+
+    /// The answering endpoint replies with what the caller's function returns
+    /// for each decoded request, and logs the call number, model and inputs.
+    #[test]
+    fn the_answering_endpoint_replies_per_request_and_logs_each_call() {
+        let (base_url, seen) = spawn_embeddings_server(|call| {
+            if call.call == 2 {
+                EmbeddingsReply::Status(503, r#"{"error":{"message":"down"}}"#.to_owned())
+            } else {
+                EmbeddingsReply::Vectors(
+                    call.inputs
+                        .iter()
+                        .map(|t| vec![f32::from(u8::try_from(t.len()).expect("short")), 0.0])
+                        .collect(),
+                )
+            }
+        });
+        let raw = post_embeddings(&base_url, TWO_INPUT_PAYLOAD);
+        let (status_line, _, body) = split_response(&raw);
+        assert_eq!(status_line, "HTTP/1.1 200 OK");
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(parsed["data"][0]["embedding"][0], 11.0);
+        assert_eq!(parsed["data"][1]["embedding"][0], 13.0);
+        let (down, _, _) = split_response(&post_embeddings(&base_url, TWO_INPUT_PAYLOAD));
+        assert_eq!(down, "HTTP/1.1 503 ERROR");
+        let log = seen.lock().expect("log").clone();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].call, 1);
+        assert_eq!(log[0].model, "qwen3-embedding:8b");
+        assert_eq!(log[0].inputs, vec!["hello world", "second string"]);
+        assert_eq!(log[1].call, 2);
+    }
+
+    /// Texts sharing words get vectors pointing the same way; the marker is
+    /// refused as too long; from the declared call on, every request fails.
+    #[test]
+    fn the_bag_of_words_endpoint_follows_words_refuses_the_marker_and_fails_on_cue() {
+        let server = spawn_bag_of_words_embeddings_server(16, Some(3), "refuseme");
+        let ok = echo_data(&server.base_url, 2);
+        assert_eq!(ok.len(), 2);
+        assert_eq!(
+            ok[0]["embedding"],
+            serde_json::json!(bag_of_words_vector("input 0", 16))
+        );
+        assert_eq!(server.embedded.load(Ordering::SeqCst), 2);
+        let (refused, _, body) = split_response(&post_embeddings(
+            &server.base_url,
+            br#"{"model":"any","input":["fine","refuseme please"]}"#,
+        ));
+        assert_eq!(refused, "HTTP/1.1 400 ERROR");
+        assert!(String::from_utf8_lossy(&body).contains("context_length_exceeded"));
+        assert_eq!(server.refused_sends.load(Ordering::SeqCst), 1);
+        let (down, _, _) = split_response(&post_embeddings(&server.base_url, TWO_INPUT_PAYLOAD));
+        assert_eq!(down, "HTTP/1.1 503 ERROR");
+        assert_eq!(server.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            bag_of_words_vector("Heron heron", 16),
+            bag_of_words_vector("heron", 16)
+                .iter()
+                .map(|c| c * 2.0)
+                .collect::<Vec<_>>()
+        );
     }
 }

@@ -183,7 +183,9 @@ impl LockDeclaration {
 /// Entries to write so an empty store carries the shipped default. A store holding ANY lock key
 /// is the user's declaration and gets nothing, so a partial one fails loud instead of being
 /// completed behind the user's back.
-pub fn seed(get: impl Fn(&str) -> Option<Value>) -> Vec<(&'static str, Value)> {
+pub fn seed(
+    get: impl Fn(&str) -> Option<Value>,
+) -> Result<Vec<(&'static str, Value)>, crate::declaration::ShippedDeclarationError> {
     crate::declaration::seed(&KEYS, SHIPPED_DEFAULT, get)
 }
 
@@ -520,13 +522,16 @@ mod tests {
         // An empty store is seeded with the shipped default; a partial one is left to fail loud.
         let empty = HashMap::<String, Value>::new();
         let seeded: HashMap<String, Value> = seed(|k| empty.get(k).cloned())
+            .expect("the shipped default seeds")
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v))
             .collect();
         assert_eq!(seeded, base);
         let mut partial = HashMap::new();
         partial.insert(KEY_ENABLED.to_owned(), json!(false));
-        assert!(seed(|k| partial.get(k).cloned()).is_empty());
+        assert!(seed(|k| partial.get(k).cloned())
+            .expect("the shipped default seeds")
+            .is_empty());
         assert!(lock_from(&partial).is_locked());
     }
 

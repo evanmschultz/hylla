@@ -870,8 +870,10 @@ export interface KanbanColumn {
   /** One of the board's colours; `null` for none. */
   colour?: string | null;
   /**
-   * Its cards' ids in "Your order", top first: pinned cards, then new
-   * arrivals newest first, then the cards in the order the person put them.
+   * Its cards' ids in "Your order", top first: pinned cards, the latest
+   * activity first; then every card with activity since the person last
+   * ordered the column, the latest first; then the cards in the order the
+   * person put them.
    */
   order?: string[];
 }
@@ -1225,6 +1227,22 @@ export interface KanbanBoard {
    * sends none.
    */
   recipients_default?: string[];
+  /**
+   * Everyone the person may pick on any card, each by its current name:
+   * every session connected within the declared window, the person and the
+   * defaults. Absent from a desktop that sends none.
+   */
+  participants?: string[];
+  /**
+   * The sessions among `participants`, each of which the person may take
+   * off the list. Absent from a desktop that sends none.
+   */
+  sessions?: string[];
+  /**
+   * Older names, each mapped to the current name it means. Absent from a
+   * desktop that sends none.
+   */
+  aliases?: Record<string, string>;
   /** Cards off the board, the most recently archived first: the Archived lane. */
   archived_cards?: KanbanFreeCard[];
   /** Whether the person shows the Archived lane; it ships hidden. */

@@ -198,6 +198,10 @@ pub(crate) enum IngestToolError {
          resolved its data dir. Nothing was ingested."
     )]
     BlobRootUndeclared,
+    /// Mode `embeddings` reached a server that cannot embed. Raised before any
+    /// read, so the corpus is untouched; mode `structural` still serves.
+    #[error(transparent)]
+    EmbeddingUnavailable(#[from] crate::EmbeddingUnavailable),
 }
 
 /// Why the per-language unit declaration could not be handed to ingest.
@@ -450,6 +454,9 @@ impl From<IngestToolError> for rmcp::ErrorData {
             },
             _ => None,
         };
+        if let IngestToolError::EmbeddingUnavailable(unavailable) = &err {
+            return unavailable.error_data();
+        }
         let message = err.to_string();
         // The mode refusal is caller-resolvable state for the same reason a
         // wedged checkpoint is: the message carries the exact declaration that
@@ -1736,7 +1743,7 @@ impl HyllaServer {
         // structural write. Clone shares the declared embedder's `Arc`.
         let content_embedding = match params.mode {
             IngestMode::Full => return Err(IngestToolError::EnrichmentUnavailable),
-            IngestMode::Embeddings => Some(self.content_embedding.clone()),
+            IngestMode::Embeddings => Some(self.content_embedding()?.clone()),
             IngestMode::Structural => None,
         };
         // The per-ingest half of DL-319, rebound on the SAME cap-checking
@@ -2375,7 +2382,9 @@ mod tests {
             ScopeBinding::unrestricted(),
             storage.clone(),
             wal,
-            crate::testing::splitting_content_embedding_runtime(max_input_tokens),
+            Ok(crate::testing::splitting_content_embedding_runtime(
+                max_input_tokens,
+            )),
         )
         .with_eligibility(crate::testing::eligibility_policy())
         .with_pairing_units(crate::testing::pairing_units())

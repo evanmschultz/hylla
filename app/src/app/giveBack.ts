@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef } from "react";
-import type { PanelImperativeHandle } from "react-resizable-panels";
+import type { PanelImperativeHandle, PanelSize } from "react-resizable-panels";
 
 /** One panel the row may give back. */
 export interface Wanted {
@@ -75,8 +75,120 @@ export function planGiveBack(
   });
 }
 
+/** A sidebar as a window too narrow for it is judged. */
+export interface Foldable {
+  /** The least it can be dragged to before it folds, px. */
+  minPx: number;
+  /** What it keeps folded, px: a clickable edge, or nothing. */
+  collapsedPx: number;
+  collapsed: boolean;
+}
+
+/**
+ * Which open sidebars a window too narrow for them folds, in screen order,
+ * until those left open at their least, with the share the rest of the row
+ * keeps, fit. Decided from the row and the declared least widths, never from
+ * a width drawn mid-change. Where they cannot all fit, the layout draws every
+ * one under its least, too narrow to use, rather than fold one. The fold is
+ * the window's, never the person's: given back with room (`planGiveBack`).
+ *
+ * @param restShare the least share of the row the other panels keep, 0..1
+ * @returns the indices to fold
+ */
+export function planWindowFolds(
+  rowPx: number,
+  panels: readonly Foldable[],
+  restShare: number,
+): number[] {
+  if (!(rowPx > 0)) return [];
+  let need = panels.reduce(
+    (sum, p) => sum + (p.collapsed ? p.collapsedPx : p.minPx),
+    0,
+  );
+  const folds: number[] = [];
+  for (const [i, p] of panels.entries()) {
+    if (need + rowPx * restShare <= rowPx) break;
+    if (p.collapsed) continue;
+    folds.push(i);
+    need -= p.minPx - p.collapsedPx;
+  }
+  return folds;
+}
+
+/** One sidebar as `foldLayout` lays the row out. */
+export interface FoldTarget extends Foldable {
+  id: string;
+  /** This one folds. */
+  fold: boolean;
+}
+
+/**
+ * The whole row with the sidebars `planWindowFolds` chose folded, every other
+ * open sidebar at least at its least width, and the rest to `restId`. Asked
+ * of the layout as one complete row: a sidebar the window has already
+ * squeezed under its least leaves the row's shares invalid, and the layout
+ * refuses a fold asked of one panel from there.
+ *
+ * @param layout the row now, panel id to percent
+ */
+export function foldLayout(
+  layout: Readonly<Record<string, number>>,
+  rowPx: number,
+  sidebars: readonly FoldTarget[],
+  restId: string,
+): Record<string, number> {
+  const next: Record<string, number> = { ...layout };
+  const pct = (px: number) => (px / rowPx) * 100;
+  let taken = 0;
+  for (const s of sidebars) {
+    const now = layout[s.id] ?? 0;
+    next[s.id] =
+      s.fold || s.collapsed ? pct(s.collapsedPx) : Math.max(now, pct(s.minPx));
+    taken += next[s.id];
+  }
+  for (const id of Object.keys(next))
+    if (id !== restId && !sidebars.some((s) => s.id === id)) taken += next[id];
+  next[restId] = 100 - taken;
+  return next;
+}
+
+/**
+ * The row the panels share, px: the sum of the panels' drawn widths, as the
+ * layout counts it. A press moves width between panels, never the sum.
+ */
+function groupPx(group: HTMLElement | null): number {
+  if (group === null) return 0;
+  let px = 0;
+  for (const child of group.children)
+    if (child instanceof HTMLElement && child.hasAttribute("data-panel"))
+      px += child.offsetWidth;
+  return px;
+}
+
+/**
+ * The size the person just set a panel to, from the layout's own share of
+ * the row: a panel's drawn width lags a press of a key, so the last press
+ * would be saved one step behind. The row itself does not change under the
+ * person's hand.
+ *
+ * @param layout the layout the group reported, panel id to percent
+ * @param group the group's element, whose panels make the row
+ */
+export function sizeSetByPerson(
+  layout: Readonly<Record<string, number>>,
+  group: HTMLElement | null,
+  id: string,
+  panel: PanelImperativeHandle,
+): PanelSize {
+  const rowPx = groupPx(group);
+  const share = layout[id];
+  return rowPx > 0 && typeof share === "number"
+    ? { asPercentage: share, inPixels: (share / 100) * rowPx }
+    : panel.getSize();
+}
+
 /** The row's width, from any panel the layout has sized. */
-function rowOf(panels: readonly PanelImperativeHandle[]): number {
+export function rowOf(panels: readonly PanelImperativeHandle[]): number {
   for (const p of panels) {
     const { inPixels, asPercentage } = p.getSize();
     if (asPercentage > 0) return (inPixels * 100) / asPercentage;

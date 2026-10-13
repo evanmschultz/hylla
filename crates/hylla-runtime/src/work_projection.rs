@@ -133,7 +133,7 @@ pub struct WorkProjection {
 
 impl WorkProjection {
     /// A projection of `run_id` into `work`, reading the vocabulary from `settings` and writing
-    /// every row as `author`.
+    /// every row as `author`, under the id `settings` keeps for that name.
     pub fn new(
         work: WorkGraph,
         settings: SettingsDb,
@@ -141,7 +141,7 @@ impl WorkProjection {
         run_id: impl Into<String>,
     ) -> Self {
         Self {
-            work,
+            work: work.with_author_ids(settings.clone()),
             settings,
             author,
             run_id: run_id.into(),

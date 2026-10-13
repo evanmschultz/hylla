@@ -373,14 +373,15 @@ language-server-assisted ingest is still being built.)
   `embeddings`, `structural`) and an optional `blob_root`. It has no dirty-tree or git-history
   option.
 
-**What gets included.** The walker honours `.gitignore`, `.ignore` and your global git excludes,
-then skips a built-in list: lockfiles (`Cargo.lock`, `package-lock.json`, `yarn.lock`,
+**What gets included.** A branch ingest reads the branch's committed files, whatever `.gitignore`
+says, less what the branch's own committed `.ignore` files leave out. A directory ingest honours
+`.gitignore`, `.ignore` and your global git excludes. Both then skip a built-in list: lockfiles (`Cargo.lock`, `package-lock.json`, `yarn.lock`,
 `pnpm-lock.yaml`, `go.sum`, `poetry.lock`), `.DS_Store`, `Thumbs.db`; the directories
 `node_modules`, `vendor`, `target`, `dist`, `build`, `.git`, `.cache`, `__pycache__`,
 `graphify-out`, `.hylla`; and binary, archive and image extensions. The lockfile surface records
 `Cargo.lock`, `package-lock.json` and `pnpm-lock.yaml` as lockfile nodes, but only `Cargo.lock` and
 `package-lock.json` have dependency parsers today; `yarn.lock`, `go.sum` and `poetry.lock` are not
-read. To exclude more today, use `.ignore`; a Hylla-specific include/exclude setting
+read. To exclude more today, commit a `.ignore`; a Hylla-specific include/exclude setting
 is planned for after MVP.
 
 **Documents.** Code and Markdown are parsed from source. PDF loading keeps the original bytes, a PNG

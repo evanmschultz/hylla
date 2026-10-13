@@ -197,6 +197,7 @@ function nothingDeclared(): Record<string, Answer> {
     "plugin:os|platform": () => "macos",
     hylla_attachment_limits_get: () => null,
     hylla_board_search_settings_get: () => null,
+    hylla_board_sessions_get: () => null,
     "plugin:webview|set_webview_zoom": () => null,
     // No font installed: the lookup refuses as `fonts.rs` does.
     installed_font_family: ({ name }) => {

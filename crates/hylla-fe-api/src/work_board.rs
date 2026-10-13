@@ -1006,6 +1006,7 @@ pub async fn kanban_board(
 ) -> Result<KanbanBoard, KanbanBoardError> {
     let mut columns = declared_columns(settings).await?;
     let recipients_default = default_recipients(settings).await?;
+    let people = board_people(settings).await?;
     let looks = board_looks(settings).await?;
     let view = BoardView::read(work).await?;
     for column in &mut columns {
@@ -1048,6 +1049,9 @@ pub async fn kanban_board(
         free_cards,
         person: person.map(|p| p.as_str().to_owned()),
         recipients_default,
+        participants: people.participants,
+        sessions: people.sessions,
+        aliases: people.aliases,
         archived_cards,
         archived_lane_shown: looks.archived_lane_shown,
         card_kinds: looks.card_kinds,
@@ -1094,6 +1098,51 @@ pub(crate) async fn board_looks(settings: &SettingsDb) -> Result<BoardLooks, Kan
             .into_iter()
             .map(|c| c.name)
             .collect(),
+    })
+}
+
+/// Who the board knows, as the screen's pickers read it.
+pub(crate) struct BoardPeople {
+    /// Every session connected within the declared window, the person and
+    /// the declared defaults, each once by its current name, in that order.
+    pub(crate) participants: Vec<String>,
+    /// The sessions among them, each of which the person may remove.
+    pub(crate) sessions: Vec<String>,
+    /// Each older name and the current name it means.
+    pub(crate) aliases: BTreeMap<String, String>,
+}
+
+/// The names the pickers offer and the aliases that lead to them. A session
+/// is offered while it connected within `board.sessions`' window; one older
+/// than that is still accepted when typed as `@name`, as
+/// [`crate::card_write::addressed`] does.
+///
+/// # Errors
+/// A malformed `board.recipients`, `board.aliases`, `board.sessions` or
+/// identity row; no `board.sessions` row while a session is on the board,
+/// as [`SettingsDb::board_sessions_shown`] refuses; or a settings read
+/// failure.
+pub(crate) async fn board_people(settings: &SettingsDb) -> Result<BoardPeople, KanbanBoardError> {
+    let names = settings.board_names().await?;
+    let sessions: Vec<String> = settings
+        .board_sessions_shown()
+        .await?
+        .into_iter()
+        .map(|i| i.name)
+        .collect();
+    let mut participants: Vec<String> = Vec::new();
+    let others = std::iter::once(hylla_work::DEVELOPER.to_owned())
+        .chain(default_recipients(settings).await?);
+    for name in sessions.iter().cloned().chain(others) {
+        let current = names.current(&name).to_owned();
+        if !participants.contains(&current) {
+            participants.push(current);
+        }
+    }
+    Ok(BoardPeople {
+        participants,
+        sessions,
+        aliases: names.aliases().clone(),
     })
 }
 
@@ -1250,14 +1299,23 @@ pub async fn kanban_board_mark(
     // declarations too, so a change to them must move the mark as a column
     // change does.
     let recipients = default_recipients(settings).await?;
+    let people = board_people(settings).await?;
+    let aliases: Vec<String> = people
+        .aliases
+        .iter()
+        .flat_map(|(alias, to)| [alias.clone(), to.clone()])
+        .collect();
     let looks = board_looks(settings).await?;
     let written = work.high_water().await?;
     Ok(KanbanBoardMark {
         mark: format!(
-            "{}:{:016x}:{:016x}:{:016x}",
+            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}",
             write_number(written),
             columns_fingerprint(&columns),
             names_fingerprint(&recipients),
+            names_fingerprint(&people.participants),
+            names_fingerprint(&people.sessions),
+            names_fingerprint(&aliases),
             looks_fingerprint(&looks)
         ),
     })
@@ -1519,6 +1577,33 @@ pub enum CardChangeError {
     /// surfaces never ask for one; only an agent's change does.
     #[error(transparent)]
     NotApproved(Box<hylla_work::BoardControlError>),
+    /// The session asked to be taken off the board is connected now. Taken
+    /// off, its next sign of life would put it back under a new id, so one
+    /// session would write under two. Said short, as the person reads it
+    /// under the list; who holds the name rides in `holder`.
+    #[error("{name} is connected now, so it stays on the list. Close that session first.")]
+    SessionConnected {
+        /// The session's name.
+        name: String,
+        /// Who holds its name, when it said.
+        holder: Option<hylla_settings::BoardNameHolder>,
+    },
+    /// No session on the board goes by the name, as when a list read before
+    /// it was taken off offers it again.
+    #[error("No session called {name} is on the list now. It may have been taken off already.")]
+    NoSuchSession {
+        /// The name as given.
+        name: String,
+    },
+    /// Whether the session is connected could not be told.
+    #[error("could not tell whether {name} is connected: {source}")]
+    SessionUnknown {
+        /// The session's name.
+        name: String,
+        /// Why.
+        #[source]
+        source: hylla_settings::BoardNameClaimError,
+    },
 }
 
 impl CardChangeError {
@@ -1742,6 +1827,192 @@ mod tests {
             body: body.to_owned(),
             to: Vec::new(),
         }
+    }
+
+    /// Everyone the person may address is on the board read, each once by
+    /// its current name: every bound session, then the person, then the
+    /// declared defaults; an older name shows only as an alias. A session
+    /// binding moves the change marker, so an open screen offers it at once.
+    #[tokio::test]
+    async fn the_board_offers_every_bound_session_once_and_a_bind_moves_the_mark() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_board_aliases()
+            .await
+            .expect("aliases");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["hylla-main".to_owned()],
+            })
+            .await
+            .expect("defaults");
+        let work = work().await;
+        settings
+            .board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
+        // With a session on the board and no window declared, the read
+        // refuses, naming the row, rather than guess whom to list.
+        let undeclared = kanban_board(&work, &settings, None)
+            .await
+            .expect_err("no window");
+        assert!(
+            undeclared.to_string().contains("board.sessions"),
+            "{undeclared}"
+        );
+        settings
+            .seed_default_board_sessions()
+            .await
+            .expect("window");
+        let before = kanban_board_mark(&work, &settings).await.expect("mark");
+        settings
+            .board_identity_bind("planner", "u-planner")
+            .await
+            .expect("bind");
+        let after = kanban_board_mark(&work, &settings).await.expect("mark");
+        assert_ne!(before, after, "a new session must move the mark");
+
+        let board = kanban_board(&work, &settings, None).await.expect("board");
+        assert_eq!(board.participants, ["orch", "planner", "developer"]);
+        assert_eq!(
+            board.aliases.get("hylla-main").map(String::as_str),
+            Some("orch")
+        );
+        assert_eq!(
+            super::legacy::kanban_board(&work, &settings, None)
+                .await
+                .expect("legacy board")
+                .participants,
+            board.participants
+        );
+    }
+
+    /// The picker offers only sessions connected within the declared window
+    /// (DL-619 follow-up, card 28e9f4e5 item 1), and each one offered may be
+    /// removed: it leaves the read and the mark moves. An older session is
+    /// still a default when declared one, and still reachable by `@name`;
+    /// removing a name nobody has is refused and changes nothing.
+    #[tokio::test]
+    async fn the_picker_offers_recent_sessions_and_each_can_be_removed() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_board_aliases()
+            .await
+            .expect("aliases");
+        settings
+            .seed_default_board_sessions()
+            .await
+            .expect("window");
+        let work = work().await;
+        for name in ["orch", "planner", "valv"] {
+            settings
+                .board_identity_bind(name, &format!("u-{name}"))
+                .await
+                .expect("bind");
+        }
+        let long_ago = "2026-01-01T00:00:00Z";
+        for name in ["planner", "valv"] {
+            settings
+                .setting_set(
+                    &format!("{}{name}", hylla_settings::BOARD_IDENTITY_KEY_PREFIX),
+                    &serde_json::json!({"uuid": format!("u-{name}"), "bound_at": long_ago,
+                                        "last_seen": long_ago}),
+                )
+                .await
+                .expect("an old session");
+        }
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["valv".to_owned()],
+            })
+            .await
+            .expect("defaults");
+
+        let board = kanban_board(&work, &settings, None).await.expect("board");
+        assert_eq!(board.sessions, ["orch"], "only the recent session");
+        assert_eq!(board.participants, ["orch", "developer", "valv"]);
+
+        settings
+            .board_sessions_set(&hylla_settings::BoardSessions { shown_days: 3650 })
+            .await
+            .expect("a wider window");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
+        assert_eq!(
+            board.sessions,
+            ["orch", "planner", "valv"],
+            "the user's window"
+        );
+        settings
+            .board_sessions_set(&hylla_settings::BoardSessions { shown_days: 7 })
+            .await
+            .expect("back");
+
+        // A connected session stays: taken off, its next sign of life would
+        // bring it back under a new id. Refused by its older name too, and
+        // nothing changes.
+        let sessions = tempfile::tempdir().expect("sessions dir");
+        let live = hylla_settings::claim_board_name(sessions.path(), "orch").expect("live");
+        let before = kanban_board_mark(&work, &settings).await.expect("mark");
+        let remove = |name: &str| {
+            crate::board_control::board_session_remove(
+                &settings,
+                sessions.path(),
+                crate::dto::BoardSessionRemoveRequest {
+                    name: name.to_owned(),
+                },
+            )
+        };
+        let connected = remove("hylla-main").await.expect_err("connected");
+        assert!(
+            matches!(
+                &connected,
+                crate::work_board::CardChangeError::SessionConnected { name, holder: Some(h) }
+                    if name == "orch" && h.pid == std::process::id()
+            ),
+            "{connected:?}"
+        );
+        assert!(
+            connected.to_string().contains("Close that session first"),
+            "{connected}"
+        );
+        assert_eq!(
+            kanban_board_mark(&work, &settings).await.expect("mark"),
+            before,
+            "a refused removal changes nothing"
+        );
+        drop(live);
+        let removed = remove("hylla-main")
+            .await
+            .expect("remove through an older name once it has ended");
+        assert_eq!(removed.name, "orch");
+        assert_ne!(
+            kanban_board_mark(&work, &settings).await.expect("mark"),
+            before,
+            "a removal must move the mark"
+        );
+        let board = kanban_board(&work, &settings, None).await.expect("board");
+        assert!(board.sessions.is_empty(), "{:?}", board.sessions);
+        assert_eq!(board.participants, ["developer", "valv"]);
+        assert_eq!(
+            super::legacy::kanban_board(&work, &settings, None)
+                .await
+                .expect("legacy board")
+                .sessions,
+            board.sessions
+        );
+
+        let refused = remove("orch").await.expect_err("already gone");
+        assert!(
+            matches!(
+                refused,
+                crate::work_board::CardChangeError::NoSuchSession { .. }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "No session called orch is on the list now. It may have been taken off already."
+        );
     }
 
     /// A column's declared label reaches the DTO beside its id, and a column

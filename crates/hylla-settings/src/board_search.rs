@@ -169,17 +169,16 @@ impl SettingsDb {
     /// needs it refuses rather than defaults.
     ///
     /// # Errors
-    /// [`SettingsError::CorruptRow`] for a row that does not parse or validate;
-    /// driver failures otherwise.
+    /// [`SettingsError::UnreadableBoardSearch`] for a row that does not parse
+    /// or validate; driver failures otherwise.
     pub async fn board_search(&self) -> Result<Option<BoardSearchSettings>, SettingsError> {
         let Some(entry) = self.setting_get(BOARD_SEARCH_KEY).await? else {
             return Ok(None);
         };
-        let corrupt =
-            |e: String| SettingsError::CorruptRow(format!("settings `{BOARD_SEARCH_KEY}`: {e}"));
+        let unreadable = |e: String| SettingsError::UnreadableBoardSearch { reason: e };
         let parsed: BoardSearchSettings =
-            serde_json::from_value(entry.value).map_err(|e| corrupt(e.to_string()))?;
-        parsed.validate().map_err(|e| corrupt(e.to_string()))?;
+            serde_json::from_value(entry.value).map_err(|e| unreadable(e.to_string()))?;
+        parsed.validate().map_err(|e| unreadable(e.to_string()))?;
         Ok(Some(parsed))
     }
 
@@ -301,7 +300,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stored_row_that_does_not_validate_is_corrupt_never_defaulted() {
+    async fn a_stored_row_that_does_not_validate_is_unreadable_never_defaulted() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.setting_set(
             BOARD_SEARCH_KEY,
@@ -311,7 +310,7 @@ mod tests {
         .expect("write");
         assert!(matches!(
             db.board_search().await,
-            Err(SettingsError::CorruptRow(_))
+            Err(SettingsError::UnreadableBoardSearch { .. })
         ));
         // A model named but no threshold for it is as unusable.
         db.setting_set(
@@ -322,7 +321,7 @@ mod tests {
         .expect("write");
         assert!(matches!(
             db.board_search().await,
-            Err(SettingsError::CorruptRow(_))
+            Err(SettingsError::UnreadableBoardSearch { .. })
         ));
         for (keyword, vector) in [(0.0, 0.0), (1.5, 1.0), (1.0, -0.1)] {
             db.setting_set(
@@ -332,7 +331,10 @@ mod tests {
             .await
             .expect("write");
             assert!(
-                matches!(db.board_search().await, Err(SettingsError::CorruptRow(_))),
+                matches!(
+                    db.board_search().await,
+                    Err(SettingsError::UnreadableBoardSearch { .. })
+                ),
                 "{keyword} {vector}"
             );
         }

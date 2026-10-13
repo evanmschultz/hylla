@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
 import { CLOSE } from "@/lib/remote/frames";
 import {
@@ -377,6 +379,46 @@ describe("the phone reconnects by itself", () => {
     expect(again).not.toBe(null);
     fireEvent.click(again as HTMLElement);
     await live();
+    expect(screen.queryByRole("alert")).toBe(null);
+  });
+
+  /**
+   * The shipped count, on waits made small so it runs in real time. Ten
+   * redials is a count a desktop restart outlasted on a real phone: past it,
+   * the desktop came back and the phone sat on "Can't reach the desktop".
+   */
+  it("a desktop away for longer than ten redials is relinked with no tap when it comes back", async () => {
+    const shippedAttempts = JSON.parse(
+      readFileSync(
+        path.resolve(
+          __dirname,
+          "../../../mobile/src-tauri/defaults/phone-link.json",
+        ),
+        "utf8",
+      ),
+    )[RETRY_KEYS.attempts];
+    boot(
+      stored({
+        [RETRY_KEYS.firstMs]: 2,
+        [RETRY_KEYS.maxMs]: 2,
+        [RETRY_KEYS.attempts]: shippedAttempts,
+      }),
+    );
+    await live();
+    desktop.link.unreachable = true;
+
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+
+    // The first dial, then eleven redials: one past the count it outlasted.
+    await waitFor(() => expect(desktop.dials).toBeGreaterThanOrEqual(12), {
+      timeout: 3_000,
+    });
+    desktop.link.unreachable = false;
+
+    await live();
+    expect(button(/try again/i)).toBe(null);
     expect(screen.queryByRole("alert")).toBe(null);
   });
 

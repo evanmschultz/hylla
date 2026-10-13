@@ -19,6 +19,7 @@ use std::io;
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
+use crate::committed_ignore::CommittedIgnore;
 use crate::git::{self, GitError};
 
 /// Failures opening a [`SourceTree`] or comparing it with the checkout.
@@ -75,6 +76,17 @@ pub enum SourceError {
         /// The head commit.
         commit: String,
         /// The gix cause.
+        detail: String,
+    },
+    /// A committed `.ignore` file cannot be applied, so what the ingest reads
+    /// would not be what the artifact declares.
+    #[error("`{path}` in `{branch}` cannot be applied: {detail}")]
+    IgnoreFile {
+        /// The declared branch.
+        branch: String,
+        /// The root-relative path of the `.ignore` file.
+        path: Utf8PathBuf,
+        /// What is wrong with it.
         detail: String,
     },
     /// A checkout of the declared head could not be written.
@@ -197,6 +209,9 @@ pub struct GitSource {
     /// Blobs committed executable; a materialized checkout keeps the bit, since
     /// a build a server runs may execute them.
     executables: BTreeSet<Utf8PathBuf>,
+    /// Blobs the branch's own `.ignore` files leave out of the ingest. They
+    /// stay in the checkout copy, since a server's build may still need them.
+    ignored: BTreeSet<Utf8PathBuf>,
 }
 
 impl std::fmt::Debug for GitSource {
@@ -297,6 +312,16 @@ impl SourceTree {
             }
             target.insert(path, blob.take_data());
         }
+        let rules = CommittedIgnore::from_tree(&files).map_err(|e| SourceError::IgnoreFile {
+            branch: branch.to_owned(),
+            path: e.path,
+            detail: e.detail,
+        })?;
+        let ignored = files
+            .keys()
+            .filter(|path| rules.ignores(path))
+            .cloned()
+            .collect();
 
         Ok(Self::Git(GitSource {
             root: root.to_owned(),
@@ -305,6 +330,7 @@ impl SourceTree {
             files,
             links,
             executables,
+            ignored,
         }))
     }
 
@@ -332,6 +358,23 @@ impl SourceTree {
     pub fn tracked_files(&self) -> Option<impl Iterator<Item = &Utf8Path>> {
         match self {
             Self::Git(git) => Some(git.files.keys().map(Utf8PathBuf::as_path)),
+            Self::Dir(_) => None,
+        }
+    }
+
+    /// [`Self::tracked_files`] less what the tree's own committed `.ignore`
+    /// files leave out, as a directory walk of the same tree leaves it out.
+    /// The structural walk reads these; the build surfaces, which read past
+    /// every ignore file on disk too, read [`Self::tracked_files`].
+    #[must_use]
+    pub fn declared_files(&self) -> Option<impl Iterator<Item = &Utf8Path>> {
+        match self {
+            Self::Git(git) => Some(
+                git.files
+                    .keys()
+                    .filter(|path| !git.ignored.contains(*path))
+                    .map(Utf8PathBuf::as_path),
+            ),
             Self::Dir(_) => None,
         }
     }

@@ -49,7 +49,7 @@ function dock(id: string, content: ReactNode): DockedSidebar {
     id,
     panelRef: { current: null },
     defaultSize: "240px",
-    minSize: "160px",
+    minPx: 160,
     maxSize: "480px",
     collapsedSize: 0,
     onResize: () => {},

@@ -329,6 +329,35 @@ pub enum SettingsError {
         reason: String,
     },
 
+    /// An alias or a session name that would leave one name meaning two
+    /// sessions, or a name a reader could not tell apart from another.
+    #[error("board names refused: {reason}")]
+    InvalidBoardNames {
+        /// What is wrong, naming the refused name.
+        reason: String,
+    },
+
+    /// A recipient-picker window that would list no session, not even one
+    /// connected now.
+    #[error("how long sessions are listed refused: {reason}")]
+    InvalidBoardSessions {
+        /// What is wrong.
+        reason: &'static str,
+    },
+
+    /// A row a read needs is absent, so the read refuses rather than guess
+    /// what the user meant.
+    #[error(
+        "settings `{key}` is not declared, so {what}; restore the shipped one with \
+         `hylla settings reset {key}`, or set it in Settings"
+    )]
+    Undeclared {
+        /// The absent row.
+        key: &'static str,
+        /// What cannot be decided without it.
+        what: &'static str,
+    },
+
     /// A `trust_acquire_first_write` CAS could not claim the root for the
     /// requesting artifact (F2 refcounted reserve). `bound = Some(other)` = the
     /// root is TRUSTED but already pinned to a DIFFERENT artifact (a genuine
@@ -669,6 +698,17 @@ pub enum SettingsError {
         reason: &'static str,
     },
 
+    /// The stored board search setting cannot be read as one, such as a row
+    /// an older build or a hand edit wrote. Searches that need it refuse
+    /// naming the row until it is declared again.
+    #[error(
+        "settings.db row `board.search` is not a readable board search setting: {reason}; declare it again"
+    )]
+    UnreadableBoardSearch {
+        /// Why it cannot be read.
+        reason: String,
+    },
+
     /// A board declaration refused before anything was written: a blank or
     /// padded name, a colour the board does not offer, a name already taken,
     /// or a column order that is not every column once.
@@ -751,6 +791,8 @@ impl SettingsError {
             | Self::TrustPathTooBroad { .. }
             | Self::InvalidAttachmentFolder { .. }
             | Self::InvalidBoardRecipients { .. }
+            | Self::InvalidBoardNames { .. }
+            | Self::InvalidBoardSessions { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }
@@ -767,6 +809,9 @@ impl SettingsError {
             | Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }
             | Self::CorruptRow(_)
+            // A STORED row, refused on read: no write of the caller's caused it.
+            | Self::UnreadableBoardSearch { .. }
+            | Self::Undeclared { .. }
             | Self::TrustReserveLost { .. }
             | Self::TrustReleaseNotHeld { .. }
             | Self::LspNotRegistered { .. }

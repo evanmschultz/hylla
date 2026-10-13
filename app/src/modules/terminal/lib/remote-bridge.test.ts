@@ -3,7 +3,12 @@
 import { ConnectionError } from "@/lib/remote/connection";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopIpc, LinkedDesktop } from "../terminalBoundary.test-support";
-import { attachRemote, type RemoteHandlers } from "./remote-bridge";
+import {
+  attachRemote,
+  NOT_SENT,
+  type RemoteHandlers,
+  TypingNotSent,
+} from "./remote-bridge";
 
 // The desktop's own commands, across IPC: a resize is the only one here.
 const ipc = new DesktopIpc().install();
@@ -93,12 +98,31 @@ describe("attachRemote", () => {
     await vi.waitFor(() => expect(desktop.typed()).toEqual(["ls\r"]));
   });
 
-  it("a keystroke after the socket closed resolves instead of rejecting", async () => {
+  /**
+   * The socket closes before its close event lands. A keystroke in that gap
+   * reached nobody, so it is refused where the caller says so in the pane,
+   * never resolved as if it had been typed.
+   */
+  it("a keystroke after the socket closed is refused, never resolved as typed", async () => {
     const connection = await desktop.open();
     const pty = attachRemote({ connection, sessionId: 1 }, handlers());
     connection.close();
-    await expect(pty.write("ls\r")).resolves.toBeUndefined();
+    const refused = await pty.write("ls\r").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(refused).toBeInstanceOf(TypingNotSent);
+    expect((refused as ConnectionError).kind).toBe("state");
+    expect((refused as ConnectionError).message).toBe(NOT_SENT);
     await linkClosed();
+    expect(desktop.typed()).toEqual([]);
+  });
+
+  it("a keystroke into an attach that has ended is refused, never resolved as typed", async () => {
+    const connection = await desktop.open();
+    const pty = attachRemote({ connection, sessionId: 1 }, handlers());
+    desktop.end({ kind: "close", code: 1001, reason: "" });
+    await expect(pty.write("ls\r")).rejects.toThrow(NOT_SENT);
     expect(desktop.typed()).toEqual([]);
   });
 
@@ -121,8 +145,8 @@ describe("attachRemote", () => {
     expect((info as { reason: string }).reason).toContain("socket send failed");
     expect(err).toBeInstanceOf(ConnectionError);
     expect((err as ConnectionError).kind).toBe("transport");
-    // Nothing more goes once the attach is over.
-    await expect(pty.write("more")).resolves.toBeUndefined();
+    // Nothing more goes once the attach is over, and the caller hears so.
+    await expect(pty.write("more")).rejects.toThrow(NOT_SENT);
     expect(desktop.typed()).toEqual(["ls\r"]);
   });
 

@@ -7,7 +7,7 @@
 //! a `--json` caller already parses on success.
 
 use hylla_config::ConfigError;
-use hylla_ingest::lsp::calls::{CallEdgeError, ServerTimedOut};
+use hylla_ingest::lsp::calls::{CallEdgeError, ServerNotReady, ServerTimedOut};
 use hylla_ingest::{
     EditSessionOpen, LanguageServerMissing, TypeDoesNotCover, TypeSplitMismatch, Unparseable,
     UnsupportedLanguage,
@@ -51,6 +51,11 @@ pub enum FailureKind {
     /// carries the server, the file, the bound by its settings name and its
     /// value.
     ServerTimedOut(ServerTimedOut),
+    /// A language server stopped saying it was ready and did not say so
+    /// again, with an answer, within the declared query bound; carries the
+    /// server, the file, the signal that did not hold, how often it was
+    /// withdrawn, and the bound by its settings name and its value.
+    ServerNotReady(ServerNotReady),
     /// A stored settings row is not a value its reader accepts; `detail`
     /// names the row and what is wrong with it.
     CorruptSettingsRow {
@@ -94,6 +99,9 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
         // of its own.
         match refusal {
             CallEdgeError::TimedOut(timed) => Some(FailureKind::ServerTimedOut((**timed).clone())),
+            CallEdgeError::NotReady(not_ready) => {
+                Some(FailureKind::ServerNotReady((**not_ready).clone()))
+            }
             _ => None,
         }
     } else if let Some(SettingsError::CorruptRow(detail)) = cause.downcast_ref::<SettingsError>() {
@@ -243,6 +251,39 @@ mod tests {
         );
         assert!(
             !failure.message.contains("time limit on this system"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn a_server_not_ready_by_the_query_bound_is_typed_with_its_signal_and_bound() {
+        let err = from_ingest(CallEdgeError::NotReady(Box::new(ServerNotReady {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            path: "src/lib.rs".into(),
+            request: "`textDocument/prepareCallHierarchy`".into(),
+            signal: Some(r#"`experimental/serverStatus` {"quiescent":true}"#.into()),
+            latest: Some(r#"{"quiescent":false}"#.into()),
+            withdrawals: 2,
+            bound: "query_deadline_ms",
+            after: std::time::Duration::from_secs(45),
+            cause: "lsp: never answered while ready".into(),
+        })));
+        let failure = Failure::from_error(&err);
+        let json = serde_json::to_value(&failure).expect("serialize");
+        assert_eq!(json["error"]["type"], "server_not_ready");
+        assert_eq!(json["error"]["bound"], "query_deadline_ms");
+        assert_eq!(json["error"]["after_ms"], 45_000);
+        assert_eq!(json["error"]["withdrawals"], 2);
+        assert_eq!(
+            json["error"]["signal"],
+            r#"`experimental/serverStatus` {"quiescent":true}"#
+        );
+        assert!(
+            failure
+                .message
+                .contains("hylla settings set lsp.session_bounds '{\"query_deadline_ms\": <ms>}'"),
             "{}",
             failure.message
         );

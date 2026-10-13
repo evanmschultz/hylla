@@ -74,24 +74,31 @@ async function shownByColumn(page: Page): Promise<Map<string, string[]>> {
   return out;
 }
 
-/** Every column holds its cards in `cmp` order, by the board read's fields. */
+/**
+ * Every column holds its cards in `cmp` order, by the board read's fields.
+ * The board is shared with specs that comment on their cards while this one
+ * runs, and activity moves a card (DL-619 item 2), so the screen and the read
+ * are compared until both are taken at one board.
+ */
 async function expectOrder(
   page: Page,
   cmp: (a: Card, b: Card) => number,
   label: string,
 ): Promise<void> {
-  const shown = await shownByColumn(page);
-  const byId = new Map((await readBoard(page)).map((c) => [c.id, c]));
-  let compared = 0;
-  for (const [column, ids] of shown) {
-    const known = ids.flatMap((id) => byId.get(id) ?? []);
-    expect(
-      known.map((c) => c.id),
-      `${label}: ${column}`,
-    ).toEqual([...known].sort(cmp).map((c) => c.id));
-    compared += known.length;
-  }
-  expect(compared, `${label}: cards compared`).toBeGreaterThan(1);
+  await expect(async () => {
+    const shown = await shownByColumn(page);
+    const byId = new Map((await readBoard(page)).map((c) => [c.id, c]));
+    let compared = 0;
+    for (const [column, ids] of shown) {
+      const known = ids.flatMap((id) => byId.get(id) ?? []);
+      expect(
+        known.map((c) => c.id),
+        `${label}: ${column}`,
+      ).toEqual([...known].sort(cmp).map((c) => c.id));
+      compared += known.length;
+    }
+    expect(compared, `${label}: cards compared`).toBeGreaterThan(1);
+  }).toPass({ timeout: 20_000 });
 }
 
 /**

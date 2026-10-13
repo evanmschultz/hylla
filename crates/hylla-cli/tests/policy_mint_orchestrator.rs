@@ -143,7 +143,8 @@ impl Fixture {
                 "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n{}",
                 dir.path().join("state").to_str().expect("utf8"),
                 db.to_str().expect("utf8"),
-                // Nothing here embeds; the declaration only lets `serve` start.
+                // A declared embedding route, so `serve` starts with nothing off; nothing here
+                // embeds.
                 hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
             ),
         )

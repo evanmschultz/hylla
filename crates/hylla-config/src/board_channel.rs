@@ -76,6 +76,21 @@ pub fn validate_board_channel_author(value: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// Whether `c` may stand in a board name: an agent's, a person's, or an alias
+/// of either. One set everywhere, so no name can imitate another with
+/// look-alike or invisible characters.
+#[must_use]
+pub fn is_board_name_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.')
+}
+
+/// Whether `name` is a board name: not empty, and every character one
+/// [`is_board_name_char`] takes.
+#[must_use]
+pub fn is_board_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(is_board_name_char)
+}
+
 /// Why one recipient name in a list cannot be stored: names are kept exactly
 /// as given, so `" x"` and `"x"` would be two people, and a repeat two
 /// deliveries.

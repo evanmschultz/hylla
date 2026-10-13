@@ -1,5 +1,87 @@
 import { describe, expect, it } from "vitest";
-import { type Now, planGiveBack } from "./giveBack";
+import {
+  foldLayout,
+  type Now,
+  planGiveBack,
+  planWindowFolds,
+} from "./giveBack";
+
+describe("a window too narrow for the sidebars it holds open (DL-615)", () => {
+  const side = (collapsed = false, minPx = 220, collapsedPx = 0) => ({
+    minPx,
+    collapsedPx,
+    collapsed,
+  });
+
+  it("folds the first open one where both at their least and the rest's share do not fit", () => {
+    // 480: 220 + 220 + 30% of 480 = 584.
+    expect(planWindowFolds(480, [side(), side(false, 220, 28)], 0.3)).toEqual([
+      0,
+    ]);
+  });
+
+  it("folds nothing where they fit", () => {
+    // 800: 220 + 220 + 240 = 680.
+    expect(planWindowFolds(800, [side(), side()], 0.3)).toEqual([]);
+  });
+
+  it("counts a folded one's edge, and folds the last open one where even it does not fit", () => {
+    // 300: 28 + 220 + 90 = 338.
+    expect(planWindowFolds(300, [side(true, 220, 28), side()], 0.3)).toEqual([
+      1,
+    ]);
+  });
+
+  it("folds nothing already folded, and asks nothing of a row not laid out", () => {
+    expect(planWindowFolds(200, [side(true), side(true)], 0.3)).toEqual([]);
+    expect(planWindowFolds(0, [side(), side()], 0.3)).toEqual([]);
+  });
+});
+
+describe("the row a window fold asks of the layout (DL-615)", () => {
+  const target = (
+    id: string,
+    fold: boolean,
+    collapsedPx: number,
+    collapsed = false,
+  ) => ({ id, minPx: 220, collapsedPx, collapsed, fold });
+
+  it("from a row the window already squeezed: the folded one at its edge, the other at its least, the rest to the workspace, summing to the whole", () => {
+    // 620 px, both drawn at 217 (35%), under their least: shares a layout
+    // refuses to fold one panel of.
+    const next = foldLayout(
+      { a: 35, workspace: 30, b: 35 },
+      620,
+      [target("a", true, 0), target("b", false, 28)],
+      "workspace",
+    );
+    expect(next.a).toBe(0);
+    expect(next.b).toBeCloseTo((220 / 620) * 100, 6);
+    expect(next.workspace).toBeCloseTo(100 - (220 / 620) * 100, 6);
+    expect(next.a + next.workspace + next.b).toBeCloseTo(100, 6);
+  });
+
+  it("keeps an open one wider than its least at its own share, and a folded one at its edge", () => {
+    const next = foldLayout(
+      { a: 0, workspace: 50, b: 50 },
+      1000,
+      [target("a", false, 0, true), target("b", true, 28)],
+      "workspace",
+    );
+    expect(next.a).toBe(0);
+    expect(next.b).toBeCloseTo(2.8, 6);
+    expect(next.workspace).toBeCloseTo(97.2, 6);
+    const wide = foldLayout(
+      { a: 40, workspace: 30, b: 30 },
+      1000,
+      [target("a", false, 0), target("b", true, 28)],
+      "workspace",
+    );
+    expect(wide.a).toBe(40);
+    expect(wide.b).toBeCloseTo(2.8, 6);
+    expect(wide.workspace).toBeCloseTo(57.2, 6);
+  });
+});
 
 const at = (p: Partial<Now>): Now => ({
   wantPx: 260,

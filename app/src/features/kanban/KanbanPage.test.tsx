@@ -1142,3 +1142,118 @@ describe("KanbanPage finding cards", () => {
     expect(screen.queryByTestId("kanban-finder")).toBeNull();
   });
 });
+
+describe("KanbanPage taking a session off the list (card 28e9f4e5 item 1)", () => {
+  /** A board that lists `sessions`, beside the person and a default. */
+  function listing(sessions: string[]): KanbanBoard {
+    return {
+      ...boardOnly(false),
+      participants: [...sessions, "developer", "lead"],
+      sessions,
+    };
+  }
+
+  /** The new card's "Add" list, opened as a keyboard opens it. */
+  async function openList(): Promise<HTMLElement> {
+    const form = screen.getByTestId("kanban-new-card-form");
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    return screen.findByRole("menu");
+  }
+
+  it("lists each session once, takes one off through one entry, says so, and re-reads the board", async () => {
+    let sessions = ["planner", "valv"];
+    const d = desktop({
+      hylla_kanban_board: () => listing(sessions),
+      hylla_board_session_remove: ({ request }) => {
+        const { name } = request as { name: string };
+        if (name === "valv") {
+          throw "valv is connected now, so it stays on the list. Close that session first.";
+        }
+        sessions = sessions.filter((s) => s !== name);
+        return { name };
+      },
+    });
+    render(<KanbanPage client={d.client} />);
+    fireEvent.click(await screen.findByTestId("kanban-new-card-open"));
+    await screen.findByTestId("kanban-new-card-form");
+
+    let menu = await openList();
+    const ticks = within(menu)
+      .getAllByRole("menuitemcheckbox")
+      .map((i) => i.textContent);
+    // The default first, then who else may be picked; never the person.
+    expect(ticks).toEqual(["lead", "planner", "valv"]);
+    // One entry for removing, whatever the number of sessions: the list
+    // never doubles.
+    const entry = within(menu).getByRole("menuitem", {
+      name: "Take a session off the list…",
+    });
+    expect(within(menu).getAllByRole("menuitem")).toEqual([entry]);
+    // The same list turns to the sessions, in place, focus on the first.
+    fireEvent.keyDown(entry, { key: "Enter" });
+    const subItems = await waitFor(() => {
+      const items = within(menu).getAllByRole("menuitem");
+      expect(items).toHaveLength(3);
+      return items;
+    });
+    expect(within(menu).queryAllByRole("menuitemcheckbox")).toEqual([]);
+    expect(subItems.map((i) => i.getAttribute("aria-label"))).toEqual([
+      "Take planner off the list",
+      "Take valv off the list",
+      null,
+    ]);
+    expect(document.activeElement).toBe(subItems[0]);
+    // Back turns it again, focus on the entry, and nothing was taken off.
+    fireEvent.keyDown(subItems[2], { key: "Enter" });
+    await waitFor(() =>
+      expect(document.activeElement?.textContent).toBe(
+        "Take a session off the list…",
+      ),
+    );
+    expect(d.calls("hylla_board_session_remove")).toEqual([]);
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+    const planner = await within(menu).findByRole("menuitem", {
+      name: "Take planner off the list",
+    });
+    await act(async () => {
+      fireEvent.click(planner);
+    });
+    expect(d.calls("hylla_board_session_remove")).toEqual([
+      { request: { name: "planner" } },
+    ]);
+    const form = screen.getByTestId("kanban-new-card-form");
+    expect(within(form).getByRole("status").textContent).toBe(
+      "Took planner off the list. It comes back when it connects again.",
+    );
+    // The board is read again, so the list no longer offers it.
+    await waitFor(async () => {
+      menu = await openList();
+      expect(
+        within(menu)
+          .getAllByRole("menuitemcheckbox")
+          .map((i) => i.textContent),
+      ).toEqual(["lead", "valv"]);
+    });
+
+    // A connected session stays; the desktop's words say why, as an error.
+    const again = within(menu).getByRole("menuitem", {
+      name: "Take a session off the list…",
+    });
+    fireEvent.keyDown(again, { key: "Enter" });
+    const valv = await within(menu).findByRole("menuitem", {
+      name: "Take valv off the list",
+    });
+    await act(async () => {
+      fireEvent.click(valv);
+    });
+    const alert = await within(form).findByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toBe(
+      "valv is connected now, so it stays on the list. Close that session first.",
+    );
+    expect(sessions).toEqual(["valv"]);
+  });
+});

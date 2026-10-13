@@ -208,6 +208,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_card_history("cardId"),
         settings_cmds::hylla_board_column("request"),
         settings_cmds::hylla_board_archived_lane("request"),
+        settings_cmds::hylla_board_session_remove("request"),
         settings_cmds::hylla_board_tag("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
@@ -1355,6 +1356,16 @@ mod tests {
         let d = seen(settings_cmds::hylla_board_archived_lane(st(), from(&lane)).await);
         assert_eq!(r, Ok(json!({"shown": true})));
         pairs.push(("hylla_board_archived_lane", r, d));
+        let session = json!({"name": "no-such-session"});
+        let r = p
+            .call("hylla_board_session_remove", json!({"request": session}))
+            .await;
+        let d = seen(settings_cmds::hylla_board_session_remove(st(), from(&session)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("no-such-session")),
+            "{r:?}"
+        );
+        pairs.push(("hylla_board_session_remove", r, d));
         let tag = json!({"op": "remove_colour", "name": "no-such-colour"});
         let r = p.call("hylla_board_tag", json!({"request": tag})).await;
         let d = seen(settings_cmds::hylla_board_tag(st(), from(&tag)).await);
@@ -2095,7 +2106,9 @@ mod tests {
             let id = hylla_fe_api::parse_node_id(id.as_str().expect("an id")).expect("id parses");
             async move { work.node(&id).await.expect("written").to }
         };
-        let defaults = ["orchestrator", "planner"];
+        // Stored by the name each goes by now: the shipped alias makes
+        // "orchestrator" mean "orch".
+        let defaults = ["orch", "planner"];
 
         // An explicit empty pick is refused alike, before anything is written.
         let empty = json!({"card_id": card, "question_id": question, "text": "x", "to": []});

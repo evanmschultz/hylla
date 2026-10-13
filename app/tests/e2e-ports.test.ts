@@ -224,14 +224,19 @@ describe("claiming", () => {
   });
 });
 
-describe("cargo target dir", () => {
+describe("cargo target dir, with a scratch root declared", () => {
   const root = () => "/Volumes/Scratch";
+  const DECLARED = { CASCADE_SCRATCH_ROOT: "/Volumes/Scratch" };
 
   it("an explicit CARGO_TARGET_DIR inside the scratch root is used as is", () => {
     expect(
       cargoTargetDir(
         LANE,
-        { CARGO_TARGET_DIR: "/Volumes/Scratch/mine", GATE_TARGET: "/x" },
+        {
+          ...DECLARED,
+          CARGO_TARGET_DIR: "/Volumes/Scratch/mine",
+          GATE_TARGET: "/x",
+        },
         root,
       ),
     ).toBe("/Volumes/Scratch/mine");
@@ -239,7 +244,11 @@ describe("cargo target dir", () => {
 
   it("an explicit CARGO_TARGET_DIR outside the scratch root is refused", () => {
     expect(() =>
-      cargoTargetDir(PRIMARY, { CARGO_TARGET_DIR: "/repo/main/target" }, root),
+      cargoTargetDir(
+        PRIMARY,
+        { ...DECLARED, CARGO_TARGET_DIR: "/repo/main/target" },
+        root,
+      ),
     ).toThrow(
       /CARGO_TARGET_DIR=\/repo\/main\/target is not inside .*\/Volumes\/Scratch/,
     );
@@ -247,22 +256,30 @@ describe("cargo target dir", () => {
 
   it("a relative or escaping target dir is refused", () => {
     expect(() =>
-      cargoTargetDir(PRIMARY, { CARGO_TARGET_DIR: "target" }, root),
-    ).toThrow(/not inside/);
-    expect(() =>
       cargoTargetDir(
         PRIMARY,
-        { CARGO_TARGET_DIR: "/Volumes/Scratch/../elsewhere" },
+        { ...DECLARED, CARGO_TARGET_DIR: "target" },
         root,
       ),
     ).toThrow(/not inside/);
     expect(() =>
-      cargoTargetDir(PRIMARY, { CARGO_TARGET_DIR: "/Volumes/Scratch" }, root),
+      cargoTargetDir(
+        PRIMARY,
+        { ...DECLARED, CARGO_TARGET_DIR: "/Volumes/Scratch/../elsewhere" },
+        root,
+      ),
+    ).toThrow(/not inside/);
+    expect(() =>
+      cargoTargetDir(
+        PRIMARY,
+        { ...DECLARED, CARGO_TARGET_DIR: "/Volumes/Scratch" },
+        root,
+      ),
     ).toThrow(/not inside/);
   });
 
-  it("the primary checkout never falls back to cargo's default target", () => {
-    expect(cargoTargetDir(PRIMARY, {}, root)).toBe(
+  it("the primary checkout builds in the standing gate dir, never cargo's default", () => {
+    expect(cargoTargetDir(PRIMARY, DECLARED, root)).toBe(
       "/Volumes/Scratch/hylla-gate",
     );
   });
@@ -271,7 +288,7 @@ describe("cargo target dir", () => {
     expect(
       cargoTargetDir(
         PRIMARY,
-        { GATE_TARGET: "/Volumes/Scratch/hylla-gate-lane-x" },
+        { ...DECLARED, GATE_TARGET: "/Volumes/Scratch/hylla-gate-lane-x" },
         root,
       ),
     ).toBe("/Volumes/Scratch/hylla-gate-lane-x");
@@ -279,31 +296,64 @@ describe("cargo target dir", () => {
 
   it("a GATE_TARGET outside the scratch root is refused", () => {
     expect(() =>
-      cargoTargetDir(PRIMARY, { GATE_TARGET: "/repo/main/target" }, root),
+      cargoTargetDir(
+        PRIMARY,
+        { ...DECLARED, GATE_TARGET: "/repo/main/target" },
+        root,
+      ),
     ).toThrow(/GATE_TARGET=\/repo\/main\/target is not inside/);
   });
 
   it("a lane builds into its own dir under the scratch root", () => {
-    expect(cargoTargetDir(LANE, {}, root)).toBe(
+    expect(cargoTargetDir(LANE, DECLARED, root)).toBe(
       "/Volumes/Scratch/hylla-gate-lane-e2eports",
     );
   });
 
-  it("an unresolvable scratch root fails loud, on every checkout", () => {
-    const undeclared = () => {
-      throw new Error("CASCADE_SCRATCH_ROOT is not declared");
+  it("a declared root that does not resolve fails loud, on every checkout", () => {
+    const broken = () => {
+      throw new Error("CASCADE_SCRATCH_ROOT=/Volumes/Gone: no marker");
     };
     for (const checkout of [LANE, PRIMARY]) {
-      expect(() => cargoTargetDir(checkout, {}, undeclared)).toThrow(
+      expect(() => cargoTargetDir(checkout, DECLARED, broken)).toThrow(
         /CASCADE_SCRATCH_ROOT/,
       );
       expect(() =>
         cargoTargetDir(
           checkout,
-          { CARGO_TARGET_DIR: "/Volumes/Scratch/x" },
-          undeclared,
+          { ...DECLARED, CARGO_TARGET_DIR: "/Volumes/Scratch/x" },
+          broken,
         ),
       ).toThrow(/CASCADE_SCRATCH_ROOT/);
     }
+  });
+});
+
+describe("cargo target dir, with no scratch root declared", () => {
+  // A contributor's own machine: nothing is asked of it, so the run builds
+  // where cargo always would, and the scratch tool is never asked.
+  const never = () => {
+    throw new Error("the scratch root was asked for, with none declared");
+  };
+
+  it("leaves cargo at its own default on every checkout", () => {
+    for (const checkout of [LANE, PRIMARY]) {
+      expect(cargoTargetDir(checkout, {}, never)).toBeUndefined();
+      expect(
+        cargoTargetDir(checkout, { CASCADE_SCRATCH_ROOT: "  " }, never),
+      ).toBeUndefined();
+    }
+  });
+
+  it("uses the contributor's own CARGO_TARGET_DIR as is", () => {
+    expect(
+      cargoTargetDir(PRIMARY, { CARGO_TARGET_DIR: "/repo/main/target" }, never),
+    ).toBe("/repo/main/target");
+  });
+
+  it("uses the gate's exported GATE_TARGET as is on the primary checkout", () => {
+    expect(
+      cargoTargetDir(PRIMARY, { GATE_TARGET: "/builds/gate" }, never),
+    ).toBe("/builds/gate");
   });
 });

@@ -37,7 +37,7 @@ const CARD: &str = "c-board";
 const OTHER_CARD: &str = "c-other";
 const TITLE: &str = "channel card";
 /// The channel author, and the board's one default recipient.
-const ASKER: &str = "orchestrator";
+const ASKER: &str = "orch";
 /// Who the person's writes are written as.
 const PERSON: &str = "developer";
 const INTERVAL_MS: u64 = 50;
@@ -57,7 +57,6 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("state");
         std::fs::create_dir_all(&data_dir).expect("data dir");
-        settings_rows::declare_embedding(&data_dir);
         settings_rows::settings_set(
             &data_dir,
             "board.channel",
@@ -86,16 +85,24 @@ impl Fixture {
         cascade
     }
 
-    /// A SEPARATE handle on `work.db`, as the desktop app holds one.
+    /// A SEPARATE handle on `work.db`, as the desktop app holds one: what it
+    /// writes stores each writer's id.
     async fn work(&self) -> WorkGraph {
         WorkGraph::open_at(&self.work_db, &self.cascade())
             .await
             .expect("open work graph")
+            .with_author_ids(self.settings().await)
     }
 
+    /// A handle on `settings.db` opened as every Hylla host opens it, under
+    /// the declared lock budget: the serves under test write the same file,
+    /// so meeting one mid-write is contention to wait out, not a failure.
     async fn settings(&self) -> SettingsDb {
-        SettingsDb::open(
+        let declared = hylla_config::resolve_storage_write_contention(&self.cascade())
+            .expect("the storage.write declaration");
+        SettingsDb::open_with_lock_budget(
             Utf8PathBuf::from_path_buf(self.data_dir.join("settings.db")).expect("utf8"),
+            hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget"),
         )
         .await
         .expect("open settings.db")
@@ -224,8 +231,15 @@ async fn receipts(work: &WorkGraph, item: &str) -> Vec<(String, ReceiptStage)> {
 /// test before the row does; the wait ends on the row, bounded by the same
 /// backstop every serve response is.
 async fn await_receipt(work: &WorkGraph, item: &str, stage: ReceiptStage) {
+    await_receipt_by(work, item, ASKER, stage).await;
+}
+
+/// As [`await_receipt`], for `who`'s receipt. A serve records delivery only
+/// after the client has the event, so a serve ended at once may not have
+/// recorded it yet.
+async fn await_receipt_by(work: &WorkGraph, item: &str, who: &str, stage: ReceiptStage) {
     let started = Instant::now();
-    let want = (ASKER.to_owned(), stage);
+    let want = (who.to_owned(), stage);
     loop {
         if receipts(work, item).await.contains(&want) {
             return;
@@ -254,6 +268,13 @@ impl Serve {
         if channel {
             command.args(["--board-channel", ASKER]);
         }
+        Self::spawn_command(command)
+    }
+
+    /// `hylla serve`, watching for `session`.
+    fn spawn_as(data_dir: &Path, session: &str) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.args(["serve", "--board-channel", session]);
         Self::spawn_command(command)
     }
 
@@ -442,6 +463,91 @@ async fn a_comment_the_person_sends_reaches_the_session_once_and_its_ack_is_reco
     assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
 }
 
+/// Two sessions, each one name (DL-438 item 5, DL-619). Bound serves are
+/// known the moment they start, so the person can send a new card to one
+/// that has never written; and an older name of a session reaches it under
+/// its current name: an item stored before the rename, and a reply the
+/// person addresses to that older name now. Each serve gets only its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_sessions_each_get_what_names_them_and_an_old_name_reaches_its_session() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let old = raw_comment(&work, CARD, "c-old", PERSON, &["hylla-main"]).await;
+
+    let mut orch = Serve::spawn_as(&fixture.data_dir, ASKER);
+    orch.initialize();
+    let mut planner = Serve::spawn_as(&fixture.data_dir, "planner");
+    planner.initialize();
+
+    let event = orch.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(old.id.to_string()),
+        "{event}"
+    );
+    let acked = orch.ack(CARD, old.id.as_str());
+    assert_eq!(
+        acked["result"]["structuredContent"]["written"],
+        json!(true),
+        "an item addressed to an older name is the session's own to acknowledge: {acked}"
+    );
+    assert_eq!(
+        receipts(&work, old.id.as_str()).await.last(),
+        Some(&(ASKER.to_owned(), ReceiptStage::Received))
+    );
+
+    let reply = fixture
+        .comment(CARD, "c-reply", "Over to you.", &["orchestrator"])
+        .await;
+    let event = orch.next_event();
+    assert_eq!(event["meta"]["item_id"], json!(reply), "{event}");
+    assert_eq!(
+        event["meta"]["to"],
+        json!(ASKER),
+        "stored as the current name: {event}"
+    );
+
+    let made = card_create(
+        &work,
+        &fixture.settings().await,
+        &author(PERSON),
+        CardCreateRequest {
+            key: "c-for-planner".to_owned(),
+            title: "For the planner".to_owned(),
+            body: "Plan this.".to_owned(),
+            column: COLUMN.to_owned(),
+            to: Some(names(&["planner"])),
+            attachments: Vec::new(),
+        },
+    )
+    .await
+    .expect("a new card to a session that has never written");
+    let event = planner.next_event();
+    assert_eq!(event["meta"]["kind"], json!("card"), "{event}");
+    assert_eq!(event["meta"]["item_id"], json!(made.card_id), "{event}");
+    assert_eq!(event["meta"]["to"], json!("planner"), "{event}");
+
+    let orch_sentinel = fixture.comment(CARD, "z-orch", "done", &[ASKER]).await;
+    let event = orch.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(orch_sentinel),
+        "orch got something else first: {event}"
+    );
+    let planner_sentinel = fixture
+        .comment("c-for-planner", "z-planner", "done", &["planner"])
+        .await;
+    let event = planner.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(planner_sentinel),
+        "planner got something else first: {event}"
+    );
+    assert!(channel_events(&orch.finish()).is_empty());
+    assert!(channel_events(&planner.finish()).is_empty());
+}
+
 /// A card the person makes arrives as `card`, and an answer they send through
 /// the desktop's answer path arrives as `answer`, addressed to the asker.
 #[tokio::test(flavor = "multi_thread")]
@@ -623,6 +729,7 @@ async fn the_ack_refuses_what_it_cannot_acknowledge() {
     assert_eq!(refusal(&refused), "item-not-on-card", "{refused}");
     let refused = serve.ack(CARD, for_builder.id.as_str());
     assert_eq!(refusal(&refused), "not-addressed", "{refused}");
+    await_receipt(&work, mine.id.as_str(), ReceiptStage::Delivered).await;
     serve.finish();
 
     let mut pinned = Serve::spawn_pinned(&fixture.data_dir, CARD, "builder");
@@ -635,6 +742,13 @@ async fn the_ack_refuses_what_it_cannot_acknowledge() {
     );
     let refused = pinned.ack(OTHER_CARD, elsewhere.id.as_str());
     assert_eq!(refusal(&refused), "card-outside-pin", "{refused}");
+    await_receipt_by(
+        &work,
+        for_builder.id.as_str(),
+        "builder",
+        ReceiptStage::Delivered,
+    )
+    .await;
     pinned.finish();
 
     for (item, want) in [
@@ -859,6 +973,94 @@ async fn with_the_channel_off_nothing_is_declared_or_sent() {
     assert!(channel_events(&seen).is_empty(), "sent while off: {seen:?}");
 }
 
+const LIST_CHANGED: &str = "notifications/tools/list_changed";
+
+impl Serve {
+    /// The tools the serve lists now, as `(name, description)`.
+    fn tools(&mut self) -> Vec<(String, String)> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}));
+        let msg = self.recv();
+        assert_eq!(msg["id"], json!(id), "{msg}");
+        msg["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no tools: {msg}"))
+            .iter()
+            .map(|t| {
+                (
+                    t["name"].as_str().expect("name").to_owned(),
+                    t["description"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn described(&mut self, tool: &str) -> String {
+        self.tools()
+            .into_iter()
+            .find(|(name, _)| name == tool)
+            .unwrap_or_else(|| panic!("{tool} is not listed"))
+            .1
+    }
+}
+
+/// A change the person makes to the columns is not sent as a message
+/// (DL-574 item 5): the session is told its tool list changed, and the tools
+/// that take a column name the columns as they are now. A sentinel comment
+/// after it arrives next, so the change was said once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_the_person_makes_to_the_columns_refreshes_the_tool_list() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    let init = serve.initialize();
+    assert_eq!(
+        init["capabilities"]["tools"]["listChanged"],
+        json!(true),
+        "{init}"
+    );
+    let before = serve.described("hylla_card_move");
+    assert!(before.contains(COLUMN), "{before}");
+    assert!(!before.contains("(review)"), "{before}");
+
+    let settings = fixture.settings().await;
+    hylla_work::Board::new(&work, &settings)
+        .change_column(
+            &hylla_work::ColumnChange::Add {
+                name: "review".to_owned(),
+                label: Some("Ready for review".to_owned()),
+            },
+            &author(PERSON),
+        )
+        .await
+        .expect("the person adds a column");
+    let told = serve.recv();
+    assert_eq!(told["method"], json!(LIST_CHANGED), "{told}");
+    for tool in ["hylla_card_move", "hylla_card_create", "hylla_board_get"] {
+        let now = serve.described(tool);
+        assert!(now.contains("Ready for review (review)"), "{tool}: {now}");
+    }
+
+    let sentinel = fixture.comment(CARD, "z-sentinel", "done", &[ASKER]).await;
+    assert_comment_event(&serve.next_event(), &sentinel, "done");
+    let rest = serve.finish();
+    assert!(
+        rest.iter().all(|m| m["method"] != json!(LIST_CHANGED)),
+        "the change was said more than once: {rest:?}"
+    );
+
+    let mut off = Serve::spawn(&fixture.data_dir, false);
+    let init = off.initialize();
+    assert!(
+        init["capabilities"]["tools"].get("listChanged").is_none(),
+        "a serve that watches nothing promises no change: {init}"
+    );
+    off.finish();
+}
+
 /// `hylla serve <args>` against `data_dir` with stdin closed: it must refuse
 /// before serving a byte. Returns stderr.
 fn refused_serve(data_dir: &Path, args: &[&str]) -> String {
@@ -880,10 +1082,141 @@ fn refused_serve_with(mut command: Command, args: &[&str]) -> String {
     stderr
 }
 
+/// A serve that never starts takes no name: one whose client is gone before
+/// the handshake leaves no identity behind, so the name is never offered as
+/// someone to send to. One that does start takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_that_never_starts_records_no_board_name() {
+    let fixture = Fixture::new();
+    let stderr = refused_serve(&fixture.data_dir, &["--board-channel", "planner"]);
+    assert!(stderr.contains("failed to initialize"), "{stderr}");
+    let bound: Vec<String> = fixture
+        .settings()
+        .await
+        .board_identities()
+        .await
+        .expect("identities")
+        .into_iter()
+        .map(|i| i.name)
+        .collect();
+    assert!(
+        bound.is_empty(),
+        "a serve that never started took {bound:?}"
+    );
+
+    let mut serve = Serve::spawn_as(&fixture.data_dir, "planner");
+    serve.initialize();
+    serve.finish();
+    let bound: Vec<String> = fixture
+        .settings()
+        .await
+        .board_identities()
+        .await
+        .expect("identities")
+        .into_iter()
+        .map(|i| i.name)
+        .collect();
+    assert_eq!(bound, ["planner"]);
+}
+
+/// What a session writes through the real serve stores the id its name was
+/// bound with, as does the receipt it records, and the person's comment
+/// through the desktop's write core stores the person's own id (DL-438
+/// item 5). Read straight from the rows, through a handle that looks up
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_session_and_the_person_write_stores_each_writers_id() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let orch = fixture
+        .settings()
+        .await
+        .board_identity(ASKER)
+        .await
+        .expect("read")
+        .expect("bound at start")
+        .uuid;
+
+    let written = serve.call(
+        "hylla_card_comment",
+        json!({"card_key": CARD, "author": ASKER, "body": "on it", "to": [PERSON]}),
+    );
+    let said = written["result"]["structuredContent"]["node_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no node id: {written}"))
+        .to_owned();
+    let row = work
+        .node(&hylla_fe_api::parse_node_id(&said).expect("id"))
+        .await
+        .expect("the comment");
+    assert_eq!(row.author.as_str(), ASKER);
+    assert_eq!(row.author.id(), Some(orch.as_str()), "{row:?}");
+
+    let from_person = fixture.comment(CARD, "c-person", "thanks", &[ASKER]).await;
+    serve.next_event();
+    await_receipt(&work, &from_person, ReceiptStage::Delivered).await;
+    let person = work
+        .node(&hylla_fe_api::parse_node_id(&from_person).expect("id"))
+        .await
+        .expect("the person's comment")
+        .author;
+    let person_id = person.id().expect("the person's id");
+    assert_ne!(person_id, orch);
+    let receipt = &work
+        .receipts_of(std::slice::from_ref(
+            &hylla_fe_api::parse_node_id(&from_person).expect("id"),
+        ))
+        .await
+        .expect("receipts")
+        .into_values()
+        .next()
+        .expect("one item")[0];
+    let receipt_row = work.node(&receipt.id).await.expect("receipt row");
+    assert_eq!(receipt_row.author.id(), Some(orch.as_str()));
+    serve.finish();
+}
+
+/// One live session per name (DL-438 item 5): a second `hylla serve` on a
+/// name that is connected is refused at start, naming the live one, whether
+/// it asks by the name or by an older name of it, and serves nothing. A
+/// different name still starts beside it, and the name is free again once
+/// the first session ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_serve_on_a_connected_name_is_refused_naming_the_live_one() {
+    let fixture = Fixture::new();
+    let mut live = Serve::spawn_as(&fixture.data_dir, ASKER);
+    live.initialize();
+    let pid = live.child.id().to_string();
+
+    for asked in [ASKER, "hylla-main"] {
+        let stderr = refused_serve(&fixture.data_dir, &["--board-channel", asked]);
+        assert!(
+            stderr.contains(&format!("--board-channel {ASKER} is already connected")),
+            "{asked}: {stderr}"
+        );
+        assert!(stderr.contains(&format!("pid {pid}")), "{asked}: {stderr}");
+        assert!(
+            stderr.contains("Close that session first"),
+            "{asked}: {stderr}"
+        );
+    }
+
+    let mut other = Serve::spawn_as(&fixture.data_dir, "planner");
+    other.initialize();
+    other.finish();
+    live.finish();
+
+    let mut next = Serve::spawn_as(&fixture.data_dir, ASKER);
+    next.initialize();
+    next.finish();
+}
+
 #[test]
 fn the_flag_without_a_cadence_row_names_the_command() {
     let dir = tempfile::tempdir().expect("tempdir");
-    settings_rows::declare_embedding(dir.path());
     let stderr = refused_serve(dir.path(), &["--board-channel", ASKER]);
     assert!(
         stderr.contains("hylla settings set board.channel"),
