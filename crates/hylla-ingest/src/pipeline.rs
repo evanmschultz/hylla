@@ -6224,8 +6224,9 @@ while True:
     /// workspace in the middle of the call pass, says so (not quiescent), and
     /// meanwhile answers a declaration's own name with NO call-hierarchy item —
     /// a success, not a refusal. Taken as an answer, the unit is never asked
-    /// for its calls and its edges vanish from the graph. The pass waits for
-    /// the server to be ready again and asks again, so the edge is there.
+    /// for its calls and its edges vanish from the graph. No answer given while
+    /// the server's declared signal was withdrawn is taken: the question is
+    /// asked again once the server is ready, so the edge is there.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_empty_call_hierarchy_item_from_a_reloading_server_is_asked_again() {
         let scripts = TempDir::new().expect("tempdir");
@@ -6780,6 +6781,73 @@ while True:
                 told.contains(setting),
                 "the refusal does not name {setting}: {told}"
             );
+        }
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
+    }
+
+    /// A server that withdraws its ready signal in the middle of the call pass
+    /// and never restores it refuses the ingest by the declared query
+    /// deadline as a server NOT READY: the refusal names the request, the
+    /// file, the signal that did not hold, the bound, its value and the
+    /// setting that declares it. Nothing it answered meanwhile is taken, and
+    /// nothing is published.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_stops_being_ready_mid_pass_refuses_by_the_declared_query_deadline() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/never-ready-again", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.query_deadline = std::time::Duration::from_millis(300);
+        let (storage, outcome) = ingest_with_loading_server(
+            scripted_server(
+                &scripts,
+                &["0".to_owned(), String::new(), "3600000".to_owned()],
+                quiescent_signal,
+            ),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("the server never finishes its reload");
+
+        let IngestError::CallEdges(CallEdgeError::NotReady(not_ready)) = &error else {
+            panic!("expected a call-edge not-ready refusal, got {error:?}");
+        };
+        assert_eq!(
+            (
+                not_ready.language.as_str(),
+                not_ready.command.as_str(),
+                not_ready.path.as_str(),
+                not_ready.request.as_str()
+            ),
+            (
+                "rust",
+                "python3",
+                "lib.rs",
+                "`textDocument/prepareCallHierarchy`"
+            )
+        );
+        assert_eq!(
+            (not_ready.bound, not_ready.after),
+            ("query_deadline_ms", std::time::Duration::from_millis(300))
+        );
+        assert_eq!(
+            not_ready.signal.as_deref(),
+            Some(r#"`experimental/serverStatus` {"quiescent":true}"#)
+        );
+        assert!(not_ready.withdrawals >= 1, "{not_ready:?}");
+        let told = error.to_string();
+        for needle in [
+            "lsp.session_bounds.query_deadline_ms = 300 ms",
+            "did not hold",
+            r#"hylla settings set lsp.session_bounds '{"query_deadline_ms": <ms>}'"#,
+        ] {
+            assert!(told.contains(needle), "missing {needle:?} in {told}");
         }
         assert!(
             matches!(
