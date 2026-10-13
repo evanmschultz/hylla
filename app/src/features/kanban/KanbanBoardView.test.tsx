@@ -599,6 +599,44 @@ describe("moving a card", () => {
     }
   });
 
+  // Seen on the simulator: a long press let go where it began opened the
+  // card, since WebKit's click came after the drag had stopped taking it.
+  it("a long press let go in place opens nothing, even when its click comes late; a later tap opens", () => {
+    vi.useFakeTimers();
+    try {
+      const b = twoColumns();
+      const onMoveCard = vi.fn();
+      const onOpenCard = vi.fn();
+      render(
+        <KanbanBoardView
+          board={b}
+          runId={null}
+          onMoveCard={onMoveCard}
+          onOpenCard={onOpenCard}
+        />,
+      );
+      layOut();
+      const card = screen.getByRole("button", { name: /^Open Title c/ });
+      const at = { pointerId: 3, pointerType: "touch", button: 0 };
+      fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+      act(() => vi.advanceTimersByTime(600));
+      expect(document.querySelector("[data-drag-ghost]")).not.toBeNull();
+      fireEvent.pointerUp(window, { ...at, clientX: 50, clientY: 150 });
+      act(() => vi.advanceTimersByTime(150));
+      fireEvent.click(card);
+      expect(onOpenCard).not.toHaveBeenCalled();
+      expect(onMoveCard).not.toHaveBeenCalled();
+      // A plain tap after it opens the card.
+      act(() => vi.advanceTimersByTime(50));
+      fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
+      fireEvent.pointerUp(window, { ...at, clientX: 50, clientY: 150 });
+      fireEvent.click(card);
+      expect(onOpenCard).toHaveBeenCalledWith("c", card);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a card offers no move where moving is off", () => {
     const b = twoColumns();
     render(<KanbanBoardView board={b} runId={null} />);

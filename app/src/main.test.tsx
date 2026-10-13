@@ -1,20 +1,18 @@
 // @vitest-environment jsdom
 
 import { expect, it, vi } from "vitest";
-// The entry's own imports, transformed while collecting where no test timeout
-// runs; the spec then pays only for `main` itself, whose import is the subject.
-import "@xterm/xterm/css/xterm.css";
-import "./styles/globals.css";
-import "@/lib/pageMenuGuard";
-import "@/lib/platform";
 
 const seen = vi.hoisted(() => ({
   menuBlockedAtDetach: null as boolean | null,
   calls: [] as string[],
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (cmd: string) => {
+// The desktop answers through Tauri's own IPC mock, at the true boundary;
+// the entry, the app and everything they import run for real.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC((cmd) => {
     seen.calls.push(cmd);
     if (cmd === "pty_detach_all") {
       seen.menuBlockedAtDetach = !document.body.dispatchEvent(
@@ -23,13 +21,19 @@ vi.mock("@tauri-apps/api/core", () => ({
       return [4, 7];
     }
     return null;
-  }),
-}));
-vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ show: async () => {} }),
-}));
-vi.mock("@/lib/launchDir", () => ({ initLaunchDir: async () => {} }));
-vi.mock("@/app/App", () => ({ default: () => null }));
+  });
+});
+
+// The entry's own imports, transformed while collecting where no test timeout
+// runs; the spec then pays only for `main` itself, whose import is the subject.
+import "@xterm/xterm/css/xterm.css";
+import "./styles/globals.css";
+import "@/lib/pageMenuGuard";
+import "@/lib/platform";
+import "@/app/App";
+
+// Only the render into the page is held back: the subject is what the entry
+// does before it.
 vi.mock("react-dom/client", () => ({
   default: { createRoot: () => ({ render: () => {} }) },
 }));

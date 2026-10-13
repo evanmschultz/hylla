@@ -159,6 +159,41 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  // A caller that changed the board waits for a read that shows the change;
+  // a read already running when it asked may predate it.
+  it("refresh settles only once a read begun after it has landed", async () => {
+    const b = backend();
+    let release: () => void = () => {};
+    b.nextBoard(
+      () =>
+        new Promise((done) => {
+          release = () => done(boardWith("Before the write"));
+        }),
+    );
+    const reader = new BoardReader(b.client);
+    const w = watching(reader);
+    await vi.advanceTimersByTimeAsync(0);
+
+    b.write("After the write");
+    let settled: { read: boolean; title?: string } | null = null;
+    void reader.refresh().then((read) => {
+      settled = { read, title: reader.current.board?.free_cards[0].title };
+    });
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.boards()).toBe(2);
+    expect(settled).toEqual({ read: true, title: "After the write" });
+    w.stop();
+  });
+
+  it("refresh settles false when its read fails", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    b.failBoardOnce("busy");
+    expect(await reader.refresh()).toBe(false);
+    expect(await reader.refresh()).toBe(true);
+  });
+
   it("two watchers share one poll at the faster cadence, and read() costs no board read", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);

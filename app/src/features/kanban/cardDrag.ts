@@ -77,6 +77,44 @@ export function edgeScroll(
   return 0;
 }
 
+/** Where a dragged card's ghost is drawn, and how wide. */
+export interface GhostBox {
+  left: number;
+  top: number;
+  width: number;
+}
+
+/**
+ * The ghost of a card held at (`x`, `y`), kept inside `panel`, the board's
+ * own box: drawn over the rail or the editor beside the board, it would read
+ * as a card that left the board. `width` is the ghost's own width, narrowed
+ * when the panel is narrower; `height` its drawn height, `margin` the gap it
+ * keeps from the pointer and from the panel's sides.
+ */
+export function ghostBox(
+  panel: Box,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  margin: number,
+): GhostBox {
+  const room = panel.right - panel.left - 2 * margin;
+  const w = Math.max(0, Math.min(width, room));
+  const left = clamp(x + margin, panel.left + margin, panel.right - margin - w);
+  const top = clamp(
+    y + margin,
+    panel.top + margin,
+    panel.bottom - margin - height,
+  );
+  return { left, top, width: w };
+}
+
+/** `v` held between `lo` and `hi`; `lo` wins when the two cross. */
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(v, hi));
+}
+
 /**
  * The first card a card not pinned may land above: pinning keeps a card on
  * top (DL-619 item 3), so nothing lands among the pinned cards.

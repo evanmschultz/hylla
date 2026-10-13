@@ -2,7 +2,8 @@
  * The board as the page shows it, from the app's one board reader: it polls
  * the board's mark and reads the board again only when the mark moved. A
  * rejected read keeps the last board and surfaces the error, cleared by the
- * next success. `refresh` reads now, for a caller that just changed the graph.
+ * next success. `refresh` reads now, for a caller that just changed the graph,
+ * and says when that read has landed.
  */
 
 import {
@@ -15,7 +16,8 @@ import { useCallback, useEffect, useState } from "react";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
 export interface KanbanBoardState extends BoardReadState {
-  refresh: () => void;
+  /** Settles once a read begun after the call landed; `true` if it read. */
+  refresh: () => Promise<boolean>;
 }
 
 /**

@@ -3,17 +3,15 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const prefs = vi.hoisted(() => ({
-  shortcuts: {} as Record<string, unknown>,
-}));
-
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: (
-    selector: (s: { shortcuts: Record<string, unknown> }) => unknown,
-  ) => selector({ shortcuts: prefs.shortcuts }),
-}));
-
 import { MOD_PROP } from "@/lib/platform";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+
+/** The person's own bindings, held in the real preference store. */
+const prefs = {
+  set shortcuts(bindings: Record<string, unknown>) {
+    usePreferencesStore.setState({ shortcuts: bindings as never });
+  },
+};
 import { SHORTCUTS, type ShortcutId } from "@/modules/shortcuts/shortcuts";
 import {
   type ShortcutHandlers,

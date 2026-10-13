@@ -1,41 +1,42 @@
+// @vitest-environment jsdom
+
 import { readdirSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { answerIpc, freshStore, writes } from "./store.test-support";
 
-const written = vi.hoisted(() => ({ keys: [] as [string, unknown][] }));
-const stored = vi.hoisted(() => ({ entries: [] as [string, unknown][] }));
-const build = vi.hoisted(() => ({ phone: false }));
-
-vi.mock("@/lib/appStore", () => ({
-  appStore: () => ({
-    async set(key: string, value: unknown) {
-      written.keys.push([key, value]);
-    },
-    async save() {},
-    async entries() {
-      return stored.entries;
-    },
-  }),
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-  emit: async () => {},
-  listen: async () => () => {},
-}));
-vi.mock("./settingsSheet", () => ({ isPhoneBuild: () => build.phone }));
-
-beforeEach(() => {
-  written.keys = [];
-  stored.entries = [];
-  build.phone = false;
+afterEach(() => {
+  clearMocks();
+  vi.unstubAllEnvs();
+  vi.resetModules();
 });
+
+/** `src/`, from the path string: under jsdom a `URL` is jsdom's. */
+const SRC = `${resolve(dirname(fileURLToPath(import.meta.url)), "../..")}/`;
+
+/** The real store on `build`, its settings holding `rows`, over Tauri's IPC. */
+async function storeOn(
+  build: "desktop" | "mobile",
+  rows: Record<string, unknown> = {},
+) {
+  const calls = answerIpc(
+    build === "desktop"
+      ? { desktop: { ...rows }, files: {} }
+      : { desktop: {}, files: { "hylla-settings.json": { ...rows } } },
+  );
+  const store = await freshStore(build);
+  return { store, written: () => writes(calls) };
+}
 
 describe("zoom level", () => {
   it("the desktop may zoom from 50% to 200%", async () => {
-    const store = await import("./store");
+    const { store, written } = await storeOn("desktop");
     await store.setZoomLevel(0.1);
     await store.setZoomLevel(9);
     await store.setZoomLevel(0.5);
-    expect(written.keys).toEqual([
+    expect(written()).toEqual([
       ["zoomLevel", 0.5],
       ["zoomLevel", 2],
       ["zoomLevel", 0.5],
@@ -44,28 +45,25 @@ describe("zoom level", () => {
 
   // 44pt phone targets are 44 CSS px at 100%; below it they shrink under 44pt.
   it("the phone never zooms under 100%", async () => {
-    build.phone = true;
-    const store = await import("./store");
+    const { store, written } = await storeOn("mobile");
     await store.setZoomLevel(0.5);
-    expect(written.keys).toEqual([["zoomLevel", 1]]);
+    expect(written()).toEqual([["zoomLevel", 1]]);
     expect(store.zoomMin()).toBe(1);
   });
 
   it("a stored level outside the range loads clamped", async () => {
-    build.phone = true;
-    stored.entries = [["zoomLevel", 0.6]];
-    const store = await import("./store");
+    const { store } = await storeOn("mobile", { zoomLevel: 0.6 });
     expect((await store.loadPreferences()).zoomLevel).toBe(1);
   });
 
   it("a non-number resets to 100%", async () => {
-    const store = await import("./store");
+    const { store, written } = await storeOn("desktop");
     await store.setZoomLevel(Number.NaN);
-    expect(written.keys).toEqual([["zoomLevel", 1]]);
+    expect(written()).toEqual([["zoomLevel", 1]]);
   });
 
   it("ten steps of 10% land exactly on 200%", async () => {
-    const store = await import("./store");
+    const { store } = await storeOn("desktop");
     let z = 1;
     for (let i = 0; i < 10; i++) z = store.clampZoomLevel(z + 0.1);
     expect(z).toBe(2);
@@ -73,7 +71,7 @@ describe("zoom level", () => {
 
   // Unrounded, 1.1 - 0.1 is 1.0000000000000002: Reset would never go inert.
   it("a step back down lands exactly on 100%", async () => {
-    const store = await import("./store");
+    const { store } = await storeOn("desktop");
     expect(store.clampZoomLevel(1.1 - 0.1)).toBe(1);
     expect(store.clampZoomLevel(0.7 + 0.1)).toBe(0.8);
   });
@@ -82,7 +80,7 @@ describe("zoom level", () => {
   // the level, or a CSS `zoom`, scales twice or cancels the page zoom out.
   // Ranging over the tree catches the next one, which a file list cannot.
   it("nothing but the page zoom scales by the level", () => {
-    const src = fileURLToPath(new URL("../../", import.meta.url));
+    const src = SRC;
     const allowed = new Set([
       "lib/useZoom.ts",
       "modules/settings/store.ts",
@@ -125,10 +123,7 @@ describe("zoom level", () => {
   });
 
   it("the macOS window-button gaps divide by the zoom", () => {
-    const css = readFileSync(
-      fileURLToPath(new URL("../../styles/globals.css", import.meta.url)),
-      "utf8",
-    );
+    const css = readFileSync(`${SRC}styles/globals.css`, "utf8");
     for (const cls of [
       "mac-window-buttons-gap",
       "mac-window-buttons-gap-settings",

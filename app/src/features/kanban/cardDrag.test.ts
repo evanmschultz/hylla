@@ -3,10 +3,47 @@ import {
   type DropColumn,
   dropPlace,
   edgeScroll,
+  ghostBox,
   keyPlace,
   orderPosition,
   visibleColumns,
 } from "./cardDrag";
+
+// Found by the check on the real app: in a narrow board panel the ghost was
+// kept inside the window only, and stuck out past the panel's left edge.
+describe("ghostBox", () => {
+  const panel = { left: 580, right: 800, top: 40, bottom: 560 };
+
+  it("sits beside the pointer when the panel has room", () => {
+    const wide = { left: 0, right: 1000, top: 0, bottom: 800 };
+    expect(ghostBox(wide, 100, 200, 224, 40, 8)).toEqual({
+      left: 108,
+      top: 208,
+      width: 224,
+    });
+  });
+
+  it("narrows to a panel narrower than the ghost, inside both its sides", () => {
+    const box = ghostBox(panel, 600, 300, 224, 40, 8);
+    expect(box.width).toBe(204);
+    expect(box.left).toBe(588);
+  });
+
+  it("never leaves the panel, whichever side the pointer goes past", () => {
+    for (const [x, y] of [
+      [0, 0],
+      [2000, 2000],
+      [560, 300],
+      [790, 555],
+    ]) {
+      const box = ghostBox(panel, x, y, 224, 40, 8);
+      expect(box.left).toBeGreaterThanOrEqual(panel.left + 8);
+      expect(box.left + box.width).toBeLessThanOrEqual(panel.right - 8);
+      expect(box.top).toBeGreaterThanOrEqual(panel.top + 8);
+      expect(box.top + 40).toBeLessThanOrEqual(panel.bottom - 8);
+    }
+  });
+});
 
 const strip: DropColumn[] = [
   {

@@ -213,6 +213,31 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
     await shot("board-control-2-key");
   }, 60_000);
 
+  // Found by the check: quick presses while a move was on its way were
+  // dropped, and nothing said so. From B C A, Down, Up, Up, Up moves C to the
+  // top on the third and finds no way on the fourth: only with every press
+  // made does the board end at C B A saying C can't move that way.
+  it("quick presses while a move is on its way are each made, in turn", async () => {
+    await wd.run(
+      `const card = document.querySelector('[data-board-card-id="' + arguments[0] + '"]');
+       card.focus();
+       for (const key of ["ArrowDown", "ArrowUp", "ArrowUp", "ArrowUp"]) {
+         card.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, bubbles: true, cancelable: true }));
+       }
+       return true;`,
+      ids.c,
+    );
+    await wd.until("every press made", async () =>
+      (await notice()) === "“Order C” can't move that way." ? true : null,
+    );
+    expect(await order()).toBe("cba");
+    expect(
+      await wd.run<string | null>(
+        "return document.activeElement?.getAttribute('data-board-card-id') ?? null;",
+      ),
+    ).toBe(ids.c);
+  }, 60_000);
+
   it("a card dragged by the mouse lands where it is let go", async () => {
     const from = await centre("b");
     const below = await centre("a");
@@ -226,6 +251,17 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
       });
     }
     await shot("board-control-3-dragging");
+    // The lifted card stays inside the board, never over the editor beside it.
+    const inside = await wd.run<{ ghost: DOMRect; board: DOMRect } | null>(
+      `const g = document.querySelector("[data-drag-ghost]");
+       const b = document.querySelector("[data-board-page]");
+       return g && b ? { ghost: g.getBoundingClientRect().toJSON(), board: b.getBoundingClientRect().toJSON() } : null;`,
+    );
+    expect(inside, "the ghost and the board are drawn").not.toBeNull();
+    if (inside !== null) {
+      expect(inside.ghost.left).toBeGreaterThanOrEqual(inside.board.left);
+      expect(inside.ghost.right).toBeLessThanOrEqual(inside.board.right);
+    }
     await mouse("up", to);
     await untilOrder("cab", "dropped below A");
     await shot("board-control-4-dropped");

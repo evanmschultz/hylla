@@ -20,7 +20,9 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useId,
+  useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import { createPortal } from "react-dom";
 import { LinkMark } from "./Attachments";
@@ -32,9 +34,9 @@ import {
   NO_FILTER,
   viewBoard,
 } from "./boardView";
-import type { Landing } from "./cardDrag";
+import { type Box, ghostBox } from "./cardDrag";
 import { unseenOn } from "./seen";
-import { type Dragging, useCardMover } from "./useCardMover";
+import { type Dragging, type MoveCard, useCardMover } from "./useCardMover";
 
 /** Opens a card's detail; the button is handed back so focus can return to it. */
 export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
@@ -298,32 +300,57 @@ function ArchivedCard({
 const GHOST_WIDTH = 224;
 const GHOST_MARGIN = 8;
 
+/** The window's box: where the ghost stays when the board's box is unknown. */
+function windowBox(): Box {
+  return {
+    left: 0,
+    top: 0,
+    right: window.innerWidth,
+    bottom: window.innerHeight,
+  };
+}
+
 /**
  * What a dragged card looks like under the pointer: its title, drawn only.
  * Drawn on the page's body: a panel the board sits in may carry a transform,
  * which would make "fixed" mean fixed to that panel, not to the window.
  * Away from every column it says that letting go puts the card back, so a
  * card held over the rail beside the board is not mistaken for a move.
+ * It stays inside the board's own box (`panel`), narrowed when the board is.
  */
-function DragGhost({ dragging }: { dragging: Dragging }): ReactElement {
+function DragGhost({
+  dragging,
+  panel,
+}: {
+  dragging: Dragging;
+  panel: HTMLElement | null;
+}): ReactElement {
   const nowhere = dragging.landing === null;
-  // Kept inside the window: on a phone a finger near the right edge would
-  // otherwise push the card's title off the screen.
-  const left = Math.max(
+  const self = useRef<HTMLDivElement | null>(null);
+  // The drawn height, read after each draw: a long title wraps to two lines.
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const h = self.current?.offsetHeight ?? 0;
+    if (h !== height) setHeight(h);
+  });
+  const bounds = panel?.getBoundingClientRect() ?? windowBox();
+  const box = ghostBox(
+    bounds,
+    dragging.x,
+    dragging.y,
+    GHOST_WIDTH,
+    height,
     GHOST_MARGIN,
-    Math.min(
-      dragging.x + GHOST_MARGIN,
-      window.innerWidth - GHOST_WIDTH - GHOST_MARGIN,
-    ),
   );
   return createPortal(
     <div
+      ref={self}
       aria-hidden
       data-drag-ghost=""
       data-nowhere={nowhere ? "" : undefined}
-      style={{ left, top: dragging.y + GHOST_MARGIN }}
+      style={{ left: box.left, top: box.top, width: box.width }}
       className={cn(
-        "pointer-events-none fixed z-50 w-56 max-w-[calc(100vw-1rem)] rounded-md border bg-background px-2 py-1.5 text-body text-foreground shadow-lg",
+        "pointer-events-none fixed z-50 rounded-md border bg-background px-2 py-1.5 text-body text-foreground shadow-lg",
         nowhere ? "border-dashed border-muted-foreground" : "border-primary",
       )}
     >
@@ -359,10 +386,10 @@ export function KanbanBoardView({
 }: {
   /**
    * The person put a card somewhere, by drag or by key. Absent, cards do
-   * not move.
+   * not move. A promise holds keys pressed meanwhile until it settles.
    */
-  onMoveCard?: (card: KanbanFreeCard, landing: Landing) => void;
-  /** A key that leads nowhere, in words to say. */
+  onMoveCard?: MoveCard;
+  /** What a key press did when no move says it, in words to say. */
   onNotMoved?: (words: string) => void;
   /** Brings an archived card back. Absent, the lane offers no Restore. */
   onRestoreCard?: (card: KanbanFreeCard) => void;
@@ -387,7 +414,7 @@ export function KanbanBoardView({
     runId,
   ).columns.filter((c) => onlyColumn === null || c.name === onlyColumn);
   const strip = useRef<HTMLDivElement | null>(null);
-  const moving = useCardMover(strip, onMoveCard, onNotMoved);
+  const moving = useCardMover(strip, onMoveCard, onNotMoved, board.free_cards);
   const { dragging } = moving;
   const mover =
     onMoveCard === undefined
@@ -531,7 +558,15 @@ export function KanbanBoardView({
           </section>
         )}
       </div>
-      {dragging !== null && <DragGhost dragging={dragging} />}
+      {dragging !== null && (
+        <DragGhost
+          dragging={dragging}
+          panel={
+            strip.current?.closest<HTMLElement>("[data-board-page]") ??
+            strip.current
+          }
+        />
+      )}
     </>
   );
 }

@@ -100,12 +100,18 @@ test.describe("moving a card by touch", () => {
           y: start.y + ((target.y - start.y) * i) / 10,
         });
       }
-      // The lifted card's title stays on the screen, even at its edge.
+      // The lifted card's title stays inside the board, even at its edge.
       const ghost = await page.locator("[data-drag-ghost]").boundingBox();
-      const width = page.viewportSize()?.width ?? 0;
+      const board = await page.locator("[data-board-page]").boundingBox();
       expect(ghost, "the ghost is drawn").not.toBeNull();
-      expect(ghost?.x ?? -1).toBeGreaterThanOrEqual(0);
-      expect((ghost?.x ?? 0) + (ghost?.width ?? 0)).toBeLessThanOrEqual(width);
+      expect(board, "the board is drawn").not.toBeNull();
+      if (ghost === null || board === null) return;
+      expect(ghost.x).toBeGreaterThanOrEqual(board.x);
+      expect(ghost.x + ghost.width).toBeLessThanOrEqual(board.x + board.width);
+      expect(ghost.y).toBeGreaterThanOrEqual(board.y);
+      expect(ghost.y + ghost.height).toBeLessThanOrEqual(
+        board.y + board.height,
+      );
       await page.screenshot({
         path: testInfo.outputPath(
           `board-touch-drag-${testInfo.project.name}.png`,

@@ -20,17 +20,23 @@ export function answerIpc(disk: Disk): Call[] {
   const calls: Call[] = [];
   const paths = new Map<number, string>();
   const memory = new Map<number, Record<string, unknown>>();
-  mockIPC((cmd, raw) => {
+  const answer = (cmd: string, raw: unknown): unknown => {
     const args = (raw ?? {}) as Record<string, unknown>;
     calls.push({ cmd, args });
-    if (cmd.startsWith("plugin:event|")) return null;
     const key = args.key as string;
     switch (cmd) {
       case "hylla_app_store_entries":
         return Object.entries(disk.desktop);
+      case "hylla_app_store_get":
+        return disk.desktop[key] ?? null;
       case "hylla_app_store_set":
         disk.desktop[key] = args.value;
         return null;
+      case "hylla_app_store_delete": {
+        const had = key in disk.desktop;
+        delete disk.desktop[key];
+        return had;
+      }
       case "plugin:store|load": {
         const rid = paths.size + 1;
         const path = args.path as string;
@@ -45,9 +51,18 @@ export function answerIpc(disk: Disk): Call[] {
     switch (cmd) {
       case "plugin:store|entries":
         return Object.entries(held);
+      case "plugin:store|get":
+        return [held[key], key in held];
+      case "plugin:store|has":
+        return key in held;
       case "plugin:store|set":
         held[key] = args.value;
         return null;
+      case "plugin:store|delete": {
+        const had = key in held;
+        delete held[key];
+        return had;
+      }
       case "plugin:store|clear":
         for (const k of Object.keys(held)) delete held[k];
         return null;
@@ -57,7 +72,10 @@ export function answerIpc(disk: Disk): Call[] {
       default:
         throw new Error(`unanswered IPC command: ${cmd}`);
     }
-  });
+  };
+  // Tauri's own event mock carries what one window emits to every listener,
+  // as the desktop's event bus does.
+  mockIPC(answer, { shouldMockEvents: true });
   return calls;
 }
 

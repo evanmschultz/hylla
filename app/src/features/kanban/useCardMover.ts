@@ -27,6 +27,7 @@ import {
   type KeyColumn,
   keyPlace,
   type Landing,
+  type MoveKey,
   visibleColumns,
 } from "./cardDrag";
 
@@ -41,6 +42,11 @@ const EDGE = 48;
 /** How far the strip scrolls each tick while a card is held at its side. */
 const EDGE_STEP = 18;
 const EDGE_TICK_MS = 30;
+/**
+ * How long after a drag ends its click is still taken as the drag's: on the
+ * phone WebKit sends it well after the finger lifts, past the next task.
+ */
+const CLICK_AFTER_DRAG_MS = 700;
 
 /** A drag on screen: where the pointer is and where the card would land. */
 export interface Dragging {
@@ -112,14 +118,38 @@ function staysPut(
 }
 
 /**
+ * Told where the person put a card. A promise says when the move is done and
+ * the board read after it is on screen: `true` when the card moved, `false`
+ * when it did not. Nothing returned, the move is not waited on.
+ */
+export type MoveCard = (
+  card: KanbanFreeCard,
+  landing: Landing,
+) => Promise<boolean> | undefined;
+
+/** A key pressed while a move was on its way, made once that one is done. */
+interface QueuedKey {
+  id: string;
+  key: MoveKey;
+}
+
+/** "1 more move", "3 more moves". */
+function moreMoves(n: number): string {
+  return `${n} more move${n === 1 ? "" : "s"}`;
+}
+
+/**
  * @param strip the column strip; its sections and cards are read for places
  * @param onMove told where the person put a card; absent, nothing moves
- * @param onNowhere told when a key leads nowhere, in words to say
+ * @param onSay told what a key press did when no move says it, in words to say
+ * @param cards the board's cards as read now: a queued key moves the card as
+ *   it is after the move before it
  */
 export function useCardMover(
   strip: RefObject<HTMLElement | null>,
-  onMove: ((card: KanbanFreeCard, landing: Landing) => void) | undefined,
-  onNowhere: ((words: string) => void) | undefined,
+  onMove: MoveCard | undefined,
+  onSay: ((words: string) => void) | undefined,
+  cards: readonly KanbanFreeCard[] = [],
 ): {
   dragging: Dragging | null;
   onPointerDown: (card: KanbanFreeCard, e: ReactPointerEvent) => void;
@@ -128,9 +158,21 @@ export function useCardMover(
 } {
   const press = useRef<Press | null>(null);
   const [dragging, setDragging] = useState<Dragging | null>(null);
-  const swallowClick = useRef(false);
+  // Until when the click a drag ends with opens nothing; 0 when no drag ended.
+  const swallowClick = useRef(0);
   const moveRef = useRef(onMove);
   moveRef.current = onMove;
+  const sayRef = useRef(onSay);
+  sayRef.current = onSay;
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+  // A move on its way, and the keys pressed meanwhile: every press counts,
+  // each worked out from where the move before it left the card.
+  const inFlight = useRef(false);
+  const queue = useRef<QueuedKey[]>([]);
+  // Bumped when a move is done, so the next queued key goes once the board
+  // read after it is drawn.
+  const [settled, setSettled] = useState(0);
 
   const keyColumns = useCallback((): KeyColumn[] => {
     const el = strip.current;
@@ -141,6 +183,56 @@ export function useCardMover(
       cards: c.cards.map(({ id, pinned }) => ({ id, pinned })),
     }));
   }, [strip]);
+
+  /** Hands one move on; a promise holds the next key until it is done. */
+  const send = useCallback((card: KanbanFreeCard, landing: Landing): void => {
+    const done = moveRef.current?.(card, landing);
+    if (!(done instanceof Promise)) return;
+    inFlight.current = true;
+    const finish = (moved: boolean): void => {
+      inFlight.current = false;
+      if (!moved) {
+        // The move did not happen, so the keys after it would start from the
+        // wrong place: they are dropped, and the person is told.
+        const dropped = queue.current.length;
+        queue.current = [];
+        if (dropped > 0)
+          sayRef.current?.(
+            `${moreMoves(dropped)} not made: “${card.title}” did not move.`,
+          );
+        return;
+      }
+      setSettled((n) => n + 1);
+    };
+    done.then(finish, () => finish(false));
+  }, []);
+
+  /** Makes the first queued key that leads somewhere. */
+  const nextQueued = useCallback((): void => {
+    while (!inFlight.current && queue.current.length > 0) {
+      const next = queue.current.shift() as QueuedKey;
+      const card = cardsRef.current.find((c) => c.id === next.id);
+      if (card === undefined) {
+        const dropped = queue.current.length + 1;
+        queue.current = [];
+        sayRef.current?.(
+          `${moreMoves(dropped)} not made: the card is no longer on the board.`,
+        );
+        return;
+      }
+      const landing = keyPlace(keyColumns(), card.id, next.key);
+      if (landing === null) {
+        sayRef.current?.(`“${card.title}” can't move that way.`);
+        continue;
+      }
+      send(card, landing);
+    }
+  }, [keyColumns, send]);
+
+  // A move is done and its board drawn: the next key pressed meanwhile goes.
+  useEffect(() => {
+    if (settled > 0) nextQueued();
+  }, [settled, nextQueued]);
 
   const landingAt = useCallback(
     (p: Press): Landing | null => {
@@ -157,13 +249,9 @@ export function useCardMover(
     if (p?.timer) clearTimeout(p.timer);
     press.current = null;
     setDragging(null);
-    if (swallow) {
-      swallowClick.current = true;
-      // Only the click this drag ends with; a later one opens as usual.
-      setTimeout(() => {
-        swallowClick.current = false;
-      }, 0);
-    }
+    // Only the click this drag ends with, which WebKit sends a while after a
+    // finger lifts; the next press, or the time running out, ends it.
+    if (swallow) swallowClick.current = performance.now() + CLICK_AFTER_DRAG_MS;
   }, []);
 
   const lift = useCallback(
@@ -204,8 +292,15 @@ export function useCardMover(
       const landing = landingAt(p);
       const columns = keyColumns();
       end(true);
-      if (landing !== null && !staysPut(columns, p.card, landing))
-        moveRef.current?.(p.card, landing);
+      if (landing === null || staysPut(columns, p.card, landing)) return;
+      // A drop is a place on screen, which the move on its way will change.
+      if (inFlight.current || queue.current.length > 0) {
+        sayRef.current?.(
+          "Still moving the last card, so this one stayed put. Try again in a moment.",
+        );
+        return;
+      }
+      send(p.card, landing);
     };
     const cancel = (e: PointerEvent): void => {
       const p = press.current;
@@ -235,7 +330,7 @@ export function useCardMover(
       const p = press.current;
       if (p?.timer) clearTimeout(p.timer);
     };
-  }, [end, landingAt, lift, keyColumns]);
+  }, [end, landingAt, lift, keyColumns, send]);
 
   // Held at a side of the strip, the card scrolls it on to the next column.
   const active = dragging !== null;
@@ -256,6 +351,8 @@ export function useCardMover(
   const onPointerDown = useCallback(
     (card: KanbanFreeCard, e: ReactPointerEvent): void => {
       if (moveRef.current === undefined || e.button !== 0) return;
+      // A new press: whatever click the last drag ended with has come or gone.
+      swallowClick.current = 0;
       if (press.current !== null) end(false);
       const touch = e.pointerType === "touch";
       const p: Press = {
@@ -284,20 +381,27 @@ export function useCardMover(
       if (!e.altKey || !isMoveKey(e.key) || moveRef.current === undefined)
         return;
       e.preventDefault();
-      const landing = keyPlace(keyColumns(), card.id, e.key);
-      if (landing === null) {
-        onNowhere?.(`“${card.title}” can't move that way.`);
+      if (inFlight.current || queue.current.length > 0) {
+        queue.current.push({ id: card.id, key: e.key });
+        sayRef.current?.(
+          `Moving “${card.title}”: ${moreMoves(queue.current.length)} to go.`,
+        );
         return;
       }
-      moveRef.current(card, landing);
+      const landing = keyPlace(keyColumns(), card.id, e.key);
+      if (landing === null) {
+        sayRef.current?.(`“${card.title}” can't move that way.`);
+        return;
+      }
+      send(card, landing);
     },
-    [keyColumns, onNowhere],
+    [keyColumns, send],
   );
 
   const takeClick = useCallback((): boolean => {
-    if (!swallowClick.current) return false;
-    swallowClick.current = false;
-    return true;
+    const until = swallowClick.current;
+    swallowClick.current = 0;
+    return performance.now() < until;
   }, []);
 
   return { dragging, onPointerDown, onKey, takeClick };

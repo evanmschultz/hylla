@@ -1,92 +1,90 @@
 // @vitest-environment jsdom
+import { settingsHost } from "@/settings/sections/settingsHost.test-support";
 import { renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-const keyring = vi.hoisted(() => ({
-  getAllKeys: vi.fn(),
-  getAllCustomEndpointKeys: vi.fn(async () => ({})),
-  hasAnyKey: () => false,
-  reportKeyringError: vi.fn(),
-}));
-const chat = vi.hoisted(() => ({
-  apiKeys: {},
-  setApiKeys: vi.fn(),
-  setCustomEndpointKeys: vi.fn(),
-  setSelectedModelId: vi.fn(),
-  activeSessionId: null,
-  hydrateSessions: vi.fn(async () => {}),
-}));
-const prefs = vi.hoisted(() => ({
-  lmstudioModelId: "",
-  lmstudioBaseURL: "",
-  mlxModelId: "",
-  mlxBaseURL: "",
-  ollamaModelId: "",
-  ollamaBaseURL: "",
-  openaiCompatibleModelId: "",
-  openaiCompatibleBaseURL: "",
-  customEndpoints: [],
-  hydrated: true,
-  defaultModelId: "m",
-  init: vi.fn(async () => {}),
-}));
-
-function zustand<S extends object>(state: S) {
-  return Object.assign((select: (s: S) => unknown) => select(state), {
-    getState: () => state,
-  });
-}
-
-vi.mock("../lib/keyring", () => keyring);
+const toast = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
 // No build ships the chat; this covers the kept code as it runs once one does.
+// The switch is a build-time constant, set here as a build would set it.
 vi.mock("../lib/availability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/availability")>()),
   AI_CHAT_ON_THIS_BUILD: true,
 }));
-vi.mock("../store/chatStore", () => ({ useChatStore: zustand(chat) }));
-vi.mock("@/modules/settings/preferences", () => ({
-  usePreferencesStore: zustand(prefs),
-}));
-vi.mock("@/modules/settings/store", () => ({
-  onKeysChanged: async () => () => {},
-}));
-vi.mock("@/modules/agents/lib/review", () => ({
-  firePendingReviewForSession: vi.fn(),
-}));
-vi.mock("../store/agentsStore", () => ({
-  useAgentsStore: { getState: () => ({ hydrate: async () => {} }) },
-}));
-vi.mock("../store/snippetsStore", () => ({
-  useSnippetsStore: { getState: () => ({ hydrate: async () => {} }) },
-}));
 
-import { useAiBootstrap } from "./useAiBootstrap";
+const ENDPOINT = {
+  id: "ep1",
+  name: "Local",
+  baseURL: "http://127.0.0.1:1234/v1",
+  modelId: "qwen",
+  contextLimit: 8000,
+};
 
-beforeEach(() => {
-  keyring.reportKeyringError.mockClear();
-  chat.setApiKeys.mockClear();
-  chat.setCustomEndpointKeys.mockClear();
-});
+/** Why the keychain refuses each read, by whether it asks for an endpoint's key. */
+const keychain: { providers: string | null; endpoints: string | null } = {
+  providers: null,
+  endpoints: null,
+};
+
+// The desktop across Tauri's IPC: its settings rows hold one custom endpoint,
+// and its keychain answers or refuses as the test says. The keyring, the
+// stores and the hook run for real.
+const host = settingsHost(
+  {
+    secrets_get_all: ({ accounts }) => {
+      const asked = accounts as string[];
+      const why = asked.some((a) => a.startsWith("compat-"))
+        ? keychain.endpoints
+        : keychain.providers;
+      if (why !== null) throw why;
+      return asked.map(() => null);
+    },
+  },
+  { desktop: { customEndpoints: [ENDPOINT] }, files: {} },
+  "main",
+);
+
+const { useAiBootstrap } = await import("./useAiBootstrap");
+const { useChatStore } = await import("../store/chatStore");
 
 describe("useAiBootstrap key loading", () => {
   it("reports a failed key read and still marks keys loaded", async () => {
-    const failure = new Error("keychain locked");
-    keyring.getAllKeys.mockRejectedValueOnce(failure);
-    const { result } = renderHook(() => useAiBootstrap());
+    keychain.providers = "keychain locked";
+    keychain.endpoints = null;
+    toast.error.mockClear();
+    const keysBefore = useChatStore.getState().apiKeys;
+    const { result, unmount } = renderHook(() => useAiBootstrap());
     await waitFor(() => expect(result.current.keysLoaded).toBe(true));
-    expect(keyring.reportKeyringError).toHaveBeenCalledWith(failure);
-    expect(chat.setApiKeys).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Saved API keys could not be read",
+        expect.anything(),
+      ),
+    );
+    expect(useChatStore.getState().apiKeys).toBe(keysBefore);
+    unmount();
   });
 
   it("reports a failed custom endpoint key read", async () => {
-    const failure = new Error("endpoint keychain locked");
-    keyring.getAllKeys.mockResolvedValueOnce({});
-    keyring.getAllCustomEndpointKeys.mockRejectedValueOnce(failure);
-    const { result } = renderHook(() => useAiBootstrap());
+    keychain.providers = null;
+    keychain.endpoints = "endpoint keychain locked";
+    toast.error.mockClear();
+    const endpointKeysBefore = useChatStore.getState().customEndpointKeys;
+    const { result, unmount } = renderHook(() => useAiBootstrap());
     await waitFor(() =>
-      expect(keyring.reportKeyringError).toHaveBeenCalledWith(failure),
+      expect(toast.error).toHaveBeenCalledWith(
+        "Saved API keys could not be read",
+        expect.anything(),
+      ),
     );
+    // The endpoint's key was asked for: the read reached the keychain.
+    expect(
+      host.desktop
+        .calls("secrets_get_all")
+        .some((a) => (a.accounts as string[]).includes("compat-ep1-api-key")),
+    ).toBe(true);
     expect(result.current.keysLoaded).toBe(true);
-    expect(chat.setCustomEndpointKeys).not.toHaveBeenCalled();
+    expect(useChatStore.getState().customEndpointKeys).toBe(endpointKeysBefore);
+    unmount();
   });
 });

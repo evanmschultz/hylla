@@ -1,26 +1,43 @@
 // @vitest-environment jsdom
+import {
+  DesktopIpc,
+  DesktopShells,
+  installTerminalHost,
+  layOutCells,
+  mountSession,
+} from "@/modules/terminal/terminalBoundary.test-support";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 // Every render here uses the REAL availability module: these tests are the
 // shipped build's answer, not a mocked one.
 import { AI_CHAT_ON_THIS_BUILD } from "./lib/availability";
 
-vi.mock("@/modules/terminal/lib/useTerminalSession", () => ({
-  blockWatermarkState: () => "visible",
-}));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
+vi.mock(
+  "@xterm/addon-webgl",
+  () => import("@/modules/terminal/terminalBoundary.test-support"),
+);
 
-import { BlockWatermark } from "@/modules/terminal/block/BlockWatermark";
-import { ShortcutsSection } from "@/settings/sections/ShortcutsSection";
-import {
-  AiOpenButton,
-  AiStatusBarControls,
-} from "./components/AiStatusBarControls";
-import {
-  AiInputBarConnect,
-  AiMiniWindow,
-  SelectionAskAi,
-} from "./components/lazy";
+// The desktop across Tauri's IPC is the only stand-in: a shell that prints
+// nothing, so a new block terminal is as empty as on first run. Installed
+// before the modules under test load, since they subscribe as they load.
+const ipc = new DesktopIpc().install();
+const shells = new DesktopShells(ipc);
+ipc.reset(shells.answering(() => null));
+installTerminalHost();
+layOutCells({ width: 8, height: 20 });
+
+const { BlockWatermark } = await import(
+  "@/modules/terminal/block/BlockWatermark"
+);
+const { ShortcutsSection } = await import(
+  "@/settings/sections/ShortcutsSection"
+);
+const { AiOpenButton, AiStatusBarControls } = await import(
+  "./components/AiStatusBarControls"
+);
+const { AiInputBarConnect, AiMiniWindow, SelectionAskAi } = await import(
+  "./components/lazy"
+);
 
 afterEach(() => {
   cleanup();
@@ -75,11 +92,20 @@ describe("the in-app AI chat is off on every build", () => {
     expect(container.innerHTML).toBe("");
   });
 
-  it("the block terminal's first-run hints never mention AI", () => {
-    render(<BlockWatermark leafId={1} subscribe={() => () => {}} />);
-    // Control: the hints did render, so an absent AI line means something.
-    expect(screen.getByText("Browse your command history")).toBeTruthy();
-    expect(screen.queryByText(/\bAI\b/)).toBeNull();
+  it("the block terminal's first-run hints never mention AI", async () => {
+    // A real block terminal on a shell that has printed nothing yet. The
+    // hints are drawn whatever the session's state; only their fade differs.
+    const pane = await mountSession(1, { blocks: true });
+    try {
+      render(<BlockWatermark leafId={1} subscribe={() => () => {}} />);
+      // Control: the hints did render, so an absent AI line means something.
+      expect(
+        await screen.findByText("Browse your command history"),
+      ).toBeTruthy();
+      expect(screen.queryByText(/\bAI\b/)).toBeNull();
+    } finally {
+      pane.close();
+    }
   });
 
   // Pinned here, not read from AI_CHAT_SHORTCUTS: shrinking that set must turn

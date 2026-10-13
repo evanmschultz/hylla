@@ -499,11 +499,20 @@ export default function KanbanPage({
       el.focus({ preventScroll: false });
     keepFocus.current = null;
   }, [board]);
-  const moveCard = (card: KanbanFreeCard, landing: Landing): void => {
-    if (board === null) return;
+  /**
+   * Asks the desktop to put `card` at `landing`. Settles `true` once it moved
+   * and the board read after the move is in hand, so a next move is worked
+   * out from where the card now is; `false` when nothing moved or the board
+   * could not be read again.
+   */
+  const moveCard = (
+    card: KanbanFreeCard,
+    landing: Landing,
+  ): Promise<boolean> => {
+    if (board === null) return Promise.resolve(false);
     if (moving.current) {
       setNotice("Still moving the last card. Try again in a moment.");
-      return;
+      return Promise.resolve(false);
     }
     const column = board.columns.find((c) => c.name === landing.column);
     const order =
@@ -525,7 +534,7 @@ export default function KanbanPage({
     moving.current = true;
     setMoveError(null);
     const where = columnLabel(board.columns, landing.column);
-    seam
+    return seam
       .kanbanCardMove(card.id, card.version, landing.column, position)
       .then(
         () => {
@@ -543,6 +552,7 @@ export default function KanbanPage({
               ? `${said} Showing ${SORT_LABEL.board}: a card stays where you put it until something new happens on it.`
               : said,
           );
+          return true;
         },
         (e: unknown) => {
           keepFocus.current = null;
@@ -550,11 +560,12 @@ export default function KanbanPage({
             title: "Card not moved",
             reason: refusalReason(e instanceof Error ? e.message : String(e)),
           });
+          return false;
         },
       )
-      .finally(() => {
+      .then((moved) => {
         moving.current = false;
-        refresh();
+        return refresh().then((read) => moved && read);
       });
   };
   const restoreCard = (card: KanbanFreeCard): void => {

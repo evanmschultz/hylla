@@ -207,6 +207,148 @@ describe("moving cards on the board", () => {
     );
   });
 
+  // Found by the check on the real app: forty quick presses while a move was
+  // on its way made no net move, and nothing said so.
+  describe("keys pressed while a move is on its way", () => {
+    /** A desktop whose moves wait for `release`, then really move the card. */
+    function slowDesktop(): { release: () => void } {
+      let gates: (() => void)[] = [];
+      let mark = 0;
+      mockIPC(async (cmd, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        sent.push({ cmd, args });
+        switch (cmd) {
+          case "hylla_kanban_board":
+            return board;
+          case "hylla_kanban_board_mark":
+            mark += 1;
+            return { mark: String(mark) };
+          case "hylla_workflow_events":
+            return { items: [], truncated: false };
+          case "hylla_card_move": {
+            await new Promise<void>((go) => gates.push(go));
+            if (refuse !== null) throw refuse;
+            const r = args.request as {
+              card_id: string;
+              column: string;
+              position: number;
+            };
+            const moved = board.free_cards.find((c) => c.id === r.card_id);
+            if (moved === undefined) throw "no such card";
+            const version = `${moved.version}+`;
+            const columns = board.columns.map((c) => {
+              const rest = (c.order ?? []).filter((id) => id !== r.card_id);
+              if (c.name === r.column) rest.splice(r.position, 0, r.card_id);
+              return { ...c, order: rest };
+            });
+            const at = (c: KanbanFreeCard, column: string) =>
+              columns.find((k) => k.name === column)?.order.indexOf(c.id) ??
+              null;
+            board = {
+              ...board,
+              columns,
+              free_cards: board.free_cards.map((c) =>
+                c.id === r.card_id
+                  ? {
+                      ...c,
+                      column: r.column,
+                      version,
+                      position: at(c, r.column),
+                    }
+                  : { ...c, position: at(c, c.column) },
+              ),
+            };
+            return {
+              card_id: r.card_id,
+              version,
+              column: r.column,
+              archived: false,
+            };
+          }
+          default:
+            throw `the test's desktop has no ${cmd}`;
+        }
+      });
+      return {
+        release: () => {
+          const open = gates;
+          gates = [];
+          for (const go of open) go();
+        },
+      };
+    }
+
+    const shownBacklog = () =>
+      [
+        ...screen
+          .getByRole("region", { name: "Backlog" })
+          .querySelectorAll("[data-board-card-id]"),
+      ].map((e) => e.getAttribute("data-board-card-id"));
+
+    it("every press counts: each is made in turn, from where the last left the card", async () => {
+      const desktop = slowDesktop();
+      page();
+      const e = await screen.findByRole("button", { name: /^Open Card e/ });
+      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
+      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(1));
+      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
+      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
+      expect(screen.getByTestId("kanban-notice").textContent).toBe(
+        "Moving “Card e”: 2 more moves to go.",
+      );
+      // Each move is let through once it is asked for.
+      for (let n = 1; n <= 2; n += 1) {
+        await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(n));
+        desktop.release();
+      }
+      await waitFor(() =>
+        expect(screen.getByTestId("kanban-notice").textContent).toBe(
+          "“Card e” can't move that way.",
+        ),
+      );
+      expect(calls("hylla_card_move").map((a) => a.request)).toEqual([
+        // Above b: place 2 in the whole order a, run-step, b.
+        {
+          card_id: ID("e"),
+          card_version: "e-v",
+          column: "backlog",
+          position: 2,
+        },
+        // Then above a, from the card as the first move left it.
+        {
+          card_id: ID("e"),
+          card_version: "e-v+",
+          column: "backlog",
+          position: 0,
+        },
+      ]);
+      await waitFor(() =>
+        expect(shownBacklog()).toEqual([ID("e"), ID("a"), ID("b")]),
+      );
+    });
+
+    it("a refused move drops the presses after it and says how many", async () => {
+      const desktop = slowDesktop();
+      refuse = "card hylla.work@main/card/e changed since it was read";
+      page();
+      const e = await screen.findByRole("button", { name: /^Open Card e/ });
+      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
+      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(1));
+      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
+      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
+      desktop.release();
+      await waitFor(() =>
+        expect(screen.getByTestId("kanban-notice").textContent).toBe(
+          "2 more moves not made: “Card e” did not move.",
+        ),
+      );
+      expect(screen.getByTestId("kanban-move-error").textContent).toContain(
+        "changed since it was read",
+      );
+      expect(calls("hylla_card_move")).toHaveLength(1);
+    });
+  });
+
   it("a refused move says why, as an error", async () => {
     refuse = "card hylla.work@main/card/b changed since it was read";
     page();
