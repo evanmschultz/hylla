@@ -336,12 +336,16 @@ pub struct EmbeddingUnavailable(pub std::sync::Arc<hylla_ingest::ContentRuntimeE
 
 impl EmbeddingUnavailable {
     /// The JSON-RPC refusal: caller-readable, tagged so a client branches on
-    /// the tag and never on the sentence.
+    /// the tag and never on the sentence, with the typed cause's own name as
+    /// `reason`.
     #[must_use]
     pub fn error_data(&self) -> rmcp::ErrorData {
         rmcp::ErrorData::invalid_params(
             self.to_string(),
-            Some(serde_json::json!({ "hylla_error": "embedding-unavailable" })),
+            Some(serde_json::json!({
+                "hylla_error": "embedding-unavailable",
+                "reason": self.0.kind(),
+            })),
         )
     }
 }
@@ -2090,6 +2094,11 @@ mod tests {
         assert_eq!(
             data.data.as_ref().expect("tagged")["hylla_error"],
             serde_json::json!("embedding-unavailable")
+        );
+        assert_eq!(
+            data.data.as_ref().expect("tagged")["reason"],
+            serde_json::json!("api-key-env-var-unset"),
+            "the typed cause is named beside the tag"
         );
         assert!(data.message.contains(ABSENT_KEY), "{}", data.message);
         assert!(!data.message.contains('\n'), "{}", data.message);

@@ -254,7 +254,9 @@ pub async fn run(
     // Every server this run starts reads THIS process's store, under the profile its artifact
     // was ingested with — never the platform default a cleared environment would resolve.
     // Settings rows included: the embedding provider is the one the servers themselves resolve.
-    let serve_cascade = common::build_cascade_with_settings(config_path).await?;
+    // A row that cannot be read is left out, as each server leaves it out and names it at its own
+    // start: it never stops the run (DL-627).
+    let serve_cascade = common::build_cascade_leaving_out_unreadable(config_path).await?;
     let gate = common::own_gate()?;
     let serve = RunServe::resolve(
         &db,

@@ -283,8 +283,8 @@ async fn workflow_suspends_at_its_gate_and_a_second_serve_resumes_it_from_disk()
     let config = tmp.path().join("hylla.toml");
     std::fs::write(
         &config,
-        // The corpus stays under the root: a workflow run refuses an overridden one. No call
-        // here embeds; the declaration only lets serve start.
+        // The corpus stays under the root: a workflow run refuses an overridden one. A declared
+        // embedding route, so serve starts with nothing off; no call here embeds.
         hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
     )
     .expect("write config");

@@ -87,6 +87,13 @@ fn with_no_embedding_declared_the_board_works_and_the_notice_names_the_key() {
             "the notice says what still works: {notice}"
         );
     }
+    let (response, _) = serve_embed::one(
+        &env.data_dir,
+        None,
+        "hylla_ingest",
+        serve_embed::ingest_args(&env, "github.com/hylla-io/no-declaration", "embeddings"),
+    );
+    serve_embed::assert_refusal_reason("hylla_ingest", &response, "corpus-width-unresolved");
 }
 
 /// A declared provider whose key variable is absent: the board works, and

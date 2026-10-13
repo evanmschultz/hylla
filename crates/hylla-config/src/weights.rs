@@ -168,7 +168,8 @@ fn resolve_weight<T>(
             .try_into()
             .map_err(|source| ConfigError::Deserialize {
                 key: key.to_owned(),
-                source,
+                provenance: raw.provenance.clone(),
+                source: Box::new(source),
             })?,
     };
     let value = make(value).map_err(|refused| ConfigError::WeightOutOfDomain {

@@ -140,7 +140,12 @@ impl BoardSearchRefusal {
                     | WorkError::SearchCursorStale { .. }
                     | WorkError::QueryTooLong { .. }
             ),
-            Self::Settings(e) => e.is_declaration_refusal(),
+            // An unreadable stored setting is the declaration's to fix, as an
+            // unusable board model is, never a host fault.
+            Self::Settings(e) => {
+                e.is_declaration_refusal()
+                    || matches!(**e, SettingsError::UnreadableBoardSearch { .. })
+            }
             Self::ModelsNotWired | Self::Weights(_) => false,
         }
     }
@@ -240,7 +245,8 @@ pub async fn search_board_withholding(
     let setting = match board_search_setting(settings).await {
         Ok(setting) => setting,
         Err(BoardSearchRefusal::Settings(e))
-            if mode == SearchMode::Keyword && matches!(*e, SettingsError::CorruptRow(_)) =>
+            if mode == SearchMode::Keyword
+                && matches!(*e, SettingsError::UnreadableBoardSearch { .. }) =>
         {
             None
         }

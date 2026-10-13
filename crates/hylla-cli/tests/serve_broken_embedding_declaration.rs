@@ -66,8 +66,8 @@ fn assert_notices_name(stderr: &[String], needles: &[&str]) {
 }
 
 /// An embeddings ingest refuses with the typed error naming every one of
-/// `needles`, and writes no node.
-fn assert_ingest_refuses(env: &Env, vars: &[(&str, &str)], needles: &[&str]) {
+/// `needles`, and writes no node. Returns the refusal.
+fn assert_ingest_refuses(env: &Env, vars: &[(&str, &str)], needles: &[&str]) -> Value {
     let mut served = serve_embed::serve_with_env(
         &env.data_dir,
         None,
@@ -82,6 +82,7 @@ fn assert_ingest_refuses(env: &Env, vars: &[(&str, &str)], needles: &[&str]) {
         serve_embed::assert_embedding_refusal("hylla_ingest", &response, needle);
     }
     assert_eq!(serve_embed::node_count(&env.data_dir, ARTIFACT), 0);
+    response
 }
 
 /// A vector search over a structurally ingested artifact refuses naming every
@@ -155,7 +156,9 @@ fn a_content_row_without_a_width_serves_and_names_the_missing_width() {
     );
     let stderr = drive_the_board(&env.data_dir, &[]);
     assert_notices_name(&stderr, &["models.embed_content", "embedding_dim"]);
-    assert_ingest_refuses(&env, &[], &["models.embed_content", "embedding_dim"]);
+    let refused = assert_ingest_refuses(&env, &[], &["models.embed_content", "embedding_dim"]);
+    // Declared but broken, never "nothing declared".
+    serve_embed::assert_refusal_reason("hylla_ingest", &refused, "corpus-width-invalid");
     assert_vector_search_refuses(&env, &[], &["embedding_dim"]);
 }
 
@@ -169,20 +172,23 @@ fn a_width_declared_by_variable_alone_serves_and_names_the_missing_model() {
     assert_ingest_refuses(&env, &vars, &["models.embed_content.model"]);
 }
 
-/// A width variable that is not a number.
+/// A width variable that is not a number: the notice and the refusal name the
+/// variable it came from, so the operator knows where to look.
 #[test]
 fn a_garbage_width_variable_serves_and_names_the_variable() {
+    const WIDTH_VAR: &str = "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM";
     let env = serve_embed::env();
     let vars = [
         (
             "HYLLA_MODELS__EMBED_CONTENT__MODEL",
             "localcompat/content-embedder",
         ),
-        ("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM", "wide"),
+        (WIDTH_VAR, "wide"),
     ];
     let stderr = drive_the_board(&env.data_dir, &vars);
-    assert_notices_name(&stderr, &["embedding_dim"]);
-    assert_ingest_refuses(&env, &vars, &["embedding_dim"]);
+    assert_notices_name(&stderr, &["embedding_dim", WIDTH_VAR]);
+    let refused = assert_ingest_refuses(&env, &vars, &["embedding_dim", WIDTH_VAR]);
+    serve_embed::assert_refusal_reason("hylla_ingest", &refused, "corpus-width-invalid");
 }
 
 /// A `models.embed_content` row no settings surface would write.
@@ -270,7 +276,8 @@ fn a_malformed_board_model_row_serves_and_board_vector_search_names_the_row() {
 }
 
 /// A malformed `board.search` row: keyword board search serves, and a vector
-/// board search refuses naming the row.
+/// or mixed board search refuses as the operator's declaration to fix — the
+/// caller's error class, tagged, naming the row — never a server fault.
 #[test]
 fn a_malformed_board_search_row_serves_keyword_search_and_names_the_row() {
     let env = env_with_settings();
@@ -282,15 +289,24 @@ fn a_malformed_board_search_row_serves_keyword_search_and_names_the_row() {
             "the notice names the row: {notice}"
         );
     }
-    let (response, _) = serve_embed::one(
-        &env.data_dir,
-        None,
-        "hylla_board_search",
-        json!({"query": "herons", "mode": "vector"}),
-    );
-    let error = serve_embed::error_of("hylla_board_search", &response);
-    let message = error["message"].as_str().expect("message");
-    assert!(message.contains("board.search"), "{error}");
+    for mode in ["vector", "mixed"] {
+        let (response, _) = serve_embed::one(
+            &env.data_dir,
+            None,
+            "hylla_board_search",
+            json!({"query": "herons", "mode": mode}),
+        );
+        let error = serve_embed::error_of("hylla_board_search", &response);
+        assert_eq!(error["code"], json!(-32602), "{mode}: {error}");
+        assert_eq!(
+            error["data"]["hylla_error"],
+            json!("board-search-unreadable"),
+            "{mode}: {error}"
+        );
+        assert_eq!(error["data"]["setting"], json!("board.search"), "{error}");
+        let message = error["message"].as_str().expect("message");
+        assert!(message.contains("board.search"), "{error}");
+    }
 }
 
 /// A malformed row for a model no embedding uses: serve starts, the board

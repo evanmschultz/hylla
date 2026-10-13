@@ -387,16 +387,11 @@ async fn build_server(
     // serve whatever the declaration's state, and each tool that does refuses
     // with this typed reason when it is called. A vector-less corpus
     // has nowhere for an embedding to land, so it holds that reason too.
-    let content_embedding = match width {
-        Ok(Some(corpus_dim)) => {
+    let content_embedding = width
+        .and_then(|corpus_dim| {
             hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)
-        }
-        Ok(None) => Err(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved),
-        Err(source) => Err(hylla_ingest::ContentRuntimeError::CorpusWidthInvalid {
-            source: Box::new(source),
-        }),
-    }
-    .map_err(|why| why.naming_unreadable(&unreadable));
+        })
+        .map_err(|why| why.naming_unreadable(&unreadable));
     // The durable, config-resolved WAL root. Every serve on this data dir
     // shares it, so this one claims its own locked directory under it and
     // recovery replays only the logs of serves that are gone (SPEC §6.7.6, G2).

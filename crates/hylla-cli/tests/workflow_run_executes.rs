@@ -1480,6 +1480,177 @@ async fn a_run_without_the_embedding_key_starts_its_servers_without_it() {
     assert_eq!(harness_held, "", "the harness held no key");
 }
 
+/// Writes `value` into settings.db under `key` as it stands, past every settings surface's
+/// validation: how a row an older build wrote, or a hand edit, reaches a run.
+fn put_raw_setting(sandbox: &Sandbox, key: &str, value: &str) {
+    let conn = rusqlite::Connection::open(sandbox.settings_path()).expect("open settings.db");
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '2026-10-12T00:00:00Z')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )
+    .expect("put the raw row");
+}
+
+/// A `models.embed_content` row no settings surface would write does not stop a run: the run
+/// binds what its servers need from the declarations it can read, every server it starts names
+/// the row at its own start, and the step runs.
+#[tokio::test]
+async fn a_run_completes_when_an_embedding_row_cannot_be_read() {
+    let sandbox = Sandbox::new();
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    let record_dir = declare_stub_route(&sandbox, &settings).await;
+    drop(settings);
+    put_raw_setting(&sandbox, "models.embed_content", r#"{"model": 7}"#);
+    let minted = mint(&sandbox).await;
+
+    let json = report(&sandbox.run_workflow(&minted.token));
+    assert_eq!(json["status"], "completed", "{json}");
+    assert_eq!(
+        recorded_prompts(&record_dir),
+        vec![BODY_ONE.to_owned()],
+        "the step's agent ran"
+    );
+}
+
+/// An embedding route naming a provider nothing declares does not stop a run: no key is bound,
+/// every server the run starts starts, and the step runs.
+#[tokio::test]
+async fn a_run_completes_when_the_embedding_route_does_not_resolve() {
+    let sandbox = Sandbox::new();
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    let record_dir = declare_stub_route(&sandbox, &settings).await;
+    let mut row = settings
+        .setting_get("models.embed_content")
+        .await
+        .expect("read the content row")
+        .expect("declared with the route")
+        .value;
+    row["model"] = "unrouted/text-embedding-fixture".into();
+    settings
+        .setting_set("models.embed_content", &row)
+        .await
+        .expect("point the route at an undeclared provider");
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let json = report(&sandbox.run_workflow(&minted.token));
+    assert_eq!(json["status"], "completed", "{json}");
+    assert_eq!(
+        recorded_prompts(&record_dir),
+        vec![BODY_ONE.to_owned()],
+        "the step's agent ran"
+    );
+}
+
+/// A workflow step's agent, in a run whose embedding key the run itself does not hold, uses the
+/// board through the server it was handed: it reads its own card, comments on it, and reads the
+/// comment back. The agent is launched exactly as `claude` would be, under the shipped
+/// `workflow-step` ceiling, so every call goes through the real gate to a real `hylla serve`.
+#[tokio::test]
+async fn a_step_agent_without_the_embedding_key_uses_its_card_through_its_server() {
+    const KEY: &str = "RUN_EXECUTES_CARD_STEP_KEY_6B21";
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let agent =
+        hylla_test_support::build_scripted_node_agent(Path::new(env!("CARGO_BIN_EXE_hylla")));
+    let settings = sandbox.settings().await;
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let mut row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
+        if key.starts_with("providers.") {
+            row["auth_mode"] = "api_key".into();
+            row["key_env_var"] = KEY.into();
+        }
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group name");
+    settings
+        .group_create(&group)
+        .await
+        .expect("register the prompt group");
+    settings
+        .prompt_upsert(
+            &[],
+            &group,
+            NODE_TYPE_ONE,
+            PROMPT_ACTION,
+            &format!("role: card-step\nrecord_dir: {}\n", record_dir.display()),
+        )
+        .await
+        .expect("declare the agent's instructions");
+    declare_route(&settings, &agent, &real_upstream()).await;
+    let mut route = settings
+        .routes_get(ROUTED_AGENT)
+        .await
+        .expect("read the route")
+        .expect("declared above");
+    route.base_policy_ref = "workflow-step".to_owned();
+    settings
+        .routes_set(&route)
+        .await
+        .expect("run the step under the shipped step ceiling");
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env_remove(KEY);
+    let json = report(&sandbox.run_workflow_with(&minted.token, command));
+    assert_eq!(json["status"], "completed", "{json}");
+
+    let records: Vec<serde_json::Value> = std::fs::read_dir(&record_dir)
+        .expect("read the record dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| {
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read a record"))
+                .expect("a record is JSON")
+        })
+        .collect();
+    assert_eq!(records.len(), 1, "one agent, one record: {records:?}");
+    let record = &records[0];
+    assert_eq!(record["role"], "card-step", "{record}");
+    let calls = record["card_step"].as_array().expect("the card calls");
+    assert_eq!(calls.len(), 3, "{record}");
+    for call in calls {
+        assert!(
+            call.get("error").is_none() && call["result"]["isError"] != serde_json::json!(true),
+            "a card call was refused: {call}"
+        );
+    }
+    assert!(
+        calls[2]["result"]["structuredContent"]
+            .to_string()
+            .contains("card-step agent was here"),
+        "the comment is on the card: {}",
+        calls[2]
+    );
+    assert!(
+        !calls[0]["result"]["structuredContent"]
+            .to_string()
+            .contains("card-step agent was here"),
+        "the comment was not there before it was written: {}",
+        calls[0]
+    );
+}
+
 /// A server that exits before answering the probe is reported with its OWN reason, not as a
 /// silence the ceiling ended: the probe starts the real `hylla serve` naming a board channel
 /// no cadence row declares, which serve refuses at startup, and the refusal carries what serve

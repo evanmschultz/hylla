@@ -272,6 +272,19 @@ pub fn assert_embedding_refusal(name: &str, response: &Value, needle: &str) {
     assert!(!message.contains('\n'), "{name}: one line: {message}");
 }
 
+/// Asserts `response` is the embedding refusal for exactly `reason`, the typed
+/// cause's own name on the wire, so a test pins the cause and not a word in
+/// its sentence.
+pub fn assert_refusal_reason(name: &str, response: &Value, reason: &str) {
+    let error = error_of(name, response);
+    assert_eq!(
+        error["data"]["hylla_error"],
+        json!("embedding-unavailable"),
+        "{name}: {error}"
+    );
+    assert_eq!(error["data"]["reason"], json!(reason), "{name}: {error}");
+}
+
 /// Every stdout line is a JSON-RPC message: the startup notice must never
 /// reach the MCP channel.
 pub fn assert_stdout_is_json_rpc(served: &Served) {

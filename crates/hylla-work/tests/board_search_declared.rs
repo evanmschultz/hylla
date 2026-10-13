@@ -168,10 +168,14 @@ async fn an_unreadable_setting_row_leaves_keyword_search_and_refuses_the_rest_na
             .expect_err("refused");
         assert!(
             matches!(&err, BoardSearchRefusal::Settings(e)
-                if matches!(**e, hylla_settings::SettingsError::CorruptRow(_))),
+                if matches!(**e, hylla_settings::SettingsError::UnreadableBoardSearch { .. })),
             "{err:?}"
         );
         assert!(err.to_string().contains(BOARD_SEARCH_KEY), "{err}");
+        assert!(
+            err.is_caller_error(),
+            "the declaration's to fix, never a host fault"
+        );
     }
 }
 

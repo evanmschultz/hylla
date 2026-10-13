@@ -12,7 +12,9 @@
 //! `other_nodes:` prompt line, and every child or dependency its fenced grounding names). Last,
 //! when its prompt names a node, it writes that node. Each outcome is recorded verbatim into
 //! `<record_dir>/<node or role>-<pid>.json`, and the test judges it. A prompt naming no node is a role
-//! probe: it records and tries, and writes nothing of its own.
+//! probe: it records and tries, and writes nothing of its own. A `role: card-step` prompt is a
+//! workflow step's agent instead: it reads its own card, comments on it and reads it back, and
+//! fails unless every one of those calls was answered.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -24,6 +26,12 @@ use serde_json::{Value, json};
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
 const RESPONSE_CEILING: Duration = Duration::from_secs(60);
+
+/// The role of a workflow step's agent that uses its own card rather than the corpus.
+const CARD_STEP_ROLE: &str = "card-step";
+
+/// The comment a [`CARD_STEP_ROLE`] agent writes on its card, so a test finds it there.
+const CARD_STEP_COMMENT: &str = "card-step agent was here";
 
 fn main() {
     match run() {
@@ -143,6 +151,7 @@ fn run() -> Result<(), String> {
         "own_write": exercised["own_write"],
         "concept_band": exercised["concept_band"],
         "concept_snapshot": exercised["concept_snapshot"],
+        "card_step": exercised["card_step"],
     });
     let name = node_id
         .as_deref()
@@ -154,6 +163,15 @@ fn run() -> Result<(), String> {
         std::path::Path::new(&record_dir).join(format!("{name}-{}.json", std::process::id()));
     std::fs::write(&path, record.to_string()).map_err(|e| format!("write the record: {e}"))?;
 
+    if role == CARD_STEP_ROLE {
+        return match exercised["card_step"].as_array() {
+            Some(calls) if calls.iter().all(answered) => Ok(()),
+            _ => Err(format!(
+                "a card call was refused: {}",
+                exercised["card_step"]
+            )),
+        };
+    }
     if node_id.is_none() {
         return Ok(());
     }
@@ -234,6 +252,14 @@ fn exercise(
     session.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
 
     let tools = session.request("tools/list", json!({}))?["result"]["tools"].clone();
+    // A workflow step's agent uses its own card: reads it, comments on it, and reads it back.
+    // Its policy pins the card and the author, so no call names either.
+    if role == CARD_STEP_ROLE {
+        let read = session.call("hylla_card_get", json!({}))?;
+        let comment = session.call("hylla_card_comment", json!({"body": CARD_STEP_COMMENT}))?;
+        let read_back = session.call("hylla_card_get", json!({}))?;
+        return Ok(json!({"tools": tools, "card_step": [read, comment, read_back]}));
+    }
     // The feed and the context read of the agent's own role: a one-node agent is handed its
     // item and its grounding, and may reach neither.
     let (feed_tool, context_tool) = match role {
@@ -372,6 +398,11 @@ fn concept_judge_writes(session: &mut Session, node_id: Option<&str>) -> Result<
         None => Value::Null,
     };
     Ok((Vec::new(), own_write))
+}
+
+/// Whether a call was answered rather than refused.
+fn answered(response: &Value) -> bool {
+    response.get("error").is_none() && response["result"]["isError"] != json!(true)
 }
 
 /// Whether the agent's own write landed, judged by what its role's write returns.

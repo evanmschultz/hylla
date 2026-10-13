@@ -164,12 +164,17 @@ pub enum ConfigError {
     },
 
     /// A resolved raw TOML value could not be deserialized into the type
-    /// the caller requested.
-    #[error("failed to deserialize config key `{key}` into the requested type")]
+    /// the caller requested. Names the layer that supplied it, so the operator
+    /// is sent to the variable, file or row that holds the bad value.
+    #[error("failed to deserialize config key `{key}` (from {provenance}) into the requested type")]
     Deserialize {
         key: String,
+        /// The layer that supplied the malformed value.
+        provenance: Provenance,
+        /// The parser's reason. Boxed so every `Result` carrying this error
+        /// stays small.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     /// No explicit `data_dir` / fed base was given and the platform exposes

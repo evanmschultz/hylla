@@ -51,6 +51,20 @@ pub enum ContentRuntimeError {
         #[source]
         source: Box<ConfigError>,
     },
+    /// The declared width disagrees with the width the corpus's vectors were
+    /// written at, so the corpus was opened vector-less and its vector history
+    /// left as it stands. Hylla coerces to neither width.
+    #[error(
+        "corpus was opened vector-less: its vectors are {existing} wide, but models.embed_content.embedding_dim declares {declared} (from {provenance}); declare {existing} to use them"
+    )]
+    CorpusWidthDisagrees {
+        /// The width the corpus's vector table holds.
+        existing: usize,
+        /// The width the declaration names.
+        declared: NonZeroU32,
+        /// The layer that declared it.
+        provenance: Provenance,
+    },
     /// A settings.db row this route reads could not be read as a declaration,
     /// so it was left out. Carries the row key and the reader's reason.
     #[error("settings.db row `{key}` is not a readable declaration: {reason}")]
@@ -190,6 +204,34 @@ pub enum ContentRuntimeError {
 }
 
 impl ContentRuntimeError {
+    /// This error's own name, stable for a client to branch on, where the
+    /// sentence is for a person. Exhaustive: a new variant names itself here
+    /// before it compiles.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::CorpusWidthUnresolved => "corpus-width-unresolved",
+            Self::CorpusWidthInvalid { .. } => "corpus-width-invalid",
+            Self::CorpusWidthDisagrees { .. } => "corpus-width-disagrees",
+            Self::DeclarationRowUnreadable { .. } => "declaration-row-unreadable",
+            Self::MissingEmbeddingDim { .. } => "missing-embedding-dim",
+            Self::MissingTokenizer { .. } => "missing-tokenizer",
+            Self::MissingMaxInputTokens { .. } => "missing-max-input-tokens",
+            Self::MissingFallbackPolicy => "missing-fallback-policy",
+            Self::ApiKeyEnvVarUnset { .. } => "api-key-env-var-unset",
+            Self::DimensionMismatch { .. } => "dimension-mismatch",
+            Self::ProviderRouteUnresolved { .. } => "provider-route-unresolved",
+            Self::EmbedderBuildFailed { .. } => "embedder-build-failed",
+            Self::TokenizerUnresolved { .. } => "tokenizer-unresolved",
+            Self::TokenCountOverflow { .. } => "token-count-overflow",
+            Self::BatchBoundsUnresolved { .. } => "batch-bounds-unresolved",
+            Self::FallbackPolicyUnmapped { .. } => "fallback-policy-unmapped",
+            Self::RuntimeInvalid(_) => "runtime-invalid",
+            Self::SplitSizeUnresolved { .. } => "split-size-unresolved",
+            Self::SplitSizeAboveModelCap(_) => "split-size-above-model-cap",
+        }
+    }
+
     /// This error and every cause under it, joined into one line, so a
     /// surface that shows one sentence still names the key or variable at
     /// fault rather than only the stage that failed.
@@ -1401,6 +1443,48 @@ connect_timeout_ms = 5000
             text.contains("models.embed_content.embedding_dim"),
             "{text}"
         );
+    }
+
+    /// The three reasons a corpus opens without vectors each carry their own
+    /// name, so a client tells "nothing declared" from "declared but broken"
+    /// from "declared at a width the corpus cannot take" without reading the
+    /// sentence; the disagreement names both widths and the declaring layer.
+    #[test]
+    fn each_corpus_width_reason_names_itself() {
+        let source = hylla_config::models::resolve_optional_embedding_dim(
+            &cascade("[models.embed_content]\nmodel = \"ollama/x\"\nembedding_dim = \"wide\"\n"),
+            EMBED_CONTENT_ALGO,
+        )
+        .expect_err("a width that is not a number");
+        let disagrees = ContentRuntimeError::CorpusWidthDisagrees {
+            existing: 8,
+            declared: NonZeroU32::new(16).expect("non-zero"),
+            provenance: Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM".to_owned()),
+        };
+        let kinds = [
+            ContentRuntimeError::CorpusWidthUnresolved.kind(),
+            ContentRuntimeError::CorpusWidthInvalid {
+                source: Box::new(source),
+            }
+            .kind(),
+            disagrees.kind(),
+        ];
+        assert_eq!(
+            kinds,
+            [
+                "corpus-width-unresolved",
+                "corpus-width-invalid",
+                "corpus-width-disagrees"
+            ]
+        );
+        let text = disagrees.explain();
+        for part in [
+            "8 wide",
+            "declares 16",
+            "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM",
+        ] {
+            assert!(text.contains(part), "{part:?} unnamed: {text}");
+        }
     }
 
     /// The key variable comes off the declared route with no value read, and

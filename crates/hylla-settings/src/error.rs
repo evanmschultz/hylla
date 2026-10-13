@@ -698,6 +698,17 @@ pub enum SettingsError {
         reason: &'static str,
     },
 
+    /// The stored board search setting cannot be read as one, such as a row
+    /// an older build or a hand edit wrote. Searches that need it refuse
+    /// naming the row until it is declared again.
+    #[error(
+        "settings.db row `board.search` is not a readable board search setting: {reason}; declare it again"
+    )]
+    UnreadableBoardSearch {
+        /// Why it cannot be read.
+        reason: String,
+    },
+
     /// A board declaration refused before anything was written: a blank or
     /// padded name, a colour the board does not offer, a name already taken,
     /// or a column order that is not every column once.
@@ -798,6 +809,8 @@ impl SettingsError {
             | Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }
             | Self::CorruptRow(_)
+            // A STORED row, refused on read: no write of the caller's caused it.
+            | Self::UnreadableBoardSearch { .. }
             | Self::Undeclared { .. }
             | Self::TrustReserveLost { .. }
             | Self::TrustReleaseNotHeld { .. }
