@@ -33,9 +33,12 @@ mod artifact_root;
 mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
+mod board_claim;
 mod board_control;
+mod board_names;
 mod board_recipients;
 mod board_search;
+mod board_sessions;
 mod board_sync;
 mod composite;
 mod db;
@@ -89,12 +92,21 @@ pub use attachment_folders::{
     OPEN_PROJECT_KEY, attachment_folder_key, shipped_attachment_folder_default,
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
+pub use board_claim::{
+    BoardNameClaim, BoardNameClaimError, BoardNameHold, BoardNameHolder, claim_board_name,
+    hold_free_board_name,
+};
 pub use board_control::{
     ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BoardColourDecl, BoardTagDecl, BoardTags,
     ESCALATION_ENTRY_LABEL, shown_column,
 };
+pub use board_names::{
+    BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
+    BoardIdentity, BoardNames, shipped_board_aliases,
+};
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
+pub use board_sessions::{BOARD_SESSIONS_KEY, BoardSessions, shipped_board_sessions};
 pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
@@ -122,7 +134,7 @@ pub use lagom_assets::{
 };
 pub use lsp::{
     InvalidLspDeclaration, LspCandidate, LspDeclaration, LspProjects, LspReadyFailure,
-    LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
+    LspReadyMode, LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
 };
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,

@@ -311,7 +311,7 @@ fn call_recording_upstream(dir: &Path, calls_log: &Path) -> PathBuf {
     path
 }
 
-/// The embedding route `hylla serve` refuses to start without, unless the test declared its own.
+/// A content-embedding route for the servers a run starts, unless the test declared its own.
 /// Nothing here dials it.
 async fn declare_embedding_unless_declared(settings: &SettingsDb) {
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
@@ -880,7 +880,7 @@ async fn the_host_placeholder_serves_through_the_running_binary_with_nothing_on_
         )
         .await
         .expect("declare the probe's instructions");
-    // The server refuses to start without a declared embedding route; never dialled here.
+    // A declared embedding route for the run's servers; never dialled here.
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
         let row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
         settings
@@ -1345,20 +1345,32 @@ fn mcp_capturing_harness(dir: &Path, copy_to: &Path, var: &str, env_to: &Path) -
     path
 }
 
-/// A server refuses to start without its embedding provider's key, and every server a run
-/// starts begins from a cleared environment. The run passes the variable its own embedding
-/// declaration names, by that name, to each one: the probe starts the REAL `hylla serve`, which
-/// refuses without the key. The agent's MCP config names the key only as `${KEY}`, which Claude
-/// Code expands from the harness's own environment, and the harness process is the one place the
-/// value goes: no byte of it is written into the config. The route declares no variable at all.
-#[tokio::test]
-async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
-    const KEY: &str = "RUN_EXECUTES_EMBED_KEY_6B21";
-    const VALUE: &str = "embed-key-value-6b21";
+/// The key variable the embedding route below names.
+const RUN_EMBED_KEY: &str = "RUN_EXECUTES_EMBED_KEY_6B21";
+
+/// What a key-recording server wrote when the variable was absent from its environment.
+const KEY_ABSENT: &str = "<absent>";
+
+/// One run whose embedding provider names [`RUN_EMBED_KEY`], driven with the variable set to
+/// `value` or absent. The route's upstream is the real `hylla serve` behind a wrapper that
+/// appends the variable's value as the server sees it to a log, one line per server the run
+/// starts. Asserts the agent's MCP config names the variable exactly when the run held it.
+/// Returns the run's report, what the harness process held, and the log's lines.
+async fn run_recording_the_key(value: Option<&str>) -> (serde_json::Value, String, Vec<String>) {
+    const KEY: &str = RUN_EMBED_KEY;
     let sandbox = Sandbox::new();
     let captured = sandbox.dir.path().join("agent-mcp.json");
     let harness_env = sandbox.dir.path().join("harness-key.txt");
     let harness = mcp_capturing_harness(sandbox.dir.path(), &captured, KEY, &harness_env);
+    let seen = sandbox.dir.path().join("server-key.log");
+    let upstream = real_upstream_with(
+        sandbox.dir.path(),
+        "key-recording-serve.sh",
+        &format!(
+            "printf '%s\\n' \"${{{KEY}:-{KEY_ABSENT}}}\" >> \"{}\"\n",
+            seen.display()
+        ),
+    );
 
     let settings = sandbox.settings().await;
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
@@ -1377,8 +1389,7 @@ async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
         .await
         .expect("declare the workflow");
     declare_prompts(&settings).await;
-    let hylla = Path::new(env!("CARGO_BIN_EXE_hylla"));
-    declare_route(&settings, &harness, hylla).await;
+    declare_route(&settings, &harness, &upstream).await;
     let mut route = settings
         .routes_get(ROUTED_AGENT)
         .await
@@ -1390,51 +1401,170 @@ async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
     let minted = mint(&sandbox).await;
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
-    command.env(KEY, VALUE);
+    command.env_remove(KEY);
+    if let Some(value) = value {
+        command.env(KEY, value);
+    }
     let json = report(&sandbox.run_workflow_with(&minted.token, command));
+    let written = std::fs::read_to_string(&captured).expect("the harness captured its MCP config");
+    if let Some(value) = value {
+        assert!(
+            !written.contains(value),
+            "the key's value was written to disk: {written}"
+        );
+    }
+    let mcp: serde_json::Value = serde_json::from_str(&written).expect("mcp config json");
+    let mut expected_env = serde_json::Map::new();
+    expected_env.insert(
+        "HYLLA_DATA_DIR".to_owned(),
+        sandbox.state().to_str().expect("utf8").into(),
+    );
+    if value.is_some() {
+        expected_env.insert(KEY.to_owned(), format!("${{{KEY}}}").into());
+    }
+    assert_eq!(
+        mcp["mcpServers"]["hylla"]["env"],
+        serde_json::Value::Object(expected_env),
+        "the agent's server entry: {mcp}"
+    );
+    let harness_held =
+        std::fs::read_to_string(&harness_env).expect("the harness recorded its environment");
+    let servers = std::fs::read_to_string(&seen)
+        .expect("the run started a server")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    (json, harness_held, servers)
+}
+
+/// A server's embedding features need its provider's key, and every server a run starts begins
+/// from a cleared environment. The run passes the variable its own embedding declaration names,
+/// by that name, to each one: each server the run starts records the value it was handed. The
+/// agent's MCP config names the key only as `${KEY}`, which Claude Code expands from the
+/// harness's own environment, and the harness process is the one place the value goes: no byte
+/// of it is written into the config. The route declares no variable at all.
+#[tokio::test]
+async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
+    const VALUE: &str = "embed-key-value-6b21";
+    let (json, harness_held, servers) = run_recording_the_key(Some(VALUE)).await;
     assert_eq!(
         json["status"], "completed",
         "the run did not complete: {json}"
     );
-
-    let written = std::fs::read_to_string(&captured).expect("the harness captured its MCP config");
+    assert!(!servers.is_empty(), "the run started no server");
     assert!(
-        !written.contains(VALUE),
-        "the key's value was written to disk: {written}"
-    );
-    let mcp: serde_json::Value = serde_json::from_str(&written).expect("mcp config json");
-    let expected: serde_json::Map<String, serde_json::Value> = [
-        (
-            "HYLLA_DATA_DIR".to_owned(),
-            sandbox.state().to_str().expect("utf8").into(),
-        ),
-        (KEY.to_owned(), format!("${{{KEY}}}").into()),
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(
-        mcp["mcpServers"]["hylla"]["env"],
-        serde_json::Value::Object(expected),
-        "the agent's server entry: {mcp}"
+        servers.iter().all(|seen| seen == VALUE),
+        "every server the run started holds the key: {servers:?}"
     );
     assert_eq!(
-        std::fs::read_to_string(&harness_env).expect("the harness recorded its environment"),
-        VALUE,
+        harness_held, VALUE,
         "the reference resolves only where the harness process holds the value"
     );
 }
 
-/// A server that exits before answering the probe is reported with its OWN reason, not as a
-/// silence the ceiling ended: the probe starts the real `hylla serve` with its embedding key
-/// withheld, and the refusal carries what serve printed.
+/// The same run with the key absent from the run's own environment still completes: every
+/// server it starts starts without the key, and the agent's config names no variable the run
+/// could not pass. The servers say what is off and refuse each embedding feature on their own.
 #[tokio::test]
-async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
-    const KEY: &str = "RUN_EXECUTES_EMBED_KEY_UNSET_6B21";
+async fn a_run_without_the_embedding_key_starts_its_servers_without_it() {
+    let (json, harness_held, servers) = run_recording_the_key(None).await;
+    assert_eq!(
+        json["status"], "completed",
+        "the run did not complete: {json}"
+    );
+    assert!(!servers.is_empty(), "the run started no server");
+    assert!(
+        servers.iter().all(|seen| seen == KEY_ABSENT),
+        "no server was handed a key: {servers:?}"
+    );
+    assert_eq!(harness_held, "", "the harness held no key");
+}
+
+/// Writes `value` into settings.db under `key` as it stands, past every settings surface's
+/// validation: how a row an older build wrote, or a hand edit, reaches a run.
+fn put_raw_setting(sandbox: &Sandbox, key: &str, value: &str) {
+    let conn = rusqlite::Connection::open(sandbox.settings_path()).expect("open settings.db");
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '2026-10-12T00:00:00Z')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )
+    .expect("put the raw row");
+}
+
+/// A `models.embed_content` row no settings surface would write does not stop a run: the run
+/// binds what its servers need from the declarations it can read, every server it starts names
+/// the row at its own start, and the step runs.
+#[tokio::test]
+async fn a_run_completes_when_an_embedding_row_cannot_be_read() {
+    let sandbox = Sandbox::new();
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    let record_dir = declare_stub_route(&sandbox, &settings).await;
+    drop(settings);
+    put_raw_setting(&sandbox, "models.embed_content", r#"{"model": 7}"#);
+    let minted = mint(&sandbox).await;
+
+    let json = report(&sandbox.run_workflow(&minted.token));
+    assert_eq!(json["status"], "completed", "{json}");
+    assert_eq!(
+        recorded_prompts(&record_dir),
+        vec![BODY_ONE.to_owned()],
+        "the step's agent ran"
+    );
+}
+
+/// An embedding route naming a provider nothing declares does not stop a run: no key is bound,
+/// every server the run starts starts, and the step runs.
+#[tokio::test]
+async fn a_run_completes_when_the_embedding_route_does_not_resolve() {
+    let sandbox = Sandbox::new();
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    let record_dir = declare_stub_route(&sandbox, &settings).await;
+    let mut row = settings
+        .setting_get("models.embed_content")
+        .await
+        .expect("read the content row")
+        .expect("declared with the route")
+        .value;
+    row["model"] = "unrouted/text-embedding-fixture".into();
+    settings
+        .setting_set("models.embed_content", &row)
+        .await
+        .expect("point the route at an undeclared provider");
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let json = report(&sandbox.run_workflow(&minted.token));
+    assert_eq!(json["status"], "completed", "{json}");
+    assert_eq!(
+        recorded_prompts(&record_dir),
+        vec![BODY_ONE.to_owned()],
+        "the step's agent ran"
+    );
+}
+
+/// A workflow step's agent, in a run whose embedding key the run itself does not hold, uses the
+/// board through the server it was handed: it reads its own card, comments on it, and reads the
+/// comment back. The agent is launched exactly as `claude` would be, under the shipped
+/// `workflow-step` ceiling, so every call goes through the real gate to a real `hylla serve`.
+#[tokio::test]
+async fn a_step_agent_without_the_embedding_key_uses_its_card_through_its_server() {
+    const KEY: &str = "RUN_EXECUTES_CARD_STEP_KEY_6B21";
     let sandbox = Sandbox::new();
     let record_dir = sandbox.dir.path().join("records");
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
-    let harness = stub_harness(sandbox.dir.path(), &record_dir);
-
+    let agent =
+        hylla_test_support::build_scripted_node_agent(Path::new(env!("CARGO_BIN_EXE_hylla")));
     let settings = sandbox.settings().await;
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
         let mut row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
@@ -1447,17 +1577,103 @@ async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
             .await
             .expect("declare the embedding route");
     }
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group name");
+    settings
+        .group_create(&group)
+        .await
+        .expect("register the prompt group");
+    settings
+        .prompt_upsert(
+            &[],
+            &group,
+            NODE_TYPE_ONE,
+            PROMPT_ACTION,
+            &format!("role: card-step\nrecord_dir: {}\n", record_dir.display()),
+        )
+        .await
+        .expect("declare the agent's instructions");
+    declare_route(&settings, &agent, &real_upstream()).await;
+    let mut route = settings
+        .routes_get(ROUTED_AGENT)
+        .await
+        .expect("read the route")
+        .expect("declared above");
+    route.base_policy_ref = "workflow-step".to_owned();
+    settings
+        .routes_set(&route)
+        .await
+        .expect("run the step under the shipped step ceiling");
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env_remove(KEY);
+    let json = report(&sandbox.run_workflow_with(&minted.token, command));
+    assert_eq!(json["status"], "completed", "{json}");
+
+    let records: Vec<serde_json::Value> = std::fs::read_dir(&record_dir)
+        .expect("read the record dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| {
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read a record"))
+                .expect("a record is JSON")
+        })
+        .collect();
+    assert_eq!(records.len(), 1, "one agent, one record: {records:?}");
+    let record = &records[0];
+    assert_eq!(record["role"], "card-step", "{record}");
+    let calls = record["card_step"].as_array().expect("the card calls");
+    assert_eq!(calls.len(), 3, "{record}");
+    for call in calls {
+        assert!(
+            call.get("error").is_none() && call["result"]["isError"] != serde_json::json!(true),
+            "a card call was refused: {call}"
+        );
+    }
+    assert!(
+        calls[2]["result"]["structuredContent"]
+            .to_string()
+            .contains("card-step agent was here"),
+        "the comment is on the card: {}",
+        calls[2]
+    );
+    assert!(
+        !calls[0]["result"]["structuredContent"]
+            .to_string()
+            .contains("card-step agent was here"),
+        "the comment was not there before it was written: {}",
+        calls[0]
+    );
+}
+
+/// A server that exits before answering the probe is reported with its OWN reason, not as a
+/// silence the ceiling ended: the probe starts the real `hylla serve` naming a board channel
+/// no cadence row declares, which serve refuses at startup, and the refusal carries what serve
+/// printed. A missing embedding key no longer stops serve, so it cannot be the cause here.
+#[tokio::test]
+async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+
+    let settings = sandbox.settings().await;
     definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
         .persist(&settings)
         .await
         .expect("declare the workflow");
     declare_prompts(&settings).await;
-    // A wrapper that withholds the key from serve, as a route that dropped it would.
-    let upstream = sandbox.dir.path().join("keyless-serve.sh");
+    // A wrapper that starts serve with a flag it refuses, as a route declared wrong would.
+    let upstream = sandbox.dir.path().join("refused-serve.sh");
     write_script(
         &upstream,
         &format!(
-            "unset {KEY}\nexec \"{}\" --config \"{}\" serve\n",
+            "exec \"{}\" --config \"{}\" serve --board-channel builder\n",
             env!("CARGO_BIN_EXE_hylla"),
             sandbox.config
         ),
@@ -1466,14 +1682,13 @@ async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
-    command.env(KEY, "present-for-the-run-6b21");
+    let command = Command::new(env!("CARGO_BIN_EXE_hylla"));
     let output = sandbox.run_workflow_with(&minted.token, command);
     let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
     assert!(!output.status.success(), "the probe must fail: {stderr}");
     assert!(
-        stderr.contains("exited before answering") && stderr.contains(KEY),
-        "the refusal must carry serve's own reason, naming the unset key: {stderr}"
+        stderr.contains("exited before answering") && stderr.contains("board.channel"),
+        "the refusal must carry serve's own reason, naming the missing row: {stderr}"
     );
     assert!(
         !stderr.contains("no response before the caller's ceiling"),

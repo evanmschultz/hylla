@@ -77,8 +77,8 @@ class Channel {
     });
   }
 
-  static async start(): Promise<Channel> {
-    const child = spawn(CLI as string, ["serve", "--board-channel", ORCH], {
+  static async start(name = ORCH): Promise<Channel> {
+    const child = spawn(CLI as string, ["serve", "--board-channel", name], {
       env: cliEnv(),
       cwd: serveFolder(),
       stdio: ["pipe", "pipe", "inherit"],
@@ -120,6 +120,16 @@ class Channel {
   stop(): void {
     this.child.stdin?.end();
     this.child.kill();
+  }
+
+  /** Stops the session and waits until its process has ended. */
+  async ended(): Promise<void> {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    const gone = new Promise<void>((resolve) =>
+      this.child.once("exit", () => resolve()),
+    );
+    this.stop();
+    await gone;
   }
 }
 
@@ -439,6 +449,95 @@ describe.skipIf(!declared)(
       expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
       // One comment, one event: nothing else on this card was addressed here.
       expect(channel.about(card.key)).toHaveLength(1);
+    }, 180_000);
+
+    it("refuses a typed @name that runs past the board's letters, whole and loudly: never cut back to a session's name, the text kept, no 'Comment saved.' above it, and in sight", async () => {
+      // A second session whose name is the first part of what is typed.
+      const short = `realapp-valv${stamp}`;
+      const other = await Channel.start(short);
+      try {
+        const card = mint("accent");
+        await openCard(card.id);
+        await send("kanban-comment-form", `First ${stamp}.`);
+        const status = () =>
+          wd.run<string | null>(
+            `return document.querySelector('[data-testid="kanban-answer-status"]')?.textContent ?? null;`,
+          );
+        // Saved: it is in the thread. The status line may say a newer thing
+        // (the builder's comment arriving), which outranks "Comment saved.".
+        await wd.until("the first comment in the thread", () =>
+          wd.run<boolean | null>(
+            `return [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+               .some((x) => (x.textContent ?? "").includes(arguments[0])) || null;`,
+            `First ${stamp}.`,
+          ),
+        );
+        const TEXT = `@${short}é ping`;
+        await send("kanban-comment-form", TEXT);
+        const said = await wd.until("the refusal", () =>
+          wd.run<string | null>(
+            `return document.querySelector('[data-testid="kanban-comment-form"] [role="alert"]')?.textContent ?? null;`,
+          ),
+        );
+        expect(said).toContain(`@${short}é`);
+        expect(said).toContain("Nothing was sent.");
+        expect(
+          await wd.run<string | null>(
+            `return document.querySelector('[data-testid="kanban-comment-form"] textarea')?.value ?? null;`,
+          ),
+        ).toBe(TEXT);
+        expect(await status()).not.toBe("Comment saved.");
+        // The refusal's words and the box it is about both show in the pinned
+        // area: none of them below its foot.
+        expect(
+          await wd.run<Record<string, boolean>>(
+            `const d = document.querySelector("[data-card-dock]").getBoundingClientRect();
+             const f = document.querySelector('[data-testid="kanban-comment-form"]');
+             const inside = (el) => { const r = el.getBoundingClientRect(); return r.bottom <= d.bottom + 1 && r.bottom > d.top; };
+             return {
+               words: inside(f.querySelector('[role="alert"] [data-slot="alert-description"]')),
+               box: inside(f.querySelector("textarea")),
+             };`,
+          ),
+        ).toEqual({ words: true, box: true });
+        await shot("send-accent-refused");
+        expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+        // Nothing reached the session whose name it starts with.
+        await new Promise((r) => setTimeout(r, 4 * POLL_MS));
+        expect(other.about(card.key)).toEqual([]);
+
+        // The list of who may be picked stays inside the window, clear of its
+        // edge: from Add, or from the one button a narrow pane folds the row to.
+        // Radix opens it on the pointer's press, which the driver's click does
+        // not send: pressed in the page, as a mouse presses it.
+        await wd.until("Add", () =>
+          wd.run<boolean | null>(
+            `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-add"], [data-testid="kanban-comment-form"] [data-testid="composer-to-folded"]');
+             b?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
+             return b ? true : null;`,
+          ),
+        );
+        const room = await wd.until("the menu", () =>
+          wd.run<number | null>(
+            `const m = document.querySelector('[role="menu"]');
+             return m ? window.innerWidth - m.getBoundingClientRect().right : null;`,
+          ),
+        );
+        await shot("send-accent-add-menu");
+        expect(room).toBeGreaterThanOrEqual(8);
+        await wd.run(
+          `document.querySelector('[role="menu"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); return true;`,
+        );
+        await wd.until("the menu closed", async () =>
+          (await wd.run<boolean>(
+            `return document.querySelector('[role="menu"]') === null;`,
+          ))
+            ? true
+            : null,
+        );
+      } finally {
+        other.stop();
+      }
     }, 180_000);
 
     it("Respond addresses one, Respond all the others who wrote, and the Tab order runs entry, Respond, then each chip's ×, Add and the box", async () => {
@@ -798,6 +897,112 @@ describe.skipIf(!declared)(
       expect(answerEvent.meta.kind).toBe("answer");
       expect(answerEvent.meta.item_id).toBeTruthy();
       await shot("send-9-reply-sent");
+    }, 180_000);
+
+    it("a session that connects is in the picker once, stays while connected, and comes off once it ends (card 28e9f4e5 item 1)", async () => {
+      const name = `realapp-picker-${stamp}`;
+      const session = await Channel.start(name);
+      try {
+        await showBoard();
+        await wd.click(
+          await wd.until("New card", () =>
+            wd.find('[data-testid="kanban-new-card-open"]'),
+          ),
+        );
+        // Radix opens the list on the pointer's press, which the driver's
+        // click does not send: pressed in the page, as a mouse presses it.
+        const openList = () =>
+          wd.until("Add", () =>
+            wd.run<boolean | null>(
+              `const b = document.querySelector('[data-testid="kanban-new-card-form"] [data-testid="composer-to-add"], [data-testid="kanban-new-card-form"] [data-testid="composer-to-folded"]');
+               b?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
+               return b ? true : null;`,
+            ),
+          );
+        // The names of the "Add" list's own entries, the first menu.
+        const offered = () =>
+          wd.run<string[] | null>(
+            `const m = document.querySelector('[role="menu"]');
+             return m ? [...m.querySelectorAll('[role^="menuitem"]')].map((i) => i.textContent.trim()) : null;`,
+          );
+        // Settled: no menu still fading in or out, so a picture shows the
+        // state, never a frame between two.
+        const settled = (what: string) =>
+          wd.until(what, () =>
+            wd.run<boolean | null>(
+              `const ms = [...document.querySelectorAll('[role="menu"]')];
+               return ms.every((m) => m.getAnimations().every((a) => a.playState === "finished")) || null;`,
+            ),
+          );
+        const close = () =>
+          wd.run(
+            `for (const m of document.querySelectorAll('[role="menu"]')) m.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); return true;`,
+          );
+        // The one entry the sessions wait behind, pressed as a keyboard presses
+        // it: the list turns to the sessions in place.
+        const openSessions = async () => {
+          await wd.run(
+            `const t = document.querySelector('[role="menu"] [data-session-remove-open]');
+             t?.focus();
+             t?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+             return true;`,
+          );
+          return wd.until("the session to take off", () =>
+            wd.find(`[role="menu"] [data-session-remove="${name}"]`),
+          );
+        };
+        const said = () =>
+          wd.run<string | null>(
+            `const p = document.querySelector('[data-testid="kanban-new-card-form"] [data-testid="composer-session-said"]');
+             return p ? p.getAttribute("role") + ": " + p.textContent : null;`,
+          );
+
+        await openList();
+        const items = await wd.until("the session in the list", async () => {
+          const shown = await offered();
+          return shown?.includes(name) ? shown : null;
+        });
+        // Listed once, with one entry for removing: the list never doubles.
+        expect(items.filter((i) => i.includes(name))).toEqual([name]);
+        expect(items).toContain("Take a session off the list…");
+        expect(await axe('[role="menu"]')).toEqual([]);
+        await settled("the list opened");
+        await shot("picker-1-session-offered");
+
+        // While it is connected it stays, and the person is told why.
+        await wd.click(await openSessions());
+        const refused = await wd.until("what the refusal said", said);
+        expect(refused).toMatch(
+          new RegExp(
+            `^alert: ${name} is connected now, so it stays on the list\\. Close that session first\\.`,
+          ),
+        );
+        await settled("the list closed");
+        await shot("picker-2-session-connected");
+
+        // Once it has ended, it comes off.
+        await session.ended();
+        await openList();
+        await wd.click(await openSessions());
+        await wd.until("what removing said", async () =>
+          (await said())?.startsWith("status: ") ? true : null,
+        );
+        expect(await said()).toBe(
+          `status: Took ${name} off the list. It comes back when it connects again.`,
+        );
+        await settled("the list closed");
+        await shot("picker-3-session-removed");
+        await openList();
+        await wd.until("the list without the session", async () => {
+          const shown = await offered();
+          return shown !== null && !shown.includes(name) ? true : null;
+        });
+        await settled("the list opened again");
+        await shot("picker-4-list-after");
+        await close();
+      } finally {
+        session.stop();
+      }
     }, 180_000);
   },
 );

@@ -1,7 +1,7 @@
 import type { KanbanBoard, KanbanBoardChanges } from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import vectors from "./board-sync-vectors.json";
-import { applyChanges, boardDigest, digestOf } from "./boardSync";
+import { applyChanges, boardDigest, boardOf, digestOf } from "./boardSync";
 import { wholeChanges } from "./boardSync.test-support";
 
 describe("the test desktop's board answers", () => {
@@ -24,6 +24,32 @@ describe("the test desktop's board answers", () => {
   it("lets the production reader match the desktop's digest", () => {
     const copy = applyChanges(null, real);
     expect(digestOf(copy)).toBe(real.ids_digest);
+  });
+
+  it("keeps who the pickers offer across answers that do not resend it", () => {
+    const people = {
+      participants: ["planner", "developer"],
+      sessions: ["planner"],
+      aliases: { plan: "planner" },
+    };
+    const first = applyChanges(null, { ...real, people });
+    const quiet = applyChanges(first, {
+      ...real,
+      since: first.at,
+      at: first.at + 1,
+      cards: [],
+      free_cards: [],
+      people: null,
+    });
+    const shown = boardOf(quiet);
+    expect([shown.participants, shown.sessions, shown.aliases]).toEqual([
+      people.participants,
+      people.sessions,
+      people.aliases,
+    ]);
+    // A copy saved without them shows none until the desktop sends them.
+    const { people: _p, ...older } = quiet;
+    expect(boardOf(older).participants).toBeUndefined();
   });
 });
 

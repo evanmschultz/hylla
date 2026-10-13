@@ -295,6 +295,17 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
+
+    /// Where each live `hylla serve --board-channel <name>` holds a lock on
+    /// its name (`board-sessions/` beneath [`DataDirs::root`]), so a second
+    /// serve on a name already connected is refused rather than taking it
+    /// over. Per root, as the board itself is.
+    pub fn board_sessions(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("board-sessions"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
 }
 
 /// The file name of [`DataDirs::terminal_sessions_socket`] beneath a root.

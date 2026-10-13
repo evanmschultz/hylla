@@ -60,6 +60,15 @@ def repo_target_failures() -> list[str]:
             (f"git -C {other} worktree add -q -b perf/x {lane} main", None),
             (bage_style, str(other)),
             (f"git --git-dir={other}/.git worktree add -q -b perf/x {lane} main", None),
+            # The shapes an orchestrator writes: stderr folded in, output trimmed by a reader.
+            (f"cd {other} && {bage_style} 2>&1 | tail -1", None),
+            (f"git -C {other} worktree add -q -b perf/x {lane} main 2>&1 | tail -1", None),
+            (
+                f"cd {other} && git fetch -q origin && git worktree add -b x lanes/x main 2>&1 "
+                "| tail -1 && git -C lanes/x log --oneline -1",
+                str(HYLLA_WORKTREE),
+            ),
+            (f"cd {other} && {bage_style} > {tmp}/mint.log 2>&1", None),
         ]
         denied = [
             (bage_style, str(HYLLA_WORKTREE)),
@@ -86,6 +95,19 @@ def repo_target_failures() -> list[str]:
             (f"cd {other} && pushd {HYLLA_WORKTREE} && {bage_style}", None),
             (f"cd {other} && {bage_style} && git -C {HYLLA_WORKTREE} worktree add {lane}2", None),
             (f"cd {other} && cd .. && cd {HYLLA_WORKTREE} && {bage_style}", None),
+            # A pipe or a redirection never makes a Hylla target, or an unnamed one, pass.
+            (f"cd {HYLLA_WORKTREE} && {bage_style} 2>&1 | tail -1", None),
+            (f"git -C {HYLLA_WORKTREE} worktree add -q -b x {lane} main 2>&1 | tail -1", None),
+            (f"{bage_style} 2>&1 | tail -1", None),
+            # A `cd` inside a pipeline runs in a subshell and moves nothing after it.
+            (f"cd {other} | tail -1 && {bage_style}", str(HYLLA_WORKTREE)),
+            # Only a reader may take the output: one that runs it, or writes it, is not followed.
+            (f"cd {other} && {bage_style} | sh", None),
+            (f"cd {other} && {bage_style} | tail -1 | sh", None),
+            (f"cd {other} && {bage_style} | tee {tmp}/x", None),
+            (f"cd {other} && {bage_style} 2>&1 | xargs git -C {HYLLA_WORKTREE}", None),
+            (f"cd {other} && {bage_style} > \"$(git -C {HYLLA_WORKTREE} worktree add x)\"", None),
+            (f"cd {other} && {bage_style} |& tail -1", None),
         ]
         out = [f"should ALLOW (cwd={c}): {cmd}" for cmd, c in allowed if decide(cmd, cwd=c) != "allow"]
         out += [f"should DENY (cwd={c}): {cmd}" for cmd, c in denied if decide(cmd, cwd=c) != "deny"]

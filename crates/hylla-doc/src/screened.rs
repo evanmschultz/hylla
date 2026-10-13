@@ -70,7 +70,7 @@ mod tests {
 
     use super::*;
     use crate::gate::PdfGateError;
-    use crate::loader::tests::minimal_pdf_bytes;
+    use hylla_test_support::pdf::minimal_pdf_bytes;
 
     /// Observation-only stand-in for pdfium's parser: counts entries so a test
     /// can assert the parser was, or was not, reached. Never used in

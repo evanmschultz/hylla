@@ -1230,6 +1230,22 @@ export interface KanbanBoard {
    */
   recipients_default?: string[];
   /**
+   * Everyone the person may pick on any card, each by its current name:
+   * every session connected within the declared window, the person and the
+   * defaults. Absent from a desktop that sends none.
+   */
+  participants?: string[];
+  /**
+   * The sessions among `participants`, each of which the person may take
+   * off the list. Absent from a desktop that sends none.
+   */
+  sessions?: string[];
+  /**
+   * Older names, each mapped to the current name it means. Absent from a
+   * desktop that sends none.
+   */
+  aliases?: Record<string, string>;
+  /**
    * Cards off the board, the most recently archived first: the Archived lane.
    * Empty while the lane is hidden; `archived_count` says how many it holds.
    */
@@ -1421,6 +1437,7 @@ export interface KanbanBoardHeld {
   runs?: string | null;
   recipients?: string | null;
   looks?: string | null;
+  people?: string | null;
 }
 
 /**
@@ -1441,6 +1458,13 @@ export interface KanbanBoardLooks {
   card_kinds: KanbanTag[];
   entry_labels: KanbanTag[];
   colours: string[];
+}
+
+/** Who the board's pickers offer, as `KanbanBoard` carries it. */
+export interface KanbanBoardPeople {
+  participants: string[];
+  sessions: string[];
+  aliases: Record<string, string>;
 }
 
 /**
@@ -1469,6 +1493,8 @@ export interface KanbanBoardChanges {
   runs: KanbanRun[] | null;
   recipients_default: string[] | null;
   looks: KanbanBoardLooks | null;
+  /** Absent from a desktop that sends none. */
+  people?: KanbanBoardPeople | null;
   held: KanbanBoardHeld;
 }
 

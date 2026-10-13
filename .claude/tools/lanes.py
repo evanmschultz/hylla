@@ -49,7 +49,10 @@ opens it on `home/workspace`; `focus.launch` refuses any launch that would reach
 
 APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, NEVER IN FRONT (`focus.py`). `app` and `sim` watch the
 front app through the launch and exit 1 if theirs took it; `focus-check` runs the same watch around
-any later step, and fails when the lane's app is ALREADY in front as it begins. Under a tiling
+any later step, and fails when the lane's app is ALREADY in front as it begins. Every watch also
+fails when the focused workspace moves TO the parking workspace, both read through the machine's
+declared window hook (`focus.workspaces`): the developer's screen moved even though the front app
+stayed his. His other switches are noted, never failed. Under a tiling
 window manager, `app` parks the lane window through the machine's declared window hook
 (`focus.park`, `$PARK_TEST_WINDOW_HOOK`): left where the developer works, it is what the manager
 activates when another lane's app quits. WebDriver screenshots still render wherever it is parked.
@@ -218,7 +221,9 @@ The dir carries an owner stamp the sweep asks instead, and appears by one rename
 worktree is registered, so no sweep ever sees it unstamped or unowned. A short disk sweeps with
 THIS repository's lanes, never bage's. `seed`, `cli`, `app`, `sim`, `focus-check` and `release` are
 Hylla's and refuse another repository; land.py `--repo <bage> <job> --reap` and `worktrees.py
-recover --repo <bage>` reap its lanes.
+recover --repo <bage>` reap its lanes. With no --repo, `new` acts on THIS repository wherever it
+runs, so run inside another repository it refuses, naming that repository and `--repo`: the
+working directory never picks the repository silently.
 """
 
 import argparse
@@ -227,6 +232,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pathlib
 import re
 import shlex
 import shutil
@@ -257,6 +263,13 @@ LOCK_WAIT_S = 120.0
 # cleans, so it is pure weight; test debuginfo is the gate's own disk saving.
 PROFILE_ENV = {"CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
 JOBS_VAR = "CARGO_BUILD_JOBS"
+# Where every real-pdfium test finds the library (`hylla_test_support::pdfium`), and the flag that
+# makes its absence FAIL those tests instead of passing them as skips. Outside the product's HYLLA_
+# prefix: the product reads every such variable as configuration. The library is gitignored, so it
+# lives only in the integration checkout's `vendor/`; a lane borrows that copy.
+PDFIUM_DIR_VAR = "PDFIUM_TEST_LIB_DIR"
+PDFIUM_REQUIRED_VAR = "PDFIUM_TEST_REQUIRED"
+PDFIUM_VENDOR = ("vendor", "pdfium", "lib")
 # A lane's share of the cores when CARGO_BUILD_JOBS is not exported: three lanes compiling at once
 # fill the machine, and a fourth queues on the CPU instead of multiplying the load.
 JOBS_SHARE = 3
@@ -370,6 +383,25 @@ def build_jobs(env=None):
 def lane_env():
     """The profile env and the job bound: what the seed built under and every lane must match."""
     return {**PROFILE_ENV, JOBS_VAR: str(build_jobs())}
+
+
+def pdfium_dir(checkout=None):
+    """The pdfium dir a gate or lane hands its tests: `vendor/pdfium/lib` of the integration
+    checkout `checkout` belongs to (default this tool's own), so a lane finds main's copy. With an
+    ordinary repository that is the `.git` dir's own checkout; with this project's bare layout,
+    `main/` beside the lanes."""
+    checkout = checkout or reap.REPO
+    common = worktrees.common_dir(checkout)
+    if os.path.basename(common) == ".git":
+        main = os.path.dirname(common)
+    else:
+        main = str(worktrees.main_checkout(pathlib.Path(checkout)))
+    return os.path.join(main, *PDFIUM_VENDOR)
+
+
+def pdfium_env(checkout=None):
+    """Both pdfium variables: the library's dir, and the flag that makes its absence a failure."""
+    return {PDFIUM_DIR_VAR: pdfium_dir(checkout), PDFIUM_REQUIRED_VAR: "1"}
 
 
 def cargo_env(target, extra=None):
@@ -1427,8 +1459,9 @@ def env_lines(job, root=None, repo=None, foreign=False):
                 f"{shared}",
                 "# cold build: no seed for another repository; the job bound keeps it a share",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
+    pdfium = " ".join(f"{k}={v}" for k, v in pdfium_env(repo or reap.REPO).items())
     lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')} "
-             f"{shared}"]
+             f"{shared} {pdfium}"]
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: CARGO_TARGET_DIR={lane_target(root, job, s)} {shared}")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
@@ -1903,9 +1936,10 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
                launch=focus.launch, park=focus.park, sleep=time.sleep, watch=focus.Watch,
                keep=focus.spawn_parker, inherit=None):
     """Launch the lane app in the BACKGROUND, start the lane's watcher that keeps every test
-    window parked (`focus.spawn_parker`), park the app's first window (`focus.park`), and prove it
-    did not take the front. The watcher starts before the park, so a window that appears after a
-    park gave up is still parked. With no window hook declared there is no watcher, and `park`
+    window parked (`focus.spawn_parker`), park the app's first window (`focus.park`, which says so
+    only once the park is confirmed and fails loudly when the app exits first), and prove it did
+    not take the front. The watcher starts before the park, so a window that appears after a park
+    gave up is still parked. With no window hook declared there is no watcher, and `park`
     says once that nothing is parked.
 
     Returns (pid, verdict, parked). The app gets HYLLA_DATA_DIR, `env`, and the job's own HOME,
@@ -2082,12 +2116,14 @@ def focus_targets(job, root=None):
     return lanetest.identifiers(path), pids
 
 
-def focus_check(job, seconds, sim=False, root=None, sleep=time.sleep):
+def focus_check(job, seconds, sim=False, root=None, sleep=time.sleep, runner=None, environ=None):
     """Watch `seconds`; exit 1 if the front moved to this job's app (or, with `sim`, a simulator
-    viewer). For an agent to run around any step that might raise its window."""
+    viewer), or the focused workspace moved to the parking workspace (`focus.Watch`); other
+    workspace changes are printed, not failed. For an agent to run around any step that might
+    raise its window. `runner` stands in for lsappinfo; `environ` declares the window hook."""
     bundles, pids = focus_targets(job, root)
     verdict = focus.watch_for(seconds, list(bundles) + (list(focus.SIM_VIEWERS) if sim else []),
-                              pids, sleep=sleep)
+                              pids, runner=runner, sleep=sleep, environ=environ)
     print(focus.describe(verdict))
     return 1 if focus.failed(verdict) else 0
 
@@ -2846,9 +2882,28 @@ def board_seed(job, batch_path, attach=(), attach_card=None, root=None):
 # ------------------------------------------------------------------ CLI
 
 
+def refuse_unnamed_other_repo(cwd):
+    """A `new` that names no --repo mints in the repository this tool lives in, wherever it runs.
+    Run from inside another repository, that is a lane of the wrong one, so it is refused, naming
+    the repository and the flag that mints there. A cwd outside any repository decides nothing."""
+    try:
+        here = reap._common_dir(cwd)
+    except reap.ReapError:
+        return
+    if os.path.basename(here) == ".git":
+        here = os.path.dirname(here)
+    if not reap.is_home(cwd):
+        raise LaneError(
+            f"`new` was run inside {here}, which is not {reap.REPO}'s repository, and names no "
+            f"--repo: it would mint a lane of {reap.REPO}. For a lane of {here}, run "
+            f"`lanes.py --repo {here} new <job> --card <key>` (cut from {FOREIGN_BASE}); for a "
+            f"lane of {reap.REPO}, run it from a checkout of that repository.")
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="lanes.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--repo", default=reap.REPO)
+    ap.add_argument("--repo", help="the repository to act on; default the one this tool lives in "
+                                   "(another repository's lane needs it named: `--repo <bage>`)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     seed = sub.add_parser("seed")
     seed.add_argument("action", choices=("status", "refresh"))
@@ -2862,7 +2917,8 @@ def main(argv):
     n.add_argument("--no-pnpm", action="store_true")
     n.add_argument("--docs", action="store_true",
                    help="a lane that builds nothing: no build dirs, no seed, no node_modules")
-    n.add_argument("--base", help=f"default main; {FOREIGN_BASE} for another repository")
+    n.add_argument("--base", help=f"default main; {FOREIGN_BASE} for another repository's lane "
+                                  "(`--repo <path>`)")
     n.add_argument("--owner-pid", type=int)
     n.add_argument("--card", required=True,
                    help="the board card this lane serves; recorded with a day's lease")
@@ -2895,6 +2951,9 @@ def main(argv):
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")
+    pd = sub.add_parser("pdfium-dir", help="print the pdfium dir the gate hands its tests: the "
+                                           "integration checkout's vendor/pdfium/lib")
+    pd.add_argument("--checkout", help="default the checkout this tool lives in")
     hk = sub.add_parser("hooks", help="install (or check) the after-merge git hooks")
     hk.add_argument("action", choices=("install", "check"))
     a = sub.add_parser("app")
@@ -2961,7 +3020,12 @@ def main(argv):
                 "self-pair.sh print it, and nothing records it")
     if args.cmd == "pair" and not 0 < args.port < 65536:
         pp.error(f"--port {args.port} is not a TCP port")
-    repo = os.path.realpath(args.repo)
+    if args.cmd == "pdfium-dir":
+        print(pdfium_dir(args.checkout))
+        return 0
+    if args.repo is None and args.cmd == "new":
+        refuse_unnamed_other_repo(os.getcwd())
+    repo = os.path.realpath(args.repo or reap.REPO)
     try:
         foreign = repo != os.path.realpath(reap.REPO) and not reap.is_home(repo)
     except reap.ReapError as e:

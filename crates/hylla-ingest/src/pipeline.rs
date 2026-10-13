@@ -2162,6 +2162,19 @@ where
             };
         }
 
+        // A file the base holds open that this ingest produced nothing for —
+        // deleted, or left out by the declaration since — is evicted too, so
+        // the graph stops serving it. Only a branch is known to be the whole
+        // artifact: a directory may be one of several subtrees sharing it, and
+        // a directory ingest therefore names only what it walked.
+        if source.is_committed_tree() {
+            evict_file_paths.extend(vanished_paths(
+                &artifact,
+                &reader.nodes,
+                &nodes,
+                &evict_file_paths,
+            ));
+        }
         let mut cs = ChangeSet {
             scope,
             evict_file_paths,
@@ -3201,6 +3214,40 @@ fn embedding_logical_run_id(artifact: &ArtifactRef, version: Snapshot) -> String
     )
 }
 
+/// Every file path the open `prior` rows hold — a file root or a located row —
+/// that this branch ingest has nothing for, in path order.
+///
+/// Eviction is by path, and a re-ingest names only the paths it walked, so a
+/// file that left the ingest would otherwise keep its rows open forever. Every
+/// row this ingest builds is in `nodes` — walked files, build surfaces,
+/// containers — so a path neither `walked` nor any of them holds is one it has
+/// nothing for. The scope is the whole artifact by the caller's choice: a
+/// branch's committed tree is all of the artifact.
+fn vanished_paths(
+    artifact: &ArtifactRef,
+    prior: &HashMap<NodeId, Node>,
+    nodes: &[Node],
+    walked: &[Utf8PathBuf],
+) -> Vec<Utf8PathBuf> {
+    use crate::evict_inventory::{self as inventory, EvictionScope};
+
+    let mut still_seen = walked.to_vec();
+    still_seen.extend(inventory::located_paths_in(nodes));
+    still_seen.extend(
+        inventory::file_roots_in(artifact, nodes)
+            .kinds
+            .into_iter()
+            .flat_map(|kind| kind.paths),
+    );
+    inventory::vanished_paths(
+        &inventory::file_roots_in(artifact, prior.values()),
+        &inventory::located_paths_in(prior.values()),
+        &EvictionScope::WholeArtifact,
+        &still_seen,
+    )
+    .expect("the whole-artifact scope names no subtree root to refuse")
+}
+
 /// Walked languages that lost cross-file edges to a missing server, with their
 /// walked file counts, sorted by language.
 ///
@@ -3277,9 +3324,7 @@ mod tests {
 
     use hylla_blob_fs::FsBlobStore;
     use hylla_doc::PdfiumDocLoader;
-    use hylla_llm::{
-        BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
-    };
+    use hylla_llm::{BoundedEmbedder, CL100K_BASE, FallbackPolicy, GuardConfig, TokenCounter};
     use hylla_model::{ReleaseStamp, VersionScheme};
     use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
@@ -3289,20 +3334,29 @@ mod tests {
 
     const TEST_EMBEDDING_MODEL: &str = "test/publication-effects-v1";
 
-    struct CountingEmbedder {
-        calls: AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl Embedder for CountingEmbedder {
-        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-            self.calls.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![vec![0.0, 0.0]; inputs.len()])
-        }
-
-        fn model_id(&self) -> &str {
-            TEST_EMBEDDING_MODEL
-        }
+    /// Hylla's own client against a loopback provider answering a 2-wide zero
+    /// vector per input, plus a count of the requests it received.
+    fn counting_embedder() -> (BoundedEmbedder, Arc<AtomicUsize>) {
+        use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let (base_url, _) = spawn_embeddings_server(move |call| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            EmbeddingsReply::Vectors(vec![vec![0.0, 0.0]; call.inputs.len()])
+        });
+        let embedder = hylla_llm::OpenAiCompat::bounded(
+            format!("{base_url}/v1"),
+            TEST_EMBEDDING_MODEL,
+            None,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(5),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(2).expect("non-zero"),
+                request: false,
+            },
+        )
+        .expect("a loopback client builds");
+        (embedder, calls)
     }
 
     async fn store() -> SqliteStorage {
@@ -3612,14 +3666,9 @@ mod tests {
         let dimension = NonZeroU32::new(2).unwrap();
         let storage = vector_store(dimension).await;
         let observer = storage.clone();
-        let embedder = Arc::new(CountingEmbedder {
-            calls: AtomicUsize::new(0),
-        });
+        let (embedder, calls) = counting_embedder();
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                embedder.clone(),
-                std::time::Duration::from_secs(5),
-            ),
+            embedder,
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,
@@ -3650,7 +3699,7 @@ mod tests {
                 && actual_mapping == mapping_snapshot.value()
         ));
         assert_eq!(
-            embedder.calls.load(Ordering::Relaxed),
+            calls.load(Ordering::SeqCst),
             0,
             "invalid intent must not contact the provider"
         );
@@ -3947,6 +3996,257 @@ mod tests {
             .await;
         assert!(names.iter().any(|n| n == "tracked"), "{names:?}");
         assert!(!names.iter().any(|n| n == "untracked_only"), "{names:?}");
+    }
+
+    /// A file the branch's committed `.ignore` comes to leave out is closed by
+    /// the next ingest, as a deleted file is: the graph never keeps serving
+    /// a file its declaration has dropped.
+    #[tokio::test]
+    async fn a_file_a_committed_ignore_drops_is_closed_by_the_next_ingest() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_main(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("dropped.rs", "fn dropped() -> i32 {\n    2\n}\n"),
+            ],
+        );
+        let artifact = ArtifactRef::new("github.com/me/ignore-evicts", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        let open_files = |rows: Vec<Node>| -> BTreeSet<String> {
+            rows.iter()
+                .filter_map(|n| n.core.locator.as_ref())
+                .map(|l| l.file_path.to_string())
+                .collect()
+        };
+
+        p.ingest_allow_dirty(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            true,
+        )
+        .await
+        .expect("first ingest");
+        assert_eq!(
+            open_files(node_rows(&storage, &scope, None).await),
+            BTreeSet::from(["dropped.rs".to_owned(), "lib.rs".to_owned()]),
+            "precondition: both files are in the graph"
+        );
+
+        commit_next(&root, &[(".ignore", "dropped.rs\n")]);
+        let report = p
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                true,
+            )
+            .await
+            .expect("second ingest");
+        assert_eq!(report.files_walked, 1, "{report:?}");
+        assert_eq!(
+            open_files(node_rows(&storage, &scope, None).await),
+            BTreeSet::from(["lib.rs".to_owned()]),
+            "a file the committed `.ignore` drops must not stay open"
+        );
+        let closed: Vec<Node> = all_committed_rows(&storage, &scope)
+            .await
+            .into_iter()
+            .filter(|n| {
+                n.core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|l| l.file_path == "dropped.rs")
+            })
+            .collect();
+        assert!(
+            !closed.is_empty() && closed.iter().all(|n| n.version.version_end.is_some()),
+            "its rows stay as history, every window closed: {closed:?}"
+        );
+    }
+
+    /// The path of every open file root in `rows`: a row whose id is the path
+    /// id of its name, which is how the store's eviction reaches it.
+    fn open_file_roots(artifact: &ArtifactRef, rows: &[Node]) -> BTreeSet<String> {
+        rows.iter()
+            .filter(|n| n.version.version_end.is_none())
+            .filter(|n| n.core.id == crate::builder::code::file_node_id(artifact, &n.core.name))
+            .map(|n| n.core.name.to_string())
+            .collect()
+    }
+
+    /// A file deleted from the branch closes with the next ingest, located
+    /// rows and file root alike. An empty Markdown file, whose only row is its
+    /// locator-less `doc.File` root, closes too: no located row names it.
+    #[tokio::test]
+    async fn a_file_deleted_from_the_branch_is_closed_by_the_next_ingest() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_main(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("gone.rs", "fn gone() -> i32 {\n    2\n}\n"),
+                ("empty.md", ""),
+            ],
+        );
+        let artifact = ArtifactRef::new("github.com/me/delete-evicts", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        p.ingest_allow_dirty(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            true,
+        )
+        .await
+        .expect("first");
+        let first = node_rows(&storage, &scope, None).await;
+        assert_eq!(
+            open_file_roots(&artifact, &first),
+            BTreeSet::from([
+                "empty.md".to_owned(),
+                "gone.rs".to_owned(),
+                "lib.rs".to_owned()
+            ]),
+            "precondition: every file has an open root"
+        );
+        assert!(
+            !first.iter().any(|n| n
+                .core
+                .locator
+                .as_ref()
+                .is_some_and(|l| l.file_path == "empty.md")),
+            "precondition: the empty file has no located row, only its root"
+        );
+
+        commit_removing(&root, &["gone.rs", "empty.md"]);
+        p.ingest_allow_dirty(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(2).unwrap(),
+            true,
+        )
+        .await
+        .expect("second");
+        let open = node_rows(&storage, &scope, None).await;
+        assert_eq!(
+            open_file_roots(&artifact, &open),
+            BTreeSet::from(["lib.rs".to_owned()]),
+            "no deleted file keeps an open root"
+        );
+        let located: BTreeSet<String> = open
+            .iter()
+            .filter_map(|n| n.core.locator.as_ref())
+            .map(|l| l.file_path.to_string())
+            .collect();
+        assert_eq!(located, BTreeSet::from(["lib.rs".to_owned()]));
+    }
+
+    /// A directory may be one of several subtrees sharing an artifact, so a
+    /// directory ingest closes only what it walked: ingesting a second subtree
+    /// into the artifact leaves the first one's rows open.
+    #[tokio::test]
+    async fn a_directory_ingest_leaves_another_subtree_of_its_artifact_open() {
+        let alpha = TempDir::new().expect("alpha");
+        let beta = TempDir::new().expect("beta");
+        std::fs::write(alpha.path().join("a.rs"), "fn a() -> i32 {\n    1\n}\n").unwrap();
+        std::fs::write(beta.path().join("b.rs"), "fn b() -> i32 {\n    2\n}\n").unwrap();
+        let artifact = ArtifactRef::new("github.com/me/two-subtrees", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        p.ingest(
+            &utf8_root(&alpha),
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("alpha");
+        p.ingest(
+            &utf8_root(&beta),
+            artifact.clone(),
+            Snapshot::committed(2).unwrap(),
+        )
+        .await
+        .expect("beta");
+        assert_eq!(
+            open_file_roots(&artifact, &node_rows(&storage, &scope, None).await),
+            BTreeSet::from(["a.rs".to_owned(), "b.rs".to_owned()]),
+            "the subtree the second ingest never walked stays open"
+        );
+    }
+
+    /// A commit whose only change is a committed `.ignore` dropping a file
+    /// writes no row: nothing else changed, so every other row is kept. The
+    /// ingest must still close the dropped file at its own snapshot rather
+    /// than refuse an eviction that carries no row to date it.
+    #[tokio::test]
+    async fn an_ingest_whose_only_change_drops_a_file_still_closes_it() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_main(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("notes.md", "# Notes\n\nKept out later.\n"),
+            ],
+        );
+        let artifact = ArtifactRef::new("github.com/me/evict-only", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        p.ingest_allow_dirty(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            true,
+        )
+        .await
+        .expect("first");
+        assert!(
+            open_file_roots(&artifact, &node_rows(&storage, &scope, None).await)
+                .contains("notes.md"),
+            "precondition: the markdown file is in the graph"
+        );
+
+        commit_next(&root, &[(".ignore", "notes.md\n")]);
+        let report = p
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                true,
+            )
+            .await
+            .expect("an ingest that only drops a file publishes");
+        let open = node_rows(&storage, &scope, None).await;
+        assert!(
+            open.iter()
+                .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
+            "precondition: no row was rewritten, so the batch dated nothing: {report:?}"
+        );
+        assert!(
+            !open_file_roots(&artifact, &open).contains("notes.md"),
+            "the dropped file's root is closed"
+        );
+        assert!(
+            !open.iter().any(|n| n
+                .core
+                .locator
+                .as_ref()
+                .is_some_and(|l| l.file_path == "notes.md")),
+            "and every located row of it"
+        );
     }
 
     /// Ingest and its language servers both read the declared branch's
@@ -5007,12 +5307,7 @@ mod tests {
         let dimension = NonZeroU32::new(2).unwrap();
         let storage = vector_store(dimension).await;
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                Arc::new(CountingEmbedder {
-                    calls: AtomicUsize::new(0),
-                }),
-                std::time::Duration::from_secs(5),
-            ),
+            counting_embedder().0,
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,
@@ -5138,7 +5433,12 @@ mod tests {
                 .map(|s| crate::lsp::detect::ReadySignal {
                     method: s.method.clone(),
                     when: s.when.clone(),
-                    mode: crate::lsp::detect::ReadyMode::Latest,
+                    mode: match s.mode {
+                        hylla_settings::LspReadyMode::Latest => {
+                            crate::lsp::detect::ReadyMode::Latest
+                        }
+                        hylla_settings::LspReadyMode::Once => crate::lsp::detect::ReadyMode::Once,
+                    },
                 })
                 .collect(),
             ready_failures: c
@@ -5736,6 +6036,10 @@ mute = sys.argv[2] if len(sys.argv) > 2 else None
 # question starts a reload of this long, announced as not quiescent, and is
 # answered empty, as is every one until the reload ends.
 reload_seconds = int(sys.argv[3]) / 1000 if len(sys.argv) > 3 else 0
+# Which question starts the reload: its method, and text its asked line must
+# hold, so one pass's question starts it and no earlier pass's does.
+reload_on = sys.argv[4] if len(sys.argv) > 4 else "textDocument/prepareCallHierarchy"
+reload_at = sys.argv[5] if len(sys.argv) > 5 else ""
 out = threading.Lock()
 docs = {}
 loaded = threading.Event()
@@ -5818,22 +6122,33 @@ def outgoing(item):
     return []
 
 
+def starts_reload(method, params):
+    if method != reload_on:
+        return False
+    if not reload_at:
+        return True
+    at = params.get("position") or {}
+    lines = docs.get(params["textDocument"]["uri"], "").split("\n")
+    line = at.get("line", len(lines))
+    return line < len(lines) and reload_at in lines[line]
+
+
 def answer(method, params):
     if method == "initialize":
         return {"capabilities": {"definitionProvider": True,
                                  "callHierarchyProvider": True,
                                  "implementationProvider": True,
                                  "typeHierarchyProvider": True}}
+    if reload_seconds and not reloading.is_set() and starts_reload(method, params):
+        reloading.set()
+        loaded.clear()
+        status(False)
+        threading.Thread(target=reload, daemon=True).start()
     if method == "textDocument/definition":
         at = params["position"]
         return [{"uri": params["textDocument"]["uri"],
                  "range": span(at["line"], at["character"], at["character"])}]
     if method == "textDocument/prepareCallHierarchy":
-        if reload_seconds and not reloading.is_set():
-            reloading.set()
-            loaded.clear()
-            status(False)
-            threading.Thread(target=reload, daemon=True).start()
         if reload_seconds and not loaded.is_set():
             return []
         uri = params["textDocument"]["uri"]
@@ -5929,8 +6244,9 @@ while True:
     /// workspace in the middle of the call pass, says so (not quiescent), and
     /// meanwhile answers a declaration's own name with NO call-hierarchy item —
     /// a success, not a refusal. Taken as an answer, the unit is never asked
-    /// for its calls and its edges vanish from the graph. The pass waits for
-    /// the server to be ready again and asks again, so the edge is there.
+    /// for its calls and its edges vanish from the graph. No answer given while
+    /// the server's declared signal was withdrawn is taken: the question is
+    /// asked again once the server is ready, so the edge is there.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_empty_call_hierarchy_item_from_a_reloading_server_is_asked_again() {
         let scripts = TempDir::new().expect("tempdir");
@@ -6010,6 +6326,33 @@ while True:
             time: "1700000001 +0000",
         };
         repo.commit_as(sig, sig, "HEAD", "next", tree, [head.id])
+            .expect("commit");
+    }
+
+    /// Commits the head tree less `names` onto `main`, and removes them from
+    /// the checkout, as `git rm` and a commit would.
+    fn commit_removing(root: &Utf8Path, names: &[&str]) {
+        let repo = gix::open(root.as_std_path()).expect("open");
+        let head = repo.head_commit().expect("head");
+        let mut tree: gix::objs::Tree = head.tree().expect("tree").decode().expect("decode").into();
+        let before = tree.entries.len();
+        tree.entries
+            .retain(|e| !names.iter().any(|name| e.filename == *name));
+        assert_eq!(
+            tree.entries.len(),
+            before - names.len(),
+            "every name was committed"
+        );
+        for name in names {
+            std::fs::remove_file(root.join(name).as_std_path()).expect("remove from checkout");
+        }
+        let tree = repo.write_object(&tree).expect("tree").detach();
+        let sig = gix::actor::SignatureRef {
+            name: "T".into(),
+            email: "t@t.test".into(),
+            time: "1700000002 +0000",
+        };
+        repo.commit_as(sig, sig, "HEAD", "remove", tree, [head.id])
             .expect("commit");
     }
 
@@ -6183,9 +6526,25 @@ while True:
         SqliteStorage,
         Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
     ) {
+        ingest_files_with_server(&[("lib.rs", lib)], servers, bounds, artifact).await
+    }
+
+    /// [`ingest_with_loading_server`] over `files`, each a root-relative path
+    /// and its text.
+    async fn ingest_files_with_server(
+        files: &[(&str, &str)],
+        servers: LanguageServers,
+        bounds: crate::SessionBounds,
+        artifact: &ArtifactRef,
+    ) -> (
+        SqliteStorage,
+        Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
+    ) {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        std::fs::write(root.join("lib.rs"), lib).expect("write fixture");
+        for (path, text) in files {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
         let (_ws, workspace) = workspace_base();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
@@ -6466,6 +6825,241 @@ while True:
             ),
             "a refused ingest published the artifact"
         );
+    }
+
+    /// A server that withdraws its ready signal in the middle of the call pass
+    /// and never restores it refuses the ingest by the declared query
+    /// deadline as a server NOT READY: the refusal names the request, the
+    /// file, the signal that did not hold, the bound, its value and the
+    /// setting that declares it. Nothing it answered meanwhile is taken, and
+    /// nothing is published.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_stops_being_ready_mid_pass_refuses_by_the_declared_query_deadline() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/never-ready-again", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.query_deadline = std::time::Duration::from_millis(300);
+        let (storage, outcome) = ingest_with_loading_server(
+            scripted_server(
+                &scripts,
+                &["0".to_owned(), String::new(), "3600000".to_owned()],
+                quiescent_signal,
+            ),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("the server never finishes its reload");
+
+        let IngestError::CallEdges(CallEdgeError::NotReady(not_ready)) = &error else {
+            panic!("expected a call-edge not-ready refusal, got {error:?}");
+        };
+        assert_eq!(
+            (
+                not_ready.language.as_str(),
+                not_ready.command.as_str(),
+                not_ready.path.as_str(),
+                not_ready.request.as_str()
+            ),
+            (
+                "rust",
+                "python3",
+                "lib.rs",
+                "`textDocument/prepareCallHierarchy`"
+            )
+        );
+        assert_eq!(
+            (not_ready.bound, not_ready.after),
+            ("query_deadline_ms", std::time::Duration::from_millis(300))
+        );
+        assert_eq!(
+            not_ready.signal.as_deref(),
+            Some(r#"`experimental/serverStatus` {"quiescent":true}"#)
+        );
+        assert!(not_ready.withdrawals >= 1, "{not_ready:?}");
+        let told = error.to_string();
+        for needle in [
+            "lsp.session_bounds.query_deadline_ms = 300 ms",
+            "did not hold",
+            r#"hylla settings set lsp.session_bounds '{"query_deadline_ms": <ms>}'"#,
+        ] {
+            assert!(told.contains(needle), "missing {needle:?} in {told}");
+        }
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
+    }
+
+    /// Ingests `files` under [`LOADING_SERVER`], which withdraws its ready
+    /// signal for good at the first `method` question asked on a line holding
+    /// `at`; returns the refusal, and the server-not-ready it carries, after
+    /// checking it names the file, the request, the signal, the bound and the
+    /// command that raises it, and that nothing was published.
+    async fn refused_not_ready_at(
+        files: &[(&str, &str)],
+        method: &str,
+        at: &str,
+    ) -> (
+        IngestError<<PdfiumDocLoader as DocLoader>::Error>,
+        crate::lsp::calls::ServerNotReady,
+    ) {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/withdrawn-mid-pass", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.query_deadline = std::time::Duration::from_millis(300);
+        let (storage, outcome) = ingest_files_with_server(
+            files,
+            scripted_server(
+                &scripts,
+                &[
+                    "0".to_owned(),
+                    String::new(),
+                    "3600000".to_owned(),
+                    method.to_owned(),
+                    at.to_owned(),
+                ],
+                quiescent_signal,
+            ),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("the server never finishes its reload");
+        let not_ready = match &error {
+            IngestError::CallEdges(CallEdgeError::NotReady(n))
+            | IngestError::ImportEdges(ImportEdgeError::NotReady(n))
+            | IngestError::ImplementsEdges(ImplementsEdgeError::NotReady(n))
+            | IngestError::DeclaredBodyEdges(DeclaredBodyError::NotReady(n))
+            | IngestError::ReExportEdges(ReExportError::NotReady(n)) => (**n).clone(),
+            other => panic!("expected a server-not-ready refusal, got {other:?}"),
+        };
+        assert_eq!(
+            (
+                not_ready.language.as_str(),
+                not_ready.command.as_str(),
+                not_ready.request.as_str(),
+                not_ready.bound,
+                not_ready.after
+            ),
+            (
+                "rust",
+                "python3",
+                format!("`{method}`").as_str(),
+                "query_deadline_ms",
+                std::time::Duration::from_millis(300)
+            )
+        );
+        assert_eq!(
+            not_ready.signal.as_deref(),
+            Some(r#"`experimental/serverStatus` {"quiescent":true}"#)
+        );
+        assert!(not_ready.withdrawals >= 1, "{not_ready:?}");
+        let told = error.to_string();
+        for needle in [
+            "lsp.session_bounds.query_deadline_ms = 300 ms",
+            r#"hylla settings set lsp.session_bounds '{"query_deadline_ms": <ms>}'"#,
+        ] {
+            assert!(told.contains(needle), "missing {needle:?} in {told}");
+        }
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
+        (error, not_ready)
+    }
+
+    /// The imports pass refuses a server that stops being ready while it
+    /// asks, by the same typed refusal the calls pass gives, never a generic
+    /// query failure.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_imports_pass_refuses_a_server_not_ready_as_the_calls_pass_does() {
+        let (error, not_ready) = refused_not_ready_at(
+            &[("lib.rs", PACKAGE_ONLY_LIB)],
+            "textDocument/definition",
+            "take(v)",
+        )
+        .await;
+        assert!(
+            matches!(
+                error,
+                IngestError::ImportEdges(ImportEdgeError::NotReady(_))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(not_ready.path, "lib.rs");
+    }
+
+    /// The implements pass refuses a server that stops being ready while it
+    /// asks, by the one typed refusal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_implements_pass_refuses_a_server_not_ready_as_the_calls_pass_does() {
+        let lib = "pub trait Shape {\n    fn area(&self) -> i32;\n}\n\npub struct Square;\n\nimpl Shape for Square {\n    fn area(&self) -> i32 {\n        1\n    }\n}\n";
+        let (error, not_ready) =
+            refused_not_ready_at(&[("lib.rs", lib)], "textDocument/implementation", "").await;
+        assert!(
+            matches!(
+                error,
+                IngestError::ImplementsEdges(ImplementsEdgeError::NotReady(_))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(not_ready.path, "lib.rs");
+    }
+
+    /// The re-export pass refuses a server that stops being ready while it
+    /// asks, by the one typed refusal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_re_export_pass_refuses_a_server_not_ready_as_the_calls_pass_does() {
+        let (error, not_ready) = refused_not_ready_at(
+            &[
+                (
+                    "lib.rs",
+                    "pub fn caller() -> i32 {\n    1\n}\n\nmod z;\npub use z::target;\n",
+                ),
+                ("z.rs", "pub fn target() -> i32 {\n    1\n}\n"),
+            ],
+            "textDocument/definition",
+            "pub use",
+        )
+        .await;
+        assert!(
+            matches!(
+                error,
+                IngestError::ReExportEdges(ReExportError::NotReady(_))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(not_ready.path, "lib.rs");
+    }
+
+    /// The declared-body pass refuses a server that stops being ready while
+    /// it asks, by the one typed refusal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_declared_body_pass_refuses_a_server_not_ready_as_the_calls_pass_does() {
+        let (error, not_ready) = refused_not_ready_at(
+            &[
+                ("lib.rs", "pub fn caller() -> i32 {\n    1\n}\n\nmod z;\n"),
+                ("z.rs", "pub fn target() -> i32 {\n    1\n}\n"),
+            ],
+            "textDocument/definition",
+            "mod z;",
+        )
+        .await;
+        assert!(
+            matches!(
+                error,
+                IngestError::DeclaredBodyEdges(DeclaredBodyError::NotReady(_))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(not_ready.path, "lib.rs");
     }
 
     /// A two-file crate one directory below the root the server is opened at,
@@ -7687,6 +8281,173 @@ while True:
                 );
             }
         }
+    }
+
+    /// Runs the real server named by its arguments, relaying both streams
+    /// untouched, and sends one more `window/showMessage` right after the
+    /// server's own "Finished loading packages.": what gopls does when it has
+    /// anything else to say after its load.
+    const SAYS_MORE_AFTER_LOAD: &str = r#"
+import json, subprocess, sys, threading
+
+server = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+
+def pump_in():
+    while True:
+        chunk = sys.stdin.buffer.read1(65536)
+        if not chunk:
+            break
+        server.stdin.write(chunk)
+        server.stdin.flush()
+    server.stdin.close()
+
+
+threading.Thread(target=pump_in, daemon=True).start()
+out = sys.stdout.buffer
+while True:
+    length = None
+    while True:
+        line = server.stdout.readline()
+        if not line:
+            sys.exit(server.wait())
+        if line in (b"\r\n", b"\n"):
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+    body = server.stdout.read(length)
+    out.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    out.flush()
+    if b"Finished loading packages." in body:
+        more = json.dumps({"jsonrpc": "2.0", "method": "window/showMessage",
+                           "params": {"type": 3, "message": "Something else entirely."}}).encode()
+        out.write(b"Content-Length: %d\r\n\r\n" % len(more) + more)
+        out.flush()
+"#;
+
+    /// Ingests a Go module under real gopls declared as a fresh install
+    /// declares it, except that its ready signal reads as `mode`, while gopls
+    /// sends another `window/showMessage` straight after its load.
+    async fn ingest_go_saying_more_after_load(
+        mode: hylla_settings::LspReadyMode,
+        bounds: crate::SessionBounds,
+        artifact: &ArtifactRef,
+    ) -> (
+        SqliteStorage,
+        Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
+    ) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        for (path, text) in [
+            ("go.mod", "module example.com/shapes\n\ngo 1.22\n"),
+            (
+                "shapes.go",
+                "package shapes\n\nfunc Area(side int) int {\n\treturn side * side\n}\n\nfunc Total(sides []int) int {\n\tsum := 0\n\tfor _, s := range sides {\n\t\tsum += Area(s)\n\t}\n\treturn sum\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let scripts = TempDir::new().expect("tempdir");
+        let script = scripts.path().join("says_more.py");
+        std::fs::write(&script, SAYS_MORE_AFTER_LOAD).expect("write relay");
+        let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
+        let go = shipped
+            .iter()
+            .find(|d| d.language() == "go")
+            .expect("go ships a server");
+        let mut declared = go.candidates()[0].clone();
+        assert_eq!(
+            declared.ready_signals.len(),
+            1,
+            "gopls ships one ready signal: {declared:?}"
+        );
+        declared.ready_signals[0].mode = mode;
+        declared.args = vec![
+            "-B".to_owned(),
+            script.to_string_lossy().into_owned(),
+            declared.command.clone(),
+        ];
+        declared.command = "python3".to_owned();
+        let servers = LanguageServers::new([("go".to_owned(), vec![as_declared(&declared)])])
+            .with_root_markers([(
+                "go".to_owned(),
+                go.root_markers().unwrap_or_default().to_vec(),
+            )])
+            .with_language_requirements(shipped_requirements());
+        let (_ws, workspace) = workspace_base();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let outcome = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                servers
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await;
+        (storage, outcome)
+    }
+
+    /// gopls says "Finished loading packages." once, and may say something
+    /// else on the same method straight after. Its shipped signal is `once`,
+    /// so the later message withdraws nothing: the ingest answers and its
+    /// calls join.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_once_signal_holds_through_a_later_gopls_message() {
+        let artifact = ArtifactRef::new("github.com/me/go-says-more", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(60);
+        bounds.query_deadline = std::time::Duration::from_secs(20);
+        let (storage, outcome) =
+            ingest_go_saying_more_after_load(hylla_settings::LspReadyMode::Once, bounds, &artifact)
+                .await;
+        let report = outcome.expect("a `once` signal is met by gopls's load message");
+        assert_eq!(report.files_ingested, 1, "shapes.go: {report:?}");
+        assert_eq!(
+            call_edges(&storage, &artifact).await,
+            [("Total".to_owned(), "Area".to_owned())]
+        );
+    }
+
+    /// The control: the same gopls and the same later message, with the
+    /// signal read as `latest`, holds every answer until a bound runs out
+    /// and refuses the ingest naming that signal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_latest_signal_is_withdrawn_by_a_later_gopls_message() {
+        let artifact = ArtifactRef::new("github.com/me/go-says-more-latest", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(10);
+        bounds.query_deadline = std::time::Duration::from_secs(5);
+        let (storage, outcome) = ingest_go_saying_more_after_load(
+            hylla_settings::LspReadyMode::Latest,
+            bounds,
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("a `latest` signal is un-met by the later message");
+        assert!(
+            matches!(
+                error,
+                IngestError::CallEdges(CallEdgeError::TimedOut(_) | CallEdgeError::NotReady(_))
+            ),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().contains("window/showMessage"),
+            "the refusal does not name the signal: {error}"
+        );
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
     }
 
     /// A real Go ingest under gopls names Go in the report as never asked for
@@ -9009,40 +9770,17 @@ while True:
         assert!(nodes.is_empty(), "the refusal wrote nothing");
     }
 
-    /// Supplies page PAYLOAD only; pdfium is not what is under test. The ids,
-    /// kinds and chunking come from the builders the pipeline runs.
-    struct TextPagesLoader(Vec<String>);
-
-    impl hylla_doc::DocLoader for TextPagesLoader {
-        type Error = std::convert::Infallible;
-
-        async fn load<B: BlobStore>(
-            &self,
-            bytes: Vec<u8>,
-            blobs: &B,
-        ) -> Result<hylla_doc::LoadedDoc, Self::Error> {
-            let raw = blobs
-                .put(&bytes, "application/pdf")
-                .await
-                .expect("blob store accepts document bytes");
-            let mut pages = Vec::new();
-            for (index, text) in self.0.iter().enumerate() {
-                let image = blobs
-                    .put(format!("page {index}").as_bytes(), "image/png")
-                    .await
-                    .expect("blob store accepts page image bytes");
-                pages.push(hylla_doc::LoadedPage {
-                    index,
-                    image,
-                    text: text.clone(),
-                });
-            }
-            Ok(hylla_doc::LoadedDoc {
-                raw,
-                pages,
-                gate_warnings: Vec::new(),
-            })
-        }
+    /// The text Hylla's own pdfium loader reads off each page of `bytes`: what
+    /// the chunks of that page must partition.
+    async fn real_page_texts(loader: &hylla_doc::PdfiumDocLoader, bytes: &[u8]) -> Vec<String> {
+        let (blobs, _bd) = blob_store();
+        hylla_doc::DocLoader::load(loader, bytes.to_vec(), &blobs)
+            .await
+            .expect("the real loader reads the paper")
+            .pages
+            .into_iter()
+            .map(|page| page.text)
+            .collect()
     }
 
     /// A paper ingested with a declared split size: every page's text lands in
@@ -9053,31 +9791,39 @@ while True:
     #[tokio::test]
     async fn a_paper_chunks_at_the_declared_size_with_every_byte_stored_once() {
         const SIZE: usize = 120;
-        let sentence = "Every eligible byte lands in exactly one chunk of the page. ";
-        let page_texts = vec![
-            format!("{}\n\n{}\n", sentence.repeat(9), sentence.repeat(4)),
-            "A short second page.\n".to_owned(),
-            "   \n".to_owned(),
-        ];
+        let Some(loader) = crate::testing::pdfium_loader_or_skip(
+            "a_paper_chunks_at_the_declared_size_with_every_byte_stored_once",
+        ) else {
+            return;
+        };
+        let sentence = "Every eligible byte lands in exactly one chunk of the page.";
+        let first: Vec<&str> = std::iter::repeat_n(sentence, 13).collect();
+        let bytes = hylla_test_support::pdf::paged_pdf_bytes(&[
+            first.as_slice(),
+            &["A short second page."],
+            &[],
+        ]);
+        let page_texts = real_page_texts(loader, &bytes).await;
+        assert_eq!(page_texts.len(), 3, "the real loader read every page");
+        assert!(
+            page_texts[0].contains(sentence) && page_texts[2].trim().is_empty(),
+            "control: the first page carries the text and the third none: {page_texts:?}"
+        );
         let repo = TempDir::new().expect("tempdir");
-        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+        std::fs::write(repo.path().join("paper.pdf"), &bytes).expect("write paper");
         let artifact = ArtifactRef::new("github.com/me/declared-chunks", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        IngestPipeline::<_, TextPagesLoader, _>::new(
-            storage.clone(),
-            Some(TextPagesLoader(page_texts.clone())),
-            blobs,
-        )
-        .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
-        .with_embedding_units(crate::testing::shipped_embedding_units())
-        .ingest(
-            &utf8_root(&repo),
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-        )
-        .await
-        .expect("ingest the paper");
+        IngestPipeline::new(storage.clone(), Some(loader), blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("ingest the paper");
 
         let mut nodes = Vec::new();
         let mut rows = storage.nodes(NodeQuery {
@@ -9166,35 +9912,49 @@ while True:
         chunks.into_iter().map(|(_, text)| text).collect()
     }
 
-    /// A paper ingest under a declared type cuts its pages under the type's
-    /// splitter: the same page and size give different chunks under `lines`
-    /// and `paragraphs`, and each set still reads back as the page.
+    /// A paper ingest under a declared type cuts its pages at the type's size
+    /// on the type's line rule, and each set of chunks reads back as the page
+    /// the real loader read.
+    ///
+    /// pdfium's text layer holds no blank line (it joins lines with one
+    /// `\r\n`; `hylla-doc`'s `pdfium_reads_the_paged_fixture_line_by_line`),
+    /// so on a real page `lines` and `paragraphs` cut alike; where the two
+    /// rules differ is `split`'s own tests.
     #[tokio::test]
     async fn a_page_is_cut_under_the_declared_types_splitter() {
         const SIZE: usize = 40;
-        let page = "First line of the page.\n\nSecond line.\nThird line runs on and on.\n";
-        let run = |splitter: hylla_model::Splitter, id: &'static str| async move {
-            let repo = TempDir::new().expect("tempdir");
-            std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
-            let artifact = ArtifactRef::new(id, "main").unwrap();
-            let storage = vector_store(crate::testing::dimension()).await;
-            let (blobs, _bd) = blob_store();
-            IngestPipeline::<_, TextPagesLoader, _>::new(
-                storage.clone(),
-                Some(TextPagesLoader(vec![page.to_owned()])),
-                blobs,
-            )
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_artifact_type(paper_type(type_split(splitter, SIZE)))
-            .ingest(
-                &utf8_root(&repo),
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-            )
-            .await
-            .expect("ingest the paper");
-            first_page_chunks(&artifact_nodes(&storage, &artifact).await)
+        let Some(loader) = crate::testing::pdfium_loader_or_skip(
+            "a_page_is_cut_under_the_declared_types_splitter",
+        ) else {
+            return;
+        };
+        let bytes = hylla_test_support::pdf::paged_pdf_bytes(&[&[
+            "First line of the page.",
+            "Second line.",
+            "Third line runs on and on.",
+        ]]);
+        let page = real_page_texts(loader, &bytes).await.remove(0);
+        let run = |splitter: hylla_model::Splitter, id: &'static str| {
+            let bytes = bytes.clone();
+            async move {
+                let repo = TempDir::new().expect("tempdir");
+                std::fs::write(repo.path().join("paper.pdf"), &bytes).expect("write paper");
+                let artifact = ArtifactRef::new(id, "main").unwrap();
+                let storage = vector_store(crate::testing::dimension()).await;
+                let (blobs, _bd) = blob_store();
+                IngestPipeline::new(storage.clone(), Some(loader), blobs)
+                    .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+                    .with_embedding_units(crate::testing::shipped_embedding_units())
+                    .with_artifact_type(paper_type(type_split(splitter, SIZE)))
+                    .ingest(
+                        &utf8_root(&repo),
+                        artifact.clone(),
+                        Snapshot::committed(1).unwrap(),
+                    )
+                    .await
+                    .expect("ingest the paper");
+                first_page_chunks(&artifact_nodes(&storage, &artifact).await)
+            }
         };
         let lines = run(hylla_model::Splitter::Lines, "github.com/me/paper-lines").await;
         let paragraphs = run(
@@ -9204,31 +9964,55 @@ while True:
         .await;
         assert_eq!(lines.concat(), page);
         assert_eq!(paragraphs.concat(), page);
-        assert_eq!(lines[0], "First line of the page.\n\nSecond line.\n");
-        assert_eq!(paragraphs[0], "First line of the page.\n\n");
+        // A cut at the last line break inside the size, never mid-line.
+        assert_eq!(lines[0], "First line of the page.\r\nSecond line.\r\n");
+        assert_eq!(paragraphs, lines);
+    }
+
+    /// The declared type's rule is the one the pipeline cuts under. On a real
+    /// PDF page the two rules cut alike, so only this reaches the choice.
+    #[tokio::test]
+    async fn the_declared_types_splitter_reaches_the_pipeline() {
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let untyped = pipeline(storage.clone(), blobs.clone());
+        assert_eq!(untyped.splitter(), hylla_model::Splitter::Lines);
+        for splitter in [
+            hylla_model::Splitter::Paragraphs,
+            hylla_model::Splitter::Lines,
+        ] {
+            let typed = pipeline(storage.clone(), blobs.clone())
+                .with_artifact_type(paper_type(type_split(splitter, 40)));
+            assert_eq!(typed.splitter(), splitter);
+        }
     }
 
     /// A type and an ingest that name two sizes refuse before the walk, and
     /// nothing is written; the same ingest at the type's size publishes.
     #[tokio::test]
     async fn a_split_size_the_type_does_not_declare_refuses_before_any_write() {
+        let Some(loader) = crate::testing::pdfium_loader_or_skip(
+            "a_split_size_the_type_does_not_declare_refuses_before_any_write",
+        ) else {
+            return;
+        };
         let repo = TempDir::new().expect("tempdir");
-        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+        std::fs::write(
+            repo.path().join("paper.pdf"),
+            hylla_test_support::pdf::minimal_pdf_bytes("One page."),
+        )
+        .expect("write paper");
         let artifact = ArtifactRef::new("github.com/me/split-mismatch", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
         let ingest = |chars: usize| {
-            IngestPipeline::<_, TextPagesLoader, _>::new(
-                storage.clone(),
-                Some(TextPagesLoader(vec!["One page.\n".to_owned()])),
-                blobs.clone(),
-            )
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(chars))
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_artifact_type(paper_type(type_split(
-                hylla_model::Splitter::Paragraphs,
-                2000,
-            )))
+            IngestPipeline::new(storage.clone(), Some(loader), blobs.clone())
+                .with_content_embedding(crate::testing::split_content_embedding_runtime(chars))
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_artifact_type(paper_type(type_split(
+                    hylla_model::Splitter::Paragraphs,
+                    2000,
+                )))
         };
         let err = ingest(120)
             .ingest(

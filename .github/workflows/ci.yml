@@ -242,6 +242,11 @@ jobs:
             - name: Language servers
               uses: ./.github/actions/language-servers
 
+            # BEFORE the entry point: it exports the library dir and requires
+            # it, so a real-pdfium test runs here or fails, never skips.
+            - name: pdfium
+              uses: ./.github/actions/pdfium
+
             # Build, run (foundation excluded), then the foundation known-red
             # ratchet, each its own banner in the log. The language servers are
             # a checked prerequisite of this entry point.
@@ -383,7 +388,9 @@ jobs:
     frontend-unit:
         name: frontend unit (app vitest · mobile vitest)
         runs-on: ubuntu-latest
-        timeout-minutes: 20
+        # The two suites take 17-20 minutes on a hosted runner; 20 cancelled a
+        # fully green run.
+        timeout-minutes: 35
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

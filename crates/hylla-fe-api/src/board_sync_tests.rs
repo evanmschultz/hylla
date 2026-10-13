@@ -70,6 +70,7 @@ struct Reader {
     runs: Vec<KanbanRun>,
     recipients: Vec<String>,
     looks: KanbanBoardLooks,
+    people: KanbanBoardPeople,
     archived_count: usize,
 }
 
@@ -126,6 +127,9 @@ impl Reader {
         if let Some(looks) = changes.looks {
             self.looks = looks;
         }
+        if let Some(people) = changes.people {
+            self.people = people;
+        }
         self.archived_count = changes.archived_count;
         self.held = changes.held;
         self.since = changes.at;
@@ -165,6 +169,9 @@ impl Reader {
             free_cards,
             person: None,
             recipients_default: self.recipients.clone(),
+            participants: self.people.participants.clone(),
+            sessions: self.people.sessions.clone(),
+            aliases: self.people.aliases.clone(),
             archived_cards: Vec::new(),
             archived_count: self.archived_count,
             archived_lane_shown: self.looks.archived_lane_shown,
@@ -276,8 +283,9 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
             quiet.runs.is_none(),
             quiet.recipients_default.is_none(),
             quiet.looks.is_none(),
+            quiet.people.is_none(),
         ),
-        (0, 0, 0, 0, true, 0, true, true, true)
+        (0, 0, 0, 0, true, 0, true, true, true, true)
     );
 
     // An edit: that card alone.
@@ -406,6 +414,28 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
         ),
         (Some(true), 0, true)
     );
+
+    // A session joining the board: who the pickers offer, and nothing else.
+    settings.seed_default_board_sessions().await.unwrap();
+    settings
+        .board_identity_bind("planner", "u-planner")
+        .await
+        .expect("bind");
+    let joined = sync(&mut reader, &work, &settings).await;
+    assert_eq!(
+        (
+            joined.people.as_ref().map(|p| p.sessions.clone()),
+            joined.looks.is_none(),
+            joined.free_cards.len(),
+        ),
+        (Some(vec!["planner".to_owned()]), true, 0)
+    );
+    assert!(
+        reader.board().participants.contains(&"planner".to_owned()),
+        "the reader's pickers offer the new session"
+    );
+    let still = sync(&mut reader, &work, &settings).await;
+    assert!(still.people.is_none(), "a held list is never resent");
 }
 
 /// A write that lands while the changes are being read is above the write

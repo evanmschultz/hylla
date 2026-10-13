@@ -248,6 +248,11 @@
     ],
     "person": null,
     "recipients_default": [],
+    "participants": [
+      "developer"
+    ],
+    "sessions": [],
+    "aliases": {},
     "archived_cards": [],
     "archived_count": 1,
     "archived_lane_shown": false,
@@ -624,6 +629,13 @@
         "grey"
       ]
     },
+    "people": {
+      "participants": [
+        "developer"
+      ],
+      "sessions": [],
+      "aliases": {}
+    },
     "held": {
       "columns": "b9a1d8fb70fea42e",
       "orders": {
@@ -640,7 +652,8 @@
       },
       "runs": "82f0b7228e55421c",
       "recipients": "cbf29ce484222325",
-      "looks": "adc849a8e894bf72"
+      "looks": "adc849a8e894bf72",
+      "people": "05721fa23834204f"
     }
   }
 }

@@ -12,8 +12,10 @@ The rule is about THIS repository, the one lanes.py seeds. Another repository
 (bage, which has no lanes.py) mints its worktrees with git, so a `worktree add`
 is let through only when every one on the line provably targets a repository
 that is not Hylla: a plain `cd <path> && ... git [-C <path>] [--git-dir <path>]`
-chain of literal paths, resolved by git itself. A target the guard cannot name
-(a variable, a `~`, a subshell, an env override, a missing path) stays refused.
+chain of literal paths, resolved by git itself. Redirections and a pipe into a
+reader (`2>&1 | tail -1`) may ride along: they move no directory and run nothing.
+A target the guard cannot name (a variable, a `~`, a subshell, an env override, a
+missing path) stays refused.
 
 `--allow-stale-seed` is refused too. A stale seed shares nothing with the lane
 for every dependency that moved since it was built, so each lane compiles those
@@ -264,21 +266,54 @@ def join(base: str | None, word: str) -> str | None:
     return os.path.normpath(os.path.join(base, word)) if base else None
 
 
+def chain_stages(tokens: list[str]) -> list[tuple[str | None, list[str]]] | None:
+    """Each simple command with the operator before it (None for the first), or None when the
+    line uses an operator other than `&&`, `|` and a redirection."""
+    stages: list[tuple[str | None, list[str]]] = []
+    joined_by: str | None = None
+    words: list[str] = []
+    for token in tokens:
+        if is_redirect(token):
+            continue
+        if OPERATOR.match(token):
+            if token not in ("&&", "|") or not words:
+                return None
+            stages.append((joined_by, words))
+            joined_by, words = token, []
+            continue
+        words.append(token)
+    if not words:
+        return None
+    stages.append((joined_by, words))
+    return stages
+
+
 def targets_other_repo(command: str, cwd: str | None) -> bool:
     """True only when every `worktree add` on the line provably targets a repository that is
-    not Hylla. Only a chain of `cd <literal>` and `git` commands joined by `&&` is read; any
-    other shape, operator or spelling cannot be followed here and returns False."""
+    not Hylla. Only a chain of `cd <literal>` and `git` commands joined by `&&` is read, with
+    redirections and a pipe into a reader (`2>&1 | tail -1`), which print and decide nothing;
+    any other shape, operator or spelling cannot be followed here and returns False."""
     if any(os.environ.get(name) for name in GIT_ENV):
         return False
     tokens = lex(command)
     if tokens is None or nested_commands(tokens):
         return False
-    if any(OPERATOR.match(t) and t != "&&" for t in tokens):
+    stages = chain_stages(tokens)
+    if stages is None:
         return False
     shell_dir = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
     judged = False
-    for words in simple_commands(tokens):
+    for i, (joined_by, words) in enumerate(stages):
+        piped = joined_by == "|" or (i + 1 < len(stages) and stages[i + 1][0] == "|")
+        if joined_by == "|":
+            # Only a reader takes the output: it prints it and runs nothing it is handed.
+            if not is_reader(words) or words[0] == "cd":
+                return False
+            continue
         if words[0] == "cd":
+            # A `cd` in a pipeline runs in a subshell and moves nothing after it.
+            if piped:
+                return False
             if len(words) != 2:
                 return False
             shell_dir = join(shell_dir, words[1])
@@ -378,7 +413,9 @@ def main() -> int:
             "builds every dependency cold and overloads the machine. If a seed is "
             "missing, run `lanes.py seed refresh --set <set>` first. Another "
             "repository's `worktree add` passes when written as `cd <literal path> && "
-            "git worktree add ...` (or `git -C <literal path>`), so its target can be read."
+            "git worktree add ...` (or `git -C <literal path>`), so its target can be read: "
+            "commands joined only by `&&`, with redirections and at most a pipe into a "
+            "reader such as `| tail -1`; no variable, `~`, `;`, `||` or subshell."
         )
     elif allows_stale_seed(command):
         deny(

@@ -14,6 +14,9 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import focus  # noqa: E402
 
+# The machine's own window hook is never reached from here: every case declares its stand-in.
+os.environ.pop(focus.PARK_HOOK_VAR, None)
+
 checks = []
 
 
@@ -77,13 +80,19 @@ class FakeFront:
             if asn != self.current[0]:
                 return (1, "", f"asked for {asn}, front was {self.current[0]}")
             return (0, self.current[1], "")
-        return (1, "", f"unexpected argv {argv}")
+        return unexpected(argv)
+
+
+def unexpected(argv):
+    """Any command a fake was not built for: a failure the test sees."""
+    return (1, "", f"unexpected argv {argv}")
 
 
 def run_watch(sequence, bundles=(), pids=(), gone=()):
+    """A front-app watch with no window hook declared, so the workspace is not watched."""
     fake = FakeFront(sequence)
     w = focus.Watch(bundles, pids, runner=fake, clock=iter(range(1000)).__next__,
-                    alive=lambda pid: pid not in gone)
+                    alive=lambda pid: pid not in gone, environ={})
     for _ in sequence:
         w.poll()
     return w.verdict(), fake
@@ -192,7 +201,7 @@ check("watch FIRES: the simulator viewer (Device Hub) taking the front", focus.f
 
 fake = FakeFront([GHOSTTY, GHOSTTY, LANE])
 w = focus.Watch(["app.hylla.test.nofocus"], runner=fake, interval=0.01,
-                alive=lambda pid: True).start()
+                alive=lambda pid: True, environ={}).start()
 import time  # noqa: E402
 deadline = time.monotonic() + 5
 while len([c for c in fake.calls if c == ["lsappinfo", "front"]]) < 4 and time.monotonic() < deadline:
@@ -214,11 +223,40 @@ PARKED = "P"
 # The machine's window manager sits behind the hook, outside this repository, so the hook is the
 # true boundary and the stand-in is a real executable behind it: it keeps each pid's windows in
 # state.json, parks each on PARKED, says each move, and logs every call it is given.
+#
+# Its query form answers from state["spaces"], one entry per query, then the last: a workspace
+# name ("S", or "S@Q" for a parking workspace other than state["parking"]), "-" for no window
+# manager, "!" for a failure, "raw:<text>" for an answer printed as it is. No "spaces": no window
+# manager. state["old"] answers the query as a hook that predates it does, with that exit and
+# nothing printed. Queries are logged apart from park calls, to queries.log.
 HOOK_SRC = '''import json, os, sys, time
 d = os.path.dirname(os.path.abspath(__file__))
 path = os.path.join(d, "state.json")
 with open(path) as fh:
     state = json.load(fh)
+if sys.argv[1:] == ["workspace"]:
+    with open(os.path.join(d, "queries.log"), "a") as fh:
+        fh.write("workspace\\n")
+    time.sleep(state.get("sleep", 0))
+    if "old" in state:
+        sys.exit(state["old"])
+    spaces = state.get("spaces") or ["-"]
+    item = spaces.pop(0) if len(spaces) > 1 else spaces[0]
+    with open(path, "w") as fh:
+        json.dump(state, fh)
+    if item == "-":
+        print("no window manager runs here")
+        sys.exit(69)
+    if item == "!":
+        print("cannot reach the window manager", file=sys.stderr)
+        sys.exit(1)
+    if item.startswith("raw:"):
+        sys.stdout.write(item[4:])
+        sys.exit(0)
+    name, _, parking = item.partition("@")
+    print(f"focused {name}")
+    print(f"parking {parking or state.get('parking', 'P')}")
+    sys.exit(0)
 with open(os.path.join(d, "calls.log"), "a") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\\n")
 state["calls"] = state.get("calls", 0) + 1
@@ -233,6 +271,10 @@ for w in wins:
     if w[1] != "P":
         print(f"moved window {w[0]} from {w[1]} to P")
         w[1] = "P"
+        # The window manager places it back where it was, as it does when the app activates.
+        if state.get("bounce", 0) > 0:
+            state["bounce"] -= 1
+            w[1] = "S"
 with open(path, "w") as fh:
     json.dump(state, fh)
 sys.exit(0 if wins else 75)
@@ -267,12 +309,15 @@ class Hook:
     def env(self):
         return {focus.PARK_HOOK_VAR: self.path}
 
-    def calls(self):
-        log = os.path.join(self.dir, "calls.log")
+    def calls(self, log="calls.log"):
+        log = os.path.join(self.dir, log)
         if not os.path.exists(log):
             return []
         with open(log, encoding="utf-8") as fh:
             return [line.split() for line in fh if line.strip()]
+
+    def queries(self):
+        return len(self.calls("queries.log"))
 
     def ws(self, pid, window):
         return {w: ws for w, ws in self._load()["windows"].get(str(pid), [])}.get(window)
@@ -284,11 +329,20 @@ class Hook:
         self._save(state)
 
 
-def do_park(hook, wait_s=focus.PARK_WAIT_S):
+def do_park(hook, wait_s=focus.PARK_WAIT_S, alive=lambda: True):
+    """park on a fake clock. LANE_PID is no process on this host, so its life is given."""
     ticks = iter(range(0, 1000))
     return attempt(lambda: focus.park(LANE_PID, LANE_ID, sleep=lambda s: None,
                                       clock=ticks.__next__, wait_s=wait_s,
-                                      environ=hook.env() if hook else {}))
+                                      environ=hook.env() if hook else {}, alive=alive))
+
+
+def dead_pid():
+    """The pid of a process that has run and been reaped: a launch that ended on its own."""
+    import subprocess
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    return p.pid
 
 
 got, err = do_park(None)
@@ -298,15 +352,15 @@ check("park: no hook declared parks nothing and says so",
 hook = Hook({LANE_PID: [(15195, "S")], 98446: [(14777, "S")]})
 got, err = do_park(hook)
 check("park: the hook is given the app's pid and bundle id, and only that app's window moves",
-      err is None and hook.calls() == [[str(LANE_PID), LANE_ID]]
+      err is None and hook.calls() == [[str(LANE_PID), LANE_ID]] * 2
       and hook.ws(LANE_PID, 15195) == PARKED and hook.ws(98446, 14777) == "S",
       f"{got} {err} {hook.calls()}")
 check("park: what the hook did is said", "moved window 15195 from S to P" in (got or ""), str(got))
 
 hook = Hook({LANE_PID: [(15195, "S")]}, no_window_calls=3)
 got, err = do_park(hook)
-check("park: waits for a window that appears after launch",
-      err is None and len(hook.calls()) == 4 and hook.ws(LANE_PID, 15195) == PARKED,
+check("park: waits for a window that appears after launch, then confirms it",
+      err is None and len(hook.calls()) == 5 and hook.ws(LANE_PID, 15195) == PARKED,
       f"{got} {err} {hook.calls()}")
 
 hook = Hook({98446: [(14777, "S")]})
@@ -319,6 +373,47 @@ got, err = do_park(hook)
 check("park FIRES: a hook that fails is a failure, and its own words are said",
       isinstance(err, focus.FocusError) and "cannot reach the window manager" in str(err),
       f"{got} {err}")
+
+# An app that refuses its launch exits within seconds. A park that kept asking about its dead pid
+# for the whole wait would blame a window that never existed. This call names no `alive`, so the
+# park reads the pid's life itself, as a real launch does.
+gone = dead_pid()
+hook = Hook({98446: [(14777, "S")]})
+ticks = iter(range(0, 1000))
+got, err = attempt(lambda: focus.park(gone, LANE_ID, sleep=lambda s: None, clock=ticks.__next__,
+                                      environ=hook.env()))
+check("park FIRES: an app that exited before it showed a window is said to have EXITED, at once",
+      isinstance(err, focus.FocusError) and "exited" in str(err) and "no window" not in str(err)
+      and len(hook.calls()) <= 1, f"{got} {err} calls={len(hook.calls())}")
+
+life = iter([True, True, False])
+got, err = do_park(Hook({98446: [(14777, "S")]}), alive=lambda: next(life))
+check("park FIRES: an app that exits while park waits for its window is said to have exited",
+      isinstance(err, focus.FocusError) and "exited" in str(err), f"{got} {err}")
+
+# A call that moved a window only ASKED the window manager to move it. Here the window manager
+# places it back once, as it does when the app activates; only a later call that finds nothing to
+# move confirms the park. A live pid (this test's own) so the park reads a running app untold.
+me = os.getpid()
+hook = Hook({me: [(15195, "S")]}, bounce=1)
+ticks = iter(range(0, 1000))
+got, err = attempt(lambda: focus.park(me, LANE_ID, sleep=lambda s: None, clock=ticks.__next__,
+                                      environ=hook.env()))
+check("park FIRES: never says done while the window is back where the developer works",
+      err is None and hook.ws(me, 15195) == PARKED and len(hook.calls()) == 3
+      and "confirmed" in (got or ""), f"{got} {err} ws={hook.ws(me, 15195)} {hook.calls()}")
+
+hook = Hook({me: [(15195, "S")]}, bounce=10_000)
+ticks = iter(range(0, 1000))
+got, err = attempt(lambda: focus.park(me, LANE_ID, sleep=lambda s: None, clock=ticks.__next__,
+                                      wait_s=5, environ=hook.env()))
+check("park FIRES: a window the window manager keeps placing back is a loud unconfirmed park",
+      isinstance(err, focus.FocusError) and "not confirmed" in str(err), f"{got} {err}")
+
+hook = Hook({LANE_PID: [(15195, PARKED)]})
+got, err = do_park(hook)
+check("park: a window already parked (by a window-manager rule) is confirmed by one call",
+      err is None and len(hook.calls()) == 1 and "confirmed" in got, f"{got} {err}")
 
 noexec = Hook()
 os.chmod(noexec.path, 0o644)
@@ -335,6 +430,125 @@ started = time.monotonic()
 code, lines, why = focus.call_hook(hook.path, LANE_PID, LANE_ID, timeout=0.5)
 check("park FIRES: a hook that runs past its timeout is a failure, and the wait is bounded",
       why is not None and "ran past" in why and time.monotonic() - started < 4, f"{code} {why}")
+
+# ---------------------------------------------------------------- the screen, through the hook's query
+
+for out, want in (("focused S\nparking P\n", ("S", "P", None)),
+                  ("parking P\nfocused S\n", ("S", "P", None)),
+                  ("focused 1 Main\nparking P\n", ("1 Main", "P", None))):
+    got, err = attempt(lambda: focus.read_query("/h", 0, out, ""))
+    check(f"query: reads {out!r}", got == want, f"{got} {err}")
+got, err = attempt(lambda: focus.read_query("/h", focus.HOOK_NO_MANAGER, "none here\n", ""))
+check("query: the hook's no-window-manager exit is 'nothing to watch', with its words",
+      err is None and got[:2] == (None, None) and "none here" in got[2], f"{got} {err}")
+for code, out, why in ((0, "", "a hook that predates the query, on a host with no manager"),
+                       (focus.HOOK_NO_WINDOW, "", "a hook that predates the query"),
+                       (1, "focused S\nparking P\n", "a failing exit"),
+                       (0, "focused S\n", "no parking line"),
+                       (0, "focused S\nfocused T\n", "a key twice"),
+                       (0, "focused S\nparking P\nparking Q\n", "an extra line"),
+                       (0, "S\nP\n", "lines without keys")):
+    got, err = attempt(lambda: focus.read_query("/h", code, out, "boom"))
+    check(f"query FIRES: {why} raises, never reads as 'no window manager'",
+          isinstance(err, focus.FocusError) and "/h workspace" in str(err), f"{got} {err}")
+_, err = attempt(lambda: focus.read_query("/h", 0, "", ""))
+check("query: the error for a hook that predates the query says so",
+      err is not None and "predates" in str(err), repr(err))
+
+hook = Hook(spaces=["S"], sleep=5)
+started = time.monotonic()
+_, err = attempt(lambda: focus.query_hook(hook.path, timeout=0.5))
+check("query FIRES: a query that runs past its timeout is a failure, and the wait is bounded",
+      isinstance(err, focus.FocusError) and "ran past" in str(err)
+      and time.monotonic() - started < 4, repr(err))
+
+got, err = attempt(lambda: focus.workspaces({}))
+check("query: no hook declared is 'nothing to watch', naming the variable",
+      err is None and got[:2] == (None, None) and focus.PARK_HOOK_VAR in got[2], f"{got} {err}")
+_, err = attempt(lambda: focus.workspaces({focus.PARK_HOOK_VAR: noexec.path}))
+check("query FIRES: a declared hook that cannot run raises, never 'nothing to watch'",
+      isinstance(err, focus.FocusError) and focus.PARK_HOOK_VAR in str(err), repr(err))
+
+
+def run_spaces(spaces, front=(GHOSTTY,), **state):
+    """A watch over a steady front app, its workspace read through a stand-in hook answering
+    `spaces`, one per poll (HOOK_SRC says what each entry means)."""
+    hook = Hook(spaces=list(spaces), **state)
+    w = focus.Watch(["app.hylla.test.nofocus"], runner=FakeFront(list(front)),
+                    clock=iter(range(1000)).__next__, alive=lambda pid: True, environ=hook.env())
+    for _ in spaces:
+        w.poll()
+    return w.verdict()
+
+
+v = run_spaces(["S", "S", "P", "P"])
+check("watch FIRES: the screen moved to the parking workspace while the front app stayed his own",
+      focus.failed(v) and v["moved"] == [(3, "S", "P")] and not v["took"], str(v))
+check("watch: the move is named with its time and both workspaces, and says to stop",
+      "SCREEN MOVED TO THE PARKING WORKSPACE at +3s" in focus.describe(v)
+      and "S -> P" in focus.describe(v) and not focus.describe(v).startswith("ok"),
+      focus.describe(v))
+v = run_spaces(["S", "P", "S"])
+check("watch FIRES: a move to the parking workspace and back fails once, for the move there",
+      focus.failed(v) and [m[1:] for m in v["moved"]] == [("S", "P")]
+      and any("P -> S" in n and "not counted" in n for n in v["notes"]), str(v))
+v = run_spaces(["S", "T", "A", "S"])
+check("watch HOLDS: the developer's own switches between other workspaces are noted, not failed",
+      not focus.failed(v) and not v["moved"]
+      and sum("not to the parking workspace P" in n for n in v["notes"]) == 3, str(v))
+check("watch: the ok line names the parking workspace and the path the screen took",
+      focus.describe(v).startswith("ok") and "parking workspace P: S -> T -> A -> S"
+      in focus.describe(v), focus.describe(v))
+v = run_spaces(["P", "P"])
+check("watch HOLDS: a watch that begins on the parking workspace has made no move",
+      not focus.failed(v), str(v))
+v = run_spaces(["S", "S", "S"])
+check("watch HOLDS: the focused workspace never changing is a pass, and the ok line says where",
+      not focus.failed(v) and "parking workspace P: S" in focus.describe(v), focus.describe(v))
+v = run_spaces(["S", "raw:focused P\n"])
+check("watch FIRES: an answer with no parking workspace is an error, never a pass",
+      focus.failed(v) and any("parking <name>" in e for _, e in v["errors"]), str(v))
+v = run_spaces(["S", "S@Q", "Q@Q"])
+check("watch FIRES: a parking workspace that changes mid-watch is an error",
+      focus.failed(v) and any("changed mid-watch" in e for _, e in v["errors"]), str(v))
+v = run_spaces(["-", "-"])
+check("watch: no window manager on this host is a pass that SAYS the workspace was not watched",
+      not focus.failed(v) and any("NOT WATCHED" in n and "no window manager" in n
+                                  for n in v["notes"])
+      and "NOT WATCHED" in focus.describe(v), focus.describe(v))
+v = run_spaces(["S", "-"])
+check("watch FIRES: the window manager gone mid-watch is an error, not a quiet stop",
+      focus.failed(v) and v["errors"] and "mid-watch" in v["errors"][0][1], str(v))
+v = run_spaces(["S", "!", "S"])
+check("watch FIRES: a workspace read that failed is an error, with the hook's words",
+      focus.failed(v) and any("cannot reach the window manager" in e for _, e in v["errors"]),
+      str(v))
+for old in (0, focus.HOOK_NO_WINDOW):
+    v = run_spaces(["S", "S"], old=old)
+    check(f"watch FIRES: a hook that predates the query (exit {old}) is an error, never "
+          "'not watched'", focus.failed(v) and not any("NOT WATCHED" in n for n in v["notes"])
+          and any("predates" in e for _, e in v["errors"]), str(v))
+v, _ = run_watch([GHOSTTY, GHOSTTY], bundles=["app.hylla.test.nofocus"])
+check("watch: no hook declared is a pass that SAYS the workspace was not watched, and why",
+      not focus.failed(v) and any("NOT WATCHED" in n and focus.PARK_HOOK_VAR in n
+                                  for n in v["notes"]), str(v))
+hook = Hook(spaces=["S", "S", "P"])
+saved_hook = os.environ.get(focus.PARK_HOOK_VAR)
+os.environ[focus.PARK_HOOK_VAR] = hook.path
+try:
+    w = focus.Watch(["app.hylla.test.nofocus"], runner=FakeFront([GHOSTTY]),
+                    clock=iter(range(1000)).__next__, alive=lambda pid: True)
+    for _ in range(3):
+        w.poll()
+finally:
+    if saved_hook is None:
+        os.environ.pop(focus.PARK_HOOK_VAR)
+    else:
+        os.environ[focus.PARK_HOOK_VAR] = saved_hook
+v = w.verdict()
+check("watch FIRES: a Watch given no environ asks the hook this process declares",
+      focus.failed(v) and v["moved"] == [(3, "S", "P")] and hook.queries() == 3,
+      f"{v} queries={hook.queries()}")
 
 # ---------------------------------------------------------------- keeping later windows parked
 
@@ -376,7 +590,7 @@ class FakeApps:
     def __call__(self, argv):
         self.calls.append(list(argv))
         if argv != ["lsappinfo", "list"]:
-            return (1, "", f"unexpected {argv}")
+            return unexpected(argv)
         self.lists += 1
         self.apps.update(self.opens.get(self.lists, {}))
         for pid, window in self.windows_at.get(self.lists, []):
@@ -475,6 +689,65 @@ got, err, said, asked = run_keep(hook, fake, polls=12, alive_s=1.0)
 check("keep: ends when what it serves ends, asking about that at most once a second",
       err is None and got == 0 and 3 <= asked <= 5 and fake.lists == 12,
       f"{got} {err} asked={asked} lists={fake.lists}")
+
+
+
+def keep_with_spaces(spaces, **state):
+    """keep_parked over a quiet lane, its hook's query answering `spaces`, one per sweep."""
+    hook = Hook(DEV_WINDOWS, spaces=list(spaces), **state)
+    said, clock = [], [0.0]
+    got, err = attempt(lambda: focus.keep_parked(
+        lambda: clock[0] < len(spaces) * focus.PARK_POLL_S, hook.path, FakeApps(hook),
+        lambda m, **kw: said.append(m), sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+        clock=lambda: clock[0], alive_s=0.0))
+    return got, err, said, hook
+
+
+got, err, said, _ = keep_with_spaces(["S", "S", "P", "P"])
+moved = [s for s in said if "SCREEN MOVED TO THE PARKING WORKSPACE" in s]
+check("keep FIRES: a move to the parking workspace is said loudly, once, with both names",
+      err is None and len(moved) == 1 and "S -> P" in moved[0], f"{err} {said}")
+got, err, said, _ = keep_with_spaces(["S", "T", "S"])
+check("keep: the developer's own switches are said quietly, never as a move to the parking one",
+      err is None and not any("SCREEN MOVED" in s for s in said)
+      and sum("not to the parking workspace P" in s for s in said) == 2, str(said))
+got, err, said, _ = keep_with_spaces(["S", "raw:focused P\n", "raw:focused P\n", "S"])
+check("keep FIRES: an answer with no parking workspace is said loudly once, and the watch goes on",
+      err is None and sum("WORKSPACE UNREADABLE" in s and "parking <name>" in s
+                          for s in said) == 1
+      and not any("SCREEN MOVED" in s for s in said), str(said))
+got, err, said, _ = keep_with_spaces(["S", "S", "S"])
+check("keep HOLDS: a workspace that never changes says nothing about it",
+      err is None and not any("SCREEN MOVED" in s or "WORKSPACE" in s for s in said), str(said))
+got, err, said, hook = keep_with_spaces(["-", "-", "-"])
+check("keep: no window manager is said once, and never asked again",
+      err is None and sum("not watched" in s for s in said) == 1 and hook.queries() == 1,
+      f"{said} queries={hook.queries()}")
+got, err, said, _ = keep_with_spaces(["S", "!", "!", "!", "S"])
+check("keep FIRES: an unreadable workspace is said loudly, once per outage, and the watch goes on",
+      err is None and sum("WORKSPACE UNREADABLE" in s for s in said) == 1
+      and not any("SCREEN MOVED" in s for s in said), str(said))
+got, err, said, _ = keep_with_spaces(["S", "S"], old=focus.HOOK_NO_WINDOW)
+check("keep FIRES: a hook that predates the query is said loudly, never as 'not watched'",
+      err is None and any("WORKSPACE UNREADABLE" in s and "predates" in s for s in said)
+      and not any("not watched" in s for s in said), str(said))
+
+
+# A first window later than the park's wait: the park fails loudly while the app still runs, and
+# the lane's watcher, which outlives it, parks the window when it comes.
+hook = Hook({LANE_PID: [(15195, "S")]}, no_window_calls=10_000)
+got, err = do_park(hook, wait_s=5)
+late_fail = isinstance(err, focus.FocusError) and "no window" in str(err)
+state = hook._load()
+state["no_window_calls"] = 0
+hook._save(state)
+clock, said = [0.0], []
+got, err = attempt(lambda: focus.keep_parked(
+    lambda: clock[0] < 1.0, hook.path, FakeApps(hook), lambda m, **kw: said.append(m),
+    sleep=lambda s: clock.__setitem__(0, clock[0] + s), clock=lambda: clock[0], alive_s=0.0))
+check("park + keep: a first window later than the park's wait fails the park loudly, and the "
+      "watcher parks it when it comes", late_fail and err is None
+      and hook.ws(LANE_PID, 15195) == PARKED, f"{late_fail} {got} {err} {said}")
 
 
 def run_watch_parked(environ, alive_for=2):

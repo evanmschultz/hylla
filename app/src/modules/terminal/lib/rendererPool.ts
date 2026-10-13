@@ -13,6 +13,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type FontWeight, Terminal } from "@xterm/xterm";
+import { resyncScrollArea } from "./cellSize";
 import { installDomCharMeasure } from "./charMeasure";
 import { shouldCursorBlink } from "./cursorBlink";
 import { terminalShellRewrite } from "./keymap";
@@ -310,6 +311,10 @@ function createSlot(): Slot {
   host.setAttribute("data-hylla-slot", String(slots.length));
   getRecycler().appendChild(host);
   term.open(host);
+  // xterm moves the row shown when the grid's rows change, as a phone turning
+  // does, but keeps the history's scroll offset where the old row was: the
+  // first drag back after it moved by the rows the grid gained or lost too.
+  term.onResize(() => resyncScrollArea(term));
   installDomCharMeasure(term);
   // Disposed with the terminal, as every addon is.
   if (isPhoneBuild()) term.loadAddon(new TextLayerAddon());
@@ -1132,7 +1137,11 @@ export function applyTerminalFont(font: TerminalFont): void {
     if (o.fontWeightBold !== font.boldWeight) {
       o.fontWeightBold = font.boldWeight as FontWeight;
     }
-    if (cells) refitSlot(slot);
+    if (!cells) continue;
+    refitSlot(slot);
+    // A fit that keeps the rows, a mirrored grid and a pooled one all leave
+    // xterm no resize to re-place its history's scroll offset by.
+    resyncScrollArea(slot.term);
   }
 }
 

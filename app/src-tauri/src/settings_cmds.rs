@@ -750,6 +750,42 @@ pub async fn hylla_board_archived_lane(
         .map_err(|e| e.to_string())
 }
 
+/// The Tauri leg of the devserver's `POST /board_session_remove`.
+#[tauri::command]
+pub async fn hylla_board_session_remove(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::BoardSessionRemoveRequest,
+) -> Result<hylla_fe_api::BoardSessionRemoveRequest, String> {
+    board_control::board_session_remove(state.settings(), state.board_sessions(), request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `GET /board_sessions`: how many days a
+/// session stays in the recipient picker, or `null` when none is declared.
+#[tauri::command]
+pub async fn hylla_board_sessions_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<hylla_settings::BoardSessions>, String> {
+    state
+        .settings()
+        .board_sessions()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /board_sessions_set`; answers the
+/// window as stored. A refused window writes nothing.
+#[tauri::command]
+pub async fn hylla_board_sessions_set(
+    state: State<'_, HyllaState>,
+    sessions: hylla_settings::BoardSessions,
+) -> Result<hylla_settings::BoardSessions, String> {
+    hylla_fe_api::board_control::board_sessions_set(state.settings(), &sessions)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /board_tag`.
 #[tauri::command]
 pub async fn hylla_board_tag(
@@ -2671,6 +2707,96 @@ mod tests {
                 .as_str()
                 .is_some_and(|e| e.contains("board.search")),
             "{refused}"
+        );
+    }
+
+    /// Over Tauri's IPC, as the Settings window and the picker call them: the
+    /// picker's window reads and changes, a window of no days is refused
+    /// with the old one kept, and a session is taken off the board only once
+    /// it is no longer connected; while it is, the refusal says so and the
+    /// session stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn board_sessions_over_ipc_hold_the_window_and_keep_a_connected_session() {
+        use tauri::Manager as _;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![
+                hylla_board_sessions_get,
+                hylla_board_sessions_set,
+                hylla_board_session_remove,
+            ])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let sessions = state.board_sessions().to_path_buf();
+        let settings = state.settings().clone();
+        settings
+            .board_identity_bind("planner", "u-planner")
+            .await
+            .expect("bind");
+        app.manage(state);
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("the main window");
+        let call = |cmd: &str, body: serde_json::Value| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("the app origin"),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .map(|r| r.deserialize::<serde_json::Value>().expect("a json answer"))
+        };
+        let read = || call("hylla_board_sessions_get", serde_json::json!({}));
+        let set = |days: u32| {
+            call(
+                "hylla_board_sessions_set",
+                serde_json::json!({ "sessions": { "shown_days": days } }),
+            )
+        };
+        let remove = || {
+            call(
+                "hylla_board_session_remove",
+                serde_json::json!({ "request": { "name": "planner" } }),
+            )
+        };
+
+        let shipped = serde_json::to_value(hylla_settings::shipped_board_sessions().expect("seed"))
+            .expect("json");
+        assert_eq!(read(), Ok(shipped), "the seed");
+        assert_eq!(set(3), Ok(serde_json::json!({ "shown_days": 3 })));
+        let refused = set(0).expect_err("no days");
+        assert!(
+            refused.as_str().is_some_and(|e| e.contains("shown_days")),
+            "{refused}"
+        );
+        assert_eq!(read(), Ok(serde_json::json!({ "shown_days": 3 })));
+
+        let live = hylla_settings::claim_board_name(&sessions, "planner").expect("live");
+        let refused = remove().expect_err("connected");
+        assert!(
+            refused
+                .as_str()
+                .is_some_and(|e| e.contains("planner is connected now")),
+            "{refused}"
+        );
+        assert!(settings
+            .board_identity("planner")
+            .await
+            .expect("read")
+            .is_some());
+        drop(live);
+        assert_eq!(remove(), Ok(serde_json::json!({ "name": "planner" })));
+        assert_eq!(
+            settings.board_identity("planner").await.expect("read"),
+            None
         );
     }
 }

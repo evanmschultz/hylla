@@ -146,7 +146,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
         .await
         .expect("declare the stub floor");
     // The upstream is the real `hylla serve` the run's own binary starts, handed only the data
-    // root, so the embedding route it refuses to start without is declared in settings.db; nothing
+    // root, so the embedding route it resolves is declared in settings.db; nothing
     // here dials it.
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
         let row: Value = serde_json::from_str(&row).expect("fixture row json");
@@ -283,8 +283,8 @@ async fn workflow_suspends_at_its_gate_and_a_second_serve_resumes_it_from_disk()
     let config = tmp.path().join("hylla.toml");
     std::fs::write(
         &config,
-        // The corpus stays under the root: a workflow run refuses an overridden one. No call
-        // here embeds; the declaration only lets serve start.
+        // The corpus stays under the root: a workflow run refuses an overridden one. A declared
+        // embedding route, so serve starts with nothing off; no call here embeds.
         hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
     )
     .expect("write config");

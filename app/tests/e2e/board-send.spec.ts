@@ -38,7 +38,22 @@ const CHANNEL_METHOD = "notifications/claude/channel";
 interface BoardRead {
   person?: string | null;
   recipients_default?: string[];
+  aliases?: Record<string, string>;
   free_cards: { id: string; writers?: string[] }[];
+}
+
+/**
+ * The default recipients as the composer shows them: each by the name it
+ * goes by now, once, never the person.
+ */
+function shownDefaults(read: BoardRead): string[] {
+  const person = read.person ?? null;
+  const out: string[] = [];
+  for (const name of read.recipients_default ?? []) {
+    const current = read.aliases?.[name] ?? name;
+    if (current !== person && !out.includes(current)) out.push(current);
+  }
+  return out;
 }
 
 /** The board as the desktop serves it to the screen. */
@@ -222,9 +237,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
       person,
       "the devserver names who the person writes as",
     ).not.toBeNull();
-    const defaults = (before.recipients_default ?? []).filter(
-      (n) => n !== person,
-    );
+    const defaults = shownDefaults(before);
     expect(
       defaults.length,
       "the devserver declares default recipients",
@@ -363,10 +376,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
     const read = await boardRead(page);
-    const person = read.person ?? null;
-    const defaults = (read.recipients_default ?? []).filter(
-      (n) => n !== person,
-    );
+    const defaults = shownDefaults(read);
 
     await page.goto(KANBAN_URL);
     await page.getByTestId("kanban-new-card-open").click();
@@ -594,5 +604,271 @@ test.describe("who the person's writes go to (live devserver)", () => {
     await page.getByTestId("kanban-card-back").click();
     await expect(opener).toHaveCount(0, { timeout: 30_000 });
     expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a session that connects is offered in the picker once, stays while connected, and can be taken off the list once it ends (card 28e9f4e5 item 1)", async ({
+    page,
+  }, info) => {
+    test.setTimeout(180_000);
+    const errors = collectBrowserErrors(page);
+    const cli = pinnedBinary(HYLLA_CLI);
+    const set = spawnSync(
+      cli,
+      ["settings", "set", "board.channel", '{"poll_interval_ms":200}'],
+      { env: cliEnv(), encoding: "utf8", timeout: 60_000 },
+    );
+    expect(set.status, set.stderr).toBe(0);
+    const session = `e2e-session-${stamp(info)}`;
+    const serve: ChildProcess = spawn(
+      cli,
+      ["serve", "--board-channel", session],
+      {
+        env: cliEnv(),
+        cwd: serveFolder(),
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    const ended = new Promise<void>((resolve) =>
+      serve.once("exit", () => resolve()),
+    );
+    let out = "";
+    serve.stdout?.setEncoding("utf8");
+    serve.stdout?.on("data", (chunk: string) => {
+      out += chunk;
+    });
+    const form = page.getByTestId("kanban-new-card-form");
+    /** The "Add" list, then the one entry the sessions wait behind. */
+    const openSessions = async () => {
+      // A list still closing takes the next press as its own.
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await form.getByRole("button", { name: "Add recipient" }).click();
+      await page
+        .getByRole("menu")
+        .getByRole("menuitem", { name: "Take a session off the list" })
+        .click();
+      const item = page.getByRole("menuitem", {
+        name: `Take ${session} off the list`,
+      });
+      await expect(item).toBeVisible();
+      return item;
+    };
+    const removal = () =>
+      page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          r.url().endsWith("/board_session_remove"),
+      );
+    try {
+      serve.stdin?.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "board-picker-e2e", version: "0.1.0" },
+          },
+        })}\n`,
+      );
+      await expect
+        .poll(() => out.includes('"id":1'), { timeout: 60_000 })
+        .toBe(true);
+      await expect
+        .poll(async () => (await boardRead(page)) as { sessions?: string[] })
+        .toMatchObject({ sessions: expect.arrayContaining([session]) });
+
+      await page.goto(KANBAN_URL);
+      await page.getByTestId("kanban-new-card-open").click();
+      await form.getByRole("button", { name: "Add recipient" }).click();
+      const menu = page.getByRole("menu");
+      await expect(
+        menu.getByRole("menuitemcheckbox", { name: session }),
+      ).toBeVisible();
+      // Listed once: removing waits behind one entry, so the list never
+      // doubles as sessions grow.
+      await expect(menu.getByText(session, { exact: true })).toHaveCount(1);
+      await page.keyboard.press("Escape");
+
+      // While it is connected it stays, and the person is told why.
+      const live = await openSessions();
+      await axeClean(page, '[role="menu"]');
+      await picture(page, info, "picker-1-session-offered");
+      const refused = removal();
+      await live.click();
+      expect((await refused).status()).toBe(409);
+      const said = form.getByTestId("composer-session-said");
+      await expect(said).toHaveAttribute("role", "alert");
+      // The desktop's own words, first: never a status code or a path.
+      await expect(said).toHaveText(
+        `${session} is connected now, so it stays on the list. Close that session first.`,
+      );
+      await picture(page, info, "picker-2-session-connected", form);
+      expect(
+        ((await boardRead(page)) as { sessions?: string[] }).sessions ?? [],
+      ).toContain(session);
+
+      // Once it has ended, it comes off.
+      serve.stdin?.end();
+      serve.kill();
+      await ended;
+      const gone = await openSessions();
+      const removed = removal();
+      await gone.click();
+      expect((await removed).request().postDataJSON()).toEqual({
+        name: session,
+      });
+      await expect(said).toHaveText(
+        `Took ${session} off the list. It comes back when it connects again.`,
+      );
+      await expect(said).toHaveAttribute("role", "status");
+      await picture(page, info, "picker-3-session-removed", form);
+      await form.getByRole("button", { name: "Add recipient" }).click();
+      await expect(
+        page.getByRole("menu").getByRole("menuitemcheckbox", { name: session }),
+      ).toHaveCount(0, { timeout: 30_000 });
+      expect(
+        ((await boardRead(page)) as { sessions?: string[] }).sessions ?? [],
+      ).not.toContain(session);
+    } finally {
+      serve.stdin?.end();
+      serve.kill();
+    }
+    // The one refusal asked for above, and nothing else.
+    const refusal =
+      "Failed to load resource: the server responded with a status of 409 (Conflict)";
+    expect(errors.filter((e) => e === refusal)).toHaveLength(1);
+    const others = errors.filter((e) => e !== refusal);
+    expect(others, others.join("\n")).toHaveLength(0);
+  });
+
+  /**
+   * Careless use (DL-576): the list mashed open and shut, a session taken off
+   * from a list already out of date, the page reloaded, and the session
+   * connecting again. Nothing breaks, the stale press says plainly what
+   * happened, and the session is back once it connects.
+   */
+  test("the session list survives careless use: mashing, a stale list, a reload and a reconnect (card 28e9f4e5 item 1)", async ({
+    page,
+  }, info) => {
+    test.setTimeout(240_000);
+    const errors = collectBrowserErrors(page);
+    const cli = pinnedBinary(HYLLA_CLI);
+    const set = spawnSync(
+      cli,
+      ["settings", "set", "board.channel", '{"poll_interval_ms":200}'],
+      { env: cliEnv(), encoding: "utf8", timeout: 60_000 },
+    );
+    expect(set.status, set.stderr).toBe(0);
+    const session = `e2e-careless-${stamp(info)}`;
+    /** One session under `session`, started and asked to start, then ended. */
+    const connectOnce = async (): Promise<void> => {
+      const serve = spawn(cli, ["serve", "--board-channel", session], {
+        env: cliEnv(),
+        cwd: serveFolder(),
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      const ended = new Promise<void>((resolve) =>
+        serve.once("exit", () => resolve()),
+      );
+      let out = "";
+      serve.stdout?.setEncoding("utf8");
+      serve.stdout?.on("data", (chunk: string) => {
+        out += chunk;
+      });
+      try {
+        serve.stdin?.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-11-25",
+              capabilities: {},
+              clientInfo: { name: "board-careless-e2e", version: "0.1.0" },
+            },
+          })}\n`,
+        );
+        await expect
+          .poll(() => out.includes('"id":1'), { timeout: 60_000 })
+          .toBe(true);
+      } finally {
+        serve.stdin?.end();
+        serve.kill();
+        await ended;
+      }
+    };
+    const listed = async () =>
+      ((await boardRead(page)) as { sessions?: string[] }).sessions ?? [];
+
+    await connectOnce();
+    await expect.poll(listed).toContain(session);
+    await page.goto(KANBAN_URL);
+    await page.getByTestId("kanban-new-card-open").click();
+    const form = page.getByTestId("kanban-new-card-form");
+    const add = form.getByRole("button", { name: "Add recipient" });
+
+    // Mashed open and shut, by keyboard and pointer, as fast as each list
+    // opens: an Escape with no list open would close the new card itself.
+    for (let i = 0; i < 8; i++) {
+      await add.focus();
+      await page.keyboard.press(i % 2 === 0 ? "Enter" : "Space");
+      await expect(page.getByRole("menu")).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+    }
+    // A double press opens and shuts it again, every time.
+    for (let i = 0; i < 4; i++) await add.dblclick();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(form).toBeVisible();
+
+    // The list is open on the session; behind it, the session is taken off.
+    await add.click();
+    await page
+      .getByRole("menu")
+      .getByRole("menuitem", { name: "Take a session off the list" })
+      .click();
+    const stale = page.getByRole("menuitem", {
+      name: `Take ${session} off the list`,
+    });
+    await expect(stale).toBeVisible();
+    const behind = await page.request.post(
+      `${BACKEND_URL}/board_session_remove`,
+      { data: { name: session } },
+    );
+    expect(behind.ok(), `${behind.status()}`).toBe(true);
+    await stale.click();
+    const said = form.getByTestId("composer-session-said");
+    await expect(said).toHaveAttribute("role", "alert");
+    await expect(said).toHaveText(
+      `No session called ${session} is on the list now. It may have been taken off already.`,
+    );
+    await picture(page, info, "careless-1-stale-list", form);
+    // The screen read the board again, so the list is true now.
+    await add.click();
+    await expect(
+      page.getByRole("menu").getByRole("menuitemcheckbox", { name: session }),
+    ).toHaveCount(0, { timeout: 30_000 });
+    await page.keyboard.press("Escape");
+
+    // A reload keeps the board readable, and a session that connects again
+    // is on the list again.
+    await page.reload();
+    await connectOnce();
+    await expect.poll(listed).toContain(session);
+    await page.getByTestId("kanban-new-card-open").click();
+    await add.click();
+    await expect(
+      page.getByRole("menu").getByRole("menuitemcheckbox", { name: session }),
+    ).toBeVisible({ timeout: 30_000 });
+    await axeClean(page, '[role="menu"]');
+    await picture(page, info, "careless-2-back-after-reconnect");
+    await page.keyboard.press("Escape");
+
+    const refusal =
+      "Failed to load resource: the server responded with a status of 404 (Not Found)";
+    expect(errors.filter((e) => e === refusal)).toHaveLength(1);
+    const others = errors.filter((e) => e !== refusal);
+    expect(others, others.join("\n")).toHaveLength(0);
   });
 });

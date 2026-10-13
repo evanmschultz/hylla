@@ -26,6 +26,7 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
+use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
@@ -55,6 +56,10 @@ pub enum DeclaredBodyError {
         /// bage's refusal, verbatim.
         cause: String,
     },
+    /// A server stopped saying it was ready and did not say so again, with an
+    /// answer, within the declared query bound; see [`ServerNotReady`].
+    #[error(transparent)]
+    NotReady(Box<ServerNotReady>),
     /// A server named a definition position outside the bytes the tree holds.
     #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
     Position {
@@ -176,10 +181,16 @@ pub async fn build(
     let mut resolved: HashSet<NodeId> = HashSet::new();
     let mut asked: BTreeSet<NodeId> = BTreeSet::new();
     for answer in answers {
-        let found = answer.output.map_err(|e| DeclaredBodyError::Query {
-            language: answer.language.clone(),
-            command: answer.command.clone(),
-            cause: e.to_string(),
+        let found = answer.output.map_err(|e| {
+            e.not_ready(&answer.language, &answer.command, root)
+                .map_or_else(
+                    || DeclaredBodyError::Query {
+                        language: answer.language.clone(),
+                        command: answer.command.clone(),
+                        cause: e.to_string(),
+                    },
+                    DeclaredBodyError::NotReady,
+                )
         })?;
         if let Some(plan) = queries.get(&answer.language) {
             asked.extend(plan.queries.iter().map(|q| q.node.clone()));

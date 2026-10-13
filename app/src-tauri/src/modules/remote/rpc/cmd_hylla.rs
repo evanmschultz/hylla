@@ -213,6 +213,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_card_history("cardId"),
         settings_cmds::hylla_board_column("request"),
         settings_cmds::hylla_board_archived_lane("request"),
+        settings_cmds::hylla_board_session_remove("request"),
         settings_cmds::hylla_board_tag("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
@@ -1436,6 +1437,16 @@ mod tests {
         let d = seen(settings_cmds::hylla_board_archived_lane(st(), from(&lane)).await);
         assert_eq!(r, Ok(json!({"shown": true})));
         pairs.push(("hylla_board_archived_lane", r, d));
+        let session = json!({"name": "no-such-session"});
+        let r = p
+            .call("hylla_board_session_remove", json!({"request": session}))
+            .await;
+        let d = seen(settings_cmds::hylla_board_session_remove(st(), from(&session)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("no-such-session")),
+            "{r:?}"
+        );
+        pairs.push(("hylla_board_session_remove", r, d));
         let tag = json!({"op": "remove_colour", "name": "no-such-colour"});
         let r = p.call("hylla_board_tag", json!({"request": tag})).await;
         let d = seen(settings_cmds::hylla_board_tag(st(), from(&tag)).await);
@@ -2131,6 +2142,128 @@ mod tests {
         assert_eq!(r, d, "the phone and the desktop refuse alike");
     }
 
+    /// The board the phone reads grows past the link's frame bound and goes
+    /// on growing: at every size both board reads arrive over the real link
+    /// whole and equal to the desktop's own answer, split into parts once
+    /// they pass the bound. None is refused for its size, and nothing is cut.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_board_growing_past_the_frame_bound_reaches_the_phone_whole() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let column = st()
+            .settings()
+            .vocab_column_list(None)
+            .await
+            .expect("columns")
+            .items
+            .into_iter()
+            .next()
+            .expect("a shipped column")
+            .name;
+        let cols = hylla_fe_api::DeclaredColumns::new([column.as_str()]).expect("columns");
+
+        let server = testing::serve(
+            &declaration("hylla_kanban_board,hylla_kanban_board_since"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let accepted = p.call("rpc_split_accept", json!({})).await;
+        assert!(accepted.is_ok(), "{accepted:?}");
+
+        let bound = super::super::frames::shipped_max_frame();
+        // A card's text the size of a long card on the developer's board.
+        let text: String = "words of a long card, ".repeat(400);
+        let author = || hylla_fe_api::Author::new("orchestrator").expect("author");
+        let mut made = 0usize;
+        let mut sizes = Vec::new();
+        let mut held: Option<Value> = None;
+        // Below the bound, past it, and well past it.
+        for target in [bound / 2, bound + bound / 4, 2 * bound + bound / 2] {
+            loop {
+                let light = serde_json::to_vec(
+                    &settings_cmds::hylla_kanban_board_since(st(), from(&json!({"since": 0})))
+                        .await
+                        .expect("light list"),
+                )
+                .expect("prints")
+                .len();
+                if light > target {
+                    break;
+                }
+                for _ in 0..50 {
+                    st().work()
+                        .create_card(
+                            hylla_fe_api::NewCard {
+                                key: format!("grow-{made}"),
+                                author: author(),
+                                title: format!("Card {made}"),
+                                column: column.clone(),
+                                body: text.clone(),
+                                to: Vec::new(),
+                            },
+                            &cols,
+                        )
+                        .await
+                        .expect("card");
+                    made += 1;
+                }
+            }
+            let whole = p.call("hylla_kanban_board", json!({})).await;
+            let d = seen(settings_cmds::hylla_kanban_board(st()).await);
+            assert!(whole.is_ok(), "{made} cards: {whole:?}");
+            assert_eq!(whole, d, "{made} cards: the whole board arrives as is");
+            let whole_bytes = serde_json::to_vec(&whole.expect("checked"))
+                .expect("prints")
+                .len();
+            let light = p
+                .call("hylla_kanban_board_since", json!({"request": {"since": 0}}))
+                .await;
+            let d = seen(
+                settings_cmds::hylla_kanban_board_since(st(), from(&json!({"since": 0}))).await,
+            );
+            assert!(light.is_ok(), "{made} cards: {light:?}");
+            assert_eq!(light, d, "{made} cards: the light list arrives as is");
+            let changes = light.expect("checked");
+            assert_eq!(
+                changes["open_count"].as_u64(),
+                u64::try_from(made).ok(),
+                "every card is in the list"
+            );
+            // A reader that held the last size asks only for what changed,
+            // and every card made since arrives, however many.
+            if let Some(prior) = held.take() {
+                let ask = json!({"since": prior["at"], "store_id": prior["store_id"], "held": prior["held"]});
+                let delta = p
+                    .call("hylla_kanban_board_since", json!({"request": ask}))
+                    .await;
+                let d = seen(settings_cmds::hylla_kanban_board_since(st(), from(&ask)).await);
+                assert_eq!(delta, d, "{made} cards: the changes arrive as is");
+                let delta = delta.expect("changes");
+                assert_ne!(delta["since"], 0, "answered as changes, not whole");
+            }
+            let light_bytes = serde_json::to_vec(&changes).expect("prints").len();
+            sizes.push((made, whole_bytes, light_bytes));
+            held = Some(changes);
+        }
+        let (_, _, largest) = *sizes.last().expect("sizes");
+        assert!(
+            largest > 2 * bound,
+            "the test reached past twice the bound: {sizes:?}"
+        );
+        println!("board sizes over the link (frame {bound} B): {sizes:?}");
+    }
+
     /// A phone installed before `to` existed sends an answer, a comment and a
     /// card naming no one. Each is written, addressed as the desktop's own
     /// composer addresses it untouched, and the desktop's own command gives
@@ -2177,7 +2310,9 @@ mod tests {
             let id = hylla_fe_api::parse_node_id(id.as_str().expect("an id")).expect("id parses");
             async move { work.node(&id).await.expect("written").to }
         };
-        let defaults = ["orchestrator", "planner"];
+        // Stored by the name each goes by now: the shipped alias makes
+        // "orchestrator" mean "orch".
+        let defaults = ["orch", "planner"];
 
         // An explicit empty pick is refused alike, before anything is written.
         let empty = json!({"card_id": card, "question_id": question, "text": "x", "to": []});

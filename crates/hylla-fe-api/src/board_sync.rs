@@ -20,11 +20,13 @@ use hylla_work::{Author, WorkGraph, WorkNodeKind};
 
 use crate::dto::{
     BoardSyncDecl, KanbanArchivedPage, KanbanBoardChanges, KanbanBoardHeld, KanbanBoardLooks,
-    KanbanBoardSinceRequest, KanbanCard, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanRun,
+    KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard, KanbanEntry, KanbanFreeCard,
+    KanbanQuestion, KanbanRun,
 };
 use crate::work_board::{
-    BoardEntry, BoardView, KanbanBoardError, board_looks, columns_fingerprint, declared_columns,
-    default_recipients, looks_fingerprint, names_fingerprint, write_number,
+    BoardEntry, BoardPeople, BoardView, KanbanBoardError, board_looks, board_people,
+    columns_fingerprint, declared_columns, default_recipients, looks_fingerprint,
+    names_fingerprint, write_number,
 };
 
 /// The snapshot a write number names; a negative one names none.
@@ -95,6 +97,24 @@ fn runs_fingerprint(runs: &[KanbanRun]) -> String {
         .map(|r| format!("{}\u{1}{}\u{1}{}", r.id, r.run_id, r.workflow))
         .collect();
     fingerprint(names_fingerprint(&names))
+}
+
+/// Who the pickers offer, fingerprinted: each list tagged by what it is, so
+/// a name moving from one list to another moves the print.
+fn people_fingerprint(people: &BoardPeople) -> u64 {
+    let names: Vec<String> = people
+        .participants
+        .iter()
+        .map(|n| format!("participant\u{1}{n}"))
+        .chain(people.sessions.iter().map(|n| format!("session\u{1}{n}")))
+        .chain(
+            people
+                .aliases
+                .iter()
+                .map(|(alias, to)| format!("alias\u{1}{alias}\u{1}{to}")),
+        )
+        .collect();
+    names_fingerprint(&names)
 }
 
 /// Which `work.db` a view reads: the first version id of the earliest card it
@@ -226,6 +246,8 @@ pub async fn kanban_board_since(
     let recipients_now = fingerprint(names_fingerprint(&recipients));
     let looks = board_looks(settings).await?;
     let looks_now = fingerprint(looks_fingerprint(&looks));
+    let people = board_people(settings).await?;
+    let people_now = fingerprint(people_fingerprint(&people));
 
     let differs = |held: &Option<String>, now: &String| held.as_ref() != Some(now);
     Ok(KanbanBoardChanges {
@@ -250,12 +272,18 @@ pub async fn kanban_board_since(
             entry_labels: looks.entry_labels,
             colours: looks.colours,
         }),
+        people: differs(&held.people, &people_now).then_some(KanbanBoardPeople {
+            participants: people.participants,
+            sessions: people.sessions,
+            aliases: people.aliases,
+        }),
         held: KanbanBoardHeld {
             columns: Some(columns_now),
             orders: orders_now,
             runs: Some(runs_now),
             recipients: Some(recipients_now),
             looks: Some(looks_now),
+            people: Some(people_now),
         },
     })
 }

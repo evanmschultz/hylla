@@ -3,7 +3,6 @@
 
 use std::{
     num::{NonZeroU32, NonZeroUsize},
-    sync::Arc,
     time::Duration,
 };
 
@@ -17,10 +16,12 @@ use hylla_ingest::{
     split::{SplitSize, split_oversized_content},
 };
 use hylla_llm::{
-    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+    BoundedEmbedder, CL100K_BASE, DeclaredWidth, FallbackPolicy, GuardConfig, OpenAiCompat,
+    TokenCounter,
 };
 use hylla_model::{ArtifactRef, EdgeQuery, NodeQuery, Scope, Snapshot};
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
 use tempfile::TempDir;
 
 const MODEL: &str = "test/tiny-embed-v1";
@@ -30,17 +31,24 @@ const DIMENSION: u32 = 2;
 /// function must split, large enough that its neighbours must not.
 const SPLIT_CHARS: usize = 120;
 
-struct TinyEmbedder;
-
-#[async_trait::async_trait]
-impl Embedder for TinyEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        Ok(inputs.iter().map(|_| vec![0.25, 0.75]).collect())
-    }
-
-    fn model_id(&self) -> &str {
-        MODEL
-    }
+/// Hylla's own client against a loopback provider answering one constant
+/// vector per input: the client is never stood in for, only the provider.
+fn tiny_embedder() -> BoundedEmbedder {
+    let (base_url, _) = spawn_embeddings_server(|call| {
+        EmbeddingsReply::Vectors(call.inputs.iter().map(|_| vec![0.25, 0.75]).collect())
+    });
+    OpenAiCompat::new(
+        format!("{base_url}/v1"),
+        MODEL,
+        None,
+        Duration::from_secs(10),
+        Duration::from_secs(5),
+    )
+    .expect("a loopback client builds")
+    .into_bounded(DeclaredWidth {
+        width: NonZeroU32::new(DIMENSION).expect("non-zero"),
+        request: false,
+    })
 }
 
 async fn store() -> SqliteStorage {
@@ -80,7 +88,7 @@ fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
 /// and the base the declared one is built from.
 fn runtime_without_a_declared_size() -> ContentEmbeddingRuntime {
     ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(Arc::new(TinyEmbedder), Duration::from_secs(5)),
+        tiny_embedder(),
         GuardConfig {
             // Below the unsplit function's own token count and above a piece's:
             // without the split this ingest takes the `SplitDeferred` abort, so

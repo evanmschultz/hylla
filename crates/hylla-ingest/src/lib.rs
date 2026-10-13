@@ -6,6 +6,7 @@ pub mod builder;
 pub mod cancel;
 pub mod carryover;
 pub mod code_only;
+mod committed_ignore;
 pub mod content_runtime;
 pub mod embedding;
 pub mod evict_inventory;
@@ -66,7 +67,8 @@ pub use code_only::{
     code_only_pipeline,
 };
 pub use content_runtime::{
-    ContentRuntimeError, EMBED_CONTENT_ALGO, resolve_content_embedding_runtime,
+    ContentRuntimeError, DeclaredEmbedder, EMBED_CONTENT_ALGO, declared_key_variable,
+    resolve_content_embedding_runtime, resolve_declared_embedder,
 };
 pub use embedding::{EmbeddingUnits, EmbeddingUnitsError};
 pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};

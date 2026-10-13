@@ -763,6 +763,12 @@ impl HyllaServer {
         let at = hylla_model::Snapshot::committed(params.at_band)
             .map_err(ConceptToolError::SnapshotDerive)?;
         let op = refine_op(params.refine)?;
+        // A split or repoint queues the pairs it opens through the embedding
+        // prefilter, so a server that cannot embed refuses it before the
+        // refine lands rather than after.
+        if matches!(op, RefineOp::Split { .. } | RefineOp::Repoint { .. }) {
+            self.content_embedding()?;
+        }
         let outcome = refine_concepts(self.storage(), &op, at).await?;
         // A pair joins senses no artifact expresses both of. A live sense that
         // LOST members may now be disjoint from senses it overlapped before,

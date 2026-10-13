@@ -380,6 +380,9 @@ impl HyllaServer {
 
         let vector = match &params.vector {
             Some(part) => {
+                // First in this arm: nothing more is read for a part this
+                // server cannot embed.
+                let runtime = self.content_embedding()?;
                 if !self.reads_head(artifact_id, branch, &bounded).await? {
                     return Err(ToolError::VectorModeUnsupported {
                         refusal: VectorRefusal::VersionPin,
@@ -394,8 +397,7 @@ impl HyllaServer {
                     })?;
                 // Before the query embed, which the caller pays for.
                 self.refuse_structural_only(&bounded.artifact_ref).await?;
-                let embedding = self
-                    .content_embedding
+                let embedding = runtime
                     .embedder()
                     .embed(&[text])
                     .await?

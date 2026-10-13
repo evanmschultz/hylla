@@ -301,7 +301,8 @@ test.describe("board control client against the real backend", () => {
             (c: { id: string }) => c.id === made.node_id,
           ),
           quietWhole: quiet.since === 0,
-          removed: gone.removed,
+          // Specs beside this one may delete their own cards meanwhile.
+          removedOurs: gone.removed.includes(made.node_id),
           stillHeld: made.node_id in copy.free,
           digestsAgree: [
             digestOf(applyChanges(null, first)) === first.ids_digest,
@@ -332,7 +333,7 @@ test.describe("board control client against the real backend", () => {
       openedBody: "Words only an open card shows.",
       quietOurs: false,
       quietWhole: false,
-      removed: [result.id],
+      removedOurs: true,
       stillHeld: false,
       digestsAgree: [true, true],
       archivedPage: { withinTotal: true, light: true },

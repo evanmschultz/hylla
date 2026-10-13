@@ -17,12 +17,13 @@ use hylla_config::{
     AlgoModelSetting, Cascade, Component, Provenance, ProviderSetting, ResolvedField,
 };
 use hylla_settings::{
-    ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_RECIPIENTS_KEY, BoardRecipients,
-    CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
-    LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
-    PROVIDER_SETTING_PREFIX, SettingsDb, ShippedDifference, model_setting_key,
-    provider_setting_key, shipped_attachment_limits, shipped_board_recipients,
-    shipped_lsp_session_bounds, shipped_lsp_session_pool,
+    ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY, BOARD_RECIPIENTS_KEY,
+    BOARD_SESSIONS_KEY, BoardAliases, BoardRecipients, BoardSessions, CorruptAsset,
+    DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LagomAsset,
+    LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX,
+    SettingsDb, ShippedDifference, model_setting_key, provider_setting_key,
+    shipped_attachment_limits, shipped_board_aliases, shipped_board_recipients,
+    shipped_board_sessions, shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -43,11 +44,12 @@ pub enum SettingsAction {
     /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate`, `ingest.wait`,
     /// `lsp.session_bounds` and `lsp.session_pool` merge the given fields over
     /// the stored row; `board.attachment_limits`, `board.recipients`,
-    /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` and
-    /// `deny_set.<name>` replace it whole.
+    /// `board.aliases`, `board.sessions`, `models.<algo>`, `providers.<id>`,
+    /// `lagom.policy.<name>` and `deny_set.<name>` replace it whole.
     Set {
         /// `notify`, `board.channel`, `board.attachment_limits`,
-        /// `board.recipients`, `doc.pdf_gate`, `ingest.wait`,
+        /// `board.recipients`, `board.aliases`, `board.sessions`,
+        /// `doc.pdf_gate`, `ingest.wait`,
         /// `lsp.session_bounds`, `lsp.session_pool`, `models.<algo>`,
         /// `providers.<id>`, `lagom.policy.<name>` or `deny_set.<name>`.
         key: String,
@@ -238,7 +240,8 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
-         {BOARD_RECIPIENTS_KEY}, {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, \
+         {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
+         {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, \
          models.<algo>, providers.<id>, lagom.policy.<name> or deny_set.<name>",
         components.join(", ")
     )
@@ -422,6 +425,20 @@ pub async fn run(
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if key == BOARD_ALIASES_KEY {
+                let db = common::open_settings_db(config_path).await?;
+                let stored = set_board_aliases(&db, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
+            if key == BOARD_SESSIONS_KEY {
+                let db = common::open_settings_db(config_path).await?;
+                let stored = set_board_sessions(&db, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 // The raw text goes to the document reader, never through a generic JSON
                 // parse first, so what is checked is exactly what the user wrote.
@@ -453,6 +470,12 @@ pub async fn run(
                     get_board_recipients(config_path).await?,
                 ));
             }
+            if key == BOARD_ALIASES_KEY {
+                return Ok(SettingsReport::Get(get_board_aliases(config_path).await?));
+            }
+            if key == BOARD_SESSIONS_KEY {
+                return Ok(SettingsReport::Get(get_board_sessions(config_path).await?));
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 let db = common::settings_for_read(config_path).await?;
                 return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
@@ -465,6 +488,8 @@ pub async fn run(
             let mut rows = list(&cascade)?;
             rows.push(get_attachment_limits(config_path).await?);
             rows.push(get_board_recipients(config_path).await?);
+            rows.push(get_board_aliases(config_path).await?);
+            rows.push(get_board_sessions(config_path).await?);
             for row in [SessionRow::Bounds, SessionRow::Pool] {
                 rows.push(row.get(config_path).await?);
             }
@@ -526,6 +551,26 @@ pub async fn run(
                 // Back to the shipped list, never to no row: with none declared,
                 // nothing the person writes starts addressed to anyone.
                 db.board_recipients_set(&shipped_board_recipients()?)
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if key == BOARD_ALIASES_KEY {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(config_path).await?;
+                db.board_aliases_set(&shipped_board_aliases()?)
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if key == BOARD_SESSIONS_KEY {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(config_path).await?;
+                db.board_sessions_set(&shipped_board_sessions()?)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
@@ -842,6 +887,82 @@ async fn get_board_recipients(config_path: Option<&Utf8Path>) -> anyhow::Result<
         fields: vec![FieldEntry {
             key: format!("{BOARD_RECIPIENTS_KEY}.default"),
             value: value.map(Json::from),
+            source,
+        }],
+    })
+}
+
+/// Stores the board's older names, a whole row, after the check every bind
+/// and send relies on: a name meaning two sessions writes nothing.
+async fn set_board_aliases(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
+    let aliases: BoardAliases = serde_json::from_str(value).with_context(|| {
+        format!("`{BOARD_ALIASES_KEY}` takes {{\"aliases\": {{\"<older name>\": \"<name>\"}}}}")
+    })?;
+    db.board_aliases_set(&aliases).await?;
+    Ok(serde_json::to_value(db.board_aliases().await?)?)
+}
+
+/// The board's older names and where they come from. A root with no
+/// `settings.db` yet reads the shipped ones, which its first open seeds; a
+/// removed row reads as unset.
+async fn get_board_aliases(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(config_path).await?;
+    let stored = db.setting_get(BOARD_ALIASES_KEY).await?.is_some();
+    let (value, source) = if stored {
+        (
+            Some(db.board_aliases().await?.aliases),
+            Some(format!("settings:{BOARD_ALIASES_KEY}")),
+        )
+    } else if !common::settings_db_exists(config_path)? {
+        (
+            Some(shipped_board_aliases()?.aliases),
+            Some("shipped".to_owned()),
+        )
+    } else {
+        (None, None)
+    };
+    Ok(RowEntry {
+        key: BOARD_ALIASES_KEY.to_owned(),
+        fields: vec![FieldEntry {
+            key: format!("{BOARD_ALIASES_KEY}.aliases"),
+            value: value.map(serde_json::to_value).transpose()?,
+            source,
+        }],
+    })
+}
+
+/// Stores how many days a session stays in the recipient picker after it last
+/// connected, a whole row; a window of no days writes nothing.
+async fn set_board_sessions(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
+    let sessions: BoardSessions = serde_json::from_str(value).with_context(|| {
+        format!("`{BOARD_SESSIONS_KEY}` takes {{\"shown_days\": <days, 1 or more>}}")
+    })?;
+    db.board_sessions_set(&sessions).await?;
+    Ok(serde_json::to_value(db.board_sessions().await?)?)
+}
+
+/// The recipient picker's window and where it comes from. A root with no
+/// `settings.db` yet reads the shipped one, which its first open seeds; an
+/// absent row reads as unset, and the picker refuses to list sessions until
+/// one is declared.
+async fn get_board_sessions(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(config_path).await?;
+    let (value, source) = match db.board_sessions().await? {
+        Some(declared) => (
+            Some(declared.shown_days),
+            Some(format!("settings:{BOARD_SESSIONS_KEY}")),
+        ),
+        None if !common::settings_db_exists(config_path)? => (
+            Some(shipped_board_sessions()?.shown_days),
+            Some("shipped".to_owned()),
+        ),
+        None => (None, None),
+    };
+    Ok(RowEntry {
+        key: BOARD_SESSIONS_KEY.to_owned(),
+        fields: vec![FieldEntry {
+            key: format!("{BOARD_SESSIONS_KEY}.shown_days"),
+            value: value.map(serde_json::to_value).transpose()?,
             source,
         }],
     })

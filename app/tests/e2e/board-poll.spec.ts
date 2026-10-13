@@ -9,8 +9,13 @@ import { collectBrowserErrors } from "./console-collectors";
  *
  * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
  * project keyed `e2e-poll-<project>`, with no thread, so each project deletes
- * ITS OWN card and no other spec reads it. Other specs write to the same
- * board meanwhile, so the idle check judges each board read by the mark
+ * ITS OWN card and no other spec reads it.
+ *
+ * QUIET BOARD — an idle board can only be watched while nobody writes it, and
+ * the rest of the suite writes the one shared board several times a second.
+ * So this spec runs only in a run of its own (`playwright.quiet.config.ts`),
+ * against a freshly seeded board. Its projects still delete their own cards
+ * at their own times, so the idle check judges each board read by the mark
  * before it rather than assuming the mark stood still.
  */
 

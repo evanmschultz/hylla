@@ -216,7 +216,7 @@ async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_
         (
             "unknown",
             json!(["stranger"]),
-            "stranger cannot get this. Pick from the list.",
+            "No one here is called stranger. Pick from the list.",
         ),
     ] {
         for (route, body) in routes(Some(to), "", &questions[0]) {
@@ -256,8 +256,14 @@ async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_
         assert_eq!(status, 200, "missing {route}: {reply}");
     }
     let mut landed: Vec<Vec<String>> = Vec::new();
+    // Who wrote each, as the row holds it: this handle looks no id up.
+    let mut writers: Vec<(String, Option<String>)> = Vec::new();
     for kind in [WorkNodeKind::Comment, WorkNodeKind::Answer] {
         for node in work.nodes_of(kind).await.expect("nodes") {
+            writers.push((
+                node.author.as_str().to_owned(),
+                node.author.id().map(str::to_owned),
+            ));
             landed.push(node.to);
         }
     }
@@ -266,9 +272,41 @@ async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_
             .node(&work.id_for(WorkNodeKind::Card, key).expect("id"))
             .await
             .expect("the new card");
+        writers.push((
+            made.author.as_str().to_owned(),
+            made.author.id().map(str::to_owned),
+        ));
         landed.push(made.to);
     }
-    assert_eq!(landed, vec![vec![shipped_default()]; 6]);
+    // Every write through the devserver's board, and every answer through its
+    // answer runner, stores the person's own kept id (DL-438 item 5).
+    let person = fixture
+        .settings()
+        .await
+        .setting_get(&format!(
+            "{}{}",
+            hylla_settings::BOARD_AUTHOR_KEY_PREFIX,
+            hylla_work::DEVELOPER
+        ))
+        .await
+        .expect("read")
+        .expect("the person's id is kept")
+        .value["uuid"]
+        .as_str()
+        .expect("an id")
+        .to_owned();
+    assert_eq!(
+        writers,
+        vec![(hylla_work::DEVELOPER.to_owned(), Some(person)); 6]
+    );
+    // Stored by the one name it currently goes by, through the shipped aliases.
+    let current = hylla_settings::BoardNames::new(
+        hylla_settings::shipped_board_aliases().expect("shipped aliases"),
+        Vec::new(),
+    )
+    .current(&shipped_default())
+    .to_owned();
+    assert_eq!(landed, vec![vec![current]; 6]);
 }
 
 /// THE NAMED TEST. Over a declared data dir the devserver resumes the suspended run to

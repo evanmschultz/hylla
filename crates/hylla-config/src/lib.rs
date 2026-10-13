@@ -31,6 +31,7 @@ pub mod login_shell;
 pub mod models;
 pub mod notify;
 pub mod pdf_gate;
+pub mod pdfium_test_env;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
@@ -49,8 +50,9 @@ pub mod workflow_run;
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use board_channel::{
     BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, RETIRED_BOARD_CHANNEL_KEYS,
-    RecipientRefusal, recipient_refusal, refuse_retired_board_channel_keys,
-    resolve_board_channel_interval, validate_board_channel_author,
+    RecipientRefusal, is_board_name, is_board_name_char, recipient_refusal,
+    refuse_retired_board_channel_keys, resolve_board_channel_interval,
+    validate_board_channel_author,
 };
 pub use cascade::Cascade;
 pub use components::{
@@ -163,12 +165,17 @@ pub enum ConfigError {
     },
 
     /// A resolved raw TOML value could not be deserialized into the type
-    /// the caller requested.
-    #[error("failed to deserialize config key `{key}` into the requested type")]
+    /// the caller requested. Names the layer that supplied it, so the operator
+    /// is sent to the variable, file or row that holds the bad value.
+    #[error("failed to deserialize config key `{key}` (from {provenance}) into the requested type")]
     Deserialize {
         key: String,
+        /// The layer that supplied the malformed value.
+        provenance: Provenance,
+        /// The parser's reason. Boxed so every `Result` carrying this error
+        /// stays small.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     /// No explicit `data_dir` / fed base was given and the platform exposes
@@ -820,7 +827,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 22] = [
+    const ENV_CALLS: [&str; 24] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -843,6 +850,8 @@ mod env_lock_scan_tests {
         "sessions_test_fault(",
         "hylla_env_names(",
         "terminal_identity(",
+        "pdfium_test_lib_dir(",
+        "pdfium_test_required(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a

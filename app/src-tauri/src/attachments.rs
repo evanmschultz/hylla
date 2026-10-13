@@ -1872,7 +1872,7 @@ mod tests {
             (serde_json::json!([]), "Pick who gets this."),
             (
                 serde_json::json!(["stranger"]),
-                "stranger cannot get this. Pick from the list.",
+                "No one here is called stranger. Pick from the list.",
             ),
         ] {
             let refused = card_comment_impl(&s.state, &s.registry, comment("c-bad", to))
@@ -1899,7 +1899,16 @@ mod tests {
             .iter()
             .find(|c| c.id == said.node_id)
             .expect("the comment");
-        assert_eq!(kept.to, shipped_default());
+        // Kept by the one name each goes by now, through the shipped aliases.
+        let names = hylla_settings::BoardNames::new(
+            hylla_settings::shipped_board_aliases().expect("shipped aliases"),
+            Vec::new(),
+        );
+        let current: Vec<String> = shipped_default()
+            .iter()
+            .map(|n| names.current(n).to_owned())
+            .collect();
+        assert_eq!(kept.to, current);
         assert!(kept.sent_at.is_some(), "the time it was sent is kept");
     }
 
@@ -1913,7 +1922,7 @@ mod tests {
             .settings()
             .board_recipients_set(&hylla_settings::BoardRecipients {
                 default: vec![
-                    "orchestrator".to_owned(),
+                    "orch".to_owned(),
                     crate::hylla::DEVELOPER.to_owned(),
                     "planner".to_owned(),
                 ],
@@ -1942,13 +1951,13 @@ mod tests {
         .expect("an old phone's comment is written");
 
         let card = card_read(&s.state, &made.card_id).await;
-        assert_eq!(card.to, ["orchestrator", "planner"]);
+        assert_eq!(card.to, ["orch", "planner"]);
         let kept = card
             .comments
             .iter()
             .find(|c| c.id == said.node_id)
             .expect("the comment");
-        assert_eq!(kept.to, ["orchestrator", "planner"]);
+        assert_eq!(kept.to, ["orch", "planner"]);
     }
 
     /// A refusal that names a setting tells the phone reader to change it on

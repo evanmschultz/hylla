@@ -888,8 +888,10 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
             .map(|s| hylla_ingest::ReadySignal {
                 method: s.method.clone(),
                 when: s.when.clone(),
-                // A declaration carries no mode, so each is read as a state.
-                mode: hylla_ingest::ReadyMode::Latest,
+                mode: match s.mode {
+                    hylla_settings::LspReadyMode::Latest => hylla_ingest::ReadyMode::Latest,
+                    hylla_settings::LspReadyMode::Once => hylla_ingest::ReadyMode::Once,
+                },
             })
             .collect(),
         ready_failures: ready_failures
@@ -898,6 +900,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
                 method: f.method.clone(),
                 when: f.when.clone(),
                 message_pointer: f.message_pointer.clone(),
+                // A failure rule declares no mode, so each is read as a state.
                 mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
@@ -1700,6 +1703,46 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    /// Each declared ready signal reaches the server ingest launches with the
+    /// mode it was declared with: gopls's shipped `once` signal read as
+    /// `latest` holds every Go answer once gopls sends any other message.
+    #[test]
+    fn a_declared_ready_mode_reaches_the_launched_server() {
+        let signal = |mode| hylla_settings::LspReadySignal {
+            method: "window/showMessage".into(),
+            when: serde_json::json!({}),
+            mode,
+        };
+        let declared = hylla_settings::LspCandidate {
+            ready_signals: vec![
+                signal(hylla_settings::LspReadyMode::Latest),
+                signal(hylla_settings::LspReadyMode::Once),
+            ],
+            ..hylla_settings::LspCandidate::new("gopls", vec![])
+        };
+        let modes: Vec<hylla_ingest::ReadyMode> = server_candidate(&declared)
+            .ready_signals
+            .iter()
+            .map(|s| s.mode)
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                hylla_ingest::ReadyMode::Latest,
+                hylla_ingest::ReadyMode::Once
+            ]
+        );
+        let go = hylla_settings::shipped_lsp_declarations()
+            .expect("shipped seed")
+            .into_iter()
+            .find(|d| d.language() == "go")
+            .expect("go ships a server");
+        assert_eq!(
+            server_candidate(&go.candidates()[0]).ready_signals[0].mode,
+            hylla_ingest::ReadyMode::Once
+        );
+    }
 
     /// Observation spy over a REAL `Arc<dyn Storage>` (no behavioral mock — it
     /// delegates every call), counting how many times the DRAINING
@@ -4859,7 +4902,7 @@ mod tests {
             other => panic!("carried resolver error, got {other:?}"),
         };
         assert!(
-            matches!(carried, ContentRuntimeError::ApiKeyEnvVarUnset { var } if var == ABSENT),
+            matches!(carried, ContentRuntimeError::ApiKeyEnvVarUnset { var, .. } if var == ABSENT),
             "exact cause, got {carried:?}"
         );
         let rendered = error.to_string();

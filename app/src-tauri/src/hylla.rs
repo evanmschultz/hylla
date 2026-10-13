@@ -61,7 +61,12 @@ impl std::fmt::Display for StoreOpenError {
                 "{} was written by a newer Hylla build: its schema version {found} is newer than this build's supported version {supported}. Run the newer build; this build never migrates the file down or resets it.",
                 self.path
             ),
-            _ => write!(f, "{} could not be opened: {}", self.path, chain(&*self.source)),
+            _ => write!(
+                f,
+                "{} could not be opened: {}",
+                self.path,
+                chain(&*self.source)
+            ),
         }
     }
 }
@@ -128,6 +133,9 @@ pub struct HyllaState {
     part_reads: crate::attachments::PartReads,
     /// New attachments arriving in parts, from this window or the phone.
     uploads: hylla_fe_api::attachment_save::Uploads,
+    /// Where each live session holds its board name, so a connected session
+    /// is never taken off the board.
+    board_sessions: std::path::PathBuf,
 }
 
 impl HyllaState {
@@ -154,6 +162,11 @@ impl HyllaState {
     /// Borrows the work graph the kanban board is read from.
     pub(crate) fn work(&self) -> &WorkGraph {
         &self.work
+    }
+
+    /// Where each live session holds its board name.
+    pub(crate) fn board_sessions(&self) -> &std::path::Path {
+        &self.board_sessions
     }
 
     /// Borrows the cascade this app's stores were opened under.
@@ -689,9 +702,11 @@ async fn build_state_from(
     // Hylla's root seeds the stable scheme, Hylla Dev's `-dev` root the dev one.
     settings.seed_question_link(dirs.flavor()).await?;
     let work_path = dirs.work_db().path;
+    // Every item the person or the app writes stores its writer's id.
     let work = WorkGraph::open(&dirs, cascade)
         .await
-        .map_err(|e| StoreOpenError::at(&work_path, e))?;
+        .map_err(|e| StoreOpenError::at(&work_path, e))?
+        .with_author_ids(settings.clone());
     // A marked copy whose send never landed and has waited past its keep goes
     // at launch. The app opens whatever this finds; the next send sweeps again.
     if let Err(e) = hylla_fe_api::unsent_upload::sweep(&work, &settings).await {
@@ -714,6 +729,7 @@ async fn build_state_from(
         .map_err(|e| StoreOpenError::at(&audit_path, e))?;
     let gate = own_gate()?;
     crate::attachments::clear_copies(dirs.attachment_copies().path.as_std_path());
+    let board_sessions = dirs.board_sessions().path.into_std_path_buf();
     let workflow_start = WorkflowStarter::new(
         settings.clone(),
         audit.clone(),
@@ -743,6 +759,7 @@ async fn build_state_from(
         workflow_start,
         part_reads: crate::attachments::PartReads::default(),
         uploads: hylla_fe_api::attachment_save::Uploads::default(),
+        board_sessions,
     })
 }
 
@@ -845,8 +862,12 @@ async fn seed_and_capture_donor(
     settings.seed_default_unsent_upload_keep().await?;
     // Insert-if-absent: a new attachment refuses without a declared folder.
     settings.seed_default_attachment_folder().await?;
+    // Insert-if-absent: older board names that still reach their session.
+    settings.seed_default_board_aliases().await?;
     // Insert-if-absent: what the person writes starts addressed to these.
     settings.seed_default_board_recipients().await?;
+    // Insert-if-absent: how long a session stays in the recipient picker.
+    settings.seed_default_board_sessions().await?;
     settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
     // Insert-if-absent: board embeddings ship off; a person's choice survives.
@@ -1059,8 +1080,13 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
     assert!(dirs.root.path.as_std_path().starts_with(root));
     std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
     // The board reads the same work.db the answer runner writes, as in the
-    // app, so what an answer attaches is what a reader can reach.
-    let work = WorkGraph::open(&dirs, &cascade).await.expect("work.db");
+    // app, so what an answer attaches is what a reader can reach; its writers
+    // are known by id, as in the app.
+    let work = WorkGraph::open(&dirs, &cascade)
+        .await
+        .expect("work.db")
+        .with_author_ids(settings.clone());
+    let board_sessions = dirs.board_sessions().path.into_std_path_buf();
     let audit = AuditDb::open_in_memory().await.expect("audit");
     let gate = own_gate().expect("the test binary is the gate");
     let workflow_start = WorkflowStarter::new(
@@ -1093,6 +1119,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
             workflow_start,
             part_reads: crate::attachments::PartReads::default(),
             uploads: hylla_fe_api::attachment_save::Uploads::default(),
+            board_sessions,
         },
         storage,
     )
@@ -2318,6 +2345,75 @@ mod tests {
         assert_eq!(outcome.run_id, None);
     }
 
+    /// The app as launched writes each writer's id beside its name (DL-438
+    /// item 5): a card made through the app's board and the person's answer
+    /// through its answer runner each store the id that name keeps in
+    /// settings.db, read straight from the rows through a handle that looks
+    /// no id up. The app is where the person writes, so dropping the wiring
+    /// at either open must turn this red.
+    #[tokio::test]
+    async fn the_launched_app_stores_each_writers_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let state = build_state_from(explicit_cascade(""), Some(base.clone()))
+            .await
+            .expect("launch");
+        let (card_id, question_id) = seed_board_question(state.work(), "ids").await;
+        let outcome = card_answer_impl(
+            state.card_answer(),
+            &WorkspaceRegistry::default(),
+            CardAnswerRequest {
+                card_id: card_id.clone(),
+                question_id,
+                text: "yes".to_owned(),
+                to: Some(vec!["orchestrator".to_owned()]),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .expect("answered");
+        let kept = |name: &'static str| {
+            let settings = state.settings().clone();
+            async move {
+                settings
+                    .setting_get(&format!(
+                        "{}{name}",
+                        hylla_settings::BOARD_AUTHOR_KEY_PREFIX
+                    ))
+                    .await
+                    .expect("read")
+                    .unwrap_or_else(|| panic!("{name} keeps an id"))
+                    .value["uuid"]
+                    .as_str()
+                    .expect("an id")
+                    .to_owned()
+            }
+        };
+        let cascade = explicit_cascade("");
+        let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("dirs");
+        let rows = WorkGraph::open(&dirs, &cascade).await.expect("work.db");
+        let card = rows
+            .node(&hylla_fe_api::parse_node_id(&card_id).expect("card id"))
+            .await
+            .expect("card");
+        // "orchestrator" is a shipped older name of "orch": it writes under
+        // the id "orch" keeps.
+        assert_eq!(
+            card.author.id(),
+            Some(kept("orch").await.as_str()),
+            "through the app's board"
+        );
+        let answer = rows
+            .node(&hylla_fe_api::parse_node_id(&outcome.answer_id).expect("answer id"))
+            .await
+            .expect("answer");
+        assert_eq!(
+            (answer.author.as_str(), answer.author.id()),
+            (DEVELOPER, Some(kept(DEVELOPER).await.as_str())),
+            "through the app's answer runner"
+        );
+    }
+
     /// The IPC leg answers a board card's question as the developer, names no
     /// run, and refuses a second answer and an unknown question in plain text.
     #[tokio::test]
@@ -2396,7 +2492,7 @@ mod tests {
             (serde_json::json!([]), "Pick who gets this."),
             (
                 serde_json::json!(["stranger"]),
-                "stranger cannot get this. Pick from the list.",
+                "No one here is called stranger. Pick from the list.",
             ),
         ] {
             let err = card_answer_impl(
@@ -2425,7 +2521,9 @@ mod tests {
             .await
             .expect("the answer node exists");
         assert_eq!(answer.body, "from an old phone");
-        assert_eq!(answer.to, ["orchestrator", "planner"]);
+        // Stored by the name it goes by now: the shipped alias makes
+        // "orchestrator" mean "orch".
+        assert_eq!(answer.to, ["orch", "planner"]);
     }
 
     /// A settings.db from a newer build is refused naming the file and both

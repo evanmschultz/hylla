@@ -83,19 +83,20 @@ pub use hylla_work::{WorkError, WorkGraph};
 pub use api::SettingsPromptGate;
 pub use api::{FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate};
 pub use dto::{
-    ArchivedLaneRequest, ArtifactSummary, ArtifactTypeChoice, BoardColumnRequest, BoardSyncDecl,
-    BoardTagRequest, CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest, CardChangeOutcome,
-    CardCommentRequest, CardCreateRequest, CardDeleteOutcome, CardDeleteRequest, CardEditRequest,
-    CardMoveRequest, CardPinRequest, CardStyleRequest, CardWriteOutcome, DECL_LEVEL_EXCLUDED_KINDS,
+    ArchivedLaneRequest, ArtifactSummary, ArtifactTypeChoice, BoardColumnRequest,
+    BoardSessionRemoveRequest, BoardSyncDecl, BoardTagRequest, CardAnswerOutcome,
+    CardAnswerRequest, CardArchiveRequest, CardChangeOutcome, CardCommentRequest,
+    CardCreateRequest, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveRequest,
+    CardPinRequest, CardStyleRequest, CardWriteOutcome, DECL_LEVEL_EXCLUDED_KINDS,
     EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView, GraphViewQuery,
     IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest, KanbanArchivedPage,
     KanbanArchivedRequest, KanbanAttachment, KanbanBoard, KanbanBoardChanges, KanbanBoardHeld,
-    KanbanBoardLooks, KanbanBoardMark, KanbanBoardSinceRequest, KanbanCard, KanbanCardRead,
-    KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanQuestion,
-    KanbanReceipt, KanbanRun, KanbanTag, MarkupCopy, MarkupOriginal, NodeDetail, PromptSetChoice,
-    SearchRequest, ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal,
-    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
-    passes_decl_level_filter,
+    KanbanBoardLooks, KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard,
+    KanbanCardRead, KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
+    KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag, MarkupCopy, MarkupOriginal, NodeDetail,
+    PromptSetChoice, SearchRequest, ServerWithoutReadySignal, UnservedLanguage, VectorMode,
+    VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

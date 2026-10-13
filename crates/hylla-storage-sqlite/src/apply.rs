@@ -2026,6 +2026,15 @@ fn validate_concept_mutation_batch(
 /// - [`SqliteError::ScopeMismatch`] if any node/edge declares a foreign scope.
 /// - [`SqliteError::EvictionRequiresVersion`] if evictions carry no version.
 fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
+    validate_batch_at(cs, None)
+}
+
+/// [`validate_batch`] for a caller that knows the version its batch writes
+/// at: an eviction-only batch closes at `declared` instead of being refused.
+fn validate_batch_at(
+    cs: &ChangeSet,
+    declared: Option<Snapshot>,
+) -> Result<Option<Snapshot>, SqliteError> {
     cs.validate()?;
 
     for node in &cs.nodes {
@@ -2053,7 +2062,8 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
         .iter()
         .map(|n| n.version.version_start)
         .chain(cs.edges.iter().map(|e| e.version.version_start))
-        .max();
+        .max()
+        .or(declared);
 
     if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
         return Err(SqliteError::EvictionRequiresVersion);
@@ -2068,7 +2078,17 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
 /// batch shape ordinary `apply` rejects (duplicate identity or working-band
 /// content) while letting both callers open their own transaction boundary.
 pub(crate) fn prevalidate_apply_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
-    let batch_version = validate_batch(cs)?;
+    prevalidate_apply_batch_at(cs, None)
+}
+
+/// [`prevalidate_apply_batch`] for a batch whose write version is known
+/// before its rows are read: an ingest candidate writes every row at its
+/// candidate snapshot, so a re-ingest that only drops files still closes them.
+pub(crate) fn prevalidate_apply_batch_at(
+    cs: &ChangeSet,
+    declared: Option<Snapshot>,
+) -> Result<Option<Snapshot>, SqliteError> {
+    let batch_version = validate_batch_at(cs, declared)?;
     // DL-63 ruling 1: a duplicate identity in ONE batch is a deterministic
     // caller bug — the ordered ON CONFLICT upsert would clobber in place and
     // its `[open, closed]` shape slips the eviction re-add filter (PROBE-D),

@@ -18,6 +18,7 @@ const DIRECT: &str = concat!("Command::", "new(");
 /// Suites that run the app's event loop, so they must launch in the background.
 const IN_BACKGROUND: &[&str] = &[
     "background_exit.rs",
+    "background_policy.rs",
     "setup_refusal.rs",
     "startup_migration.rs",
 ];

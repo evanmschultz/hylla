@@ -49,7 +49,7 @@ smol_str = { version = "=0.3.6", features = ["serde"] }
 # mobile/src-tauri.
 rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
 # parsing + region-anchored edit (library-first Rust crate) — see docs/dep-digests/bage.md
-bage = { git = "https://github.com/hylla-io/bage", tag = "v0.16.0" }
+bage = { git = "https://github.com/hylla-io/bage", tag = "v0.17.0" }
 # graph algorithms (enrichment dep-leveling / SCC collapse, analytics)
 petgraph = "=0.8.3"
 # ids

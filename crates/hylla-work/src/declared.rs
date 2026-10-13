@@ -14,7 +14,9 @@ use hylla_config::{Cascade, ConfigError, resolve_weights_config};
 use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings, SettingsDb, SettingsError};
 use serde::{Deserialize, Serialize};
 
-use crate::embed::{BoardEmbedder, BoardEmbedderError, BoardVectors};
+use hylla_ingest::ContentRuntimeError;
+
+use crate::embed::{BoardEmbedder, BoardVectors};
 use crate::search::{
     BoardQuery, BoardSearch, BoardSearchReport, CardHit, CardState, MixedWeights, SearchMode,
 };
@@ -87,9 +89,10 @@ pub enum BoardSearchRefusal {
         "board embeddings are on, but this host was started without its model declarations; restart it"
     )]
     ModelsNotWired,
-    /// The named model does not resolve.
-    #[error("the board embedding model can't be used: {0}")]
-    Model(Box<BoardEmbedderError>),
+    /// The named model does not resolve through the one embedding route. The
+    /// message carries every cause, so it names the key or variable at fault.
+    #[error("the board embedding model can't be used: {}", .0.explain())]
+    Model(Box<ContentRuntimeError>),
     /// The ranking weights mixed search fuses under do not resolve.
     #[error("mixed board search needs the declared ranking weights: {0}")]
     Weights(#[source] Box<ConfigError>),
@@ -106,8 +109,8 @@ pub enum BoardSearchRefusal {
 
 // Boxed, so every surface's `Result` stays small however large the errors
 // it can carry.
-impl From<BoardEmbedderError> for BoardSearchRefusal {
-    fn from(e: BoardEmbedderError) -> Self {
+impl From<ContentRuntimeError> for BoardSearchRefusal {
+    fn from(e: ContentRuntimeError) -> Self {
         Self::Model(Box::new(e))
     }
 }
@@ -137,7 +140,12 @@ impl BoardSearchRefusal {
                     | WorkError::SearchCursorStale { .. }
                     | WorkError::QueryTooLong { .. }
             ),
-            Self::Settings(e) => e.is_declaration_refusal(),
+            // An unreadable stored setting is the declaration's to fix, as an
+            // unusable board model is, never a host fault.
+            Self::Settings(e) => {
+                e.is_declaration_refusal()
+                    || matches!(**e, SettingsError::UnreadableBoardSearch { .. })
+            }
             Self::ModelsNotWired | Self::Weights(_) => false,
         }
     }
@@ -230,14 +238,26 @@ pub async fn search_board_withholding(
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
-    let setting = board_search_setting(settings).await?;
+    let mode = req.mode.unwrap_or(SearchMode::Keyword);
+    // A row that cannot be read is the board embedding declaration's fault,
+    // so keyword search, which needs none, reads past it as undeclared, and
+    // every other mode refuses naming it (DL-627).
+    let setting = match board_search_setting(settings).await {
+        Ok(setting) => setting,
+        Err(BoardSearchRefusal::Settings(e))
+            if mode == SearchMode::Keyword
+                && matches!(*e, SettingsError::UnreadableBoardSearch { .. }) =>
+        {
+            None
+        }
+        Err(e) => return Err(e),
+    };
     let modes = offered_modes(setting.as_ref(), cascade);
     let limit = match req.limit {
         Some(0) => return Err(BoardSearchRefusal::ZeroLimit),
         Some(n) => usize::try_from(n).ok().and_then(NonZeroUsize::new),
         None => None,
     };
-    let mode = req.mode.unwrap_or(SearchMode::Keyword);
     let off = || BoardSearchRefusal::EmbeddingsOff { mode };
     let embedding = match &setting {
         Some(setting) => setting.embedding()?,

@@ -13,6 +13,7 @@ import type {
   KanbanBoardChanges,
   KanbanBoardHeld,
   KanbanBoardLooks,
+  KanbanBoardPeople,
   KanbanBoardSinceRequest,
   KanbanCard,
   KanbanColumn,
@@ -35,6 +36,11 @@ export interface BoardCopy {
   runs: KanbanRun[];
   recipients: string[];
   looks: KanbanBoardLooks;
+  /**
+   * Who the pickers offer. Absent from a copy an app saved without it; its
+   * `held` then has no print either, so the next answer carries it.
+   */
+  people?: KanbanBoardPeople;
   archivedCount: number;
   /** The desktop's digest at `at`, which this copy matched when it was made. */
   digest: string;
@@ -87,6 +93,7 @@ export function applyChanges(
     runs: changes.runs ?? base?.runs ?? [],
     recipients: changes.recipients_default ?? base?.recipients ?? [],
     looks: changes.looks ?? base?.looks ?? NO_LOOKS,
+    people: changes.people ?? base?.people,
     archivedCount: changes.archived_count,
     digest: changes.ids_digest,
   };
@@ -127,6 +134,14 @@ export function boardOf(copy: BoardCopy): KanbanBoard {
     free_cards,
     person: copy.person,
     recipients_default: copy.recipients,
+    // Left out, as a desktop that sends none leaves them, while not held.
+    ...(copy.people === undefined
+      ? {}
+      : {
+          participants: copy.people.participants,
+          sessions: copy.people.sessions,
+          aliases: copy.people.aliases,
+        }),
     archived_cards: [],
     archived_count: copy.archivedCount,
     archived_lane_shown: copy.looks.archived_lane_shown,

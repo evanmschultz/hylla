@@ -426,6 +426,7 @@ pub(super) async fn kanban_board(
     let mut runs: Vec<KanbanRun> = runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
     free_cards.sort_by(|a, b| a.id.cmp(&b.id));
+    let people = super::board_people(settings).await?;
     Ok(KanbanBoard {
         columns,
         runs,
@@ -433,6 +434,9 @@ pub(super) async fn kanban_board(
         free_cards,
         person: person.map(|p| p.as_str().to_owned()),
         recipients_default: default_recipients(settings).await?,
+        participants: people.participants,
+        sessions: people.sessions,
+        aliases: people.aliases,
         archived_cards,
         archived_count,
         archived_lane_shown: looks.archived_lane_shown,

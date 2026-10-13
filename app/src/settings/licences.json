@@ -550,7 +550,7 @@
     {"name":"quick-xml","version":"0.41.0","license":"MIT","url":"https://github.com/tafia/quick-xml","texts":[{"file":"LICENSE-MIT.md","id":"4e6004f0067ce952"}]},
     {"name":"quick-xml","version":"0.42.0","license":"MIT","url":"https://github.com/tafia/quick-xml","texts":[{"file":"LICENSE-MIT.md","id":"4e6004f0067ce952"}]},
     {"name":"quinn","version":"0.11.11","license":"MIT OR Apache-2.0","url":"https://github.com/quinn-rs/quinn","texts":[{"file":"LICENSE-APACHE","id":"f52f7dd8cdb5ce00"},{"file":"LICENSE-MIT","id":"d1f8a45544833eb4"}]},
-    {"name":"quinn-proto","version":"0.11.16","license":"MIT OR Apache-2.0","url":"https://github.com/quinn-rs/quinn","texts":[{"file":"LICENSE-APACHE","id":"f52f7dd8cdb5ce00"},{"file":"LICENSE-MIT","id":"d1f8a45544833eb4"}]},
+    {"name":"quinn-proto","version":"0.11.19","license":"MIT OR Apache-2.0","url":"https://github.com/quinn-rs/quinn","texts":[{"file":"LICENSE-APACHE","id":"f52f7dd8cdb5ce00"},{"file":"LICENSE-MIT","id":"d1f8a45544833eb4"}]},
     {"name":"quinn-udp","version":"0.5.15","license":"MIT OR Apache-2.0","url":"https://github.com/quinn-rs/quinn","texts":[{"file":"LICENSE-APACHE","id":"f52f7dd8cdb5ce00"},{"file":"LICENSE-MIT","id":"d1f8a45544833eb4"}]},
     {"name":"quote","version":"1.0.46","license":"MIT OR Apache-2.0","url":"https://github.com/dtolnay/quote","texts":[{"file":"LICENSE-APACHE","id":"3bf6705581598095"},{"file":"LICENSE-MIT","id":"a7604fc6839a0eb9"}]},
     {"name":"quote","version":"1.0.47","license":"MIT OR Apache-2.0","url":"https://github.com/dtolnay/quote","texts":[{"file":"LICENSE-APACHE","id":"3bf6705581598095"},{"file":"LICENSE-MIT","id":"a7604fc6839a0eb9"}]},

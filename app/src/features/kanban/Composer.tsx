@@ -20,6 +20,9 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { FoldBar } from "@/components/ui/fold-bar";
@@ -65,12 +68,14 @@ import {
   type Ref,
   type SetStateAction,
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { formatSize, LinkMark } from "./Attachments";
+import { useBoardSessions } from "./boardNames";
 import { CardText } from "./CardText";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
@@ -178,6 +183,35 @@ export function revealTyping(
 }
 
 /**
+ * Scrolls `area`, and only `area`, so a refusal said over the box and the box
+ * it is about both show: the refusal pushes the box down, in a narrow pane
+ * past the area's foot. Where both do not fit, the refusal's words win, the
+ * box being right under them. The refusal shows from its top, with its
+ * Dismiss, never under what is held at the area's top.
+ */
+export function revealRefusal(
+  box: HTMLElement,
+  said: HTMLElement,
+  area: HTMLElement,
+): void {
+  // Where what is held ends once it is stuck to the area's top, as it is
+  // after the scroll, not where it is drawn before it.
+  const areaTop = area.getBoundingClientRect().top + area.clientTop;
+  let top = areaTop;
+  for (const el of box
+    .closest(COMPOSER)
+    ?.querySelectorAll<HTMLElement>("[data-composer-held]") ?? [])
+    top = Math.max(top, areaTop + el.offsetHeight);
+  const bottom = areaTop + area.clientHeight;
+  const boxBottom = box.getBoundingClientRect().bottom;
+  const saidTop = said.getBoundingClientRect().top;
+  if (boxBottom > bottom)
+    area.scrollTop += Math.max(0, Math.min(boxBottom - bottom, saidTop - top));
+  else if (saidTop < top)
+    area.scrollTop -= Math.min(top - saidTop, bottom - boxBottom);
+}
+
+/**
  * Focus a text box with the caret after its text: a kept draft is carried on
  * from where it stopped, and WebKit would put the caret before its first word.
  */
@@ -231,7 +265,7 @@ export function sendFailure(err: unknown): SendFailure {
 }
 
 /**
- * A send that did not land, under the box whose text is kept. `what` names
+ * A send that did not land, over the box whose text is kept. `what` names
  * what was sent: "Comment", "Card". `kept` says what is still there to send
  * again, where more than the text is.
  */
@@ -252,12 +286,30 @@ export function SendRefused({
     <Alert
       variant="destructive"
       data-tone="error"
-      className="flex items-start gap-2"
+      className="flex flex-col gap-0.5"
     >
-      <div className="min-w-0 flex-1">
-        <AlertTitle>
+      {/* Dismiss beside the title only, so the words below take the alert's
+          whole width rather than a narrow column beside the button. */}
+      <div className="flex items-center gap-2">
+        <AlertTitle className="flex-1">
           {failure.unsure ? "No reply yet" : `${what} not saved`}
         </AlertTitle>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-touch"
+          aria-label="Dismiss this error"
+          className="-my-2 -mr-2 shrink-0"
+          // As the refused file's does (`AddFiles`): the press keeps focus in
+          // the box being typed in, so the phone's keyboard stays, and a tap
+          // iOS ends with no click still dismisses it, once.
+          onMouseDown={(e) => e.preventDefault()}
+          {...dismissTap}
+        >
+          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+        </Button>
+      </div>
+      <div className="min-w-0">
         <AlertDescription>
           {failure.unsure ? (
             <>
@@ -275,26 +327,13 @@ export function SendRefused({
           {more !== undefined && <More title="More">{more}</More>}
         </AlertDescription>
       </div>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-touch"
-        aria-label="Dismiss this error"
-        // As the refused file's does (`AddFiles`): the press keeps focus in
-        // the box being typed in, so the phone's keyboard stays, and a tap
-        // iOS ends with no click still dismisses it, once.
-        onMouseDown={(e) => e.preventDefault()}
-        {...dismissTap}
-      >
-        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
-      </Button>
     </Alert>
   );
 }
 
 /**
- * Who a composer's text goes to (DL-554): picked in the interface, never read
- * from the text.
+ * Who a composer's text goes to (DL-554, DL-619 item 1): picked in the
+ * interface, and anyone the text names as `@name`, which the desktop adds.
  */
 export interface ComposerRecipients {
   /** Who it goes to now, in the order picked. */
@@ -304,8 +343,20 @@ export interface ComposerRecipients {
   onChange: (picked: string[]) => void;
 }
 
-/** Says, beside the "To" row, why Send waits when no one is picked. */
-export const PICK_RECIPIENT = "Pick who gets this.";
+/**
+ * Says, beside the "To" row, why Send waits when no one is picked, and the
+ * other way to address it (DL-619 item 1).
+ */
+export const PICK_RECIPIENT = "Pick who gets this, or type @name.";
+
+/**
+ * Whether `text` types an `@name` the desktop may address it to: an `@` at
+ * the start of a word, before a letter or digit. Only lets Send wake; the
+ * desktop alone decides who a name is, and refuses one nobody has.
+ */
+export function typesAName(text: string): boolean {
+  return /(^|[\s(["'])@[A-Za-z0-9]/.test(text);
+}
 
 /** Every name, in words: "a", "a and b", "a, b and c". */
 export function namesInWords(names: readonly string[]): string {
@@ -360,6 +411,36 @@ function ToRow({
   const { picked, choices, onChange } = recipients;
   // A name picked by a button stays offered, so it can be taken off here too.
   const offered = [...choices, ...picked.filter((n) => !choices.includes(n))];
+  const board = useBoardSessions();
+  // Only a session can be taken off the list: the person, the defaults and
+  // the card's writers are no session to forget.
+  const removable =
+    board === null ? [] : offered.filter((n) => board.sessions.includes(n));
+  const [said, setSaid] = useState<{ error: boolean; text: string } | null>(
+    null,
+  );
+  const takeOff = (name: string): void => {
+    if (board === null) return;
+    setSaid(null);
+    board.remove(name).then(
+      () =>
+        setSaid({
+          error: false,
+          text: `Took ${name} off the list. It comes back when it connects again.`,
+        }),
+      // The desktop's own words name the session and say what to do.
+      (e: unknown) =>
+        setSaid({
+          error: true,
+          text:
+            e instanceof HyllaClientError && e.body !== undefined
+              ? e.body.error
+              : e instanceof Error
+                ? e.message
+                : String(e),
+        }),
+    );
+  };
 
   // Folded for this set of names only: a new set is tried in full first.
   const names = picked.join("\n");
@@ -403,119 +484,209 @@ function ToRow({
     return () => observer.disconnect();
   }, [oneLine]);
 
+  // The same list turns to the sessions to take off, in place: a second list
+  // beside it would run off a phone's screen.
+  const [removing, setRemoving] = useState(false);
+  const firstSession = useRef<HTMLDivElement | null>(null);
+  const removeEntry = useRef<HTMLDivElement | null>(null);
+  const [turned, setTurned] = useState(0);
+  // Focus follows the turn, so a keyboard keeps its place in the list.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs on each turn of the list.
+  useEffect(() => {
+    if (turned === 0) return;
+    (removing ? firstSession : removeEntry).current?.focus();
+  }, [turned]);
+  const turn = (to: boolean) => {
+    setRemoving(to);
+    setTurned((n) => n + 1);
+  };
   const menu = (trigger: ReactElement) => (
-    <DropdownMenu modal={false}>
+    <DropdownMenu
+      modal={false}
+      onOpenChange={(open) => {
+        if (!open) setRemoving(false);
+      }}
+    >
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-auto">
-        {offered.map((name) => (
-          <DropdownMenuCheckboxItem
-            key={name}
-            checked={picked.includes(name)}
-            // Stays open, so several can be picked in one go.
-            onSelect={(e) => e.preventDefault()}
-            onCheckedChange={(on) =>
-              onChange(
-                on === true
-                  ? [...picked.filter((n) => n !== name), name]
-                  : picked.filter((n) => n !== name),
-              )
-            }
-          >
-            {name}
-          </DropdownMenuCheckboxItem>
-        ))}
+        {removing ? (
+          <>
+            <DropdownMenuLabel>Take off the list</DropdownMenuLabel>
+            {removable.map((name, i) => (
+              <DropdownMenuItem
+                key={name}
+                ref={i === 0 ? firstSession : undefined}
+                data-session-remove={name}
+                aria-label={`Take ${name} off the list`}
+                onSelect={() => takeOff(name)}
+              >
+                {name}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-session-remove-back=""
+              onSelect={(e) => {
+                e.preventDefault();
+                turn(false);
+              }}
+            >
+              Back to who gets this
+            </DropdownMenuItem>
+          </>
+        ) : (
+          <>
+            {offered.map((name) => (
+              <DropdownMenuCheckboxItem
+                key={name}
+                checked={picked.includes(name)}
+                // Stays open, so several can be picked in one go.
+                onSelect={(e) => e.preventDefault()}
+                onCheckedChange={(on) =>
+                  onChange(
+                    on === true
+                      ? [...picked.filter((n) => n !== name), name]
+                      : picked.filter((n) => n !== name),
+                  )
+                }
+              >
+                {name}
+              </DropdownMenuCheckboxItem>
+            ))}
+            {/* One entry the sessions wait behind, so each name is listed
+                once however many sessions there are. */}
+            {removable.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  ref={removeEntry}
+                  data-session-remove-open=""
+                  onSelect={(e) => {
+                    e.preventDefault();
+                    turn(true);
+                  }}
+                >
+                  Take a session off the list…
+                </DropdownMenuItem>
+              </>
+            )}
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 
   return (
-    // Named by its visible "To" rather than a legend, which a flex row cannot
-    // lay out beside the chips. Every name is on the row itself, shown or
-    // folded, for whoever needs to read who it goes to.
-    <fieldset
-      ref={row}
-      aria-labelledby={toId}
-      data-composer-to=""
-      data-composer-to-folded={folded ? "" : undefined}
-      data-recipients={JSON.stringify(picked)}
-      data-testid="composer-to"
-      className="m-0 flex min-w-0 items-start gap-2 border-0 p-0"
-    >
-      {/* The height of a chip, so "To" sits level with the first one. */}
-      <span
-        ref={label}
-        id={toId}
-        className="flex h-(--touch-target) shrink-0 items-center text-label"
+    <>
+      {/* Named by its visible "To" rather than a legend, which a flex row
+        cannot lay out beside the chips. Every name is on the row itself,
+        shown or folded, for whoever needs to read who it goes to. */}
+      <fieldset
+        ref={row}
+        aria-labelledby={toId}
+        data-composer-to=""
+        data-composer-to-folded={folded ? "" : undefined}
+        data-recipients={JSON.stringify(picked)}
+        data-testid="composer-to"
+        className="m-0 flex min-w-0 items-start gap-2 border-0 p-0"
       >
-        To
-      </span>
-      {folded ? (
-        menu(
-          <Button
-            type="button"
-            variant="outline"
-            size="touch"
-            disabled={disabled}
-            aria-label={`${toWords(picked)}. Change who gets this`}
-            data-testid="composer-to-folded"
-            // It shrinks to the room beside "To", its first name cut short
-            // there; a button keeps its width otherwise and runs off the edge.
-            className="min-w-0 max-w-full shrink justify-start"
-          >
-            {/* One part of the button, so its gap does not double the space
-                before "and". */}
-            <span className="flex min-w-0">
-              <span className="min-w-0 truncate">{picked[0]}</span>
-              <span className="shrink-0 whitespace-pre">{andMore(picked)}</span>
-            </span>
-            <HugeiconsIcon
-              icon={ArrowDown01Icon}
-              aria-hidden="true"
-              className="shrink-0"
-            />
-          </Button>,
-        )
-      ) : (
-        // Its own wrapping list beside "To", so a second line starts under
-        // the first chip, never under "To".
-        <div
-          ref={items}
-          className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+        {/* The height of a chip, so "To" sits level with the first one. */}
+        <span
+          ref={label}
+          id={toId}
+          className="flex h-(--touch-target) shrink-0 items-center text-label"
         >
-          {/* In the list's own flow, so "Add" follows the last chip rather
-              than taking a line of its own on a phone. */}
-          {picked.map((name) => (
-            <RemovableChip
-              key={name}
-              data-recipient={name}
-              removeLabel={`Remove ${name}`}
-              disabled={disabled}
-              onRemove={() => onChange(picked.filter((n) => n !== name))}
-            >
-              {name}
-            </RemovableChip>
-          ))}
-          {menu(
+          To
+        </span>
+        {folded ? (
+          menu(
             <Button
               type="button"
               variant="outline"
               size="touch"
               disabled={disabled}
-              aria-label="Add recipient"
-              data-testid="composer-to-add"
+              aria-label={`${toWords(picked)}. Change who gets this`}
+              data-testid="composer-to-folded"
+              // It shrinks to the room beside "To", its first name cut short
+              // there; a button keeps its width otherwise and runs off the edge.
+              className="min-w-0 max-w-full shrink justify-start"
             >
-              <HugeiconsIcon icon={UserAdd01Icon} aria-hidden="true" />
-              Add
+              {/* One part of the button, so its gap does not double the space
+                before "and". */}
+              <span className="flex min-w-0">
+                <span className="min-w-0 truncate">{picked[0]}</span>
+                <span className="shrink-0 whitespace-pre">
+                  {andMore(picked)}
+                </span>
+              </span>
+              <HugeiconsIcon
+                icon={ArrowDown01Icon}
+                aria-hidden="true"
+                className="shrink-0"
+              />
             </Button>,
-          )}
-          {picked.length === 0 && (
-            <p data-testid="composer-to-none" className="text-body">
-              {PICK_RECIPIENT}
-            </p>
-          )}
-        </div>
-      )}
-    </fieldset>
+          )
+        ) : (
+          // Its own wrapping list beside "To", so a second line starts under
+          // the first chip, never under "To".
+          <div
+            ref={items}
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+          >
+            {/* In the list's own flow, so "Add" follows the last chip rather
+              than taking a line of its own on a phone. */}
+            {picked.map((name) => (
+              <RemovableChip
+                key={name}
+                data-recipient={name}
+                removeLabel={`Remove ${name}`}
+                disabled={disabled}
+                onRemove={() => onChange(picked.filter((n) => n !== name))}
+              >
+                {name}
+              </RemovableChip>
+            ))}
+            {menu(
+              <Button
+                type="button"
+                variant="outline"
+                size="touch"
+                disabled={disabled}
+                aria-label="Add recipient"
+                data-testid="composer-to-add"
+              >
+                <HugeiconsIcon icon={UserAdd01Icon} aria-hidden="true" />
+                Add
+              </Button>,
+            )}
+            {picked.length === 0 && (
+              <p data-testid="composer-to-none" className="text-body">
+                {PICK_RECIPIENT}
+              </p>
+            )}
+          </div>
+        )}
+      </fieldset>
+      {said !== null &&
+        (said.error ? (
+          <p
+            role="alert"
+            data-tone="error"
+            data-testid="composer-session-said"
+            className="text-body text-destructive"
+          >
+            {said.text}
+          </p>
+        ) : (
+          <p
+            role="status"
+            data-testid="composer-session-said"
+            className="text-body text-muted-foreground"
+          >
+            {said.text}
+          </p>
+        ))}
+    </>
   );
 }
 
@@ -604,6 +775,12 @@ export interface ComposerProps {
   closed?: boolean;
   /** What the caller says about a send, under Send. */
   notices?: ReactNode;
+  /**
+   * Why the last send did not land, said over the box with its text, where a
+   * refused file is said: under Send, a pinned box's area left it below its
+   * foot, out of sight.
+   */
+  refused?: ReactNode;
   /** In place of the row with Send. */
   footer?: ReactNode;
   /** What the preview is of, as "Preview of {previewOf}". */
@@ -655,6 +832,7 @@ export function Composer({
   onSend,
   closed = false,
   notices,
+  refused,
   footer,
   previewOf,
   previewUnder,
@@ -667,9 +845,13 @@ export function Composer({
   sendKey,
 }: ComposerProps): ReactElement {
   const boxId = useId();
+  // A typed @name addresses too (DL-619 item 1); the desktop resolves it and
+  // refuses one nobody has, keeping the text.
   const sendable =
     callerSendable &&
-    (recipients === undefined || recipients.picked.length > 0);
+    (recipients === undefined ||
+      recipients.picked.length > 0 ||
+      typesAName(text));
   const workingFolder = useWorkingFolder((s) => s.folder);
   const box = useRef<HTMLTextAreaElement | null>(null);
   // A keyboard shortcut is no use where there is no keyboard to press it on.
@@ -816,6 +998,11 @@ export function Composer({
   // The box at its shortest, one line: a box that grows as text is typed
   // must not move the "To" about under the person's eyes.
   const boxRoom = useRef(Number.POSITIVE_INFINITY);
+  // Measured again the moment a refusal shows, before it is drawn: what is
+  // held leaves it and the box room, or the first frame puts the box out of
+  // sight.
+  const refusing = Boolean(refused);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as a refusal shows or goes, before it is drawn.
   useLayoutEffect(() => {
     const form = top?.parentElement;
     const area = form?.parentElement;
@@ -836,7 +1023,19 @@ export function Composer({
       const box = form.querySelector("textarea");
       if (box !== null && box.offsetHeight > 0)
         boxRoom.current = Math.min(boxRoom.current, box.offsetHeight + gap);
-      const under = Number.isFinite(boxRoom.current) ? boxRoom.current : 0;
+      // What is said over the box shows with it, at the box's height now: a
+      // refusal is about the text in it, so both must fit under what is held.
+      const said = form.querySelector<HTMLElement>("[data-composer-alerts]");
+      const under =
+        // Empty, it is hidden and takes no room.
+        said !== null &&
+        said.childElementCount > 0 &&
+        said.offsetHeight > 0 &&
+        box !== null
+          ? said.offsetHeight + gap + box.offsetHeight + gap
+          : Number.isFinite(boxRoom.current)
+            ? boxRoom.current
+            : 0;
       const headLine = top.querySelector<HTMLElement>("[data-composer-head]");
       const headRoom = (headLine?.offsetHeight ?? 0) + gap;
       const room = area.clientHeight;
@@ -862,7 +1061,7 @@ export function Composer({
     observer.observe(area);
     place();
     return () => observer.disconnect();
-  }, [top]);
+  }, [top, refusing]);
   const stuck = pinned && held !== "none";
   // While the box is written in, its last line, where the caret is, and Send
   // stay in sight in the pinned area: as the box grows with the text, as the
@@ -908,6 +1107,24 @@ export function Composer({
       observer?.disconnect();
     };
   }, [pinned, top, sendButton, held, heldHeight]);
+  // A refused send is said over the box: in the pinned area both show, or
+  // the box with the kept text is pushed out of sight under the words. Again
+  // as either changes size, as the refusal's own lines settle.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again once what is held changes, which moves where the refusal must show.
+  useLayoutEffect(() => {
+    const b = box.current;
+    const area = top?.parentElement?.parentElement;
+    if (!pinned || !refusing || b === null || area == null || alerts === null)
+      return;
+    const reveal = () => revealRefusal(b, alerts, area);
+    reveal();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
+    observer?.observe(alerts);
+    observer?.observe(b);
+    observer?.observe(area);
+    return () => observer?.disconnect();
+  }, [pinned, refusing, top, alerts, held]);
 
   const labelLine = (
     <Label
@@ -1029,7 +1246,9 @@ export function Composer({
         // Brought up with the box over the phone's keyboard (`viewport.ts`).
         data-shown-with-field=""
         className="flex flex-col gap-1.5 empty:hidden"
-      />
+      >
+        {refused}
+      </div>
       <div
         id={`${boxId}-body`}
         data-composer-body=""

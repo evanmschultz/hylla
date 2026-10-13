@@ -136,6 +136,11 @@ export function wholeChanges(
       entry_labels: board.entry_labels ?? [],
       colours: board.colours ?? [],
     },
+    people: {
+      participants: board.participants ?? [],
+      sessions: board.sessions ?? [],
+      aliases: board.aliases ?? {},
+    },
     held: {},
   };
 }
