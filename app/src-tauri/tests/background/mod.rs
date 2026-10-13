@@ -666,6 +666,319 @@ pub fn app_pids(id: &str) -> Vec<u32> {
     pids
 }
 
+/// The `type` LaunchServices records for the app running as `id`:
+/// `Foreground` for a regular app (a Dock icon), `UIElement` for an accessory
+/// one (none).
+#[cfg(target_os = "macos")]
+pub fn app_type(id: &str) -> Option<String> {
+    let out = Command::new("lsappinfo")
+        .args(["info", "-only", "ApplicationType", "-app", id])
+        .output()
+        .expect("run lsappinfo info");
+    info_field(&String::from_utf8_lossy(&out.stdout), "type=")
+}
+
+/// The bundle id of the app in front.
+#[cfg(target_os = "macos")]
+pub fn front_bundle() -> Option<String> {
+    let front = Command::new("lsappinfo")
+        .arg("front")
+        .output()
+        .expect("run lsappinfo front");
+    let asn = String::from_utf8_lossy(&front.stdout).trim().to_owned();
+    if asn.is_empty() {
+        return None;
+    }
+    let out = Command::new("lsappinfo")
+        .args(["info", "-only", "bundleid", &asn])
+        .output()
+        .expect("run lsappinfo info");
+    info_field(&String::from_utf8_lossy(&out.stdout), "bundleID=")
+}
+
+/// AeroSpace's focused workspace, where AeroSpace runs. A test app must never
+/// change it: AeroSpace moved the developer's screen to the workspace test
+/// windows are parked on while the front app stayed his own, so the front app
+/// alone cannot show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Workspace {
+    /// The focused workspace's name.
+    Focused(String),
+    /// No AeroSpace runs here, so there is no workspace to watch; why.
+    Absent(String),
+}
+
+/// AeroSpace's own bundle id, as LaunchServices lists the running app.
+pub const AEROSPACE_ID: &str = "bobko.aerospace";
+
+/// Reads `aerospace list-workspaces --focused`: `cli` is its (success,
+/// stdout, stderr), or why it could not run. Whether AeroSpace runs is asked
+/// of LaunchServices through `running` only when the CLI gave no name, and its
+/// answer decides absent against unreadable, never the CLI's error text. An
+/// AeroSpace that runs and cannot be read is an error: a watch that cannot see
+/// is not one that passed.
+///
+/// # Errors
+/// AeroSpace runs but gave no single name, or whether it runs is unknown.
+pub fn read_workspace(
+    cli: Result<(bool, String, String), String>,
+    running: impl FnOnce() -> Result<bool, String>,
+) -> Result<Workspace, String> {
+    let said = match &cli {
+        Ok((ok, out, err)) => {
+            let names: Vec<&str> = out
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            match (ok, names.as_slice()) {
+                (true, [name]) => return Ok(Workspace::Focused((*name).to_owned())),
+                (true, _) => format!(
+                    "{} lines where one workspace name was expected: {names:?}",
+                    names.len()
+                ),
+                (false, _) => format!("{} {}", err.trim(), out.trim()).trim().to_owned(),
+            }
+        }
+        Err(why) => why.clone(),
+    };
+    match running() {
+        Ok(false) => Ok(Workspace::Absent(format!(
+            "AeroSpace ({AEROSPACE_ID}) is not running"
+        ))),
+        Ok(true) => Err(format!(
+            "AeroSpace runs, but its focused workspace could not be read: {said}"
+        )),
+        Err(why) => Err(format!(
+            "aerospace list-workspaces --focused: {said}; and whether AeroSpace runs is unknown: {why}"
+        )),
+    }
+}
+
+/// [`read_workspace`] on this machine.
+///
+/// # Errors
+/// As [`read_workspace`].
+#[cfg(target_os = "macos")]
+pub fn focused_workspace() -> Result<Workspace, String> {
+    let cli = Command::new("aerospace")
+        .args(["list-workspaces", "--focused"])
+        .output()
+        .map(|out| {
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        })
+        .map_err(|e| format!("aerospace could not run: {e}"));
+    read_workspace(cli, || {
+        let out = Command::new("lsappinfo")
+            .args(["find", &format!("bundleid={AEROSPACE_ID}")])
+            .output()
+            .map_err(|e| format!("lsappinfo could not run: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "lsappinfo find: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).contains("ASN:"))
+    })
+}
+
+/// The workspace AeroSpace parks test windows on, as the tooling reads it
+/// (`focus.py parking-workspace`, from AeroSpace's own config): `None` when no
+/// AeroSpace runs.
+///
+/// # Errors
+/// AeroSpace runs and the workspace could not be read.
+#[cfg(target_os = "macos")]
+pub fn parking_workspace() -> Result<Option<String>, String> {
+    let tool = manifest_dir().join("../../.claude/tools/focus.py");
+    let out = Command::new("python3")
+        .arg("-B")
+        .arg(&tool)
+        .arg("parking-workspace")
+        .output()
+        .map_err(|e| format!("{} could not run: {e}", tool.display()))?;
+    read_parking(
+        out.status.code(),
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+    )
+}
+
+/// `focus.py parking-workspace`'s exit when no AeroSpace runs.
+pub const NO_AEROSPACE_EXIT: i32 = 3;
+
+/// [`parking_workspace`] from the tool's exit code and output.
+///
+/// # Errors
+/// Any exit but 0 (one name) and [`NO_AEROSPACE_EXIT`].
+pub fn read_parking(code: Option<i32>, out: &str, err: &str) -> Result<Option<String>, String> {
+    let lines: Vec<&str> = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    match (code, lines.as_slice()) {
+        (Some(0), [name]) => Ok(Some((*name).to_owned())),
+        (Some(NO_AEROSPACE_EXIT), _) => Ok(None),
+        _ => Err(format!(
+            "focus.py parking-workspace exited {code:?}: {} {}",
+            out.trim(),
+            err.trim()
+        )),
+    }
+}
+
+/// What a test saw of AeroSpace's focused workspace while a test app ran.
+/// Only a move TO the parking workspace is the app's doing: the developer's
+/// screen then lands where test windows live. Any other move is his own
+/// switching, kept to report and never failed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ScreenWatch {
+    /// The workspace focused as the watch began; `None` when none was read.
+    pub start: Option<String>,
+    /// The workspace test windows are parked on.
+    pub parking: Option<String>,
+    /// Each change seen, in order: `(from, to)`.
+    pub moves: Vec<(String, String)>,
+    /// Reads that failed.
+    pub unread: Vec<String>,
+}
+
+impl ScreenWatch {
+    /// A watch from `start` with test windows parked on `parking`.
+    #[must_use]
+    pub fn new(start: &str, parking: &str) -> Self {
+        Self {
+            start: Some(start.to_owned()),
+            parking: Some(parking.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// Takes one read of the focused workspace; `when` names it in a failure.
+    pub fn read(&mut self, read: Result<Workspace, String>, when: &str) {
+        let Some(start) = &self.start else { return };
+        match read {
+            Ok(Workspace::Focused(now)) => {
+                let last = self.moves.last().map_or(start, |(_, to)| to);
+                if last != &now {
+                    self.moves.push((last.clone(), now));
+                }
+            }
+            Ok(Workspace::Absent(why)) => self.unread.push(format!("{when}: {why}")),
+            Err(why) => self.unread.push(format!("{when}: {why}")),
+        }
+    }
+
+    /// The moves that landed on the parking workspace.
+    #[must_use]
+    pub fn to_parking(&self) -> Vec<(String, String)> {
+        self.moves
+            .iter()
+            .filter(|(_, to)| Some(to) == self.parking.as_ref())
+            .cloned()
+            .collect()
+    }
+}
+
+/// WindowServer's refusal of a front request from an app that cannot be
+/// activated: the form it takes for an app held `Prohibited`.
+pub const HELD_REFUSAL: &str = "due to the activation count being 0";
+
+/// What WindowServer said about requests to bring one pid in front.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct FrontRequests {
+    /// Refused because the app could not be activated at all ([`HELD_REFUSAL`]).
+    pub held: Vec<String>,
+    /// Every other line about a request from the pid: a refusal WindowServer
+    /// judged on the app's windows ("is frontable. Denying"), which it grants
+    /// once a window exists, or wording this reader does not know.
+    pub other: Vec<String>,
+    /// Lines handing events to the pid as the new frontmost process.
+    pub granted: Vec<String>,
+}
+
+/// [`FrontRequests`] for `pid` from `log show` output. A request names the
+/// pid as `(pid = N)` or `for pid N `; one granted is followed by a line
+/// handing events to `<pid: N>` as the new frontmost process.
+#[must_use]
+pub fn front_requests(text: &str, pid: u32) -> FrontRequests {
+    let (eq, bare, to) = (
+        format!("(pid = {pid})"),
+        format!("for pid {pid} "),
+        format!("<pid: {pid}>"),
+    );
+    let mut seen = FrontRequests::default();
+    for line in text
+        .lines()
+        .filter(|l| l.contains("SetFrontProcessWithInfo"))
+    {
+        let kept = line.trim().to_owned();
+        if line.contains(&eq) || line.contains(&bare) {
+            if line.contains(HELD_REFUSAL) {
+                seen.held.push(kept);
+            } else {
+                seen.other.push(kept);
+            }
+        } else if line.contains("Deferring events from frontmost process") && line.contains(&to) {
+            seen.granted.push(kept);
+        }
+    }
+    seen
+}
+
+/// [`front_requests`] for `pid` in WindowServer's log since `since` ago. The
+/// log can trail the event, so it is read until it has caught up with the
+/// moment of this call.
+#[cfg(target_os = "macos")]
+pub fn front_requests_since(pid: u32, since: Duration) -> Result<FrontRequests, String> {
+    let last = format!("{}m", since.as_secs() / 60 + 2);
+    // Written after the requests, so once it shows the log holds them too.
+    let mark = format!("hylla-front-requests-mark-{pid}-{}", free_port());
+    Command::new("/usr/bin/logger")
+        .arg(&mark)
+        .status()
+        .map_err(|e| format!("logger could not run: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let shown = Command::new("/usr/bin/log")
+            .args(["show", "--last", &last, "--style", "compact", "--predicate"])
+            .arg(format!(
+                "(process == \"WindowServer\" AND eventMessage CONTAINS \"SetFrontProcessWithInfo\") \
+                 OR eventMessage CONTAINS \"{mark}\""
+            ))
+            .output()
+            .map_err(|e| format!("log show could not run: {e}"))?;
+        if !shown.status.success() {
+            return Err(format!(
+                "log show failed, {}: {}",
+                shown.status,
+                String::from_utf8_lossy(&shown.stderr).trim()
+            ));
+        }
+        let text = String::from_utf8_lossy(&shown.stdout);
+        if text.contains(&mark) {
+            return Ok(front_requests(&text, pid));
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the log never showed {mark} within 30s"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The quoted value after `key` in `lsappinfo` output; `[ NULL ]` is none.
+pub fn info_field(text: &str, key: &str) -> Option<String> {
+    let rest = &text[text.find(key)? + key.len()..];
+    let rest = rest.strip_prefix('"')?;
+    Some(rest[..rest.find('"')?].to_owned())
+}
+
 /// The pid in `lsappinfo info -only pid` output, which macOS has printed both as
 /// `"pid"=N` and as `pid = N` inside a record of NULL fields. Read only where a
 /// line starts with the key: the full record also carries `token=[… pid=…]`.

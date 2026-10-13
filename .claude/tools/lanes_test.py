@@ -1190,7 +1190,7 @@ def sim_viewer_is_opt_in_reused_and_closed():
     fake = FakeXcode(dev)
     try:
         _, _, _, verdict, viewer = run_sim("headless", root, fake, show=False)
-        if viewer is not None or fake.opens() or any(c[:2] == ["lsappinfo", "find"]
+        if viewer is not None or fake.opens() or any(c == ["lsappinfo", "find", f"bundleid={HUB_ID}"]
                                                      for c in fake.calls):
             fail(f"a sim run without --show touched a viewer: {viewer} {fake.calls}")
         if lanes.focus.failed(verdict):
@@ -1300,6 +1300,85 @@ def app_launch_parks_its_window():
         finally:
             app.kill()
             app.wait()
+
+
+class MovingScreen(FakeXcode):
+    """FakeXcode's lsappinfo, on a host where AeroSpace runs and reports `spaces` as its focused
+    workspace, one per read, then the last."""
+
+    def __init__(self, dev, spaces):
+        super().__init__(dev)
+        self.spaces = list(spaces)
+        # AeroSpace's config, parking test windows on D as this host's does.
+        self.config = os.path.join(BOX, "aerospace.toml")
+        write(self.config, "[[on-window-detected]]\n    if.app-name-regex-substring = "
+                           "'^Hylla Test '\n    run = ['move-node-to-workspace D']\n")
+
+    def __call__(self, argv):
+        if argv == ["aerospace", "config", "--config-path"]:
+            self.calls.append(list(argv))
+            return (0, self.config + "\n", "")
+        if argv == ["aerospace", "list-workspaces", "--focused"]:
+            self.calls.append(list(argv))
+            return (0, (self.spaces.pop(0) if len(self.spaces) > 1 else self.spaces[0]) + "\n",
+                    "")
+        if argv == ["lsappinfo", "find", f"bundleid={lanes.focus.AEROSPACE_ID}"]:
+            self.calls.append(list(argv))
+            return (0, 'ASN:0x0-0x5e05e-"AeroSpace":\n', "")
+        return super().__call__(argv)
+
+
+def watches_fail_when_the_screen_moves():
+    """AeroSpace moved the developer's screen to the parking workspace while the front app stayed
+    his, and every watch read only the front app. `focus-check` and the launch's own watch fail
+    when AeroSpace's focused workspace moves to the parking workspace its config names, and pass
+    while it stays or moves between the developer's own workspaces."""
+    import io
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    dev, root = fake_xcode_root("screen")
+    lanetest.ensure("screen", root)
+    try:
+        for spaces, want in ((["S", "D"], 1), (["S"], 0), (["S", "T"], 0)):
+            out, saved = io.StringIO(), sys.stdout
+            sys.stdout = out
+            try:
+                code, err = attempt(lambda: lanes.focus_check(
+                    "screen", 0, root=root, sleep=lambda s: None,
+                    runner=MovingScreen(dev, spaces)))
+            finally:
+                sys.stdout = saved
+            said = out.getvalue()
+            if err or code != want or (want and "SCREEN MOVED TO THE PARKING" not in said) \
+                    or (spaces == ["S", "T"] and "not to the parking workspace D" not in said):
+                fail(f"focus-check over workspaces {spaces} exited {code}, want {want}: "
+                     f"{err!r} {said!r}")
+        conf = {"identifier": "app.hylla.test.screen"}
+        for spaces, moved in ((["S", "D"], True), (["S"], False), (["S", "T"], False)):
+            app = subprocess.Popen(["/bin/sleep", "300"])
+            try:
+                got, err = attempt(lambda: lanes.launch_app(
+                    "screen", "/x/App.app", conf, "/x/data", root=root, watch_s=0,
+                    launch=lambda bundle, env, logf, args=(), app=app: app.pid,
+                    park=lambda pid, bundle_id: "parked", sleep=lambda s: None,
+                    keep=lambda job, r: None,
+                    watch=lambda ids, spaces=spaces: lanes.focus.Watch(
+                        ids, runner=MovingScreen(dev, spaces))))
+                verdict = got[1] if got else None
+                if err or lanes.focus.failed(verdict) != moved \
+                        or bool(verdict["moved"]) != moved:
+                    fail(f"the launch's watch over workspaces {spaces} gave failed="
+                         f"{verdict and lanes.focus.failed(verdict)}, want {moved}: "
+                         f"{err!r} {verdict}")
+            finally:
+                lanetest.release("screen", root, sim_runner=sims, lsof=unheld)
+                app.kill()
+                app.wait()
+                lanetest.ensure("screen", root)
+    finally:
+        lanetest.release("screen", root, sim_runner=sims, lsof=unheld)
 
 
 def app_launch_without_a_hook_starts_no_watcher():
@@ -2532,6 +2611,7 @@ def main():
     for case in (app_env_from_reaches_the_app_outside_argv,
                  app_launch_gets_a_lane_home, app_launch_parks_its_window,
                  app_launch_without_a_hook_starts_no_watcher,
+                 watches_fail_when_the_screen_moves,
                  sim_viewer_is_opt_in_reused_and_closed,
                  sim_boot_waits_for_the_one_machine_slot, sim_boot_waits_for_the_load_limit,
                  sim_second_boot_for_a_job_is_refused_and_release_deletes_it,
