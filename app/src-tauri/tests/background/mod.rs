@@ -642,58 +642,116 @@ fn info_plist(id: &str) -> String {
 /// path: the app's terminal-session daemon runs the same executable.
 #[cfg(target_os = "macos")]
 pub fn app_pids(id: &str) -> Vec<u32> {
-    let found = Command::new("lsappinfo")
-        .args(["find", &format!("bundleid={id}")])
-        .output()
-        .expect("run lsappinfo find");
-    let text = String::from_utf8_lossy(&found.stdout).into_owned();
     let mut pids = Vec::new();
-    for token in text.split_whitespace() {
-        let Some(asn) = token.strip_prefix("ASN:") else {
-            continue;
-        };
-        // `ASN:0x0-0x1a2b3c-"Name":` -> `ASN:0x0-0x1a2b3c:`
-        let bare: String = asn.split(['"', ':']).next().unwrap_or("").to_owned();
-        let bare = bare.trim_end_matches('-');
+    for asn in app_asns(id) {
         let info = Command::new("lsappinfo")
-            .args(["info", "-only", "pid", &format!("ASN:{bare}:")])
+            .args(["info", "-only", "pid", &asn])
             .output()
             .expect("run lsappinfo info");
         let info = String::from_utf8_lossy(&info.stdout).into_owned();
         let pid = pid_from_info(&info);
-        pids.push(pid.unwrap_or_else(|| panic!("lsappinfo gave no pid for {token}: {info}")));
+        pids.push(pid.unwrap_or_else(|| panic!("lsappinfo gave no pid for {asn}: {info}")));
     }
     pids
 }
 
-/// The `type` LaunchServices records for the app running as `id`:
-/// `Foreground` for a regular app (a Dock icon), `UIElement` for an accessory
-/// one (none).
+/// The ASNs (`ASN:0x0-0x1a2b3c:`) of the apps LaunchServices runs as `id`.
 #[cfg(target_os = "macos")]
-pub fn app_type(id: &str) -> Option<String> {
-    let out = Command::new("lsappinfo")
-        .args(["info", "-only", "ApplicationType", "-app", id])
+fn app_asns(id: &str) -> Vec<String> {
+    let found = Command::new("lsappinfo")
+        .args(["find", &format!("bundleid={id}")])
         .output()
-        .expect("run lsappinfo info");
-    info_field(&String::from_utf8_lossy(&out.stdout), "type=")
+        .expect("run lsappinfo find");
+    asns(&String::from_utf8_lossy(&found.stdout))
 }
 
-/// The bundle id of the app in front.
+/// Every ASN in `lsappinfo find` or `front` output, in the bare form
+/// `lsappinfo info` takes: `ASN:0x0-0x1a2b3c-"Name":` -> `ASN:0x0-0x1a2b3c:`.
+pub fn asns(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .filter_map(|token| token.strip_prefix("ASN:"))
+        .map(|asn| {
+            let bare = asn.split(['"', ':']).next().unwrap_or("");
+            format!("ASN:{}:", bare.trim_end_matches('-'))
+        })
+        .collect()
+}
+
+/// The full record `lsappinfo info <ASN>` prints, empty when that app is gone.
+/// The full record, never `-only`: `-only` prints a different layout on each
+/// macOS (one quoted key per line, `"CFBundleIdentifier"=…`, before 27; a record
+/// of NULL fields on 27), so a reader of one layout reads nothing on the other.
 #[cfg(target_os = "macos")]
-pub fn front_bundle() -> Option<String> {
+fn app_record(asn: &str) -> String {
+    let out = Command::new("lsappinfo")
+        .args(["info", asn])
+        .output()
+        .expect("run lsappinfo info");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The `type` LaunchServices records for the app running as `id`:
+/// `Foreground` for a regular app (a Dock icon), `UIElement` for an accessory
+/// one (none), `BackgroundOnly` while held. `None` while no app runs as `id`
+/// or its type is not recorded yet.
+///
+/// # Errors
+/// Several apps run as `id`, or the record carries no `type` field: a layout
+/// this reader does not know, which must never read as "not yet".
+#[cfg(target_os = "macos")]
+pub fn app_type(id: &str) -> Result<Option<String>, String> {
+    match app_asns(id).as_slice() {
+        [] => Ok(None),
+        [asn] => {
+            let record = app_record(asn);
+            if record.trim().is_empty() {
+                return Ok(None);
+            }
+            record_field(&record, "type")
+        }
+        many => Err(format!("{} apps run as {id}: {many:?}", many.len())),
+    }
+}
+
+/// The bundle id of the app in front; `None` when nothing is in front or it
+/// has no bundle id.
+///
+/// # Errors
+/// The front app's record carries no `bundleID` field: a layout this reader
+/// does not know, under which the front check would see nothing.
+#[cfg(target_os = "macos")]
+pub fn front_bundle() -> Result<Option<String>, String> {
     let front = Command::new("lsappinfo")
         .arg("front")
         .output()
         .expect("run lsappinfo front");
-    let asn = String::from_utf8_lossy(&front.stdout).trim().to_owned();
-    if asn.is_empty() {
-        return None;
+    let Some(asn) = asns(&String::from_utf8_lossy(&front.stdout))
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let record = app_record(&asn);
+    if record.trim().is_empty() {
+        return Ok(None);
     }
-    let out = Command::new("lsappinfo")
-        .args(["info", "-only", "bundleid", &asn])
-        .output()
-        .expect("run lsappinfo info");
-    info_field(&String::from_utf8_lossy(&out.stdout), "bundleID=")
+    record_field(&record, "bundleID")
+}
+
+/// The quoted value of `key=` in a full `lsappinfo info` record; `[ NULL ]` is
+/// none.
+///
+/// # Errors
+/// No `key=` in `record` at all.
+pub fn record_field(record: &str, key: &str) -> Result<Option<String>, String> {
+    let at = format!("{key}=");
+    let start = record
+        .find(&at)
+        .ok_or_else(|| format!("no {at} field in the lsappinfo record: {record:?}"))?;
+    let rest = &record[start + at.len()..];
+    Ok(rest
+        .strip_prefix('"')
+        .and_then(|r| r.find('"').map(|end| r[..end].to_owned())))
 }
 
 /// What the machine's declared window hook says of the screen. A test app must
@@ -817,6 +875,64 @@ pub fn focused_workspace() -> Result<Workspace, String> {
             .map_err(|e| format!("`{shown} {HOOK_QUERY}` stderr: {e}"))?;
     }
     read_query(status.code(), &out, &err).map_err(|e| e.replace("<hook>", &shown))
+}
+
+/// Reads before a read that saw no focused workspace counts as one.
+pub const WORKSPACE_TRIES: u32 = 5;
+
+/// [`focused_workspace`] through [`settle`]; with no hook declared there is
+/// nothing to read again.
+#[cfg(target_os = "macos")]
+pub fn settled_workspace() -> Result<Workspace, String> {
+    if std::env::var_os(PARK_HOOK_VAR).is_none_or(|v| v.is_empty()) {
+        return focused_workspace();
+    }
+    settle(
+        focused_workspace,
+        WORKSPACE_TRIES,
+        Duration::from_millis(200),
+    )
+}
+
+/// The first read of `read` that names a focused workspace, read up to `tries`
+/// times `pause` apart. A window manager busy moving windows has answered "not
+/// running" for one read and named its workspace on the next, so one blind read
+/// is not the screen going unwatched. A read naming a workspace, the parking
+/// one included, is taken at once. Blind every time, the last read's kind is
+/// returned carrying every answer, so it still fails the watch.
+pub fn settle(
+    mut read: impl FnMut() -> Result<Workspace, String>,
+    tries: u32,
+    pause: Duration,
+) -> Result<Workspace, String> {
+    let mut blind = Vec::new();
+    let mut absent = false;
+    for n in 0..tries.max(1) {
+        if n > 0 {
+            std::thread::sleep(pause);
+        }
+        match read() {
+            Ok(seen @ Workspace::Focused { .. }) => return Ok(seen),
+            Ok(Workspace::Absent(why)) => {
+                absent = true;
+                blind.push(why);
+            }
+            Err(why) => {
+                absent = false;
+                blind.push(why);
+            }
+        }
+    }
+    let said = format!(
+        "{} reads in a row saw no focused workspace: {}",
+        blind.len(),
+        blind.join(" | ")
+    );
+    if absent {
+        Ok(Workspace::Absent(said))
+    } else {
+        Err(said)
+    }
 }
 
 /// What a test saw of the focused workspace while a test app ran. Only a move
@@ -963,13 +1079,6 @@ pub fn front_requests_since(pid: u32, since: Duration) -> Result<FrontRequests, 
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-}
-
-/// The quoted value after `key` in `lsappinfo` output; `[ NULL ]` is none.
-pub fn info_field(text: &str, key: &str) -> Option<String> {
-    let rest = &text[text.find(key)? + key.len()..];
-    let rest = rest.strip_prefix('"')?;
-    Some(rest[..rest.find('"')?].to_owned())
 }
 
 /// The pid in `lsappinfo info -only pid` output, which macOS has printed both as
