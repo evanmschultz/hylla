@@ -5,8 +5,8 @@
 //! presentation is a declaration read from the environment, never a test build.
 //! A process its test runner marked never gets the dialog, declared or not,
 //! and neither does a build that runs unseen (`notices::runs_unseen`): a
-//! native dialog is a window in front of the developer's work, and an
-//! accessory app's dialog has no Dock icon to find it by.
+//! native dialog is a window in front of the developer's work, and his window
+//! manager follows it there.
 
 use std::path::{Path, PathBuf};
 

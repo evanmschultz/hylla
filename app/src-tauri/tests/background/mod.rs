@@ -667,7 +667,8 @@ pub fn app_pids(id: &str) -> Vec<u32> {
 }
 
 /// The `type` LaunchServices records for the app running as `id`:
-/// `Foreground` for a regular app, `UIElement` for an accessory one.
+/// `Foreground` for a regular app (a Dock icon), `UIElement` for an accessory
+/// one (none).
 #[cfg(target_os = "macos")]
 pub fn app_type(id: &str) -> Option<String> {
     let out = Command::new("lsappinfo")

@@ -12,18 +12,11 @@ pub fn may_activate(identifier: &str) -> bool {
     !crate::notices::runs_unseen(identifier)
 }
 
-/// Whether the build named `identifier` runs as an accessory app: no Dock
-/// icon, not in Cmd-Tab, and never made active by launching. Its windows still
-/// show, so a WebDriver run can drive them.
-#[must_use]
-pub fn runs_as_accessory(identifier: &str) -> bool {
-    !may_activate(identifier)
-}
-
 /// The bundle id this process runs under, else `compiled`, the identifier the
 /// build was compiled with. They differ when a suite wraps the compiled app in
 /// a bundle of its own id (`app.hylla.test.bg-<port>`), and the wrapper's id is
-/// the one that says whether this run is a test.
+/// the one that says whether this run is a test: read by the compiled id alone,
+/// such a launch would activate itself and show native dialogs.
 #[must_use]
 pub fn launch_identity(compiled: &str) -> String {
     #[cfg(target_os = "macos")]
@@ -37,6 +30,19 @@ pub fn launch_identity(compiled: &str) -> String {
         }
     }
     compiled.to_owned()
+}
+
+/// The log line naming the identity this launch runs under and whether it may
+/// come forward: the one account a suite has of which identity a wrapped
+/// launch took, since macOS keeps a background launch out of the front either
+/// way.
+#[must_use]
+pub fn launch_line(identifier: &str) -> String {
+    if may_activate(identifier) {
+        format!("focus: {identifier} may come forward")
+    } else {
+        format!("focus: {identifier} runs unseen")
+    }
 }
 
 /// Runs `raise` when the build named `identifier` [`may_activate`]. Returns
@@ -172,32 +178,6 @@ impl<R: tauri::Runtime> Launch for tauri::Builder<R> {
 #[must_use]
 pub fn at_launch<B: Launch>(builder: B, identifier: &str) -> B {
     builder.activate_at_launch(may_activate(identifier))
-}
-
-/// What [`before_run`] sets on a built app. A trait for the same reason as
-/// [`Window`].
-pub trait Policy {
-    /// Makes the app an accessory app from the moment its launch finishes.
-    fn run_as_accessory(&mut self);
-}
-
-impl<R: tauri::Runtime> Policy for tauri::App<R> {
-    fn run_as_accessory(&mut self) {
-        #[cfg(target_os = "macos")]
-        self.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    }
-}
-
-/// `app`, made an accessory app when the build named `identifier`
-/// [`runs_as_accessory`]. Called between `build` and `run`: the policy is then
-/// held until AppKit finishes launching and applied before its one activation
-/// call. Setup is too late; it runs after that call.
-#[must_use]
-pub fn before_run<A: Policy>(mut app: A, identifier: &str) -> A {
-    if runs_as_accessory(identifier) {
-        app.run_as_accessory();
-    }
-    app
 }
 
 #[cfg(test)]
@@ -361,9 +341,19 @@ mod tests {
         }
     }
 
+    /// The lane builds `lanes.py app` makes and the ones the Tauri suites wrap
+    /// (`background::launch`).
+    const UNSEEN: [&str; 3] = [LANE, "app.hylla.test.shared", "app.hylla.test.bg-49651"];
+
     #[test]
     fn a_test_build_is_told_not_to_activate_at_launch() {
-        assert_eq!(at_launch(Launched(None), LANE), Launched(Some(false)));
+        for unseen in UNSEEN {
+            assert_eq!(
+                at_launch(Launched(None), unseen),
+                Launched(Some(false)),
+                "{unseen}"
+            );
+        }
     }
 
     #[test]
@@ -378,34 +368,19 @@ mod tests {
         }
     }
 
-    /// A built app that records whether it was made an accessory.
-    #[derive(Debug, PartialEq)]
-    struct Built(bool);
-
-    impl Policy for Built {
-        fn run_as_accessory(&mut self) {
-            self.0 = true;
-        }
-    }
-
-    /// The lane builds `lanes.py app` makes and the ones the Tauri suites wrap
-    /// (`background::launch`).
-    const UNSEEN: [&str; 3] = [LANE, "app.hylla.test.shared", "app.hylla.test.bg-49651"];
-
     #[test]
-    fn a_test_build_runs_as_an_accessory() {
+    fn the_launch_line_names_the_identity_and_whether_it_runs_unseen() {
         for unseen in UNSEEN {
-            assert!(runs_as_accessory(unseen), "{unseen}");
-            assert_eq!(before_run(Built(false), unseen), Built(true), "{unseen}");
+            assert_eq!(launch_line(unseen), format!("focus: {unseen} runs unseen"));
         }
-    }
-
-    #[test]
-    fn the_real_app_stays_a_regular_app_unless_driven() {
         let driven = cfg!(feature = "wdio");
         for shown in SHOWN {
-            assert_eq!(runs_as_accessory(shown), driven, "{shown}");
-            assert_eq!(before_run(Built(false), shown), Built(driven), "{shown}");
+            let want = if driven {
+                "runs unseen"
+            } else {
+                "may come forward"
+            };
+            assert_eq!(launch_line(shown), format!("focus: {shown} {want}"));
         }
     }
 
@@ -624,15 +599,13 @@ mod tests {
         let own = ["src/focus.rs"];
         let builders = callers(&src, &["rs"], &["tauri::Builder::default()"], &own);
         let asked = callers(&src, &["rs"], &["focus::at_launch("], &own);
-        let policed = callers(&src, &["rs"], &["focus::before_run("], &own);
         assert!(!builders.is_empty(), "no app builder found to check");
         assert_eq!(
-            (builders.len(), builders.len()),
-            (asked.len(), policed.len()),
-            "built:\n{}\nasked at launch:\n{}\npolicy set before run:\n{}",
+            builders.len(),
+            asked.len(),
+            "built:\n{}\nasked at launch:\n{}",
             builders.join("\n"),
-            asked.join("\n"),
-            policed.join("\n")
+            asked.join("\n")
         );
     }
 
