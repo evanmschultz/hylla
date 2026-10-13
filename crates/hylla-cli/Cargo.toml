@@ -52,6 +52,9 @@ anyhow = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# `settings import-toml` records the SHA-256 of the phone link file it writes,
+# so a later run can tell what it last wrote from a file that changed since.
+sha2 = { workspace = true }
 tracing = { workspace = true }
 # `agent_routes.updated_at` is an `OffsetDateTime`; `hylla routes list` renders
 # the repo's own stamp rather than deriving a second one.

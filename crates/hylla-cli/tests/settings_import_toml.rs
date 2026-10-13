@@ -105,6 +105,43 @@ fn said(out: &Output) -> String {
     )
 }
 
+/// No line `import-toml` prints is longer than this, its data folder aside.
+const LINE_MAX: usize = 80;
+
+/// Every line of `printed` is at most [`LINE_MAX`] characters, with the
+/// test's data folder, whose length is this machine's, read as `<dir>`.
+fn assert_short_lines(root: &Root, printed: &str) {
+    let mut dirs = vec![root.data.display().to_string()];
+    if let Ok(real) = root.data.canonicalize() {
+        dirs.push(real.display().to_string());
+    }
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
+    let mut text = printed.to_owned();
+    for dir in dirs {
+        text = text.replace(&dir, "<dir>");
+    }
+    for line in text.lines() {
+        assert!(
+            line.chars().count() <= LINE_MAX,
+            "a line of {} chars: {line:?} in:\n{text}",
+            line.chars().count()
+        );
+    }
+}
+
+/// The record of what Hylla last wrote to the phone link file.
+fn record_of(proposal: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.sha256", proposal.display()))
+}
+
+/// The one-line `command` as the refusal prints it, over three short lines.
+fn printed_command(command: &str) -> String {
+    let (env, rest) = command
+        .split_once(" hylla settings set phone_link ")
+        .unwrap_or_else(|| panic!("not the set command: {command}"));
+    format!("{env} \\\n       hylla settings set phone_link \\\n       {rest}")
+}
+
 fn placed(text: &str) -> hylla_config::RetiredDeclarations {
     hylla_config::place_retired_declarations(camino::Utf8Path::new("/fixture.toml"), text)
         .expect("the fixture is TOML")
@@ -432,9 +469,11 @@ async fn one_phone_link_value_that_differs_refuses_naming_both_and_the_command()
         .to_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains(&command) && stderr.contains("remote_terminal.typing_hold_ms"),
+        stderr.contains(&printed_command(&command))
+            && stderr.contains("remote_terminal.typing_hold_ms"),
         "{stderr}"
     );
+    assert_short_lines(&root, &stderr);
     assert_eq!(snapshot(&root).await, before, "a refused import wrote");
     assert!(root.file().is_file() && !root.imported().exists());
 
@@ -466,6 +505,10 @@ async fn keep_the_files_link(root: &Root, failure: &Value, kept: &Value) -> Stri
     assert_eq!((Path::new(dir), path), (root.data.as_path(), proposal));
     let text = std::fs::read_to_string(path).expect("the proposed link");
     assert!(text.lines().count() > 10, "not laid out to read: {text}");
+    assert!(
+        record_of(Path::new(path)).is_file(),
+        "no record of what Hylla wrote"
+    );
     assert_eq!(
         &serde_json::from_str::<Value>(&text).expect("json"),
         kept,
@@ -486,6 +529,7 @@ async fn keep_the_files_link(root: &Root, failure: &Value, kept: &Value) -> Stri
     assert_eq!(&stored["phone_link"], kept);
     // Hylla's own file is gone once nothing will read it, and the report says so.
     assert!(!root.proposal().exists(), "the phone link file was left");
+    assert!(!record_of(&root.proposal()).exists(), "its record was left");
     assert_eq!(
         json_of(&out)["removed_phone_link_file"],
         json!(proposal),
@@ -610,32 +654,20 @@ async fn a_hand_changed_old_template_refuses_in_short_lines_with_a_json_file() {
     assert!(!out.status.success(), "must refuse: {}", said(&out));
     let printed = String::from_utf8_lossy(&out.stderr).into_owned();
     eprintln!("--- as printed ---\n{printed}--- end ---");
-    // A path is as long as the folder it is in; every other word is short.
-    // The command names two paths, so only its line gets the room for both.
-    let path = root.proposal().as_os_str().len();
-    for line in printed.lines() {
-        let room = if line.contains(" hylla settings set ") {
-            80 + 2 * path
-        } else {
-            120 + path
-        };
-        assert!(
-            line.chars().count() <= room,
-            "a line of {} chars:\n{printed}",
-            line.chars().count()
-        );
-    }
+    assert_short_lines(&root, &printed);
     for want in [
         "remote_terminal.typing_hold_ms\n  phone_link tuning.typing_hold_ms holds 400.\n  \
          The file says 500.\n  \
          To keep what phone_link holds, delete the typing_hold_ms line from the file.",
+        // The count, the first few, and where the rest is, each its own line.
         "remote_terminal.commands\n  \
          phone_link allows only the view and type commands.\n  \
-         The file allows 108 commands beyond view and type: pty_open, pty_close, \
-         pty_has_foreground_process, … (full list in desktop-settings.phone_link.json).\n  \
+         The file allows 108 commands beyond view and type.\n  \
+         First few: pty_open, pty_close, pty_has_foreground_process, …\n  \
+         Full list in desktop-settings.phone_link.json.\n  \
          To keep what phone_link holds, delete the commands list from the file.",
         "2. Run this:\n     HYLLA_DATA_DIR=",
-        "hylla settings set phone_link --file ",
+        " \\\n       hylla settings set phone_link \\\n       --file ",
     ] {
         assert!(printed.contains(want), "missing {want:?} in:\n{printed}");
     }
@@ -995,18 +1027,18 @@ async fn every_shipped_template_version_imports_untouched() {
     assert!(out.status.success(), "{}", said(&out));
     let printed = String::from_utf8_lossy(&out.stdout).into_owned();
     eprintln!("--- as printed ---\n{printed}--- end ---");
+    let file = root.file().display().to_string();
     assert_eq!(
-        printed.lines().next(),
-        Some(
-            format!(
-                "Every phone link value in {} is already in Hylla or was an old default. \
-                 Nothing was written to settings.db.",
-                root.file().display()
-            )
-            .as_str()
-        ),
+        printed.lines().take(4).collect::<Vec<_>>(),
+        [
+            "Imported this file:",
+            &format!("  {file}"),
+            "Every phone link value in it is already in Hylla or was an old default.",
+            "Nothing was written to settings.db.",
+        ],
         "{printed}"
     );
+    assert_short_lines(&root, &printed);
     assert!(
         printed.contains("Old default, not carried over")
             && printed.contains("remote_terminal.bind"),
@@ -1044,6 +1076,7 @@ async fn a_bind_in_the_file_refuses_naming_the_line_and_what_it_does() {
              To keep what phone_link holds, delete the bind line from the file."
         );
         assert!(printed.contains(&want), "{}: {printed}", version.commit);
+        assert_short_lines(&root, &printed);
         for never in ["enabled", "null", "listen holds"] {
             assert!(!printed.contains(never), "{never:?}: {printed}");
         }
@@ -1058,11 +1091,11 @@ async fn a_bind_in_the_file_refuses_naming_the_line_and_what_it_does() {
     }
 }
 
-/// A refused run never overwrites a phone link file that differs from what it
-/// would write: it keeps it, still gives the command that stores it, says it
-/// may not match the old file, and how to get a new one. The command stores
-/// the kept file as it is. Once that file is gone, the next refused run
-/// writes one and offers the command.
+/// A refused run never overwrites a phone link file with no record that
+/// Hylla wrote it: it keeps it, still gives the command that stores it, says
+/// it may not match the old file, and how to get a new one. The command
+/// stores the kept file as it is. Once that file is gone, the next refused
+/// run writes one and its record, and offers the command.
 #[tokio::test]
 async fn a_refused_run_keeps_a_phone_link_file_it_did_not_write() {
     let root = Root::new();
@@ -1088,20 +1121,31 @@ async fn a_refused_run_keeps_a_phone_link_file_it_did_not_write() {
         mine,
         "overwritten"
     );
+    assert!(
+        !record_of(&root.proposal()).exists(),
+        "a record of a file Hylla did not write"
+    );
     let proposal = root.proposal().to_str().expect("utf8").to_owned();
     assert_eq!(failure["error"]["phone_link_file_kept"], json!(proposal));
+    assert_eq!(
+        failure["error"]["phone_link_file_kept_because"],
+        "no_record_hylla_wrote_it"
+    );
     assert_eq!(failure["error"]["phone_link_file"], json!(proposal));
     let command = failure["error"]["phone_link_command"]
         .as_str()
         .expect("the command, for the kept file too");
+    assert_short_lines(&root, &printed);
     for want in [
-        "1. Check this phone link file. It was already there, so it was kept,\n     \
-         not overwritten. It may not match the values in desktop-settings.toml:\n     ",
+        "1. Check this phone link file. Hylla has no record of writing it.\n     \
+         It was kept, so it may not hold the values in desktop-settings.toml:\n     ",
         proposal.as_str(),
         "2. Run this:\n     HYLLA_DATA_DIR=",
-        command,
-        "To get a new phone link file made from desktop-settings.toml, delete that one and run\n\
-         this again.",
+        &printed_command(command),
+        // A blank line after step 3, then how to get a new file.
+        "\n  3. Run this import again.\n\n\
+         To get a new phone link file made from desktop-settings.toml,\n\
+         delete that file and run the import again.",
         // The kept file may not hold the old file's list, so no reason points at it.
         "The file says 401.",
     ] {
@@ -1135,53 +1179,65 @@ async fn a_refused_run_keeps_a_phone_link_file_it_did_not_write() {
     keep_the_files_link(&root, &failure, &kept).await;
 }
 
-/// A successful import deletes the phone link file only when its bytes are
-/// exactly what Hylla wrote. Any other is kept and named: one that is no
-/// phone link, a whole phone link row that differs, the same row laid out
-/// another way, and any file when the old one names no phone link value.
+/// The SHA-256 of `bytes` in lowercase hex and a newline, as the record holds it.
+fn sha256_line(bytes: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hex: String = Sha256::digest(bytes.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{hex}\n")
+}
+
+/// A successful import deletes the phone link file, and its record, only
+/// while the file is what Hylla last wrote, whatever the old file held. Any
+/// other is kept and named, saying why without blaming anyone: with no
+/// record, and with a record its bytes no longer match. The record goes.
 #[tokio::test]
 async fn a_successful_import_keeps_a_phone_link_file_hylla_did_not_write() {
-    let mut differs = shipped_link();
-    differs["tuning"]["typing_hold_ms"] = json!(401);
-    let compact = serde_json::to_string(&shipped_link()).expect("json");
-    let cases = [
+    let hyllas = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&shipped_link()).expect("json")
+    );
+    let theirs = "{\"mine\": true}\n";
+    let with_link = "[remote_terminal]\ntyping_hold_ms = 400\n";
+    let without = "[explorer]\nprotected_paths = [\"~/K\"]\n";
+    let hyllas = hyllas.as_str();
+    // (why, old file, phone link file, the bytes its record is of, deleted?)
+    let cases: [(&str, &str, &str, Option<&str>, bool); 6] = [
+        ("Hylla's file", with_link, hyllas, Some(hyllas), true),
         (
-            "no phone link",
-            "typing_hold_ms = 400",
-            "{\"mine\": true}\n".to_owned(),
+            "Hylla's file, no phone link value",
+            without,
+            theirs,
+            Some(theirs),
+            true,
         ),
+        ("no record", with_link, hyllas, None, false),
         (
-            "a row that differs",
-            "typing_hold_ms = 400",
-            format!(
-                "{}\n",
-                serde_json::to_string_pretty(&differs).expect("json")
-            ),
+            "no record, no phone link value",
+            without,
+            theirs,
+            None,
+            false,
         ),
+        ("changed since", with_link, theirs, Some(hyllas), false),
         (
-            "the same row, laid out another way",
-            "typing_hold_ms = 400",
-            compact.clone(),
-        ),
-        (
-            "Hylla's bytes, but no phone link value in the old file",
-            "",
-            format!(
-                "{}\n",
-                serde_json::to_string_pretty(&shipped_link()).expect("json")
-            ),
+            "changed since, no phone link value",
+            without,
+            hyllas,
+            Some(theirs),
+            false,
         ),
     ];
-    for (why, line, mine) in cases {
+    for (why, old, mine, recorded, deleted) in cases {
         let root = Root::new();
         app_settings_db(&root, None).await;
-        let text = if line.is_empty() {
-            "[explorer]\nprotected_paths = [\"~/K\"]\n".to_owned()
-        } else {
-            format!("[remote_terminal]\n{line}\n")
-        };
-        std::fs::write(root.file(), text).expect("write");
-        std::fs::write(root.proposal(), &mine).expect("write");
+        std::fs::write(root.file(), old).expect("write");
+        std::fs::write(root.proposal(), mine).expect("write");
+        if let Some(recorded) = recorded {
+            std::fs::write(record_of(&root.proposal()), sha256_line(recorded)).expect("record");
+        }
         let out = hylla(&root.data)
             .args(["settings", "import-toml"])
             .arg(root.file())
@@ -1189,11 +1245,31 @@ async fn a_successful_import_keeps_a_phone_link_file_hylla_did_not_write() {
             .expect("run");
         assert!(out.status.success(), "{why}: {}", said(&out));
         let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+        eprintln!("--- {why}, as printed ---\n{printed}--- end ---");
+        assert_short_lines(&root, &printed);
         let proposal = root.proposal().to_str().expect("utf8").to_owned();
         assert!(
+            !record_of(&root.proposal()).exists(),
+            "{why}: the record was left"
+        );
+        if deleted {
+            assert!(
+                printed.contains(&format!(
+                    "\nDeleted the phone link file Hylla wrote, and its record:\n  {proposal}"
+                )) && !printed.contains("Kept"),
+                "{why}: {printed}"
+            );
+            assert!(!root.proposal().exists(), "{why}");
+            continue;
+        }
+        let because = if recorded.is_some() {
+            "It changed since Hylla wrote it."
+        } else {
+            "Hylla has no record of writing it."
+        };
+        assert!(
             printed.contains(&format!(
-                "\nKept {proposal}.\nIt is not exactly what Hylla wrote, so it may be yours. \
-                 Nothing reads it."
+                "\nKept this phone link file. {because}\nNothing reads it now:\n  {proposal}"
             )) && !printed.contains("Deleted"),
             "{why}: {printed}"
         );
@@ -1203,26 +1279,112 @@ async fn a_successful_import_keeps_a_phone_link_file_hylla_did_not_write() {
             "{why}"
         );
     }
+}
 
-    // The control: the bytes a refused run writes for the link in use go.
+/// The route a person takes instead of running the command: a refused run
+/// writes the phone link file and its record; they delete the command list
+/// from the old file and import again; the import goes through and deletes
+/// both, though the link in use would not make those bytes.
+#[tokio::test]
+async fn deleting_the_refused_list_from_the_old_file_imports_and_deletes_both_files() {
     let root = Root::new();
     app_settings_db(&root, None).await;
-    std::fs::write(root.file(), "[remote_terminal]\ntyping_hold_ms = 400\n").expect("write");
-    let hyllas = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&shipped_link()).expect("json")
-    );
-    std::fs::write(root.proposal(), hyllas).expect("write");
-    let out = root.import(&root.file());
-    assert!(out.status.success(), "{}", said(&out));
-    let report = json_of(&out);
+    let refused = OLD_TEMPLATE.replace("\"git_push\", ", "");
+    std::fs::write(root.file(), &refused).expect("write");
+    let failure = json_of(&root.import(&root.file()));
+    let keys: Vec<&Value> = failure["error"]["offenders"]
+        .as_array()
+        .expect("offenders")
+        .iter()
+        .map(|o| &o["keys"])
+        .collect();
+    assert_eq!(keys, [&json!(["remote_terminal.commands"])], "{failure}");
+    let written = std::fs::read_to_string(root.proposal()).expect("the phone link file");
     assert_eq!(
-        report["removed_phone_link_file"],
-        json!(root.proposal().to_str().expect("utf8")),
-        "{report}"
+        std::fs::read_to_string(record_of(&root.proposal())).expect("its record"),
+        sha256_line(&written)
     );
-    assert!(report.get("kept_phone_link_file").is_none(), "{report}");
-    assert!(!root.proposal().exists());
+    let link = |rows: Vec<(String, Value)>| rows.into_iter().find(|(k, _)| k == "phone_link");
+    let link_before = link(root.rows().await);
+
+    let start = refused.find("\ncommands = [").expect("the command list");
+    let end = start + refused[start..].find("\n]\n").expect("its end") + 2;
+    let without = format!("{}{}", &refused[..start], &refused[end..]);
+    assert!(!without.contains("\ncommands = ") && without.len() < refused.len());
+    std::fs::write(root.file(), &without).expect("delete the list");
+
+    let out = hylla(&root.data)
+        .args(["settings", "import-toml"])
+        .arg(root.file())
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "{}", said(&out));
+    let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+    eprintln!("--- as printed ---\n{printed}--- end ---");
+    assert_short_lines(&root, &printed);
+    assert!(
+        printed.contains("\nDeleted the phone link file Hylla wrote, and its record:\n"),
+        "{printed}"
+    );
+    assert!(!root.proposal().exists(), "the phone link file was left");
+    assert!(!record_of(&root.proposal()).exists(), "its record was left");
+    assert_eq!(
+        link(root.rows().await),
+        link_before,
+        "the import wrote the link"
+    );
+}
+
+/// A refused run never overwrites a phone link file that changed since Hylla
+/// wrote it: it keeps it and says so plainly, with the command still naming
+/// it; the record is left as it was, so the next run says the same.
+#[tokio::test]
+async fn a_refused_run_keeps_a_phone_link_file_that_changed_since_hylla_wrote_it() {
+    let root = Root::new();
+    app_settings_db(&root, None).await;
+    std::fs::write(root.file(), "[remote_terminal]\ntyping_hold_ms = 401\n").expect("write");
+    let first = json_of(&root.import(&root.file()));
+    assert!(
+        first["error"].get("phone_link_file_kept").is_none(),
+        "{first}"
+    );
+    let record = std::fs::read_to_string(record_of(&root.proposal())).expect("the record");
+    let edited = std::fs::read_to_string(root.proposal())
+        .expect("written")
+        .replace("401", "402");
+    std::fs::write(root.proposal(), &edited).expect("edit");
+
+    for _ in 0..2 {
+        let out = hylla(&root.data)
+            .args(["settings", "import-toml"])
+            .arg(root.file())
+            .output()
+            .expect("run");
+        assert!(!out.status.success(), "{}", said(&out));
+        let printed = String::from_utf8_lossy(&out.stderr).into_owned();
+        eprintln!("--- as printed ---\n{printed}--- end ---");
+        assert_short_lines(&root, &printed);
+        assert!(
+            printed.contains(
+                "1. Check this phone link file. It changed since Hylla wrote it.\n     \
+                 It was kept, so it may not hold the values in desktop-settings.toml:"
+            ) && printed.contains("delete that file and run the import again."),
+            "{printed}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.proposal()).expect("kept"),
+            edited
+        );
+        assert_eq!(
+            std::fs::read_to_string(record_of(&root.proposal())).expect("record"),
+            record
+        );
+    }
+    let failure = json_of(&root.import(&root.file()));
+    assert_eq!(
+        failure["error"]["phone_link_file_kept_because"], "changed_since_hylla_wrote_it",
+        "{failure}"
+    );
 }
 
 /// `--help` names both apps' folders, so the right one is changed.
@@ -1239,7 +1401,16 @@ fn help_names_the_command_for_hylla_and_for_hylla_dev() {
         "HYLLA_DATA_DIR=\"$HOME/Library/Application Support/io.hylla.app\"",
         "HYLLA_DATA_DIR=\"$HOME/Library/Application Support/io.hylla.app-dev\"",
         "desktop-settings.toml.imported",
+        "A phone link file that changed since Hylla wrote it is kept",
     ] {
-        assert!(text.contains(want), "{want:?} missing from:\n{text}");
+        assert!(
+            text.replace("\n     ", " ").contains(want),
+            "{want:?} missing from:\n{text}"
+        );
     }
+    let ours = text
+        .split_once("Which app this changes:")
+        .expect("the import's own help")
+        .1;
+    assert_short_lines(&root, ours);
 }

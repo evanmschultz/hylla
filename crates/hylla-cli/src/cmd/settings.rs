@@ -170,14 +170,17 @@ pub enum SettingsReport {
         /// Each `[remote_terminal]` key still holding the old shipped
         /// template's value, which nobody chose, so `phone_link` kept its own.
         old_default_not_carried: Vec<String>,
-        /// The phone link file an earlier refused run wrote, deleted now that
-        /// nothing will read it.
+        /// The phone link file Hylla last wrote, deleted with its record now
+        /// that nothing will read it.
         #[serde(skip_serializing_if = "Option::is_none")]
         removed_phone_link_file: Option<String>,
-        /// A phone link file beside the old one that is not exactly what an
-        /// earlier refused run wrote, kept because it may be the person's.
+        /// A phone link file beside the old one that is not what Hylla last
+        /// wrote, kept because it may hold a change made since.
         #[serde(skip_serializing_if = "Option::is_none")]
         kept_phone_link_file: Option<String>,
+        /// Why [`Self::Imported::kept_phone_link_file`] was kept.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kept_phone_link_file_because: Option<import::KeptBecause>,
     },
     /// `set phone_link`: the row as stored, and what changed, one line per
     /// group of fields, so a success is short.
@@ -271,26 +274,28 @@ impl SettingsReport {
                 old_default_not_carried,
                 removed_phone_link_file,
                 kept_phone_link_file,
+                kept_phone_link_file_because,
             } => {
                 let nothing = "Nothing was written to settings.db.";
-                let mut out = match (
+                let mut out = format!("Imported this file:\n  {file}\n");
+                out.push_str(&match (
                     rows.is_empty(),
                     already_in_phone_link.is_empty(),
                     old_default_not_carried.is_empty(),
                 ) {
-                    (false, ..) => format!("Moved into settings.db from {file}:"),
-                    (true, true, true) => format!("{file} holds no settings. {nothing}"),
+                    (false, ..) => "Moved into settings.db:".to_owned(),
+                    (true, true, true) => format!("It holds no settings.\n{nothing}"),
                     (true, false, true) => {
-                        format!("Every phone link value in {file} is already in Hylla. {nothing}")
+                        format!("Every phone link value in it is already in Hylla.\n{nothing}")
                     }
                     (true, true, false) => {
-                        format!("Every phone link value in {file} was an old default. {nothing}")
+                        format!("Every phone link value in it was an old default.\n{nothing}")
                     }
                     (true, false, false) => format!(
-                        "Every phone link value in {file} is already in Hylla or was an old \
-                         default. {nothing}"
+                        "Every phone link value in it is already in Hylla or was an old \
+                         default.\n{nothing}"
                     ),
-                };
+                });
                 for row in rows {
                     for key in &row.keys {
                         out.push_str(&format!("\n  {key} -> {}", row.row));
@@ -315,23 +320,26 @@ impl SettingsReport {
                         }
                     }
                 }
-                out.push_str(&format!("\n\nThe old file is now {renamed_to}"));
+                out.push_str(&format!("\n\nThe old file is now:\n  {renamed_to}"));
                 if let Some(removed) = removed_phone_link_file {
                     out.push_str(&format!(
-                        "\nDeleted {removed}, which an earlier refused run wrote."
+                        "\nDeleted the phone link file Hylla wrote, and its record:\n  {removed}"
                     ));
                 }
                 if let Some(kept) = kept_phone_link_file {
+                    let why = kept_phone_link_file_because
+                        .map_or("It is not what Hylla last wrote.", |why| why.sentence());
                     out.push_str(&format!(
-                        "\nKept {kept}.\
-                         \nIt is not exactly what Hylla wrote, so it may be yours. Nothing reads it."
+                        "\nKept this phone link file. {why}\
+                         \nNothing reads it now:\n  {kept}"
                     ));
                 }
                 out
             }
-            Self::AlreadyImported { file, imported } => {
-                format!("{file} was already imported. The old file is {imported}. Nothing to do.")
-            }
+            Self::AlreadyImported { file, imported } => format!(
+                "This file was already imported. Nothing to do:\n  {file}\
+                 \nThe old file is now:\n  {imported}"
+            ),
         }
     }
 }
@@ -1170,7 +1178,7 @@ fn phone_link_changes(
         (false, _) => "off".to_owned(),
     };
     let commands =
-        |link: &PhoneLink| import::commands_allowed(link.commands.iter().map(String::as_str), None);
+        |link: &PhoneLink| import::commands_allowed(link.commands.iter().map(String::as_str));
     let was = |now: String, then: Option<String>| match then {
         Some(then) => format!("{now} (was {then})"),
         None => now,
@@ -1426,41 +1434,44 @@ mod tests {
                 old_default_not_carried: old.iter().map(|k| (*k).to_owned()).collect(),
                 removed_phone_link_file: None,
                 kept_phone_link_file: None,
+                kept_phone_link_file_because: None,
             }
             .human()
         };
-        let first = |text: String| text.lines().next().expect("a line").to_owned();
+        // The file's path on its own line, then what became of its values.
+        let first = |text: String| {
+            let lines: Vec<&str> = text.lines().take(3).collect();
+            assert_eq!(
+                lines[..2],
+                ["Imported this file:", "  /d/desktop-settings.toml"]
+            );
+            lines[2].to_owned()
+        };
         let (a, o) = (
             &["remote_terminal.origins"][..],
             &["remote_terminal.bind"][..],
         );
-        let every = "Every phone link value in /d/desktop-settings.toml";
-        let nothing = "Nothing was written to settings.db.";
+        let every = "Every phone link value in it";
         assert_eq!(
             first(report(vec![], a, o)),
-            format!("{every} is already in Hylla or was an old default. {nothing}")
+            format!("{every} is already in Hylla or was an old default.")
         );
         assert_eq!(
             first(report(vec![], a, &[])),
-            format!("{every} is already in Hylla. {nothing}")
+            format!("{every} is already in Hylla.")
         );
         assert_eq!(
             first(report(vec![], &[], o)),
-            format!("{every} was an old default. {nothing}")
+            format!("{every} was an old default.")
         );
-        assert_eq!(
-            first(report(vec![], &[], &[])),
-            format!("/d/desktop-settings.toml holds no settings. {nothing}")
-        );
+        assert_eq!(first(report(vec![], &[], &[])), "It holds no settings.");
+        assert!(report(vec![], a, o).contains("\nNothing was written to settings.db.\n"));
         let row = import::ImportedRow {
             row: "explorer".into(),
             keys: vec!["explorer.protected_paths".into()],
             stored: json!({}),
         };
-        assert_eq!(
-            first(report(vec![row], a, o)),
-            "Moved into settings.db from /d/desktop-settings.toml:"
-        );
+        assert_eq!(first(report(vec![row], a, o)), "Moved into settings.db:");
     }
 
     /// The last shipped template's command list counts only what it allows
