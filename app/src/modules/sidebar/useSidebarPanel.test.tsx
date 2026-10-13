@@ -5,7 +5,11 @@ import {
   clearLayoutRowIpc,
   layoutRowIpc,
 } from "@/modules/workbench/layoutIpc.test-support";
-import { flushWorkbench, initWorkbench } from "@/modules/workbench/store";
+import {
+  flushWorkbench,
+  initWorkbench,
+  SAVE_QUIET_MS,
+} from "@/modules/workbench/store";
 import { act, renderHook } from "@testing-library/react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -122,6 +126,31 @@ describe("a sidebar keeps the view the person chose", () => {
     act(() => second.secondary().toggle());
     expect(second.secondary().activeView).toBe("board");
     second.unmount();
+    await initWorkbench({ persist: false });
+  });
+});
+
+// Found by the entropy pass on the real app (DL-576): a narrow first window
+// starts the second sidebar folded with a view still chosen in it; unfolding
+// it changed nothing in the layout, so nothing was saved, and the relaunch
+// started it folded again.
+describe("a sidebar a narrow window started folded, unfolded by the person", () => {
+  it("is saved open, so a relaunch shows it open", async () => {
+    const ipc = layoutRowIpc();
+    await initWorkbench({ persist: true, client: ipc.client });
+    const explorer = { current: null };
+    const hook = renderHook(() => useSidebarLayout(PANELS, explorer));
+    const secondary = () => hook.result.current.groups.secondary;
+    expect(secondary().activeView).toBe("board");
+    // Drawn folded by the window, the view still chosen in it.
+    secondary().panelRef.current = fakePanel(true);
+    expect(ipc.sets).toEqual([]);
+    act(() => secondary().toggle());
+    // Written by the press itself, after the store's quiet period: no flush,
+    // which writes whatever the store holds.
+    await new Promise((r) => setTimeout(r, SAVE_QUIET_MS + 200));
+    expect(ipc.sets.map((s) => s.active.secondary)).toEqual(["board"]);
+    hook.unmount();
     await initWorkbench({ persist: false });
   });
 });

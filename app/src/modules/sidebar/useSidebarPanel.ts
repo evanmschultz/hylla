@@ -246,6 +246,11 @@ export function useSidebarLayout<Ctx>(
         expand(group);
         if (layout.active[group] === null) {
           setActive(group, unfoldTo(layout, group));
+        } else {
+          // Shown folded only because a narrow window started it so: the
+          // layout did not change, but the person has now chosen it open, so
+          // it is saved, and a relaunch shows it open (DL-576).
+          saveSidebar(layout);
         }
         return;
       }

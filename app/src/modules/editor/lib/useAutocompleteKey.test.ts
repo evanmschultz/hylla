@@ -12,11 +12,9 @@ import { useAutocompleteKey } from "./useAutocompleteKey";
 // shipped build the key is never read. These cover the kept code as it runs
 // once a build turns the chat back on. Everything else here is real: the
 // keyring, the settings store and its key-change event; only the desktop's
-// `secrets_*` commands are answered, through Tauri's own IPC mock.
-vi.mock("@/modules/ai/lib/availability", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/modules/ai/lib/availability")>()),
-  AI_CHAT_ON_THIS_BUILD: true,
-}));
+// `secrets_*` commands are answered, through Tauri's own IPC mock. The switch
+// is declared as a build declares it, before any import reads it.
+vi.hoisted(() => vi.stubEnv("VITE_HYLLA_AI_CHAT", "on"));
 
 /** Every keychain account read, in order. */
 let reads: string[];

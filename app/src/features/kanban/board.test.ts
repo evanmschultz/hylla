@@ -1,6 +1,12 @@
-import type { WorkflowEvent, WorkflowEventName } from "@/lib/hylla/types";
+import type {
+  KanbanBoard,
+  KanbanColumn,
+  KanbanFreeCard,
+  WorkflowEvent,
+  WorkflowEventName,
+} from "@/lib/hylla/types";
 import { describe, expect, it } from "vitest";
-import { columnLabel, deriveRuns } from "./board";
+import { columnLabel, deriveRuns, layoutBoard } from "./board";
 
 describe("columnLabel", () => {
   const columns = [
@@ -25,6 +31,54 @@ describe("columnLabel", () => {
     // The shipped ids get no words here: only the declaration gives them.
     expect(columnLabel([], "waiting_on_human")).toBe("Waiting on human");
     expect(columnLabel([], "___")).toBe("___");
+  });
+});
+
+describe("layoutBoard", () => {
+  const card = (id: string, column: string): KanbanFreeCard => ({
+    id,
+    title: id,
+    column,
+    branch: null,
+    body: "",
+    version: `${id}-v`,
+    author: "orchestrator",
+    created_seq: 1,
+    topped_seq: 1,
+    updated_seq: 1,
+    comments: [],
+    questions: [],
+    outcomes: [],
+  });
+  const board = (columns: KanbanColumn[]): KanbanBoard => ({
+    columns,
+    runs: [],
+    cards: [],
+    free_cards: [card("x", "later"), card("y", "now")],
+  });
+
+  it("shows columns by their declared position, whatever order they came in", () => {
+    const laid = layoutBoard(
+      board([
+        { name: "later", position: 1 },
+        { name: "now", position: 0 },
+      ]),
+      null,
+    );
+    expect(laid.columns.map((c) => c.name)).toEqual(["now", "later"]);
+  });
+
+  it("leaves a hidden column out, and never refuses its cards as undeclared", () => {
+    const laid = layoutBoard(
+      board([
+        { name: "now", position: 0 },
+        { name: "later", position: 1, hidden: true },
+      ]),
+      null,
+    );
+    expect(laid.columns.map((c) => c.name)).toEqual(["now"]);
+    expect(laid.undeclared).toEqual([]);
+    expect(laid.hidden).toEqual([{ name: "later", label: "Later", count: 1 }]);
   });
 });
 

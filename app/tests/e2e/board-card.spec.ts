@@ -1,22 +1,56 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { ORCH, ownCard } from "./board-own-card";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { workWrite } from "./work-writes";
 
 /**
  * A board card — tied to no run — answered from the kanban board against the
  * LIVE devserver (HYLLA.md §9). The phone app renders this same screen, so
  * every viewport project runs it.
  *
- * SEED CONTRACT — the devserver's `--seed-board fixtures/e2e-seed-board.json`
- * writes one card per viewport project, keyed `e2e-board-<project>`, each with
- * a question and a follow-up to it. A question takes one answer, so each
- * project answers ITS OWN card and no two projects race for one question.
+ * Each test makes its own card, with a question and a follow-up to it: a
+ * question takes one answer, so a card answered once cannot be answered by a
+ * repeat or a retry.
  */
 
 const KANBAN_URL = "/kanban.html";
 const FIRST = "Which name should the next release use?";
 const FOLLOW = "Should the name also appear in the window title?";
+
+/**
+ * A card waiting on the person with two open questions: FIRST, then FOLLOW as
+ * a follow-up to it. A card arriving in Waiting on you asks about itself, so
+ * that question is answered first, leaving these two the open ones.
+ */
+async function mint(page: Page, info: TestInfo): Promise<string> {
+  const card = ownCard(info, "board", {
+    column: "waiting_on_human",
+    title: "Release name",
+    body: "The next build needs a name.\nIt shows in the About box and the release notes.",
+  });
+  const itself = (await readCard(page, card.id)).questions;
+  expect(itself, "the card asks about itself on arrival").toHaveLength(1);
+  workWrite("hylla_question_answer", {
+    question_id: itself[0].id,
+    author: "e2e-developer",
+    body: "Asked below.",
+  });
+  const first = workWrite("hylla_question_ask", {
+    card_id: card.key,
+    author: ORCH,
+    title: FIRST,
+    body: `${FIRST}\nTwo options were short-listed: Fjord and Lagom.\nFjord matches the icon; Lagom matches the library.`,
+  }) as { node_id: string };
+  workWrite("hylla_question_answer", {
+    question_id: first.node_id,
+    author: ORCH,
+    body: FOLLOW,
+    follow_up: { title: FOLLOW },
+  });
+  return card.id;
+}
 
 interface Question {
   id: string;
@@ -33,18 +67,13 @@ interface FreeCard {
   questions: Question[];
 }
 
-/** This project's seeded card, read from the devserver — the oracle the DOM is held to. */
-async function seededCard(page: Page, project: string): Promise<FreeCard> {
+/** The card as the devserver reads it — the oracle the DOM is held to. */
+async function readCard(page: Page, id: string): Promise<FreeCard> {
   const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
   expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
   const board = (await res.json()) as { free_cards: FreeCard[] };
-  const card = board.free_cards.find((c) =>
-    c.id.endsWith(`/e2e-board-${project}`),
-  );
-  if (card === undefined)
-    throw new Error(
-      `no board card seeded for ${project}; the devserver runs without --seed-board`,
-    );
+  const card = board.free_cards.find((c) => c.id === id);
+  if (card === undefined) throw new Error(`card ${id} is not on the board`);
   return card;
 }
 
@@ -54,10 +83,14 @@ test.describe("board card (live devserver)", () => {
   }, testInfo) => {
     const project = testInfo.project.name;
     const errors = collectBrowserErrors(page);
-    const card = await seededCard(page, project);
-    const [first, follow] = card.questions;
-    expect(follow.caused_by, "the seed links the follow-up").toBe(first.id);
-    expect(first.answers, "a fresh seed holds no answer").toEqual([]);
+    const id = await mint(page, testInfo);
+    const card = await readCard(page, id);
+    const first = card.questions.find((q) => q.title === FIRST);
+    const follow = card.questions.find((q) => q.title === FOLLOW);
+    if (first === undefined || follow === undefined)
+      throw new Error(`a question and its follow-up: ${JSON.stringify(card)}`);
+    expect(follow.caused_by, "the follow-up links back").toBe(first.id);
+    expect(first.answers, "a fresh question holds no answer").toEqual([]);
 
     await page.goto(KANBAN_URL);
     const button = page.locator(
@@ -161,11 +194,13 @@ test.describe("board card (live devserver)", () => {
     ).toBeVisible();
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
 
-    const after = await seededCard(page, project);
-    expect(after.questions[0].answers).toEqual([
+    const after = await readCard(page, id);
+    const answersTo = (id: string) =>
+      after.questions.find((q) => q.id === id)?.answers;
+    expect(answersTo(first.id)).toEqual([
       expect.objectContaining({ author: "developer", body: "Fjord" }),
     ]);
-    expect(after.questions[1].answers).toEqual([]);
+    expect(answersTo(follow.id)).toEqual([]);
 
     await page.screenshot({
       path: testInfo.outputPath(`board-card-answered-${project}.png`),
@@ -183,7 +218,7 @@ test.describe("board card (live devserver)", () => {
   test("a refused answer shows the server's reason and keeps the text", async ({
     page,
   }, testInfo) => {
-    const card = await seededCard(page, testInfo.project.name);
+    const card = await readCard(page, await mint(page, testInfo));
     await page.goto(KANBAN_URL);
     const button = page.locator(`[data-board-card-id="${card.id}"]`);
     await expect(button).toBeVisible({ timeout: 30_000 });

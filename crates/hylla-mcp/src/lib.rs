@@ -14,6 +14,7 @@
 pub mod authority;
 pub mod authority_gate;
 pub mod board_channel;
+pub mod board_columns;
 pub mod error;
 pub mod filter;
 pub mod notify;
@@ -1460,6 +1461,11 @@ impl rmcp::ServerHandler for HyllaServer {
         let Some(channel) = &self.board_channel else {
             return info(capabilities);
         };
+        // The channel's watcher says when the person's columns change, so
+        // the tool list that names them is read again (DL-574 item 5).
+        if let Some(tools) = capabilities.tools.as_mut() {
+            tools.list_changed = Some(true);
+        }
         capabilities.experimental = Some(std::collections::BTreeMap::from([(
             board_channel::CHANNEL_CAPABILITY.to_owned(),
             rmcp::model::JsonObject::new(),
@@ -1572,6 +1578,16 @@ impl rmcp::ServerHandler for HyllaServer {
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
         let mut tools = self.visible_router_tools();
         self.advertise_board_search_modes(&mut tools).await;
+        // With no settings.db there are no declared columns to say.
+        if let Some(settings) = &self.settings {
+            let columns = hylla_work::board_columns(settings).await.map_err(|e| {
+                rmcp::ErrorData::internal_error(
+                    format!("could not read the board's columns for the tool list: {e}"),
+                    None,
+                )
+            })?;
+            board_columns::advertise(&mut tools, columns.list());
+        }
         Ok(rmcp::model::ListToolsResult {
             tools,
             next_cursor: None,

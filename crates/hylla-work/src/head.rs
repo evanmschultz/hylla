@@ -214,30 +214,34 @@ impl WorkHead {
         Ok(step.then_some(card.body))
     }
 
-    /// The write that put card `id` on top: its creation (`created`), or the
-    /// latest escalation on it.
+    /// The latest write to card `id` or to its thread: an edit, a move, a
+    /// pin, a comment, a question, an answer or an outcome (DL-616 item 1).
+    /// Files attached later do not count, as the board's own `updated_seq`
+    /// does not count them. `created` is the card's first write.
     ///
     /// # Errors
     /// A thread row missing or malformed.
-    pub fn topped_at(&self, id: &NodeId, created: Snapshot) -> Result<Snapshot, WorkError> {
-        let mut topped = created;
+    pub fn active_at(&self, id: &NodeId, created: Snapshot) -> Result<Snapshot, WorkError> {
+        let mut active = created.max(self.version(id)?.window.version_start);
         for from in self.sources_into(id, WorkEdgeKind::On) {
-            let read = self.version(&from)?;
-            if read.node.escalated {
-                topped = topped.max(read.window.version_start);
+            active = active.max(self.version(&from)?.window.version_start);
+            for answer in self.sources_into(&from, WorkEdgeKind::Answers) {
+                active = active.max(self.version(&answer)?.window.version_start);
             }
         }
-        Ok(topped)
+        Ok(active)
     }
 
     /// "Your order" (DL-574 item 2) for every column, and the archived cards
     /// newest-archived first.
     ///
-    /// In each column, pinned cards come first; then cards that arrived since
-    /// the person last put the column in order, newest on top (DL-452 item
-    /// 1), an escalation counting as an arrival; then the cards in the order
-    /// the person put them. Pinned cards keep that same order among
-    /// themselves. `created` holds each card's first version.
+    /// The board follows activity (DL-616 item 1, DL-619 items 2-3). In each
+    /// column, pinned cards come first, the latest activity first among them;
+    /// then every card with activity since the person last put the column in
+    /// order, the latest first: a new card, a comment, an answer or any other
+    /// change brings a card back to the top, however it was placed; then the
+    /// cards in the order the person put them. `created` holds each card's
+    /// first version.
     ///
     /// # Errors
     /// A card with no first version in `created`, or a malformed row.
@@ -266,36 +270,42 @@ impl WorkHead {
                 id: id.clone(),
                 reason: "card at HEAD has no first version".to_owned(),
             })?;
-            let topped = self.topped_at(&id, first.window.version_start)?;
+            let active = self.active_at(&id, first.window.version_start)?;
             members
                 .entry(column)
                 .or_default()
-                .push((id, read.node.pinned, topped));
+                .push((id, read.node.pinned, active));
         }
+        let latest_first = |a: &&(NodeId, bool, Snapshot), b: &&(NodeId, bool, Snapshot)| {
+            b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0))
+        };
         let mut columns = BTreeMap::new();
         for (column, cards) in members {
             let (list, placed_at) = lists
                 .get(&column)
                 .map_or((&[][..], None), |(list, at)| (list.as_slice(), Some(*at)));
-            // A card listed and not escalated since keeps the place it was put.
-            let kept = |id: &NodeId, topped: Snapshot| {
-                list.contains(id) && placed_at.is_some_and(|at| topped <= at)
+            // A placed card keeps its place only until its next activity: the
+            // write that placed it is its latest until something else lands.
+            let kept = |id: &NodeId, active: Snapshot| {
+                list.contains(id) && placed_at.is_some_and(|at| active <= at)
             };
+            let mut pinned: Vec<&(NodeId, bool, Snapshot)> =
+                cards.iter().filter(|(_, pin, _)| *pin).collect();
+            pinned.sort_by(latest_first);
             let mut arrived: Vec<&(NodeId, bool, Snapshot)> = cards
                 .iter()
-                .filter(|(id, _, topped)| !kept(id, *topped))
+                .filter(|(id, pin, active)| !*pin && !kept(id, *active))
                 .collect();
-            arrived.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+            arrived.sort_by(latest_first);
             let placed = list.iter().filter_map(|id| {
                 cards
                     .iter()
-                    .find(|(card, _, topped)| card == id && kept(card, *topped))
+                    .find(|(card, pin, active)| card == id && !*pin && kept(card, *active))
             });
-            let yours: Vec<&(NodeId, bool, Snapshot)> = arrived.into_iter().chain(placed).collect();
-            let order = yours
-                .iter()
-                .filter(|(_, pinned, _)| *pinned)
-                .chain(yours.iter().filter(|(_, pinned, _)| !*pinned))
+            let order = pinned
+                .into_iter()
+                .chain(arrived)
+                .chain(placed)
                 .map(|(id, _, _)| id.clone())
                 .collect();
             columns.insert(column, order);

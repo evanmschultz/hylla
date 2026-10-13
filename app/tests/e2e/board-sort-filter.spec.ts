@@ -25,11 +25,32 @@ interface Card {
   topped_seq: number;
   updated_seq: number;
   attachments?: unknown[];
+  pinned?: boolean;
+  position?: number | null;
 }
 
+/** Pinned cards first in every sort, the latest change first among them. */
+const pinnedFirst =
+  (rest: (a: Card, b: Card) => number) =>
+  (a: Card, b: Card): number => {
+    const pa = a.pinned === true;
+    const pb = b.pinned === true;
+    if (pa !== pb) return pa ? -1 : 1;
+    return pa ? b.updated_seq - a.updated_seq : rest(a, b);
+  };
+
 /** "Newest first": the card put on top last, then the newer. */
-const newest = (a: Card, b: Card): number =>
-  b.topped_seq - a.topped_seq || b.created_seq - a.created_seq;
+const newest = pinnedFirst(
+  (a: Card, b: Card): number =>
+    b.topped_seq - a.topped_seq || b.created_seq - a.created_seq,
+);
+
+/** "Your order": each card's place in its column as the desktop keeps it. */
+const yours = pinnedFirst(
+  (a: Card, b: Card): number =>
+    (a.position ?? Number.MAX_SAFE_INTEGER) -
+      (b.position ?? Number.MAX_SAFE_INTEGER) || b.updated_seq - a.updated_seq,
+);
 
 async function readBoard(page: Page): Promise<Card[]> {
   const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
@@ -53,24 +74,31 @@ async function shownByColumn(page: Page): Promise<Map<string, string[]>> {
   return out;
 }
 
-/** Every column holds its cards in `cmp` order, by the board read's fields. */
+/**
+ * Every column holds its cards in `cmp` order, by the board read's fields.
+ * The board is shared with specs that comment on their cards while this one
+ * runs, and activity moves a card (DL-619 item 2), so the screen and the read
+ * are compared until both are taken at one board.
+ */
 async function expectOrder(
   page: Page,
   cmp: (a: Card, b: Card) => number,
   label: string,
 ): Promise<void> {
-  const shown = await shownByColumn(page);
-  const byId = new Map((await readBoard(page)).map((c) => [c.id, c]));
-  let compared = 0;
-  for (const [column, ids] of shown) {
-    const known = ids.flatMap((id) => byId.get(id) ?? []);
-    expect(
-      known.map((c) => c.id),
-      `${label}: ${column}`,
-    ).toEqual([...known].sort(cmp).map((c) => c.id));
-    compared += known.length;
-  }
-  expect(compared, `${label}: cards compared`).toBeGreaterThan(1);
+  await expect(async () => {
+    const shown = await shownByColumn(page);
+    const byId = new Map((await readBoard(page)).map((c) => [c.id, c]));
+    let compared = 0;
+    for (const [column, ids] of shown) {
+      const known = ids.flatMap((id) => byId.get(id) ?? []);
+      expect(
+        known.map((c) => c.id),
+        `${label}: ${column}`,
+      ).toEqual([...known].sort(cmp).map((c) => c.id));
+      compared += known.length;
+    }
+    expect(compared, `${label}: cards compared`).toBeGreaterThan(1);
+  }).toPass({ timeout: 20_000 });
 }
 
 /**
@@ -111,28 +139,36 @@ test.describe("board sort and filter (live devserver)", () => {
     await expect(page.getByTestId("kanban-sort")).toBeHidden();
     await openOptions(page);
 
-    // Default: newest first, said as what the control does.
+    // Default: the board's own order, said as what the control does.
     await expect(page.getByTestId("kanban-sort")).toHaveText(
-      "Sort: Newest first",
+      "Sort: Your order",
     );
     await expect(
       page.getByRole("combobox", { name: "Sort:", exact: true }),
     ).toBeVisible();
-    await expectOrder(page, newest, "newest");
+    await expectOrder(page, yours, "your order");
     await page.screenshot({
-      path: testInfo.outputPath(`board-sort-newest-${project}.png`),
+      path: testInfo.outputPath(`board-sort-yours-${project}.png`),
     });
 
+    await pickSort(page, "Newest first");
+    await expectOrder(page, newest, "newest");
     await pickSort(page, "Oldest first");
-    await expectOrder(page, (a, b) => a.created_seq - b.created_seq, "oldest");
+    await expectOrder(
+      page,
+      pinnedFirst((a, b) => a.created_seq - b.created_seq),
+      "oldest",
+    );
     await pickSort(page, "Title A–Z");
     await expectOrder(
       page,
-      (a, b) =>
-        a.title.localeCompare(b.title, undefined, {
-          sensitivity: "base",
-          numeric: true,
-        }) || newest(a, b),
+      pinnedFirst(
+        (a, b) =>
+          a.title.localeCompare(b.title, undefined, {
+            sensitivity: "base",
+            numeric: true,
+          }) || newest(a, b),
+      ),
       "title",
     );
     await pickSort(page, "Newest first");

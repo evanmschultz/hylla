@@ -1,29 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
 
-const written = vi.hoisted(() => [] as [string, unknown][]);
-const stores = vi.hoisted(() => [] as string[]);
-
-vi.mock("@/lib/appStore", () => ({
-  appStore: (id: string) => {
-    stores.push(id);
-    return {
-      async set(k: string, v: unknown) {
-        written.push([k, v]);
-      },
-      async save() {},
-      async entries() {
-        return [];
-      },
-    };
-  },
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-  emit: async () => {},
-  listen: async () => () => {},
-}));
-vi.mock("./settingsSheet", () => ({ isPhoneBuild: () => false }));
-
+import { describe, expect, it } from "vitest";
 import { DEFAULT_PREFERENCES, setUpdatePref } from "./store";
+import { answerIpc, writes } from "./store.test-support";
 import {
   mayApplyUpdate,
   readUpdatePrefs,
@@ -48,15 +27,20 @@ describe("update settings", () => {
     ]);
   });
 
+  // The real desktop store, over Tauri's IPC.
   it("store a declared value under its key", async () => {
-    written.length = 0;
+    const calls = answerIpc({ desktop: {}, files: {} });
     await setUpdatePref("updateChannel", "beta");
-    expect(stores).toEqual(["settings"]);
-    expect(written).toEqual([["updates.channel", "beta"]]);
+    expect(
+      calls
+        .filter((c) => c.cmd === "hylla_app_store_set")
+        .map((c) => c.args.store),
+    ).toEqual(["settings"]);
+    expect(writes(calls)).toEqual([["updates.channel", "beta"]]);
   });
 
   it("refuse an undeclared value loudly and store nothing", async () => {
-    written.length = 0;
+    const calls = answerIpc({ desktop: {}, files: {} });
     const err = await setUpdatePref(
       "updateMode",
       "nightly" as unknown as "auto",
@@ -65,7 +49,7 @@ describe("update settings", () => {
     expect((err as Error).message).toBe(
       'updates.mode is "nightly". Use one of: auto, ask, manual, off.',
     );
-    expect(written).toEqual([]);
+    expect(writes(calls)).toEqual([]);
   });
 
   it("read a stored undeclared value as a fault the user sees, never as that value", () => {
