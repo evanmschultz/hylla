@@ -19,10 +19,11 @@ use hylla_settings::{
     ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY, BOARD_RECIPIENTS_KEY,
     BOARD_SESSIONS_KEY, BoardAliases, BoardRecipients, BoardSessions, CorruptAsset,
     DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LagomAsset,
-    LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX,
-    SettingsDb, ShippedDifference, model_setting_key, provider_setting_key,
-    shipped_attachment_limits, shipped_board_aliases, shipped_board_recipients,
-    shipped_board_sessions, shipped_lsp_session_bounds, shipped_lsp_session_pool,
+    LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX, PHONE_LINK_KEY,
+    PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference, model_setting_key,
+    provider_setting_key, shipped_attachment_limits, shipped_board_aliases,
+    shipped_board_recipients, shipped_board_sessions, shipped_lsp_session_bounds,
+    shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -48,13 +49,14 @@ pub enum SettingsAction {
     /// `weights`, `storage`, `storage.write`, `gdd`, `doc`, `search.vector`,
     /// `notify`, …), `lsp.session_bounds` and `lsp.session_pool` merge the
     /// given fields over the stored row; `board.attachment_limits`,
-    /// `board.recipients`, `board.aliases`, `board.sessions`, `models.<algo>`,
+    /// `board.recipients`, `board.aliases`, `board.sessions`, `phone_link`,
+    /// `models.<algo>`,
     /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
     /// it whole.
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
         /// `board.aliases`, `board.sessions`, `lsp.session_bounds`,
-        /// `lsp.session_pool`, `models.<algo>`, `providers.<id>`,
+        /// `lsp.session_pool`, `phone_link`, `models.<algo>`, `providers.<id>`,
         /// `lagom.policy.<name>` or `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
@@ -157,6 +159,9 @@ pub enum SettingsReport {
         renamed_to: String,
         /// One entry per row written, in row order.
         rows: Vec<import::ImportedRow>,
+        /// Each `[remote_terminal]` key whose value `phone_link` already
+        /// held, so nothing was written for it.
+        already_in_phone_link: Vec<String>,
     },
     /// `import-toml` on a file an earlier import already moved.
     AlreadyImported {
@@ -224,15 +229,24 @@ impl SettingsReport {
                 file,
                 renamed_to,
                 rows,
+                already_in_phone_link,
             } => {
                 let mut out = if rows.is_empty() {
-                    format!("{file} holds no settings; nothing was written.")
+                    format!("{file} holds no settings to move; nothing was written.")
                 } else {
                     format!("Moved into settings.db from {file}:")
                 };
                 for row in rows {
                     for key in &row.keys {
                         out.push_str(&format!("\n  {key} -> {}", row.row));
+                    }
+                }
+                if !already_in_phone_link.is_empty() {
+                    out.push_str(&format!(
+                        "\n\nAlready in {PHONE_LINK_KEY}, so nothing was written for them:"
+                    ));
+                    for key in already_in_phone_link {
+                        out.push_str(&format!("\n  {key}"));
                     }
                 }
                 out.push_str(&format!("\n\nThe old file is now {renamed_to}"));
@@ -292,7 +306,7 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     bail!(
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
          {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
-         {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, \
+         {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          models.<algo>, providers.<id>, lagom.policy.<name> or deny_set.<name>",
         components.join(", ")
     )
@@ -480,6 +494,13 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if key == PHONE_LINK_KEY {
+                let db = common::open_settings_db(env).await?;
+                let stored = set_phone_link(&db, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if key == BOARD_SESSIONS_KEY {
                 let db = common::open_settings_db(env).await?;
                 let stored = set_board_sessions(&db, &value)
@@ -519,6 +540,9 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             }
             if key == BOARD_SESSIONS_KEY {
                 return Ok(SettingsReport::Get(get_board_sessions(env).await?));
+            }
+            if key == PHONE_LINK_KEY {
+                return Ok(SettingsReport::Get(get_phone_link(env).await?));
             }
             if let Some((kind, name)) = lagom_key(&key) {
                 let db = common::settings_for_read(env).await?;
@@ -1015,6 +1039,43 @@ async fn get_board_sessions(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
         fields: vec![FieldEntry {
             key: format!("{BOARD_SESSIONS_KEY}.shown_days"),
             value: value.map(serde_json::to_value).transpose()?,
+            source,
+        }],
+    })
+}
+
+/// Stores the whole phone link row through the same check the desktop's
+/// Pairing panel and MCP use: a missing field or a refused value writes
+/// nothing.
+async fn set_phone_link(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
+    let link: PhoneLink = serde_json::from_str(value).with_context(|| {
+        format!(
+            "`{PHONE_LINK_KEY}` takes the whole row; `hylla settings get {PHONE_LINK_KEY}` shows it"
+        )
+    })?;
+    db.phone_link_set(&link).await?;
+    let stored = db
+        .phone_link()
+        .await?
+        .context("the phone link is absent after it was saved")?;
+    Ok(serde_json::to_value(stored)?)
+}
+
+/// The phone link the next launch runs with, and where it comes from.
+async fn get_phone_link(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
+    let stored = db.setting_get(PHONE_LINK_KEY).await?.is_some();
+    let link = db.phone_link_as_launched().await?;
+    let source = match (&link, stored) {
+        (None, _) => None,
+        (Some(_), true) => Some(format!("settings:{PHONE_LINK_KEY}")),
+        (Some(_), false) => Some("shipped".to_owned()),
+    };
+    Ok(RowEntry {
+        key: PHONE_LINK_KEY.to_owned(),
+        fields: vec![FieldEntry {
+            key: PHONE_LINK_KEY.to_owned(),
+            value: link.map(serde_json::to_value).transpose()?,
             source,
         }],
     })

@@ -228,11 +228,11 @@ async fn refused_naming(root: &Root, out: &Output, keys: &[&str]) -> Value {
 }
 
 /// A key no setting holds now refuses the whole import, every such key named
-/// at once: the pairing keys an older build shipped live in Settings > Pairing.
+/// at once, a `[remote_terminal]` key the phone link never held among them.
 #[tokio::test]
 async fn a_key_no_setting_holds_refuses_the_whole_import_naming_each() {
     let root = Root::new();
-    let extra = "log = \"debug\"\n[remote_terminal]\nreplay_ring_bytes = 262144\n";
+    let extra = "log = \"debug\"\n[remote_terminal]\nno_such_key = 1\n";
     // A top-level key must come before every table, so the extra lines go first.
     let text = format!(
         "{extra}{}",
@@ -240,7 +240,257 @@ async fn a_key_no_setting_holds_refuses_the_whole_import_naming_each() {
     );
     std::fs::write(root.file(), text).expect("write");
     let out = root.import(&root.file());
-    refused_naming(&root, &out, &["log", "remote_terminal.replay_ring_bytes"]).await;
+    let failure = refused_naming(&root, &out, &["log", "remote_terminal.no_such_key"]).await;
+    for offender in failure["error"]["offenders"].as_array().expect("offenders") {
+        assert_eq!(
+            offender["reason"], "No setting holds this now. Delete its line.",
+            "{failure}"
+        );
+    }
+}
+
+/// The old shipped `[remote_terminal]` table, every key the phone link holds
+/// now, written as the old file wrote it (comma-separated strings where it
+/// used them), each value taken from `link`; `bind` only when `link` is on.
+fn remote_terminal_block(link: &Value) -> String {
+    let mut text = String::from("[remote_terminal]\n");
+    for (key, fields) in hylla_config::remote_terminal_fields() {
+        let name = key.strip_prefix("remote_terminal.").expect("in the table");
+        let value = link
+            .pointer(fields[fields.len() - 1])
+            .unwrap_or_else(|| panic!("{key}"));
+        let line = match name {
+            "bind" if link["enabled"] == json!(true) => format!("bind = {value}"),
+            "bind" => continue,
+            "origins" | "osc_selectors" => {
+                let joined: Vec<String> = value
+                    .as_array()
+                    .expect("a list")
+                    .iter()
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+                    .collect();
+                format!("{name} = {:?}", joined.join(","))
+            }
+            _ => format!("{name} = {value}"),
+        };
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
+fn shipped_link() -> Value {
+    serde_json::to_value(hylla_settings::shipped_phone_link().expect("the seed parses"))
+        .expect("json")
+}
+
+/// `settings.db` as the desktop app leaves it: the phone link seeded, and
+/// `link` saved over it when one is given.
+async fn app_settings_db(root: &Root, link: Option<&Value>) {
+    let db = SettingsDb::open(&root.settings_db()).await.expect("open");
+    db.seed_default_phone_link().await.expect("seed the link");
+    if let Some(link) = link {
+        db.phone_link_set(&serde_json::from_value(link.clone()).expect("a link"))
+            .await
+            .expect("save the link");
+    }
+    drop(db);
+}
+
+/// Every byte of `settings.db` and its sidecars, and every row.
+async fn snapshot(root: &Root) -> (Vec<(String, Vec<u8>)>, Vec<(String, Value)>) {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&root.data)
+        .expect("the data dir")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("settings.db"))
+        })
+        .map(|p| {
+            (
+                p.display().to_string(),
+                std::fs::read(&p).expect("read the store"),
+            )
+        })
+        .collect();
+    files.sort();
+    (files, root.rows().await)
+}
+
+/// The full old `[remote_terminal]` table, holding what the phone link holds
+/// now, imports beside every other setting: each such key is listed as
+/// already there, and nothing is written for it. Whether `settings.db` has the
+/// seeded link already, or none yet (a launch would seed the shipped one), or
+/// a link turned on at the address the file's `bind` names.
+#[tokio::test]
+async fn the_old_phone_link_table_equal_to_the_link_in_use_imports_listing_each_key() {
+    let mut on = shipped_link();
+    on["enabled"] = json!(true);
+    on["listen"] = json!("100.64.0.1:4960");
+    for (seeded, saved) in [(false, None), (true, None), (true, Some(on))] {
+        let root = Root::new();
+        if seeded {
+            app_settings_db(&root, saved.as_ref()).await;
+        }
+        let held = saved.clone().unwrap_or_else(shipped_link);
+        let block = remote_terminal_block(&held);
+        root.write(&format!("\n{block}"));
+        let link_before = root
+            .rows()
+            .await
+            .into_iter()
+            .find(|(k, _)| k == "phone_link");
+
+        let out = root.import(&root.file());
+        assert!(out.status.success(), "seeded {seeded}: {}", said(&out));
+        let report = json_of(&out);
+        let already: BTreeSet<String> = report["already_in_phone_link"]
+            .as_array()
+            .expect("listed")
+            .iter()
+            .map(|k| k.as_str().expect("a key").to_owned())
+            .collect();
+        let every: BTreeSet<String> = hylla_config::remote_terminal_fields()
+            .map(|(k, _)| k)
+            .filter(|k| saved.is_some() || k != "remote_terminal.bind")
+            .collect();
+        let want = if saved.is_some() { 25 } else { 24 };
+        assert_eq!((already.len(), &already), (want, &every), "{report}");
+        assert!(
+            report["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .all(|r| r["row"] != "phone_link"),
+            "{report}"
+        );
+        assert_eq!(
+            root.rows()
+                .await
+                .into_iter()
+                .find(|(k, _)| k == "phone_link"),
+            link_before,
+            "the import wrote the phone link"
+        );
+        assert!(root.imported().is_file() && !root.file().exists());
+    }
+}
+
+/// One value that differs from the phone link in use stops the import before
+/// anything is written, even beside every other setting: it names the key,
+/// both values, and the one command that keeps the file's. That command,
+/// run as written, makes the next import go through.
+#[tokio::test]
+async fn one_phone_link_value_that_differs_refuses_naming_both_and_the_command() {
+    let root = Root::new();
+    let mut held = shipped_link();
+    held["enabled"] = json!(true);
+    held["listen"] = json!("100.64.0.1:4960");
+    held["commands"] = json!(["pty_open", "fs_read_file"]);
+    app_settings_db(&root, Some(&held)).await;
+    // Other rows the import would write, already in the store.
+    settings_rows::settings_set(&root.data, "ingest.split", "{\"max_chars\": 1234}");
+    let before = snapshot(&root).await;
+
+    let mut file = held.clone();
+    file["tuning"]["typing_hold_ms"] = json!(401);
+    // The same commands in another order are the same allowlist.
+    file["commands"] = json!(["fs_read_file", "pty_open"]);
+    root.write(&format!("\n{}", remote_terminal_block(&file)));
+
+    let out = root.import(&root.file());
+    assert!(!out.status.success(), "must refuse: {}", said(&out));
+    let failure = json_of(&out);
+    let offenders = failure["error"]["offenders"].as_array().expect("offenders");
+    assert_eq!(offenders.len(), 1, "{failure}");
+    assert_eq!(
+        (&offenders[0]["keys"], &offenders[0]["row"]),
+        (
+            &json!(["remote_terminal.typing_hold_ms"]),
+            &json!("phone_link")
+        ),
+        "{failure}"
+    );
+    let reason = offenders[0]["reason"].as_str().expect("reason");
+    assert!(
+        reason.contains("phone_link tuning.typing_hold_ms holds 400; the file says 401."),
+        "{reason}"
+    );
+    let command = failure["error"]["phone_link_command"]
+        .as_str()
+        .expect("the command")
+        .to_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&command) && stderr.contains("remote_terminal.typing_hold_ms"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root).await, before, "a refused import wrote");
+    assert!(root.file().is_file() && !root.imported().exists());
+
+    // `HYLLA_DATA_DIR='<root>' hylla settings set phone_link '<json>'`.
+    let words: Vec<&str> = command.split('\'').skip(1).step_by(2).collect();
+    let [dir, json] = words[..] else {
+        panic!("not two quoted words: {command}")
+    };
+    assert!(
+        command.starts_with("HYLLA_DATA_DIR='")
+            && command.contains("' hylla settings set phone_link '"),
+        "{command}"
+    );
+    assert_eq!(Path::new(dir), root.data.as_path());
+    let mut kept = held.clone();
+    kept["tuning"]["typing_hold_ms"] = json!(401);
+    assert_eq!(
+        serde_json::from_str::<Value>(json).expect("json"),
+        kept,
+        "the command must change only the differing value"
+    );
+    settings_rows::settings_set(Path::new(dir), "phone_link", json);
+
+    let out = root.import(&root.file());
+    assert!(out.status.success(), "{}", said(&out));
+    let stored: std::collections::BTreeMap<String, Value> = root.rows().await.into_iter().collect();
+    assert_eq!(stored["phone_link"], kept);
+}
+
+/// A refused import leaves a `settings.db` that already exists exactly as it
+/// was, byte for byte and row for row, whatever stopped it.
+#[tokio::test]
+async fn a_refused_import_leaves_an_existing_settings_db_byte_identical() {
+    for (why, extra) in [
+        ("a value a row refuses", "[ingest.split]\nmax_chars = 0\n"),
+        ("a key no row holds", "[gone]\nx = 1\n"),
+        (
+            "a phone link value that differs",
+            "[remote_terminal]\nreplay_ring_bytes = 262144\n",
+        ),
+    ] {
+        let root = Root::new();
+        app_settings_db(&root, None).await;
+        settings_rows::settings_set(&root.data, "explorer", "{\"protected_paths\": [\"~/K\"]}");
+        let before = snapshot(&root).await;
+        assert!(!before.0.is_empty() && !before.1.is_empty());
+        let text = FIXTURE
+            .replace("@ROOT@", root.data.to_str().expect("utf8"))
+            .replace("[ingest.split]\nmax_chars = 3000\n", "");
+        std::fs::write(root.file(), format!("{text}\n{extra}")).expect("write");
+
+        let out = root.import(&root.file());
+        assert!(!out.status.success(), "{why}: {}", said(&out));
+        assert_eq!(
+            json_of(&out)["error"]["type"],
+            "settings_import_refused",
+            "{why}"
+        );
+        assert_eq!(
+            snapshot(&root).await,
+            before,
+            "{why}: a refused import wrote"
+        );
+        assert!(root.file().is_file() && !root.imported().exists(), "{why}");
+    }
 }
 
 /// A value its setting refuses stops the import, each one named with why,

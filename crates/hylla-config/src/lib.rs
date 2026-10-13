@@ -109,8 +109,8 @@ pub use providers::{
     resolve_secret_from_env, split_provider_model,
 };
 pub use retired::{
-    IMPORTED_SUFFIX, RETIRED_SETTINGS_FILE, RetiredDeclarations, RowMove,
-    place_retired_declarations,
+    IMPORTED_SUFFIX, PHONE_LINK_ROW, PhoneLinkMove, RETIRED_SETTINGS_FILE, RetiredDeclarations,
+    RowMove, place_retired_declarations, remote_terminal_fields,
 };
 pub use rows::{
     MODEL_ROW_PREFIX, PROVIDER_ROW_PREFIX, UnreadableDeclaration, cascade_over_rows,

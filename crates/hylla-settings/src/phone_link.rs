@@ -426,6 +426,34 @@ impl SettingsDb {
         }
     }
 
+    /// The phone link the next launch runs with, read without writing: the
+    /// stored row; where none is stored and none was ever seeded, the shipped
+    /// one the launch seeds; `None` when a seeded row was removed, since the
+    /// launch never seeds it again.
+    ///
+    /// # Errors
+    /// As [`SettingsDb::phone_link`]; a malformed shipped seed; driver failures.
+    pub async fn phone_link_as_launched(&self) -> Result<Option<PhoneLink>, SettingsError> {
+        if let Some(link) = self.phone_link().await? {
+            return Ok(Some(link));
+        }
+        let seeded = self
+            .conn()
+            .query(
+                "SELECT 1 FROM shipped_seed_rows WHERE seed_set = 'settings' AND seed_key = ?1",
+                [PHONE_LINK_KEY],
+            )
+            .await
+            .seal()?
+            .next()
+            .is_some();
+        if seeded {
+            Ok(None)
+        } else {
+            shipped_phone_link().map(Some)
+        }
+    }
+
     /// Declares the phone link, replacing any earlier declaration. Refused
     /// whole, with nothing written, when [`PhoneLink::validate`] refuses.
     ///
@@ -1011,6 +1039,45 @@ mod tests {
             db.phone_link().await.expect("read"),
             Some(on("127.0.0.1:4960"))
         );
+    }
+
+    /// Every field a retired `[remote_terminal]` key moved to is a field of
+    /// this row, so a comparison never reads a field that is not there.
+    #[test]
+    fn every_retired_remote_terminal_key_names_a_field_of_this_row() {
+        let shipped = serde_json::to_value(shipped_phone_link().expect("seed")).expect("json");
+        let mut keys = 0;
+        for (key, fields) in hylla_config::remote_terminal_fields() {
+            keys += 1;
+            for field in fields {
+                assert!(shipped.pointer(field).is_some(), "{key} -> {field}");
+            }
+        }
+        // The 25 keys the last shipped `[remote_terminal]` table held.
+        assert_eq!((hylla_config::PHONE_LINK_ROW, keys), (PHONE_LINK_KEY, 25));
+    }
+
+    /// The launch's own view: the stored row; the shipped one before any
+    /// seed; nothing once a seeded row was removed. Reading writes nothing.
+    #[tokio::test]
+    async fn the_link_as_launched_follows_the_seed_and_writes_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let shipped = shipped_phone_link().expect("seed");
+        assert_eq!(
+            db.phone_link_as_launched().await.expect("read"),
+            Some(shipped.clone())
+        );
+        assert_eq!(db.setting_get(PHONE_LINK_KEY).await.expect("get"), None);
+        db.seed_default_phone_link().await.expect("seed");
+        db.phone_link_set(&on("127.0.0.1:4960"))
+            .await
+            .expect("edit");
+        assert_eq!(
+            db.phone_link_as_launched().await.expect("read"),
+            Some(on("127.0.0.1:4960"))
+        );
+        db.setting_delete(PHONE_LINK_KEY).await.expect("remove");
+        assert_eq!(db.phone_link_as_launched().await.expect("read"), None);
     }
 
     #[tokio::test]

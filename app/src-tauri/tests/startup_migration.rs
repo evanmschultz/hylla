@@ -330,6 +330,7 @@ fn the_import_a_refused_launch_names_clears_it_and_the_app_starts() {
         .expect("import-toml reports");
     let hylla_cli::report::Report::Settings(hylla_cli::cmd::settings::SettingsReport::Imported {
         rows,
+        already_in_phone_link,
         ..
     }) = &report
     else {
@@ -345,6 +346,17 @@ fn the_import_a_refused_launch_names_clears_it_and_the_app_starts() {
             ("explorer", &["explorer.protected_paths".to_owned()][..]),
             ("ingest.split", &["ingest.split.max_chars".to_owned()][..]),
         ],
+        "{report:?}"
+    );
+    assert_eq!(
+        (
+            already_in_phone_link.as_slice(),
+            hylla_settings::shipped_phone_link()
+                .expect("the seed parses")
+                .tuning
+                .typing_hold_ms
+        ),
+        (&["remote_terminal.typing_hold_ms".to_owned()][..], 400),
         "{report:?}"
     );
     assert!(!file.exists(), "the old file is still in place");
@@ -374,6 +386,7 @@ fn the_import_a_refused_launch_names_clears_it_and_the_app_starts() {
     assert_eq!(read(&launch.record_file), "", "a refusal was shown");
 }
 
-/// An older build's settings file that declares two values.
-const RETIRED_TEXT: &str =
-    "# mine\n[explorer]\nprotected_paths = [\"~/Kept\"]\n[ingest.split]\nmax_chars = 3000\n";
+/// An older build's settings file that declares two values, and one phone
+/// link value equal to the shipped link's.
+const RETIRED_TEXT: &str = "# mine\n[explorer]\nprotected_paths = [\"~/Kept\"]\n[ingest.split]\n\
+     max_chars = 3000\n[remote_terminal]\ntyping_hold_ms = 400\n";

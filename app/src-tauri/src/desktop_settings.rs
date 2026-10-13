@@ -122,7 +122,7 @@ const HEAD: &str = "Hylla did not start.";
 /// The steps that clear the file: delete what no row holds, then `import`,
 /// which moves every other value at once; then where each key goes.
 fn moves(found: &RetiredDeclarations, import: &str) -> String {
-    if found.moves.is_empty() {
+    if found.moves.is_empty() && found.phone_link.is_empty() {
         return format!(
             "To fix it:\n\
              1. Delete the file, or keep only # comments in it.\n\
@@ -138,10 +138,17 @@ fn moves(found: &RetiredDeclarations, import: &str) -> String {
             found.unplaced.join("\n   ")
         ));
     }
-    steps.push(format!(
+    let mut run = format!(
         "Run this in Terminal:\n   {import}\n   \
          It moves every setting below into settings.db, then renames the file."
-    ));
+    );
+    if !found.phone_link.is_empty() {
+        run.push_str(
+            "\n   Phone link values are only checked, never copied: Settings > Pairing \
+             holds them now.\n   If one differs, it stops and shows both values.",
+        );
+    }
+    steps.push(run);
     steps.push("Open Hylla again.".to_owned());
     let mut text = String::from("To fix it:");
     for (n, step) in steps.iter().enumerate() {
@@ -152,6 +159,13 @@ fn moves(found: &RetiredDeclarations, import: &str) -> String {
         for key in &row.keys {
             text.push_str(&format!("\n{key} -> {}", row.row));
         }
+    }
+    for link in &found.phone_link {
+        text.push_str(&format!(
+            "\n{} -> {} (checked)",
+            link.key,
+            hylla_config::PHONE_LINK_ROW
+        ));
     }
     text
 }
@@ -217,6 +231,25 @@ mod tests {
         }
         assert!(!refusal.contains("Settings panel"), "{refusal}");
         assert!(!refusal.contains("hylla settings set"), "{refusal}");
+    }
+
+    /// The old phone link keys are named as checked against `phone_link`,
+    /// never as moved, and never as keys no setting holds.
+    #[test]
+    fn remote_terminal_keys_are_named_as_checked_against_the_phone_link() {
+        let (_d, root) = root_with(Some(
+            b"[remote_terminal]\ntyping_hold_ms = 400\norigins = \"tauri://localhost\"\n",
+        ));
+        let refusal = refuse_a_declaring_file(&root, COPY).expect_err("declares");
+        for want in [
+            "1. Run this in Terminal:",
+            "only checked, never copied: Settings > Pairing",
+            "remote_terminal.origins -> phone_link (checked)\n\
+             remote_terminal.typing_hold_ms -> phone_link (checked)",
+        ] {
+            assert!(refusal.contains(want), "missing {want:?} in:\n{refusal}");
+        }
+        assert!(!refusal.contains("No setting holds"), "{refusal}");
     }
 
     /// With nothing to move, there is no command to run, so no step says to.
