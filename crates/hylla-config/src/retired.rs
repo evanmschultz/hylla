@@ -202,6 +202,25 @@ mod tests {
         );
     }
 
+    /// JSON has no NaN or infinity; each stays in the row as the text the file
+    /// declared, so the command still carries it and the row refuses it by name.
+    #[test]
+    fn a_float_json_cannot_hold_is_kept_as_its_text() {
+        let got = place("[models.embed_content]\nx = nan\ny = inf\nz = -inf\n");
+        assert_eq!(
+            got.moves,
+            vec![RowMove {
+                row: "models.embed_content".into(),
+                keys: vec![
+                    "models.embed_content.x".into(),
+                    "models.embed_content.y".into(),
+                    "models.embed_content.z".into(),
+                ],
+                value: json!({"x": "NaN", "y": "inf", "z": "-inf"}),
+            }]
+        );
+    }
+
     #[test]
     fn text_that_is_not_toml_is_refused_naming_the_file() {
         let err = place_retired_declarations(Utf8Path::new("/d/x.toml"), "[editor\nfont = ")

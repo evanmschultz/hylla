@@ -191,9 +191,13 @@ pub async fn build_cascade_with_settings(env: &HostEnv) -> anyhow::Result<Cascad
 
     let rows = if path.is_file() {
         let db = open_settings_at(&bootstrap, path).await?;
-        db.declared_layer()
-            .await
-            .context("project settings.db rows onto their config keypaths")?
+        db.declared_layer().await.map_err(|e| {
+            match hylla_settings::BrokenRow::from_error(&dirs.root.path, &e) {
+                Some(row) => anyhow::Error::new(BrokenRow(row)),
+                None => anyhow::Error::new(e)
+                    .context("project settings.db rows onto their config keypaths"),
+            }
+        })?
     } else {
         Layer::default()
     };
@@ -204,6 +208,20 @@ pub async fn build_cascade_with_settings(env: &HostEnv) -> anyhow::Result<Cascad
     cascade.push(env.layer());
     Ok(cascade)
 }
+
+/// A stored row the command cannot read, refused with the steps every host
+/// gives for one. It carries no source: the reason is in the steps once, and a
+/// chained source would print it again.
+#[derive(Debug)]
+pub struct BrokenRow(pub hylla_settings::BrokenRow);
+
+impl std::fmt::Display for BrokenRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.refusal("Run the command again."))
+    }
+}
+
+impl std::error::Error for BrokenRow {}
 
 /// Resolves the weighted-graph rerank tuning parameters (INV-117) from
 /// `cascade`, fail-loud + provenance-tracked (out-of-domain / missing /

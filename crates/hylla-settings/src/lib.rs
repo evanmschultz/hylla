@@ -63,6 +63,7 @@ mod prompt_group;
 mod prompt_profile;
 mod prompt_seed;
 mod question_link;
+mod repair;
 mod retry;
 mod routes;
 mod seed;
@@ -162,6 +163,7 @@ pub use prompt_seed::{
     SkippedProfile,
 };
 pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
+pub use repair::{BrokenRow, sh_quote};
 pub use retry::OpenLockBudget;
 pub use routes::{AgentRouteRow, HYLLA_PLACEHOLDER, shipped_agent_routes};
 pub use seed::{ShippedDifference, ShippedSeedReport, kept_edit_warning, shipped_row_id};

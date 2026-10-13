@@ -7,6 +7,8 @@
 //! a `--json` caller already parses on success.
 
 use hylla_config::ConfigError;
+
+use crate::cmd::common::BrokenRow;
 use hylla_ingest::lsp::calls::{CallEdgeError, ServerTimedOut};
 use hylla_ingest::{
     EditSessionOpen, LanguageServerMissing, TypeDoesNotCover, TypeSplitMismatch, Unparseable,
@@ -106,6 +108,11 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
         Some(FailureKind::InvalidSetting {
             key: key.clone(),
             detail: detail.clone(),
+        })
+    } else if let Some(BrokenRow(row)) = cause.downcast_ref::<BrokenRow>() {
+        Some(FailureKind::InvalidSetting {
+            key: row.row.clone(),
+            detail: row.detail.clone(),
         })
     } else {
         column_going(cause).map(|column| FailureKind::ColumnBeingRemoved { column })

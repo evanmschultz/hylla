@@ -406,7 +406,7 @@ fn builtin_union() -> Result<&'static BTreeMap<String, Resolved<NodeType>>, Conf
 /// precedence would make redeclaring one kind silently delete every other.
 ///
 /// `settings` is the settings-layer map passed as a VALUE — this crate reads
-/// env and config files, never settings.db.
+/// the environment and never opens settings.db.
 ///
 /// EXACT before FALLBACK, across all three layers: the namespace fallback is
 /// consulted only once no layer names `raw` itself. Consulting it first would

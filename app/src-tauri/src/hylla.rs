@@ -77,28 +77,17 @@ impl std::error::Error for StoreOpenError {
     }
 }
 
-/// A stored row the launch cannot read. No Settings panel holds most rows, so
-/// the refusal carries the command that clears it.
+/// A stored row the launch cannot read, refused with the steps every host
+/// gives for one.
 #[derive(Debug)]
-pub struct BrokenRow {
-    root: Utf8PathBuf,
-    row: String,
-    detail: String,
-}
+pub struct BrokenRow(hylla_settings::BrokenRow);
 
 impl std::fmt::Display for BrokenRow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let root = crate::desktop_settings::sh_quote(self.root.as_str());
-        let row = &self.row;
         write!(
             f,
-            "Hylla did not start.\n\n\
-             A setting in settings.db is broken:\n{row}: {}\n\n\
-             To fix it:\n\
-             1. Put it back to what Hylla ships:\n   HYLLA_DATA_DIR={root} hylla settings reset {row}\n\
-             2. Set it again if you need to:\n   HYLLA_DATA_DIR={root} hylla settings set {row} '<json>'\n\
-             3. Open Hylla again.",
-            self.detail
+            "Hylla did not start.\n\n{}",
+            self.0.refusal("Open Hylla again.")
         )
     }
 }
@@ -108,16 +97,10 @@ impl std::error::Error for BrokenRow {}
 /// `error` as a [`BrokenRow`] when it is one stored row that does not read,
 /// else unchanged.
 fn broken_row(root: &Utf8Path, error: SettingsError) -> Box<dyn std::error::Error> {
-    if let SettingsError::UnreadableDeclaration { source } = &error {
-        if let hylla_config::ConfigError::InvalidSettingsRow { key, detail } = source.as_ref() {
-            return Box::new(BrokenRow {
-                root: root.to_owned(),
-                row: key.clone(),
-                detail: detail.clone(),
-            });
-        }
+    match hylla_settings::BrokenRow::from_error(root, &error) {
+        Some(row) => Box::new(BrokenRow(row)),
+        None => Box::new(error),
     }
-    Box::new(error)
 }
 
 /// Why the desktop's own state did not construct at launch.
@@ -1820,16 +1803,6 @@ mod tests {
         );
     }
 
-    /// THE ACCEPTANCE: a model declaration written through the shipped settings
-    /// write path is HONOURED by app startup — the corpus index is built at that
-    /// width — with no `HYLLA_MODELS__EMBED_CONTENT__*` variable set, which is
-    /// the environment a Finder launch actually gets.
-    ///
-    /// Provenance is asserted, so a width arriving from any other layer fails
-    /// this test rather than passing it. The width itself is read back off DISK
-    /// through the production reopen guard: a mismatched reopen names the
-    /// persisted width in its typed refusal, and a vector-less startup would
-    /// have persisted no index for that reopen to collide with.
     /// A stored row that does not read refuses the launch naming the row and
     /// the command that clears it, each once.
     #[tokio::test]
@@ -1866,6 +1839,16 @@ mod tests {
         );
     }
 
+    /// THE ACCEPTANCE: a model declaration written through the shipped settings
+    /// write path is HONOURED by app startup — the corpus index is built at that
+    /// width — with no `HYLLA_MODELS__EMBED_CONTENT__*` variable set, which is
+    /// the environment a Finder launch actually gets.
+    ///
+    /// Provenance is asserted, so a width arriving from any other layer fails
+    /// this test rather than passing it. The width itself is read back off DISK
+    /// through the production reopen guard: a mismatched reopen names the
+    /// persisted width in its typed refusal, and a vector-less startup would
+    /// have persisted no index for that reopen to collide with.
     #[tokio::test]
     async fn a_settings_db_model_row_is_honoured_at_app_startup() {
         assert_hermetic_env_unset();

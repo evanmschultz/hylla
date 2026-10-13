@@ -10,6 +10,7 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{place_retired_declarations, ConfigError, RetiredDeclarations};
+use hylla_settings::sh_quote;
 
 /// The file's name inside the data directory.
 pub const RETIRED_FILE: &str = "desktop-settings.toml";
@@ -147,11 +148,6 @@ fn moves(found: &RetiredDeclarations, root: &str) -> String {
     text
 }
 
-/// `text` as one POSIX shell word.
-pub(crate) fn sh_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +207,20 @@ mod tests {
             assert!(refusal.contains(&want), "missing {want:?} in:\n{refusal}");
         }
         assert!(!refusal.contains("Settings panel"), "{refusal}");
+    }
+
+    /// A float JSON cannot hold reaches the command as its text, so running it
+    /// stores nothing silently: the row refuses the value by name.
+    #[test]
+    fn a_float_json_cannot_hold_is_in_the_command_as_its_text() {
+        let (_d, root) = root_with(Some(b"[models.embed_content]\nx = nan\ny = inf\n"));
+        let refusal = refuse_a_declaring_file(&root, COPY).expect_err("declares");
+        let want = format!(
+            "models.embed_content.x\nmodels.embed_content.y\n  \
+             HYLLA_DATA_DIR='{root}' hylla settings set models.embed_content \
+             '{{\"x\":\"NaN\",\"y\":\"inf\"}}'"
+        );
+        assert!(refusal.contains(&want), "missing {want:?} in:\n{refusal}");
     }
 
     /// With nothing to move, there is no command to run, so no step says to.
