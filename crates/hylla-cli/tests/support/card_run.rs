@@ -205,7 +205,7 @@ impl Fixture {
             .await
             .expect("declare the stub floor");
 
-        // The real serve refuses to start without the embedding route, so one is declared;
+        // The real serve resolves the embedding route at startup, so one is declared;
         // nothing here dials it.
         for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
             let row: Value = serde_json::from_str(&row).expect("fixture row json");

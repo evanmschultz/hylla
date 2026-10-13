@@ -3324,9 +3324,7 @@ mod tests {
 
     use hylla_blob_fs::FsBlobStore;
     use hylla_doc::PdfiumDocLoader;
-    use hylla_llm::{
-        BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
-    };
+    use hylla_llm::{BoundedEmbedder, CL100K_BASE, FallbackPolicy, GuardConfig, TokenCounter};
     use hylla_model::{ReleaseStamp, VersionScheme};
     use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
@@ -3336,20 +3334,29 @@ mod tests {
 
     const TEST_EMBEDDING_MODEL: &str = "test/publication-effects-v1";
 
-    struct CountingEmbedder {
-        calls: AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl Embedder for CountingEmbedder {
-        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-            self.calls.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![vec![0.0, 0.0]; inputs.len()])
-        }
-
-        fn model_id(&self) -> &str {
-            TEST_EMBEDDING_MODEL
-        }
+    /// Hylla's own client against a loopback provider answering a 2-wide zero
+    /// vector per input, plus a count of the requests it received.
+    fn counting_embedder() -> (BoundedEmbedder, Arc<AtomicUsize>) {
+        use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let (base_url, _) = spawn_embeddings_server(move |call| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            EmbeddingsReply::Vectors(vec![vec![0.0, 0.0]; call.inputs.len()])
+        });
+        let embedder = hylla_llm::OpenAiCompat::bounded(
+            format!("{base_url}/v1"),
+            TEST_EMBEDDING_MODEL,
+            None,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(5),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(2).expect("non-zero"),
+                request: false,
+            },
+        )
+        .expect("a loopback client builds");
+        (embedder, calls)
     }
 
     async fn store() -> SqliteStorage {
@@ -3659,14 +3666,9 @@ mod tests {
         let dimension = NonZeroU32::new(2).unwrap();
         let storage = vector_store(dimension).await;
         let observer = storage.clone();
-        let embedder = Arc::new(CountingEmbedder {
-            calls: AtomicUsize::new(0),
-        });
+        let (embedder, calls) = counting_embedder();
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                embedder.clone(),
-                std::time::Duration::from_secs(5),
-            ),
+            embedder,
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,
@@ -3697,7 +3699,7 @@ mod tests {
                 && actual_mapping == mapping_snapshot.value()
         ));
         assert_eq!(
-            embedder.calls.load(Ordering::Relaxed),
+            calls.load(Ordering::SeqCst),
             0,
             "invalid intent must not contact the provider"
         );
@@ -5305,12 +5307,7 @@ mod tests {
         let dimension = NonZeroU32::new(2).unwrap();
         let storage = vector_store(dimension).await;
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                Arc::new(CountingEmbedder {
-                    calls: AtomicUsize::new(0),
-                }),
-                std::time::Duration::from_secs(5),
-            ),
+            counting_embedder().0,
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,

@@ -28,6 +28,6 @@ fn tauri_reaches_the_content_runtime_seam_through_hylla_fe_api() {
         resolve_content_embedding_runtime(&Cascade::new(), &corpus_dim);
     assert!(matches!(
         outcome,
-        Err(ContentRuntimeError::ProviderRouteUnresolved(_))
+        Err(ContentRuntimeError::ProviderRouteUnresolved { .. })
     ));
 }

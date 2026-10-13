@@ -311,7 +311,7 @@ fn call_recording_upstream(dir: &Path, calls_log: &Path) -> PathBuf {
     path
 }
 
-/// The embedding route `hylla serve` refuses to start without, unless the test declared its own.
+/// A content-embedding route for the servers a run starts, unless the test declared its own.
 /// Nothing here dials it.
 async fn declare_embedding_unless_declared(settings: &SettingsDb) {
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
@@ -880,7 +880,7 @@ async fn the_host_placeholder_serves_through_the_running_binary_with_nothing_on_
         )
         .await
         .expect("declare the probe's instructions");
-    // The server refuses to start without a declared embedding route; never dialled here.
+    // A declared embedding route for the run's servers; never dialled here.
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
         let row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
         settings
@@ -1345,10 +1345,9 @@ fn mcp_capturing_harness(dir: &Path, copy_to: &Path, var: &str, env_to: &Path) -
     path
 }
 
-/// A server refuses to start without its embedding provider's key, and every server a run
-/// starts begins from a cleared environment. The run passes the variable its own embedding
-/// declaration names, by that name, to each one: the probe starts the REAL `hylla serve`, which
-/// refuses without the key. The agent's MCP config names the key only as `${KEY}`, which Claude
+/// A server's embedding features need its provider's key, and every server a run starts begins
+/// from a cleared environment. The run passes the variable its own embedding declaration names,
+/// by that name, to each one. The agent's MCP config names the key only as `${KEY}`, which Claude
 /// Code expands from the harness's own environment, and the harness process is the one place the
 /// value goes: no byte of it is written into the config. The route declares no variable at all.
 #[tokio::test]
@@ -1425,39 +1424,28 @@ async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
 }
 
 /// A server that exits before answering the probe is reported with its OWN reason, not as a
-/// silence the ceiling ended: the probe starts the real `hylla serve` with its embedding key
-/// withheld, and the refusal carries what serve printed.
+/// silence the ceiling ended: the probe starts the real `hylla serve` naming a board channel
+/// no cadence row declares, which serve refuses at startup, and the refusal carries what serve
+/// printed. A missing embedding key no longer stops serve, so it cannot be the cause here.
 #[tokio::test]
 async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
-    const KEY: &str = "RUN_EXECUTES_EMBED_KEY_UNSET_6B21";
     let sandbox = Sandbox::new();
     let record_dir = sandbox.dir.path().join("records");
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
 
     let settings = sandbox.settings().await;
-    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
-        let mut row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
-        if key.starts_with("providers.") {
-            row["auth_mode"] = "api_key".into();
-            row["key_env_var"] = KEY.into();
-        }
-        settings
-            .setting_set(key, &row)
-            .await
-            .expect("declare the embedding route");
-    }
     definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
         .persist(&settings)
         .await
         .expect("declare the workflow");
     declare_prompts(&settings).await;
-    // A wrapper that withholds the key from serve, as a route that dropped it would.
-    let upstream = sandbox.dir.path().join("keyless-serve.sh");
+    // A wrapper that starts serve with a flag it refuses, as a route declared wrong would.
+    let upstream = sandbox.dir.path().join("refused-serve.sh");
     write_script(
         &upstream,
         &format!(
-            "unset {KEY}\nexec \"{}\" --config \"{}\" serve\n",
+            "exec \"{}\" --config \"{}\" serve --board-channel builder\n",
             env!("CARGO_BIN_EXE_hylla"),
             sandbox.config
         ),
@@ -1466,14 +1454,13 @@ async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
-    command.env(KEY, "present-for-the-run-6b21");
+    let command = Command::new(env!("CARGO_BIN_EXE_hylla"));
     let output = sandbox.run_workflow_with(&minted.token, command);
     let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
     assert!(!output.status.success(), "the probe must fail: {stderr}");
     assert!(
-        stderr.contains("exited before answering") && stderr.contains(KEY),
-        "the refusal must carry serve's own reason, naming the unset key: {stderr}"
+        stderr.contains("exited before answering") && stderr.contains("board.channel"),
+        "the refusal must carry serve's own reason, naming the missing row: {stderr}"
     );
     assert!(
         !stderr.contains("no response before the caller's ceiling"),

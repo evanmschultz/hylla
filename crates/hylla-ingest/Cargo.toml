@@ -41,15 +41,17 @@ hylla-llm = { version = "=0.0.1", path = "../hylla-llm" }
 # Test fixtures ingest under the shipped unit declaration a fresh settings.db
 # holds; production ingest reads no settings and takes it from its host.
 hylla-settings = { path = "../hylla-settings", optional = true }
+# The loopback provider `src/testing.rs` runtimes embed through, with Hylla's
+# own client. Reached only through `test-doubles`.
+hylla-test-support = { path = "../hylla-test-support", optional = true }
 # WHY: a plain-text split must never cut inside a grapheme cluster; UAX #29
 # boundaries are not something to hand-roll. Justification: DL-404.
 unicode-segmentation = "=1.13.3"
 
-# Gates `src/testing.rs`. Forwards to hylla-llm's own gate because the fixture
-# reaches a ctor that lives behind it. Enabled ONLY through the self
-# dev-dependency below, so a `cargo build` of any binary never compiles it.
+# Gates `src/testing.rs`. Enabled ONLY through dev-dependencies, so a
+# `cargo build` of any binary never compiles it.
 [features]
-test-doubles = ["hylla-llm/test-doubles", "dep:hylla-settings"]
+test-doubles = ["dep:hylla-settings", "dep:hylla-test-support"]
 
 [dev-dependencies]
 # Self dev-dependency: turns `test-doubles` on for every test target of this

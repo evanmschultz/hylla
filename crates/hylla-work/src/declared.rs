@@ -14,7 +14,9 @@ use hylla_config::{Cascade, ConfigError, resolve_weights_config};
 use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings, SettingsDb, SettingsError};
 use serde::{Deserialize, Serialize};
 
-use crate::embed::{BoardEmbedder, BoardEmbedderError, BoardVectors};
+use hylla_ingest::ContentRuntimeError;
+
+use crate::embed::{BoardEmbedder, BoardVectors};
 use crate::search::{
     BoardQuery, BoardSearch, BoardSearchReport, CardHit, CardState, MixedWeights, SearchMode,
 };
@@ -87,9 +89,10 @@ pub enum BoardSearchRefusal {
         "board embeddings are on, but this host was started without its model declarations; restart it"
     )]
     ModelsNotWired,
-    /// The named model does not resolve.
-    #[error("the board embedding model can't be used: {0}")]
-    Model(Box<BoardEmbedderError>),
+    /// The named model does not resolve through the one embedding route. The
+    /// message carries every cause, so it names the key or variable at fault.
+    #[error("the board embedding model can't be used: {}", .0.explain())]
+    Model(Box<ContentRuntimeError>),
     /// The ranking weights mixed search fuses under do not resolve.
     #[error("mixed board search needs the declared ranking weights: {0}")]
     Weights(#[source] Box<ConfigError>),
@@ -106,8 +109,8 @@ pub enum BoardSearchRefusal {
 
 // Boxed, so every surface's `Result` stays small however large the errors
 // it can carry.
-impl From<BoardEmbedderError> for BoardSearchRefusal {
-    fn from(e: BoardEmbedderError) -> Self {
+impl From<ContentRuntimeError> for BoardSearchRefusal {
+    fn from(e: ContentRuntimeError) -> Self {
         Self::Model(Box::new(e))
     }
 }

@@ -12,6 +12,9 @@ authors.workspace = true
 
 [dependencies]
 hylla-config = { path = "../hylla-config" }
+# Board search resolves its model through the one embedding route corpus
+# content uses, so two resolvers cannot drift.
+hylla-ingest = { path = "../hylla-ingest" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-model = { path = "../hylla-model" }
 # The corpus query's keyword, vector and fusion stages, which board search reuses.
@@ -38,8 +41,8 @@ libc = "=0.2.186"
 [dev-dependencies]
 async-trait = { workspace = true }
 tempfile = { workspace = true }
-# The deadline-wrapped test hatch for the in-process fixture embedder.
-hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
+# The loopback provider board search embeds through, over its real HTTP client.
+hylla-test-support = { path = "../hylla-test-support" }
 
 [lints]
 workspace = true

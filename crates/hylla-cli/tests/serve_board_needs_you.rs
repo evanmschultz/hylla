@@ -32,7 +32,6 @@ fn env() -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
     let data_dir = dir.path().join("state");
     std::fs::create_dir_all(&data_dir).expect("data dir");
-    settings_rows::declare_embedding(&data_dir);
     let (base, log) = spawn_recording_fixture_server(200, Vec::new());
     settings_rows::settings_set(
         &data_dir,

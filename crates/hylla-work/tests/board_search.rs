@@ -1,20 +1,22 @@
 //! One board search: filters by column and state, keyword search over every
 //! piece of card text, vector and mixed search through board embeddings.
 //! Real SQLite `work.db` files and the store's real full-text index; vectors
-//! come from an in-process fixture embedder, because the subject here is the
-//! plumbing, not what a model means. The real-model tier is at the bottom.
+//! come through the declared embedding route and its real HTTP client, from a
+//! loopback provider that answers bag-of-words vectors, because the subject
+//! here is the plumbing, not what a model means. The real-model tier is at the
+//! bottom.
 
 use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_llm::{BatchLimits, BoundedEmbedder, Embedder, GuardConfig, LlmError, TokenCounter};
+use hylla_llm::{Embedder, OpenAiCompat};
 use hylla_model::UnitWeight;
+use hylla_test_support::fixture_server::{BagOfWordsServer, spawn_bag_of_words_embeddings_server};
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage,
     BoardVectors, CardKind, CardState, DeclaredColumns, MatchField, MatchVia, MixedWeights,
@@ -643,91 +645,46 @@ async fn a_run_steps_key_is_searchable_and_its_column_is_its_body() {
 
 // ---------------------------------------------------------------- vectors
 
-/// Bag-of-words vectors: a word adds one to a slot chosen by its hash, so two
-/// texts sharing words point the same way. Counts every text it embeds, and
-/// fails every call from `fail_from_call` (1-based) on. A request carrying
-/// [`PROVIDER_REFUSES`] is refused as too long, as OpenAI words it, the way a
+/// The loopback provider: bag-of-words vectors, so two texts sharing words
+/// point the same way. It counts every request and every text it embeds; a
+/// request carrying [`PROVIDER_REFUSES`] is refused as too long, the way a
 /// provider refuses what a local token count let through.
-struct Fixture {
-    embedded: AtomicUsize,
-    calls: AtomicUsize,
-    fail_from_call: Option<usize>,
-    refused_sends: AtomicUsize,
-}
+type Fixture = BagOfWordsServer;
 
 const PROVIDER_REFUSES: &str = "providerrefusesthis";
 
-#[async_trait]
-impl Embedder for Fixture {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        if self.fail_from_call.is_some_and(|from| call >= from) {
-            return Err(LlmError::Transport("fixture provider is down".to_owned()));
-        }
-        if inputs.iter().any(|t| t.contains(PROVIDER_REFUSES)) {
-            self.refused_sends.fetch_add(1, Ordering::SeqCst);
-            return Err(LlmError::Status {
-                status: 400,
-                body: r#"{"error":{"message":"This model's maximum context length is 8192 tokens, however you requested 10247 tokens (10247 in your prompt). Please reduce the length of your input.","type":"invalid_request_error","param":null,"code":"context_length_exceeded"}}"#.to_owned(),
-            });
-        }
-        self.embedded.fetch_add(inputs.len(), Ordering::SeqCst);
-        Ok(inputs
-            .iter()
-            .map(|text| {
-                let mut v = vec![0.0_f32; DIM as usize];
-                for word in text
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|w| !w.is_empty())
-                {
-                    let slot = word
-                        .to_lowercase()
-                        .bytes()
-                        .fold(7_u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-                    v[(slot % DIM) as usize] += 1.0;
-                }
-                v
-            })
-            .collect())
-    }
+/// The model id the declaration routes to; the provider echoes nothing of it.
+const FIXTURE_MODEL: &str = "fixture-bag-of-words";
 
-    fn model_id(&self) -> &str {
-        "fixture-bag-of-words"
-    }
+/// The board model as an operator declares it, routed to `fixture`: the
+/// embedder comes from the one embedding route, never assembled by hand.
+fn embedder_batching(
+    fixture: Arc<Fixture>,
+    cap: usize,
+    max_batch_items: Option<NonZeroUsize>,
+) -> BoardEmbedder {
+    let items = max_batch_items.map_or(String::new(), |n| format!("max_batch_items = {n}\n"));
+    let mut declared = cascade();
+    declared.push(
+        Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"fx/{FIXTURE_MODEL}\"\nembedding_dim = {DIM}\n\
+             max_input_tokens = {cap}\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n{items}\n\
+             [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
+             timeout_ms = 5000\nconnect_timeout_ms = 5000\n",
+            fixture.base_url
+        ))
+        .expect("board model declaration"),
+    );
+    BoardEmbedder::resolve(&declared, "embed_board")
+        .unwrap_or_else(|e| panic!("the declared route resolves: {}", e.explain()))
 }
 
 fn embedder(fixture: Arc<Fixture>, cap: usize) -> BoardEmbedder {
     embedder_batching(fixture, cap, None)
 }
 
-fn embedder_batching(
-    fixture: Arc<Fixture>,
-    cap: usize,
-    max_batch_items: Option<NonZeroUsize>,
-) -> BoardEmbedder {
-    BoardEmbedder::new(
-        BoundedEmbedder::from_double_for_tests(fixture, Duration::from_secs(5)),
-        GuardConfig {
-            max_input_tokens: cap,
-            margin: 0,
-            batch: BatchLimits {
-                max_batch_tokens: NonZeroUsize::new(100_000).expect("non-zero"),
-                max_batch_items,
-                max_batch_bytes: None,
-            },
-        },
-        TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("tokenizer"),
-        NonZeroU32::new(DIM).expect("non-zero"),
-    )
-}
-
 fn fixture() -> Arc<Fixture> {
-    Arc::new(Fixture {
-        embedded: AtomicUsize::new(0),
-        calls: AtomicUsize::new(0),
-        fail_from_call: None,
-        refused_sends: AtomicUsize::new(0),
-    })
+    spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES)
 }
 
 /// The lowest threshold a cosine allows, so the plumbing tests see every
@@ -966,12 +923,7 @@ async fn a_failing_model_fails_the_search_loudly_and_writes_no_vector() {
     card(&work, "b", "backlog", "u", "c").await;
     // One piece per request: the query, then the first piece, land; the
     // second piece's request fails after a sibling was already embedded.
-    let down = Arc::new(Fixture {
-        embedded: AtomicUsize::new(0),
-        calls: AtomicUsize::new(0),
-        fail_from_call: Some(3),
-        refused_sends: AtomicUsize::new(0),
-    });
+    let down = spawn_bag_of_words_embeddings_server(DIM as usize, Some(3), PROVIDER_REFUSES);
     let one_at_a_time = embedder_batching(down.clone(), 8192, NonZeroUsize::new(1));
     let broken = BoardVectors::open(&work, &cascade(), one_at_a_time, KEEP_ALL)
         .await
@@ -1365,7 +1317,16 @@ async fn a_search_never_returns_another_branchs_or_projects_cards_or_comments() 
     card(&work, "mine", "backlog", "airship", "moor the airship").await;
     let vectors = vectors(&work, fixture(), 8192).await;
     let store = vectors.graph().storage().as_ref();
-    let pull = Embedder::embed(&*fixture(), &["quokka zeppelin"])
+    let provider = fixture();
+    let client = OpenAiCompat::new(
+        format!("{}/v1", provider.base_url),
+        FIXTURE_MODEL,
+        None,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .expect("client");
+    let pull = Embedder::embed(&client, &["quokka zeppelin"])
         .await
         .expect("query vector")
         .remove(0);
