@@ -19330,3 +19330,21 @@ this ruling makes true is no.
 
 Broken if: a test build is granted the front; his focused workspace moves to D during a test; a
 test build has no Dock icon after launch; a test build shows a native dialog.
+
+## DL-631 · EVERY SETTING AND CONTROL IS IN THE APP AND IN MCP; EVERY MCP CHANGE WAITS FOR THE USER'S YES; THE PER-MODEL THRESHOLDS PANEL IS MVP (dev-ruled 2026-10-13, card e3824936 D2; extends DL-574 item 6)
+
+Asked whether a desktop panel for the per-model thresholds row is MVP (the orchestrator
+recommended after MVP, with CLI and MCP only), the developer answered: "we need all settings and
+controls available in the fe and through mcp with explicit user approval prompt for all changes.
+If d2 is that, then it is definitely mvp".
+
+1. **Every setting and every control is reachable in the desktop app AND through MCP.** A setting
+   that only the CLI or a hand-written row can change is a gap to close before MVP, not a scope
+   boundary.
+2. **Every change made through MCP waits for the user's explicit approval prompt**; until he
+   approves, nothing changes, and a denial returns the full context, his reason included, to the
+   asking agent (DL-574 item 6, now for every setting, not only columns).
+3. **The per-model thresholds panel in the desktop app is MVP.**
+
+Broken if: a setting exists that the app cannot show and change; a setting MCP cannot reach; an
+MCP setting change takes effect before the user approves it.
