@@ -40,7 +40,7 @@ impl Sandbox {
         // The project serve works in, so a file here is linked where it lies.
         std::fs::create_dir_all(dir.path().join(".git")).expect("a repository");
         let data_dir = dir.path().join("state");
-        // No call here embeds; the declaration only lets serve start.
+        // A declared embedding route, so serve starts with nothing off; no call here embeds.
         settings_rows::declare_serve(
             &data_dir,
             ":memory:",

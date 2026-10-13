@@ -1,12 +1,15 @@
 //! Declares settings the way an operator does: the real `hylla settings set`,
 //! against a temp data root named by `HYLLA_DATA_DIR`, with no config file.
 
+// Each test binary compiles this module on its own, so a helper only some of
+// them need is genuinely dead in the others.
+#![allow(dead_code)]
+
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// Route every fixture here declares. Never dialled: serve resolves it, and
-/// only an ingest would issue a request.
-#[allow(dead_code)]
+/// Route every fixture here declares. Never dialled: only an ingest would
+/// issue a request.
 pub const UNREACHABLE_EMBED_BASE_URL: &str = "http://127.0.0.1:1/v1";
 
 /// `hylla <args>` with `data_dir` as the only declared location.
@@ -34,14 +37,12 @@ pub fn settings_set(data_dir: &Path, key: &str, json: &str) {
     );
 }
 
-/// The embedding route serve requires, as rows.
-#[allow(dead_code)]
+/// A content-embedding route, as rows.
 pub fn declare_embedding(data_dir: &Path) {
     declare_embedding_at(data_dir, UNREACHABLE_EMBED_BASE_URL);
 }
 
-/// The embedding route, routed at `base_url`, as rows.
-#[allow(dead_code)]
+/// A content-embedding route, routed at `base_url`, as rows.
 pub fn declare_embedding_at(data_dir: &Path, base_url: &str) {
     for (key, json) in hylla_test_support::embed_content_rows(base_url) {
         settings_set(data_dir, key, &json);
@@ -50,7 +51,6 @@ pub fn declare_embedding_at(data_dir: &Path, base_url: &str) {
 
 /// The `storage` row placing the corpus at `db_path` (`:memory:` keeps it
 /// off disk). It moves the corpus only: `settings.db` stays under `data_dir`.
-#[allow(dead_code)]
 pub fn declare_corpus(data_dir: &Path, db_path: &str) {
     settings_set(
         data_dir,
@@ -60,7 +60,6 @@ pub fn declare_corpus(data_dir: &Path, db_path: &str) {
 }
 
 /// The `gdd` row placing the write-ahead logs under `wal_dir`.
-#[allow(dead_code)]
 pub fn declare_gdd_wal(data_dir: &Path, wal_dir: &Path) {
     settings_set(
         data_dir,
@@ -69,9 +68,8 @@ pub fn declare_gdd_wal(data_dir: &Path, wal_dir: &Path) {
     );
 }
 
-/// A serve fixture: the corpus at `db_path` and the embedding route serve
-/// requires, routed at `base_url`.
-#[allow(dead_code)]
+/// A serve fixture: the corpus at `db_path` and a content-embedding route at
+/// `base_url`.
 pub fn declare_serve(data_dir: &Path, db_path: &str, base_url: &str) {
     declare_corpus(data_dir, db_path);
     declare_embedding_at(data_dir, base_url);

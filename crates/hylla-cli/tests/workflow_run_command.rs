@@ -92,7 +92,7 @@ async fn audit_in(dir: &Path) -> AuditDb {
     .expect("open the real audit.db")
 }
 
-/// The embedding route `hylla serve` refuses to start without, in `settings.db`, which is what
+/// The embedding route `hylla serve` resolves at startup, in `settings.db`, which is what
 /// every server a run starts reads: it is handed the data root and nothing else.
 async fn declare_embedding(settings: &SettingsDb, base_url: &str) {
     for (key, row) in hylla_test_support::embed_content_rows(base_url) {

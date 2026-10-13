@@ -1,0 +1,113 @@
+# Hylla desktop settings, as an older build left them: one value for every
+# setting the file could hold. `@ROOT@` is the test's own data folder.
+
+[notify]
+enabled = true
+kind = "ntfy,apns"
+url = "https://ntfy.example.test/hylla-alerts"
+token_env_var = "HYLLA_NTFY_TOKEN"
+timeout_ms = 10000
+connect_timeout_ms = 3000
+apns_topic = "app.hylla.phone"
+apns_team_id_env_var = "HYLLA_APNS_TEAM_ID"
+apns_key_id_env_var = "HYLLA_APNS_KEY_ID"
+apns_key_path_env_var = "HYLLA_APNS_KEY_PATH"
+
+[board.channel]
+poll_interval_ms = 2000
+
+[doc]
+pdfium_lib_path = "@ROOT@/pdfium/lib"
+
+[doc.pdf_gate]
+max_file_bytes = 134217728
+max_object_count = 500000
+max_nesting_depth = 24
+max_decompression_ratio = 80
+max_total_decompressed = 536870912
+max_pages = 5000
+
+[ingest.wait]
+timeout_ms = 900000
+
+[ingest.split]
+max_chars = 3000
+
+[weights]
+veracity_weight = 1.0
+activation_weight = 0.4
+ucb_c = 1.2
+decay_half_life_snapshots = 20.0
+decay_floor = 0.05
+base_scale = 10.0
+relevance_half_saturation = 8.0
+explore_tail_fraction = 0.2
+retrieve_depth = 4.0
+
+[embeddings.batch]
+max_batch_tokens = 200000
+max_batch_items = 1024
+max_batch_bytes = 800000
+
+[workflow.run]
+spawn_concurrency = 2
+step_concurrency = 4
+emitter_capacity = 512
+max_retries = 1
+base_backoff_ms = 100
+max_backoff_ms = 4000
+upstream_probe_ms = 15000
+
+[storage]
+db_path = "@ROOT@/corpus/hylla.db"
+
+[storage.write]
+busy_timeout_ms = 4000
+max_attempts = 6
+base_backoff_ms = 20
+max_backoff_ms = 400
+
+[work.limits]
+title_max_chars = 180
+body_max_chars = 16000
+key_max_chars = 160
+
+[search.vector]
+mode = "approximate"
+candidates = 200
+search_l = 400
+insert_l = 70
+max_neighbors = 32
+alpha = 1.2
+compress_neighbors = "float8"
+
+[gdd]
+wal_dir = "@ROOT@/gdd-wal"
+commit_name = "Hylla Fixture"
+commit_email = "fixture@hylla.invalid"
+
+[explorer]
+protected_paths = ["~/Pictures", "~/Library", "~/Kept Away"]
+protected_bundle_suffixes = [".photoslibrary"]
+
+[models.embed_content]
+model = "fixture/text-embedding-fixture"
+reasoning_effort = "low"
+max_input_tokens = 8191
+max_batch_tokens = 100000
+max_batch_items = 512
+max_batch_bytes = 400000
+embedding_dim = 8
+request_dimensions = true
+tokenizer = "cl100k_base"
+fallback_policy = "split"
+margin = 16
+
+[providers.fixture]
+base_url = "http://127.0.0.1:1/v1"
+auth_mode = "api_key"
+key_env_var = "HYLLA_FIXTURE_KEY"
+timeout_ms = 30000
+connect_timeout_ms = 5000
+response_format = '{"type": "json_object"}'
+request_extra = '{"user": "hylla-fixture"}'

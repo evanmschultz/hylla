@@ -15,6 +15,13 @@ use crate::ConfigError;
 use crate::components::component;
 use crate::rows::{MODEL_ROW_PREFIX, PROVIDER_ROW_PREFIX};
 
+/// The retired desktop settings file's name inside a data directory.
+pub const RETIRED_SETTINGS_FILE: &str = "desktop-settings.toml";
+
+/// What `hylla settings import-toml` appends to a file's name once every value
+/// it held is in `settings.db`. Nothing reads a file under that name.
+pub const IMPORTED_SUFFIX: &str = ".imported";
+
 /// The values one row takes over from the retired file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowMove {

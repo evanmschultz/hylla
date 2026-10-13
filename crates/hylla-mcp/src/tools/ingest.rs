@@ -195,6 +195,10 @@ pub(crate) enum IngestToolError {
          resolved its data dir. Nothing was ingested."
     )]
     BlobRootUndeclared,
+    /// Mode `embeddings` reached a server that cannot embed. Raised before any
+    /// read, so the corpus is untouched; mode `structural` still serves.
+    #[error(transparent)]
+    EmbeddingUnavailable(#[from] crate::EmbeddingUnavailable),
 }
 
 /// Why the per-language unit declaration could not be handed to ingest.
@@ -305,8 +309,10 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
             .map(|s| hylla_ingest::ReadySignal {
                 method: s.method.clone(),
                 when: s.when.clone(),
-                // A declaration carries no mode, so each is read as a state.
-                mode: hylla_ingest::ReadyMode::Latest,
+                mode: match s.mode {
+                    hylla_settings::LspReadyMode::Latest => hylla_ingest::ReadyMode::Latest,
+                    hylla_settings::LspReadyMode::Once => hylla_ingest::ReadyMode::Once,
+                },
             })
             .collect(),
         ready_failures: ready_failures
@@ -315,6 +321,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
                 method: f.method.clone(),
                 when: f.when.clone(),
                 message_pointer: f.message_pointer.clone(),
+                // A failure rule declares no mode, so each is read as a state.
                 mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
@@ -447,6 +454,9 @@ impl From<IngestToolError> for rmcp::ErrorData {
             },
             _ => None,
         };
+        if let IngestToolError::EmbeddingUnavailable(unavailable) = &err {
+            return unavailable.error_data();
+        }
         let message = err.to_string();
         // The mode refusal is caller-resolvable state for the same reason a
         // wedged checkpoint is: the message carries the exact declaration that
@@ -1733,7 +1743,7 @@ impl HyllaServer {
         // structural write. Clone shares the declared embedder's `Arc`.
         let content_embedding = match params.mode {
             IngestMode::Full => return Err(IngestToolError::EnrichmentUnavailable),
-            IngestMode::Embeddings => Some(self.content_embedding.clone()),
+            IngestMode::Embeddings => Some(self.content_embedding()?.clone()),
             IngestMode::Structural => None,
         };
         // The per-ingest half of DL-319, rebound on the SAME cap-checking
@@ -2056,6 +2066,46 @@ mod tests {
     use super::*;
     use crate::ScopeBinding;
 
+    /// Each declared ready signal reaches the server ingest launches with the
+    /// mode it was declared with: gopls's shipped `once` signal read as
+    /// `latest` holds every Go answer once gopls sends any other message.
+    #[test]
+    fn a_declared_ready_mode_reaches_the_launched_server() {
+        let signal = |mode| hylla_settings::LspReadySignal {
+            method: "window/showMessage".into(),
+            when: serde_json::json!({}),
+            mode,
+        };
+        let declared = hylla_settings::LspCandidate {
+            ready_signals: vec![
+                signal(hylla_settings::LspReadyMode::Latest),
+                signal(hylla_settings::LspReadyMode::Once),
+            ],
+            ..hylla_settings::LspCandidate::new("gopls", vec![])
+        };
+        let modes: Vec<hylla_ingest::ReadyMode> = server_candidate(&declared)
+            .ready_signals
+            .iter()
+            .map(|s| s.mode)
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                hylla_ingest::ReadyMode::Latest,
+                hylla_ingest::ReadyMode::Once
+            ]
+        );
+        let go = hylla_settings::shipped_lsp_declarations()
+            .expect("shipped seed")
+            .into_iter()
+            .find(|d| d.language() == "go")
+            .expect("go ships a server");
+        assert_eq!(
+            server_candidate(&go.candidates()[0]).ready_signals[0].mode,
+            hylla_ingest::ReadyMode::Once
+        );
+    }
+
     /// A `doc.pdf_gate` settings.db row reaches the caps the MCP ingest binds
     /// its loader under; with no row, the shipped definition answers.
     #[tokio::test]
@@ -2099,43 +2149,20 @@ mod tests {
         assert_eq!(caps(&still).max_pages.value, 2);
     }
 
-    /// The pdfium library directory for a test that binds the real loader:
-    /// `HYLLA_PDFIUM_LIB_DIR`, else the vendored copy. `None` means skip,
-    /// unless `HYLLA_REQUIRE_PDFIUM` says this tier provisions pdfium.
-    fn pdfium_lib_dir_for_test() -> Option<Utf8PathBuf> {
-        let holds = |dir: &camino::Utf8Path| {
-            ["libpdfium.dylib", "libpdfium.so", "pdfium.dll"]
-                .iter()
-                .any(|name| dir.join(name).is_file())
-        };
-        if let Ok(declared) = std::env::var("HYLLA_PDFIUM_LIB_DIR") {
-            let dir = Utf8PathBuf::from(declared);
-            assert!(
-                holds(&dir),
-                "HYLLA_PDFIUM_LIB_DIR={dir} holds no pdfium library"
-            );
-            return Some(dir);
-        }
-        let vendored =
-            Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/lib");
-        if holds(&vendored) {
-            return Some(vendored);
-        }
-        assert!(
-            std::env::var_os("HYLLA_REQUIRE_PDFIUM").is_none(),
-            "HYLLA_REQUIRE_PDFIUM is set but no pdfium library was found"
-        );
-        None
+    /// The pdfium library directory for a test that binds the real loader,
+    /// from the shared finder; `None` after it printed a SKIP line.
+    fn pdfium_lib_dir_for_test(test: &str) -> Option<Utf8PathBuf> {
+        let dir = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(test)?;
+        Some(Utf8PathBuf::from_path_buf(dir).expect("utf8 pdfium dir"))
     }
 
     /// The loader the MCP ingest binds carries the caps the settings.db row
     /// declares — the real resolve path, not just the cascade under it.
     #[tokio::test]
     async fn the_mcp_loader_binds_under_the_declared_pdf_gate_row() {
-        let Some(dir) = pdfium_lib_dir_for_test() else {
-            eprintln!(
-                "SKIP the_mcp_loader_binds_under_the_declared_pdf_gate_row: no pdfium library"
-            );
+        let Some(dir) =
+            pdfium_lib_dir_for_test("the_mcp_loader_binds_under_the_declared_pdf_gate_row")
+        else {
             return;
         };
         let db = hylla_settings::SettingsDb::open_in_memory()
@@ -2424,7 +2451,9 @@ mod tests {
             ScopeBinding::unrestricted(),
             storage.clone(),
             wal,
-            crate::testing::splitting_content_embedding_runtime(max_input_tokens),
+            Ok(crate::testing::splitting_content_embedding_runtime(
+                max_input_tokens,
+            )),
         )
         .with_eligibility(crate::testing::eligibility_policy())
         .with_pairing_units(crate::testing::pairing_units())
@@ -2676,17 +2705,15 @@ mod tests {
     /// given. Only a PDF writes blobs, so this is what shows where they land.
     /// `None` = no pdfium library here, and the caller skips.
     async fn ingest_one_pdf(
+        test: &str,
         server: &HyllaServer,
         blob_root: Option<String>,
     ) -> Option<IngestOutput> {
         const LIB_KEY: &str = "HYLLA_DOC__PDFIUM_LIB_PATH";
-        let declared = std::env::var_os(LIB_KEY).is_some();
-        if !declared {
-            let dir = pdfium_lib_dir_for_test()?;
-            // SAFETY: nextest runs each test in its own process, so no sibling
-            // reads the environment while it is set.
-            unsafe { std::env::set_var(LIB_KEY, dir.as_str()) };
-        }
+        let dir = pdfium_lib_dir_for_test(test)?;
+        // SAFETY: nextest runs each test in its own process, so no sibling
+        // reads the environment while it is set.
+        unsafe { std::env::set_var(LIB_KEY, dir.as_str()) };
         let repo = tempfile::tempdir().expect("repo tempdir");
         std::fs::write(
             repo.path().join("paper.pdf"),
@@ -2709,10 +2736,8 @@ mod tests {
                 split_max_chars: None,
             })
             .await;
-        if !declared {
-            // SAFETY: see above.
-            unsafe { std::env::remove_var(LIB_KEY) };
-        }
+        // SAFETY: see above.
+        unsafe { std::env::remove_var(LIB_KEY) };
         let out = out.expect("ingest one real PDF with pdfium wired");
         assert_eq!(out.files_ingested, 1, "the PDF was not loaded: {out:?}");
         Some(out)
@@ -2747,10 +2772,14 @@ mod tests {
         let server = server.with_blob_root(
             Utf8PathBuf::from_path_buf(host_root.path().to_path_buf()).expect("utf8 tempdir"),
         );
-        if ingest_one_pdf(&server, None).await.is_none() {
-            eprintln!(
-                "SKIP a_pdf_ingest_naming_no_blob_root_stores_its_blobs_under_the_host_root: no pdfium library"
-            );
+        if ingest_one_pdf(
+            "a_pdf_ingest_naming_no_blob_root_stores_its_blobs_under_the_host_root",
+            &server,
+            None,
+        )
+        .await
+        .is_none()
+        {
             return;
         }
         let stored = files_under(host_root.path());
@@ -2770,10 +2799,14 @@ mod tests {
         let named = Utf8PathBuf::from_path_buf(declared.path().to_path_buf())
             .expect("utf8 tempdir")
             .to_string();
-        if ingest_one_pdf(&server, Some(named)).await.is_none() {
-            eprintln!(
-                "SKIP a_pdf_ingest_naming_a_blob_root_writes_there_not_to_the_host_root: no pdfium library"
-            );
+        if ingest_one_pdf(
+            "a_pdf_ingest_naming_a_blob_root_writes_there_not_to_the_host_root",
+            &server,
+            Some(named),
+        )
+        .await
+        .is_none()
+        {
             return;
         }
         assert!(
@@ -3644,25 +3677,38 @@ mod tests {
     }
 
     /// The live-wiring proof for the MCP side: with `HYLLA_DOC__
-    /// PDFIUM_LIB_PATH` set to the vendored native pdfium library, ingesting
-    /// the real two-PDF fixture corpus at `fixtures/papers` actually loads
-    /// both PDFs rather than skipping them.
-    ///
-    /// Skips LOUDLY (never a false pass) when the vendored library isn't on
-    /// this machine — mirrors `hylla-cli`'s `cmd::ingest` test of the same
+    /// PDFIUM_LIB_PATH` naming the native pdfium library FILE, ingesting a
+    /// two-PDF corpus loads both PDFs, every page of each, rather than
+    /// skipping them. Mirrors `hylla-cli`'s `cmd::ingest` test of the same
     /// name/shape.
     #[tokio::test]
     async fn tools_ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs() {
-        let workspace_root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let lib_path = workspace_root.join("vendor/pdfium/lib/libpdfium.dylib");
-        if !lib_path.exists() {
-            eprintln!(
-                "SKIP: vendored pdfium library not present at {lib_path} \
-                 (see PdfiumDocLoader::bind_at's doc for how to fetch it)"
-            );
+        let Some(dir) = pdfium_lib_dir_for_test(
+            "tools_ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs",
+        ) else {
             return;
+        };
+        let lib_path = dir.join(hylla_test_support::pdfium::LIBRARY_NAME);
+        let papers = tempfile::tempdir().expect("papers tempdir");
+        for (name, pages) in [
+            (
+                "one.pdf",
+                &[&["Paper one, page one."][..], &["Page two."]][..],
+            ),
+            (
+                "two.pdf",
+                &[&["Paper two.", "", "Its second line."][..]][..],
+            ),
+        ] {
+            std::fs::write(
+                papers.path().join(name),
+                hylla_test_support::pdf::paged_pdf_bytes(pages),
+            )
+            .expect("write a paper");
         }
-        let papers_dir = workspace_root.join("fixtures/papers").to_string();
+        let papers_dir = Utf8PathBuf::from_path_buf(papers.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
 
         let (server, blob_dir) = server().await;
         let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
@@ -3694,16 +3740,18 @@ mod tests {
         unsafe {
             std::env::remove_var("HYLLA_DOC__PDFIUM_LIB_PATH");
         }
-        let out = out.expect("ingest the real PDF fixture corpus with pdfium wired");
+        let out = out.expect("ingest the PDF corpus with pdfium wired");
 
-        assert_eq!(out.files_ingested, 2, "both real PDFs must be loaded");
+        assert_eq!(out.files_ingested, 2, "both PDFs must be loaded");
         assert_eq!(
             out.files_skipped, 0,
             "no PDF should be skipped once doc.pdfium_lib_path is wired: {out:?}"
         );
+        // Two `doc.Doc` + three `doc.Page` + at least one `doc.Chunk` per page:
+        // only a loader that read every page reaches it.
         assert!(
-            out.nodes_written > 100,
-            "expected real non-trivial node count from two real papers, got: {out:?}"
+            out.nodes_written >= 8,
+            "expected a doc, its pages and their chunks for both PDFs, got: {out:?}"
         );
     }
 

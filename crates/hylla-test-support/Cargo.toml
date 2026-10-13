@@ -11,6 +11,9 @@ authors.workspace = true
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
+# Only for the pdfium test variables (`pdfium.rs`): this crate reads no env itself, since
+# hylla-config is the sole env reader. It resolves no declaration through it.
+hylla-config = { path = "../hylla-config" }
 futures = { workspace = true }
 # The data-directory comparison reads both sides with this driver, hashes rows, and runs as a
 # binary on a real copy.

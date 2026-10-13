@@ -228,7 +228,7 @@ fn declared_upstream(
         serve.upstream_program(&row.agent_type, &row.upstream_command, &row.upstream_args)?;
     // A process environment, never a file, so the secrets ride it by value.
     let mut server_env = serve.server_env();
-    server_env.extend(serve.server_secrets()?);
+    server_env.extend(serve.server_secrets());
     let mut env = row
         .upstream_env_names
         .iter()

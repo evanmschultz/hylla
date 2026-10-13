@@ -3,79 +3,17 @@
 //! of card text into `work.db`'s own vector index.
 //!
 //! Nothing here picks a model, a width, a cap or a batch size: each comes from
-//! the `models.<id>` declaration the board search setting names, and a missing
-//! one is refused naming its key.
+//! the `models.<id>` declaration the board search setting names, through the
+//! one embedding route every surface embeds by, and a missing one is refused
+//! naming its key.
 
-use std::num::{NonZeroU32, NonZeroUsize};
-use std::time::Duration;
+use std::num::NonZeroU32;
 
-use hylla_config::{
-    Cascade, ConfigError, resolve_max_batch_tokens, resolve_provider_model, resolve_secret_from_env,
-};
-use hylla_llm::{
-    BatchLimits, BoundedEmbedder, DeclaredWidth, EmbedOutcome, GuardConfig, OpenAiCompat,
-    TokenCounter, guard_embed,
-};
+use hylla_config::Cascade;
+use hylla_ingest::ContentRuntimeError;
+use hylla_llm::{BoundedEmbedder, EmbedOutcome, GuardConfig, TokenCounter, guard_embed};
 
 use crate::{WorkError, WorkGraph};
-
-/// Why a board embedder could not be built from the declarations.
-#[derive(Debug, thiserror::Error)]
-pub enum BoardEmbedderError {
-    /// `models.<id>` or its provider does not resolve.
-    #[error("models.{algo} does not resolve to an embedding route: {source}")]
-    Config {
-        /// The declared model id.
-        algo: String,
-        /// The config authority's own reason, naming the key.
-        #[source]
-        source: Box<ConfigError>,
-    },
-    /// A key the board embedder needs is not declared.
-    #[error("models.{algo}.{key} is required to embed the board; declare it")]
-    Missing {
-        /// The declared model id.
-        algo: String,
-        /// The missing leaf.
-        key: &'static str,
-    },
-    /// The declared tokenizer is not one this build can count with.
-    #[error("models.{algo}.tokenizer `{tokenizer}` could not be resolved: {source}")]
-    Tokenizer {
-        /// The declared model id.
-        algo: String,
-        /// The declared tokenizer.
-        tokenizer: String,
-        /// Why it could not be built.
-        #[source]
-        source: hylla_llm::LlmError,
-    },
-    /// A declared count is zero or does not fit this platform.
-    #[error("models.{algo}.{key} = {value} is not a usable positive count")]
-    BadCount {
-        /// The declared model id.
-        algo: String,
-        /// The offending leaf.
-        key: &'static str,
-        /// Its value.
-        value: u64,
-    },
-    /// The provider's key variable is unset; only its NAME is ever carried.
-    #[error("api key environment variable `{var}` is unset or blank")]
-    ApiKeyUnset {
-        /// The variable's name.
-        var: String,
-    },
-    /// The local HTTP client could not be built.
-    #[error("build the timeout-bounded embedding client for models.{algo}: {source}")]
-    Client {
-        /// The declared model id.
-        algo: String,
-        /// The build failure.
-        #[source]
-        source: hylla_llm::LlmError,
-    },
-}
 
 /// One declared embedding model, ready to embed board text.
 ///
@@ -106,100 +44,20 @@ impl BoardEmbedder {
         }
     }
 
-    /// The embedder `models.<algo>` declares in `cascade`.
+    /// The embedder `models.<algo>` declares in `cascade`, through the one
+    /// embedding route ([`hylla_ingest::resolve_declared_embedder`]).
     ///
     /// # Errors
-    /// [`BoardEmbedderError`] naming the declaration at fault. The key
+    /// [`ContentRuntimeError`] naming the declaration at fault. The key
     /// variable's VALUE never enters an error.
-    pub fn resolve(cascade: &Cascade, algo: &str) -> Result<Self, BoardEmbedderError> {
-        let config = |source| BoardEmbedderError::Config {
-            algo: algo.to_owned(),
-            source: Box::new(source),
-        };
-        let missing = |key| BoardEmbedderError::Missing {
-            algo: algo.to_owned(),
-            key,
-        };
-        let count = |key, value: u64| {
-            usize::try_from(value)
-                .ok()
-                .and_then(NonZeroUsize::new)
-                .ok_or_else(|| BoardEmbedderError::BadCount {
-                    algo: algo.to_owned(),
-                    key,
-                    value,
-                })
-        };
-        let resolved = resolve_provider_model(cascade, algo).map_err(config)?;
-        let entry = &resolved.model;
-        let dim = entry
-            .require_embedding_dim(algo)
-            .map_err(|_| missing("embedding_dim"))?
-            .value;
-        let cap = entry
-            .require_max_input_tokens(algo)
-            .map_err(|_| missing("max_input_tokens"))?
-            .value;
-        let tokenizer = entry
-            .tokenizer
-            .as_ref()
-            .ok_or_else(|| missing("tokenizer"))?;
-        let counter = TokenCounter::resolve(&tokenizer.value).map_err(|source| {
-            BoardEmbedderError::Tokenizer {
-                algo: algo.to_owned(),
-                tokenizer: tokenizer.value.clone(),
-                source,
-            }
-        })?;
-        let batch_tokens = resolve_max_batch_tokens(cascade, entry).map_err(config)?;
-        let guard = GuardConfig {
-            max_input_tokens: count("max_input_tokens", cap)?.get(),
-            // Absent margin is no buffer; the hard cap still refuses.
-            margin: usize::try_from(entry.margin_tokens()).map_err(|_| {
-                BoardEmbedderError::BadCount {
-                    algo: algo.to_owned(),
-                    key: "margin",
-                    value: entry.margin_tokens(),
-                }
-            })?,
-            batch: BatchLimits {
-                max_batch_tokens: count("max_batch_tokens", batch_tokens.value)?,
-                max_batch_items: entry
-                    .max_batch_items
-                    .as_ref()
-                    .map(|items| count("max_batch_items", items.value))
-                    .transpose()?,
-                max_batch_bytes: entry
-                    .max_batch_bytes
-                    .as_ref()
-                    .map(|bytes| count("max_batch_bytes", bytes.value))
-                    .transpose()?,
-            },
-        };
-        let api_key = match &resolved.provider.key_env_var {
-            Some(name) => Some(resolve_secret_from_env(&name.value).map_err(|_| {
-                BoardEmbedderError::ApiKeyUnset {
-                    var: name.value.as_str().to_owned(),
-                }
-            })?),
-            None => None,
-        };
-        let embedder = OpenAiCompat::new(
-            resolved.provider.base_url.value.as_str(),
-            resolved.route.wire_model.as_str(),
-            api_key,
-            Duration::from_millis(resolved.provider.timeout_ms.value.get()),
-            Duration::from_millis(resolved.provider.connect_timeout_ms.value.get()),
-        )
-        .map_err(|source| BoardEmbedderError::Client {
-            algo: algo.to_owned(),
-            source,
-        })?
-        .into_bounded(DeclaredWidth {
-            width: dim,
-            request: entry.request_dimensions.as_ref().is_some_and(|r| r.value),
-        });
-        Ok(Self::new(embedder, guard, counter, dim))
+    pub fn resolve(cascade: &Cascade, algo: &str) -> Result<Self, ContentRuntimeError> {
+        let declared = hylla_ingest::resolve_declared_embedder(cascade, algo)?;
+        Ok(Self::new(
+            declared.embedder,
+            declared.guard,
+            declared.counter,
+            declared.dim.value,
+        ))
     }
 
     /// The width every vector this model returns has.

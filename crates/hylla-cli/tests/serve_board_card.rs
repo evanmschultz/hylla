@@ -120,7 +120,7 @@ fn card_in(board: &Value, key: &str) -> Value {
 async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
     let config_dir = tempfile::tempdir().expect("tempdir");
     let data_dir = config_dir.path().join("state");
-    // No call here embeds; the declaration only lets serve start.
+    // A declared embedding route, so serve starts with nothing off; no call here embeds.
     settings_rows::declare_serve(
         &data_dir,
         ":memory:",

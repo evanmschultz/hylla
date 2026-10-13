@@ -29,6 +29,10 @@ use serde_json::Value as Json;
 
 use crate::cmd::common;
 
+mod import;
+
+pub use import::{ImportOffender, ImportRefused, ImportedRow};
+
 /// The `settings` subcommand tree.
 #[derive(Debug, clap::Args)]
 pub struct SettingsArgs {
@@ -75,6 +79,16 @@ pub enum SettingsAction {
     /// Lists every row Hylla ships a default for that holds something else:
     /// your edit, then the new default.
     Review,
+    /// Moves every value an old `desktop-settings.toml` holds into
+    /// settings.db, then renames the file to `<file>.imported`. Checks every
+    /// value first: one that fits no setting refuses the whole import, and
+    /// nothing is written.
+    #[command(after_long_help = import::HELP)]
+    ImportToml {
+        /// The old settings file. It must be the one inside the data folder
+        /// this command writes to.
+        file: camino::Utf8PathBuf,
+    },
 }
 
 /// One resolved field for `--json`.
@@ -135,6 +149,22 @@ pub enum SettingsReport {
         /// Every row that differs from its shipped default.
         rows: Vec<ShippedDifference>,
     },
+    /// `import-toml`: every value moved, and where the old file went.
+    Imported {
+        /// The old file, as given.
+        file: String,
+        /// Where the old file is now.
+        renamed_to: String,
+        /// One entry per row written, in row order.
+        rows: Vec<import::ImportedRow>,
+    },
+    /// `import-toml` on a file an earlier import already moved.
+    AlreadyImported {
+        /// The old file, as given.
+        file: String,
+        /// Where the earlier import left it.
+        imported: String,
+    },
 }
 
 impl SettingsReport {
@@ -189,6 +219,27 @@ impl SettingsReport {
                     ));
                 }
                 out
+            }
+            Self::Imported {
+                file,
+                renamed_to,
+                rows,
+            } => {
+                let mut out = if rows.is_empty() {
+                    format!("{file} holds no settings; nothing was written.")
+                } else {
+                    format!("Moved into settings.db from {file}:")
+                };
+                for row in rows {
+                    for key in &row.keys {
+                        out.push_str(&format!("\n  {key} -> {}", row.row));
+                    }
+                }
+                out.push_str(&format!("\n\nThe old file is now {renamed_to}"));
+                out
+            }
+            Self::AlreadyImported { file, imported } => {
+                format!("{file} was already imported. The old file is {imported}. Nothing to do.")
             }
         }
     }
@@ -490,6 +541,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             rows.extend(list_assets(&db).await?);
             Ok(SettingsReport::List { rows })
         }
+        SettingsAction::ImportToml { file } => import::run(env, &file).await,
         SettingsAction::Review => {
             let db = common::settings_for_read(env).await?;
             let rows = hylla_workflow::shipped_differences(&db)
@@ -645,7 +697,10 @@ async fn stored_row(db: &SettingsDb, key: &str) -> anyhow::Result<Option<Json>> 
         .map(|e| e.value))
 }
 
-async fn set(db: &SettingsDb, key: &str, patch: &Json) -> anyhow::Result<Json> {
+/// The row `set` would store for `patch` over what `db` holds under `key`,
+/// validated; nothing is written. A component row merges `patch` over the
+/// stored row; a model or provider row is replaced whole.
+async fn prepare(db: &SettingsDb, key: &str, patch: &Json) -> anyhow::Result<Json> {
     let row = match classify(key)? {
         RowKey::Component(_) => {
             let stored = stored_row(db, key).await?;
@@ -653,7 +708,11 @@ async fn set(db: &SettingsDb, key: &str, patch: &Json) -> anyhow::Result<Json> {
         }
         RowKey::Model(_) | RowKey::Provider(_) => patch.clone(),
     };
-    let row = checked(key, &row)?;
+    checked(key, &row)
+}
+
+async fn set(db: &SettingsDb, key: &str, patch: &Json) -> anyhow::Result<Json> {
+    let row = prepare(db, key, patch).await?;
     db.setting_set(&storage_key(key)?, &row)
         .await
         .with_context(|| format!("write settings row `{key}`"))?;

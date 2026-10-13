@@ -19308,3 +19308,25 @@ again with more data!"
 
 Broken if: an anchor or interstitial change merges before the review; the review is held on
 estimates instead of a measured clean ingest.
+
+## DL-630 · A TEST BUILD NEVER MOVES THE DEVELOPER: HELD UNABLE TO ACTIVATE THROUGH LAUNCH, THEN A REGULAR APP (dev-ruled 2026-10-13, cards 0e442cdc, 1dc53d1f, 1fbd0ace; parent 96e71aff)
+
+A lane test app took the front once and left the developer's AeroSpace screen on the empty
+parking workspace D. He asked whether he must stop using his desktop while tests run; the answer
+this ruling makes true is no.
+
+1. **Test builds stay regular apps with a Dock icon** (answer B). Accessory mode (answer A) was
+   built and measured: AeroSpace ignores apps without a Dock icon, so 16 of 20 windows stayed on
+   his screen instead of D. A is withdrawn.
+2. **A test build is held unable to activate (Prohibited) from before launch completes until the
+   first line of setup, then made Regular** (answer 1). His own Hylla and Hylla Dev are untouched.
+3. macOS still sends its launch-time front requests (one comes from AppKit itself, before any of
+   our code). **Sent and refused as held is accepted**; stopping the sending would mean patching
+   tao or AppKit (orchestrator's call, his to override). Measured: 20 launches, 80 requests, 0
+   granted, his screen never moved.
+4. **A test build never shows a native dialog**; its refusal is recorded in its own data dir.
+5. **The watchers fail when his focused workspace moves to the parking workspace**, never on his
+   own switches elsewhere. The real-app launch test fails if the hold or the release is removed.
+
+Broken if: a test build is granted the front; his focused workspace moves to D during a test; a
+test build has no Dock icon after launch; a test build shows a native dialog.

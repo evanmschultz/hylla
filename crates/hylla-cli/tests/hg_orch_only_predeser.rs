@@ -911,7 +911,7 @@ fn run_pipe_helper(mode: &str) {
         )
         .expect("helper content embedding runtime");
         let wal = tempfile::tempdir().expect("helper WAL tempdir");
-        let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal.path(), embedding);
+        let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal.path(), Ok(embedding));
         hylla_mcp::serve_stdio(server)
             .await
             .expect("helper MCP stdio service");

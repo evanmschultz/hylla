@@ -49,7 +49,7 @@ fn embedding_pipeline(
 /// ([`hylla_ingest::builder::code::CodeBuilder`] and
 /// [`hylla_ingest::builder::doc::DocBuilder`]) without needing the native
 /// pdfium library (no PDF/EPUB fixture here — that path is covered
-/// separately by `tests/builder_doc.rs`'s `#[ignore]`d pdfium test).
+/// separately by `tests/builder_doc.rs`'s real-pdfium test).
 fn fixture_repo() -> TempDir {
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path();

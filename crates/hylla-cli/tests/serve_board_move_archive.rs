@@ -34,8 +34,7 @@ fn env() -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
     let data_dir = dir.path().join("state");
     std::fs::create_dir_all(&data_dir).expect("data dir");
-    // No call here embeds; the declaration only lets serve start.
-    settings_rows::declare_embedding(&data_dir);
+    // No call here embeds, so nothing is declared: the board serves without.
     Env {
         _dir: dir,
         data_dir,
@@ -159,6 +158,26 @@ fn create(data_dir: &Path, key: &str, parent: Option<&str>) -> Value {
     ok(data_dir, "hylla_card_create", args)
 }
 
+/// `tool`'s listed description is its generated doc; a tool that takes a
+/// column adds the person's columns as they are now (DL-574 item 5), and
+/// nothing else.
+fn assert_generated_doc(name: &str, tool: &Value) {
+    let spec = hylla_mcp::registry::find(name).expect("registered");
+    let listed = tool["description"].as_str().expect("description");
+    if !hylla_mcp::board_columns::COLUMN_TOOLS.contains(&name) {
+        assert_eq!(listed, spec.summary, "{name}");
+        return;
+    }
+    let rest = listed
+        .strip_prefix(spec.summary)
+        .unwrap_or_else(|| panic!("{name} does not lead with its doc: {listed}"));
+    assert!(
+        rest.starts_with(" The person's columns now, in order: Backlog (backlog),")
+            && rest.ends_with(" This list is read again whenever the columns change."),
+        "{name}: {rest}"
+    );
+}
+
 #[test]
 fn the_board_writes_are_listed_with_their_generated_docs() {
     let env = env();
@@ -169,8 +188,7 @@ fn the_board_writes_are_listed_with_their_generated_docs() {
             .iter()
             .find(|t| t["name"] == json!(name))
             .unwrap_or_else(|| panic!("{name} not listed"));
-        let spec = hylla_mcp::registry::find(name).expect("registered");
-        assert_eq!(tool["description"], json!(spec.summary), "{name}");
+        assert_generated_doc(name, tool);
         let props = tool["inputSchema"]["properties"]
             .as_object()
             .expect("props");
@@ -823,8 +841,10 @@ fn every_card_change_is_a_line_in_its_thread_on_every_surface() {
     cli(&env.data_dir, &["card", "archive", "a"], true);
     let restored = cli(&env.data_dir, &["card", "restore", "a"], true);
     assert_eq!(restored["archived"], json!(false));
+    // A restore is activity, so `a` comes back on top of the unpinned cards
+    // (DL-619 item 2), under the pin.
     let order = cli(&env.data_dir, &["order"], true);
-    assert_eq!(order["columns"]["backlog"], json!(["c", "b", "a"]));
+    assert_eq!(order["columns"]["backlog"], json!(["c", "a", "b"]));
 }
 
 /// Drafts are the person's alone: no agent lists, reads, searches, writes on
@@ -900,8 +920,7 @@ fn an_agent_reads_the_board_declarations() {
             .find(|t| t["name"] == json!(name))
             .unwrap_or_else(|| panic!("{name} not listed"))
             .clone();
-        let spec = hylla_mcp::registry::find(name).expect("registered");
-        assert_eq!(tool["description"], json!(spec.summary), "{name}");
+        assert_generated_doc(name, &tool);
     }
 }
 

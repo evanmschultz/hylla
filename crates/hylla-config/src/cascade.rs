@@ -82,7 +82,8 @@ impl Cascade {
             .try_into()
             .map_err(|source| ConfigError::Deserialize {
                 key: key.to_owned(),
-                source,
+                provenance: raw.provenance.clone(),
+                source: Box::new(source),
             })?;
         Ok(Resolved {
             value,
@@ -283,6 +284,38 @@ mod tests {
             .resolve_optional::<String>("doc.pdfium_lib_path")
             .unwrap_err();
         assert!(matches!(err, ConfigError::Deserialize { .. }));
+    }
+
+    /// A malformed value names the layer that supplied it, so an operator is
+    /// sent to the variable, file or row to fix rather than only told the key.
+    #[test]
+    fn a_malformed_value_names_the_layer_it_came_from() {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(
+            vec![(
+                "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM".to_owned(),
+                "wide".to_owned(),
+            )]
+            .into_iter(),
+        ));
+        let err = cascade
+            .resolve::<i64>("models.embed_content.embedding_dim")
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                ConfigError::Deserialize { key, provenance, .. }
+                    if key == "models.embed_content.embedding_dim"
+                    && *provenance
+                        == Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM".to_owned())
+            ),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string()
+                .contains("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM"),
+            "{err}"
+        );
     }
 
     /// The real `HYLLA_DOC__PDFIUM_LIB_PATH` env-var convention this key

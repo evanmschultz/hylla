@@ -28,6 +28,7 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
+use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::Documents;
 use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
@@ -54,6 +55,10 @@ pub enum ImplementsEdgeError {
         /// bage's refusal, verbatim.
         cause: String,
     },
+    /// A server stopped saying it was ready and did not say so again, with an
+    /// answer, within the declared query bound; see [`ServerNotReady`].
+    #[error(transparent)]
+    NotReady(Box<ServerNotReady>),
     /// A server named an implementor position that does not exist in the bytes
     /// it was given.
     #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
@@ -198,10 +203,16 @@ pub async fn build(
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut unsupported_languages = Vec::new();
     for answer in answers {
-        let answered = answer.output.map_err(|e| ImplementsEdgeError::Query {
-            language: answer.language.clone(),
-            command: answer.command.clone(),
-            cause: e.to_string(),
+        let answered = answer.output.map_err(|e| {
+            e.not_ready(&answer.language, &answer.command, root)
+                .map_or_else(
+                    || ImplementsEdgeError::Query {
+                        language: answer.language.clone(),
+                        command: answer.command.clone(),
+                        cause: e.to_string(),
+                    },
+                    ImplementsEdgeError::NotReady,
+                )
         })?;
         // One language may answer through several project sessions.
         if answered.unsupported && !unsupported_languages.contains(&answer.language) {

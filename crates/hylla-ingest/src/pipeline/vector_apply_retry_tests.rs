@@ -9,13 +9,15 @@ use futures::StreamExt;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
 use hylla_llm::{
-    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+    BoundedEmbedder, CL100K_BASE, DeclaredWidth, FallbackPolicy, GuardConfig, OpenAiCompat,
+    TokenCounter,
 };
 use hylla_model::{
     ArtifactRef, Edge, EdgeQuery, Node, NodeQuery, Scope, Snapshot, SnapshotPredicate,
 };
 use hylla_storage::{IngestCheckpointState, Storage};
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
 use tempfile::TempDir;
 
 use super::{IngestError, IngestPipeline};
@@ -24,29 +26,45 @@ use crate::embedding::ContentEmbeddingRuntime;
 const MODEL: &str = "test/content-derived-v1";
 const DIMENSION: u32 = 2;
 
+/// Hylla's own client against a loopback provider whose vector follows the
+/// content (`43` points one way, anything else the other), plus a count of the
+/// requests it received.
 struct ContentDerivedEmbedder {
-    calls: AtomicUsize,
+    calls: Arc<AtomicUsize>,
+    bounded: BoundedEmbedder,
 }
 
-#[async_trait::async_trait]
-impl Embedder for ContentDerivedEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        Ok(inputs
-            .iter()
-            .map(|input| {
-                if input.contains("43") {
-                    vec![0.9, 0.1]
-                } else {
-                    vec![0.1, 0.9]
-                }
-            })
-            .collect())
-    }
-
-    fn model_id(&self) -> &str {
-        MODEL
-    }
+fn content_derived_embedder() -> ContentDerivedEmbedder {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let (base_url, _) = spawn_embeddings_server(move |call| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        EmbeddingsReply::Vectors(
+            call.inputs
+                .iter()
+                .map(|input| {
+                    if input.contains("43") {
+                        vec![0.9, 0.1]
+                    } else {
+                        vec![0.1, 0.9]
+                    }
+                })
+                .collect(),
+        )
+    });
+    let bounded = OpenAiCompat::new(
+        format!("{base_url}/v1"),
+        MODEL,
+        None,
+        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(5),
+    )
+    .expect("a loopback client builds")
+    .into_bounded(DeclaredWidth {
+        width: NonZeroU32::new(DIMENSION).expect("non-zero"),
+        request: false,
+    });
+    ContentDerivedEmbedder { calls, bounded }
 }
 
 async fn store(dimension: NonZeroU32) -> SqliteStorage {
@@ -123,11 +141,9 @@ fn answer_node(nodes: &[Node]) -> &Node {
 async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift() {
     let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
     let storage = store(dimension).await;
-    let embedder = Arc::new(ContentDerivedEmbedder {
-        calls: AtomicUsize::new(0),
-    });
+    let embedder = content_derived_embedder();
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(embedder.clone(), std::time::Duration::from_secs(5)),
+        embedder.bounded.clone(),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,

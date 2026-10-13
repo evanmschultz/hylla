@@ -295,6 +295,10 @@ pub(crate) enum ConceptToolError {
     /// enrichment tools' own classification applies unchanged.
     #[error(transparent)]
     Enrich(#[from] super::enrich::EnrichToolError),
+    /// The analogy prefilter embeds every sense it compares, and this server
+    /// cannot embed. Raised before any concept is written.
+    #[error(transparent)]
+    EmbeddingUnavailable(#[from] crate::EmbeddingUnavailable),
 }
 
 impl From<ConceptToolError> for rmcp::ErrorData {
@@ -307,6 +311,7 @@ impl From<ConceptToolError> for rmcp::ErrorData {
             // tags reach the client exactly as `McpError` defines them
             // (`authority-missing`/`artifact-out-of-scope`/…), never flattened.
             ConceptToolError::Authority(inner) => inner.into(),
+            ConceptToolError::EmbeddingUnavailable(unavailable) => unavailable.error_data(),
             ConceptToolError::Submit(inner) => submit_error_data(inner),
             ConceptToolError::Link(inner) if link_refusal(&inner) => link_error_data(inner),
             ConceptToolError::SnapshotDerive(error) => rmcp::ErrorData::invalid_params(
@@ -1195,6 +1200,9 @@ impl HyllaServer {
         &self,
         params: SubmitConceptsParams,
     ) -> Result<SubmitConceptsOutput, ConceptToolError> {
+        // Before anything: the prefilter that runs after the concepts land
+        // embeds them, so refusing there would leave the write half done.
+        self.content_embedding()?;
         // C1-class (SOL): a `Wm` corpus-metadata WRITE MUST funnel the SAME
         // authority gate every bounded read does — a bare `ArtifactRef::new` from
         // params let an artifact-A-bound spawn pass artifact B here and mint corpus
@@ -1383,7 +1391,7 @@ impl HyllaServer {
             });
         }
         let policy = self.concept_analogy_policy().await?;
-        let runtime = self.content_embedding();
+        let runtime = self.content_embedding()?;
         let embed_threshold =
             hylla_concept::analogy::thresholds_for(&policy.thresholds, runtime.model())
                 .map_err(hylla_concept::handlers::AnalogyQueueError::from)?

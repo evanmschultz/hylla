@@ -104,6 +104,10 @@ jobs:
             - name: Language servers
               uses: ./.github/actions/language-servers
 
+            # Same pinned, checksummed library as ci.yml's `test` job.
+            - name: pdfium
+              uses: ./.github/actions/pdfium
+
             # Instrumented build + run, lcov report, then the floor — the same
             # commands `cargo xtask ci-job coverage` runs locally.
             - name: Checks

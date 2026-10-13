@@ -27,6 +27,7 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
+use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
@@ -53,6 +54,10 @@ pub enum ReExportError {
         /// bage's refusal, verbatim.
         cause: String,
     },
+    /// A server stopped saying it was ready and did not say so again, with an
+    /// answer, within the declared query bound; see [`ServerNotReady`].
+    #[error(transparent)]
+    NotReady(Box<ServerNotReady>),
     /// A position is outside the bytes the tree holds for its file.
     #[error("`{language}` position {path}:{line}:{character} is outside the file: {cause}")]
     Position {
@@ -244,10 +249,16 @@ pub async fn build(
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     for answer in answers {
-        let (plan, answered) = answer.output.map_err(|e| ReExportError::Query {
-            language: answer.language.clone(),
-            command: answer.command.clone(),
-            cause: e.to_string(),
+        let (plan, answered) = answer.output.map_err(|e| {
+            e.not_ready(&answer.language, &answer.command, root)
+                .map_or_else(
+                    || ReExportError::Query {
+                        language: answer.language.clone(),
+                        command: answer.command.clone(),
+                        cause: e.to_string(),
+                    },
+                    ReExportError::NotReady,
+                )
         })?;
         let held = declared.get(&answer.language);
         for (site, per_name) in plan.sites.iter().zip(&answered) {

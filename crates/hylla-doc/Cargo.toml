@@ -21,6 +21,8 @@ camino = { workspace = true }
 lopdf = "=0.44.0"
 
 [dev-dependencies]
+# The shared pdfium finder and PDF builders, so every real-pdfium test finds the library one way.
+hylla-test-support = { path = "../hylla-test-support" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 

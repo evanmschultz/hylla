@@ -133,7 +133,7 @@ fn a_card_pinned_serve_refuses_orchestrator_only_tools_an_unpinned_serve_answers
 async fn pinned_card_tools_write_work_db_as_the_pinned_agent_and_refuse_other_cards() {
     let config_dir = tempfile::tempdir().expect("tempdir");
     let data_dir = config_dir.path().join("state");
-    // No call here embeds; the declaration only lets serve start.
+    // A declared embedding route, so serve starts with nothing off; no call here embeds.
     settings_rows::declare_serve(
         &data_dir,
         ":memory:",

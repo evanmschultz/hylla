@@ -640,7 +640,7 @@ impl Foundation {
             hylla_mcp::ScopeBinding::unrestricted(),
             std::sync::Arc::new(storage),
             wal,
-            runtime,
+            Ok(runtime),
         )
         .with_trust(hylla_mcp::TrustGate::new(settings.clone()))
         .with_settings(settings);

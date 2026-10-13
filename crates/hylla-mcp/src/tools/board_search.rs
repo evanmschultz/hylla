@@ -308,6 +308,14 @@ impl BoardSearchToolError {
             {
                 "invalid-board-search"
             }
+            Self::Search(R::Settings(e))
+                if matches!(
+                    **e,
+                    hylla_settings::SettingsError::UnreadableBoardSearch { .. }
+                ) =>
+            {
+                "board-search-unreadable"
+            }
             Self::Search(R::Settings(_)) | Self::Settings(_) => "settings-failed",
         }
     }
@@ -335,10 +343,15 @@ impl BoardSearchToolError {
 impl From<BoardSearchToolError> for rmcp::ErrorData {
     fn from(err: BoardSearchToolError) -> Self {
         let mut data = serde_json::json!({ "hylla_error": err.code() });
-        if matches!(
-            err,
-            BoardSearchToolError::Search(BoardSearchRefusal::EmbeddingsOff { .. })
-        ) {
+        let names_the_setting = match &err {
+            BoardSearchToolError::Search(BoardSearchRefusal::EmbeddingsOff { .. }) => true,
+            BoardSearchToolError::Search(BoardSearchRefusal::Settings(e)) => matches!(
+                **e,
+                hylla_settings::SettingsError::UnreadableBoardSearch { .. }
+            ),
+            _ => false,
+        };
+        if names_the_setting {
             data["setting"] = serde_json::Value::String(BOARD_SEARCH_KEY.to_owned());
         }
         if let Some(field) = err.field() {
@@ -544,8 +557,20 @@ impl HyllaServer {
             request,
             withheld,
         )
-        .await?;
+        .await
+        .map_err(|e| self.naming_unreadable(e))?;
         Ok(output(page))
+    }
+
+    /// A board model refused for a key that lies under a settings.db row this
+    /// serve left out as unreadable names that row instead.
+    fn naming_unreadable(&self, refusal: BoardSearchRefusal) -> BoardSearchRefusal {
+        match refusal {
+            BoardSearchRefusal::Model(why) => BoardSearchRefusal::Model(Box::new(
+                why.naming_unreadable(self.unreadable_declarations()),
+            )),
+            other => other,
+        }
     }
 
     async fn run_board_search_settings_get(
@@ -578,7 +603,8 @@ impl HyllaServer {
             self.board_cascade(),
             params.into_settings(),
         )
-        .await?;
+        .await
+        .map_err(|e| self.naming_unreadable(e))?;
         Ok(BoardSearchSettingsSetOutput {
             settings: settings_dto(&stored),
         })
@@ -895,6 +921,47 @@ mod tests {
             mixed.cards[0].card_id, "a",
             "the keyword match leads the fusion"
         );
+    }
+
+    /// A stored setting that cannot be read is the operator's declaration to
+    /// fix: vector and mixed search refuse as the caller's error, tagged and
+    /// naming the row, never as a server fault. Keyword search still runs.
+    #[tokio::test]
+    async fn an_unreadable_setting_refuses_vector_and_mixed_as_a_declaration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = seeded().await;
+        db.setting_set(BOARD_SEARCH_KEY, &serde_json::json!({"embeddings": "yes"}))
+            .await
+            .expect("store a row no settings surface would write");
+        let server = server(&dir, Some(db)).await;
+        for mode in [BoardSearchMode::Vector, BoardSearchMode::Mixed] {
+            let err = server
+                .run_board_search(BoardSearchParams {
+                    query: Some("heron".to_owned()),
+                    mode: Some(mode),
+                    ..BoardSearchParams::default()
+                })
+                .await
+                .expect_err("refused");
+            let wire = rmcp::ErrorData::from(err);
+            assert_eq!(
+                wire.code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "{wire:?}"
+            );
+            let data = wire.data.expect("data");
+            assert_eq!(data["hylla_error"], "board-search-unreadable");
+            assert_eq!(data["setting"], BOARD_SEARCH_KEY);
+            assert!(wire.message.contains(BOARD_SEARCH_KEY), "{}", wire.message);
+        }
+        let keyword = server
+            .run_board_search(BoardSearchParams {
+                query: Some("heron".to_owned()),
+                ..BoardSearchParams::default()
+            })
+            .await
+            .expect("keyword search needs no setting");
+        assert_eq!(keyword.cards.len(), 2);
     }
 
     /// Turning embeddings on checks the named model first; one that does not

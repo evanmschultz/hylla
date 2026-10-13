@@ -1,53 +1,65 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
 
-type OnChange = (key: string, value: unknown) => void;
-const store = vi.hoisted(() => ({ onChange: null as OnChange | null }));
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { REPLAY_RING_KEY } from "./replayRing";
+import { answerIpc, freshStore } from "./store.test-support";
 
-vi.mock("./store", async (importOriginal) => {
-  const real = await importOriginal<typeof import("./store")>();
-  return {
-    DEFAULT_PREFERENCES: real.DEFAULT_PREFERENCES,
-    loadPreferences: async () => ({
-      ...real.DEFAULT_PREFERENCES,
-      updateFaults: { updateMode: 'updates.mode is "sometimes".' },
-      terminalReplayRingFault: "terminal.replay_ring_bytes is -1.",
-      phoneTextSizeMaxFault: 'phone.text_size_max is "huge".',
-    }),
-    onPreferencesChange: async (fn: OnChange) => {
-      store.onChange = fn;
-      return () => {};
+afterEach(() => {
+  clearMocks();
+  vi.unstubAllEnvs();
+  vi.resetModules();
+});
+
+/**
+ * The real preference store, hydrated from desktop settings rows holding a
+ * value Hylla does not know for each of three settings, over Tauri's IPC.
+ * Its writes reach every window through Tauri's own event mock.
+ */
+async function hydratedWithUnknownValues() {
+  answerIpc({
+    desktop: {
+      "updates.mode": "sometimes",
+      [REPLAY_RING_KEY]: -1,
+      "phone.text_size_max": "huge",
     },
-  };
-});
-
-import { usePreferencesStore } from "./preferences";
-
-beforeEach(async () => {
+    files: {},
+  });
+  const store = await freshStore("desktop");
+  const { usePreferencesStore } = await import("./preferences");
   await usePreferencesStore.getState().init();
-});
+  return { store, prefs: usePreferencesStore };
+}
 
 describe("a stored value Hylla does not know", () => {
-  it("stops being shown once a known update value is written", () => {
-    expect(usePreferencesStore.getState().updateFaults.updateMode).toBeTruthy();
-    store.onChange?.("updateMode", "auto");
-    expect(usePreferencesStore.getState().updateFaults).toEqual({});
+  it("stops being shown once a known update value is written", async () => {
+    const { store, prefs } = await hydratedWithUnknownValues();
+    expect(prefs.getState().updateFaults.updateMode).toBeTruthy();
+    await store.setUpdatePref("updateMode", "auto");
+    await vi.waitFor(() => expect(prefs.getState().updateFaults).toEqual({}));
   });
 
-  it("stops being shown once a replay ring size is written", () => {
-    expect(usePreferencesStore.getState().terminalReplayRingFault).toBeTruthy();
-    store.onChange?.("terminalReplayRingBytes", 4 * 1024 * 1024);
-    expect(usePreferencesStore.getState()).toMatchObject({
-      terminalReplayRingFault: null,
-      terminalReplayRingBytes: 4 * 1024 * 1024,
-    });
+  it("stops being shown once a replay ring size is written", async () => {
+    const { store, prefs } = await hydratedWithUnknownValues();
+    expect(prefs.getState().terminalReplayRingFault).toBeTruthy();
+    await store.setTerminalReplayRingBytes(4 * 1024 * 1024);
+    await vi.waitFor(() =>
+      expect(prefs.getState()).toMatchObject({
+        terminalReplayRingFault: null,
+        terminalReplayRingBytes: 4 * 1024 * 1024,
+      }),
+    );
   });
 
-  it("stops being shown once a largest text size is written", () => {
-    expect(usePreferencesStore.getState().phoneTextSizeMaxFault).toBeTruthy();
-    store.onChange?.("phoneTextSizeMax", "accessibility-large");
-    expect(usePreferencesStore.getState()).toMatchObject({
-      phoneTextSizeMaxFault: null,
-      phoneTextSizeMax: "accessibility-large",
-    });
+  it("stops being shown once a largest text size is written", async () => {
+    const { store, prefs } = await hydratedWithUnknownValues();
+    expect(prefs.getState().phoneTextSizeMaxFault).toBeTruthy();
+    await store.setPhoneTextSizeMax("accessibility-large");
+    await vi.waitFor(() =>
+      expect(prefs.getState()).toMatchObject({
+        phoneTextSizeMaxFault: null,
+        phoneTextSizeMax: "accessibility-large",
+      }),
+    );
   });
 });

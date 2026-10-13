@@ -332,52 +332,17 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
 /// stops naming its path, reddens.
 #[cfg(test)]
 mod file_root_kind_lockstep_tests {
-    use std::convert::Infallible;
-
     use camino::{Utf8Path, Utf8PathBuf};
     use hylla_config::{Cascade, INGEST_DEFAULTS_TOML, Layer, resolve_file_root_kinds};
-    use hylla_doc::{DocLoader, LoadedDoc, LoadedPage};
+    use hylla_doc::PdfiumDocLoader;
     use hylla_model::{ArtifactRef, Node, Scope, Snapshot};
-    use hylla_storage::BlobStore;
 
+    use super::{PAGED_DOC_KIND, PAGED_PAGE_KIND};
     use crate::parser::FileParser;
     use crate::pipeline::StorageNodeLookup;
     use crate::runner::{FileOutcome, run_file};
+    use crate::testing::pdfium_loader_or_skip;
     use crate::walker;
-
-    /// Stands in for pdfium, whose native library this workspace does not
-    /// vendor. It supplies page PAYLOAD only; the `doc.Doc` name under test is
-    /// derived from the walked path inside [`super::DocLoadBuilder`], so the
-    /// loader cannot manufacture a pass.
-    struct OnePageLoader;
-
-    impl DocLoader for OnePageLoader {
-        type Error = Infallible;
-
-        async fn load<B: BlobStore>(
-            &self,
-            bytes: Vec<u8>,
-            blobs: &B,
-        ) -> Result<LoadedDoc, Self::Error> {
-            let raw = blobs
-                .put(&bytes, "application/pdf")
-                .await
-                .expect("real blob store accepts document bytes");
-            let image = blobs
-                .put(b"page image bytes", "image/png")
-                .await
-                .expect("real blob store accepts page image bytes");
-            Ok(LoadedDoc {
-                raw,
-                pages: vec![LoadedPage {
-                    index: 0,
-                    image,
-                    text: "page one text".to_owned(),
-                }],
-                gate_warnings: Vec::new(),
-            })
-        }
-    }
 
     /// The SHIPPED declaration, read through the resolver operators read it
     /// through — not a literal restating it.
@@ -391,14 +356,24 @@ mod file_root_kind_lockstep_tests {
     /// Writes one file per ingest route into a tempdir, WALKS it, and runs
     /// every walked file through the production dispatcher, pairing each
     /// minted node with the walked path it came from.
-    async fn mint_every_route() -> Vec<(Utf8PathBuf, Node)> {
+    ///
+    /// The paged-doc route runs only through Hylla's own pdfium loader, so
+    /// with `loader` absent its file is not written and every other route is
+    /// still checked.
+    async fn mint_every_route(loader: Option<&PdfiumDocLoader>) -> Vec<(Utf8PathBuf, Node)> {
         let src = tempfile::tempdir().expect("create source tempdir");
         let blob_dir = tempfile::tempdir().expect("create blob tempdir");
         let root = Utf8Path::from_path(src.path()).expect("utf8 tempdir path");
 
         std::fs::write(root.join("alpha.rs"), "fn alpha() {}\n").expect("write code fixture");
         std::fs::write(root.join("beta.md"), "# Beta\n\nbody\n").expect("write markdown fixture");
-        std::fs::write(root.join("gamma.pdf"), b"%PDF-1.4\n").expect("write paged-doc fixture");
+        if loader.is_some() {
+            std::fs::write(
+                root.join("gamma.pdf"),
+                hylla_test_support::pdf::minimal_pdf_bytes("page one text"),
+            )
+            .expect("write paged-doc fixture");
+        }
         std::fs::write(root.join("delta.txt"), "plain text\n").expect("write plain-text fixture");
         std::fs::write(root.join("eps.jsonl"), "{\"a\":1}\n").expect("write jsonl fixture");
         std::fs::write(root.join(".env.example"), "# the key\nKEY=\n")
@@ -427,7 +402,8 @@ mod file_root_kind_lockstep_tests {
         )
         .expect("walk the fixture tree")
         .files;
-        assert_eq!(walked.len(), 6, "one file per route: {walked:?}");
+        let routes = if loader.is_some() { 6 } else { 5 };
+        assert_eq!(walked.len(), routes, "one file per route: {walked:?}");
 
         // A first ingest's base: a real store holding nothing, so every slot
         // resolves `New` and the builders MINT names.
@@ -438,7 +414,7 @@ mod file_root_kind_lockstep_tests {
             let outcome = run_file(
                 &parser,
                 &store,
-                Some(&OnePageLoader),
+                loader,
                 &blobs,
                 &artifact,
                 version,
@@ -457,14 +433,25 @@ mod file_root_kind_lockstep_tests {
         minted
     }
 
+    /// Without pdfium only the paged-doc kind goes unchecked, and the finder
+    /// says so on a SKIP line naming this test.
     #[tokio::test]
     async fn every_declared_file_root_kind_is_minted_naming_its_walked_path() {
+        let loader =
+            pdfium_loader_or_skip("every_declared_file_root_kind_is_minted_naming_its_walked_path");
         let declared = resolve_file_root_kinds(&defaults_cascade())
             .expect("the shipped declaration resolves")
             .value;
-        let minted = mint_every_route().await;
+        assert!(
+            declared.iter().any(|kind| kind == PAGED_DOC_KIND),
+            "the paged-doc kind is no longer declared, so the pdfium leg below excuses nothing"
+        );
+        let minted = mint_every_route(loader).await;
 
         for kind in &declared {
+            if loader.is_none() && kind == PAGED_DOC_KIND {
+                continue;
+            }
             let of_kind: Vec<_> = minted
                 .iter()
                 .filter(|(_, node)| node.core.kind.as_str() == kind.as_str())
@@ -488,12 +475,25 @@ mod file_root_kind_lockstep_tests {
         }
     }
 
+    /// Without pdfium the paged-doc route's pages go unchecked, and the finder
+    /// says so on a SKIP line naming this test.
     #[tokio::test]
     async fn kinds_outside_the_declaration_are_minted_under_something_other_than_the_path() {
+        let loader = pdfium_loader_or_skip(
+            "kinds_outside_the_declaration_are_minted_under_something_other_than_the_path",
+        );
         let declared = resolve_file_root_kinds(&defaults_cascade())
             .expect("the shipped declaration resolves")
             .value;
-        let minted = mint_every_route().await;
+        let minted = mint_every_route(loader).await;
+        if loader.is_some() {
+            assert!(
+                minted
+                    .iter()
+                    .any(|(_, node)| node.core.kind.as_str() == PAGED_PAGE_KIND),
+                "the real loader yielded no page, so the paged-doc route checks nothing"
+            );
+        }
 
         let mut checked = 0;
         for (path, node) in &minted {

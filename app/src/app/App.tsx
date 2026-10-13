@@ -476,6 +476,8 @@ export default function App() {
 
   const compact = useCompactLayout();
   const bothSidebarsFit = useBothSidebarsFit();
+  // Read once, before the first render, as every sidebar's start is.
+  const [savedLayout] = useState(() => workbenchBoot().row);
   const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
     useSidebarDrawer(compact, sidebarGroups.primary.toggle);
   const phoneDrawer = usePhoneDrawer(drawerOpen, setDrawerOpen);
@@ -1878,10 +1880,14 @@ export default function App() {
   // The primary sidebar folds to nothing because the header button brings it
   // back; the secondary keeps a clickable edge, which is its only way back.
   const primaryDock = dockFor(sidebarGroups.primary, 0);
+  // A narrow window starts the second sidebar folded only where no layout was
+  // saved: a saved one is the person's, and a relaunch shows it as they left
+  // it (DL-576). Were the window too narrow for it, the layout folds it as
+  // the window's fold and gives it back with room (DL-606).
   const secondaryDock = dockFor(
     sidebarGroups.secondary,
     FOLDED_EDGE_WIDTH,
-    !bothSidebarsFit,
+    !bothSidebarsFit && savedLayout === null,
   );
   const dockedSidebars: readonly [DockedSidebar, DockedSidebar] =
     sidebarGroups.primary.side === "left"

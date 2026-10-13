@@ -335,9 +335,50 @@ describe("the card's one actions control", () => {
       "Move left to Backlog",
       "Move right to Done",
       "Move to…",
+      "Pin to top",
       "Archive…",
       "Delete…",
     ]);
+  });
+
+  it("pins to the top of its column, and a pinned card offers Unpin", async () => {
+    desktop.hylla_card_pin = (args) => {
+      const { request } = args as { request: { pinned: boolean } };
+      return {
+        card_id: ID,
+        version: "v2",
+        column: "waiting_on_human",
+        archived: false,
+        pinned: request.pinned,
+      };
+    };
+    const { onMoved } = open();
+    fireEvent.keyDown(actions(), { key: "Enter" });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitem", {
+        name: "Pin to top",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+        "Pinned to the top of Waiting on you.",
+      ),
+    );
+    expect(sent.map((s) => s.args)).toEqual([
+      { request: { card_id: ID, card_version: "v1", pinned: true } },
+    ]);
+    expect(onMoved).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(actions(), { key: "Enter" });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitem", {
+        name: "Unpin",
+      }),
+    );
+    await waitFor(() =>
+      expect(sent.slice(-1)[0]?.args).toEqual({
+        request: { card_id: ID, card_version: "v2", pinned: false },
+      }),
+    );
   });
 
   it("moves from the menu, and asks before archiving or deleting, focus back on the ⋯", async () => {

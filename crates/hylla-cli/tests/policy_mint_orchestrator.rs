@@ -139,7 +139,7 @@ impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("hylla.sqlite3");
-        // Nothing here embeds; the declaration only lets `serve` start.
+        // A declared embedding route, so `serve` starts with nothing off; nothing here embeds.
         settings_rows::declare_serve(
             &dir.path().join("state"),
             db.to_str().expect("utf8"),

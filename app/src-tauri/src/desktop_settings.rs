@@ -4,16 +4,16 @@
 //! Every setting is a `settings.db` row, so nothing reads the file. One that
 //! still declares a value refuses the launch: running on with the value
 //! ignored would quietly undo what the operator set. The refusal names each key
-//! and the exact command that moves it, because no Settings panel holds most
-//! of these rows. A file holding only comments declares nothing and is left
-//! where it is.
+//! and the row it goes to, and gives the one command that moves them all,
+//! because no Settings panel holds most of these rows. A file holding only
+//! comments declares nothing and is left where it is.
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{place_retired_declarations, ConfigError, RetiredDeclarations};
-use hylla_settings::sh_quote;
+use hylla_settings::{import_toml_command, sh_quote};
 
 /// The file's name inside the data directory.
-pub const RETIRED_FILE: &str = "desktop-settings.toml";
+pub const RETIRED_FILE: &str = hylla_config::RETIRED_SETTINGS_FILE;
 
 /// What the launch found where the retired file goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +92,7 @@ pub fn refuse_a_declaring_file(
     }
     let root = sh_quote(data_root.as_str());
     let body = match place_retired_declarations(&path, &text) {
-        Ok(found) => moves(&found, &root),
+        Ok(found) => moves(&found, &import_toml_command(data_root, &path)),
         Err(e) => format!(
             "It is not valid TOML, so Hylla cannot tell which setting each line is:\n\
              {}\n\n\
@@ -119,31 +119,39 @@ pub fn refuse_a_declaring_file(
 
 const HEAD: &str = "Hylla did not start.";
 
-/// Each row's keys, then the one command that stores them; then every key no
-/// row holds, together.
-fn moves(found: &RetiredDeclarations, root: &str) -> String {
-    let mut text = String::from(if found.moves.is_empty() {
-        "To fix it:\n\
-         1. Delete the file, or keep only # comments in it.\n\
-         2. Open Hylla again."
-    } else {
-        "To fix it:\n\
-         1. Run each command below in Terminal.\n\
-         2. Delete the file, or keep only # comments in it.\n\
-         3. Open Hylla again."
-    });
-    for row in &found.moves {
-        text.push_str("\n\n");
-        text.push_str(&row.keys.join("\n"));
-        text.push_str(&format!(
-            "\n  HYLLA_DATA_DIR={root} hylla settings set {} {}",
-            row.row,
-            sh_quote(&row.value.to_string())
+/// The steps that clear the file: delete what no row holds, then `import`,
+/// which moves every other value at once; then where each key goes.
+fn moves(found: &RetiredDeclarations, import: &str) -> String {
+    if found.moves.is_empty() {
+        return format!(
+            "To fix it:\n\
+             1. Delete the file, or keep only # comments in it.\n\
+             2. Open Hylla again.\n\n\
+             No setting holds these now:\n{}",
+            found.unplaced.join("\n")
+        );
+    }
+    let mut steps = Vec::new();
+    if !found.unplaced.is_empty() {
+        steps.push(format!(
+            "Delete these lines from the file. No setting holds them now:\n   {}",
+            found.unplaced.join("\n   ")
         ));
     }
-    if !found.unplaced.is_empty() {
-        text.push_str("\n\nNo setting holds these now. Delete their lines:\n");
-        text.push_str(&found.unplaced.join("\n"));
+    steps.push(format!(
+        "Run this in Terminal:\n   {import}\n   \
+         It moves every setting below into settings.db, then renames the file."
+    ));
+    steps.push("Open Hylla again.".to_owned());
+    let mut text = String::from("To fix it:");
+    for (n, step) in steps.iter().enumerate() {
+        text.push_str(&format!("\n{}. {step}", n + 1));
+    }
+    text.push_str("\n\nWhere each setting goes:");
+    for row in &found.moves {
+        for key in &row.keys {
+            text.push_str(&format!("\n{key} -> {}", row.row));
+        }
     }
     text
 }
@@ -183,44 +191,32 @@ mod tests {
         }
     }
 
-    /// Each key is named with the exact command that stores its row, runnable
-    /// as written: the data directory and the JSON are each one shell word.
+    /// The refusal gives the one import command, runnable as written (the data
+    /// directory and the file are each one shell word), names where each key
+    /// goes, and has the keys no row holds deleted first.
     #[test]
-    fn a_declaring_file_names_each_key_and_its_exact_command() {
+    fn a_declaring_file_gives_the_import_command_and_where_each_key_goes() {
         let (_d, root) = root_with(Some(
             b"# kept\nlog = \"debug\"\n[explorer]\nprotected_paths = [\"~/It's\"]\n\
               protected_bundle_suffixes = [\".x\"]\n[storage]\ndb_path = \"/c.db\"\n",
         ));
         let refusal = refuse_a_declaring_file(&root, COPY).expect_err("declares");
-        let dir = format!("HYLLA_DATA_DIR='{root}' hylla settings set");
+        let file = root.join(RETIRED_FILE);
         for want in [
-            root.join(RETIRED_FILE).to_string(),
+            file.to_string(),
             root.join(COPY).to_string(),
-            "explorer.protected_bundle_suffixes\nexplorer.protected_paths\n".to_owned(),
-            format!(
-                "  {dir} explorer '{{\"protected_bundle_suffixes\":[\".x\"],\
-                 \"protected_paths\":[\"~/It'\\''s\"]}}'"
-            ),
-            format!("storage.db_path\n  {dir} storage '{{\"db_path\":\"/c.db\"}}'"),
-            "No setting holds these now. Delete their lines:\nlog".to_owned(),
+            "1. Delete these lines from the file. No setting holds them now:\n   log\n".to_owned(),
+            format!("2. Run this in Terminal:\n   HYLLA_DATA_DIR='{root}' hylla settings import-toml '{file}'\n"),
+            "3. Open Hylla again.".to_owned(),
+            "explorer.protected_bundle_suffixes -> explorer\n\
+             explorer.protected_paths -> explorer\n\
+             storage.db_path -> storage"
+                .to_owned(),
         ] {
             assert!(refusal.contains(&want), "missing {want:?} in:\n{refusal}");
         }
         assert!(!refusal.contains("Settings panel"), "{refusal}");
-    }
-
-    /// A float JSON cannot hold reaches the command as its text, so running it
-    /// stores nothing silently: the row refuses the value by name.
-    #[test]
-    fn a_float_json_cannot_hold_is_in_the_command_as_its_text() {
-        let (_d, root) = root_with(Some(b"[models.embed_content]\nx = nan\ny = inf\n"));
-        let refusal = refuse_a_declaring_file(&root, COPY).expect_err("declares");
-        let want = format!(
-            "models.embed_content.x\nmodels.embed_content.y\n  \
-             HYLLA_DATA_DIR='{root}' hylla settings set models.embed_content \
-             '{{\"x\":\"NaN\",\"y\":\"inf\"}}'"
-        );
-        assert!(refusal.contains(&want), "missing {want:?} in:\n{refusal}");
+        assert!(!refusal.contains("hylla settings set"), "{refusal}");
     }
 
     /// With nothing to move, there is no command to run, so no step says to.
@@ -229,9 +225,10 @@ mod tests {
         let (_d, root) = root_with(Some(b"log = \"debug\"\n[editor]\nfont = \"x\"\n"));
         let refusal = refuse_a_declaring_file(&root, COPY).expect_err("declares");
         assert!(
-            refusal.contains("Delete their lines:\neditor.font\nlog")
-                && !refusal.contains("Run each command")
-                && !refusal.contains("hylla settings set"),
+            refusal.contains("No setting holds these now:\neditor.font\nlog")
+                && refusal.contains("1. Delete the file, or keep only # comments in it.")
+                && !refusal.contains("Run this")
+                && !refusal.contains("import-toml"),
             "{refusal}"
         );
     }

@@ -179,8 +179,11 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
         .context("construct ArtifactRef from --artifact-id/--branch")?;
     let id = args.workflow_id;
     // Read-only: every declaration this run resolves, so the corpus check below
-    // sees a `storage` row as surely as the servers the run starts would.
-    let cascade = common::build_cascade_with_settings(env).await?;
+    // sees a `storage` row as surely as the servers the run starts would. A
+    // `models.*`/`providers.*` row that cannot be read is left out, as each
+    // server leaves it out and names it at its own start: it never stops the
+    // run (DL-627).
+    let cascade = common::build_cascade_leaving_out_unreadable(env).await?;
     let dirs = hylla_config::resolve_data_dirs(&cascade, None)
         .context("resolve hylla data directories")?;
     // First, so a split corpus spends no grant and mints no state.

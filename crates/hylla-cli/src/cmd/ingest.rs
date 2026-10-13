@@ -1146,28 +1146,35 @@ mod tests {
     }
 
     /// The load-bearing live-wiring proof: with `doc.pdfium_lib_path` declared
-    /// in the `doc` settings row to the vendored native pdfium library,
-    /// ingesting the real two-PDF fixture corpus at `fixtures/papers` actually
-    /// loads and parses both PDFs — not skipped as `NoDocLoaderConfigured` —
-    /// and writes real, non-trivial node counts.
-    ///
-    /// Skips LOUDLY (never a false pass) when the vendored library isn't on
-    /// this machine, since this workspace does not check the native pdfium
-    /// binary into git (see `PdfiumDocLoader::bind_at`'s doc) — CI without
-    /// the vendored lib reports SKIP via `eprintln` + early return, not a
-    /// silently-green test that never actually exercised PDF loading.
+    /// in the `doc` settings row to the native pdfium library FILE, ingesting
+    /// a two-PDF corpus loads and parses both PDFs, every page of each — not
+    /// skipped as `NoDocLoaderConfigured`.
     #[tokio::test]
     async fn ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs() {
-        let workspace_root = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let lib_path = workspace_root.join("vendor/pdfium/lib/libpdfium.dylib");
-        if !lib_path.exists() {
-            eprintln!(
-                "SKIP: vendored pdfium library not present at {lib_path} \
-                 (see PdfiumDocLoader::bind_at's doc for how to fetch it)"
-            );
+        let Some(dir) = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(
+            "ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs",
+        ) else {
             return;
+        };
+        let lib_path = dir.join(hylla_test_support::pdfium::LIBRARY_NAME);
+        let papers = tempfile::tempdir().unwrap();
+        for (name, pages) in [
+            (
+                "one.pdf",
+                &[&["Paper one, page one."][..], &["Page two."]][..],
+            ),
+            (
+                "two.pdf",
+                &[&["Paper two.", "", "Its second line."][..]][..],
+            ),
+        ] {
+            std::fs::write(
+                papers.path().join(name),
+                hylla_test_support::pdf::paged_pdf_bytes(pages),
+            )
+            .unwrap();
         }
-        let papers_dir = workspace_root.join("fixtures/papers");
+        let papers_dir = camino::Utf8PathBuf::from_path_buf(papers.path().to_path_buf()).unwrap();
 
         let config_dir = tempfile::tempdir().unwrap();
         // The data root keeps blobs/settings under the temp dir (never the real
@@ -1175,7 +1182,7 @@ mod tests {
         let mut rows = embed_declaration();
         rows.push((
             hylla_config::DOC_ROW,
-            serde_json::json!({"pdfium_lib_path": lib_path.as_str()}),
+            serde_json::json!({"pdfium_lib_path": lib_path.to_str().expect("utf8 pdfium path")}),
         ));
         let config_path = data_root(config_dir.path(), ":memory:", rows).await;
 
@@ -1197,19 +1204,18 @@ mod tests {
             },
         )
         .await
-        .expect("ingest the real PDF fixture corpus with pdfium wired");
+        .expect("ingest the PDF corpus with pdfium wired");
 
-        assert_eq!(
-            report.ingest.files_ingested, 2,
-            "both real PDFs must be loaded"
-        );
+        assert_eq!(report.ingest.files_ingested, 2, "both PDFs must be loaded");
         assert_eq!(
             report.ingest.files_skipped, 0,
             "no PDF should be skipped once doc.pdfium_lib_path is wired: {report:?}"
         );
+        // Two `doc.Doc` + three `doc.Page` + at least one `doc.Chunk` per page:
+        // only a loader that read every page reaches it.
         assert!(
-            report.ingest.nodes_written > 100,
-            "expected real non-trivial node count from two real papers, got: {report:?}"
+            report.ingest.nodes_written >= 8,
+            "expected a doc, its pages and their chunks for both PDFs, got: {report:?}"
         );
     }
 
@@ -1218,26 +1224,16 @@ mod tests {
     /// naming that cap. The shipped cap is 256 MiB, so `cap of 64` can only
     /// come from the row.
     ///
-    /// The library is the one `HYLLA_PDFIUM_LIB_DIR` names when set, else the
-    /// vendored copy, declared through the `doc` row; with neither it SKIPS
-    /// loudly, and FAILS when `HYLLA_REQUIRE_PDFIUM` is set.
+    /// pdfium comes from the shared test finder, declared through the `doc`
+    /// row.
     #[tokio::test]
     async fn a_settings_row_pdf_gate_cap_refuses_an_ingested_pdf() {
-        const LIB_DIR_KEY: &str = "HYLLA_PDFIUM_LIB_DIR";
-        let vendored = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../vendor/pdfium/lib/libpdfium.dylib");
-        let library = match std::env::var(LIB_DIR_KEY) {
-            Ok(dir) => dir,
-            Err(_) if vendored.exists() => vendored.to_string(),
-            Err(_) => {
-                assert!(
-                    std::env::var_os("HYLLA_REQUIRE_PDFIUM").is_none(),
-                    "HYLLA_REQUIRE_PDFIUM is set but no pdfium library was found"
-                );
-                eprintln!("SKIP: no pdfium library ({LIB_DIR_KEY} unset, none at {vendored})");
-                return;
-            }
+        let Some(lib_dir) = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(
+            "a_settings_row_pdf_gate_cap_refuses_an_ingested_pdf",
+        ) else {
+            return;
         };
+        let library = lib_dir.to_str().expect("utf8 pdfium dir");
 
         let config_dir = tempfile::tempdir().unwrap();
         let mut rows = embed_declaration();

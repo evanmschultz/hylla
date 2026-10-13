@@ -44,7 +44,6 @@ fn env_at(leaf: &str) -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
     let data_dir = dir.path().join(leaf);
     std::fs::create_dir_all(&data_dir).expect("data dir");
-    settings_rows::declare_embedding(&data_dir);
     let work_db = data_dir.join("work.db");
     Env {
         _dir: dir,

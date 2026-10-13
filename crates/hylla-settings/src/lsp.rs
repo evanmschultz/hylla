@@ -104,8 +104,8 @@ pub struct LspCandidate {
     #[serde(default)]
     pub experimental_capabilities: Option<serde_json::Value>,
     /// Status notifications that mean "done loading". Readiness is not
-    /// probed until the latest of each matches, because a probe alone passes
-    /// while a server is still loading and then answers empty.
+    /// probed until each holds, as its mode reads it, because a probe alone
+    /// passes while a server is still loading and then answers empty.
     #[serde(default)]
     pub ready_signals: Vec<LspReadySignal>,
     /// Status notifications that mean "not functional and done trying":
@@ -184,9 +184,9 @@ pub struct LspProjects {
     pub option: String,
 }
 
-/// A server status notification whose LATEST params must match `when` before
-/// readiness is probed. The method and shape are the server's own extension,
-/// so Hylla names no server and no method.
+/// A server status notification that must match `when` before readiness is
+/// probed, and while answers are taken. The method and shape are the server's
+/// own extension, so Hylla names no server and no method.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LspReadySignal {
@@ -195,6 +195,36 @@ pub struct LspReadySignal {
     /// Members the params must carry, compared recursively: an object matches
     /// when every member named matches; any other value must be equal.
     pub when: serde_json::Value,
+    /// Whether the latest notification or any notification counts. Absent
+    /// reads as [`LspReadyMode::Latest`], and `latest` is left unwritten, so
+    /// declarations written before the member existed hash as they did.
+    #[serde(default, skip_serializing_if = "LspReadyMode::is_latest")]
+    pub mode: LspReadyMode,
+}
+
+/// How a server's notifications count toward an [`LspReadySignal`].
+///
+/// A server re-sends a STATE whenever it changes, so only its latest value is
+/// true. It says an EVENT once, and the method that carried it goes on to
+/// carry unrelated messages: read as a state, the event is un-met by the next
+/// unrelated message, and every answer is held until the query bound runs out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LspReadyMode {
+    /// A state: the signal holds only while the latest notification of its
+    /// method matches.
+    #[default]
+    Latest,
+    /// An event: the signal holds from the first matching notification on,
+    /// whatever the server says after.
+    Once,
+}
+
+impl LspReadyMode {
+    /// Whether this is the mode a declaration silent about it reads as.
+    pub fn is_latest(&self) -> bool {
+        *self == Self::Latest
+    }
 }
 
 /// A server status notification that, while it is the LATEST and matches
@@ -1218,6 +1248,7 @@ mod tests {
             [LspReadySignal {
                 method: "experimental/serverStatus".into(),
                 when: serde_json::json!({"quiescent": true}),
+                mode: LspReadyMode::Latest,
             }]
         );
         assert_eq!(
@@ -1327,7 +1358,8 @@ mod tests {
     /// The shipped gopls row waits for gopls's own end-of-load message. gopls
     /// sends it as `window/showMessage` to a client that does not claim
     /// work-done progress, which is the client it gets, so no capability is
-    /// declared beside it.
+    /// declared beside it. The message is an event, said once, and gopls's
+    /// next `showMessage` is about something else, so the signal is `once`.
     #[tokio::test]
     async fn gopls_waits_for_its_own_finished_loading_message() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -1342,9 +1374,55 @@ mod tests {
             [LspReadySignal {
                 method: "window/showMessage".into(),
                 when: serde_json::json!({"message": "Finished loading packages."}),
+                mode: LspReadyMode::Once,
             }]
         );
         assert!(primary.ready_failures.is_empty());
+    }
+
+    /// A signal silent about its mode is `latest`, as every declaration
+    /// written before the member existed; `latest` and `once` are read; any
+    /// other value refuses, naming both.
+    #[test]
+    fn a_ready_signal_mode_is_latest_unless_declared_and_refuses_an_unknown_value() {
+        let parse = |raw: &str| serde_json::from_str::<LspReadySignal>(raw);
+        let signal = |mode: &str| format!(r#"{{"method":"x/status","when":{{}}{mode}}}"#);
+        assert_eq!(
+            parse(&signal("")).expect("silent").mode,
+            LspReadyMode::Latest
+        );
+        assert_eq!(
+            parse(&signal(r#","mode":"latest""#)).expect("latest").mode,
+            LspReadyMode::Latest
+        );
+        assert_eq!(
+            parse(&signal(r#","mode":"once""#)).expect("once").mode,
+            LspReadyMode::Once
+        );
+        let err = parse(&signal(r#","mode":"always""#)).expect_err("unknown mode");
+        let told = err.to_string();
+        for needle in ["always", "latest", "once"] {
+            assert!(told.contains(needle), "missing {needle:?} in {told}");
+        }
+    }
+
+    /// `latest` is left unwritten and `once` is written, so a declaration made
+    /// before the member existed hashes as it did and a `once` one does not.
+    #[test]
+    fn only_a_once_mode_is_written() {
+        let signal = |mode| LspReadySignal {
+            method: "x/status".into(),
+            when: serde_json::json!({}),
+            mode,
+        };
+        assert_eq!(
+            serde_json::to_value(signal(LspReadyMode::Latest)).expect("json"),
+            serde_json::json!({"method": "x/status", "when": {}})
+        );
+        assert_eq!(
+            serde_json::to_value(signal(LspReadyMode::Once)).expect("json"),
+            serde_json::json!({"method": "x/status", "when": {}, "mode": "once"})
+        );
     }
 
     /// The TypeScript and Python servers send no notification when their load
@@ -1404,6 +1482,48 @@ mod tests {
             assert_eq!(report.edited_kept, ["go"], "{markers:?}");
             assert_eq!(db.lsp_declaration("go").await.expect("go"), edited);
         }
+    }
+
+    /// A go row holding the signal a release wrote before the mode existed —
+    /// read as `latest` — is unedited, so a re-seed moves it to `once`;
+    /// whether or not that release recorded what it wrote.
+    #[tokio::test]
+    async fn an_unedited_go_row_with_a_latest_signal_moves_to_once() {
+        let fresh = SettingsDb::open_in_memory().await.expect("open");
+        fresh.seed_default_lsp_servers().await.expect("seed");
+        let shipped = fresh.lsp_declaration("go").await.expect("go");
+        let mut earlier = shipped.clone();
+        earlier.candidates[0].ready_signals[0].mode = LspReadyMode::Latest;
+        assert_ne!(earlier, shipped, "the shipped go signal is not `once`");
+
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.lsp_declare(&earlier).await.expect("earlier row");
+        let report = db.seed_default_lsp_servers().await.expect("seed");
+        assert_eq!(report.updated, ["go"]);
+        assert_eq!(db.lsp_declaration("go").await.expect("go"), shipped);
+
+        // Recorded as shipped by the release that wrote it.
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        db.lsp_declare(&earlier).await.expect("earlier row");
+        let earlier_hash = canonical_hash(&declared_json(&earlier)).expect("hash");
+        db.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                record_shipped(
+                    &tx,
+                    LSP_SEED_SET,
+                    "go",
+                    &earlier_hash,
+                    "2026-01-01T00:00:00Z",
+                )?;
+                commit_migration_tx(tx)
+            })
+            .await
+            .expect("record the earlier body");
+        let report = db.seed_default_lsp_servers().await.expect("seed");
+        assert_eq!(report.updated, ["go"]);
+        assert_eq!(db.lsp_declaration("go").await.expect("go"), shipped);
     }
 
     /// The database-free read is the seeded rows themselves, so a caller using
@@ -1472,10 +1592,18 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let candidate = |command: &str| LspCandidate {
             experimental_capabilities: Some(serde_json::json!({"statusNotification": 1})),
-            ready_signals: vec![LspReadySignal {
-                method: "x/status".into(),
-                when: serde_json::json!({"state": "idle"}),
-            }],
+            ready_signals: vec![
+                LspReadySignal {
+                    method: "x/status".into(),
+                    when: serde_json::json!({"state": "idle"}),
+                    mode: LspReadyMode::Latest,
+                },
+                LspReadySignal {
+                    method: "x/loaded".into(),
+                    when: serde_json::json!({}),
+                    mode: LspReadyMode::Once,
+                },
+            ],
             ready_failures: vec![LspReadyFailure {
                 method: "x/status".into(),
                 when: serde_json::json!({"state": "dead"}),
@@ -1657,6 +1785,7 @@ mod tests {
             ready_signals: vec![LspReadySignal {
                 method: String::new(),
                 when: serde_json::json!({}),
+                mode: LspReadyMode::Latest,
             }],
             ..c("gopls", None)
         };

@@ -23,6 +23,7 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
+use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
@@ -58,6 +59,10 @@ pub enum ImportEdgeError {
         /// bage's refusal, verbatim.
         cause: String,
     },
+    /// A server stopped saying it was ready and did not say so again, with an
+    /// answer, within the declared query bound; see [`ServerNotReady`].
+    #[error(transparent)]
+    NotReady(Box<ServerNotReady>),
     /// A server named a definition position that does not exist in the bytes
     /// the tree holds for that file.
     #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
@@ -333,10 +338,16 @@ pub async fn build(
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     let mut unresolved: Vec<UnresolvedImport> = Vec::new();
     for answer in answers {
-        let (found, stayed) = answer.output.map_err(|e| ImportEdgeError::Query {
-            language: answer.language.clone(),
-            command: answer.command.clone(),
-            cause: e.to_string(),
+        let (found, stayed) = answer.output.map_err(|e| {
+            e.not_ready(&answer.language, &answer.command, root)
+                .map_or_else(
+                    || ImportEdgeError::Query {
+                        language: answer.language.clone(),
+                        command: answer.command.clone(),
+                        cause: e.to_string(),
+                    },
+                    ImportEdgeError::NotReady,
+                )
         })?;
         unresolved.extend(stayed);
         for definition in found {

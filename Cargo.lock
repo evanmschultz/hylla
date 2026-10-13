@@ -346,8 +346,8 @@ dependencies = [
 
 [[package]]
 name = "bage"
-version = "0.16.0"
-source = "git+https://github.com/hylla-io/bage?tag=v0.16.0#fb8ee7cdff16c67326b25527d52f4e38b159559c"
+version = "0.17.0"
+source = "git+https://github.com/hylla-io/bage?tag=v0.17.0#f21e3d37fe7496691fff41d18057cb3103b23ed3"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -1148,7 +1148,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2599,6 +2599,7 @@ dependencies = [
  "hylla-config",
  "hylla-model",
  "hylla-storage",
+ "hylla-test-support",
  "image",
  "lopdf",
  "pdfium-render",
@@ -2891,6 +2892,7 @@ dependencies = [
  "hylla-settings",
  "hylla-storage",
  "hylla-storage-sqlite",
+ "hylla-test-support",
  "hylla-workflow",
  "pretty_assertions",
  "rusqlite",
@@ -2921,6 +2923,7 @@ dependencies = [
  "hylla-audit",
  "hylla-config",
  "hylla-harness",
+ "hylla-ingest",
  "hylla-model",
  "hylla-settings",
  "hylla-storage",
@@ -3062,6 +3065,7 @@ dependencies = [
  "futures",
  "h2",
  "http",
+ "hylla-config",
  "hylla-model",
  "hylla-storage",
  "rusqlite",
@@ -3082,12 +3086,14 @@ dependencies = [
  "camino",
  "futures",
  "hylla-config",
+ "hylla-ingest",
  "hylla-llm",
  "hylla-model",
  "hylla-search",
  "hylla-settings",
  "hylla-storage",
  "hylla-storage-sqlite",
+ "hylla-test-support",
  "libc",
  "serde",
  "serde_json",
@@ -4338,7 +4344,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4752,7 +4758,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4809,7 +4815,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5354,10 +5360,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6225,7 +6231,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

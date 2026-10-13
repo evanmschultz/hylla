@@ -642,28 +642,443 @@ fn info_plist(id: &str) -> String {
 /// path: the app's terminal-session daemon runs the same executable.
 #[cfg(target_os = "macos")]
 pub fn app_pids(id: &str) -> Vec<u32> {
-    let found = Command::new("lsappinfo")
-        .args(["find", &format!("bundleid={id}")])
-        .output()
-        .expect("run lsappinfo find");
-    let text = String::from_utf8_lossy(&found.stdout).into_owned();
     let mut pids = Vec::new();
-    for token in text.split_whitespace() {
-        let Some(asn) = token.strip_prefix("ASN:") else {
-            continue;
-        };
-        // `ASN:0x0-0x1a2b3c-"Name":` -> `ASN:0x0-0x1a2b3c:`
-        let bare: String = asn.split(['"', ':']).next().unwrap_or("").to_owned();
-        let bare = bare.trim_end_matches('-');
+    for asn in app_asns(id) {
         let info = Command::new("lsappinfo")
-            .args(["info", "-only", "pid", &format!("ASN:{bare}:")])
+            .args(["info", "-only", "pid", &asn])
             .output()
             .expect("run lsappinfo info");
         let info = String::from_utf8_lossy(&info.stdout).into_owned();
         let pid = pid_from_info(&info);
-        pids.push(pid.unwrap_or_else(|| panic!("lsappinfo gave no pid for {token}: {info}")));
+        pids.push(pid.unwrap_or_else(|| panic!("lsappinfo gave no pid for {asn}: {info}")));
     }
     pids
+}
+
+/// The ASNs (`ASN:0x0-0x1a2b3c:`) of the apps LaunchServices runs as `id`.
+#[cfg(target_os = "macos")]
+fn app_asns(id: &str) -> Vec<String> {
+    let found = Command::new("lsappinfo")
+        .args(["find", &format!("bundleid={id}")])
+        .output()
+        .expect("run lsappinfo find");
+    asns(&String::from_utf8_lossy(&found.stdout))
+}
+
+/// Every ASN in `lsappinfo find` or `front` output, in the bare form
+/// `lsappinfo info` takes: `ASN:0x0-0x1a2b3c-"Name":` -> `ASN:0x0-0x1a2b3c:`.
+pub fn asns(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .filter_map(|token| token.strip_prefix("ASN:"))
+        .map(|asn| {
+            let bare = asn.split(['"', ':']).next().unwrap_or("");
+            format!("ASN:{}:", bare.trim_end_matches('-'))
+        })
+        .collect()
+}
+
+/// The full record `lsappinfo info <ASN>` prints, empty when that app is gone.
+/// The full record, never `-only`: `-only` prints a different layout on each
+/// macOS (one quoted key per line, `"CFBundleIdentifier"=…`, before 27; a record
+/// of NULL fields on 27), so a reader of one layout reads nothing on the other.
+#[cfg(target_os = "macos")]
+fn app_record(asn: &str) -> String {
+    let out = Command::new("lsappinfo")
+        .args(["info", asn])
+        .output()
+        .expect("run lsappinfo info");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The `type` LaunchServices records for the app running as `id`:
+/// `Foreground` for a regular app (a Dock icon), `UIElement` for an accessory
+/// one (none), `BackgroundOnly` while held. `None` while no app runs as `id`
+/// or its type is not recorded yet.
+///
+/// # Errors
+/// Several apps run as `id`, or the record carries no `type` field: a layout
+/// this reader does not know, which must never read as "not yet".
+#[cfg(target_os = "macos")]
+pub fn app_type(id: &str) -> Result<Option<String>, String> {
+    match app_asns(id).as_slice() {
+        [] => Ok(None),
+        [asn] => {
+            let record = app_record(asn);
+            if record.trim().is_empty() {
+                return Ok(None);
+            }
+            record_field(&record, "type")
+        }
+        many => Err(format!("{} apps run as {id}: {many:?}", many.len())),
+    }
+}
+
+/// The bundle id of the app in front; `None` when nothing is in front or it
+/// has no bundle id.
+///
+/// # Errors
+/// The front app's record carries no `bundleID` field: a layout this reader
+/// does not know, under which the front check would see nothing.
+#[cfg(target_os = "macos")]
+pub fn front_bundle() -> Result<Option<String>, String> {
+    let front = Command::new("lsappinfo")
+        .arg("front")
+        .output()
+        .expect("run lsappinfo front");
+    let Some(asn) = asns(&String::from_utf8_lossy(&front.stdout))
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let record = app_record(&asn);
+    if record.trim().is_empty() {
+        return Ok(None);
+    }
+    record_field(&record, "bundleID")
+}
+
+/// The quoted value of `key=` in a full `lsappinfo info` record; `[ NULL ]` is
+/// none.
+///
+/// # Errors
+/// No `key=` in `record` at all.
+pub fn record_field(record: &str, key: &str) -> Result<Option<String>, String> {
+    let at = format!("{key}=");
+    let start = record
+        .find(&at)
+        .ok_or_else(|| format!("no {at} field in the lsappinfo record: {record:?}"))?;
+    let rest = &record[start + at.len()..];
+    Ok(rest
+        .strip_prefix('"')
+        .and_then(|r| r.find('"').map(|end| r[..end].to_owned())))
+}
+
+/// What the machine's declared window hook says of the screen. A test app must
+/// never move the developer's screen to the parking workspace: a window manager
+/// did so while the front app stayed his own, so the front app alone cannot
+/// show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Workspace {
+    /// The workspace the screen shows, and the one test windows are parked on.
+    Focused {
+        /// The focused workspace's name.
+        name: String,
+        /// The parking workspace's name.
+        parking: String,
+    },
+    /// Nothing to watch here, no hook declared or no window manager running;
+    /// why.
+    Absent(String),
+}
+
+/// The variable naming the machine's window hook (`focus.py` holds its
+/// contract). The hook sits outside this repository: only the machine knows
+/// its window manager.
+pub const PARK_HOOK_VAR: &str = "PARK_TEST_WINDOW_HOOK";
+
+/// The hook's query form: `<hook> workspace`.
+pub const HOOK_QUERY: &str = "workspace";
+
+/// The hook's exit when no window manager runs here.
+pub const HOOK_NO_MANAGER: i32 = 69;
+
+/// A query past this is a failure: a watch must never hang on its hook.
+pub const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One answer to `<hook> workspace`: exit 0 with one `focused <name>` and one
+/// `parking <name>` line, or [`HOOK_NO_MANAGER`].
+///
+/// # Errors
+/// Any other answer. A hook that predates the query reads the word as a pid
+/// and answers exit 0 with nothing, or 75; read as "no window manager", the
+/// watch would quietly stop watching the screen.
+pub fn read_query(code: Option<i32>, out: &str, err: &str) -> Result<Workspace, String> {
+    let said = format!("{} {}", err.trim(), out.trim()).trim().to_owned();
+    if code == Some(HOOK_NO_MANAGER) {
+        return Ok(Workspace::Absent(format!(
+            "the window hook says no window manager runs here: {said}"
+        )));
+    }
+    let lines: Vec<&str> = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let value = |key: &str| -> Option<String> {
+        let mut found = lines.iter().filter_map(|l| {
+            l.split_once(char::is_whitespace)
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.trim().to_owned())
+        });
+        let first = found.next();
+        found.next().map_or(first, |_| None)
+    };
+    match (code, lines.len(), value("focused"), value("parking")) {
+        (Some(0), 2, Some(name), Some(parking)) => Ok(Workspace::Focused { name, parking }),
+        _ => Err(format!(
+            "`<hook> {HOOK_QUERY}` exited {code:?} without one `focused <name>` and one \
+             `parking <name>` line ({said}); a hook that predates the query answers like this: \
+             give it the query form"
+        )),
+    }
+}
+
+/// [`read_query`] over one run of the declared hook's query form, bounded by
+/// [`HOOK_TIMEOUT`]. No hook declared: [`Workspace::Absent`], said.
+///
+/// # Errors
+/// The hook could not run, ran past its bound, or gave any answer
+/// [`read_query`] refuses.
+#[cfg(target_os = "macos")]
+pub fn focused_workspace() -> Result<Workspace, String> {
+    use std::io::Read as _;
+    let Some(hook) = std::env::var_os(PARK_HOOK_VAR).filter(|v| !v.is_empty()) else {
+        return Ok(Workspace::Absent(format!(
+            "no {PARK_HOOK_VAR} declared, so no window manager is asked"
+        )));
+    };
+    let shown = Path::new(&hook).display().to_string();
+    let mut child = Command::new(&hook)
+        .arg(HOOK_QUERY)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("`{shown} {HOOK_QUERY}` could not run: {e}"))?;
+    let deadline = Instant::now() + HOOK_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                // Killed so the watch never waits on it; its exit is not read.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "`{shown} {HOOK_QUERY}` ran past {}s",
+                    HOOK_TIMEOUT.as_secs()
+                ));
+            }
+            Err(e) => return Err(format!("`{shown} {HOOK_QUERY}`: {e}")),
+        }
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_string(&mut out)
+            .map_err(|e| format!("`{shown} {HOOK_QUERY}` stdout: {e}"))?;
+    }
+    if let Some(mut pipe) = child.stderr.take() {
+        pipe.read_to_string(&mut err)
+            .map_err(|e| format!("`{shown} {HOOK_QUERY}` stderr: {e}"))?;
+    }
+    read_query(status.code(), &out, &err).map_err(|e| e.replace("<hook>", &shown))
+}
+
+/// Reads before a read that saw no focused workspace counts as one.
+pub const WORKSPACE_TRIES: u32 = 5;
+
+/// [`focused_workspace`] through [`settle`]; with no hook declared there is
+/// nothing to read again.
+#[cfg(target_os = "macos")]
+pub fn settled_workspace() -> Result<Workspace, String> {
+    if std::env::var_os(PARK_HOOK_VAR).is_none_or(|v| v.is_empty()) {
+        return focused_workspace();
+    }
+    settle(
+        focused_workspace,
+        WORKSPACE_TRIES,
+        Duration::from_millis(200),
+    )
+}
+
+/// The first read of `read` that names a focused workspace, read up to `tries`
+/// times `pause` apart. A window manager busy moving windows has answered "not
+/// running" for one read and named its workspace on the next, so one blind read
+/// is not the screen going unwatched. A read naming a workspace, the parking
+/// one included, is taken at once. Blind every time, the last read's kind is
+/// returned carrying every answer, so it still fails the watch.
+pub fn settle(
+    mut read: impl FnMut() -> Result<Workspace, String>,
+    tries: u32,
+    pause: Duration,
+) -> Result<Workspace, String> {
+    let mut blind = Vec::new();
+    let mut absent = false;
+    for n in 0..tries.max(1) {
+        if n > 0 {
+            std::thread::sleep(pause);
+        }
+        match read() {
+            Ok(seen @ Workspace::Focused { .. }) => return Ok(seen),
+            Ok(Workspace::Absent(why)) => {
+                absent = true;
+                blind.push(why);
+            }
+            Err(why) => {
+                absent = false;
+                blind.push(why);
+            }
+        }
+    }
+    let said = format!(
+        "{} reads in a row saw no focused workspace: {}",
+        blind.len(),
+        blind.join(" | ")
+    );
+    if absent {
+        Ok(Workspace::Absent(said))
+    } else {
+        Err(said)
+    }
+}
+
+/// What a test saw of the focused workspace while a test app ran. Only a move
+/// TO the parking workspace is the app's doing: the developer's screen then
+/// lands where test windows live. Any other move is his own switching, kept to
+/// report and never failed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ScreenWatch {
+    /// The workspace focused as the watch began; `None` when none was read.
+    pub start: Option<String>,
+    /// The workspace test windows are parked on.
+    pub parking: Option<String>,
+    /// Each change seen, in order: `(from, to)`.
+    pub moves: Vec<(String, String)>,
+    /// Reads that failed, or named another parking workspace.
+    pub unread: Vec<String>,
+}
+
+impl ScreenWatch {
+    /// A watch from `start` with test windows parked on `parking`.
+    #[must_use]
+    pub fn new(start: &str, parking: &str) -> Self {
+        Self {
+            start: Some(start.to_owned()),
+            parking: Some(parking.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// Takes one read of the screen; `when` names it in a failure. A parking
+    /// workspace other than the one the watch began with is a failure: a move
+    /// to it could not be judged.
+    pub fn read(&mut self, read: Result<Workspace, String>, when: &str) {
+        let Some(start) = &self.start else { return };
+        match read {
+            Ok(Workspace::Focused { name, parking }) => {
+                if Some(&parking) != self.parking.as_ref() {
+                    self.unread.push(format!(
+                        "{when}: the parking workspace changed from {:?} to {parking:?}",
+                        self.parking
+                    ));
+                }
+                let last = self.moves.last().map_or(start, |(_, to)| to);
+                if last != &name {
+                    self.moves.push((last.clone(), name));
+                }
+            }
+            Ok(Workspace::Absent(why)) | Err(why) => self.unread.push(format!("{when}: {why}")),
+        }
+    }
+
+    /// The moves that landed on the parking workspace.
+    #[must_use]
+    pub fn to_parking(&self) -> Vec<(String, String)> {
+        self.moves
+            .iter()
+            .filter(|(_, to)| Some(to) == self.parking.as_ref())
+            .cloned()
+            .collect()
+    }
+}
+
+/// WindowServer's refusal of a front request from an app that cannot be
+/// activated: the form it takes for an app held `Prohibited`.
+pub const HELD_REFUSAL: &str = "due to the activation count being 0";
+
+/// What WindowServer said about requests to bring one pid in front.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct FrontRequests {
+    /// Refused because the app could not be activated at all ([`HELD_REFUSAL`]).
+    pub held: Vec<String>,
+    /// Every other line about a request from the pid: a refusal WindowServer
+    /// judged on the app's windows ("is frontable. Denying"), which it grants
+    /// once a window exists, or wording this reader does not know.
+    pub other: Vec<String>,
+    /// Lines handing events to the pid as the new frontmost process.
+    pub granted: Vec<String>,
+}
+
+/// [`FrontRequests`] for `pid` from `log show` output. A request names the
+/// pid as `(pid = N)` or `for pid N `; one granted is followed by a line
+/// handing events to `<pid: N>` as the new frontmost process.
+#[must_use]
+pub fn front_requests(text: &str, pid: u32) -> FrontRequests {
+    let (eq, bare, to) = (
+        format!("(pid = {pid})"),
+        format!("for pid {pid} "),
+        format!("<pid: {pid}>"),
+    );
+    let mut seen = FrontRequests::default();
+    for line in text
+        .lines()
+        .filter(|l| l.contains("SetFrontProcessWithInfo"))
+    {
+        let kept = line.trim().to_owned();
+        if line.contains(&eq) || line.contains(&bare) {
+            if line.contains(HELD_REFUSAL) {
+                seen.held.push(kept);
+            } else {
+                seen.other.push(kept);
+            }
+        } else if line.contains("Deferring events from frontmost process") && line.contains(&to) {
+            seen.granted.push(kept);
+        }
+    }
+    seen
+}
+
+/// [`front_requests`] for `pid` in WindowServer's log since `since` ago. The
+/// log can trail the event, so it is read until it has caught up with the
+/// moment of this call.
+#[cfg(target_os = "macos")]
+pub fn front_requests_since(pid: u32, since: Duration) -> Result<FrontRequests, String> {
+    let last = format!("{}m", since.as_secs() / 60 + 2);
+    // Written after the requests, so once it shows the log holds them too.
+    let mark = format!("hylla-front-requests-mark-{pid}-{}", free_port());
+    Command::new("/usr/bin/logger")
+        .arg(&mark)
+        .status()
+        .map_err(|e| format!("logger could not run: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let shown = Command::new("/usr/bin/log")
+            .args(["show", "--last", &last, "--style", "compact", "--predicate"])
+            .arg(format!(
+                "(process == \"WindowServer\" AND eventMessage CONTAINS \"SetFrontProcessWithInfo\") \
+                 OR eventMessage CONTAINS \"{mark}\""
+            ))
+            .output()
+            .map_err(|e| format!("log show could not run: {e}"))?;
+        if !shown.status.success() {
+            return Err(format!(
+                "log show failed, {}: {}",
+                shown.status,
+                String::from_utf8_lossy(&shown.stderr).trim()
+            ));
+        }
+        let text = String::from_utf8_lossy(&shown.stdout);
+        if text.contains(&mark) {
+            return Ok(front_requests(&text, pid));
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the log never showed {mark} within 30s"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 /// The pid in `lsappinfo info -only pid` output, which macOS has printed both as

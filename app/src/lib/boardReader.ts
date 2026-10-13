@@ -80,9 +80,19 @@ export class BoardReader {
     };
   }
 
-  /** Reads the whole board now, for a caller that just changed it. */
-  refresh(): void {
-    void this.tick(true);
+  /**
+   * Reads the whole board now, for a caller that just changed it. Settles
+   * once a read begun after this call has landed, `true` when it read the
+   * board: a read already running may predate the change.
+   */
+  refresh(): Promise<boolean> {
+    const running = this.running;
+    if (running === null) return this.tick(true).then((o) => o.ok);
+    this.forceAgain = true;
+    // By the time the running read settles, its follow-up has begun.
+    return running.then(() =>
+      (this.running ?? this.tick(true)).then((o) => o.ok),
+    );
   }
 
   /**

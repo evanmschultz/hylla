@@ -43,6 +43,9 @@ serde_json = { workspace = true }
 uuid = { workspace = true }
 # the work graph a run projects into; its versioned rows are written through the storage port.
 hylla-work = { path = "../hylla-work" }
+# the one embedding route: the key variable every server a run starts is handed is the NAME that
+# route resolves, never a second reading of the declaration. Already reached through hylla-work.
+hylla-ingest = { path = "../hylla-ingest" }
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
 # the projection must name broadcast `Lagged` to recover from it, and runs beside the engine.

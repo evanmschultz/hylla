@@ -59,9 +59,9 @@ fn a_retired_file_that_declares_a_value_stops_the_launch_naming_it() {
         .unwrap_or_default();
 
     let command = format!(
-        "explorer.protected_paths\n  HYLLA_DATA_DIR='{}' hylla settings set explorer \
-         '{{\"protected_paths\":[]}}'",
-        data_root.path().display()
+        "HYLLA_DATA_DIR='{}' hylla settings import-toml '{}'",
+        data_root.path().display(),
+        settings.display()
     );
     assert_eq!(
         (
@@ -100,7 +100,7 @@ fn the_refusal_dialog_is_shown_the_refusal_text() {
             !shown.is_empty(),
             shown == written,
             stderr.starts_with(&shown),
-            shown.contains("hylla settings set explorer"),
+            shown.contains("hylla settings import-toml"),
         ),
         (Some(1), true, true, true, true),
         "dialog: {shown:?}\nstderr: {stderr}"

@@ -109,8 +109,8 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         .await
         .expect("declare the stub floor");
 
-    // The upstream is the real `hylla serve` the run's own binary starts, which refuses to start
-    // without a declared embedding route; nothing here dials it.
+    // The upstream is the real `hylla serve` the run's own binary starts; its embedding route is
+    // declared so its embedding features resolve. Nothing here dials it.
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
         let row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
         settings

@@ -41,6 +41,9 @@ os.environ["CARGO_NET_OFFLINE"] = "true"
 # that outlives the suite.
 for _name in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
     os.environ.pop(_name, None)
+# The machine's own window hook is never reached from here: a case that needs one declares its
+# stand-in.
+os.environ.pop(lanes.focus.PARK_HOOK_VAR, None)
 os.environ["PATH"] = lanes.CARGO_BIN + os.pathsep + os.environ["PATH"]
 
 # The real declaration, kept before the cases swap in one cheap step.
@@ -907,6 +910,48 @@ def _foreign_lane_case(bage, home, root):
         fail("a foreign lane refused for disk still left its worktree or build dir")
 
 
+def new_inside_another_repository_names_it():
+    """`new` with no --repo, run inside bage (its root or its `main`), would mint a lane of THIS
+    repository cut from bage's base name: refused, naming bage and `--repo`, before any worktree,
+    branch or build dir exists in either repository. From a checkout of this repository, or from
+    a directory in no repository, nothing is refused."""
+    bage, home, root = make_foreign_case("unnamed")
+    pid = str(os.getpid())
+    saved_repo, reap.REPO = reap.REPO, home
+    saved_cwd = os.getcwd()
+    saved_min = os.environ.get(reap.MIN_FREE_VAR)
+    os.environ[reap.MIN_FREE_VAR] = "0"
+    state = lambda: [git("worktree", "list", "--porcelain", cwd=r) + git("branch", "-a", cwd=r)
+                     for r in (home, bage)]
+    try:
+        before = state()
+        for where in (os.path.join(bage, "main"), bage):
+            os.chdir(where)
+            # --docs only keeps a wrong mint from building a seed; the refusal precedes it.
+            rc, out = cli(["new", "readywait", "--base", "origin/main", "--docs",
+                           "--owner-pid", pid, "--card", "test-card"])
+            if not isinstance(rc, lanes.LaneError) or os.path.realpath(bage) not in str(rc) \
+                    or "--repo" not in str(rc):
+                fail(f"`new` with no --repo inside {where} was not refused naming bage: {rc!r}\n{out}")
+        if state() != before:
+            fail("a refused `new` still changed a repository's worktrees or branches")
+        left = sorted(n for n in os.listdir(root) if n != reap.MARKER)
+        if left or os.path.lexists(lanes._lane_path(home, "readywait")):
+            fail(f"a refused `new` left a lane or build dir: {left}")
+        for where in (home, root):
+            os.chdir(where)
+            _, err = attempt(lambda: lanes.refuse_unnamed_other_repo(os.getcwd()))
+            if err is not None:
+                fail(f"`new` with no --repo from {where} was refused: {err!r}")
+    finally:
+        os.chdir(saved_cwd)
+        reap.REPO = saved_repo
+        if saved_min is None:
+            os.environ.pop(reap.MIN_FREE_VAR, None)
+        else:
+            os.environ[reap.MIN_FREE_VAR] = saved_min
+
+
 HUB_ID = "com.apple.dt.Devices"
 FRONT_ASN = "ASN:0x0-0xd33d33:"
 
@@ -1148,7 +1193,7 @@ def sim_viewer_is_opt_in_reused_and_closed():
     fake = FakeXcode(dev)
     try:
         _, _, _, verdict, viewer = run_sim("headless", root, fake, show=False)
-        if viewer is not None or fake.opens() or any(c[:2] == ["lsappinfo", "find"]
+        if viewer is not None or fake.opens() or any(c == ["lsappinfo", "find", f"bundleid={HUB_ID}"]
                                                      for c in fake.calls):
             fail(f"a sim run without --show touched a viewer: {viewer} {fake.calls}")
         if lanes.focus.failed(verdict):
@@ -1258,6 +1303,77 @@ def app_launch_parks_its_window():
         finally:
             app.kill()
             app.wait()
+
+
+def screen_hook(spaces, parking="D"):
+    """{PARK_TEST_WINDOW_HOOK: a stand-in hook}: its query form answers `focused <s>` for each of
+    `spaces` in turn, then the last, and `parking <parking>`. The window manager sits behind the
+    hook, outside this repository, so the hook is the true boundary."""
+    folder = tempfile.mkdtemp(dir=BOX, prefix="screen-hook-")
+    write(os.path.join(folder, "spaces.json"), json.dumps(list(spaces)))
+    hook = os.path.join(folder, "park-test-window")
+    write(hook, f"#!{sys.executable} -B\nimport json, os, sys\n"
+                "if sys.argv[1:] != ['workspace']:\n    sys.exit(75)\n"
+                "path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'spaces.json')\n"
+                "spaces = json.load(open(path))\n"
+                "now = spaces.pop(0) if len(spaces) > 1 else spaces[0]\n"
+                "json.dump(spaces, open(path, 'w'))\n"
+                f"print('focused ' + now)\nprint('parking {parking}')\n")
+    os.chmod(hook, 0o755)
+    return {lanes.focus.PARK_HOOK_VAR: hook}
+
+
+def watches_fail_when_the_screen_moves():
+    """A window manager moved the developer's screen to the parking workspace while the front app
+    stayed his, and every watch read only the front app. `focus-check` and the launch's own watch
+    fail when the focused workspace moves to the parking workspace the hook names, and pass while
+    it stays or moves between the developer's own workspaces."""
+    import io
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    dev, root = fake_xcode_root("screen")
+    lanetest.ensure("screen", root)
+    try:
+        for spaces, want in ((["S", "D"], 1), (["S"], 0), (["S", "T"], 0)):
+            out, saved = io.StringIO(), sys.stdout
+            sys.stdout = out
+            try:
+                code, err = attempt(lambda: lanes.focus_check(
+                    "screen", 0, root=root, sleep=lambda s: None,
+                    runner=FakeXcode(dev), environ=screen_hook(spaces)))
+            finally:
+                sys.stdout = saved
+            said = out.getvalue()
+            if err or code != want or (want and "SCREEN MOVED TO THE PARKING" not in said) \
+                    or (spaces == ["S", "T"] and "not to the parking workspace D" not in said):
+                fail(f"focus-check over workspaces {spaces} exited {code}, want {want}: "
+                     f"{err!r} {said!r}")
+        conf = {"identifier": "app.hylla.test.screen"}
+        for spaces, moved in ((["S", "D"], True), (["S"], False), (["S", "T"], False)):
+            app = subprocess.Popen(["/bin/sleep", "300"])
+            try:
+                got, err = attempt(lambda: lanes.launch_app(
+                    "screen", "/x/App.app", conf, "/x/data", root=root, watch_s=0,
+                    launch=lambda bundle, env, logf, args=(), app=app: app.pid,
+                    park=lambda pid, bundle_id: "parked", sleep=lambda s: None,
+                    keep=lambda job, r: None,
+                    watch=lambda ids, spaces=spaces: lanes.focus.Watch(
+                        ids, runner=FakeXcode(dev), environ=screen_hook(spaces))))
+                verdict = got[1] if got else None
+                if err or lanes.focus.failed(verdict) != moved \
+                        or bool(verdict["moved"]) != moved:
+                    fail(f"the launch's watch over workspaces {spaces} gave failed="
+                         f"{verdict and lanes.focus.failed(verdict)}, want {moved}: "
+                         f"{err!r} {verdict}")
+            finally:
+                lanetest.release("screen", root, sim_runner=sims, lsof=unheld)
+                app.kill()
+                app.wait()
+                lanetest.ensure("screen", root)
+    finally:
+        lanetest.release("screen", root, sim_runner=sims, lsof=unheld)
 
 
 def app_launch_without_a_hook_starts_no_watcher():
@@ -1612,6 +1728,44 @@ def app_wdio_builds_the_seeded_argv():
                     fail(f"app (wdio={wdio}) wrote override {conf} and returned {bundle}")
         finally:
             lanes.STEPS = STEPS
+
+
+def pdfium_env_points_every_lane_at_the_integration_checkout():
+    """A lane's env line and the gate recipe hand tests the same two pdfium variables, the names
+    the Rust finder reads, with the dir in the integration checkout: a lane has no `vendor/` of its
+    own, and only the flag turns a missing library from a passing skip into a failure."""
+    source = read(os.path.join(CHECKOUT, "crates", "hylla-config", "src", "pdfium_test_env.rs"))
+    for var in (lanes.PDFIUM_DIR_VAR, lanes.PDFIUM_REQUIRED_VAR):
+        if f'"{var}"' not in source:
+            fail(f"hylla-config's finder does not read {var}")
+        if var.startswith("HYLLA_"):
+            fail(f"{var} is in the product's namespace, which reads it as configuration")
+    # This project's bare layout: a lane beside main/ borrows main's copy.
+    bare = os.path.join(CHECKOUT, *lanes.PDFIUM_VENDOR)
+    if os.path.basename(os.path.dirname(CHECKOUT)) == "lanes":
+        bare = os.path.join(os.path.dirname(os.path.dirname(CHECKOUT)), "main", *lanes.PDFIUM_VENDOR)
+    if lanes.pdfium_dir(CHECKOUT) != bare:
+        fail(f"this checkout's pdfium dir is {lanes.pdfium_dir(CHECKOUT)}, not {bare}")
+    # An ordinary repository: the dir is the repository's own, whichever checkout asks.
+    repo, root = make_case("pdfiumenv")
+    want = os.path.join(repo, *lanes.PDFIUM_VENDOR)
+    if lanes.pdfium_dir(repo) != want:
+        fail(f"an ordinary repository's pdfium dir is {lanes.pdfium_dir(repo)}, not {want}")
+    first = lanes.env_lines("pdfiumenv", root, repo=repo)[0]
+    for k, v in {lanes.PDFIUM_DIR_VAR: want, lanes.PDFIUM_REQUIRED_VAR: "1"}.items():
+        if f"{k}={v}" not in first.split():
+            fail(f"the lane's export line lacks {k}={v}: {first}")
+    recipe = gate_recipe()
+    if "lanes.py pdfium-dir" not in recipe:
+        fail("the gate recipe does not ask lanes.py for the pdfium dir")
+    if not re.search(rf"^export [^\n]*\b{lanes.PDFIUM_DIR_VAR}\b[^\n]*"
+                     rf"\b{lanes.PDFIUM_REQUIRED_VAR}=1\b", recipe, re.M):
+        fail("the gate recipe does not export both pdfium variables, the flag set")
+    out = subprocess.run([sys.executable, "-B", os.path.join(TOOLS, "lanes.py"), "pdfium-dir"],
+                         capture_output=True, text=True)
+    if out.returncode or out.stdout.strip() != bare:
+        fail(f"`lanes.py pdfium-dir` printed {out.stdout.strip()!r} (exit {out.returncode}), "
+             f"not {bare}")
 
 
 def gate_env_is_the_lane_env():
@@ -2491,6 +2645,7 @@ def main():
     for case in (app_env_from_reaches_the_app_outside_argv,
                  app_launch_gets_a_lane_home, app_launch_parks_its_window,
                  app_launch_without_a_hook_starts_no_watcher,
+                 watches_fail_when_the_screen_moves,
                  sim_viewer_is_opt_in_reused_and_closed,
                  sim_boot_waits_for_the_one_machine_slot, sim_boot_waits_for_the_load_limit,
                  sim_second_boot_for_a_job_is_refused_and_release_deletes_it,
@@ -2515,8 +2670,11 @@ def main():
                  baked_paths_are_rebuilt_in_every_clone,
                  baked_rewrite_touches_only_exported_files,
                  foreign_lane_builds_cold_on_its_own_base,
+                 new_inside_another_repository_names_it,
                  steps_cover_what_lanes_build, app_wdio_builds_the_seeded_argv,
-                 gate_env_is_the_lane_env, seed_stamp_records_profile_tables,
+                 gate_env_is_the_lane_env,
+                 pdfium_env_points_every_lane_at_the_integration_checkout,
+                 seed_stamp_records_profile_tables,
                  reseed_swaps_a_moved_lane_for_the_new_seed):
         try:
             case()

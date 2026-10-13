@@ -1,24 +1,24 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const files = vi.hoisted(() => new Map<string, string>());
-const reads = vi.hoisted(() => [] as string[]);
-
-vi.mock("./native", () => ({
-  native: {
-    readFile: async (path: string) => {
-      reads.push(path);
-      const content = files.get(path);
-      if (content === undefined) throw new Error(`ENOENT ${path}`);
-      return { kind: "text", content };
-    },
-  },
-}));
-
+// @vitest-environment jsdom
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { beforeEach, describe, expect, it } from "vitest";
 import { PROJECT_MEMORY_FILE, readProjectMemory } from "./projectMemory";
 
+const files = new Map<string, string>();
+const reads: string[] = [];
+
+// The desktop's file reads, at Tauri's IPC: the real `native` client and the
+// real memory reader send them.
 beforeEach(() => {
   files.clear();
   reads.length = 0;
+  mockIPC((cmd, raw) => {
+    if (cmd !== "fs_read_file") throw `the test's desktop has no ${cmd}`;
+    const path = (raw as { path: string }).path;
+    reads.push(path);
+    const content = files.get(path);
+    if (content === undefined) throw `ENOENT ${path}`;
+    return { kind: "text", content, size: content.length };
+  });
 });
 
 describe("readProjectMemory", () => {

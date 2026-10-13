@@ -30,7 +30,7 @@ pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, board_search_setting,
     declare_board_search, offered_modes, search_board_as_declared, search_board_withholding,
 };
-pub use embed::{BoardEmbedder, BoardEmbedderError, BoardVectors};
+pub use embed::{BoardEmbedder, BoardVectors};
 pub use head::{BoardOrder, WorkHead, added_order};
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use search::{

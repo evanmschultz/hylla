@@ -32,8 +32,8 @@ fn upstream_tools_probe_returns_every_input_schema_intact() {
     let config_dir = tempfile::tempdir().expect("tempdir");
     // Root the trust store `serve` wires under a tmp data root so this never contends on the
     // shared platform settings.db with a sibling serve test; the corpus stays in-memory. Serve
-    // RESOLVES the embedding declaration and refuses to start without one; only an ingest would
-    // dial the route, and this run never ingests.
+    // resolves the embedding declaration at startup; only an ingest would dial the route, and
+    // this run never ingests.
     let data_dir = config_dir.path().join("state");
     settings_rows::declare_serve(
         &data_dir,

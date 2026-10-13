@@ -33,6 +33,7 @@ pub mod login_shell;
 pub mod models;
 pub mod notify;
 pub mod pdf_gate;
+pub mod pdfium_test_env;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
@@ -107,8 +108,14 @@ pub use providers::{
     ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
     resolve_secret_from_env, split_provider_model,
 };
-pub use retired::{RetiredDeclarations, RowMove, place_retired_declarations};
-pub use rows::{MODEL_ROW_PREFIX, PROVIDER_ROW_PREFIX, cascade_over_rows, settings_row_layer};
+pub use retired::{
+    IMPORTED_SUFFIX, RETIRED_SETTINGS_FILE, RetiredDeclarations, RowMove,
+    place_retired_declarations,
+};
+pub use rows::{
+    MODEL_ROW_PREFIX, PROVIDER_ROW_PREFIX, UnreadableDeclaration, cascade_over_rows,
+    settings_row_layer, settings_row_layer_leaving_out_unreadable,
+};
 pub use shipped::{SHIPPED_DEFAULTS_TOML, push_shipped_defaults, shipped_defaults_document};
 pub use skip_list::{
     SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,
@@ -173,12 +180,17 @@ pub enum ConfigError {
     },
 
     /// A resolved raw TOML value could not be deserialized into the type
-    /// the caller requested.
-    #[error("failed to deserialize config key `{key}` into the requested type")]
+    /// the caller requested. Names the layer that supplied it, so the operator
+    /// is sent to the variable, file or row that holds the bad value.
+    #[error("failed to deserialize config key `{key}` (from {provenance}) into the requested type")]
     Deserialize {
         key: String,
+        /// The layer that supplied the malformed value.
+        provenance: Provenance,
+        /// The parser's reason. Boxed so every `Result` carrying this error
+        /// stays small.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     /// No explicit `data_dir` / fed base was given and the platform exposes
@@ -830,7 +842,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 23] = [
+    const ENV_CALLS: [&str; 25] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -854,6 +866,8 @@ mod env_lock_scan_tests {
         "sessions_test_fault(",
         "hylla_env_names(",
         "terminal_identity(",
+        "pdfium_test_lib_dir(",
+        "pdfium_test_required(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a

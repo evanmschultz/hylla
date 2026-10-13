@@ -516,27 +516,9 @@ mod tests {
         StorageNodeLookup::holding(&Scope::Artifact(artifact()), Vec::new()).await
     }
 
-    /// A `DocLoader` whose `Error` type participates in `RunFileError`'s
-    /// generic bound but is never actually invoked by these tests (no
-    /// `Route::Doc` fixture here) — only its `type Error` needs to exist so
-    /// `run_file`'s `L` type parameter can be instantiated concretely
-    /// without requiring the native pdfium library at all.
-    struct UnusedDocLoader;
-
-    #[derive(Debug, thiserror::Error)]
-    #[error("unused doc loader was invoked")]
-    struct UnusedDocLoaderError;
-
-    impl DocLoader for UnusedDocLoader {
-        type Error = UnusedDocLoaderError;
-        async fn load<B: BlobStore>(
-            &self,
-            _bytes: Vec<u8>,
-            _blobs: &B,
-        ) -> Result<hylla_doc::LoadedDoc, Self::Error> {
-            Err(UnusedDocLoaderError)
-        }
-    }
+    /// The shipped loader's type names `run_file`'s `L`; these tests pass no
+    /// loader, so none is bound.
+    use hylla_doc::PdfiumDocLoader as NoLoader;
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
@@ -571,7 +553,7 @@ mod tests {
             route: router::route(&path).expect("a parseable fixture"),
         };
 
-        let outcome = run_file::<_, UnusedDocLoader, _>(
+        let outcome = run_file::<_, NoLoader, _>(
             &parser,
             &reader,
             None,
@@ -611,7 +593,7 @@ mod tests {
             route: router::route(&path).expect("a parseable fixture"),
         };
 
-        let outcome = run_file::<_, UnusedDocLoader, _>(
+        let outcome = run_file::<_, NoLoader, _>(
             &parser,
             &reader,
             None,
@@ -657,7 +639,7 @@ mod tests {
         };
         assert_eq!(walked.route, Route::Doc);
 
-        let error = run_file::<_, UnusedDocLoader, _>(
+        let error = run_file::<_, NoLoader, _>(
             &parser,
             &reader,
             None,

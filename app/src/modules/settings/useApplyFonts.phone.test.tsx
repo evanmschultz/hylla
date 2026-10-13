@@ -1,18 +1,38 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-const build = vi.hoisted(() => ({ phone: true, systemScale: 1 }));
-vi.mock("./settingsSheet", () => ({ isPhoneBuild: () => build.phone }));
-vi.mock(import("@/mobile/systemTextScale"), async (actual) => ({
-  ...(await actual()),
-  useSystemTextScale: () => build.systemScale,
-}));
+/**
+ * WebKit draws the system-body probe at the reader's iOS Text Size; jsdom
+ * draws nothing. The engine is the boundary: the probe's computed size is
+ * read from here, everything above it runs as shipped.
+ */
+const engine = vi.hoisted(() => ({ systemBodyPx: 17 }));
+
+beforeAll(() => {
+  const computed = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const style = computed(el, pseudo);
+    if (!(el as Element).hasAttribute?.("data-system-text-probe")) return style;
+    return new Proxy(style, {
+      get: (target, key) =>
+        key === "fontSize"
+          ? `${engine.systemBodyPx}px`
+          : Reflect.get(target, key),
+    });
+  });
+  // jsdom has no ResizeObserver; nothing resizes in these tests.
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+});
 
 afterEach(() => {
   cleanup();
-  build.phone = true;
-  build.systemScale = 1;
+  vi.unstubAllEnvs();
+  engine.systemBodyPx = 17;
 });
 
 const root = (name: string) =>
@@ -20,8 +40,10 @@ const root = (name: string) =>
 const roles = () =>
   ["small", "body", "section", "panel", "page"].map((r) => root(`--fs-${r}`));
 
-async function load() {
+/** The real modules, loaded fresh for `build`: the build is read at load. */
+async function load(build: "mobile" | "desktop" = "mobile") {
   vi.resetModules();
+  vi.stubEnv("MODE", build === "mobile" ? "mobile" : "production");
   const { usePreferencesStore } = await import("./preferences");
   const { useApplyFonts } = await import("./useApplyFonts");
   return { usePreferencesStore, useApplyFonts };
@@ -54,7 +76,8 @@ describe("the phone's text keeps the size it had", () => {
   });
 
   it("iOS Text Size still scales the phone's text on top", async () => {
-    build.systemScale = 1.25;
+    // A reader's Text Size one quarter up: WebKit draws the body at 21.25.
+    engine.systemBodyPx = 21.25;
     const { usePreferencesStore, useApplyFonts } = await load();
     usePreferencesStore.setState({ fontSize: 12, surfaceFontSizes: {} });
     renderHook(() => useApplyFonts());
@@ -64,8 +87,7 @@ describe("the phone's text keeps the size it had", () => {
   });
 
   it("the desktop draws body text at the General size exactly", async () => {
-    build.phone = false;
-    const { usePreferencesStore, useApplyFonts } = await load();
+    const { usePreferencesStore, useApplyFonts } = await load("desktop");
     usePreferencesStore.setState({ fontSize: 12, surfaceFontSizes: {} });
     renderHook(() => useApplyFonts());
     expect(root("--fs-body")).toBe("12px");

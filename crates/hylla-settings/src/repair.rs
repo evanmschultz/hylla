@@ -52,6 +52,17 @@ impl BrokenRow {
     }
 }
 
+/// The command that moves every value the retired settings `file` holds into
+/// the `settings.db` under `data_root`, runnable as written.
+#[must_use]
+pub fn import_toml_command(data_root: &Utf8Path, file: &Utf8Path) -> String {
+    format!(
+        "HYLLA_DATA_DIR={} hylla settings import-toml {}",
+        sh_quote(data_root.as_str()),
+        sh_quote(file.as_str())
+    )
+}
+
 /// `text` as one POSIX shell word.
 #[must_use]
 pub fn sh_quote(text: &str) -> String {

@@ -133,7 +133,7 @@ pub use lagom_assets::{
 };
 pub use lsp::{
     InvalidLspDeclaration, LspCandidate, LspDeclaration, LspProjects, LspReadyFailure,
-    LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
+    LspReadyMode, LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
 };
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
@@ -163,7 +163,7 @@ pub use prompt_seed::{
     SkippedProfile,
 };
 pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
-pub use repair::{BrokenRow, sh_quote};
+pub use repair::{BrokenRow, import_toml_command, sh_quote};
 pub use retry::OpenLockBudget;
 pub use routes::{AgentRouteRow, HYLLA_PLACEHOLDER, shipped_agent_routes};
 pub use seed::{ShippedDifference, ShippedSeedReport, kept_edit_warning, shipped_row_id};

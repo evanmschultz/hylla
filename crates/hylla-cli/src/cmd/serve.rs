@@ -12,6 +12,7 @@
 //! calls `Report::print` for `serve`, so nothing this crate writes can ever
 //! land on stdout during (or after) a serve session.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -208,6 +209,53 @@ fn requested_identity(args: &ServeArgs) -> Option<ShadowSessionIdentity> {
     })
 }
 
+/// Every tool that refuses while this serve cannot embed, in the words an
+/// operator reads them.
+const EMBEDDING_TOOLS: &str = "hylla_ingest with mode embeddings, hylla_submit_summary, \
+     hylla_search and hylla_query by vector, hylla_submit_concepts, \
+     hylla_concept_refine split and repoint";
+
+/// The startup notice: what is off and why, one short line each. Empty when
+/// every embedding this serve may be asked for resolves.
+///
+/// `unreadable` is each settings.db row left out, row key to reason; `content`
+/// is why corpus embeddings cannot run; `board` is the board model the setting
+/// names, with why it cannot run.
+fn embedding_notice(
+    unreadable: &BTreeMap<String, String>,
+    content: Option<&hylla_ingest::ContentRuntimeError>,
+    board: Option<(&str, Option<&hylla_ingest::ContentRuntimeError>)>,
+) -> Vec<String> {
+    let mut lines: Vec<String> = unreadable
+        .iter()
+        .map(|(key, reason)| {
+            format!(
+                "hylla serve: settings.db row `{key}` is left out, as it cannot be read: {reason}"
+            )
+        })
+        .collect();
+    if let Some(cause) = content {
+        lines.push(format!(
+            "hylla serve: embeddings are off: {}",
+            cause.explain()
+        ));
+        lines.push(
+            "hylla serve: the board, cards, comments, questions and keyword search work."
+                .to_owned(),
+        );
+        lines.push(format!(
+            "hylla serve: these refuse until it is fixed: {EMBEDDING_TOOLS}."
+        ));
+    }
+    if let Some((algo, Some(cause))) = board {
+        lines.push(format!(
+            "hylla serve: board vector and mixed search are off (board.search names models.{algo}): {}",
+            cause.explain()
+        ));
+    }
+    lines
+}
+
 /// Refuses a snapshot pin that sees no node of an artifact that holds nodes: every read and the
 /// whole ready feed would answer empty, which a caller cannot tell from finished work. Names the
 /// pin and the artifact's latest ingest. An artifact holding no node at all is left to serve.
@@ -278,12 +326,17 @@ pub async fn run(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<()> 
 /// unit test cannot exercise without a live client). EVERY fallible resolution
 /// runs HERE, before a byte is served: the authority tuple, storage, WAL home,
 /// weights, the real settings.db (wired to BOTH the trust store and the
-/// orch-only settings-admin family), the git commit identity, the
-/// content-embedding runtime, and the `audit.db` the `hylla_audit_query_*` tools
-/// read — so any misconfiguration (partial authority, out-of-domain weight,
-/// partial/empty identity, unrecoverable WAL, undeclared or vector-less
-/// embedding, unopenable audit store) fails LOUD at construction, never
-/// mid-serve.
+/// orch-only settings-admin family), the git commit identity, and the
+/// `audit.db` the `hylla_audit_query_*` tools read — so any misconfiguration
+/// (partial authority, out-of-domain weight, partial/empty identity,
+/// unrecoverable WAL, unopenable audit store) fails LOUD at construction,
+/// never mid-serve.
+///
+/// The embedding declaration is the exception: its resolution is held, said
+/// on stderr at startup, and raised by each tool that needs it, so the board
+/// serves whatever that declaration's state — part-declared, malformed, or a
+/// `models.*`/`providers.*` row in settings.db that cannot be read, which is
+/// left out and named.
 async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<HyllaServer> {
     let authority = AuthorityBinding::from_optional_parts(
         args.artifact_id.clone(),
@@ -313,7 +366,12 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     // ONE cascade for BOTH the corpus width and the embedding declaration
     // resolved against it: a second cascade could answer differently after a
     // mid-run env edit and mint a runtime whose width the open index rejects.
-    let (storage, cascade, embedding_dim) = common::open_corpus_with_cascade(env).await?;
+    let common::ServeCorpus {
+        storage,
+        cascade,
+        width,
+        unreadable,
+    } = common::open_corpus_for_serve(env).await?;
     // Every location below comes off the same declarations the corpus opened
     // under, so a `storage` row cannot split one serve across two roots.
     let dirs = hylla_config::resolve_data_dirs(&cascade, None)
@@ -321,16 +379,19 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     if let Some(binding) = &pinned {
         refuse_a_pin_that_sees_nothing(&storage, binding).await?;
     }
-    // EMBEDDINGS REQUIRED at the serve surface: a vector-less corpus
-    // has nowhere for an embedding to land, so serving one is refused HERE,
-    // before a byte is served or a corpus row is touched — never downgraded to a
-    // warn-and-continue.
-    let corpus_dim = embedding_dim
-        .as_ref()
-        .ok_or(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved)?;
-    let content_embedding =
-        hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
-            .context("resolve the content-embedding runtime the served surface ingests through")?;
+    let unreadable: BTreeMap<String, String> = unreadable
+        .iter()
+        .map(|row| (row.key.clone(), row.reason()))
+        .collect();
+    // Held, never raised: the board and every tool that needs no embedding
+    // serve whatever the declaration's state, and each tool that does refuses
+    // with this typed reason when it is called. A vector-less corpus
+    // has nowhere for an embedding to land, so it holds that reason too.
+    let content_embedding = width
+        .and_then(|corpus_dim| {
+            hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)
+        })
+        .map_err(|why| why.naming_unreadable(&unreadable));
     // The durable, config-resolved WAL root. Every serve on this data dir
     // shares it, so this one claims its own locked directory under it and
     // recovery replays only the logs of serves that are gone (SPEC §6.7.6, G2).
@@ -461,6 +522,32 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     // on/off setting is read per call; a model row declared after this serve
     // started is not in these declarations until it restarts.
     let board_cascade = cascade.clone();
+    // Said once, before the first byte is served, so the operator learns what
+    // is off and which declaration fixes it without calling a tool first.
+    // A row that cannot be read is not this report's to refuse on: board
+    // search names it on its own call.
+    let board_model = match settings.board_search().await {
+        Ok(setting) => setting.and_then(|setting| setting.embedding_algo().map(str::to_owned)),
+        Err(e) => {
+            eprintln!("hylla serve: the board.search setting could not be read: {e}");
+            None
+        }
+    };
+    let board_embedding = board_model.map(|algo| {
+        let refused = hylla_work::BoardEmbedder::resolve(&cascade, &algo)
+            .err()
+            .map(|why| why.naming_unreadable(&unreadable));
+        (algo, refused)
+    });
+    for line in embedding_notice(
+        &unreadable,
+        content_embedding.as_ref().err(),
+        board_embedding
+            .as_ref()
+            .map(|(algo, refused)| (algo.as_str(), refused.as_ref())),
+    ) {
+        eprintln!("{line}");
+    }
     // Bounds resolve per run off this cascade, so a serve that never drives a workflow is not
     // refused for a declaration only a run needs.
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
@@ -483,6 +570,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
         .with_work(work)
         .with_work_limits(work_limits)
         .with_board_cascade(board_cascade)
+        .with_unreadable_declarations(unreadable)
         .with_notify(notify)
         .with_question_link(question_link)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
@@ -872,27 +960,6 @@ mod tests {
         serve_root(dir, ":memory:", gdd, true).await
     }
 
-    /// The serve wrote no durable state of its own: no audit store, and none of
-    /// the rows the first settings open seeds.
-    async fn assert_serve_wrote_nothing(dir: &std::path::Path) {
-        let state = dir.join("state");
-        assert!(
-            !state.join("audit.db").exists(),
-            "an audit store was opened"
-        );
-        let root = camino::Utf8PathBuf::from_path_buf(state).unwrap();
-        let db = hylla_settings::SettingsDb::open(&root.join("settings.db"))
-            .await
-            .expect("open settings.db");
-        assert!(
-            db.setting_get(hylla_settings::BOARD_RECIPIENTS_KEY)
-                .await
-                .expect("read")
-                .is_none(),
-            "the settings open seeded rows"
-        );
-    }
-
     fn unrestricted_args() -> ServeArgs {
         ServeArgs {
             artifact_id: None,
@@ -1070,29 +1137,88 @@ mod tests {
         );
     }
 
-    /// EMBEDDINGS REQUIRED at the serve surface: an otherwise-complete config
-    /// with NO `models.embed_content` is refused with the typed
-    /// [`hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved`] — never
-    /// downgraded to a vector-less serve. Driven through [`run`], so the refusal
-    /// also proves control never reaches `serve_stdio` and no byte is served.
-    /// No serve-owned state is the no-mutation half: every later wiring step
-    /// that would touch durable state is downstream of this reject.
+    /// The server always starts: an otherwise-complete config with NO
+    /// `models.embed_content` builds a wired server that holds the typed
+    /// [`hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved`] for the
+    /// tools that need an embedding, and serves everything else.
     #[tokio::test]
-    async fn undeclared_embed_content_refuses_to_serve() {
+    async fn undeclared_embed_content_serves_and_holds_the_reason() {
         let dir = tempfile::tempdir().unwrap();
         let config = serve_root(dir.path(), ":memory:", serde_json::json!({}), false).await;
 
-        let err = run(&config, &unrestricted_args())
+        let server = build_server(&config, &unrestricted_args())
             .await
-            .expect_err("a vector-less corpus must not be served");
+            .unwrap_or_else(|e| panic!("the server must start without embeddings: {e:#}"));
         assert!(
             matches!(
-                err.downcast_ref::<hylla_ingest::ContentRuntimeError>(),
+                server.embedding_unavailable(),
                 Some(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved)
             ),
-            "got {err:#}"
+            "got {:?}",
+            server.embedding_unavailable()
         );
-        assert_serve_wrote_nothing(dir.path()).await;
+        assert!(
+            server.storage().vector().is_none(),
+            "a corpus with no declared width opens without vectors"
+        );
+    }
+
+    /// The startup notice names the missing declaration, says what still
+    /// works, and names every tool that refuses; nothing is said when every
+    /// embedding resolves.
+    #[test]
+    fn the_startup_notice_names_what_is_off_and_why() {
+        let none = BTreeMap::new();
+        assert!(embedding_notice(&none, None, None).is_empty());
+        assert!(embedding_notice(&none, None, Some(("embed_board", None))).is_empty());
+
+        let left_out = BTreeMap::from([("models.summarize".to_owned(), "not a string".to_owned())]);
+        let rows = embedding_notice(&left_out, None, None);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(
+            rows[0].contains("settings.db row `models.summarize`")
+                && rows[0].contains("not a string"),
+            "{rows:?}"
+        );
+
+        let content = embedding_notice(
+            &none,
+            Some(&hylla_ingest::ContentRuntimeError::ApiKeyEnvVarUnset {
+                algo: "embed_content".to_owned(),
+                var: "NOTICE_TEST_KEY".to_owned(),
+            }),
+            None,
+        );
+        let text = content.join("\n");
+        for part in [
+            "embeddings are off",
+            "NOTICE_TEST_KEY",
+            "board, cards, comments, questions and keyword search work",
+            "hylla_ingest",
+            "hylla_submit_summary",
+            "hylla_search",
+            "hylla_query",
+            "hylla_submit_concepts",
+            "hylla_concept_refine",
+        ] {
+            assert!(text.contains(part), "{part:?} missing from {text}");
+        }
+
+        let board = embedding_notice(
+            &none,
+            None,
+            Some((
+                "embed_board",
+                Some(&hylla_ingest::ContentRuntimeError::MissingTokenizer {
+                    algo: "embed_board".to_owned(),
+                }),
+            )),
+        );
+        assert_eq!(board.len(), 1, "{board:?}");
+        assert!(
+            board[0].contains("models.embed_board.tokenizer"),
+            "{board:?}"
+        );
     }
 
     /// The tables `SqliteStorage::ensure_schema` leaves on a VECTOR-LESS store:
@@ -1319,20 +1445,15 @@ mod tests {
         );
     }
 
-    /// The same refusal on the DEFAULT on-disk corpus route, where the
-    /// `:memory:` arm above cannot see the filesystem at all. MEASURED
-    /// behaviour, locked as measured: the opener's `create_dir_all` +
-    /// `open_local` + `ensure_schema` all run BEFORE the reject, so the refusal
-    /// leaves a real, fully schema'd, ROW-LESS, vector-less corpus behind.
+    /// The same start on the DEFAULT on-disk corpus route, where the
+    /// `:memory:` arm above cannot see the filesystem at all: the corpus opens
+    /// schema'd and vector-less, and starting writes no corpus row.
     ///
     /// [`assert_rowless_whole_schema`] is the residue oracle; it runs twice,
     /// once before and once after an explicit `ANALYZE`, because a residue
     /// claim that flips with planner state proves nothing about rows.
-    ///
-    /// The settings store is still unseeded, so on this route too the reject
-    /// lands ahead of every serve-owned write.
     #[tokio::test]
-    async fn undeclared_embed_content_refuses_to_serve_on_an_on_disk_corpus() {
+    async fn undeclared_embed_content_serves_on_an_on_disk_corpus_and_writes_no_corpus_row() {
         let dir = tempfile::tempdir().unwrap();
         let corpus = dir.path().join("corpus").join("hylla.db");
         let config = serve_root(
@@ -1343,27 +1464,25 @@ mod tests {
         )
         .await;
 
-        let err = run(&config, &unrestricted_args())
+        let server = build_server(&config, &unrestricted_args())
             .await
-            .expect_err("a vector-less corpus must not be served");
+            .unwrap_or_else(|e| panic!("the server must start without embeddings: {e:#}"));
         assert!(
             matches!(
-                err.downcast_ref::<hylla_ingest::ContentRuntimeError>(),
+                server.embedding_unavailable(),
                 Some(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved)
             ),
-            "got {err:#}"
+            "got {:?}",
+            server.embedding_unavailable()
         );
-        assert!(
-            corpus.is_file(),
-            "the corpus file the opener creates before the reject survives it"
-        );
-        let residue = rusqlite::Connection::open(&corpus).expect("the residue reopens");
+        drop(server);
+        assert!(corpus.is_file(), "the corpus is opened on disk");
+        let residue = rusqlite::Connection::open(&corpus).expect("the corpus reopens");
         assert_rowless_whole_schema(&residue);
         residue
             .execute_batch("ANALYZE")
-            .expect("ANALYZE the residue");
+            .expect("ANALYZE the corpus");
         assert_rowless_whole_schema(&residue);
-        assert_serve_wrote_nothing(dir.path()).await;
     }
 
     /// A PARTIAL commit identity (`commit_name` without `commit_email`) fails

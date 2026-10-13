@@ -78,8 +78,12 @@ pub enum LspAction {
         #[arg(long = "experimental-capabilities")]
         experimental_capabilities: Option<String>,
         /// One status notification that means "done loading", as JSON
-        /// `{"method": …, "when": …}`; repeat for more. Readiness is not
-        /// probed until the latest of each matches `when`.
+        /// `{"method": …, "when": …, "mode"?: "latest" | "once"}`; repeat for
+        /// more. Readiness is not probed, and no answer is taken, while one
+        /// does not hold. `latest` (the default) holds while the latest
+        /// notification of the method matches `when`, for a server re-sending
+        /// its state; `once` holds from the first match on, for a server that
+        /// says it once and then sends other messages on the same method.
         #[arg(long = "ready-signal")]
         ready_signals: Vec<String>,
         /// One status notification that means "failed", as JSON
@@ -244,7 +248,10 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                 .iter()
                 .map(|raw| {
                     serde_json::from_str(raw).with_context(|| {
-                        format!("--ready-signal {raw}: expected {{\"method\", \"when\"}}")
+                        format!(
+                            "--ready-signal {raw}: expected {{\"method\", \"when\", \
+                             \"mode\"?: \"latest\" | \"once\"}}"
+                        )
                     })
                 })
                 .collect::<anyhow::Result<Vec<LspReadySignal>>>()?;
@@ -329,7 +336,7 @@ fn to_entry(decl: &LspDeclaration) -> LspEntry {
 
 #[cfg(test)]
 mod tests {
-    use hylla_settings::SettingsError;
+    use hylla_settings::{LspReadyMode, SettingsError};
 
     use super::*;
     use crate::cmd::{Cli, Commands};
@@ -571,6 +578,8 @@ mod tests {
                 r#"{"statusNotification":true}"#,
                 "--ready-signal",
                 r#"{"method":"zls/status","when":{"state":"idle"}}"#,
+                "--ready-signal",
+                r#"{"method":"window/showMessage","when":{"message":"loaded"},"mode":"once"}"#,
             ];
             argv.extend_from_slice(extra);
             match Cli::parse_from(argv).command {
@@ -596,11 +605,21 @@ mod tests {
         );
         assert_eq!(
             primary.ready_signals,
-            [LspReadySignal {
-                method: "zls/status".into(),
-                when: serde_json::json!({"state": "idle"}),
-            }]
+            [
+                LspReadySignal {
+                    method: "zls/status".into(),
+                    when: serde_json::json!({"state": "idle"}),
+                    mode: LspReadyMode::Latest,
+                },
+                LspReadySignal {
+                    method: "window/showMessage".into(),
+                    when: serde_json::json!({"message": "loaded"}),
+                    mode: LspReadyMode::Once,
+                },
+            ]
         );
+        let listed = serde_json::to_value(to_entry(&decl)).expect("json");
+        assert_eq!(listed["ready_signals"][1]["mode"], "once");
         assert_eq!(
             primary.ready_failures,
             [LspReadyFailure {
@@ -615,6 +634,24 @@ mod tests {
             .await
             .expect_err("a failure rule with no `when` refuses");
         assert!(err.to_string().contains("--ready-failure"), "{err:?}");
+        assert!(matches!(
+            fresh.lsp_get("zig").await,
+            Err(SettingsError::LspNotRegistered { .. })
+        ));
+
+        let err = dispatch(
+            &fresh,
+            parse(&[
+                "--ready-signal",
+                r#"{"method":"x","when":{},"mode":"always"}"#,
+            ]),
+        )
+        .await
+        .expect_err("an unknown mode refuses");
+        let told = format!("{err:#}");
+        for needle in ["--ready-signal", "always", "latest", "once"] {
+            assert!(told.contains(needle), "missing {needle:?} in {told}");
+        }
         assert!(matches!(
             fresh.lsp_get("zig").await,
             Err(SettingsError::LspNotRegistered { .. })

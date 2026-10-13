@@ -1,11 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// In-memory stand-in for the `secrets_*` commands: the real Keychain is never
-// reached, because every keyring call crosses this one invoke seam.
-const vault = vi.hoisted(() => {
+// In-memory stand-in for the desktop's `secrets_*` commands, answered through
+// Tauri's own IPC mock: the keyring and Tauri's `invoke` run for real, and the
+// real Keychain is never reached.
+const vault = (() => {
   const entries = new Map<string, string>();
   const failures = new Map<string, Error>();
   const calls: { cmd: string; service: string; account?: unknown }[] = [];
+  /** What `secrets_get_all` answers instead of the entries, when set. */
+  const batch: { answer?: unknown } = {};
   const slot = (service: unknown, account: unknown) => `${service}::${account}`;
   const handle = async (cmd: string, args: Record<string, unknown>) => {
     const service = String(args.service);
@@ -16,6 +21,7 @@ const vault = vi.hoisted(() => {
       case "secrets_get":
         return entries.get(slot(service, args.account)) ?? null;
       case "secrets_get_all":
+        if ("answer" in batch) return batch.answer;
         return (args.accounts as string[]).map(
           (a) => entries.get(slot(service, a)) ?? null,
         );
@@ -29,32 +35,29 @@ const vault = vi.hoisted(() => {
         throw new Error(`unexpected command ${cmd}`);
     }
   };
-  return { entries, failures, calls, slot, handle };
-});
+  return { entries, failures, calls, batch, slot, handle };
+})();
 
 const toast = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
 
 /**
- * `isTauriRuntime()` reads this global, and the keyring now asks it before
- * reaching for a keychain. jsdom has none, so a suite that wants the keychain
- * paths has to say it is running in a Tauri host.
+ * `isTauriRuntime()` asks whether a Tauri host answers IPC, and the keyring
+ * asks it before reaching for a keychain. With the host gone, Tauri's own
+ * `clearMocks` takes its `invoke` away, as a browser tab has none.
  */
 function inTauriHost(yes: boolean): void {
-  if (yes) vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => null });
-  else vi.unstubAllGlobals();
+  if (yes)
+    mockIPC((cmd, args) =>
+      vault.handle(cmd, (args ?? {}) as Record<string, unknown>),
+    );
+  else clearMocks();
 }
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (cmd: string, args: Record<string, unknown>) =>
-    vault.handle(cmd, args),
-}));
 vi.mock("sonner", () => ({ toast }));
 // No build ships the chat. These cover the kept code as it runs once a build
-// turns the chat back on; the shipped value has its own test below.
-vi.mock("./availability", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./availability")>()),
-  AI_CHAT_ON_THIS_BUILD: true,
-}));
+// declares the chat on, set before any import reads it; the shipped value has
+// its own test below.
+vi.hoisted(() => vi.stubEnv("VITE_HYLLA_AI_CHAT", "on"));
 
 import { getProvider } from "../config";
 import {
@@ -84,9 +87,12 @@ beforeEach(() => {
   vault.entries.clear();
   vault.failures.clear();
   vault.calls.length = 0;
+  delete vault.batch.answer;
   toast.error.mockClear();
   toast.info.mockClear();
 });
+
+afterEach(() => clearMocks());
 
 describe("keyring service", () => {
   it("stores and reads under the hylla service", async () => {
@@ -344,9 +350,11 @@ describe("keyring service", () => {
 
   it("refuses a DELETE on the shipped build, never reports it done", async () => {
     inTauriHost(true);
-    vi.doUnmock("./availability");
+    // The value every shipped build declares, loaded fresh so it is read.
+    vi.stubEnv("VITE_HYLLA_AI_CHAT", "off");
     vi.resetModules();
     const fresh = await import("./keyring");
+    vi.stubEnv("VITE_HYLLA_AI_CHAT", "on");
 
     await expect(fresh.clearKey("openai")).rejects.toThrow(
       "the AI chat is not part of this build: refusing `secrets_delete`",
@@ -362,27 +370,22 @@ describe("keyring service", () => {
   });
 
   it("calls a malformed batch answer ours, not the keychain's", async () => {
-    const short = vi.spyOn(vault, "handle").mockResolvedValue(null);
+    vault.batch.answer = null;
     await expect(getAllKeys()).rejects.toBeInstanceOf(KeyringContractError);
-    short.mockRestore();
   });
 
   it("refuses a batch answer with the wrong number of slots", async () => {
     // A SHORT array is the dangerous shape: `accounts.map((_, i) => answer[i])`
     // fills every missing slot with null, so a stored key reads as "no key".
     vault.entries.set(vault.slot(SERVICE, openai), "sk-stored");
-    const wrongLength = vi
-      .spyOn(vault, "handle")
-      .mockResolvedValue(["sk-stored"]);
+    vault.batch.answer = ["sk-stored"];
 
     const error = await getAllKeys().catch((e: unknown) => e);
     expect(error).toBeInstanceOf(KeyringContractError);
     expect(String(error)).toContain("1 slots");
 
     // And a LONG one, so the guard is a range and not a one-sided bound.
-    wrongLength.mockResolvedValue(new Array(64).fill(null));
+    vault.batch.answer = new Array(64).fill(null);
     await expect(getAllKeys()).rejects.toBeInstanceOf(KeyringContractError);
-
-    wrongLength.mockRestore();
   });
 });

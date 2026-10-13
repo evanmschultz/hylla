@@ -43,6 +43,7 @@ const APP_WORDS = [
   "Meaning",
   "Words and meaning",
   "Sort:",
+  "Your order",
   "Newest first",
   "Oldest first",
   "Recently updated",

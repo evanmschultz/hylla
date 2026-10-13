@@ -32,24 +32,73 @@ pub fn settings_row_layer<I>(rows: I) -> Result<Layer, ConfigError>
 where
     I: IntoIterator<Item = (String, Json)>,
 {
+    project(rows, Unreadable::Refuse).map(|(layer, _)| layer)
+}
+
+/// A `models.*` or `providers.*` row [`settings_row_layer_leaving_out_unreadable`]
+/// left out, with the declaration's own refusal.
+#[derive(Debug)]
+pub struct UnreadableDeclaration {
+    /// The row key, e.g. `models.embed_content`.
+    pub key: String,
+    /// Why it does not read as its declaration.
+    pub error: ConfigError,
+}
+
+/// [`settings_row_layer`] with every `models.*` and `providers.*` row that
+/// does not read left out of the layer and handed back by name, for a host
+/// that starts whatever the embedding declarations' state and names each row
+/// it left out. A component row that does not read still refuses: no host
+/// runs on a broken component declaration.
+///
+/// # Errors
+/// As [`settings_row_layer`], less an unreadable model or provider row.
+pub fn settings_row_layer_leaving_out_unreadable<I>(
+    rows: I,
+) -> Result<(Layer, Vec<UnreadableDeclaration>), ConfigError>
+where
+    I: IntoIterator<Item = (String, Json)>,
+{
+    project(rows, Unreadable::LeaveOut)
+}
+
+/// What [`project`] does with a model or provider row that does not read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unreadable {
+    Refuse,
+    LeaveOut,
+}
+
+fn project<I>(
+    rows: I,
+    unreadable: Unreadable,
+) -> Result<(Layer, Vec<UnreadableDeclaration>), ConfigError>
+where
+    I: IntoIterator<Item = (String, Json)>,
+{
     let mut declared = Vec::new();
     let mut components = Vec::new();
+    let mut left_out = Vec::new();
     for (key, value) in rows {
-        if let Some(algo_id) = key.strip_prefix(MODEL_ROW_PREFIX) {
-            let setting: AlgoModelSetting = parse(&key, value)?;
-            let pairs = setting.to_layer_pairs(algo_id)?;
-            declared.push((key, pairs));
+        let read = if let Some(algo_id) = key.strip_prefix(MODEL_ROW_PREFIX) {
+            parse::<AlgoModelSetting>(&key, value).and_then(|s| s.to_layer_pairs(algo_id))
         } else if let Some(provider_id) = key.strip_prefix(PROVIDER_ROW_PREFIX) {
-            let setting: ProviderSetting = parse(&key, value)?;
-            let pairs = setting.to_layer_pairs(provider_id)?;
-            declared.push((key, pairs));
+            parse::<ProviderSetting>(&key, value).and_then(|s| s.to_layer_pairs(provider_id))
         } else {
             components.push((key, value));
+            continue;
+        };
+        match (read, unreadable) {
+            (Ok(pairs), _) => declared.push((key, pairs)),
+            (Err(error), Unreadable::Refuse) => return Err(error),
+            (Err(error), Unreadable::LeaveOut) => {
+                left_out.push(UnreadableDeclaration { key, error });
+            }
         }
     }
     let mut layer = Layer::from_settings_rows(declared.into_iter());
     layer.extend(component_layer(components)?);
-    Ok(layer)
+    Ok((layer, left_out))
 }
 
 /// The full stack a host resolves through: shipped definitions < `rows` <
@@ -129,6 +178,33 @@ mod tests {
                 "{key}: {err:?}"
             );
         }
+    }
+
+    /// Left out, never refused: an unreadable model or provider row is named
+    /// beside a layer holding every row that reads. An unreadable component
+    /// row still refuses.
+    #[test]
+    fn leaving_out_names_each_unreadable_model_or_provider_row() {
+        let mut all = rows();
+        all.push(("models.summarize".to_owned(), json!({"model": 3})));
+        all.push(("providers.broken".to_owned(), json!({"base_url": []})));
+        let (layer, left_out) = settings_row_layer_leaving_out_unreadable(all).unwrap();
+        let keys: Vec<&str> = left_out.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["models.summarize", "providers.broken"]);
+        let mut c = Cascade::new();
+        c.push(layer);
+        assert!(c.resolve_raw("models.embed_content.embedding_dim").is_ok());
+        assert!(c.keys_with_prefix("models.summarize").is_empty());
+
+        let err = settings_row_layer_leaving_out_unreadable([(
+            "storage".to_owned(),
+            json!({"path": "/x"}),
+        )])
+        .unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::InvalidSettingsRow { key, .. } if key == "storage"),
+            "{err:?}"
+        );
     }
 
     #[test]

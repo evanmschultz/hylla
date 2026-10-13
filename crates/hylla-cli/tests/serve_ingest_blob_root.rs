@@ -4,41 +4,18 @@
 //! wired. A call naming no `blob_root` must store under the data dir `serve` resolved and never
 //! under the dir `serve` was started from; a call naming one must store there and nowhere else.
 //!
-//! pdfium is the library `HYLLA_DOC__PDFIUM_LIB_PATH` names in this test's environment when
-//! set, else the vendored one, declared to `serve` through the `doc` row. With neither the tests
-//! SKIP loudly, and FAIL when `HYLLA_REQUIRE_PDFIUM` is set.
+//! pdfium comes from the shared test finder (`hylla_test_support::pdfium`), declared to `serve`
+//! through the `doc` row.
 //!
-//! `vendor/` is gitignored and hosted CI sets no pdfium, so in CI both tests SKIP. There they
-//! are the only guard of `serve`'s blob-root wiring: no other test sees where a served ingest
-//! stores its blobs.
+//! Hosted CI provisions no pdfium, so there both tests SKIP, and they are the only guard of
+//! `serve`'s blob-root wiring: no other test sees where a served ingest stores its blobs.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use hylla_test_support::pdfium::pdfium_lib_dir_or_skip;
 use serde_json::{Value, json};
-
-const LIB_KEY: &str = "HYLLA_DOC__PDFIUM_LIB_PATH";
-
-/// The pdfium library to hand `serve`, or `None` to skip.
-fn pdfium() -> Option<PathBuf> {
-    if let Some(declared) = std::env::var_os(LIB_KEY) {
-        return Some(PathBuf::from(declared));
-    }
-    let vendored = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/lib");
-    if let Some(lib) = ["libpdfium.dylib", "libpdfium.so"]
-        .iter()
-        .map(|name| vendored.join(name))
-        .find(|lib| lib.is_file())
-    {
-        return Some(lib);
-    }
-    assert!(
-        std::env::var_os("HYLLA_REQUIRE_PDFIUM").is_none(),
-        "HYLLA_REQUIRE_PDFIUM is set but no pdfium library was found"
-    );
-    None
-}
 
 mod settings_rows;
 
@@ -178,8 +155,9 @@ fn files_under(dir: &Path) -> Vec<String> {
 /// started from stays empty.
 #[test]
 fn an_mcp_pdf_ingest_naming_no_blob_root_stores_under_the_data_dir_not_the_cwd() {
-    let Some(pdfium) = pdfium() else {
-        eprintln!("SKIP: no pdfium library ({LIB_KEY} unset, none vendored)");
+    let Some(pdfium) = pdfium_lib_dir_or_skip(
+        "an_mcp_pdf_ingest_naming_no_blob_root_stores_under_the_data_dir_not_the_cwd",
+    ) else {
         return;
     };
     let s = Setup::new();
@@ -199,8 +177,9 @@ fn an_mcp_pdf_ingest_naming_no_blob_root_stores_under_the_data_dir_not_the_cwd()
 /// `serve` was started from receives one.
 #[test]
 fn an_mcp_pdf_ingest_naming_a_blob_root_stores_there_only() {
-    let Some(pdfium) = pdfium() else {
-        eprintln!("SKIP: no pdfium library ({LIB_KEY} unset, none vendored)");
+    let Some(pdfium) =
+        pdfium_lib_dir_or_skip("an_mcp_pdf_ingest_naming_a_blob_root_stores_there_only")
+    else {
         return;
     };
     let s = Setup::new();

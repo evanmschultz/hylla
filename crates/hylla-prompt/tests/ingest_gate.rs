@@ -2,11 +2,10 @@
 //! a body only for the kinds THIS walk will summarize, and a miss refuses
 //! after the walk and before the first write.
 //!
-//! Production everywhere but one seam: real SQLite, real walker and builders,
-//! real settings.db seeded by the production pass, the gate the hosts install.
-//! The doubled seam is `hylla_doc::DocLoader`, because the shipped loader binds
-//! a native library this workspace does not vendor; nothing here asserts PDF
-//! extraction.
+//! Production throughout: real SQLite, real walker and builders, Hylla's own
+//! pdfium loader, real settings.db seeded by the production pass, the gate the
+//! hosts install. pdfium is the one thing outside Hylla; without it each test
+//! prints a SKIP line, and a tier that requires it fails instead.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -14,52 +13,14 @@ use std::sync::Arc;
 use camino::Utf8PathBuf;
 use futures::StreamExt;
 use hylla_blob_fs::FsBlobStore;
-use hylla_doc::{DocLoader, LoadedDoc, LoadedPage};
+use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::{EmbeddingUnits, IngestError, IngestPipeline, testing};
 use hylla_model::{ArtifactRef, EdgeQuery, Node, NodeQuery, Scope, Snapshot};
 use hylla_prompt::{ProfileResolveError, SUMMARIZE_ACTION, Taxonomy, resolve_ingest_declaration};
 use hylla_settings::{ProfileName, SettingsDb};
-use hylla_storage::BlobStore;
 use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
-
-#[derive(Debug, thiserror::Error)]
-enum TestDocLoadError {
-    #[error("not a pdf")]
-    NotPdf,
-    #[error(transparent)]
-    Blob(#[from] hylla_storage::StorageError),
-}
-
-/// One page of fixed text per `%PDF-` file, with Layer0 and Layer1 refs from
-/// the caller's real blob store.
-struct OnePageLoader;
-
-impl DocLoader for OnePageLoader {
-    type Error = TestDocLoadError;
-
-    async fn load<B: BlobStore>(
-        &self,
-        bytes: Vec<u8>,
-        blobs: &B,
-    ) -> Result<LoadedDoc, TestDocLoadError> {
-        if !bytes.starts_with(b"%PDF-") {
-            return Err(TestDocLoadError::NotPdf);
-        }
-        let raw = blobs.put(&bytes, "application/pdf").await?;
-        let image = blobs.put(&bytes, "image/png").await?;
-        Ok(LoadedDoc {
-            raw,
-            pages: vec![LoadedPage {
-                index: 0,
-                image,
-                text: "A paper about gates. It has one page of text.".to_owned(),
-            }],
-            gate_warnings: Vec::new(),
-        })
-    }
-}
 
 /// The coordinates a Markdown + PDF corpus reaches under the shipped
 /// taxonomy. `code.project` is the ARTIFACT node's key: every ingest mints that
@@ -94,10 +55,13 @@ struct Fixture {
     _blobs: TempDir,
     blob_root: Utf8PathBuf,
     artifact: ArtifactRef,
+    loader: &'static PdfiumDocLoader,
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    /// `None` after the pdfium finder printed `SKIP <test>`.
+    async fn new(test: &str) -> Option<Self> {
+        let loader = testing::pdfium_loader_or_skip(test)?;
         let corpus_dir = TempDir::new().expect("corpus dir");
         let corpus_path = corpus_dir.path().join("hylla.db");
         let storage = SqliteStorage::open_local(&corpus_path)
@@ -120,11 +84,15 @@ impl Fixture {
             "# Notes\n\nIntro.\n\n## Usage\n\nUse it.\n",
         )
         .expect("write markdown");
-        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.4\n%fixture\n").expect("pdf");
+        std::fs::write(
+            repo.path().join("paper.pdf"),
+            hylla_test_support::pdf::minimal_pdf_bytes("A paper about gates."),
+        )
+        .expect("pdf");
 
         let blobs = TempDir::new().expect("blobs");
         let blob_root = Utf8PathBuf::from_path_buf(blobs.path().to_path_buf()).expect("utf8");
-        Self {
+        Some(Self {
             storage: Arc::new(storage),
             corpus,
             _corpus_dir: corpus_dir,
@@ -133,7 +101,8 @@ impl Fixture {
             _blobs: blobs,
             blob_root,
             artifact: ArtifactRef::new("github.com/hylla-io/docs-gate", "main").expect("ref"),
-        }
+            loader,
+        })
     }
 
     fn root(&self) -> Utf8PathBuf {
@@ -183,15 +152,14 @@ impl Fixture {
     /// One ingest the way every host runs it: the shared entry point resolves
     /// the gate, the pipeline runs it after the walk.
     async fn ingest(&self, profile: &str, snapshot: i64) -> Outcome {
-        self.ingest_with(profile, snapshot, Some(OnePageLoader))
-            .await
+        self.ingest_with(profile, snapshot, Some(self.loader)).await
     }
 
     async fn ingest_with(
         &self,
         profile: &str,
         snapshot: i64,
-        loader: Option<OnePageLoader>,
+        loader: Option<&'static PdfiumDocLoader>,
     ) -> Outcome {
         let declaration = resolve_ingest_declaration(
             &Taxonomy::resolve(Some(&self.settings))
@@ -319,7 +287,7 @@ struct GraphState {
 }
 
 /// Boxed: the pipeline's error is wider than clippy allows an `Err` to be.
-type Outcome = Result<hylla_ingest::IngestReport, Box<IngestError<TestDocLoadError>>>;
+type Outcome = Result<hylla_ingest::IngestReport, Box<IngestError<DocLoadError>>>;
 
 /// The prompt gate's refusal out of an ingest that must have refused.
 fn refusal(outcome: Outcome, why: &str) -> ProfileResolveError {
@@ -350,7 +318,11 @@ fn missing_keys(err: &ProfileResolveError) -> BTreeSet<String> {
 /// pass the accept half too.
 #[tokio::test]
 async fn a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile() {
-    let fx = Fixture::new().await;
+    let Some(fx) =
+        Fixture::new("a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile").await
+    else {
+        return;
+    };
     fx.profile("empty", &[]).await;
     fx.profile("docs", &DOCS_KEYS).await;
 
@@ -391,7 +363,10 @@ async fn a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile() {
 /// paper keys.
 #[tokio::test]
 async fn a_pdf_no_loader_will_read_refuses_before_the_prompt_gate() {
-    let fx = Fixture::new().await;
+    let Some(fx) = Fixture::new("a_pdf_no_loader_will_read_refuses_before_the_prompt_gate").await
+    else {
+        return;
+    };
     let markdown_only = ["code.project", "markdown.document", "markdown.section"];
     fx.profile("notes", &markdown_only).await;
 
@@ -425,7 +400,12 @@ async fn a_pdf_no_loader_will_read_refuses_before_the_prompt_gate() {
 /// the rust files that brought it in — and the graph is exactly as it was.
 #[tokio::test]
 async fn one_rust_file_refuses_naming_the_kind_and_language_with_the_graph_untouched() {
-    let fx = Fixture::new().await;
+    let Some(fx) =
+        Fixture::new("one_rust_file_refuses_naming_the_kind_and_language_with_the_graph_untouched")
+            .await
+    else {
+        return;
+    };
     fx.profile("docs", &DOCS_KEYS).await;
     fx.ingest("docs", 1).await.expect("the docs corpus ingests");
     let before = fx.graph_state().await;
