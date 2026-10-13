@@ -252,69 +252,22 @@ pub fn split_content_embedding_runtime(chars: usize) -> ContentEmbeddingRuntime 
         .expect("the declared size fits this fixture's cap")
 }
 
-/// Names the directory holding the native pdfium library. A declared
-/// directory that does not hold it FAILS rather than skips: a wrong
-/// declaration is a defect, not an absent dependency.
-pub const PDFIUM_LIB_DIR_ENV: &str = "HYLLA_PDFIUM_LIB_DIR";
-
-/// Set by any tier that provisions pdfium, so an absent library FAILS there
-/// instead of skipping: a provisioned tier must not go green on a skip.
-pub const REQUIRE_PDFIUM_ENV: &str = "HYLLA_REQUIRE_PDFIUM";
-
-fn holds_pdfium(dir: &camino::Utf8Path) -> bool {
-    ["libpdfium.dylib", "libpdfium.so", "pdfium.dll"]
-        .iter()
-        .any(|name| dir.join(name).is_file())
-}
-
-/// The library directory: [`PDFIUM_LIB_DIR_ENV`], else the checkout's
-/// gitignored `vendor/pdfium/lib`. `Err` names every place looked.
-fn locate_pdfium() -> Result<camino::Utf8PathBuf, String> {
-    if let Ok(declared) = std::env::var(PDFIUM_LIB_DIR_ENV) {
-        let dir = camino::Utf8PathBuf::from(declared);
-        assert!(
-            holds_pdfium(&dir),
-            "{PDFIUM_LIB_DIR_ENV}={dir} holds no native pdfium library for this platform"
-        );
-        return Ok(dir);
-    }
-    let vendored =
-        camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/lib");
-    if holds_pdfium(&vendored) {
-        return Ok(vendored);
-    }
-    Err(format!(
-        "native pdfium library not found: {PDFIUM_LIB_DIR_ENV} unset and none at {vendored}; \
-         fetch {} (or this platform's sibling asset)",
-        hylla_doc::PDFIUM_MAC_ARM64_DOWNLOAD_URL
-    ))
-}
-
-/// Hylla's own pdfium loader under the SHIPPED gate caps, or `None` after
-/// printing a `SKIP <test>: <reason>` line when the native library is absent.
+/// Hylla's own pdfium loader under the SHIPPED gate caps, bound at the
+/// library [`hylla_test_support::pdfium`] finds, or `None` after it printed a
+/// SKIP line.
 ///
 /// pdfium is the one thing outside Hylla here; the loader is Hylla's, so tests
 /// that reach a paged document go through it rather than a stand-in.
 ///
 /// # Panics
-/// When [`REQUIRE_PDFIUM_ENV`] is set and the library is absent, when a
-/// declared directory holds none, or when binding fails.
+/// As the finder does, or when binding fails.
 #[must_use]
 pub fn pdfium_loader_or_skip(test: &str) -> Option<&'static hylla_doc::PdfiumDocLoader> {
     // One loader per process: pdfium's bindings are a process-global that
     // binds once, so tests sharing a process must share it.
     static LOADER: OnceLock<hylla_doc::PdfiumDocLoader> = OnceLock::new();
-    let lib_dir = match locate_pdfium() {
-        Ok(dir) => dir,
-        Err(reason) => {
-            assert!(
-                std::env::var_os(REQUIRE_PDFIUM_ENV).is_none(),
-                "{test}: {REQUIRE_PDFIUM_ENV} is set but {reason}"
-            );
-            eprintln!("SKIP {test}: {reason}");
-            return None;
-        }
-    };
+    let lib_dir = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(test)?;
+    let lib_dir = camino::Utf8PathBuf::from_path_buf(lib_dir).expect("utf8 pdfium dir");
     Some(LOADER.get_or_init(|| {
         let mut cascade = hylla_config::Cascade::new();
         cascade.push(
@@ -327,47 +280,6 @@ pub fn pdfium_loader_or_skip(test: &str) -> Option<&'static hylla_doc::PdfiumDoc
         .expect("caps fit usize");
         hylla_doc::PdfiumDocLoader::bind_at(&lib_dir, caps).expect("bind native pdfium library")
     }))
-}
-
-/// A minimal valid single-page PDF (byte-correct `xref`) whose page content
-/// stream shows `body_text` in Helvetica.
-#[must_use]
-pub fn minimal_pdf_bytes(body_text: &str) -> Vec<u8> {
-    use std::fmt::Write as _;
-
-    let mut buf: Vec<u8> = b"%PDF-1.4\n".to_vec();
-    let stream = format!("BT /F1 24 Tf 20 100 Td ({body_text}) Tj ET");
-    let objects = [
-        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
-        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
-         /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n"
-            .to_owned(),
-        format!(
-            "4 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n",
-            stream.len()
-        ),
-        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned(),
-    ];
-    let mut offsets = Vec::with_capacity(objects.len());
-    for object in &objects {
-        offsets.push(buf.len());
-        buf.extend_from_slice(object.as_bytes());
-    }
-    let xref_offset = buf.len();
-    let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for offset in &offsets {
-        writeln!(xref, "{offset:010} 00000 n ").expect("write to String");
-    }
-    buf.extend_from_slice(xref.as_bytes());
-    buf.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF",
-            objects.len() + 1
-        )
-        .as_bytes(),
-    );
-    buf
 }
 
 #[cfg(test)]

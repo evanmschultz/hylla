@@ -121,6 +121,21 @@ pub trait DocLoader {
     ) -> impl Future<Output = Result<LoadedDoc, Self::Error>>;
 }
 
+/// A borrowed loader loads as the loader itself. pdfium binds once per
+/// process ([`PdfiumDocLoader::bind_at`]), so a second owner of the same
+/// library can only borrow the first.
+impl<T: DocLoader + ?Sized> DocLoader for &T {
+    type Error = T::Error;
+
+    fn load<B: BlobStore>(
+        &self,
+        bytes: Vec<u8>,
+        blobs: &B,
+    ) -> impl Future<Output = Result<LoadedDoc, Self::Error>> {
+        (**self).load(bytes, blobs)
+    }
+}
+
 /// The pdfium-backed [`DocLoader`]: PDF pages rendered/extracted via
 /// `pdfium-render` 0.9.2.
 pub struct PdfiumDocLoader {
@@ -225,7 +240,7 @@ impl DocLoader for PdfiumDocLoader {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use camino::Utf8PathBuf;
     use hylla_blob_fs::FsBlobStore;
     use pretty_assertions::assert_eq;
@@ -233,117 +248,16 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// Builds a minimal-but-valid single-page PDF (correct byte-offset
-    /// `xref` table, not a fixed-offset guess) containing `body_text` as
-    /// its page content stream. Written by hand here rather than vendored
-    /// as a binary fixture so the exact bytes under test are visible in
-    /// the diff.
-    pub(crate) fn minimal_pdf_bytes(body_text: &str) -> Vec<u8> {
-        let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(b"%PDF-1.4\n");
-
-        let stream = format!("BT /F1 24 Tf 20 100 Td ({body_text}) Tj ET");
-        let objects = [
-            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
-            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
-             /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n"
-                .to_string(),
-            format!(
-                "4 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n",
-                stream.len()
-            ),
-            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string(),
-        ];
-
-        let mut offsets = Vec::with_capacity(objects.len());
-        for object in &objects {
-            offsets.push(buf.len());
-            buf.extend_from_slice(object.as_bytes());
-        }
-
-        let xref_offset = buf.len();
-        let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-        for offset in &offsets {
-            xref.push_str(&format!("{offset:010} 00000 n \n"));
-        }
-        buf.extend_from_slice(xref.as_bytes());
-
-        buf.extend_from_slice(
-            format!(
-                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF",
-                objects.len() + 1
-            )
-            .as_bytes(),
-        );
-
-        buf
-    }
-
-    #[test]
-    fn minimal_pdf_fixture_starts_with_the_pdf_header() {
-        let bytes = minimal_pdf_bytes("Hello Hylla");
-        assert!(bytes.starts_with(b"%PDF-1.4\n"));
-        assert!(bytes.ends_with(b"%%EOF"));
-    }
-
-    /// Names the directory holding the native pdfium library. A declared
-    /// directory that does not hold it FAILS rather than skips: a wrong
-    /// declaration is a defect, not an absent dependency.
-    const LIB_DIR_ENV: &str = "HYLLA_PDFIUM_LIB_DIR";
-
-    /// Set by any tier that provisions pdfium, so an absent library FAILS there
-    /// instead of skipping — a provisioned tier must not go green on a skip.
-    const REQUIRE_ENV: &str = "HYLLA_REQUIRE_PDFIUM";
-
-    /// Where a developer checkout keeps the extracted library (`vendor/` is
-    /// gitignored, so a fresh clone or a lane has none and skips).
-    fn vendored_lib_dir() -> Utf8PathBuf {
-        Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/lib")
-    }
-
-    fn holds_pdfium(dir: &Utf8Path) -> bool {
-        Pdfium::pdfium_platform_library_name_at_path(dir.as_std_path()).is_file()
-    }
-
-    /// The library directory, or `Err` naming every place looked.
-    fn locate_pdfium() -> Result<Utf8PathBuf, String> {
-        if let Ok(declared) = std::env::var(LIB_DIR_ENV) {
-            let dir = Utf8PathBuf::from(declared);
-            assert!(
-                holds_pdfium(&dir),
-                "{LIB_DIR_ENV}={dir} holds no native pdfium library for this platform"
-            );
-            return Ok(dir);
-        }
-        let vendored = vendored_lib_dir();
-        if holds_pdfium(&vendored) {
-            return Ok(vendored);
-        }
-        Err(format!(
-            "native pdfium library not found: {LIB_DIR_ENV} unset and none at {vendored}; \
-             fetch {PDFIUM_MAC_ARM64_DOWNLOAD_URL} (or this platform's sibling asset)"
-        ))
-    }
+    use hylla_test_support::pdf::minimal_pdf_bytes;
 
     /// One loader per process: pdfium's bindings are a process-global that
     /// binds once, so tests sharing a process (`cargo test`) must share it.
     static LOADER: std::sync::OnceLock<PdfiumDocLoader> = std::sync::OnceLock::new();
 
-    /// The bound loader, or `None` after printing a SKIP line naming pdfium and
-    /// the test. Panics instead of skipping when [`REQUIRE_ENV`] is set.
+    /// The bound loader, or `None` after the shared finder printed a SKIP line.
     fn pdfium_loader_or_skip(test: &str) -> Option<&'static PdfiumDocLoader> {
-        let lib_dir = match locate_pdfium() {
-            Ok(dir) => dir,
-            Err(reason) => {
-                assert!(
-                    std::env::var_os(REQUIRE_ENV).is_none(),
-                    "{test}: {REQUIRE_ENV} is set but {reason}"
-                );
-                eprintln!("SKIP {test}: {reason}");
-                return None;
-            }
-        };
+        let lib_dir = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(test)?;
+        let lib_dir = Utf8PathBuf::from_path_buf(lib_dir).expect("utf8 pdfium dir");
         Some(LOADER.get_or_init(|| {
             PdfiumDocLoader::bind_at(&lib_dir, crate::gate::shipped_caps())
                 .expect("bind native pdfium library")
@@ -473,6 +387,32 @@ pub(crate) mod tests {
             loaded.pages[0].text.contains("Hello Hylla"),
             "got: {:?}",
             loaded.pages[0].text
+        );
+    }
+
+    /// The shared paged fixture reads back through the real loader one page
+    /// per entry, its lines joined by pdfium's own line break and nothing
+    /// else: a blank fixture line leaves no blank line in the text layer, and
+    /// a page with no lines has no text.
+    #[test]
+    fn pdfium_reads_the_paged_fixture_line_by_line() {
+        let Some(loader) = pdfium_loader_or_skip("pdfium_reads_the_paged_fixture_line_by_line")
+        else {
+            return;
+        };
+        let (_dir, blobs) = blob_store();
+        let bytes = hylla_test_support::pdf::paged_pdf_bytes(&[
+            &["First line.", "", "Second (2) line."],
+            &[],
+            &["Last page."],
+        ]);
+
+        let loaded = run(loader.load(bytes, &blobs)).expect("load the paged fixture");
+
+        let texts: Vec<&str> = loaded.pages.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec!["First line.\r\nSecond (2) line.", "", "Last page."]
         );
     }
 

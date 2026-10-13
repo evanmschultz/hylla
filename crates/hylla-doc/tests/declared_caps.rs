@@ -3,38 +3,11 @@
 //! Its own test binary: pdfium binds once per process, and this test binds it
 //! under DECLARED caps rather than the shipped ones the unit tests share.
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use hylla_blob_fs::FsBlobStore;
 use hylla_config::{Cascade, Layer, PDF_GATE_DEFAULTS_TOML, PinnedLeaf, resolve_pdf_gate_caps};
 use hylla_doc::{DocLoadError, DocLoader, PdfGateCaps, PdfGateError, PdfiumDocLoader, gate};
 use lopdf::{Document, Object, Stream, dictionary};
-
-/// Names the directory holding the native pdfium library.
-const LIB_DIR_ENV: &str = "HYLLA_PDFIUM_LIB_DIR";
-
-/// Set by any tier that provisions pdfium, so an absent library FAILS there.
-const REQUIRE_ENV: &str = "HYLLA_REQUIRE_PDFIUM";
-
-fn lib_dir() -> Option<Utf8PathBuf> {
-    let holds = |dir: &Utf8Path| {
-        pdfium_render::prelude::Pdfium::pdfium_platform_library_name_at_path(dir.as_std_path())
-            .is_file()
-    };
-    if let Ok(declared) = std::env::var(LIB_DIR_ENV) {
-        let dir = Utf8PathBuf::from(declared);
-        assert!(holds(&dir), "{LIB_DIR_ENV}={dir} holds no pdfium library");
-        return Some(dir);
-    }
-    let vendored = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/lib");
-    if holds(&vendored) {
-        return Some(vendored);
-    }
-    assert!(
-        std::env::var_os(REQUIRE_ENV).is_none(),
-        "{REQUIRE_ENV} is set but no pdfium library was found"
-    );
-    None
-}
 
 /// Shipped definition, then a settings.db row declaring `max_pages = 1`,
 /// projected the way a row is.
@@ -79,10 +52,12 @@ fn two_page_pdf() -> Vec<u8> {
 
 #[tokio::test]
 async fn a_declared_page_cap_refuses_at_the_real_loader() {
-    let Some(dir) = lib_dir() else {
-        eprintln!("SKIP a_declared_page_cap_refuses_at_the_real_loader: no pdfium library");
+    let Some(dir) = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(
+        "a_declared_page_cap_refuses_at_the_real_loader",
+    ) else {
         return;
     };
+    let dir = Utf8PathBuf::from_path_buf(dir).expect("utf8 pdfium dir");
     let caps = declared_caps();
     assert_eq!(caps.max_pages, 1, "the row's value, not the shipped one");
 

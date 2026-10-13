@@ -24,6 +24,7 @@ pub mod fixtures;
 pub mod floor;
 pub mod gate_probe;
 pub mod pdf;
+pub mod pdfium;
 
 pub use contract::storage_contract_suite;
 pub use fixtures::{embed_content_declaration, embed_content_rows};

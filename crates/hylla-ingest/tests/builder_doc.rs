@@ -302,9 +302,7 @@ async fn builder_doc_heading_renamed_repeatedly_keeps_its_first_id() {
 /// load a hand-built fixture PDF, and assert the `doc.Doc`/`doc.Page`
 /// spine, `contains` edges, and blob refs + page text all landed.
 ///
-/// pdfium is found through `HYLLA_PDFIUM_LIB_DIR`, else the checkout's
-/// `vendor/pdfium/lib`; without it the test prints a SKIP line, and fails
-/// instead when `HYLLA_REQUIRE_PDFIUM` is set.
+/// pdfium comes from the shared test finder (`hylla_test_support::pdfium`).
 #[tokio::test]
 async fn builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_page_text() {
     let Some(loader) = hylla_ingest::testing::pdfium_loader_or_skip(
@@ -322,7 +320,7 @@ async fn builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_pa
     let pdf_path = Utf8PathBuf::from_path_buf(src_dir.path().join("doc.pdf")).expect("utf8 path");
     std::fs::write(
         &pdf_path,
-        hylla_ingest::testing::minimal_pdf_bytes("Hello Hylla"),
+        hylla_test_support::pdf::minimal_pdf_bytes("Hello Hylla"),
     )
     .expect("write fixture");
 

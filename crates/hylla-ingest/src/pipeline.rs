@@ -9770,40 +9770,17 @@ while True:
         assert!(nodes.is_empty(), "the refusal wrote nothing");
     }
 
-    /// Supplies page PAYLOAD only; pdfium is not what is under test. The ids,
-    /// kinds and chunking come from the builders the pipeline runs.
-    struct TextPagesLoader(Vec<String>);
-
-    impl hylla_doc::DocLoader for TextPagesLoader {
-        type Error = std::convert::Infallible;
-
-        async fn load<B: BlobStore>(
-            &self,
-            bytes: Vec<u8>,
-            blobs: &B,
-        ) -> Result<hylla_doc::LoadedDoc, Self::Error> {
-            let raw = blobs
-                .put(&bytes, "application/pdf")
-                .await
-                .expect("blob store accepts document bytes");
-            let mut pages = Vec::new();
-            for (index, text) in self.0.iter().enumerate() {
-                let image = blobs
-                    .put(format!("page {index}").as_bytes(), "image/png")
-                    .await
-                    .expect("blob store accepts page image bytes");
-                pages.push(hylla_doc::LoadedPage {
-                    index,
-                    image,
-                    text: text.clone(),
-                });
-            }
-            Ok(hylla_doc::LoadedDoc {
-                raw,
-                pages,
-                gate_warnings: Vec::new(),
-            })
-        }
+    /// The text Hylla's own pdfium loader reads off each page of `bytes`: what
+    /// the chunks of that page must partition.
+    async fn real_page_texts(loader: &hylla_doc::PdfiumDocLoader, bytes: &[u8]) -> Vec<String> {
+        let (blobs, _bd) = blob_store();
+        hylla_doc::DocLoader::load(loader, bytes.to_vec(), &blobs)
+            .await
+            .expect("the real loader reads the paper")
+            .pages
+            .into_iter()
+            .map(|page| page.text)
+            .collect()
     }
 
     /// A paper ingested with a declared split size: every page's text lands in
@@ -9814,31 +9791,39 @@ while True:
     #[tokio::test]
     async fn a_paper_chunks_at_the_declared_size_with_every_byte_stored_once() {
         const SIZE: usize = 120;
-        let sentence = "Every eligible byte lands in exactly one chunk of the page. ";
-        let page_texts = vec![
-            format!("{}\n\n{}\n", sentence.repeat(9), sentence.repeat(4)),
-            "A short second page.\n".to_owned(),
-            "   \n".to_owned(),
-        ];
+        let Some(loader) = crate::testing::pdfium_loader_or_skip(
+            "a_paper_chunks_at_the_declared_size_with_every_byte_stored_once",
+        ) else {
+            return;
+        };
+        let sentence = "Every eligible byte lands in exactly one chunk of the page.";
+        let first: Vec<&str> = std::iter::repeat_n(sentence, 13).collect();
+        let bytes = hylla_test_support::pdf::paged_pdf_bytes(&[
+            first.as_slice(),
+            &["A short second page."],
+            &[],
+        ]);
+        let page_texts = real_page_texts(loader, &bytes).await;
+        assert_eq!(page_texts.len(), 3, "the real loader read every page");
+        assert!(
+            page_texts[0].contains(sentence) && page_texts[2].trim().is_empty(),
+            "control: the first page carries the text and the third none: {page_texts:?}"
+        );
         let repo = TempDir::new().expect("tempdir");
-        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+        std::fs::write(repo.path().join("paper.pdf"), &bytes).expect("write paper");
         let artifact = ArtifactRef::new("github.com/me/declared-chunks", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        IngestPipeline::<_, TextPagesLoader, _>::new(
-            storage.clone(),
-            Some(TextPagesLoader(page_texts.clone())),
-            blobs,
-        )
-        .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
-        .with_embedding_units(crate::testing::shipped_embedding_units())
-        .ingest(
-            &utf8_root(&repo),
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-        )
-        .await
-        .expect("ingest the paper");
+        IngestPipeline::new(storage.clone(), Some(loader), blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("ingest the paper");
 
         let mut nodes = Vec::new();
         let mut rows = storage.nodes(NodeQuery {
@@ -9927,35 +9912,49 @@ while True:
         chunks.into_iter().map(|(_, text)| text).collect()
     }
 
-    /// A paper ingest under a declared type cuts its pages under the type's
-    /// splitter: the same page and size give different chunks under `lines`
-    /// and `paragraphs`, and each set still reads back as the page.
+    /// A paper ingest under a declared type cuts its pages at the type's size
+    /// on the type's line rule, and each set of chunks reads back as the page
+    /// the real loader read.
+    ///
+    /// pdfium's text layer holds no blank line (it joins lines with one
+    /// `\r\n`; `hylla-doc`'s `pdfium_reads_the_paged_fixture_line_by_line`),
+    /// so on a real page `lines` and `paragraphs` cut alike; where the two
+    /// rules differ is `split`'s own tests.
     #[tokio::test]
     async fn a_page_is_cut_under_the_declared_types_splitter() {
         const SIZE: usize = 40;
-        let page = "First line of the page.\n\nSecond line.\nThird line runs on and on.\n";
-        let run = |splitter: hylla_model::Splitter, id: &'static str| async move {
-            let repo = TempDir::new().expect("tempdir");
-            std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
-            let artifact = ArtifactRef::new(id, "main").unwrap();
-            let storage = vector_store(crate::testing::dimension()).await;
-            let (blobs, _bd) = blob_store();
-            IngestPipeline::<_, TextPagesLoader, _>::new(
-                storage.clone(),
-                Some(TextPagesLoader(vec![page.to_owned()])),
-                blobs,
-            )
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_artifact_type(paper_type(type_split(splitter, SIZE)))
-            .ingest(
-                &utf8_root(&repo),
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-            )
-            .await
-            .expect("ingest the paper");
-            first_page_chunks(&artifact_nodes(&storage, &artifact).await)
+        let Some(loader) = crate::testing::pdfium_loader_or_skip(
+            "a_page_is_cut_under_the_declared_types_splitter",
+        ) else {
+            return;
+        };
+        let bytes = hylla_test_support::pdf::paged_pdf_bytes(&[&[
+            "First line of the page.",
+            "Second line.",
+            "Third line runs on and on.",
+        ]]);
+        let page = real_page_texts(loader, &bytes).await.remove(0);
+        let run = |splitter: hylla_model::Splitter, id: &'static str| {
+            let bytes = bytes.clone();
+            async move {
+                let repo = TempDir::new().expect("tempdir");
+                std::fs::write(repo.path().join("paper.pdf"), &bytes).expect("write paper");
+                let artifact = ArtifactRef::new(id, "main").unwrap();
+                let storage = vector_store(crate::testing::dimension()).await;
+                let (blobs, _bd) = blob_store();
+                IngestPipeline::new(storage.clone(), Some(loader), blobs)
+                    .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+                    .with_embedding_units(crate::testing::shipped_embedding_units())
+                    .with_artifact_type(paper_type(type_split(splitter, SIZE)))
+                    .ingest(
+                        &utf8_root(&repo),
+                        artifact.clone(),
+                        Snapshot::committed(1).unwrap(),
+                    )
+                    .await
+                    .expect("ingest the paper");
+                first_page_chunks(&artifact_nodes(&storage, &artifact).await)
+            }
         };
         let lines = run(hylla_model::Splitter::Lines, "github.com/me/paper-lines").await;
         let paragraphs = run(
@@ -9965,31 +9964,37 @@ while True:
         .await;
         assert_eq!(lines.concat(), page);
         assert_eq!(paragraphs.concat(), page);
-        assert_eq!(lines[0], "First line of the page.\n\nSecond line.\n");
-        assert_eq!(paragraphs[0], "First line of the page.\n\n");
+        // A cut at the last line break inside the size, never mid-line.
+        assert_eq!(lines[0], "First line of the page.\r\nSecond line.\r\n");
+        assert_eq!(paragraphs, lines);
     }
 
     /// A type and an ingest that name two sizes refuse before the walk, and
     /// nothing is written; the same ingest at the type's size publishes.
     #[tokio::test]
     async fn a_split_size_the_type_does_not_declare_refuses_before_any_write() {
+        let Some(loader) = crate::testing::pdfium_loader_or_skip(
+            "a_split_size_the_type_does_not_declare_refuses_before_any_write",
+        ) else {
+            return;
+        };
         let repo = TempDir::new().expect("tempdir");
-        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+        std::fs::write(
+            repo.path().join("paper.pdf"),
+            hylla_test_support::pdf::minimal_pdf_bytes("One page."),
+        )
+        .expect("write paper");
         let artifact = ArtifactRef::new("github.com/me/split-mismatch", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
         let ingest = |chars: usize| {
-            IngestPipeline::<_, TextPagesLoader, _>::new(
-                storage.clone(),
-                Some(TextPagesLoader(vec!["One page.\n".to_owned()])),
-                blobs.clone(),
-            )
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(chars))
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_artifact_type(paper_type(type_split(
-                hylla_model::Splitter::Paragraphs,
-                2000,
-            )))
+            IngestPipeline::new(storage.clone(), Some(loader), blobs.clone())
+                .with_content_embedding(crate::testing::split_content_embedding_runtime(chars))
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_artifact_type(paper_type(type_split(
+                    hylla_model::Splitter::Paragraphs,
+                    2000,
+                )))
         };
         let err = ingest(120)
             .ingest(

@@ -1152,28 +1152,35 @@ mod tests {
 
     /// The load-bearing live-wiring proof: with `doc.pdfium_lib_path` set
     /// (via `HYLLA_DOC__PDFIUM_LIB_PATH`, `hylla-config`'s standard nesting
-    /// convention) to the vendored native pdfium library, ingesting the
-    /// real two-PDF fixture corpus at `fixtures/papers` actually loads and
-    /// parses both PDFs — not skipped as `NoDocLoaderConfigured` — and
-    /// writes real, non-trivial node counts.
-    ///
-    /// Skips LOUDLY (never a false pass) when the vendored library isn't on
-    /// this machine, since this workspace does not check the native pdfium
-    /// binary into git (see `PdfiumDocLoader::bind_at`'s doc) — CI without
-    /// the vendored lib reports SKIP via `eprintln` + early return, not a
-    /// silently-green test that never actually exercised PDF loading.
+    /// convention) to the native pdfium library FILE, ingesting a two-PDF
+    /// corpus loads and parses both PDFs, every page of each — not skipped
+    /// as `NoDocLoaderConfigured`.
     #[tokio::test]
     async fn ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs() {
-        let workspace_root = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let lib_path = workspace_root.join("vendor/pdfium/lib/libpdfium.dylib");
-        if !lib_path.exists() {
-            eprintln!(
-                "SKIP: vendored pdfium library not present at {lib_path} \
-                 (see PdfiumDocLoader::bind_at's doc for how to fetch it)"
-            );
+        let Some(dir) = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(
+            "ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs",
+        ) else {
             return;
+        };
+        let lib_path = dir.join(hylla_test_support::pdfium::LIBRARY_NAME);
+        let papers = tempfile::tempdir().unwrap();
+        for (name, pages) in [
+            (
+                "one.pdf",
+                &[&["Paper one, page one."][..], &["Page two."]][..],
+            ),
+            (
+                "two.pdf",
+                &[&["Paper two.", "", "Its second line."][..]][..],
+            ),
+        ] {
+            std::fs::write(
+                papers.path().join(name),
+                hylla_test_support::pdf::paged_pdf_bytes(pages),
+            )
+            .unwrap();
         }
-        let papers_dir = workspace_root.join("fixtures/papers");
+        let papers_dir = camino::Utf8PathBuf::from_path_buf(papers.path().to_path_buf()).unwrap();
 
         let config_dir = tempfile::tempdir().unwrap();
         let config_path =
@@ -1196,7 +1203,7 @@ mod tests {
         // sets/reads it — the same guarantee `hylla-config`'s own
         // `from_env`-reading tests document/rely on.
         unsafe {
-            std::env::set_var("HYLLA_DOC__PDFIUM_LIB_PATH", lib_path.as_str());
+            std::env::set_var("HYLLA_DOC__PDFIUM_LIB_PATH", &lib_path);
         }
         let report = run(
             Some(&config_path),
@@ -1220,19 +1227,18 @@ mod tests {
         unsafe {
             std::env::remove_var("HYLLA_DOC__PDFIUM_LIB_PATH");
         }
-        let report = report.expect("ingest the real PDF fixture corpus with pdfium wired");
+        let report = report.expect("ingest the PDF corpus with pdfium wired");
 
-        assert_eq!(
-            report.ingest.files_ingested, 2,
-            "both real PDFs must be loaded"
-        );
+        assert_eq!(report.ingest.files_ingested, 2, "both PDFs must be loaded");
         assert_eq!(
             report.ingest.files_skipped, 0,
             "no PDF should be skipped once doc.pdfium_lib_path is wired: {report:?}"
         );
+        // Two `doc.Doc` + three `doc.Page` + at least one `doc.Chunk` per page:
+        // only a loader that read every page reaches it.
         assert!(
-            report.ingest.nodes_written > 100,
-            "expected real non-trivial node count from two real papers, got: {report:?}"
+            report.ingest.nodes_written >= 8,
+            "expected a doc, its pages and their chunks for both PDFs, got: {report:?}"
         );
     }
 
@@ -1241,23 +1247,15 @@ mod tests {
     /// naming that cap. The shipped cap is 256 MiB, so `cap of 64` can only
     /// come from the row.
     ///
-    /// pdfium comes from `HYLLA_DOC__PDFIUM_LIB_PATH` when set, else the
-    /// vendored library; with neither it SKIPS loudly, and FAILS when
-    /// `HYLLA_REQUIRE_PDFIUM` is set.
+    /// pdfium comes from the shared test finder.
     #[tokio::test]
     async fn a_settings_row_pdf_gate_cap_refuses_an_ingested_pdf() {
         const LIB_KEY: &str = "HYLLA_DOC__PDFIUM_LIB_PATH";
-        let vendored = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../vendor/pdfium/lib/libpdfium.dylib");
-        let declared = std::env::var(LIB_KEY).ok();
-        if declared.is_none() && !vendored.exists() {
-            assert!(
-                std::env::var_os("HYLLA_REQUIRE_PDFIUM").is_none(),
-                "HYLLA_REQUIRE_PDFIUM is set but no pdfium library was found"
-            );
-            eprintln!("SKIP: no pdfium library ({LIB_KEY} unset, none at {vendored})");
+        let Some(lib_dir) = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(
+            "a_settings_row_pdf_gate_cap_refuses_an_ingested_pdf",
+        ) else {
             return;
-        }
+        };
 
         let config_dir = tempfile::tempdir().unwrap();
         let config_path =
@@ -1291,12 +1289,10 @@ mod tests {
         .unwrap();
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
 
-        if declared.is_none() {
-            // SAFETY: nextest runs this test alone in its own process, so no
-            // sibling reads the environment while it is set.
-            unsafe {
-                std::env::set_var(LIB_KEY, vendored.as_str());
-            }
+        // SAFETY: nextest runs this test alone in its own process, so no
+        // sibling reads the environment while it is set.
+        unsafe {
+            std::env::set_var(LIB_KEY, &lib_dir);
         }
         let result = run(
             Some(&config_path),
@@ -1316,11 +1312,9 @@ mod tests {
             },
         )
         .await;
-        if declared.is_none() {
-            // SAFETY: see above.
-            unsafe {
-                std::env::remove_var(LIB_KEY);
-            }
+        // SAFETY: see above.
+        unsafe {
+            std::env::remove_var(LIB_KEY);
         }
         let chain = format!("{:#}", result.expect_err("the row's cap refuses the pdf"));
         assert!(
