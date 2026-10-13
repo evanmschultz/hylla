@@ -13,8 +13,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use background::{
-    app_type, focused_workspace, front_bundle, front_requests, front_requests_since, info_field,
-    read_query, ScreenWatch, Workspace, HELD_REFUSAL, HOOK_NO_MANAGER,
+    app_type, asns, front_bundle, front_requests, front_requests_since, read_query, record_field,
+    settle, settled_workspace, ScreenWatch, Workspace, HELD_REFUSAL, HOOK_NO_MANAGER,
 };
 
 /// The `type` LaunchServices records for a regular app, one with a Dock icon.
@@ -23,16 +23,93 @@ const REGULAR: &str = "Foreground";
 /// never active.
 const HELD: &str = "BackgroundOnly";
 
+/// `lsappinfo info <ASN>` on macOS 27.0.1, byte for byte from this host.
+const FULL_RECORD: &str = "\"Finder\" ASN:0x0-0x42042: \n    bundleID=\"com.apple.finder\"\n    bundle path=\"/System/Library/CoreServices/Finder.app\"\n    executable path=\"/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder\"\n    pid = 1746 token=[sess=100016 pid=1746 uid:501,501,501 g:20,20 pV:4522] type=\"Foreground\" flavor=3 Version=\"1865\" fileType=\"FNDR\" creator=\"MACS\" Arch=ARM64 \n    coalition: 1623\n";
+
+/// `lsappinfo info -only ApplicationType` on macOS 27.0.1: the whole record,
+/// every other field NULL.
+const ONLY_RECORD: &str = "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    bundle path=[ NULL ] \n    executable path=[ NULL ] \n !cgsConnection !signalled type=\"Foreground\" flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n";
+
 #[test]
-fn the_field_reader_reads_lsappinfo_and_refuses_null() {
-    let regular = " !cgsConnection !signalled type=\"Foreground\" flavor=[ NULL ] ";
-    assert_eq!(info_field(regular, "type="), Some(REGULAR.to_owned()));
-    let accessory = " type=\"UIElement\" ";
-    assert_eq!(info_field(accessory, "type="), Some("UIElement".to_owned()));
-    let front = "    bundleID=\"app.hylla\"\n    bundle path=[ NULL ] ";
-    assert_eq!(info_field(front, "bundleID="), Some("app.hylla".to_owned()));
-    assert_eq!(info_field("    bundleID=[ NULL ] ", "bundleID="), None);
-    assert_eq!(info_field("", "type="), None);
+fn the_record_reader_reads_a_field_and_refuses_a_layout_without_it() {
+    assert_eq!(
+        record_field(FULL_RECORD, "type"),
+        Ok(Some(REGULAR.to_owned()))
+    );
+    assert_eq!(
+        record_field(FULL_RECORD, "bundleID"),
+        Ok(Some("com.apple.finder".to_owned()))
+    );
+    assert_eq!(
+        record_field(ONLY_RECORD, "type"),
+        Ok(Some(REGULAR.to_owned()))
+    );
+    assert_eq!(record_field(ONLY_RECORD, "bundleID"), Ok(None));
+    // The record's `fileType=` is never read as `type=`.
+    let file_type_only = "    pid = 7 fileType=\"FNDR\" \n";
+    assert!(record_field(file_type_only, "type").is_err());
+    // One quoted key per line, as `-only` prints before macOS 27: no `type=`,
+    // so a layout without the field is an error, never "not recorded yet".
+    let quoted = "\"ApplicationType\"=\"Foreground\"\n\"pid\"=46702\n";
+    assert!(record_field(quoted, "type").is_err());
+    assert!(record_field("\"CFBundleIdentifier\"=\"x\"\n", "bundleID").is_err());
+    assert!(record_field("", "type").is_err());
+}
+
+#[test]
+fn the_asn_reader_gives_the_bare_form_from_find_and_front() {
+    assert_eq!(asns("ASN:0x0-0x42042-\"Finder\":"), ["ASN:0x0-0x42042:"]);
+    assert_eq!(
+        asns("ASN:0x0-0x27e3be14: (in front) \n"),
+        ["ASN:0x0-0x27e3be14:"]
+    );
+    assert_eq!(
+        asns("ASN:0x0-0x1-\"a\": ASN:0x0-0x2-\"b\":"),
+        ["ASN:0x0-0x1:", "ASN:0x0-0x2:"]
+    );
+    assert!(asns("").is_empty());
+}
+
+/// A blind read is read again before it counts; a read naming a workspace,
+/// the parking one above all, is taken at once.
+#[test]
+fn a_blind_workspace_read_is_read_again_and_a_seen_one_never_is() {
+    let pause = Duration::ZERO;
+    let mut reads = vec![
+        Ok(seen("S", "D")),
+        Ok(Workspace::Absent("not running".to_owned())),
+    ];
+    let got = settle(|| reads.pop().expect("a read"), 5, pause);
+    assert_eq!(got, Ok(seen("S", "D")));
+    assert!(reads.is_empty());
+    let mut reads = vec![Ok(seen("S", "D")), Ok(seen("D", "D"))];
+    let got = settle(|| reads.pop().expect("a read"), 5, pause);
+    assert_eq!(
+        got,
+        Ok(seen("D", "D")),
+        "the move to parking is taken at once"
+    );
+    assert_eq!(reads.len(), 1);
+    let mut n = 0;
+    let got = settle(
+        || {
+            n += 1;
+            Err(format!("boom {n}"))
+        },
+        3,
+        pause,
+    );
+    let err = got.expect_err("blind every time stays a failure");
+    assert!(err.contains("boom 1") && err.contains("boom 3"), "{err}");
+    let got = settle(|| Ok(Workspace::Absent("gone".to_owned())), 3, pause);
+    assert!(
+        matches!(got, Ok(Workspace::Absent(ref why)) if why.contains("3 reads")),
+        "{got:?}"
+    );
+    // Through the watch: a persistent blind read is still unread.
+    let mut watch = ScreenWatch::new("S", "D");
+    watch.read(settle(|| Err("x".to_owned()), 2, pause), "mid-watch");
+    assert_eq!(watch.unread.len(), 1, "{watch:?}");
 }
 
 fn seen(name: &str, parking: &str) -> Workspace {
@@ -146,7 +223,7 @@ fn the_front_request_reader_tells_refused_from_granted() {
 #[test]
 fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
     // Before the launch: what the developer's screen showed when it began.
-    let start = focused_workspace().expect("the window hook's answer");
+    let start = settled_workspace().expect("the window hook's answer");
     let mut screen = match &start {
         Workspace::Absent(why) => {
             eprintln!("SKIP the workspace watch, the screen is NOT WATCHED: {why}");
@@ -169,7 +246,10 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
         .expect("a background launch's id")
         .to_owned();
     let mut seen = Vec::new();
+    let mut type_unread = None;
     let mut took_front = Vec::new();
+    let mut front_reads = 0_u32;
+    let mut front_unread = Vec::new();
     let mut set_up = None;
     let started = Instant::now();
     // Watched from the launch until well after setup names its identity, to
@@ -179,24 +259,47 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
         && started.elapsed() < Duration::from_secs(120)
     {
         assert!(app.alive(), "the app ended early: {}", app.exit_report());
-        if let Some(kind) = app_type(&id) {
-            if seen.last() != Some(&kind) {
-                seen.push(kind);
+        match app_type(&id) {
+            Ok(Some(kind)) => {
+                if seen.last() != Some(&kind) {
+                    seen.push(kind);
+                }
             }
+            Ok(None) => {}
+            Err(e) => type_unread = Some(e),
         }
-        if front_bundle().as_deref() == Some(id.as_str()) {
-            took_front.push(started.elapsed());
+        match front_bundle() {
+            Ok(Some(front)) => {
+                front_reads += 1;
+                if front == id {
+                    took_front.push(started.elapsed());
+                }
+            }
+            Ok(None) => {}
+            Err(e) => front_unread.push(e),
         }
         if set_up.is_none() && app.output().contains("focus: app.hylla") {
             set_up = Some(started.elapsed());
         }
-        screen.read(focused_workspace(), "mid-watch");
+        if screen.start.is_some() {
+            screen.read(settled_workspace(), "mid-watch");
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
     let pid = app.pid.expect("the launched app's pid");
     // Read once more after the app is gone: its exit may move the screen too.
     app.stop();
-    screen.read(focused_workspace(), "after the app ended");
+    if screen.start.is_some() {
+        screen.read(settled_workspace(), "after the app ended");
+    }
+    assert!(
+        front_unread.is_empty(),
+        "the front app's record could not be read, so the front was not watched: {:?}",
+        front_unread.first()
+    );
+    if front_reads == 0 {
+        eprintln!("SKIP the front-app watch, NOT WATCHED: no app was in front while {id} ran");
+    }
     let requests = front_requests_since(pid, started.elapsed()).expect("WindowServer's log");
     // Measured: AppKit and tao still SEND their launch requests while the app
     // is held; WindowServer refuses each because the app cannot be activated
@@ -245,7 +348,8 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
     assert_eq!(
         seen.last().map(String::as_str),
         Some(REGULAR),
-        "{id} must end a regular app with a Dock icon; LaunchServices recorded types {seen:?}"
+        "{id} must end a regular app with a Dock icon; LaunchServices recorded types {seen:?}; \
+         last unreadable record: {type_unread:?}"
     );
     assert!(
         seen.iter().all(|t| t == REGULAR || t == HELD),
