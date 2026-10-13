@@ -218,7 +218,9 @@ The dir carries an owner stamp the sweep asks instead, and appears by one rename
 worktree is registered, so no sweep ever sees it unstamped or unowned. A short disk sweeps with
 THIS repository's lanes, never bage's. `seed`, `cli`, `app`, `sim`, `focus-check` and `release` are
 Hylla's and refuse another repository; land.py `--repo <bage> <job> --reap` and `worktrees.py
-recover --repo <bage>` reap its lanes.
+recover --repo <bage>` reap its lanes. With no --repo, `new` acts on THIS repository wherever it
+runs, so run inside another repository it refuses, naming that repository and `--repo`: the
+working directory never picks the repository silently.
 """
 
 import argparse
@@ -2847,9 +2849,28 @@ def board_seed(job, batch_path, attach=(), attach_card=None, root=None):
 # ------------------------------------------------------------------ CLI
 
 
+def refuse_unnamed_other_repo(cwd):
+    """A `new` that names no --repo mints in the repository this tool lives in, wherever it runs.
+    Run from inside another repository, that is a lane of the wrong one, so it is refused, naming
+    the repository and the flag that mints there. A cwd outside any repository decides nothing."""
+    try:
+        here = reap._common_dir(cwd)
+    except reap.ReapError:
+        return
+    if os.path.basename(here) == ".git":
+        here = os.path.dirname(here)
+    if not reap.is_home(cwd):
+        raise LaneError(
+            f"`new` was run inside {here}, which is not {reap.REPO}'s repository, and names no "
+            f"--repo: it would mint a lane of {reap.REPO}. For a lane of {here}, run "
+            f"`lanes.py --repo {here} new <job> --card <key>` (cut from {FOREIGN_BASE}); for a "
+            f"lane of {reap.REPO}, run it from a checkout of that repository.")
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="lanes.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--repo", default=reap.REPO)
+    ap.add_argument("--repo", help="the repository to act on; default the one this tool lives in "
+                                   "(another repository's lane needs it named: `--repo <bage>`)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     seed = sub.add_parser("seed")
     seed.add_argument("action", choices=("status", "refresh"))
@@ -2863,7 +2884,8 @@ def main(argv):
     n.add_argument("--no-pnpm", action="store_true")
     n.add_argument("--docs", action="store_true",
                    help="a lane that builds nothing: no build dirs, no seed, no node_modules")
-    n.add_argument("--base", help=f"default main; {FOREIGN_BASE} for another repository")
+    n.add_argument("--base", help=f"default main; {FOREIGN_BASE} for another repository's lane "
+                                  "(`--repo <path>`)")
     n.add_argument("--owner-pid", type=int)
     n.add_argument("--card", required=True,
                    help="the board card this lane serves; recorded with a day's lease")
@@ -2962,7 +2984,9 @@ def main(argv):
                 "self-pair.sh print it, and nothing records it")
     if args.cmd == "pair" and not 0 < args.port < 65536:
         pp.error(f"--port {args.port} is not a TCP port")
-    repo = os.path.realpath(args.repo)
+    if args.repo is None and args.cmd == "new":
+        refuse_unnamed_other_repo(os.getcwd())
+    repo = os.path.realpath(args.repo or reap.REPO)
     try:
         foreign = repo != os.path.realpath(reap.REPO) and not reap.is_home(repo)
     except reap.ReapError as e:

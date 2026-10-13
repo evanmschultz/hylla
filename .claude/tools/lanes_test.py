@@ -907,6 +907,48 @@ def _foreign_lane_case(bage, home, root):
         fail("a foreign lane refused for disk still left its worktree or build dir")
 
 
+def new_inside_another_repository_names_it():
+    """`new` with no --repo, run inside bage (its root or its `main`), would mint a lane of THIS
+    repository cut from bage's base name: refused, naming bage and `--repo`, before any worktree,
+    branch or build dir exists in either repository. From a checkout of this repository, or from
+    a directory in no repository, nothing is refused."""
+    bage, home, root = make_foreign_case("unnamed")
+    pid = str(os.getpid())
+    saved_repo, reap.REPO = reap.REPO, home
+    saved_cwd = os.getcwd()
+    saved_min = os.environ.get(reap.MIN_FREE_VAR)
+    os.environ[reap.MIN_FREE_VAR] = "0"
+    state = lambda: [git("worktree", "list", "--porcelain", cwd=r) + git("branch", "-a", cwd=r)
+                     for r in (home, bage)]
+    try:
+        before = state()
+        for where in (os.path.join(bage, "main"), bage):
+            os.chdir(where)
+            # --docs only keeps a wrong mint from building a seed; the refusal precedes it.
+            rc, out = cli(["new", "readywait", "--base", "origin/main", "--docs",
+                           "--owner-pid", pid, "--card", "test-card"])
+            if not isinstance(rc, lanes.LaneError) or os.path.realpath(bage) not in str(rc) \
+                    or "--repo" not in str(rc):
+                fail(f"`new` with no --repo inside {where} was not refused naming bage: {rc!r}\n{out}")
+        if state() != before:
+            fail("a refused `new` still changed a repository's worktrees or branches")
+        left = sorted(n for n in os.listdir(root) if n != reap.MARKER)
+        if left or os.path.lexists(lanes._lane_path(home, "readywait")):
+            fail(f"a refused `new` left a lane or build dir: {left}")
+        for where in (home, root):
+            os.chdir(where)
+            _, err = attempt(lambda: lanes.refuse_unnamed_other_repo(os.getcwd()))
+            if err is not None:
+                fail(f"`new` with no --repo from {where} was refused: {err!r}")
+    finally:
+        os.chdir(saved_cwd)
+        reap.REPO = saved_repo
+        if saved_min is None:
+            os.environ.pop(reap.MIN_FREE_VAR, None)
+        else:
+            os.environ[reap.MIN_FREE_VAR] = saved_min
+
+
 HUB_ID = "com.apple.dt.Devices"
 FRONT_ASN = "ASN:0x0-0xd33d33:"
 
@@ -2514,6 +2556,7 @@ def main():
                  baked_paths_are_rebuilt_in_every_clone,
                  baked_rewrite_touches_only_exported_files,
                  foreign_lane_builds_cold_on_its_own_base,
+                 new_inside_another_repository_names_it,
                  steps_cover_what_lanes_build, app_wdio_builds_the_seeded_argv,
                  gate_env_is_the_lane_env, seed_stamp_records_profile_tables,
                  reseed_swaps_a_moved_lane_for_the_new_seed):
