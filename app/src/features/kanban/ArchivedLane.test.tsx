@@ -11,8 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-// The extension tells this module from `archivedLane.ts` on a case-blind disk.
-import { ArchivedLane } from "./ArchivedLane.tsx";
+import { ArchivedLane } from "./ArchivedLane";
 import { type Answer, desktop } from "./desktop.test-support";
 
 const ID = (n: number) => `hylla.work@main/card/old-${n}`;
@@ -182,6 +181,48 @@ describe("the Archived lane", () => {
     );
     await waitFor(() => expect(items()).toHaveLength(5));
     expect(items()[0].getAttribute("data-archived-card-id")).toBe(ID(9));
+  });
+
+  // More than a page archived elsewhere at once: the top read again ends
+  // above the pages read before, and the cards between are still reached.
+  it("more than a page archived elsewhere is all read, in order, with the count right", async () => {
+    const d = laneDesktop();
+    const said = renderLane(d);
+    await waitFor(() => expect(items()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Show more (3 left)" }));
+    await waitFor(() => expect(items()).toHaveLength(4));
+    d.lane.unshift(archived(10));
+    d.lane.unshift(archived(11));
+    d.lane.unshift(archived(12));
+    said.rerender(
+      <ArchivedLane
+        client={d.client}
+        count={d.lane.length}
+        onRestored={said.restored}
+        onRefused={said.refused}
+        onChanged={said.changed}
+      />,
+    );
+    await waitFor(() => expect(items()).toHaveLength(6));
+    expect(screen.getByTestId("kanban-count-archived").textContent).toBe("8");
+    const order = () =>
+      items().map((li) => li.getAttribute("data-archived-card-id"));
+    expect(order()).toEqual([ID(12), ID(11), ID(1), ID(2), ID(3), ID(4)]);
+    fireEvent.click(screen.getByRole("button", { name: "Show more (2 left)" }));
+    await waitFor(() => expect(items()).toHaveLength(7));
+    expect(order()).toEqual([
+      ID(12),
+      ID(11),
+      ID(10),
+      ID(1),
+      ID(2),
+      ID(3),
+      ID(4),
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Show more (1 left)" }));
+    await waitFor(() => expect(items()).toHaveLength(8));
+    expect(order()).toEqual(d.lane.map((c) => c.id));
+    expect(screen.queryByTestId("kanban-archived-more")).toBeNull();
   });
 
   it("a refusal names the card by its title, never its stored id", async () => {

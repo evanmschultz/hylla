@@ -25,7 +25,11 @@ const COLUMNS: KanbanColumn[] = [
   { name: "done", label: null, position: 2, hidden: true },
 ];
 
-function open(answers: Parameters<typeof desktop>[0] = {}, columns = COLUMNS) {
+function open(
+  answers: Parameters<typeof desktop>[0] = {},
+  columns = COLUMNS,
+  off: string | null = null,
+) {
   const desk = desktop({
     hylla_board_column: (args) => {
       const request = (args as { request: Record<string, unknown> }).request;
@@ -45,6 +49,7 @@ function open(answers: Parameters<typeof desktop>[0] = {}, columns = COLUMNS) {
       columns={columns}
       archivedShown={false}
       archivedCount={2}
+      off={off}
       open
       onOpenChange={() => {}}
       returnFocus={() => null}
@@ -203,6 +208,35 @@ describe("BoardColumns", () => {
     expect(desk.calls("hylla_board_archived_lane")).toEqual([
       { request: { shown: true } },
     ]);
+  });
+
+  // Showing the lane is saved on the desktop: with no way to reach it, the
+  // box is off and names the line that says why, as Restore does.
+  it("with changes off, the Archived box says why and sends nothing", async () => {
+    const why = document.createElement("p");
+    why.id = "writes-off";
+    why.textContent = "Not connected.";
+    document.body.append(why);
+    try {
+      const { desk, dialog } = open({}, COLUMNS, "writes-off");
+      const lane = within(dialog).getByRole("checkbox", {
+        name: "Show Archived (2 cards)",
+      });
+      expect(lane.hasAttribute("disabled")).toBe(true);
+      expect(lane.getAttribute("aria-describedby")).toBe("writes-off");
+      fireEvent.click(lane);
+      fireEvent.click(
+        within(dialog).getByText("Archived", {
+          exact: false,
+          selector: "[data-archived-label]",
+        }),
+      );
+      // Long enough for a send to reach the desktop, were one made.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(desk.calls("hylla_board_archived_lane")).toEqual([]);
+    } finally {
+      why.remove();
+    }
   });
 
   it("says when no column is shown, and each can still be ticked back", () => {

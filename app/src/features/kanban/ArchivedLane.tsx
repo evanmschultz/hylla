@@ -21,8 +21,14 @@ import {
   useRef,
   useState,
 } from "react";
-// The extension tells this module from `ArchivedLane.tsx` on a case-blind disk.
-import { ARCHIVED_EMPTY_TEXT, ARCHIVED_LANE_FILL } from "./archivedLane.ts";
+import { ARCHIVED_EMPTY_TEXT, ARCHIVED_LANE_FILL } from "./archivedLaneTone";
+import {
+  type ArchivedRead,
+  NOTHING_READ,
+  type Unread,
+  withPage,
+  without,
+} from "./archivedPages";
 import { ColumnCount } from "./KanbanBoardView";
 import { refusalReason } from "./KanbanCardDetail";
 
@@ -65,32 +71,27 @@ export function ArchivedLane({
   onRefused: (card: KanbanFreeCard, reason: string) => void;
   onChanged: () => void;
 }): ReactElement {
-  const [cards, setCards] = useState<KanbanFreeCard[]>([]);
-  const [next, setNext] = useState<string | null>(null);
-  const [total, setTotal] = useState<number | null>(null);
+  const [read, setRead] = useState<ArchivedRead>(NOTHING_READ);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Restores on their way, by card id: in a ref so two presses in one frame
   // see the first, and in state so the button says it is busy.
   const restoring = useRef(new Set<string>());
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
-  const held = total ?? count;
+  const { cards } = read;
+  const next = read.unread[0] ?? null;
+  const held = read.total ?? count;
 
   const load = useCallback(
-    async (cursor: string | null) => {
+    async (from: Unread | null) => {
       setLoading(true);
       setError(null);
       try {
-        const page = await client.kanbanArchived(cursor);
-        setCards((was) => {
-          const known = new Set(was.map((c) => c.id));
-          const fresh = page.cards.filter((c) => !known.has(c.id));
-          // The top read again: cards archived since come first, and the
-          // pages already read stay, so the place in the lane is kept.
-          return cursor === null ? [...fresh, ...was] : [...was, ...fresh];
-        });
-        setNext((was) => (cursor === null && was !== null ? was : page.next));
-        setTotal(page.total);
+        const page = await client.kanbanArchived(
+          from === null ? null : from.cursor,
+        );
+        // The pages already read stay, so the place in the lane is kept.
+        setRead((was) => withPage(was, from, page));
       } catch (err) {
         setError(message(err));
       } finally {
@@ -120,8 +121,7 @@ export function ArchivedLane({
     setPending(new Set(restoring.current));
     try {
       await client.kanbanCardRestore(card.id, card.version);
-      setCards((was) => was.filter((c) => c.id !== card.id));
-      setTotal((was) => (was === null ? was : Math.max(0, was - 1)));
+      setRead((was) => without(was, card.id));
       onRestored(card);
     } catch (err) {
       onRefused(card, sayRefusal(err, card));
@@ -130,12 +130,15 @@ export function ArchivedLane({
       try {
         const now = await client.kanbanCard(card.id);
         const fresh = now.free_card;
-        setCards((was) =>
+        setRead((was) =>
           fresh === null || fresh.archived !== true
-            ? was.filter((c) => c.id !== card.id)
-            : was.map((c) =>
-                c.id === card.id ? { ...c, version: fresh.version } : c,
-              ),
+            ? without(was, card.id)
+            : {
+                ...was,
+                cards: was.cards.map((c) =>
+                  c.id === card.id ? { ...c, version: fresh.version } : c,
+                ),
+              },
         );
       } catch {
         // Left as listed: the refusal already says what happened, and the

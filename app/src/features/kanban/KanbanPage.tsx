@@ -65,8 +65,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-// The extension tells this module from `archivedLane.ts` on a case-blind disk.
-import { ArchivedLane } from "./ArchivedLane.tsx";
+import { ArchivedLane } from "./ArchivedLane";
 import { BoardColumns } from "./BoardColumns";
 import { BoardFinder } from "./BoardFinder";
 import {
@@ -96,8 +95,7 @@ import {
 } from "./KanbanCardDetail";
 import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
-// The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
-import { UnsentMarkup } from "./markup/PhoneMarkup.tsx";
+import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
 import {
   countCommentsOnce,
@@ -1241,6 +1239,7 @@ export default function KanbanPage({
             columns={board.columns}
             archivedShown={board.archived_lane_shown === true}
             archivedCount={archivedCount}
+            off={writesOff === null ? null : WRITES_OFF_ID}
             open={columnsOpen}
             onOpenChange={setColumnsOpen}
             returnFocus={columnsReturn}

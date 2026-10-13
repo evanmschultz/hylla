@@ -187,6 +187,7 @@ export function BoardColumns({
   columns,
   archivedShown,
   archivedCount,
+  off = null,
   open,
   onOpenChange,
   returnFocus,
@@ -196,6 +197,12 @@ export function BoardColumns({
   columns: readonly KanbanColumn[];
   archivedShown: boolean;
   archivedCount: number;
+  /**
+   * The id of what says why changes are off, while they are. Showing the
+   * Archived lane is saved on the desktop, so with no way to reach it the
+   * box is off and points there.
+   */
+  off?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
@@ -325,7 +332,8 @@ export function BoardColumns({
                 <Checkbox
                   id={laneId}
                   checked={lane}
-                  disabled={busy}
+                  disabled={busy || off !== null}
+                  aria-describedby={off ?? undefined}
                   aria-label={`Show Archived (${archivedCount} card${archivedCount === 1 ? "" : "s"})`}
                   onCheckedChange={(on) =>
                     void send(async () => {

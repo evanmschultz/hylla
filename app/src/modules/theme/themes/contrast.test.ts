@@ -10,7 +10,7 @@ import { NEW_DOT } from "@/components/ui/new-dot";
 import {
   ARCHIVED_EMPTY_TEXT,
   ARCHIVED_LANE_FILL,
-} from "@/features/kanban/archivedLane";
+} from "@/features/kanban/archivedLaneTone";
 import { afterAll, describe, expect, it } from "vitest";
 import { newDotFill, readableAccent } from "../readableAccent";
 import type { ThemeColors } from "../types";

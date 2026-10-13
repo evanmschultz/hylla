@@ -21,7 +21,7 @@ import { AttachmentList } from "../Attachments";
 import { type Answer, desktop } from "../desktop.test-support";
 import { KanbanCardDetail } from "../KanbanCardDetail";
 import { useMarkupStore } from "./markupStore";
-import { UnsentMarkup } from "./PhoneMarkup.tsx";
+import { UnsentMarkup } from "./PhoneMarkupViews";
 import { answerPhoneMarkup, FakePhoneMarkup } from "./phoneMarkup.test-support";
 
 // The card, its sheet, the markup store and Hylla's own client run for real;

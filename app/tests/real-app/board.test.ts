@@ -511,12 +511,15 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
 
   /**
    * DL-546 item 5: a comment someone else writes notifies like a question: a
-   * bubble on the card and a row in the bell that says "Comment" first. Sent
-   * as an escalation, it also puts the card back on top of its column under
-   * "Newest first", while "Oldest first" keeps it where it was created.
+   * bubble on the card and a row in the bell that says "Comment" first. In
+   * the board's own order any activity tops the card (DL-616 item 1, DL-619
+   * item 2), a plain comment and an escalation alike; "Newest first" tops an
+   * escalated card, and "Oldest first" keeps it where it was created.
    */
   it("wears a bubble and a bell row for someone else's comment, and an escalation tops its column", async () => {
     await showBoard();
+    // The sort is kept on this device: start from the board's own order.
+    await pickSort("Your order");
     const make = (what: string) => {
       const key = `realapp-${what}-${stamp}`;
       const card = workWrite("hylla_card_create", {
@@ -606,7 +609,25 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         ? true
         : null,
     );
-    expect(await above(newer.cardId, older.cardId)).toBe(true);
+    // The comment is activity, so it topped the older card.
+    await wd.until(
+      "the commented card on top",
+      async () => ((await above(older.cardId, newer.cardId)) ? true : null),
+      30_000,
+    );
+
+    // Activity on the newer card tops it again, so the escalation below has
+    // somewhere to rise from.
+    workWrite("hylla_card_comment", {
+      card_key: newer.key,
+      author: ORCH,
+      body: "A note on the newer one.",
+    });
+    await wd.until(
+      "the newer card on top after its comment",
+      async () => ((await above(newer.cardId, older.cardId)) ? true : null),
+      30_000,
+    );
 
     workWrite("hylla_card_comment", {
       card_key: older.key,
@@ -624,6 +645,15 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
     await shot("board-26-escalated-on-top");
 
+    // Newest first goes by creation or the latest escalation: the escalation
+    // tops the older card there too.
+    await pickSort("Newest first");
+    await wd.until(
+      "the escalated card on top, newest first",
+      async () => ((await above(older.cardId, newer.cardId)) ? true : null),
+      30_000,
+    );
+
     // Oldest first goes by creation, which an escalation does not move.
     await pickSort("Oldest first");
     await wd.until(
@@ -639,8 +669,8 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       `document.querySelector('[data-board-card-id="${older.cardId}"]')?.scrollIntoView({ block: "center" });`,
     );
     await shot("board-27-escalated-oldest-first");
-    // The sort is kept on this device: put back the one the others expect.
-    await pickSort("Newest first");
+    // The sort is kept on this device: put back the board's own order.
+    await pickSort("Your order");
     await wd.until(
       "the escalated card on top again",
       async () => ((await above(older.cardId, newer.cardId)) ? true : null),

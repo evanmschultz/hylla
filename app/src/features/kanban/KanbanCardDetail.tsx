@@ -158,12 +158,11 @@ import {
   useDesktopMarkup,
 } from "./markup/DesktopMarkup";
 import { useMarkupStore } from "./markup/markupStore";
-// The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
 import {
   MarkupStatus,
   PhoneMarkupSheet,
   UnsentMarkup,
-} from "./markup/PhoneMarkup.tsx";
+} from "./markup/PhoneMarkupViews";
 import { canMarkUp } from "./markup/phoneMarkup";
 import {
   type Aliases,

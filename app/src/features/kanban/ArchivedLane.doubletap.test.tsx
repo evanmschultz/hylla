@@ -10,8 +10,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-// The extension tells this module from `archivedLane.ts` on a case-blind disk.
-import { ArchivedLane } from "./ArchivedLane.tsx";
+import { ArchivedLane } from "./ArchivedLane";
 import { desktop } from "./desktop.test-support";
 
 const ID = "hylla.work@main/card/old-1";
