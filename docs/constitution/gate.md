@@ -429,10 +429,11 @@ files tier (`real_app_files`) or the `.claude/tools` suites (`cargo xtask tool-s
 coverage runs only nightly.** A `compile_fail` seam lock, the size report and every RUNTIME FE contract remain
 invisible to it. **Never treat a green CI as evidence for any of them — the local `GATE_RESULT: PASS`
 is the only thing that covers them.**
-**HOSTED CI PROVISIONS NO PDFIUM, SO EVERY REAL-PDFIUM TEST SKIPS THERE AND NEXTEST COUNTS IT AS A
-PASS.** No workflow places the library (`release.yml` only says where it must go), and no pinned,
-checksummed Linux asset exists to place it from. Only the §2.1 recipe and a lane's env set
-`PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`, so only they run those tests or fail on them.
+**HOSTED CI REQUIRES PDFIUM WHERE THE WORKSPACE SUITE RUNS.** `ci.yml`'s `test` job and
+`coverage.yml` use `.github/actions/pdfium`: the release the code names, its Linux asset for the
+runner's architecture, pinned by URL and sha256 and checked before extraction. It exports
+`PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`, so a real-pdfium test there runs or fails, never
+skips. No other job sets them, so a real-pdfium test reached from any other job still skips green.
 **NOTHING ON THE PUSH PATH RUNS `doc-counts` OR `doc-foundation`.** Only `cargo xtask ci` runs them;
 the §2.1 recipe and hosted CI do not. They guard `HYLLA.md`, `SPEC.md`, the plan and
 `docs/constitution/crates.md` — after changing one, run `cargo xtask doc-counts` and

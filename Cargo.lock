@@ -2892,6 +2892,7 @@ dependencies = [
  "hylla-settings",
  "hylla-storage",
  "hylla-storage-sqlite",
+ "hylla-test-support",
  "hylla-workflow",
  "pretty_assertions",
  "rusqlite",

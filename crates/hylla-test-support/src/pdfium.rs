@@ -35,11 +35,17 @@ pub fn vendored_lib_dir() -> PathBuf {
 /// when [`PDFIUM_TEST_REQUIRED_VAR`] is set and no library is found.
 #[must_use]
 pub fn pdfium_lib_dir_or_skip(test: &str) -> Option<PathBuf> {
+    lib_dir_or_skip_with_fallback(test, &vendored_lib_dir())
+}
+
+/// [`pdfium_lib_dir_or_skip`] with the checkout's own copy at `vendored`, so a test can drive
+/// the real environment reads against a fallback it controls.
+fn lib_dir_or_skip_with_fallback(test: &str, vendored: &Path) -> Option<PathBuf> {
     decide(
         test,
         hylla_config::pdfium_test_env::pdfium_test_lib_dir(),
         hylla_config::pdfium_test_env::pdfium_test_required(),
-        &vendored_lib_dir(),
+        vendored,
     )
 }
 
@@ -132,5 +138,53 @@ mod tests {
     fn an_absent_library_fails_when_required() {
         let empty = tempfile::tempdir().expect("tempdir");
         decide("t", None, true, empty.path());
+    }
+
+    /// The finder's own environment reads, not `decide` alone: a wiring that dropped the
+    /// required flag would turn every provisioned tier green on a skip. The variables are set
+    /// on a child run of this test, never on this process.
+    #[test]
+    fn the_required_flag_read_from_the_environment_fails_an_absent_library() {
+        const CHILD: &str = "HYLLA_TEST_PDFIUM_FINDER_CHILD";
+        const NAME: &str =
+            "pdfium::tests::the_required_flag_read_from_the_environment_fails_an_absent_library";
+        const SKIPPED: &str = "child-finder-skipped";
+        if std::env::var_os(CHILD).is_some() {
+            let empty = tempfile::tempdir().expect("tempdir");
+            assert_eq!(lib_dir_or_skip_with_fallback("child", empty.path()), None);
+            println!("{SKIPPED}");
+            return;
+        }
+        let run = |required: bool| {
+            let mut cmd = std::process::Command::new(std::env::current_exe().expect("test binary"));
+            cmd.args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .env_remove(PDFIUM_TEST_LIB_DIR_VAR)
+                .env_remove(PDFIUM_TEST_REQUIRED_VAR);
+            if required {
+                cmd.env(PDFIUM_TEST_REQUIRED_VAR, "1");
+            }
+            let out = cmd.output().expect("child runs");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            (out.status.success(), said)
+        };
+
+        let (ok, said) = run(false);
+        assert!(ok, "unrequired, an absent library skips: {said}");
+        assert!(
+            said.contains(SKIPPED) && said.contains("SKIP child:"),
+            "the child must reach the finder and skip, not filter itself out: {said}"
+        );
+
+        let (ok, said) = run(true);
+        assert!(!ok, "required, an absent library must fail the run: {said}");
+        assert!(
+            said.contains("PDFIUM_TEST_REQUIRED is set") && !said.contains(SKIPPED),
+            "the failure must be the finder's own refusal: {said}"
+        );
     }
 }

@@ -9969,6 +9969,24 @@ while True:
         assert_eq!(paragraphs, lines);
     }
 
+    /// The declared type's rule is the one the pipeline cuts under. On a real
+    /// PDF page the two rules cut alike, so only this reaches the choice.
+    #[tokio::test]
+    async fn the_declared_types_splitter_reaches_the_pipeline() {
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let untyped = pipeline(storage.clone(), blobs.clone());
+        assert_eq!(untyped.splitter(), hylla_model::Splitter::Lines);
+        for splitter in [
+            hylla_model::Splitter::Paragraphs,
+            hylla_model::Splitter::Lines,
+        ] {
+            let typed = pipeline(storage.clone(), blobs.clone())
+                .with_artifact_type(paper_type(type_split(splitter, 40)));
+            assert_eq!(typed.splitter(), splitter);
+        }
+    }
+
     /// A type and an ingest that name two sizes refuse before the walk, and
     /// nothing is written; the same ingest at the type's size publishes.
     #[tokio::test]

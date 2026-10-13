@@ -242,6 +242,11 @@ jobs:
             - name: Language servers
               uses: ./.github/actions/language-servers
 
+            # BEFORE the entry point: it exports the library dir and requires
+            # it, so a real-pdfium test runs here or fails, never skips.
+            - name: pdfium
+              uses: ./.github/actions/pdfium
+
             # Build, run (foundation excluded), then the foundation known-red
             # ratchet, each its own banner in the log. The language servers are
             # a checked prerequisite of this entry point.
