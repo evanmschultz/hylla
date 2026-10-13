@@ -60,9 +60,8 @@ pub struct PhoneLinkMove {
     /// with the value left out.
     pub fields: Result<Vec<(String, Json)>, String>,
     /// The same fields as each shipped template declared them, one entry per
-    /// distinct value; empty for `bind`, whose value is always the person's
-    /// own. A file value equal to any of these is a template's, never the
-    /// person's choice.
+    /// distinct value. A file value equal to any of these is a template's,
+    /// never the person's choice.
     pub old_defaults: Vec<Vec<(String, Json)>>,
 }
 
@@ -89,8 +88,9 @@ enum Shape {
 /// them, and a value still equal to one was never the person's choice. It must
 /// not stop an import or overwrite the link in use.
 ///
-/// WHY `bind` is absent: an address turns the phone link on, so a declared
-/// `bind` is always compared as the person's own; refusing can only ask more.
+/// WHY `bind` is here: ten versions shipped `bind = "192.168.1.20:4960"`
+/// uncommented, an address on nobody's network, so that exact line was never
+/// the person's choice either. Any other address is, and is compared as theirs.
 const OLD_SHIPPED: &str = include_str!("retired_remote_terminal.json");
 
 /// [`OLD_SHIPPED`], parsed once: it is compiled in, so a second parse can only
@@ -107,7 +107,7 @@ fn old_shipped() -> Result<&'static BTreeMap<String, Vec<Toml>>, ConfigError> {
         })?;
     if let Some(stray) = parsed
         .keys()
-        .find(|key| !REMOTE_TERMINAL.iter().any(|(name, ..)| name == key) || *key == "bind")
+        .find(|key| !REMOTE_TERMINAL.iter().any(|(name, ..)| name == key))
     {
         return Err(ConfigError::ShippedTable {
             name: "retired_remote_terminal.json",
@@ -571,17 +571,13 @@ mod tests {
     }
 
     /// The table of old shipped values parses, names only keys the phone link
-    /// row holds, never `bind`, and gives every other key at least one value;
-    /// each of its values, written into a file, comes back as one of that
-    /// key's old defaults, in the row's shape.
+    /// row holds, and gives every key at least one value; each of its values,
+    /// written into a file, comes back as one of that key's old defaults, in
+    /// the row's shape. The shipped `bind` is one; another address is not.
     #[test]
     fn every_old_shipped_value_is_an_old_default_of_its_key() {
         let old = old_shipped().expect("the compiled-in table parses");
-        let names: Vec<&str> = REMOTE_TERMINAL
-            .iter()
-            .map(|(n, ..)| *n)
-            .filter(|n| *n != "bind")
-            .collect();
+        let names: Vec<&str> = REMOTE_TERMINAL.iter().map(|(n, ..)| *n).collect();
         let mut keys: Vec<&str> = old.keys().map(String::as_str).collect();
         keys.sort_unstable();
         let mut want = names.clone();
@@ -608,8 +604,15 @@ mod tests {
                 assert_eq!(m.old_defaults.len(), values.len(), "{name}");
             }
         }
-        let bind = place("[remote_terminal]\nbind = \"192.168.1.20:4960\"\n");
-        assert_eq!(bind.phone_link[0].old_defaults, Vec::<Vec<_>>::new());
+        let shipped = vec![
+            ("/enabled".to_owned(), json!(true)),
+            ("/listen".to_owned(), json!("192.168.1.20:4960")),
+        ];
+        assert_eq!(old["bind"], [Toml::String("192.168.1.20:4960".into())]);
+        let other = place("[remote_terminal]\nbind = \"192.168.1.21:4960\"\n");
+        let m = &other.phone_link[0];
+        assert_eq!(m.old_defaults, vec![shipped]);
+        assert!(!m.old_defaults.contains(m.fields.as_ref().expect("fits")));
     }
 
     /// A value no phone link field can hold is named by why, never by what

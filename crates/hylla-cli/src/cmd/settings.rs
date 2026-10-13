@@ -20,8 +20,8 @@ use hylla_settings::{
     BOARD_SESSIONS_KEY, BoardAliases, BoardRecipients, BoardSessions, CorruptAsset,
     DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LagomAsset,
     LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX, PHONE_LINK_KEY,
-    PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference, model_setting_key,
-    provider_setting_key, shipped_attachment_limits, shipped_board_aliases,
+    PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference, VIEW_AND_TYPE,
+    model_setting_key, provider_setting_key, shipped_attachment_limits, shipped_board_aliases,
     shipped_board_recipients, shipped_board_sessions, shipped_lsp_session_bounds,
     shipped_lsp_session_pool,
 };
@@ -174,6 +174,10 @@ pub enum SettingsReport {
         /// nothing will read it.
         #[serde(skip_serializing_if = "Option::is_none")]
         removed_phone_link_file: Option<String>,
+        /// A phone link file beside the old one that is not exactly what an
+        /// earlier refused run wrote, kept because it may be the person's.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kept_phone_link_file: Option<String>,
     },
     /// `set phone_link`: the row as stored, and what changed, one line per
     /// group of fields, so a success is short.
@@ -266,11 +270,26 @@ impl SettingsReport {
                 already_in_phone_link,
                 old_default_not_carried,
                 removed_phone_link_file,
+                kept_phone_link_file,
             } => {
-                let mut out = if rows.is_empty() {
-                    format!("{file} holds no settings to move; nothing was written.")
-                } else {
-                    format!("Moved into settings.db from {file}:")
+                let nothing = "Nothing was written to settings.db.";
+                let mut out = match (
+                    rows.is_empty(),
+                    already_in_phone_link.is_empty(),
+                    old_default_not_carried.is_empty(),
+                ) {
+                    (false, ..) => format!("Moved into settings.db from {file}:"),
+                    (true, true, true) => format!("{file} holds no settings. {nothing}"),
+                    (true, false, true) => {
+                        format!("Every phone link value in {file} is already in Hylla. {nothing}")
+                    }
+                    (true, true, false) => {
+                        format!("Every phone link value in {file} was an old default. {nothing}")
+                    }
+                    (true, false, false) => format!(
+                        "Every phone link value in {file} is already in Hylla or was an old \
+                         default. {nothing}"
+                    ),
                 };
                 for row in rows {
                     for key in &row.keys {
@@ -300,6 +319,12 @@ impl SettingsReport {
                 if let Some(removed) = removed_phone_link_file {
                     out.push_str(&format!(
                         "\nDeleted {removed}, which an earlier refused run wrote."
+                    ));
+                }
+                if let Some(kept) = kept_phone_link_file {
+                    out.push_str(&format!(
+                        "\nKept {kept}.\
+                         \nIt is not exactly what Hylla wrote, so it may be yours. Nothing reads it."
                     ));
                 }
                 out
@@ -1144,14 +1169,8 @@ fn phone_link_changes(
         (true, None) => "on".to_owned(),
         (false, _) => "off".to_owned(),
     };
-    let commands = |link: &PhoneLink| {
-        let set: BTreeSet<&String> = link.commands.iter().collect();
-        match set.len() {
-            0 => "only the always-allowed view and type commands".to_owned(),
-            1 => "1 command beyond view and type".to_owned(),
-            n => format!("{n} commands beyond view and type"),
-        }
-    };
+    let commands =
+        |link: &PhoneLink| import::commands_allowed(link.commands.iter().map(String::as_str), None);
     let was = |now: String, then: Option<String>| match then {
         Some(then) => format!("{now} (was {then})"),
         None => now,
@@ -1163,7 +1182,14 @@ fn phone_link_changes(
             was(state(after), before.map(state))
         ));
     }
-    let names = |link: &PhoneLink| link.commands.iter().cloned().collect::<BTreeSet<_>>();
+    // What the phone may run: one of those it always may is no change.
+    let names = |link: &PhoneLink| {
+        link.commands
+            .iter()
+            .filter(|name| !VIEW_AND_TYPE.contains(&name.as_str()))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    };
     if before.is_none_or(|b| names(b) != names(after)) {
         lines.push(format!(
             "commands: {}",
@@ -1325,7 +1351,8 @@ mod tests {
         let mut after = shipped.clone();
         after.enabled = true;
         after.listen = Some("100.64.0.1:4960".into());
-        after.commands = vec!["fs_read_file".into(), "pty_open".into()];
+        // One the phone may always run is not counted.
+        after.commands = vec!["fs_read_file".into(), "pty_open".into(), "pty_write".into()];
         after.tuning.typing_hold_ms = 500;
         let human = |changed: Vec<String>| {
             SettingsReport::SetPhoneLink {
@@ -1343,12 +1370,27 @@ mod tests {
                  commands: 2 commands beyond view and type (was {})\n  \
                  tuning: typing_hold_ms {} to 500",
                 if shipped.commands.is_empty() {
-                    "only the always-allowed view and type commands".to_owned()
+                    "only the view and type commands".to_owned()
                 } else {
                     format!("{} commands beyond view and type", shipped.commands.len())
                 },
                 shipped.tuning.typing_hold_ms
             )
+        );
+        let mut only_always = after.clone();
+        only_always.commands = VIEW_AND_TYPE.iter().map(|n| (*n).to_owned()).collect();
+        assert_eq!(
+            phone_link_changes(Some(&after), &only_always).expect("compare"),
+            ["commands: only the view and type commands (was 2 commands beyond view and type)"]
+        );
+        assert_eq!(
+            phone_link_changes(Some(&shipped), &only_always)
+                .expect("compare")
+                .iter()
+                .filter(|line| line.starts_with("commands"))
+                .count(),
+            usize::from(!shipped.commands.is_empty()),
+            "allowing only what is always allowed is no change from an empty list"
         );
         assert_eq!(
             human(phone_link_changes(Some(&after), &after).expect("compare")),
@@ -1368,6 +1410,75 @@ mod tests {
         assert!(
             none.iter()
                 .all(|line| !line.contains('{') && line.len() < 80)
+        );
+    }
+
+    /// An import's first line never contradicts the lists below it: one that
+    /// moved no row but listed phone link keys says why nothing was written.
+    #[test]
+    fn an_imports_first_line_agrees_with_the_lists_after_it() {
+        let report = |rows: Vec<import::ImportedRow>, already: &[&str], old: &[&str]| {
+            SettingsReport::Imported {
+                file: "/d/desktop-settings.toml".into(),
+                renamed_to: "/d/desktop-settings.toml.imported".into(),
+                rows,
+                already_in_phone_link: already.iter().map(|k| (*k).to_owned()).collect(),
+                old_default_not_carried: old.iter().map(|k| (*k).to_owned()).collect(),
+                removed_phone_link_file: None,
+                kept_phone_link_file: None,
+            }
+            .human()
+        };
+        let first = |text: String| text.lines().next().expect("a line").to_owned();
+        let (a, o) = (
+            &["remote_terminal.origins"][..],
+            &["remote_terminal.bind"][..],
+        );
+        let every = "Every phone link value in /d/desktop-settings.toml";
+        let nothing = "Nothing was written to settings.db.";
+        assert_eq!(
+            first(report(vec![], a, o)),
+            format!("{every} is already in Hylla or was an old default. {nothing}")
+        );
+        assert_eq!(
+            first(report(vec![], a, &[])),
+            format!("{every} is already in Hylla. {nothing}")
+        );
+        assert_eq!(
+            first(report(vec![], &[], o)),
+            format!("{every} was an old default. {nothing}")
+        );
+        assert_eq!(
+            first(report(vec![], &[], &[])),
+            format!("/d/desktop-settings.toml holds no settings. {nothing}")
+        );
+        let row = import::ImportedRow {
+            row: "explorer".into(),
+            keys: vec!["explorer.protected_paths".into()],
+            stored: json!({}),
+        };
+        assert_eq!(
+            first(report(vec![row], a, o)),
+            "Moved into settings.db from /d/desktop-settings.toml:"
+        );
+    }
+
+    /// The last shipped template's command list counts only what it allows
+    /// beyond view and type: 116 names, 7 of them always allowed.
+    #[test]
+    fn the_last_shipped_command_list_counts_109_beyond_view_and_type() {
+        let table: std::collections::BTreeMap<String, Vec<Json>> = serde_json::from_str(
+            include_str!("../../../hylla-config/src/retired_remote_terminal.json"),
+        )
+        .expect("the table");
+        let last = table["commands"].last().expect("a list").clone();
+        assert_eq!(last.as_array().expect("names").len(), 116);
+        let mut link = hylla_settings::shipped_phone_link().expect("the seed parses");
+        link.commands = serde_json::from_value(last).expect("names");
+        let lines = phone_link_changes(None, &link).expect("compare");
+        assert!(
+            lines.contains(&"commands: 109 commands beyond view and type".to_owned()),
+            "{lines:?}"
         );
     }
 }

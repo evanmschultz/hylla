@@ -51,10 +51,12 @@ What it does:
      Any other that differs stops the import. It names both values, writes
      the phone link the file's values make to desktop-settings.phone_link.json,
      and gives the short command that keeps it.
-     A desktop-settings.phone_link.json you changed is kept, never overwritten.
+     A desktop-settings.phone_link.json you changed is kept, never overwritten,
+     and the command still names it.
   2. Writes every value into settings.db, all at once.
   3. Renames the file to desktop-settings.toml.imported. It is never deleted.
-  4. Deletes the desktop-settings.phone_link.json an earlier run wrote.
+  4. Deletes the desktop-settings.phone_link.json an earlier run wrote, only
+     if it is exactly what Hylla wrote. Any other is kept, and named.
 
 Run it again and it says the file was already imported.";
 
@@ -87,18 +89,19 @@ pub struct ImportRefused {
     pub file: String,
     /// Every key that stops the import.
     pub offenders: Vec<ImportOffender>,
-    /// A file beside the old one holding the whole `phone_link` row with every
-    /// differing `[remote_terminal]` value the file holds put in, the rest of
-    /// the row kept; `None` when none differs, or when the row would refuse
-    /// them.
+    /// A file beside the old one holding a whole `phone_link` row: the one
+    /// this run wrote, with every differing `[remote_terminal]` value the file
+    /// holds put in and the rest of the row kept, or one already there that
+    /// [`Self::phone_link_file_kept`] names. `None` when no value differs, or
+    /// when the row would refuse them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone_link_file: Option<String>,
     /// The short command that stores [`Self::phone_link_file`] as the row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone_link_command: Option<String>,
-    /// A file already at the place [`Self::phone_link_file`] would go that
-    /// differs from what this run would write. It is kept, never overwritten:
-    /// the person may have edited it.
+    /// [`Self::phone_link_file`] when it was already there and differs from
+    /// what this run would write. It is kept, never overwritten: the person
+    /// may have edited it, so it may not hold the old file's values.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone_link_file_kept: Option<String>,
 }
@@ -113,7 +116,26 @@ impl std::fmt::Display for ImportRefused {
         for offender in &self.offenders {
             write!(f, "\n\n{}\n  {}", offender.keys.join("\n"), offender.reason)?;
         }
-        if let (Some(file), Some(command)) = (&self.phone_link_file, &self.phone_link_command) {
+        let (Some(file), Some(command)) = (&self.phone_link_file, &self.phone_link_command) else {
+            return Ok(());
+        };
+        if self.phone_link_file_kept.is_some() {
+            let toml = Utf8Path::new(&self.file)
+                .file_name()
+                .unwrap_or("the old file");
+            write!(
+                f,
+                "\n\nTo keep the file's phone link values instead:\
+                 \n  1. Check this phone link file. It was already there, so it was kept,\
+                 \n     not overwritten. It may not match the values in {toml}:\
+                 \n     {file}\
+                 \n  2. Run this:\
+                 \n     {command}\
+                 \n  3. Run this import again.\
+                 \nTo get a new phone link file made from {toml}, delete that one and run\
+                 \nthis again."
+            )
+        } else {
             write!(
                 f,
                 "\n\nTo keep the file's phone link values instead:\
@@ -122,18 +144,8 @@ impl std::fmt::Display for ImportRefused {
                  \n  2. Run this:\
                  \n     {command}\
                  \n  3. Run this import again."
-            )?;
+            )
         }
-        if let Some(kept) = &self.phone_link_file_kept {
-            write!(
-                f,
-                "\n\nThis file was already there and differs from what this run would write:\
-                 \n  {kept}\
-                 \nIt was kept, not overwritten.\
-                 \nTo get a new one, delete it and run this again."
-            )?;
-        }
-        Ok(())
     }
 }
 
@@ -218,27 +230,24 @@ pub(super) async fn run(env: &common::HostEnv, file: &Utf8Path) -> anyhow::Resul
     drop(stored);
     offenders.extend(phone_link.offenders);
     if !offenders.is_empty() {
-        let (mut phone_link_file, mut phone_link_command, mut phone_link_file_kept) =
-            (None, None, None);
-        if let Some(row) = &phone_link.proposal {
-            let text = format!("{}\n", serde_json::to_string_pretty(row)?);
-            if write_proposal(&proposal, &text)? {
-                phone_link_file = Some(proposal.to_string());
-                phone_link_command = Some(format!(
-                    "HYLLA_DATA_DIR={} hylla settings set {PHONE_LINK_KEY} --file {}",
-                    hylla_settings::sh_quote(root.as_str()),
-                    hylla_settings::sh_quote(proposal.as_str())
-                ));
-            } else {
-                phone_link_file_kept = Some(proposal.to_string());
-            }
-        }
+        let command = || {
+            format!(
+                "HYLLA_DATA_DIR={} hylla settings set {PHONE_LINK_KEY} --file {}",
+                hylla_settings::sh_quote(root.as_str()),
+                hylla_settings::sh_quote(proposal.as_str())
+            )
+        };
+        let offered = phone_link
+            .proposal
+            .map(|written| (written, proposal.to_string()));
         return Err(ImportRefused {
             file: file.to_string(),
             offenders,
-            phone_link_file,
-            phone_link_command,
-            phone_link_file_kept,
+            phone_link_command: offered.as_ref().map(|_| command()),
+            phone_link_file_kept: offered
+                .as_ref()
+                .and_then(|(written, path)| (!written).then(|| path.clone())),
+            phone_link_file: offered.map(|(_, path)| path),
         }
         .into());
     }
@@ -259,14 +268,15 @@ pub(super) async fn run(env: &common::HostEnv, file: &Utf8Path) -> anyhow::Resul
              Rename or delete it by hand"
         )
     })?;
-    let removed_phone_link_file = remove_proposal(&proposal)?.then(|| proposal.to_string());
+    let left = remove_proposal(&proposal, phone_link.would_write.as_deref())?;
     Ok(SettingsReport::Imported {
         file: file.to_string(),
         renamed_to: imported.to_string(),
         rows: rows.into_iter().map(|(_, row)| row).collect(),
         already_in_phone_link: phone_link.already,
         old_default_not_carried: phone_link.old_default,
-        removed_phone_link_file,
+        removed_phone_link_file: (left == Left::Removed).then(|| proposal.to_string()),
+        kept_phone_link_file: (left == Left::Kept).then(|| proposal.to_string()),
     })
 }
 
@@ -294,14 +304,26 @@ fn write_proposal(path: &Utf8Path, text: &str) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// What became of the phone link file once an import went through.
+#[derive(Debug, PartialEq, Eq)]
+enum Left {
+    /// There was none.
+    Absent,
+    /// It held exactly what Hylla wrote, and was deleted.
+    Removed,
+    /// It held anything else, and was kept.
+    Kept,
+}
+
 /// Once an import went through, deletes the phone link file an earlier refused
-/// run left, since nothing will read it again. Only one that still reads as a
-/// whole `phone_link` row: any other file there is not Hylla's to delete.
-/// Returns whether one was deleted.
-fn remove_proposal(path: &Utf8Path) -> anyhow::Result<bool> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+/// run left, since nothing will read it again: only when its bytes are exactly
+/// `wrote`, what a run writes for the link now in use, which is what the last
+/// refused run wrote once its command was run. Any other bytes may be the
+/// person's edit, so the file is kept.
+fn remove_proposal(path: &Utf8Path, wrote: Option<&str>) -> anyhow::Result<Left> {
+    let there = match std::fs::read(path) {
+        Ok(there) => there,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Left::Absent),
         Err(e) => {
             return Err(anyhow::Error::new(e).context(format!(
                 "every value is now in settings.db, but {path}, left by an earlier refused run, \
@@ -309,8 +331,8 @@ fn remove_proposal(path: &Utf8Path) -> anyhow::Result<bool> {
             )));
         }
     };
-    if serde_json::from_str::<PhoneLink>(&text).is_err() {
-        return Ok(false);
+    if wrote.is_none_or(|wrote| wrote.as_bytes() != there) {
+        return Ok(Left::Kept);
     }
     std::fs::remove_file(path).with_context(|| {
         format!(
@@ -318,7 +340,7 @@ fn remove_proposal(path: &Utf8Path) -> anyhow::Result<bool> {
              could not be deleted. Delete it by hand"
         )
     })?;
-    Ok(true)
+    Ok(Left::Removed)
 }
 
 /// What comparing the file's `[remote_terminal]` keys with `phone_link` found.
@@ -331,17 +353,21 @@ struct PhoneLinkCheck {
     old_default: Vec<String>,
     /// Keys that stop the import.
     offenders: Vec<ImportOffender>,
-    /// The whole row with every differing value the file holds put in, when
-    /// one differs and the row takes them all.
-    proposal: Option<Json>,
+    /// When a value differs and the row takes them all: whether the row
+    /// keeping the file's values was written to the proposal file (`true`),
+    /// or a different file already there was kept (`false`).
+    proposal: Option<bool>,
+    /// The bytes a run writes to the proposal file for this row, every
+    /// differing value put in; `None` when the row would refuse them.
+    would_write: Option<String>,
 }
 
 /// Compares each `[remote_terminal]` value with the phone link the next launch
 /// runs with. The import never writes `phone_link`: that row is the pairing in
 /// use. A value still equal to any shipped template's is no choice and is
 /// passed over; any other that differs stops the import, naming both values,
-/// and the row that keeps the file's is offered as `proposal` (to be written
-/// to `proposal_file`, which the reasons point at for a long list).
+/// and the row that keeps the file's is written to `proposal_file`, which the
+/// reasons point at for a long list, unless a different file is already there.
 fn check_phone_link(
     moves: &[PhoneLinkMove],
     now: Option<&PhoneLink>,
@@ -397,9 +423,6 @@ fn check_phone_link(
         }
         differing.push((key, fields, changed));
     }
-    if differing.is_empty() {
-        return Ok(check);
-    }
     let refused = serde_json::from_value::<PhoneLink>(kept.clone())
         .map_err(|e| e.to_string())
         .and_then(|link| {
@@ -410,12 +433,22 @@ fn check_phone_link(
                     .join("; ")
             })
         });
+    if refused.is_ok() {
+        check.would_write = Some(format!("{}\n", serde_json::to_string_pretty(&kept)?));
+    }
+    if differing.is_empty() {
+        return Ok(check);
+    }
+    if let Some(text) = &check.would_write {
+        check.proposal = Some(write_proposal(proposal_file, text)?);
+    }
     // By name only: both sit in one folder, and the refusal names its path.
+    // The proposal file holds the whole list only when this run wrote it.
     let full_list = format!(
         "full list in {}",
-        match &refused {
-            Ok(()) => proposal_file.file_name(),
-            Err(_) => toml_file.file_name(),
+        match check.proposal {
+            Some(true) => proposal_file.file_name(),
+            _ => toml_file.file_name(),
         }
         .unwrap_or("the file")
     );
@@ -442,14 +475,24 @@ fn check_phone_link(
             });
         } else {
             for (pointer, file) in changed {
-                let held = held_at(pointer)
-                    .map_or_else(|| "nothing".to_owned(), |h| show(pointer, h, &held_list));
+                match held_at(pointer) {
+                    Some(held) if pointer == COMMANDS_FIELD => lines.push(format!(
+                        "{PHONE_LINK_KEY} allows {}.",
+                        show(pointer, held, &held_list)
+                    )),
+                    held => lines.push(format!(
+                        "{PHONE_LINK_KEY} {} holds {}.",
+                        field_name(pointer),
+                        held.map_or_else(|| "nothing".to_owned(), |h| show(pointer, h, &held_list))
+                    )),
+                }
+                let says = if pointer == COMMANDS_FIELD {
+                    "allows"
+                } else {
+                    "says"
+                };
                 lines.push(format!(
-                    "{PHONE_LINK_KEY} {} holds {held}.",
-                    field_name(pointer)
-                ));
-                lines.push(format!(
-                    "The file says {}.",
+                    "The file {says} {}.",
                     show(pointer, file, &full_list)
                 ));
             }
@@ -473,7 +516,6 @@ fn check_phone_link(
             reason: lines.join("\n  "),
         });
     }
-    check.proposal = refused.is_ok().then_some(kept);
     Ok(check)
 }
 
@@ -498,9 +540,9 @@ fn show(pointer: &str, value: &Json, full_list: &str) -> String {
     let text = value.to_string();
     match value {
         Json::Null => "nothing".to_owned(),
-        // The phone may always view and type, whatever the list holds.
-        Json::Array(items) if items.is_empty() && pointer == COMMANDS_FIELD => {
-            "only the always-allowed view and type commands".to_owned()
+        // Both the row and the file's names shape hold only strings here.
+        Json::Array(items) if pointer == COMMANDS_FIELD => {
+            commands_allowed(items.iter().filter_map(Json::as_str), Some(full_list))
         }
         Json::Array(items) if items.is_empty() => "an empty list".to_owned(),
         Json::Array(items) if text.len() > LINE_ROOM => {
@@ -519,6 +561,35 @@ fn show(pointer: &str, value: &Json, full_list: &str) -> String {
             )
         }
         _ => text,
+    }
+}
+
+/// What a command list lets the phone do, completing "phone_link allows …":
+/// counted beyond [`VIEW_AND_TYPE`], which the phone may always run whatever
+/// the list holds, so naming one of those adds nothing. With `full_list`, a
+/// long list also shows its first few and where the rest is.
+pub(super) fn commands_allowed<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    full_list: Option<&str>,
+) -> String {
+    let mut beyond: Vec<&str> = Vec::new();
+    for name in names {
+        if !VIEW_AND_TYPE.contains(&name) && !beyond.contains(&name) {
+            beyond.push(name);
+        }
+    }
+    let count = match beyond.len() {
+        0 => return "only the view and type commands".to_owned(),
+        1 => "1 command beyond view and type".to_owned(),
+        n => format!("{n} commands beyond view and type"),
+    };
+    match full_list {
+        None => count,
+        Some(_) if beyond.len() <= LIST_SHOWN => format!("{count}: {}", beyond.join(", ")),
+        Some(full_list) => format!(
+            "{count}: {}, … ({full_list})",
+            beyond[..LIST_SHOWN].join(", ")
+        ),
     }
 }
 
@@ -657,10 +728,10 @@ mod tests {
 
     #[test]
     fn a_long_list_is_shown_as_its_count_and_first_few() {
-        let long: Vec<String> = (0..40).map(|n| format!("command_{n}")).collect();
+        let long: Vec<String> = (0..40).map(|n| format!("origin_{n}")).collect();
         assert_eq!(
-            show(COMMANDS_FIELD, &json!(long), "full list in /d/x.json"),
-            "40 entries: command_0, command_1, command_2, … (full list in /d/x.json)"
+            show("/tuning/origins", &json!(long), "full list in /d/x.json"),
+            "40 entries: origin_0, origin_1, origin_2, … (full list in /d/x.json)"
         );
         assert_eq!(show("/tuning/x", &json!([64, 256]), "-"), "[64,256]");
         assert_eq!(show("/tuning/x", &json!(400), "-"), "400");
@@ -673,9 +744,39 @@ mod tests {
         assert_eq!(show(LISTEN_FIELD, &Json::Null, "-"), "nothing");
         assert_eq!(
             show(COMMANDS_FIELD, &json!([]), "-"),
-            "only the always-allowed view and type commands"
+            "only the view and type commands"
         );
         assert_eq!(show("/tuning/origins", &json!([]), "-"), "an empty list");
+    }
+
+    /// A command list is counted beyond what the phone may always run, so a
+    /// list naming only those allows only those, and a repeat counts once.
+    #[test]
+    fn a_command_list_counts_only_the_commands_beyond_view_and_type() {
+        let always = VIEW_AND_TYPE[0];
+        assert_eq!(
+            show(COMMANDS_FIELD, &json!(VIEW_AND_TYPE), "-"),
+            "only the view and type commands"
+        );
+        assert_eq!(
+            show(
+                COMMANDS_FIELD,
+                &json!([always, "git_push", "git_push"]),
+                "-"
+            ),
+            "1 command beyond view and type: git_push"
+        );
+        let mut long: Vec<String> = VIEW_AND_TYPE.iter().map(|n| (*n).to_owned()).collect();
+        long.extend((0..40).map(|n| format!("command_{n}")));
+        assert_eq!(
+            show(COMMANDS_FIELD, &json!(long), "full list in x.json"),
+            "40 commands beyond view and type: command_0, command_1, command_2, … \
+             (full list in x.json)"
+        );
+        assert_eq!(
+            commands_allowed(long.iter().map(String::as_str), None),
+            "40 commands beyond view and type"
+        );
     }
 
     #[test]
