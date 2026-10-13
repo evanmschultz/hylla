@@ -9,14 +9,15 @@ use std::future::Future;
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
-use crate::db::{Row, Value};
+use crate::db::{Row, TransactionBehavior, Value};
 #[cfg(test)]
 use crate::retry::{
     LOCK_RETRY_MAX_ATTEMPTS as SETTING_CREATE_LOCK_MAX_ATTEMPTS,
     is_retryable_lock as is_retryable_setting_create_lock,
 };
 use crate::retry::{
-    count_returned_with_lock_retry, execute_with_lock_retry, query_first_row_with_lock_retry,
+    begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry,
+    execute_with_lock_retry, query_first_row_with_lock_retry,
 };
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -107,6 +108,35 @@ impl SettingsDb {
         Ok(())
     }
 
+    /// Upserts every `(key, value)` in `rows` in ONE `IMMEDIATE` transaction,
+    /// each stamped `updated_at = now()`: every row lands, or none does.
+    ///
+    /// # Errors
+    /// JSON serialization, timestamp formatting, contention past the budget,
+    /// or driver failures; on any of them nothing is stored.
+    pub async fn setting_set_all(&self, rows: &[(String, Json)]) -> Result<(), SettingsError> {
+        let now = util::now_rfc3339()?;
+        let rows = rows
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), serde_json::to_string(value)?)))
+            .collect::<Result<Vec<_>, SettingsError>>()?;
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                for (key, value) in rows {
+                    // A refusal drops the transaction open, which rolls it back.
+                    tx.execute(
+                        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                        [Value::Text(key), Value::Text(value), Value::Text(now.clone())],
+                    )
+                    .seal()?;
+                }
+                commit_with_lock_retry(tx)
+            })
+            .await
+    }
+
     /// Fetches one setting; a miss is `Ok(None)` (not an error — settings are
     /// optional, callers layer defaults elsewhere).
     ///
@@ -169,6 +199,48 @@ impl SettingsDb {
             row_to_setting,
         )
         .await
+    }
+
+    /// Every declaring row — `models.*`, `providers.*` and each registered
+    /// component — projected into the one cascade layer every host stacks over
+    /// the shipped definitions.
+    ///
+    /// Drained, so no declaration is left out of the stack.
+    ///
+    /// # Errors
+    /// The listing's failures, or [`SettingsError::UnreadableDeclaration`]
+    /// naming the first row that does not read as its declaration.
+    pub async fn declared_layer(&self) -> Result<hylla_config::Layer, SettingsError> {
+        let rows = self.setting_list(None).await?;
+        hylla_config::settings_row_layer(rows.items.into_iter().map(|e| (e.key, e.value))).map_err(
+            |source| SettingsError::UnreadableDeclaration {
+                source: Box::new(source),
+            },
+        )
+    }
+
+    /// [`Self::declared_layer`] with every `models.*` and `providers.*` row
+    /// that does not read left out and handed back by name, for a host that
+    /// starts whatever its embedding declarations' state.
+    ///
+    /// # Errors
+    /// As [`Self::declared_layer`], less an unreadable model or provider row.
+    pub async fn declared_layer_leaving_out_unreadable(
+        &self,
+    ) -> Result<
+        (
+            hylla_config::Layer,
+            Vec<hylla_config::UnreadableDeclaration>,
+        ),
+        SettingsError,
+    > {
+        let rows = self.setting_list(None).await?;
+        hylla_config::settings_row_layer_leaving_out_unreadable(
+            rows.items.into_iter().map(|e| (e.key, e.value)),
+        )
+        .map_err(|source| SettingsError::UnreadableDeclaration {
+            source: Box::new(source),
+        })
     }
 
     /// Every setting whose key starts with `prefix`, ordered by key and drained.
@@ -608,6 +680,57 @@ mod tests {
         let got2 = db.setting_get("ui").await.expect("get").expect("some");
         assert_eq!(got2.value, v2);
         assert_eq!(db.setting_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// Stored rows reach a cascade naming their row, and a row that does not
+    /// read as its declaration refuses the whole layer by name.
+    #[tokio::test]
+    async fn declared_layer_projects_stored_rows_and_refuses_a_broken_one() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set("weights", &json!({"ucb_c": 2.0}))
+            .await
+            .expect("set");
+        db.setting_set("board.recipients", &json!({"default": ["x"]}))
+            .await
+            .expect("set");
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(db.declared_layer().await.expect("layer"));
+        let got = cascade.resolve::<f64>("weights.ucb_c").expect("declared");
+        assert_eq!(
+            (got.value, got.provenance),
+            (2.0, hylla_config::Provenance::Settings("weights".into()))
+        );
+
+        db.setting_set("storage", &json!({"db_pth": "/x"}))
+            .await
+            .expect("set");
+        let err = db.declared_layer().await.unwrap_err();
+        assert!(
+            matches!(&err, SettingsError::UnreadableDeclaration { source }
+                if matches!(source.as_ref(), hylla_config::ConfigError::InvalidSettingsRow { key, .. } if key == "storage")),
+            "{err:?}"
+        );
+    }
+
+    /// Every row lands, a stored one replaced, and each reads back as written.
+    #[tokio::test]
+    async fn set_all_writes_every_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set("weights", &json!({"ucb_c": 1.0}))
+            .await
+            .expect("set");
+        let rows = vec![
+            ("weights".to_owned(), json!({"ucb_c": 2.0})),
+            ("ingest.split".to_owned(), json!({"max_chars": 7})),
+        ];
+        db.setting_set_all(&rows).await.expect("set all");
+        for (key, value) in rows {
+            assert_eq!(
+                db.setting_get(&key).await.expect("get").map(|e| e.value),
+                Some(value),
+                "{key}"
+            );
+        }
     }
 
     #[tokio::test]

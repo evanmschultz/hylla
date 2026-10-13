@@ -6,13 +6,13 @@
 //!
 //! Without this family the stored layer is writable only by an embedding host,
 //! which makes the taxonomy compiled for every actual user — the shape §1
-//! forbids. The `hylla.toml` layer needs file access and a restart; a row here
-//! is honoured by the running process on its next resolution.
+//! forbids. A row here is honoured by the running process on its next
+//! resolution.
 //!
 //! The listing is the STORED layer alone, never the resolved union: an operator
 //! editing an override has to be able to see which kinds carry one, and a
-//! listing that folded in the shipped and file layers could not tell an override
-//! from a default.
+//! listing that folded in the shipped layer could not tell an override from a
+//! default.
 
 use hylla_config::{NodeType, RequiredPrompt};
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(listed.node_types[0].raw, RAW);
 
         assert_eq!(
-            Taxonomy::resolve(None, Some(&db))
+            Taxonomy::resolve(Some(&db))
                 .await
                 .expect("every layer reads")
                 .required_coordinate_for_kind(RAW, "summarize")
@@ -302,7 +302,7 @@ mod tests {
             .expect("the tool deletes");
         assert!(removed.deleted);
         assert_eq!(
-            Taxonomy::resolve(None, Some(&db))
+            Taxonomy::resolve(Some(&db))
                 .await
                 .expect("every layer reads")
                 .required_coordinate_for_kind(RAW, "summarize")

@@ -1,15 +1,16 @@
-//! Individual config layers: built-in defaults, a TOML file, and
+//! Individual config layers: shipped definitions, `settings.db` rows, and
 //! `HYLLA_`-prefixed environment variables.
 //!
-//! `hylla-config` is the SOLE reader of `std::env` and config files in the
-//! whole workspace — every other crate that wants a config value goes
-//! through the [`crate::Cascade`] built from these layers, never
-//! `std::env::var`/`std::fs::read` directly.
+//! `hylla-config` is the SOLE reader of `std::env` in the whole workspace —
+//! every other crate that wants a config value goes through the
+//! [`crate::Cascade`] built from these layers, never `std::env::var` directly.
+//! No layer reads a settings file a user edits: a setting a user changes is a
+//! row, so every host sees the same declaration.
 
 use std::collections::BTreeMap;
 use std::env;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use toml::Value;
 
 use crate::ConfigError;
@@ -66,39 +67,6 @@ impl Layer {
             Provenance::Default,
             Utf8PathBuf::from("<built-in defaults>"),
         )
-    }
-
-    /// Load a layer from a TOML file on disk.
-    ///
-    /// A missing/unreadable file or malformed TOML is a loud, typed error
-    /// — never a silently-empty layer, because a typo'd path must not be
-    /// indistinguishable from "no overrides configured".
-    pub fn from_file(path: &Utf8Path) -> Result<Self, ConfigError> {
-        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
-            path: path.to_owned(),
-            source,
-        })?;
-        Self::from_toml_str(&text, Provenance::File(path.to_owned()), path.to_owned())
-    }
-
-    /// [`Layer::from_file`] for a file whose ABSENCE is a legitimate state:
-    /// `Ok(None)` only when nothing exists at `path`.
-    ///
-    /// Every other failure — unreadable, a directory, malformed TOML — stays
-    /// the same loud typed error, so a broken declaration never reads as "no
-    /// declaration".
-    pub fn from_optional_file(path: &Utf8Path) -> Result<Option<Self>, ConfigError> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => {
-                Self::from_toml_str(&text, Provenance::File(path.to_owned()), path.to_owned())
-                    .map(Some)
-            }
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(ConfigError::ReadFile {
-                path: path.to_owned(),
-                source,
-            }),
-        }
     }
 
     fn from_toml_str(
@@ -164,6 +132,11 @@ impl Layer {
         Layer { entries }
     }
 
+    /// Folds `other`'s entries in; on a shared key `other` wins.
+    pub(crate) fn extend(&mut self, other: Layer) {
+        self.entries.extend(other.entries);
+    }
+
     /// Every dotted key this layer declares, in order.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
@@ -197,6 +170,33 @@ impl Layer {
                     &name,
                     leaf,
                     Provenance::Settings(row_key.clone()),
+                );
+            }
+        }
+        Layer { entries }
+    }
+
+    /// Build a layer from `settings.db` rows already projected onto their dotted
+    /// keys as typed values, each leaf naming its row as
+    /// [`Provenance::Settings`].
+    ///
+    /// Typed values rather than env spellings, because a row's JSON already
+    /// carries each value's type: a list survives, and a string that looks like
+    /// a number stays a string.
+    pub fn from_row_values<Rows, Values>(rows: Rows) -> Self
+    where
+        Rows: IntoIterator<Item = (String, Values)>,
+        Values: IntoIterator<Item = (String, Value)>,
+    {
+        let mut entries = BTreeMap::new();
+        for (row_key, values) in rows {
+            for (dotted, value) in values {
+                entries.insert(
+                    dotted,
+                    Entry {
+                        value,
+                        provenance: Provenance::Settings(row_key.clone()),
+                    },
                 );
             }
         }
@@ -342,57 +342,24 @@ mod tests {
         assert!(matches!(err, ConfigError::ParseToml { .. }));
     }
 
+    /// A row's typed values land verbatim, each naming its row.
     #[test]
-    fn from_file_reads_real_tempfile() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[storage]\nbackend = \"file-layer\"\n").unwrap();
-
-        let layer = Layer::from_file(&path).expect("real file parses");
+    fn from_row_values_keeps_types_and_names_the_row() {
+        let layer = Layer::from_row_values([(
+            "weights".to_owned(),
+            vec![
+                ("weights.ucb_c".to_owned(), Value::Float(2.0)),
+                ("weights.label".to_owned(), Value::String("123".into())),
+            ],
+        )]);
+        assert_eq!(layer.entries["weights.ucb_c"].value, Value::Float(2.0));
         assert_eq!(
-            layer.entries["storage.backend"].value,
-            Value::String("file-layer".into())
+            layer.entries["weights.label"].value,
+            Value::String("123".into())
         );
         assert_eq!(
-            layer.entries["storage.backend"].provenance,
-            Provenance::File(path)
-        );
-    }
-
-    #[test]
-    fn from_file_missing_path_is_a_loud_typed_error() {
-        let path = Utf8PathBuf::from("/nonexistent/hylla-config-test/does-not-exist.toml");
-        let err = Layer::from_file(&path).unwrap_err();
-        assert!(matches!(err, ConfigError::ReadFile { .. }));
-    }
-
-    #[test]
-    fn from_optional_file_is_none_only_when_nothing_exists_at_the_path() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let absent = root.join("absent.toml");
-        let present = root.join("present.toml");
-        let malformed = root.join("malformed.toml");
-        std::fs::write(&present, "[storage]\nbackend = \"optional\"\n").unwrap();
-        std::fs::write(&malformed, "not = [valid").unwrap();
-
-        let read = Layer::from_optional_file(&present)
-            .expect("a real file parses")
-            .expect("a real file is a layer");
-        assert_eq!(
-            (
-                Layer::from_optional_file(&absent).map(|l| l.is_none()).ok(),
-                read.entries["storage.backend"].provenance.clone(),
-                matches!(
-                    Layer::from_optional_file(&malformed),
-                    Err(ConfigError::ParseToml { .. })
-                ),
-                matches!(
-                    Layer::from_optional_file(&root),
-                    Err(ConfigError::ReadFile { .. })
-                ),
-            ),
-            (Some(true), Provenance::File(present), true, true),
+            layer.entries["weights.ucb_c"].provenance,
+            Provenance::Settings("weights".into())
         );
     }
 

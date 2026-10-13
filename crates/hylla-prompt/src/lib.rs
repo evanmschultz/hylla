@@ -42,7 +42,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use camino::Utf8Path;
 use hylla_config::{ConfigError, NodeType};
 use hylla_ingest::{ArtifactTypeCover, IngestPlan, KindSource, PlanGate, PlanRefusal};
 use hylla_settings::{
@@ -285,6 +284,9 @@ pub enum ProfileResolveError {
     /// The node-type taxonomy itself could not be read.
     #[error("the prompt node-type taxonomy could not be read: {0}")]
     Taxonomy(#[from] ConfigError),
+    /// A stored node-type row, one layer of the taxonomy, could not be read.
+    #[error("the prompt node-type taxonomy could not be read from settings.db: {0}")]
+    StoredTaxonomy(SettingsError),
     /// Reading a template row failed.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -322,7 +324,11 @@ impl ProfileResolveError {
             | Self::UndeclaredArtifactType { .. }
             | Self::TypeDeclaresNoSplit { .. }
             | Self::PromptSetWrongType { .. } => true,
-            Self::Taxonomy(_) | Self::Settings(_) | Self::Group(_) | Self::Shipped(_) => false,
+            Self::Taxonomy(_)
+            | Self::StoredTaxonomy(_)
+            | Self::Settings(_)
+            | Self::Group(_)
+            | Self::Shipped(_) => false,
         }
     }
 }
@@ -417,23 +423,36 @@ pub struct Taxonomy {
 }
 
 /// The taxonomy's restart-scoped layers, read ONCE per process: the shipped
-/// declaration, the config file and the environment.
+/// declaration and the environment.
 ///
-/// A serve resolves a taxonomy once per NODE. Reading the file there cost a
-/// blocking `read_to_string` plus a TOML parse per node for an edit no running
-/// process can see — `hylla.toml` needs a restart, while a STORED row is
-/// honoured on the next resolution. Holding this and re-reading only the stored
-/// rows keeps the documented layering and takes the file off the hot path.
+/// A serve resolves a taxonomy once per NODE, and neither layer can change
+/// while it runs, while a STORED row is honoured on the next resolution.
+/// Holding this and re-reading only the stored rows keeps the layering and the
+/// parse off the hot path.
 #[derive(Debug, Clone)]
 pub struct TaxonomyDeclaration(hylla_config::DeclaredTaxonomy);
 
 impl TaxonomyDeclaration {
-    /// Reads the shipped declaration, `config_path` and the environment.
+    /// Reads the shipped declaration and the environment.
     ///
     /// # Errors
     /// [`ProfileResolveError::Taxonomy`] when a layer does not read.
-    pub fn resolve(config_path: Option<&Utf8Path>) -> Result<Self, ProfileResolveError> {
-        Ok(Self(hylla_config::DeclaredTaxonomy::resolve(config_path)?))
+    pub fn resolve() -> Result<Self, ProfileResolveError> {
+        Ok(Self(hylla_config::DeclaredTaxonomy::resolve()?))
+    }
+}
+
+/// Every stored node-type row; none without a settings.db. A row that does not
+/// read is a taxonomy fault, named as one, never a generic store error.
+async fn stored_node_types(
+    settings: Option<&SettingsDb>,
+) -> Result<BTreeMap<String, hylla_config::NodeType>, ProfileResolveError> {
+    match settings {
+        Some(db) => db
+            .prompt_node_types()
+            .await
+            .map_err(ProfileResolveError::StoredTaxonomy),
+        None => Ok(BTreeMap::new()),
     }
 }
 
@@ -441,48 +460,39 @@ impl Taxonomy {
     /// The union of an already-read declaration with the stored layer, read NOW.
     ///
     /// # Errors
-    /// [`ProfileResolveError::Settings`] when the stored rows do not read;
+    /// [`ProfileResolveError::StoredTaxonomy`] when the stored rows do not read;
     /// [`ProfileResolveError::Taxonomy`] when a kind does not layer.
     pub async fn over(
         declaration: &TaxonomyDeclaration,
         settings: Option<&SettingsDb>,
     ) -> Result<Self, ProfileResolveError> {
-        let stored = match settings {
-            Some(db) => db.prompt_node_types().await?,
-            None => BTreeMap::new(),
-        };
+        let stored = stored_node_types(settings).await?;
         Ok(Self {
             union: declaration.0.union(&stored)?,
         })
     }
 
-    /// Reads the shipped defaults, `config_path`'s declaration and every stored
-    /// row into one resolved taxonomy.
+    /// Reads the shipped defaults, the environment and every stored row into
+    /// one resolved taxonomy.
     ///
     /// # Errors
     /// [`ProfileResolveError::Taxonomy`] when a layer does not read;
-    /// [`ProfileResolveError::Settings`] when the stored rows do not.
-    pub async fn resolve(
-        config_path: Option<&Utf8Path>,
-        settings: Option<&SettingsDb>,
-    ) -> Result<Self, ProfileResolveError> {
-        let stored = match settings {
-            Some(db) => db.prompt_node_types().await?,
-            None => BTreeMap::new(),
-        };
+    /// [`ProfileResolveError::StoredTaxonomy`] when the stored rows do not.
+    pub async fn resolve(settings: Option<&SettingsDb>) -> Result<Self, ProfileResolveError> {
+        let stored = stored_node_types(settings).await?;
         Ok(Self {
-            union: hylla_config::resolve_prompt_taxonomy(config_path, &stored)?,
+            union: hylla_config::resolve_prompt_taxonomy(&stored)?,
         })
     }
 
-    /// The shipped declaration alone — for a caller with neither a config path
-    /// nor a settings.db, which is every test that is not about layering.
+    /// The shipped declaration alone — for a caller with no settings.db, which
+    /// is every test that is not about layering.
     ///
     /// # Errors
     /// As [`Self::resolve`].
     pub fn shipped() -> Result<Self, ProfileResolveError> {
         Ok(Self {
-            union: hylla_config::resolve_prompt_taxonomy(None, &BTreeMap::new())?,
+            union: hylla_config::resolve_prompt_taxonomy(&BTreeMap::new())?,
         })
     }
 
@@ -1051,6 +1061,10 @@ mod tests {
                 false,
             ),
             (
+                ProfileResolveError::StoredTaxonomy(SettingsError::CorruptRow("torn".into())),
+                false,
+            ),
+            (
                 ProfileResolveError::Settings(SettingsError::CorruptRow("torn".into())),
                 false,
             ),
@@ -1088,6 +1102,7 @@ mod tests {
             ProfileResolveError::PromptSetWrongType { .. } => 11,
             ProfileResolveError::Shipped(_) => 12,
             ProfileResolveError::TypeDeclaresNoSplit { .. } => 13,
+            ProfileResolveError::StoredTaxonomy(_) => 14,
         }
     }
 
@@ -1097,7 +1112,7 @@ mod tests {
         let covered: BTreeSet<usize> = cases.iter().map(|(e, _)| variant_index(e)).collect();
         assert_eq!(
             covered,
-            (0..14).collect::<BTreeSet<_>>(),
+            (0..15).collect::<BTreeSet<_>>(),
             "the table must hold exactly one row per variant"
         );
         for (err, refusal) in &cases {
@@ -1164,7 +1179,7 @@ mod tests {
                 }
             })
             .collect();
-        let read = |path: &Utf8Path| -> std::io::Result<Vec<u8>> {
+        let read = |path: &camino::Utf8Path| -> std::io::Result<Vec<u8>> {
             files
                 .iter()
                 .find(|(p, _)| *p == path.as_str())
@@ -1646,23 +1661,27 @@ mod tests {
 
     const SUMMARIZE: &str = "summarize";
 
-    /// THE §1 ROUTE: a `hylla.toml` redeclaration reaches the taxonomy and
-    /// CHANGES what the kind resolves to. Control is the same taxonomy built
-    /// with no file, which must keep the shipped coordinate — without it a
+    /// THE §1 ROUTE: a stored redeclaration reaches the taxonomy and CHANGES
+    /// what the kind resolves to. Control is the same taxonomy built with no
+    /// settings.db, which must keep the shipped coordinate — without it a
     /// declaration that did nothing would look identical to one that worked.
     #[tokio::test]
-    async fn a_toml_declaration_overrides_the_shipped_kind_and_the_shipped_one_is_the_control() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml"))
-            .expect("utf8 config path");
-        std::fs::write(
-            &path,
-            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"operator-fn\", \
-             required = [{ action = \"summarize\", key = \"operator.function\" }] }]\n",
+    async fn a_stored_declaration_overrides_the_shipped_kind_and_the_shipped_one_is_the_control() {
+        let db = settings().await;
+        db.prompt_node_type_upsert(
+            OVERRIDDEN_RAW,
+            &hylla_config::NodeType {
+                semantic: "operator-fn".to_owned(),
+                required: vec![hylla_config::RequiredPrompt {
+                    action: SUMMARIZE.to_owned(),
+                    key: "operator.function".to_owned(),
+                }],
+            },
         )
-        .expect("write declaration");
+        .await
+        .expect("store the declaration");
 
-        let declared = Taxonomy::resolve(Some(path.as_path()), None)
+        let declared = Taxonomy::resolve(Some(&db))
             .await
             .expect("the declaration reads");
 
@@ -1671,11 +1690,19 @@ mod tests {
                 .required_coordinate_for_kind(OVERRIDDEN_RAW, SUMMARIZE)
                 .expect("resolves"),
             Some(("operator.function".to_owned(), SUMMARIZE.to_owned())),
-            "the TOML declaration did not reach the taxonomy"
+            "the stored declaration did not reach the taxonomy"
+        );
+        assert_eq!(
+            Taxonomy::resolve(None)
+                .await
+                .expect("the shipped taxonomy reads")
+                .required_coordinate_for_kind(OVERRIDDEN_RAW, SUMMARIZE)
+                .expect("resolves"),
+            Some(shipped_coordinate())
         );
         assert_ne!(shipped_coordinate().0, "operator.function");
 
-        // Whole-table precedence would leave the file's ONE kind as the entire
+        // Whole-table precedence would leave the row's ONE kind as the entire
         // taxonomy, so every other coordinate must survive it.
         let coordinates = declared.required_coordinates();
         assert!(
@@ -1701,21 +1728,12 @@ mod tests {
         }
     }
 
-    /// THE STORED ROUTE: a settings.db row shadows both the file and the
-    /// shipped defaults, so a running process honours an edit with no restart
-    /// and no file access. Accept-versus-control on the same key in one run.
+    /// THE STORED ROUTE: a settings.db row a running process already holds a
+    /// declaration for is honoured on the next resolution, with no restart.
     #[tokio::test]
-    async fn a_stored_row_overrides_the_shipped_kind_and_wins_over_a_toml_declaration() {
+    async fn a_stored_row_written_after_the_declaration_is_read_wins_at_once() {
         let db = settings().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml"))
-            .expect("utf8 config path");
-        std::fs::write(
-            &path,
-            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"file-fn\", \
-             required = [{ action = \"summarize\", key = \"file.function\" }] }]\n",
-        )
-        .expect("write declaration");
+        let declaration = TaxonomyDeclaration::resolve().expect("the declaration reads");
         db.prompt_node_type_upsert(
             OVERRIDDEN_RAW,
             &hylla_config::NodeType {
@@ -1729,7 +1747,7 @@ mod tests {
         .await
         .expect("store the declaration");
 
-        let taxonomy = Taxonomy::resolve(Some(path.as_path()), Some(&db))
+        let taxonomy = Taxonomy::over(&declaration, Some(&db))
             .await
             .expect("every layer reads");
 
@@ -1738,7 +1756,7 @@ mod tests {
                 .required_coordinate_for_kind(OVERRIDDEN_RAW, SUMMARIZE)
                 .expect("resolves"),
             Some(("stored.function".to_owned(), SUMMARIZE.to_owned())),
-            "the stored row did not win over the file layer"
+            "the stored row did not win over the declaration read before it"
         );
         assert!(
             taxonomy
@@ -1774,7 +1792,7 @@ mod tests {
         .await
         .expect("store the declaration");
 
-        let taxonomy = Taxonomy::resolve(None, Some(&db))
+        let taxonomy = Taxonomy::resolve(Some(&db))
             .await
             .expect("every layer reads");
 

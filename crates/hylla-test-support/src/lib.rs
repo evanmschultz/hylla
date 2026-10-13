@@ -27,7 +27,7 @@ pub mod pdf;
 pub mod pdfium;
 
 pub use contract::storage_contract_suite;
-pub use fixtures::{embed_content_declaration, embed_content_rows};
+pub use fixtures::embed_content_rows;
 pub use floor::vouching_the_stub;
 
 /// Build `scripted_enrichment_agent` and return its path.

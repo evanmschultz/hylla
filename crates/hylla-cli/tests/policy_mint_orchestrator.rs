@@ -19,6 +19,8 @@ use hylla_model::{
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 const ARTIFACT: &str = "github.com/hylla-io/orchestrator-policy-fixture";
 const BRANCH: &str = "main";
 const FOREIGN_BRANCH: &str = "feature-x";
@@ -137,18 +139,12 @@ impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("hylla.sqlite3");
-        std::fs::write(
-            dir.path().join("hylla.toml"),
-            format!(
-                "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n{}",
-                dir.path().join("state").to_str().expect("utf8"),
-                db.to_str().expect("utf8"),
-                // A declared embedding route, so `serve` starts with nothing off; nothing here
-                // embeds.
-                hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-            ),
-        )
-        .expect("write config");
+        // A declared embedding route, so `serve` starts with nothing off; nothing here embeds.
+        settings_rows::declare_serve(
+            &dir.path().join("state"),
+            db.to_str().expect("utf8"),
+            settings_rows::UNREACHABLE_EMBED_BASE_URL,
+        );
 
         let storage = hylla_storage_sqlite::SqliteStorage::open_local(&db)
             .await
@@ -205,8 +201,8 @@ impl Fixture {
         Self { dir }
     }
 
-    fn config(&self) -> PathBuf {
-        self.dir.path().join("hylla.toml")
+    fn data_dir(&self) -> PathBuf {
+        self.dir.path().join("state")
     }
 
     fn mint(&self, session: &str) -> std::process::Output {
@@ -216,8 +212,7 @@ impl Fixture {
     fn mint_with(&self, mint: &Mint<'_>) -> std::process::Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
         command
-            .arg("--config")
-            .arg(self.config())
+            .env("HYLLA_DATA_DIR", self.data_dir())
             .args(["policy", "mint", "--ceiling"])
             .arg(&mint.ceiling)
             .args([
@@ -261,8 +256,7 @@ impl Fixture {
             *presence = json!("drop");
         }
         let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .arg("--config")
-            .arg(self.config())
+            .env("HYLLA_DATA_DIR", self.data_dir())
             .args(["settings", "set", &format!("lagom.policy.{NAME}")])
             .arg(document.to_string())
             .output()
@@ -386,26 +380,16 @@ async fn mint_pins_every_kept_read_to_one_branch_and_drops_writes() {
 /// The probed server runs in the session's own workspace, never in the dir the mint was typed
 /// in. The probe kills its server, so nothing the server writes on exit can show this; what
 /// shows it is a path the server opens relative to its working dir. Here that is the corpus:
-/// the config names it relatively, the mint resolves it against its own dir (the seeded one),
-/// and the probed server opening it creates a fresh file wherever it was started.
+/// the `storage` row names it relatively, the mint resolves it against its own dir (the seeded
+/// one), and the probed server opening it creates a fresh file wherever it was started.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mint_probes_its_server_in_the_session_workspace() {
     const SESSION: &str = "orch-probe-cwd";
     let fixture = Fixture::new().await;
-    let config = fixture.dir.path().join("hylla-relative-corpus.toml");
-    std::fs::write(
-        &config,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \"hylla.sqlite3\"\n{}",
-            fixture.dir.path().join("state").to_str().expect("utf8"),
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    settings_rows::declare_corpus(&fixture.data_dir(), "hylla.sqlite3");
 
     let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .arg("--config")
-        .arg(&config)
+        .env("HYLLA_DATA_DIR", fixture.data_dir())
         .args(["policy", "mint", "--ceiling", CEILING])
         .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
         .args(["--version-pin", "@LATEST", "--serve", "unbound"])
@@ -565,7 +549,10 @@ async fn an_upstream_env_value_is_never_written() {
     let entry = entry_of(&out);
     assert_eq!(
         entry["env"],
-        json!({ NAME: format!("${{{NAME}}}") }),
+        json!({
+            NAME: format!("${{{NAME}}}"),
+            "HYLLA_DATA_DIR": fixture.data_dir().to_str().expect("utf8"),
+        }),
         "{entry}"
     );
     assert!(
@@ -604,8 +591,16 @@ impl Proxied {
             .map(|a| a.as_str().expect("string arg"))
             .collect();
         let no_path = tempfile::tempdir().expect("an empty PATH dir");
+        // The entry's environment, as the harness reading it would apply it.
+        let declared: Vec<(&str, &str)> = entry["env"]
+            .as_object()
+            .expect("the entry names the root its session serves")
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str().expect("string value")))
+            .collect();
         let mut child = Command::new(entry["command"].as_str().expect("command"))
             .args(args)
+            .envs(declared)
             .env("PATH", no_path.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

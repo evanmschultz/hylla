@@ -34,7 +34,6 @@ pub mod terminal;
 pub mod trust;
 pub mod workflow;
 
-use camino::Utf8PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::report::Report;
@@ -47,14 +46,16 @@ use crate::report::Report;
     about = "Hylla: a deterministic graph-context provider"
 )]
 pub struct Cli {
-    /// Emit machine-readable JSON on stdout instead of a human-readable
-    /// summary line. Has no effect on `serve` (see [`serve`]'s module doc).
+    /// Prints JSON on stdout instead of a short summary. Not for hylla serve.
+    // The doc line is the help every command prints, so it stays plain and
+    // short; `serve` speaks MCP on stdout and has no summary to replace.
     #[arg(long, global = true)]
     pub json: bool,
-    /// Path to a `hylla.toml` config file. Omit to use built-in defaults
-    /// (optionally overridden by `HYLLA_`-prefixed environment variables).
-    #[arg(long, global = true)]
-    pub config: Option<Utf8PathBuf>,
+    /// Kept only so a script still passing a settings file is refused by name
+    /// rather than by a bare unknown-argument error: settings are
+    /// `settings.db` rows, and no command reads a file.
+    #[arg(long, global = true, hide = true, value_name = "FILE")]
+    pub config: Option<std::ffi::OsString>,
     /// The subcommand to run.
     #[command(subcommand)]
     pub command: Commands,
@@ -142,76 +143,102 @@ pub enum WorkflowAction {
     Run(workflow::WorkflowArgs),
 }
 
-/// Dispatches `cli.command`, resolving config relative to `cli.config`.
+/// A settings file passed on the command line. Refused before anything is
+/// read or written: honouring it would make a file a second source of
+/// settings, and ignoring it would leave the operator believing it applied.
+#[derive(Debug)]
+pub struct SettingsFileRefused;
+
+impl std::fmt::Display for SettingsFileRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "`--config` is not read: every setting is a settings.db row. \
+             See them with `hylla settings list` and change one with \
+             `hylla settings set <row> '<json>'`; the data folder is named by HYLLA_DATA_DIR",
+        )
+    }
+}
+
+impl std::error::Error for SettingsFileRefused {}
+
+/// Dispatches `cli.command` against this process's environment.
 ///
 /// Returns `Ok(None)` for `serve` (stdout protocol purity — see module doc)
 /// and `Ok(Some(report))` for every other subcommand, which `main.rs` then
 /// prints via [`Report::print`].
+///
+/// # Errors
+/// [`SettingsFileRefused`] for a `--config`, before any command runs.
 pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
+    run_in(cli, &common::HostEnv::from_process()).await
+}
+
+/// [`run`] against `env` instead of this process's environment, so an in-process caller names
+/// its data root without mutating process-global state.
+///
+/// # Errors
+/// [`SettingsFileRefused`] for a `--config`, before any command runs.
+pub async fn run_in(cli: Cli, env: &common::HostEnv) -> anyhow::Result<Option<Report>> {
+    if cli.config.is_some() {
+        return Err(SettingsFileRefused.into());
+    }
     let json = cli.json;
-    let config_path = cli.config.as_deref();
     match cli.command {
         Commands::Serve(args) => {
-            serve::run(config_path, &args).await?;
+            serve::run(env, &args).await?;
             Ok(None)
         }
         Commands::Ingest { action } => match action {
             ingest::IngestAction::Repo(args) => Ok(Some(Report::Ingest(Box::new(
-                ingest::run(config_path, args).await?,
+                ingest::run(env, args).await?,
             )))),
-            ingest::IngestAction::Retractions(args) => Ok(Some(Report::Retraction(
-                retraction::run(config_path, args).await?,
-            ))),
+            ingest::IngestAction::Retractions(args) => {
+                Ok(Some(Report::Retraction(retraction::run(env, args).await?)))
+            }
             // Prints its own typed line (like `skill install`) — see
             // [`ingest::abandon`].
             ingest::IngestAction::Abandon(args) => {
-                ingest::abandon(config_path, args, json).await?;
+                ingest::abandon(env, args, json).await?;
                 Ok(None)
             }
         },
         Commands::Skill(cmd) => match cmd.action {
-            skill::SkillAction::Run(args) => {
-                Ok(Some(Report::Skill(skill::run(config_path, args).await?)))
-            }
+            skill::SkillAction::Run(args) => Ok(Some(Report::Skill(skill::run(env, args).await?))),
             // `install` prints its own typed report (like `serve` returns None) — the shared
             // `Report` seam's enum is out of this unit's file scope; see `SkillInstallReport`.
             skill::SkillAction::Install(args) => {
-                skill::install(config_path, args, json).await?;
+                skill::install(env, args, json).await?;
                 Ok(None)
             }
         },
-        Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
-        Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),
-        Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(config_path, args).await?))),
-        Commands::Routes(args) => Ok(Some(Report::Routes(routes::run(config_path, args).await?))),
-        Commands::Search(args) => Ok(Some(Report::Search(search::run(config_path, args).await?))),
-        Commands::Board(args) => Ok(Some(Report::Board(board::run(config_path, args).await?))),
-        Commands::Terminal(args) => Ok(Some(Report::Terminal(
-            terminal::run(config_path, args).await?,
-        ))),
-        Commands::Settings(args) => Ok(Some(Report::Settings(
-            settings::run(config_path, args).await?,
-        ))),
+        Commands::Config { action } => Ok(Some(Report::Config(config::run(env, action).await?))),
+        Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(env, args).await?))),
+        Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(env, args).await?))),
+        Commands::Routes(args) => Ok(Some(Report::Routes(routes::run(env, args).await?))),
+        Commands::Search(args) => Ok(Some(Report::Search(search::run(env, args).await?))),
+        Commands::Board(args) => Ok(Some(Report::Board(board::run(env, args).await?))),
+        Commands::Terminal(args) => Ok(Some(Report::Terminal(terminal::run(env, args).await?))),
+        Commands::Settings(args) => Ok(Some(Report::Settings(settings::run(env, args).await?))),
         Commands::Workflow { action } => match action {
             // The handler drives the run and returns what it did; the report
             // carries the resolved identity plus the run id and disposition, and
             // never the `definition` body or the secret-class `--capability`.
-            WorkflowAction::Run(args) => Ok(Some(Report::Workflow(
-                workflow::run(config_path, args).await?,
-            ))),
+            WorkflowAction::Run(args) => {
+                Ok(Some(Report::Workflow(workflow::run(env, args).await?)))
+            }
         },
         Commands::Capability { action } => match action {
             // The token is DROPPED here: `capability::run` already printed it,
             // and a `Report` is JSON-serialized, which is the leak.
             CapabilityAction::Mint(args) => {
-                capability::run(config_path, args).await?;
+                capability::run(env, args).await?;
                 Ok(None)
             }
         },
         // Prints its own entry: stdout must hold that JSON alone to be redirectable.
         Commands::Policy { action } => match action {
             PolicyAction::Mint(args) => {
-                policy::run(config_path, args).await?;
+                policy::run(env, args).await?;
                 Ok(None)
             }
         },
@@ -627,6 +654,32 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["hylla", "terminal", "close", "seven"]).is_err());
+    }
+
+    /// A settings file is refused by a typed error naming where settings live,
+    /// before any command runs — wherever the flag sits on the line.
+    #[tokio::test]
+    async fn a_config_file_is_refused_naming_settings_db() {
+        for argv in [
+            &["hylla", "--config", "/c.toml", "config", "show"][..],
+            &["hylla", "config", "show", "--config=/c.toml"][..],
+            &["hylla", "serve", "--config", "/c.toml"][..],
+        ] {
+            let cli =
+                Cli::try_parse_from(argv).expect("the flag still parses, so it can be refused");
+            let err = run(cli).await.expect_err("a settings file is refused");
+            let refused = err
+                .downcast_ref::<SettingsFileRefused>()
+                .unwrap_or_else(|| panic!("{argv:?}: not the typed refusal: {err:#}"));
+            assert!(refused.to_string().contains("settings.db"), "{refused}");
+        }
+    }
+
+    /// The flag is not advertised: no help text invites a settings file.
+    #[test]
+    fn the_config_flag_is_not_advertised() {
+        let help = Cli::command().render_long_help().to_string();
+        assert!(!help.contains("--config"), "{help}");
     }
 
     #[test]

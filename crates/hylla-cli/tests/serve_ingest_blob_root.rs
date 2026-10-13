@@ -4,7 +4,8 @@
 //! wired. A call naming no `blob_root` must store under the data dir `serve` resolved and never
 //! under the dir `serve` was started from; a call naming one must store there and nowhere else.
 //!
-//! pdfium comes from the shared test finder (`hylla_test_support::pdfium`).
+//! pdfium comes from the shared test finder (`hylla_test_support::pdfium`), declared to `serve`
+//! through the `doc` row.
 //!
 //! Hosted CI provisions no pdfium, so there both tests SKIP, and they are the only guard of
 //! `serve`'s blob-root wiring: no other test sees where a served ingest stores its blobs.
@@ -16,12 +17,11 @@ use std::process::{Command, Stdio};
 use hylla_test_support::pdfium::pdfium_lib_dir_or_skip;
 use serde_json::{Value, json};
 
-/// The product's own key for the library, handed to `serve`.
-const LIB_KEY: &str = "HYLLA_DOC__PDFIUM_LIB_PATH";
+mod settings_rows;
 
 struct Setup {
     root: tempfile::TempDir,
-    config: PathBuf,
+    data_dir: PathBuf,
     repo: PathBuf,
     /// The dir `serve` is started in. Nothing may land here.
     cwd: tempfile::TempDir,
@@ -30,7 +30,7 @@ struct Setup {
 impl Setup {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("tempdir");
-        let config = root.path().join("hylla.toml");
+        let data_dir = root.path().join("state");
         let repo = root.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         std::fs::write(
@@ -42,18 +42,10 @@ impl Setup {
         let embed = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
             hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
         );
-        std::fs::write(
-            &config,
-            format!(
-                "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-                root.path().join("state").to_str().expect("utf8"),
-                hylla_test_support::embed_content_declaration(&format!("{embed}/v1")),
-            ),
-        )
-        .expect("write config");
+        settings_rows::declare_serve(&data_dir, ":memory:", &format!("{embed}/v1"));
         Self {
             root,
-            config,
+            data_dir,
             repo,
             cwd: tempfile::tempdir().expect("cwd tempdir"),
         }
@@ -77,10 +69,15 @@ impl Setup {
         if let Some(root) = blob_root {
             arguments["blob_root"] = json!(root.to_str().expect("utf8"));
         }
+        settings_rows::settings_set(
+            &self.data_dir,
+            "doc",
+            &json!({ "pdfium_lib_path": pdfium.to_str().expect("utf8") }).to_string(),
+        );
         let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .args(["--config", self.config.to_str().expect("utf8"), "serve"])
+            .env("HYLLA_DATA_DIR", &self.data_dir)
+            .arg("serve")
             .current_dir(self.cwd.path())
-            .env(LIB_KEY, pdfium)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

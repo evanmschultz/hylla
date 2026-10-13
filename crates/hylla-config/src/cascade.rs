@@ -1,7 +1,6 @@
-//! The layered cascade: merges default / file / env layers with
+//! The layered cascade: merges shipped / settings-row / env layers with
 //! most-specific-wins precedence and fail-loud missing-key resolution.
 
-use camino::Utf8Path;
 use toml::Value;
 
 use crate::ConfigError;
@@ -29,16 +28,12 @@ impl Cascade {
         Self { layers: Vec::new() }
     }
 
-    /// Convenience constructor for the standard three-layer stack:
-    /// built-in defaults < an optional TOML file < the process
-    /// environment. This is the shape every Hylla binary should use —
-    /// hand-assemble a `Cascade` only for tests or unusual embeddings.
-    pub fn standard(default_toml: &str, file_path: Option<&Utf8Path>) -> Result<Self, ConfigError> {
+    /// The bootstrap stack, built-in defaults < the process environment: what
+    /// a host reads before it can open `settings.db`, which cannot hold the
+    /// path to itself.
+    pub fn standard(default_toml: &str) -> Result<Self, ConfigError> {
         let mut cascade = Self::new();
         cascade.push(Layer::defaults(default_toml)?);
-        if let Some(path) = file_path {
-            cascade.push(Layer::from_file(path)?);
-        }
         cascade.push(Layer::from_env());
         Ok(cascade)
     }
@@ -155,18 +150,20 @@ mod tests {
     }
 
     #[test]
-    fn file_layer_overrides_default_but_loses_to_env() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[storage]\nbackend = \"file-backend\"\n").unwrap();
-
+    fn row_layer_overrides_default_but_loses_to_env() {
         let mut cascade = Cascade::new();
         cascade.push(default_layer());
-        cascade.push(Layer::from_file(&path).unwrap());
+        cascade.push(Layer::from_row_values([(
+            "storage".to_owned(),
+            [(
+                "storage.backend".to_owned(),
+                Value::String("row-backend".into()),
+            )],
+        )]));
 
         let resolved: Resolved<String> = cascade.resolve("storage.backend").unwrap();
-        assert_eq!(resolved.value, "file-backend");
-        assert!(matches!(resolved.provenance, Provenance::File(_)));
+        assert_eq!(resolved.value, "row-backend");
+        assert_eq!(resolved.provenance, Provenance::Settings("storage".into()));
 
         cascade.push(Layer::from_pairs(
             vec![(
@@ -220,32 +217,24 @@ mod tests {
     }
 
     #[test]
-    fn standard_builds_the_real_default_file_env_three_layer_stack() {
+    fn standard_builds_the_real_default_env_stack() {
         let _guard = crate::lock_env();
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[storage]\nbackend = \"file-backend\"\n").unwrap();
-
         let key = "HYLLA_STORAGE__BACKEND";
         let _restore = crate::RestoreVar::set(key, "env-backend");
-        let cascade = Cascade::standard(
-            "[storage]\nbackend = \"default-backend\"\n",
-            Some(path.as_path()),
-        )
-        .expect("real defaults + real file + real env all parse");
+        let cascade = Cascade::standard("[storage]\nbackend = \"default-backend\"\n")
+            .expect("real defaults + real env parse");
 
-        // env is most specific and wins over both the file and the defaults.
         let resolved: Resolved<String> = cascade.resolve("storage.backend").unwrap();
         assert_eq!(resolved.value, "env-backend");
         assert_eq!(resolved.provenance, Provenance::Env(key.to_owned()));
     }
 
     #[test]
-    fn standard_without_a_file_falls_through_defaults_to_env() {
+    fn standard_falls_through_defaults_to_env() {
         let _guard = crate::lock_env();
         let key = "HYLLA_STANDARD_NO_FILE__ONLY_IN_DEFAULTS";
-        let cascade = Cascade::standard("[only_in_defaults]\nvalue = \"kept\"\n", None)
-            .expect("real defaults + real env, no file, still parses");
+        let cascade = Cascade::standard("[only_in_defaults]\nvalue = \"kept\"\n")
+            .expect("real defaults + real env parse");
 
         let resolved: Resolved<String> = cascade.resolve("only_in_defaults.value").unwrap();
         assert_eq!(resolved.value, "kept");
@@ -351,14 +340,5 @@ mod tests {
             resolved.provenance,
             Provenance::Env("HYLLA_DOC__PDFIUM_LIB_PATH".to_owned())
         );
-    }
-
-    #[test]
-    fn standard_propagates_a_missing_config_file_as_a_loud_typed_error() {
-        let _guard = crate::lock_env();
-        let missing = Utf8Path::new("/nonexistent/hylla-config-cascade-test/no-such-file.toml");
-        let err = Cascade::standard("[storage]\nbackend = \"default-backend\"\n", Some(missing))
-            .unwrap_err();
-        assert!(matches!(err, ConfigError::ReadFile { .. }));
     }
 }

@@ -36,8 +36,8 @@
         "artifact_type": "code",
         "prompt_set": "default",
         "mode": "embeddings",
-        "route": "openrouter.route.toml",
-        "route_sha256": "76afd2903db31fd0d5796d6f8db53d056cf508ff15fcd8e1c497d76e953d881f"
+        "route": "openrouter.route.json",
+        "route_sha256": "6ce6a9e6ffeb78c6931f24b3809998908430bf30202fefe0fa14d9ea82e9597d"
       }
     }
   },

@@ -22,6 +22,8 @@ use hylla_model::{
 };
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 const ARTIFACT: &str = "github.com/hylla-io/concept-tools-fixture";
 const BRANCH: &str = "main";
 const CLIENT_NAME: &str = "concept-tools-test";
@@ -108,23 +110,18 @@ fn open_at(band: i64) -> SnapshotWindow {
     SnapshotWindow::open(committed(band))
 }
 
-/// Writes a `hylla.toml` naming an on-disk corpus. `data_dir` is load-bearing:
-/// without it the spawned binary opens the REAL user settings.db.
+/// Declares an on-disk corpus under a sandbox data root and returns the root.
+/// The sandbox root is load-bearing: without it the spawned binary opens the
+/// REAL user settings.db. Nothing here embeds; the route only lets `serve`
+/// start.
 fn write_config(dir: &Path, db_path: &Path) -> std::path::PathBuf {
-    let config_path = dir.join("hylla.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n{}",
-            dir.join("state").to_str().expect("utf8 tmp path"),
-            db_path.to_str().expect("utf8 tmp path"),
-            // A declared embedding route, so `serve` starts with nothing off; nothing here
-            // embeds.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
-    config_path
+    let data_dir = dir.join("state");
+    settings_rows::declare_serve(
+        &data_dir,
+        db_path.to_str().expect("utf8 tmp path"),
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
+    data_dir
 }
 
 /// Opens the on-disk corpus, runs `seed`, and drops the handle before the
@@ -168,9 +165,10 @@ impl Drop for Session {
 }
 
 impl Session {
-    fn start(config_path: &Path) -> Self {
+    fn start(data_dir: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .args(["--config", config_path.to_str().unwrap(), "serve"])
+            .env("HYLLA_DATA_DIR", data_dir)
+            .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

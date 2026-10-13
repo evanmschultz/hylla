@@ -16,6 +16,7 @@ use std::process::{Command, Output};
 
 use camino::Utf8PathBuf;
 use hylla_audit::AuditDb;
+use hylla_cli::cmd::common::HostEnv;
 use hylla_cli::cmd::workflow::{WorkflowArgs, run};
 use hylla_runtime::admission::{AdmissionError, mint_and_record_root};
 use hylla_settings::{ProfileName, SettingsDb};
@@ -57,25 +58,20 @@ fn script(dir: &Path, name: &str, body: &str) -> String {
     path.to_str().expect("utf8 tempdir").to_owned()
 }
 
-/// Pins `data_dir` into the sandbox so no db lands in the platform app_data_dir, plus
-/// `extra` declarations.
-fn pinned_config(dir: &Path, extra: &str) -> Utf8PathBuf {
+/// The sandbox data root, so no db lands in the platform app_data_dir.
+fn pinned_root(dir: &Path) -> Utf8PathBuf {
     assert!(
         std::env::var_os("HYLLA_DATA_DIR").is_none(),
         "HYLLA_DATA_DIR must be unset for this test to be hermetic"
     );
-    let state = dir.join("state");
+    let state = Utf8PathBuf::from_path_buf(dir.join("state")).expect("utf8 tempdir");
     std::fs::create_dir_all(&state).expect("create the data root");
-    let path = Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).expect("utf8 tempdir");
-    std::fs::write(
-        &path,
-        format!(
-            "data_dir = {:?}\n{extra}",
-            state.to_str().expect("utf8 tempdir")
-        ),
-    )
-    .expect("write the pinned config");
-    path
+    state
+}
+
+/// The environment an in-process run reads: the sandbox data root and nothing else.
+fn pinned_config(dir: &Path) -> HostEnv {
+    HostEnv::with_data_dir(&pinned_root(dir))
 }
 
 async fn settings_in(dir: &Path) -> SettingsDb {
@@ -273,7 +269,7 @@ fn args(capability: &str) -> WorkflowArgs {
 #[tokio::test]
 async fn workflow_run_refuses_an_unadmitted_capability_and_admits_the_minted_one() {
     let dir = tempfile::tempdir().unwrap();
-    let config = pinned_config(dir.path(), "");
+    let config = pinned_config(dir.path());
 
     let settings = settings_in(dir.path()).await;
     declared(WF_ID, "Declared")
@@ -293,7 +289,7 @@ async fn workflow_run_refuses_an_unadmitted_capability_and_admits_the_minted_one
     let never_minted = "00000000-0000-4000-8000-000000000000";
     assert_ne!(never_minted, minted.token);
 
-    let err = run(Some(&config), args(never_minted))
+    let err = run(&config, args(never_minted))
         .await
         .expect_err("a capability nobody minted must be refused");
     let admission = err
@@ -317,7 +313,7 @@ async fn workflow_run_refuses_an_unadmitted_capability_and_admits_the_minted_one
         "a minted capability leaked: {rendered}"
     );
 
-    let report = run(Some(&config), args(&minted.token))
+    let report = run(&config, args(&minted.token))
         .await
         .expect("the minted capability admits and the declaration resolves");
     assert_eq!(report.workflow_id, WF_ID);
@@ -333,7 +329,7 @@ async fn workflow_run_refuses_an_unadmitted_capability_and_admits_the_minted_one
 #[tokio::test]
 async fn a_run_that_ends_on_an_engine_error_is_audited_and_still_fails() {
     let dir = tempfile::tempdir().unwrap();
-    let config = pinned_config(dir.path(), "");
+    let config = pinned_config(dir.path());
 
     let settings = settings_in(dir.path()).await;
     let mut thrown = declared(WF_ID, "Thrown");
@@ -383,7 +379,7 @@ async fn a_run_that_ends_on_an_engine_error_is_audited_and_still_fails() {
         .expect("mint the grant");
     drop(audit);
 
-    let err = run(Some(&config), args(&minted.token))
+    let err = run(&config, args(&minted.token))
         .await
         .expect_err("the predicate throws");
     assert!(
@@ -436,7 +432,7 @@ async fn workflow_run_resolves_a_composite_from_its_settings_row() {
     const COMPOSITE: &str = "triage-never-shipped-8f30";
 
     let dir = tempfile::tempdir().unwrap();
-    let config = pinned_config(dir.path(), "");
+    let config = pinned_config(dir.path());
     let marker = dir.path().join("composite-step-ran");
 
     let settings = settings_in(dir.path()).await;
@@ -487,7 +483,7 @@ async fn workflow_run_resolves_a_composite_from_its_settings_row() {
         .expect("mint the grant this run is admitted under");
     drop(audit);
 
-    let report = run(Some(&config), args(&minted.token))
+    let report = run(&config, args(&minted.token))
         .await
         .expect("a composite stored in settings.db must resolve");
     assert_eq!(
@@ -510,7 +506,7 @@ async fn workflow_run_resolves_a_composite_from_its_settings_row() {
     );
     drop(settings);
 
-    let err = run(Some(&config), args(&minted.token))
+    let err = run(&config, args(&minted.token))
         .await
         .expect_err("a deleted composite must refuse the run");
     let persist = err
@@ -542,7 +538,7 @@ async fn workflow_run_resolves_a_composite_from_its_settings_row() {
 #[tokio::test]
 async fn workflow_run_refuses_a_row_whose_envelope_disagrees_with_its_body() {
     let dir = tempfile::tempdir().unwrap();
-    let config = pinned_config(dir.path(), "");
+    let config = pinned_config(dir.path());
 
     let settings = settings_in(dir.path()).await;
     declared(WF_ID, "Declared")
@@ -559,7 +555,7 @@ async fn workflow_run_refuses_a_row_whose_envelope_disagrees_with_its_body() {
         .expect("mint and record the grant both arms are admitted under");
     drop(audit);
 
-    let report = run(Some(&config), args(&minted.token))
+    let report = run(&config, args(&minted.token))
         .await
         .expect("CONTROL: the well-formed declaration resolves");
     assert_eq!(report.workflow_id, WF_ID);
@@ -576,7 +572,7 @@ async fn workflow_run_refuses_a_row_whose_envelope_disagrees_with_its_body() {
         .expect("write the row whose envelope disagrees with its body");
     drop(settings);
 
-    let err = run(Some(&config), args(&minted.token))
+    let err = run(&config, args(&minted.token))
         .await
         .expect_err("a row whose envelope disagrees with its body must be refused");
     let cause = err
@@ -611,10 +607,7 @@ impl Ingested {
             hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
         );
         let embed = format!("{embed}/v1");
-        let config = pinned_config(
-            dir.path(),
-            &hylla_test_support::embed_content_declaration(&embed),
-        );
+        let config = pinned_root(dir.path());
         let records = dir.path().join("records");
         std::fs::create_dir_all(&records).expect("create the record dir");
         let agent = hylla_test_support::build_scripted_node_agent(Path::new(hylla_bin()));
@@ -630,7 +623,7 @@ impl Ingested {
             "pub fn workflowruncommandtarget() -> u32 {\n    7\n}\n",
         );
         let out = Command::new(hylla_bin())
-            .args(["--config", config.as_str()])
+            .env("HYLLA_DATA_DIR", &config)
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
             .args(["--mode", "embeddings", "--artifact-id", ARTIFACT])
             .args(["--branch", BRANCH, "--type", "code"])
@@ -688,13 +681,8 @@ impl Ingested {
     /// `hylla workflow run` on the binary, over `command`'s environment.
     fn run(&self, mut command: Command, workflow_id: &str, capability: &str) -> Output {
         command
-            .args([
-                "--config",
-                self.config.as_str(),
-                "--json",
-                "workflow",
-                "run",
-            ])
+            .env("HYLLA_DATA_DIR", &self.config)
+            .args(["--json", "workflow", "run"])
             .arg(workflow_id)
             .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
             .args(["--snapshot", &INGESTED_SNAPSHOT.to_string()])

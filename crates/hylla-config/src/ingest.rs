@@ -100,17 +100,19 @@ mod tests {
     }
 
     #[test]
-    fn toml_file_layer_overrides_the_inventory_and_reports_file_provenance() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[ingest]\nfile_root_kinds = [\"file.Source\"]\n").unwrap();
-
+    fn a_more_specific_layer_overrides_the_inventory_and_reports_its_provenance() {
         let mut c = defaults_cascade();
-        c.push(Layer::from_file(&path).unwrap());
+        c.push(Layer::from_row_values([(
+            "ingest".to_owned(),
+            [(
+                "ingest.file_root_kinds".to_owned(),
+                toml::Value::Array(vec![toml::Value::String("file.Source".into())]),
+            )],
+        )]));
         let kinds = resolve_file_root_kinds(&c).unwrap();
 
         assert_eq!(kinds.value, vec!["file.Source"]);
-        assert!(matches!(kinds.provenance, Provenance::File(_)));
+        assert_eq!(kinds.provenance, Provenance::Settings("ingest".into()));
     }
 
     #[test]

@@ -15,37 +15,36 @@ use serde_json::{Value, json};
 /// The artifact the drain fixture is ingested under.
 const ARTIFACT: &str = "github.com/hylla-io/scripted-agent-drain-fixture";
 
-/// Write a `hylla.toml` naming an on-disk corpus plus a live embeddings declaration, and return it.
+mod settings_rows;
+
+/// Declares an on-disk corpus plus a live embeddings route under a sandbox data root, and returns
+/// the root.
 fn write_config(dir: &Path, db_path: &Path) -> std::path::PathBuf {
     // Bound in the parent: ingest DIALS this, serve only resolves it.
     let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
         hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
     );
-    let config_path = dir.join("hylla.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            // `data_dir` is load-bearing: without it both spawned processes open the REAL user
-            // settings.db, which makes this test fail on whatever another lane migrated.
-            "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n{}",
-            dir.join("state").to_str().expect("utf8 tmp path"),
-            db_path.to_str().expect("utf8 tmp path"),
-            hylla_test_support::embed_content_declaration(&format!("{embed_base_url}/v1")),
-        ),
-    )
-    .expect("write config");
-    config_path
+    // The sandbox root is load-bearing: without it both spawned processes open the REAL user
+    // settings.db, which makes this test fail on whatever another lane migrated.
+    let data_dir = dir.join("state");
+    settings_rows::declare_serve(
+        &data_dir,
+        db_path.to_str().expect("utf8 tmp path"),
+        &format!("{embed_base_url}/v1"),
+    );
+    data_dir
 }
 
 /// Seed the run dir's `.mcp.json` with the ONE upstream the agent is allowed to open: the real
-/// `hylla serve` bound to this test's config. Shape matches `hylla_harness::seed_mcp_config`.
+/// `hylla serve` over this test's data root. Shape matches `hylla_harness::seed_mcp_config`.
 fn seed_mcp_config(run_dir: &Path, config_path: &Path) -> std::path::PathBuf {
     let mcp_path = run_dir.join("mcp.json");
     let seed = json!({
         "mcpServers": {
             "hylla": {
                 "command": env!("CARGO_BIN_EXE_hylla"),
-                "args": ["--config", config_path.to_str().unwrap(), "serve"],
+                "args": ["serve"],
+                "env": {"HYLLA_DATA_DIR": config_path.to_str().unwrap()},
             }
         }
     });
@@ -72,9 +71,8 @@ fn ingest_two_level_fixture(dir: &Path, config_path: &Path) {
     // test exists to drain. An enrichment route here would consume the chain
     // before the agent ever saw it.
     let ingest = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .env("HYLLA_DATA_DIR", config_path)
         .args([
-            "--config",
-            config_path.to_str().unwrap(),
             "ingest",
             "repo",
             repo_dir.to_str().unwrap(),

@@ -8,8 +8,8 @@
 //! acceptance gate, not a nice-to-have.
 //!
 //! Modeled directly on `serve_stdout_purity.rs`'s spawn shape (same crate,
-//! same `CARGO_BIN_EXE_hylla` binary, same `[storage]\ndb_path = ":memory:"`
-//! config) — the difference is this test drives a full two-round
+//! same `CARGO_BIN_EXE_hylla` binary, same in-memory corpus row) — the
+//! difference is this test drives a full two-round
 //! initialize/initialized/tools-list JSON-RPC exchange instead of an
 //! immediate stdin close.
 
@@ -20,6 +20,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 mod common;
+mod settings_rows;
 
 use common::{ServeIo, response_ceiling, send_line};
 
@@ -52,25 +53,21 @@ fn tool_names(response: &Value) -> HashSet<String> {
 #[test]
 fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
-    // Root the settings.db trust store serve wires under a tmp `data_dir` so it
+    // Root the settings.db trust store serve wires under a tmp data root so it
     // never contends on the shared platform settings.db with a sibling serve
-    // test process (`database is locked`); the corpus stays in-memory.
+    // test process (`database is locked`); the corpus stays in-memory. Serve
+    // RESOLVES the embedding declaration; only an ingest would dial the route,
+    // and this run never ingests.
     let data_dir = config_dir.path().join("state");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            // Serve RESOLVES the declaration; only an ingest would dial the
-            // route, and this run never ingests.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config_path.to_str().unwrap(), "serve"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

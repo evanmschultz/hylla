@@ -371,6 +371,53 @@ async fn list_names_a_bad_lagom_row_and_still_shows_the_others() {
     assert!(!out.status.success(), "get on a bad row must refuse");
 }
 
+/// A stored declaration that does not read refuses the command naming the row
+/// and its reason once, then the exact commands that clear it, which work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_stored_row_refuses_with_the_command_that_clears_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .setting_set("explorer", &json!({"protected_paths": "~/x"}))
+        .await
+        .expect("the raw row store takes any JSON");
+
+    let out = hylla(data)
+        .args(["settings", "list"])
+        .output()
+        .expect("run hylla settings list");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "a broken row must refuse: {stderr}");
+    let root = format!("HYLLA_DATA_DIR='{}'", data.display());
+    for want in [
+        "\nexplorer: ".to_owned(),
+        format!("{root} hylla settings reset explorer\n"),
+        format!("{root} hylla settings set explorer '<json>'"),
+    ] {
+        assert!(stderr.contains(&want), "missing {want:?} in:\n{stderr}");
+    }
+    assert_eq!(
+        (
+            stderr.matches("expected a sequence").count(),
+            stderr.matches("not a valid declaration").count()
+        ),
+        (1, 0),
+        "the reason is said once, in its own words:\n{stderr}"
+    );
+
+    let json = refused_json(data, &["list"]);
+    assert_eq!(
+        (&json["error"]["type"], &json["error"]["key"]),
+        (&json!("invalid_setting"), &json!("explorer")),
+        "{json}"
+    );
+
+    json_out(data, &["reset", "explorer"]);
+    json_out(data, &["list"]);
+}
+
 /// The developer's upgrade, through the real binary: a hand-added rust server is kept as an
 /// edit, every open says so on stderr naming both commands, `review` shows both sides, and
 /// `reset` brings the shipped row back so the warning stops.

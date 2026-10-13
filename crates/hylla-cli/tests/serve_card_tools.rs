@@ -14,6 +14,8 @@ use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 const CLIENT_NAME: &str = "card-tools-test";
 const CARD: &str = "w7-card";
 const OTHER_CARD: &str = "w7-other-card";
@@ -59,20 +61,15 @@ fn created_key(response: &Value, stderr: &str) -> String {
 /// with `pin` appended to the serve argv, and returns that call's response.
 fn orch_only_list_response(pin: &[&str]) -> Value {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
     let data_dir = config_dir.path().join("state");
-    std::fs::create_dir_all(&data_dir).expect("data dir");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config_path.to_str().unwrap(), "serve"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .arg("serve")
         .args(pin)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -135,19 +132,13 @@ fn a_card_pinned_serve_refuses_orchestrator_only_tools_an_unpinned_serve_answers
 #[tokio::test(flavor = "multi_thread")]
 async fn pinned_card_tools_write_work_db_as_the_pinned_agent_and_refuse_other_cards() {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
     let data_dir = config_dir.path().join("state");
-    std::fs::create_dir_all(&data_dir).expect("data dir");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            // A declared embedding route, so serve starts with nothing off; no call here embeds.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    // A declared embedding route, so serve starts with nothing off; no call here embeds.
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
     let work_db = Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8 work db");
     let cascade = work_cascade();
 
@@ -173,15 +164,8 @@ async fn pinned_card_tools_write_work_db_as_the_pinned_agent_and_refuse_other_ca
     };
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args([
-            "--config",
-            config_path.to_str().unwrap(),
-            "serve",
-            "--card-id",
-            CARD,
-            "--agent-id",
-            AGENT,
-        ])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .args(["serve", "--card-id", CARD, "--agent-id", AGENT])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

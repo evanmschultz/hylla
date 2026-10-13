@@ -319,10 +319,7 @@ impl RetractionReport {
 /// (storage / forward-only / malformed DOI). A run that selects a source but
 /// yields zero events still succeeds with an all-zero report (an empty CSV is a
 /// truthful "nothing to reconcile", not an error).
-pub async fn run(
-    config_path: Option<&Utf8Path>,
-    args: RetractionArgs,
-) -> anyhow::Result<RetractionReport> {
+pub async fn run(env: &common::HostEnv, args: RetractionArgs) -> anyhow::Result<RetractionReport> {
     // Fail-loud on an empty or contradictory source selection BEFORE opening
     // storage: a run with no source would be a silent no-op, and --query-doi
     // without --live would silently skip the network the operator asked for.
@@ -337,7 +334,7 @@ pub async fn run(
         );
     }
 
-    let storage = common::open_storage(config_path).await?;
+    let storage = common::open_storage(env).await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
 
@@ -504,22 +501,22 @@ mod tests {
         storage
     }
 
-    /// `data_dir` rides with `storage.db_path` because the override moves the
-    /// corpus only; `settings.db` would otherwise resolve under the real root.
-    fn config_for(db_path: &std::path::Path) -> Utf8PathBuf {
+    /// A sandbox data root whose `storage` row places the corpus at `db_path`:
+    /// the row moves the corpus only, so `settings.db` stays in the sandbox.
+    async fn config_for(db_path: &std::path::Path) -> common::HostEnv {
         let dir = tempfile::tempdir().unwrap();
         let dir = Box::leak(Box::new(dir));
-        let cfg = Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &cfg,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = {:?}\n",
-                dir.path().to_str().unwrap(),
-                db_path.to_str().unwrap()
-            ),
-        )
-        .unwrap();
-        cfg
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        hylla_settings::SettingsDb::open(&root.join("settings.db"))
+            .await
+            .expect("open settings.db")
+            .setting_set(
+                hylla_config::STORAGE_ROW,
+                &serde_json::json!({"db_path": db_path.to_str().unwrap()}),
+            )
+            .await
+            .expect("write the storage row");
+        common::HostEnv::with_data_dir(&root)
     }
 
     fn args(artifact_id: &str, rw_csv: Option<Utf8PathBuf>) -> RetractionArgs {
@@ -546,14 +543,11 @@ mod tests {
             dir.path(),
             "1,5/1/2020 0:00,10.1234/retract.a,10.1234/synthetic.a,Retraction,Fabrication",
         );
-        let cfg = config_for(&db);
+        let cfg = config_for(&db).await;
 
-        let report = run(
-            Some(&cfg),
-            args("github.com/hylla-io/retraction-cli", Some(csv)),
-        )
-        .await
-        .expect("retraction run");
+        let report = run(&cfg, args("github.com/hylla-io/retraction-cli", Some(csv)))
+            .await
+            .expect("retraction run");
 
         assert_eq!(report.events_parsed, 1);
         assert_eq!(report.events_matched, 1);
@@ -603,14 +597,11 @@ mod tests {
              2,2/1/2021 0:00,10.1/r2,10.1234/synthetic.a,Retraction,y\n\
              3,3/1/2020 0:00,10.1/r3,10.9999/unbound.z,Retraction,z",
         );
-        let cfg = config_for(&db);
+        let cfg = config_for(&db).await;
 
-        let report = run(
-            Some(&cfg),
-            args("github.com/hylla-io/retraction-cli", Some(csv)),
-        )
-        .await
-        .expect("retraction run");
+        let report = run(&cfg, args("github.com/hylla-io/retraction-cli", Some(csv)))
+            .await
+            .expect("retraction run");
 
         assert_eq!(report.events_parsed, 3);
         assert_eq!(report.events_matched, 2, "two events on the bound DOI");
@@ -630,8 +621,8 @@ mod tests {
     #[tokio::test]
     async fn no_source_selected_is_fail_loud() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = config_for(&dir.path().join("db.sqlite3"));
-        let err = run(Some(&cfg), args("github.com/hylla-io/x", None))
+        let cfg = config_for(&dir.path().join("db.sqlite3")).await;
+        let err = run(&cfg, args("github.com/hylla-io/x", None))
             .await
             .expect_err("no source must be rejected");
         assert!(
@@ -645,10 +636,10 @@ mod tests {
     #[tokio::test]
     async fn query_doi_without_live_is_fail_loud() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = config_for(&dir.path().join("db.sqlite3"));
+        let cfg = config_for(&dir.path().join("db.sqlite3")).await;
         let mut a = args("github.com/hylla-io/x", None);
         a.query_dois = vec!["10.1/x".to_string()];
-        let err = run(Some(&cfg), a)
+        let err = run(&cfg, a)
             .await
             .expect_err("--query-doi without --live must be rejected");
         assert!(format!("{err}").contains("--live"), "got: {err}");

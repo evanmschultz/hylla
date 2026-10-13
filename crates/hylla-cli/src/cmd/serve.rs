@@ -16,7 +16,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use camino::Utf8Path;
 use clap::Args;
 use hylla_mcp::tools::workflow_run::{
     WaitingGate, WorkflowControl, WorkflowControlError, WorkflowControlFuture, WorkflowRefusal,
@@ -312,8 +311,8 @@ async fn refuse_a_pin_that_sees_nothing(
 /// misconfigured lagom spawn never opens a db or serves a byte. With no tuple
 /// the binding is unrestricted (manual full-surface serving); per-kind/language/
 /// tool narrowing remains a later `.mcp.json`/lagom concern.
-pub async fn run(config_path: Option<&Utf8Path>, args: &ServeArgs) -> anyhow::Result<()> {
-    let server = build_server(config_path, args).await?;
+pub async fn run(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<()> {
+    let server = build_server(env, args).await?;
     tracing::info!("hylla: serving MCP over stdio");
     hylla_mcp::serve_stdio(server)
         .await
@@ -338,10 +337,7 @@ pub async fn run(config_path: Option<&Utf8Path>, args: &ServeArgs) -> anyhow::Re
 /// serves whatever that declaration's state — part-declared, malformed, or a
 /// `models.*`/`providers.*` row in settings.db that cannot be read, which is
 /// left out and named.
-async fn build_server(
-    config_path: Option<&Utf8Path>,
-    args: &ServeArgs,
-) -> anyhow::Result<HyllaServer> {
+async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<HyllaServer> {
     let authority = AuthorityBinding::from_optional_parts(
         args.artifact_id.clone(),
         args.branch.clone(),
@@ -364,7 +360,7 @@ async fn build_server(
     if let Some(author) = &args.board_channel {
         hylla_config::validate_board_channel_author(author).context("bind --board-channel")?;
     }
-    hylla_config::refuse_retired_board_channel_keys(&common::build_cascade(config_path)?)
+    hylla_config::refuse_retired_board_channel_keys(&common::build_cascade(env)?)
         .context("check for board-channel keys serve no longer reads")?;
 
     // ONE cascade for BOTH the corpus width and the embedding declaration
@@ -375,7 +371,11 @@ async fn build_server(
         cascade,
         width,
         unreadable,
-    } = common::open_corpus_for_serve(config_path).await?;
+    } = common::open_corpus_for_serve(env).await?;
+    // Every location below comes off the same declarations the corpus opened
+    // under, so a `storage` row cannot split one serve across two roots.
+    let dirs = hylla_config::resolve_data_dirs(&cascade, None)
+        .context("resolve hylla data directories")?;
     if let Some(binding) = &pinned {
         refuse_a_pin_that_sees_nothing(&storage, binding).await?;
     }
@@ -395,13 +395,13 @@ async fn build_server(
     // The durable, config-resolved WAL root. Every serve on this data dir
     // shares it, so this one claims its own locked directory under it and
     // recovery replays only the logs of serves that are gone (SPEC §6.7.6, G2).
-    let wal_root = common::resolve_gdd_wal_dir(config_path)?;
+    let wal_root = common::resolve_gdd_wal_dir(&cascade)?;
     // Resolve the weighted-graph rerank tuning (INV-117) through the ONE
     // config cascade and inject it — WITHOUT this the served rank silently
     // falls back to `HyllaServer`'s compiled-in defaults and the operator's
-    // `[weights]` config is dead. Fail-loud here (before serving a byte) on any
+    // `weights` row is dead. Fail-loud here (before serving a byte) on any
     // out-of-domain/missing/non-numeric value per weights.rs validation.
-    let weights = common::resolve_weights(config_path)?;
+    let weights = common::resolve_weights(&cascade)?;
     // Exact unless declared. Resolved from the cascade the corpus was opened
     // under, so the served mode and the index the open converged to are one
     // declaration.
@@ -414,7 +414,7 @@ async fn build_server(
     // opened handles onto the same file would drift under WAL and waste an fd,
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
-    let settings = common::open_settings_db(config_path).await?;
+    let settings = common::open_settings_db(env).await?;
     // A fresh install gets our default process as editable rows. The seed never reverts a user's
     // edit, and never resurrects a composite they deleted.
     hylla_workflow::seed_shipped_defaults(&settings)
@@ -463,10 +463,10 @@ async fn build_server(
     // time rather than reading the ambient gitconfig (HYLLA.md §14.1). A
     // partial/empty identity already failed LOUD inside `resolve_commit_identity`
     // (before serving a byte), never a silent half-signature.
-    let commit_identity = common::resolve_commit_identity(config_path)?;
-    let audit = open_audit_db(config_path).await?;
+    let commit_identity = common::resolve_commit_identity(&cascade)?;
+    let audit = open_audit_db(&dirs).await?;
     // Every item an agent writes through this serve stores its writer's id.
-    let work = open_work_graph(config_path, &cascade)
+    let work = open_work_graph(&dirs, &cascade)
         .await?
         .with_author_ids(settings.clone());
     let work_limits =
@@ -498,10 +498,7 @@ async fn build_server(
             // the name its alias means, never left to take the first's
             // items over.
             let claim = hylla_settings::claim_board_name(
-                common::resolve_dirs(config_path)?
-                    .board_sessions()
-                    .path
-                    .as_std_path(),
+                dirs.board_sessions().path.as_std_path(),
                 bound.author.as_str(),
             )?;
             Some(channel.speaking_as(bound.author).holding(claim))
@@ -556,7 +553,7 @@ async fn build_server(
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
         settings.clone(),
         audit.clone(),
-        common::resolve_dirs(config_path)?,
+        dirs.clone(),
         cascade,
         hylla_work::Author::new(PROJECTION_AUTHOR).context("name the projection's author")?,
         common::own_gate()?,
@@ -581,10 +578,10 @@ async fn build_server(
         // Servers are rooted at a copy under this host's resolved data dir,
         // never at the repository: a server writes into the tree it is rooted
         // at, and ingest must leave the checkout exactly as it found it.
-        .with_lsp_workspace_root(common::resolve_dirs(config_path)?.lsp_workspaces().path)
+        .with_lsp_workspace_root(dirs.lsp_workspaces().path)
         // The blob root `hylla ingest` writes, so an MCP ingest naming none
         // lands its blobs under the data dir, never under this process's cwd.
-        .with_blob_root(common::resolve_dirs(config_path)?.blobs.path)
+        .with_blob_root(dirs.blobs.path.clone())
         // Wire the orch-only settings-admin family (EM4B/DL-89) so the
         // `hylla_settings_model_*` tools this surface ADVERTISES actually reach
         // a real store rather than fail-loud `SettingsNotConfigured`. Only an
@@ -592,12 +589,6 @@ async fn build_server(
         // spawn is structurally refused regardless, so wiring it unconditionally
         // is safe.
         .with_settings(settings);
-    // The file an operator redeclares `prompts.node_types` in. Without it the
-    // prompt taxonomy is whatever ships, which a user cannot override.
-    let server = match config_path {
-        Some(path) => server.with_config_path(path.to_owned()),
-        None => server,
-    };
     let server = match commit_identity {
         Some(identity) => server.with_commit_identity(identity),
         None => server,
@@ -613,9 +604,7 @@ async fn build_server(
     };
     let server = match terminal_bounds {
         Some(bounds) => server.with_terminal_sessions(
-            common::resolve_dirs(config_path)?
-                .terminal_sessions_socket()
-                .path,
+            dirs.terminal_sessions_socket().path,
             std::time::Duration::from_millis(bounds.connect_timeout_ms.get()),
             std::time::Duration::from_millis(bounds.close_grace_ms.get()),
         ),
@@ -711,8 +700,8 @@ fn board_channel(
 /// Creates the parent directory for the same reason a first serve creates
 /// `settings.db`: a fresh machine has no data root yet, and demanding the
 /// operator `mkdir` one is a failure with no cause.
-async fn open_audit_db(config_path: Option<&Utf8Path>) -> anyhow::Result<hylla_audit::AuditDb> {
-    let path = common::resolve_dirs(config_path)?.audit_db().path;
+async fn open_audit_db(dirs: &hylla_config::DataDirs) -> anyhow::Result<hylla_audit::AuditDb> {
+    let path = dirs.audit_db().path;
     if let Some(parent) = path.parent()
         && !parent.as_str().is_empty()
     {
@@ -730,10 +719,9 @@ async fn open_audit_db(config_path: Option<&Utf8Path>) -> anyhow::Result<hylla_a
 /// Fail-loud like the audit store: a serve that quietly dropped the work graph
 /// would answer every card call "not configured" to an agent pinned to a card.
 async fn open_work_graph(
-    config_path: Option<&Utf8Path>,
+    dirs: &hylla_config::DataDirs,
     cascade: &hylla_config::Cascade,
 ) -> anyhow::Result<WorkGraph> {
-    let dirs = common::resolve_dirs(config_path)?;
     let path = dirs.work_db().path;
     if let Some(parent) = path.parent()
         && !parent.as_str().is_empty()
@@ -741,7 +729,7 @@ async fn open_work_graph(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create parent directory for work db {path}"))?;
     }
-    hylla_work::WorkGraph::open(&dirs, cascade)
+    hylla_work::WorkGraph::open(dirs, cascade)
         .await
         .with_context(|| format!("open work db at {path}"))
 }
@@ -871,7 +859,7 @@ mod tests {
     /// AC5: a PARTIAL authority tuple (`--artifact-id` without `--branch`/
     /// `--version-pin`) fails LOUD from [`run`] with the typed
     /// `authority-missing` condition BEFORE any storage/server is opened — the
-    /// build happens first, so no db is touched. `config_path` is irrelevant
+    /// build happens first, so no db is touched. `env` is irrelevant
     /// because control never reaches `open_storage`.
     #[tokio::test]
     async fn partial_authority_tuple_fails_before_startup() {
@@ -887,7 +875,10 @@ mod tests {
             prompt_profile: None,
             board_channel: None,
         };
-        let err = run(None, &args).await.expect_err("partial tuple rejected");
+        let nothing = common::HostEnv::from_pairs(std::iter::empty::<(&str, &str)>());
+        let err = run(&nothing, &args)
+            .await
+            .expect_err("partial tuple rejected");
         let mcp = err
             .downcast_ref::<McpError>()
             .expect("typed McpError survives the anyhow context");
@@ -928,48 +919,45 @@ mod tests {
     /// RESOLVES the declaration, and only an ingest would issue a request.
     const FIXTURE_EMBED_BASE_URL: &str = "http://127.0.0.1:1/v1";
 
-    /// Writes a serve config under a fresh tmp `data_dir` (so `settings.db` and
-    /// the WAL land in the sandbox, never the cwd), with an in-memory corpus and
-    /// the complete embedding declaration serve now requires. Optional
-    /// `[gdd] commit_*` lines are appended verbatim.
-    fn write_serve_config(dir: &std::path::Path, identity_lines: &str) -> camino::Utf8PathBuf {
-        write_config_body(
-            dir,
-            identity_lines,
-            &hylla_test_support::embed_content_declaration(FIXTURE_EMBED_BASE_URL),
-        )
-    }
-
-    /// [`write_serve_config`] with the embedding declaration under the caller's
-    /// control, so the undeclared arm is written from the SAME body the declared
-    /// arm uses and differs in exactly that one block.
-    fn write_config_body(
-        dir: &std::path::Path,
-        identity_lines: &str,
-        embed_lines: &str,
-    ) -> camino::Utf8PathBuf {
-        write_config_at_db(dir, ":memory:", identity_lines, embed_lines)
-    }
-
-    /// [`write_config_body`] with `storage.db_path` under the caller's control,
-    /// so the on-disk corpus route differs from the `:memory:` route in exactly
-    /// that one key and nothing else.
-    fn write_config_at_db(
+    /// Declares a serve under a fresh tmp data root (so `settings.db` and the
+    /// WAL land in the sandbox, never the cwd): the corpus at `db_path`, the
+    /// `gdd` row (its `wal_dir` filled in), and — when `embed` — the complete
+    /// embedding declaration serve requires. Every declaration is a row in the
+    /// root's real `settings.db`; the environment names the root alone.
+    async fn serve_root(
         dir: &std::path::Path,
         db_path: &str,
-        identity_lines: &str,
-        embed_lines: &str,
-    ) -> camino::Utf8PathBuf {
-        let root = dir.join("state");
-        let wal = dir.join("gdd-wal");
-        let path = camino::Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).unwrap();
-        let body = format!(
-            "data_dir = {root:?}\n\n[storage]\ndb_path = {db_path:?}\n\n[gdd]\nwal_dir = {wal:?}\n{identity_lines}\n{embed_lines}",
-            root = root.to_str().unwrap(),
-            wal = wal.to_str().unwrap(),
-        );
-        std::fs::write(&path, body).unwrap();
-        path
+        mut gdd: serde_json::Value,
+        embed: bool,
+    ) -> common::HostEnv {
+        let root = camino::Utf8PathBuf::from_path_buf(dir.join("state")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let db = hylla_settings::SettingsDb::open(&root.join("settings.db"))
+            .await
+            .expect("open settings.db");
+        gdd["wal_dir"] = serde_json::json!(dir.join("gdd-wal").to_str().unwrap());
+        db.setting_set(
+            hylla_config::STORAGE_ROW,
+            &serde_json::json!({"db_path": db_path}),
+        )
+        .await
+        .expect("write the storage row");
+        db.setting_set(hylla_config::GDD_ROW, &gdd)
+            .await
+            .expect("write the gdd row");
+        if embed {
+            for (key, value) in hylla_test_support::embed_content_rows(FIXTURE_EMBED_BASE_URL) {
+                db.setting_set(key, &serde_json::from_str(&value).expect("json row"))
+                    .await
+                    .expect("write the embedding row");
+            }
+        }
+        common::HostEnv::with_data_dir(&root)
+    }
+
+    /// [`serve_root`] over an in-memory corpus with the embedding declared.
+    async fn serve_config(dir: &std::path::Path, gdd: serde_json::Value) -> common::HostEnv {
+        serve_root(dir, ":memory:", gdd, true).await
     }
 
     fn unrestricted_args() -> ServeArgs {
@@ -1008,9 +996,9 @@ mod tests {
     #[tokio::test]
     async fn full_authority_binds_the_exact_shadow_session_identity() {
         let dir = tempfile::tempdir().unwrap();
-        let config = write_serve_config(dir.path(), "");
+        let config = serve_config(dir.path(), serde_json::json!({})).await;
         let server = build_server(
-            Some(&config),
+            &config,
             &bound_args(Some("session exact"), Some("shadow exact")),
         )
         .await
@@ -1028,19 +1016,20 @@ mod tests {
     }
 
     /// Identity is an authority extra: it never creates a free-floating bound
-    /// writer. An impossible config path proves the typed tuple rejection wins
-    /// before config resolution or storage startup.
+    /// writer. A data root that does not exist proves the typed tuple
+    /// rejection wins before config resolution or storage startup.
     #[tokio::test]
     async fn identity_without_authority_fails_before_startup() {
         let dir = tempfile::tempdir().unwrap();
-        let missing_config =
-            camino::Utf8PathBuf::from_path_buf(dir.path().join("missing.toml")).unwrap();
+        let absent = common::HostEnv::with_data_dir(
+            &camino::Utf8PathBuf::from_path_buf(dir.path().join("state")).unwrap(),
+        );
         let args = ServeArgs {
             session_id: Some("session-1".into()),
             ..unrestricted_args()
         };
 
-        let err = build_server(Some(&missing_config), &args)
+        let err = build_server(&absent, &args)
             .await
             .expect_err("identity without authority rejected");
         assert!(matches!(
@@ -1051,16 +1040,17 @@ mod tests {
     }
 
     /// A syntactically supplied but hollow identity pins no band. Even with a
-    /// complete authority tuple it fails typed and before the impossible config
-    /// path can be read.
+    /// complete authority tuple it fails typed and before the absent data root
+    /// can be read.
     #[tokio::test]
     async fn blank_identity_fails_before_startup() {
         let dir = tempfile::tempdir().unwrap();
-        let missing_config =
-            camino::Utf8PathBuf::from_path_buf(dir.path().join("missing.toml")).unwrap();
+        let absent = common::HostEnv::with_data_dir(
+            &camino::Utf8PathBuf::from_path_buf(dir.path().join("state")).unwrap(),
+        );
         let args = bound_args(Some("   "), Some(""));
 
-        let err = build_server(Some(&missing_config), &args)
+        let err = build_server(&absent, &args)
             .await
             .expect_err("hollow identity rejected");
         assert!(matches!(
@@ -1075,8 +1065,8 @@ mod tests {
     #[tokio::test]
     async fn blank_axis_normalizes_to_absent_beside_a_nonblank_axis() {
         let dir = tempfile::tempdir().unwrap();
-        let config = write_serve_config(dir.path(), "");
-        let server = build_server(Some(&config), &bound_args(Some(" \t"), Some("shadow-1")))
+        let config = serve_config(dir.path(), serde_json::json!({})).await;
+        let server = build_server(&config, &bound_args(Some(" \t"), Some("shadow-1")))
             .await
             .expect("one nonblank axis is a valid identity");
 
@@ -1090,21 +1080,21 @@ mod tests {
         assert_eq!(identity.shadow_id.as_deref(), Some("shadow-1"));
     }
 
-    /// End-to-end serve construction: a full config (real tmp `data_dir` +
-    /// in-memory corpus + `[gdd]` commit identity) resolves the identity, opens
+    /// End-to-end serve construction: a full declaration (real tmp data root +
+    /// in-memory corpus + `gdd` commit identity) resolves the identity, opens
     /// the REAL settings.db trust store, wires both into a [`HyllaServer`], and
     /// runs crash-recovery — all without serving a byte. Proves the identity +
-    /// trust seams `run` depends on are reachable through `hylla serve` wiring,
-    /// and that a first serve on a fresh machine creates its settings.db.
+    /// trust seams `run` depends on are reachable through `hylla serve` wiring.
     #[tokio::test]
     async fn full_identity_config_builds_a_wired_server() {
         let dir = tempfile::tempdir().unwrap();
-        let config = write_serve_config(
+        let config = serve_config(
             dir.path(),
-            "commit_name = \"Hylla Bot\"\ncommit_email = \"bot@hylla.io\"\n",
-        );
+            serde_json::json!({"commit_name": "Hylla Bot", "commit_email": "bot@hylla.io"}),
+        )
+        .await;
 
-        let server = build_server(Some(&config), &unrestricted_args())
+        let server = build_server(&config, &unrestricted_args())
             .await
             .expect("full config builds a wired server");
         // Unrestricted manual-serve surface: every committed tool is visible
@@ -1120,8 +1110,8 @@ mod tests {
     #[tokio::test]
     async fn config_without_identity_still_builds() {
         let dir = tempfile::tempdir().unwrap();
-        let config = write_serve_config(dir.path(), "");
-        build_server(Some(&config), &unrestricted_args())
+        let config = serve_config(dir.path(), serde_json::json!({})).await;
+        build_server(&config, &unrestricted_args())
             .await
             .expect("no-identity config still builds");
         assert!(dir.path().join("state").join("settings.db").is_file());
@@ -1135,10 +1125,10 @@ mod tests {
     #[tokio::test]
     async fn unopenable_audit_db_fails_loud_rather_than_serving_unwired() {
         let dir = tempfile::tempdir().unwrap();
-        let config = write_serve_config(dir.path(), "");
+        let config = serve_config(dir.path(), serde_json::json!({})).await;
         std::fs::create_dir_all(dir.path().join("state").join("audit.db")).unwrap();
 
-        let err = build_server(Some(&config), &unrestricted_args())
+        let err = build_server(&config, &unrestricted_args())
             .await
             .expect_err("an unopenable audit store must not be served over");
         assert!(
@@ -1154,9 +1144,9 @@ mod tests {
     #[tokio::test]
     async fn undeclared_embed_content_serves_and_holds_the_reason() {
         let dir = tempfile::tempdir().unwrap();
-        let config = write_config_body(dir.path(), "", "");
+        let config = serve_root(dir.path(), ":memory:", serde_json::json!({}), false).await;
 
-        let server = build_server(Some(&config), &unrestricted_args())
+        let server = build_server(&config, &unrestricted_args())
             .await
             .unwrap_or_else(|e| panic!("the server must start without embeddings: {e:#}"));
         assert!(
@@ -1171,7 +1161,6 @@ mod tests {
             server.storage().vector().is_none(),
             "a corpus with no declared width opens without vectors"
         );
-        assert!(dir.path().join("state").join("settings.db").is_file());
     }
 
     /// The startup notice names the missing declaration, says what still
@@ -1467,9 +1456,15 @@ mod tests {
     async fn undeclared_embed_content_serves_on_an_on_disk_corpus_and_writes_no_corpus_row() {
         let dir = tempfile::tempdir().unwrap();
         let corpus = dir.path().join("corpus").join("hylla.db");
-        let config = write_config_at_db(dir.path(), corpus.to_str().unwrap(), "", "");
+        let config = serve_root(
+            dir.path(),
+            corpus.to_str().unwrap(),
+            serde_json::json!({}),
+            false,
+        )
+        .await;
 
-        let server = build_server(Some(&config), &unrestricted_args())
+        let server = build_server(&config, &unrestricted_args())
             .await
             .unwrap_or_else(|e| panic!("the server must start without embeddings: {e:#}"));
         assert!(
@@ -1488,7 +1483,6 @@ mod tests {
             .execute_batch("ANALYZE")
             .expect("ANALYZE the corpus");
         assert_rowless_whole_schema(&residue);
-        assert!(dir.path().join("state").join("settings.db").is_file());
     }
 
     /// A PARTIAL commit identity (`commit_name` without `commit_email`) fails
@@ -1498,9 +1492,10 @@ mod tests {
     #[tokio::test]
     async fn partial_identity_config_fails_loud_before_serving() {
         let dir = tempfile::tempdir().unwrap();
-        let config = write_serve_config(dir.path(), "commit_name = \"Only Name\"\n");
+        let config =
+            serve_config(dir.path(), serde_json::json!({"commit_name": "Only Name"})).await;
 
-        let err = build_server(Some(&config), &unrestricted_args())
+        let err = build_server(&config, &unrestricted_args())
             .await
             .expect_err("partial identity rejected");
         let cfg = err

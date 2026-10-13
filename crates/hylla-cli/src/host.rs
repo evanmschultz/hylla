@@ -126,7 +126,7 @@ mod tests {
         for tokens in [
             &["app"][..],
             &["app", "ingest", "repo", "."],
-            &["app", "--config", "/c.toml", "serve"],
+            &["app", "--json", "serve"],
             &["app", "lagom-gate", "refire", "--record", "/m"],
             &["app", "serves"],
         ] {

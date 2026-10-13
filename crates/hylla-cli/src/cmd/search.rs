@@ -25,7 +25,6 @@
 //! audit tier reads.
 
 use anyhow::Context;
-use camino::Utf8Path;
 use hylla_model::{ArtifactRef, Scope, SearchHit, SearchQuery, Snapshot, SnapshotPredicate};
 use hylla_storage::Storage;
 use serde::Serialize;
@@ -96,13 +95,11 @@ pub struct SearchCliReport {
     pub snapshot: Option<i64>,
 }
 
-/// Runs a search against the corpus resolved from `config_path`.
-pub async fn run(
-    config_path: Option<&Utf8Path>,
-    args: SearchArgs,
-) -> anyhow::Result<SearchCliReport> {
-    let storage = common::open_storage(config_path).await?;
-    let weights = common::resolve_weights(config_path)?;
+/// Runs a search against the corpus `env` and its rows declare, ranked by the
+/// declared `weights`.
+pub async fn run(env: &common::HostEnv, args: SearchArgs) -> anyhow::Result<SearchCliReport> {
+    let (storage, cascade, _width) = common::open_corpus_with_cascade(env).await?;
+    let weights = common::resolve_weights(&cascade)?;
     execute(&storage, &weights, args).await
 }
 

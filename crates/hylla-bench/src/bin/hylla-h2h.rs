@@ -52,9 +52,10 @@ struct Args {
     /// `hylla` binary; absent means the Hylla arms are recorded as not run.
     #[arg(long)]
     hylla_bin: Option<PathBuf>,
-    /// TOML declaring `[models.embed_content]` and its provider route.
+    /// JSON object of settings rows, key to row, declaring `models.embed_content` and its
+    /// `providers.<name>` route.
     #[arg(long)]
-    hylla_embed_config: Option<PathBuf>,
+    hylla_embed_rows: Option<PathBuf>,
     /// Artifact id the tree is ingested under.
     #[arg(long)]
     artifact_id: String,
@@ -86,7 +87,7 @@ fn main() -> Result<()> {
         step_timeout: Duration::from_secs(a.step_timeout_secs),
         ingest_timeout: Duration::from_secs(a.ingest_timeout_secs),
         hylla_bin: a.hylla_bin,
-        hylla_embed_config: a.hylla_embed_config,
+        hylla_embed_rows: a.hylla_embed_rows,
         artifact_id: a.artifact_id,
         hylla_type: a.hylla_type,
         hylla_prompt_profile: a.hylla_prompt_profile,

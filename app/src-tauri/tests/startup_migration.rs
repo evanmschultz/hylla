@@ -209,6 +209,33 @@ fn a_launch_without_a_home_gets_one_of_its_own() {
     }
 }
 
+/// An older build's settings file holding only comments declares nothing, so
+/// the app starts, and says once in its log that the file may go. Logged from
+/// before the log plugin exists, the line is lost.
+#[test]
+fn a_comments_only_retired_settings_file_starts_and_is_logged_once() {
+    let launch = Launch::new();
+    std::fs::write(
+        launch.data_root.path().join("desktop-settings.toml"),
+        "# Hylla desktop settings\n\n# nothing set\n",
+    )
+    .expect("a retired file");
+    let line = "holds only comments; nothing reads it, and it may be deleted";
+
+    let mut app = launch.spawn();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !app.output().contains(line) && app.alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let seen = app.output().contains(line);
+    let alive = app.alive();
+    let output = app.output();
+    drop(app);
+
+    assert!(seen && alive, "alive: {alive}\noutput:\n{output}");
+    assert_eq!(output.matches(line).count(), 1, "{output}");
+}
+
 #[test]
 fn an_unreadable_forked_store_refuses_the_launch_and_says_what_to_do() {
     let launch = Launch::new();
@@ -248,3 +275,118 @@ fn an_unreadable_forked_store_refuses_the_launch_and_says_what_to_do() {
     }
     assert_eq!(read(&forked), "{ not json", "the file is left as it was");
 }
+
+/// The command a refused launch names moves the old file's settings into
+/// settings.db, and the next launch starts and runs. The command runs through
+/// the `hylla` CLI this app carries, in this process: a suite that launches the
+/// app in the background never execs anything itself.
+#[test]
+fn the_import_a_refused_launch_names_clears_it_and_the_app_starts() {
+    let launch = Launch::new();
+    let file = launch.data_root.path().join("desktop-settings.toml");
+    std::fs::write(&file, RETIRED_TEXT).expect("a retired file that declares values");
+
+    let mut app = launch.spawn();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while app.alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let exited = !app.alive();
+    drop(app);
+    let refusal = read(&launch.data_root.path().join("desktop-settings-refusal.txt"));
+    assert!(exited, "the launch over the file did not stop: {refusal}");
+    let command = refusal
+        .lines()
+        .map(str::trim)
+        .find(|line| line.contains("hylla settings import-toml"))
+        .unwrap_or_else(|| panic!("the refusal names no import command:\n{refusal}"))
+        .to_owned();
+
+    // `HYLLA_DATA_DIR='<root>' hylla settings import-toml '<file>'`: the two
+    // quoted words, each one shell word as the refusal writes it.
+    let words: Vec<&str> = command.split('\'').skip(1).step_by(2).collect();
+    let [root, named] = words[..] else {
+        panic!("the command is not HYLLA_DATA_DIR='<root>' hylla settings import-toml '<file>': {command}");
+    };
+    assert!(
+        command.starts_with("HYLLA_DATA_DIR='")
+            && command.contains("' hylla settings import-toml '"),
+        "{command}"
+    );
+    let cli = hylla_cli::cmd::Cli {
+        json: false,
+        config: None,
+        command: hylla_cli::cmd::Commands::Settings(hylla_cli::cmd::settings::SettingsArgs {
+            action: hylla_cli::cmd::settings::SettingsAction::ImportToml { file: named.into() },
+        }),
+    };
+    let env = hylla_cli::cmd::common::HostEnv::with_data_dir(camino::Utf8Path::new(root));
+    let report = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(hylla_cli::cmd::run_in(cli, &env))
+        .unwrap_or_else(|e| panic!("{command}: {e:#}"))
+        .expect("import-toml reports");
+    let hylla_cli::report::Report::Settings(hylla_cli::cmd::settings::SettingsReport::Imported {
+        rows,
+        already_in_phone_link,
+        ..
+    }) = &report
+    else {
+        panic!("not an import: {report:?}");
+    };
+    let moved: Vec<(&str, &[String])> = rows
+        .iter()
+        .map(|row| (row.row.as_str(), row.keys.as_slice()))
+        .collect();
+    assert_eq!(
+        moved,
+        [
+            ("explorer", &["explorer.protected_paths".to_owned()][..]),
+            ("ingest.split", &["ingest.split.max_chars".to_owned()][..]),
+        ],
+        "{report:?}"
+    );
+    assert_eq!(
+        (
+            already_in_phone_link.as_slice(),
+            hylla_settings::shipped_phone_link()
+                .expect("the seed parses")
+                .tuning
+                .typing_hold_ms
+        ),
+        (&["remote_terminal.typing_hold_ms".to_owned()][..], 400),
+        "{report:?}"
+    );
+    assert!(!file.exists(), "the old file is still in place");
+    assert_eq!(
+        read(
+            &launch
+                .data_root
+                .path()
+                .join("desktop-settings.toml.imported")
+        ),
+        RETIRED_TEXT,
+        "the old file was kept, renamed, as it was"
+    );
+
+    // The first launch's refusal is in the record; only a second one may be.
+    std::fs::remove_file(&launch.record_file).expect("clear the first refusal's record");
+    let mut app = launch.spawn();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !app.output().contains("focus: ") && app.alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let started = app.output().contains("focus: ");
+    let alive = app.alive();
+    let output = app.output();
+    drop(app);
+    assert!(started && alive, "alive: {alive}\noutput:\n{output}");
+    assert_eq!(read(&launch.record_file), "", "a refusal was shown");
+}
+
+/// An older build's settings file that declares two values, and one phone
+/// link value equal to the shipped link's.
+const RETIRED_TEXT: &str = "# mine\n[explorer]\nprotected_paths = [\"~/Kept\"]\n[ingest.split]\n\
+     max_chars = 3000\n[remote_terminal]\ntyping_hold_ms = 400\n";

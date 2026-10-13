@@ -41,6 +41,31 @@ max_batch_bytes = 1200000
 /// Cascade key for the algo-independent token-budget definition.
 const TOKENS_KEY: &str = "embeddings.batch.max_batch_tokens";
 
+/// Every algo-independent batch bound, each required and positive.
+const DEFINITION_KEYS: [&str; 3] = [
+    TOKENS_KEY,
+    "embeddings.batch.max_batch_items",
+    "embeddings.batch.max_batch_bytes",
+];
+
+/// Checks the algo-independent definition as its readers will: every bound
+/// present and above zero.
+///
+/// # Errors
+/// [`ConfigError::MissingKey`] or [`ConfigError::InvalidCap`] naming the bound.
+pub fn validate_batch_definition(cascade: &Cascade) -> Result<(), ConfigError> {
+    for key in DEFINITION_KEYS {
+        let raw: Resolved<i64> = cascade.resolve(key)?;
+        if raw.value <= 0 {
+            return Err(ConfigError::InvalidCap {
+                key: key.to_owned(),
+                value: raw.value,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Resolve the aggregate per-request token budget for an algorithm.
 ///
 /// A per-model `models.<algo>.max_batch_tokens` declaration WINS (it is already
@@ -134,22 +159,44 @@ mod tests {
     }
 
     #[test]
-    fn file_declared_leaf_overrides_the_definition_and_reports_file_provenance() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &path,
-            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nmax_batch_tokens = 4096\n",
-        )
-        .unwrap();
-
+    fn a_model_row_leaf_overrides_the_definition_and_reports_its_row() {
         let mut c = definition_cascade();
-        c.push(Layer::from_file(&path).unwrap());
+        c.push(
+            crate::settings_row_layer([(
+                "models.embed_content".to_owned(),
+                serde_json::json!({"model": "openai/text-embedding-3-small", "max_batch_tokens": 4096}),
+            )])
+            .unwrap(),
+        );
         let entry = entry_from(&c);
 
         let budget = resolve_max_batch_tokens(&c, &entry).expect("declaration answers");
         assert_eq!(budget.value, 4096);
-        assert!(matches!(budget.provenance, Provenance::File(_)));
+        assert_eq!(
+            budget.provenance,
+            Provenance::Settings("models.embed_content".into())
+        );
+    }
+
+    /// A row lowering the shared definition reaches every model without its own.
+    #[test]
+    fn a_batch_row_overrides_the_definition_for_an_undeclared_model() {
+        let mut c = definition_cascade();
+        c.push(Layer::defaults(UNDECLARED_ALGO).unwrap());
+        c.push(
+            crate::component_layer([(
+                crate::EMBED_BATCH_ROW.to_owned(),
+                serde_json::json!({"max_batch_tokens": 1000}),
+            )])
+            .unwrap(),
+        );
+        let entry = entry_from(&c);
+        let budget = resolve_max_batch_tokens(&c, &entry).expect("definition answers");
+        assert_eq!(budget.value, 1000);
+        assert_eq!(
+            budget.provenance,
+            Provenance::Settings(crate::EMBED_BATCH_ROW.into())
+        );
     }
 
     #[test]

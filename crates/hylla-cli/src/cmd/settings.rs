@@ -12,7 +12,6 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
-use camino::Utf8Path;
 use hylla_config::{
     AlgoModelSetting, Cascade, Component, Provenance, ProviderSetting, ResolvedField,
 };
@@ -20,15 +19,20 @@ use hylla_settings::{
     ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY, BOARD_RECIPIENTS_KEY,
     BOARD_SESSIONS_KEY, BoardAliases, BoardRecipients, BoardSessions, CorruptAsset,
     DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LagomAsset,
-    LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX,
-    SettingsDb, ShippedDifference, model_setting_key, provider_setting_key,
-    shipped_attachment_limits, shipped_board_aliases, shipped_board_recipients,
-    shipped_board_sessions, shipped_lsp_session_bounds, shipped_lsp_session_pool,
+    LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX, PHONE_LINK_KEY,
+    PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference, VIEW_AND_TYPE,
+    model_setting_key, provider_setting_key, shipped_attachment_limits, shipped_board_aliases,
+    shipped_board_recipients, shipped_board_sessions, shipped_lsp_session_bounds,
+    shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
 
 use crate::cmd::common;
+
+mod import;
+
+pub use import::{ImportOffender, ImportRefused, ImportedRow};
 
 /// The `settings` subcommand tree.
 #[derive(Debug, clap::Args)]
@@ -41,20 +45,27 @@ pub struct SettingsArgs {
 /// `hylla settings` actions.
 #[derive(Debug, clap::Subcommand)]
 pub enum SettingsAction {
-    /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate`, `ingest.wait`,
-    /// `lsp.session_bounds` and `lsp.session_pool` merge the given fields over
-    /// the stored row; `board.attachment_limits`, `board.recipients`,
-    /// `board.aliases`, `board.sessions`, `models.<algo>`, `providers.<id>`,
-    /// `lagom.policy.<name>` and `deny_set.<name>` replace it whole.
+    /// Stores a row. A component row (`hylla settings list` names each one:
+    /// `weights`, `storage`, `storage.write`, `gdd`, `doc`, `search.vector`,
+    /// `notify`, …), `lsp.session_bounds` and `lsp.session_pool` merge the
+    /// given fields over the stored row; `board.attachment_limits`,
+    /// `board.recipients`, `board.aliases`, `board.sessions`, `phone_link`,
+    /// `models.<algo>`,
+    /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
+    /// it whole.
     Set {
-        /// `notify`, `board.channel`, `board.attachment_limits`,
-        /// `board.recipients`, `board.aliases`, `board.sessions`,
-        /// `doc.pdf_gate`, `ingest.wait`,
-        /// `lsp.session_bounds`, `lsp.session_pool`, `models.<algo>`,
-        /// `providers.<id>`, `lagom.policy.<name>` or `deny_set.<name>`.
+        /// A component row, `board.attachment_limits`, `board.recipients`,
+        /// `board.aliases`, `board.sessions`, `lsp.session_bounds`,
+        /// `lsp.session_pool`, `phone_link`, `models.<algo>`, `providers.<id>`,
+        /// `lagom.policy.<name>` or `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
-        value: String,
+        #[arg(required_unless_present = "file")]
+        value: Option<String>,
+        /// Read the JSON object from this file instead, for a value too long
+        /// to type; it is checked exactly as a typed one.
+        #[arg(long, conflicts_with = "value")]
+        file: Option<camino::Utf8PathBuf>,
     },
     /// Shows each field's resolved value and where it came from.
     Get {
@@ -75,6 +86,21 @@ pub enum SettingsAction {
     /// Lists every row Hylla ships a default for that holds something else:
     /// your edit, then the new default.
     Review,
+    /// Moves an old desktop-settings.toml into settings.db, once.
+    // Spelled out, not taken from the doc comment: clap joins a paragraph
+    // into one line, and every line of this help stays within 80 characters.
+    #[command(
+        about = "Moves an old desktop-settings.toml into settings.db, once",
+        long_about = "\
+Moves every value in an old desktop-settings.toml into settings.db, then
+renames the file to desktop-settings.toml.imported.
+Every value is checked first. If one fits no setting, nothing is written.",
+        after_long_help = import::HELP
+    )]
+    ImportToml {
+        /// The old desktop-settings.toml, in the data folder this changes.
+        file: camino::Utf8PathBuf,
+    },
 }
 
 /// One resolved field for `--json`.
@@ -84,8 +110,8 @@ pub struct FieldEntry {
     pub key: String,
     /// Resolved value; `null` when nothing declares it.
     pub value: Option<Json>,
-    /// `shipped`, `settings:<row>`, `env:<VAR>` or `file:<path>`; `null` when
-    /// nothing declares it.
+    /// `shipped`, `settings:<row>` or `env:<VAR>`; `null` when nothing
+    /// declares it.
     pub source: Option<String>,
 }
 
@@ -135,6 +161,55 @@ pub enum SettingsReport {
         /// Every row that differs from its shipped default.
         rows: Vec<ShippedDifference>,
     },
+    /// `import-toml`: every value moved, and where the old file went.
+    Imported {
+        /// The old file, as given.
+        file: String,
+        /// Where the old file is now.
+        renamed_to: String,
+        /// One entry per row written, in row order.
+        rows: Vec<import::ImportedRow>,
+        /// Each `[remote_terminal]` key whose value `phone_link` already
+        /// held, so nothing was written for it.
+        already_in_phone_link: Vec<String>,
+        /// Each `[remote_terminal]` key still holding the old shipped
+        /// template's value, which nobody chose, so `phone_link` kept its own.
+        old_default_not_carried: Vec<String>,
+        /// The phone link file Hylla last wrote, deleted with its record now
+        /// that nothing will read it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        removed_phone_link_file: Option<String>,
+        /// A `.sha256` record with no phone link file beside it, deleted
+        /// now that nothing will read it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        removed_record_of_no_file: Option<String>,
+        /// A phone link file beside the old one that is not what Hylla last
+        /// wrote, kept because it may hold a change made since.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kept_phone_link_file: Option<String>,
+        /// Why [`Self::Imported::kept_phone_link_file`] was kept.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kept_phone_link_file_because: Option<import::KeptBecause>,
+    },
+    /// `set phone_link`: the row as stored, and what changed, one line per
+    /// group of fields, so a success is short.
+    #[serde(rename = "set")]
+    SetPhoneLink {
+        /// Row key.
+        key: String,
+        /// The stored row.
+        stored: Json,
+        /// One plain line per group that changed: on/off and address,
+        /// commands, tuning. Empty when nothing changed.
+        changed: Vec<String>,
+    },
+    /// `import-toml` on a file an earlier import already moved.
+    AlreadyImported {
+        /// The old file, as given.
+        file: String,
+        /// Where the earlier import left it.
+        imported: String,
+    },
 }
 
 impl SettingsReport {
@@ -154,6 +229,16 @@ impl SettingsReport {
         };
         match self {
             Self::Set { key, stored } => format!("saved {key}: {stored}"),
+            Self::SetPhoneLink { key, changed, .. } if changed.is_empty() => {
+                format!("saved {key}: nothing changed")
+            }
+            Self::SetPhoneLink { key, changed, .. } => {
+                let mut out = format!("saved {key}:");
+                for line in changed {
+                    out.push_str(&format!("\n  {line}"));
+                }
+                out
+            }
             Self::Get(r) => row(r),
             Self::List { rows } => rows.iter().map(row).collect::<Vec<_>>().join("\n"),
             Self::Reset {
@@ -190,6 +275,88 @@ impl SettingsReport {
                 }
                 out
             }
+            Self::Imported {
+                file,
+                renamed_to,
+                rows,
+                already_in_phone_link,
+                old_default_not_carried,
+                removed_phone_link_file,
+                removed_record_of_no_file,
+                kept_phone_link_file,
+                kept_phone_link_file_because,
+            } => {
+                let nothing = "Nothing was written to settings.db.";
+                let mut out = format!("Imported this file:\n  {file}\n");
+                out.push_str(&match (
+                    rows.is_empty(),
+                    already_in_phone_link.is_empty(),
+                    old_default_not_carried.is_empty(),
+                ) {
+                    (false, ..) => "Moved into settings.db:".to_owned(),
+                    (true, true, true) => format!("It holds no settings.\n{nothing}"),
+                    (true, false, true) => {
+                        format!("Every phone link value in it is already in Hylla.\n{nothing}")
+                    }
+                    (true, true, false) => {
+                        format!("Every phone link value in it was an old default.\n{nothing}")
+                    }
+                    (true, false, false) => format!(
+                        "Every phone link value in it is already in Hylla or was an old \
+                         default.\n{nothing}"
+                    ),
+                });
+                for row in rows {
+                    for key in &row.keys {
+                        out.push_str(&format!("\n  {key} -> {}", row.row));
+                    }
+                }
+                for (keys, head) in [
+                    (
+                        already_in_phone_link,
+                        format!("Already in {PHONE_LINK_KEY}, so nothing was written for them:"),
+                    ),
+                    (
+                        old_default_not_carried,
+                        format!(
+                            "Old default, not carried over ({PHONE_LINK_KEY} keeps its own value):"
+                        ),
+                    ),
+                ] {
+                    if !keys.is_empty() {
+                        out.push_str(&format!("\n\n{head}"));
+                        for key in keys {
+                            out.push_str(&format!("\n  {key}"));
+                        }
+                    }
+                }
+                out.push_str(&format!("\n\nThe old file is now:\n  {renamed_to}"));
+                if let Some(removed) = removed_phone_link_file {
+                    out.push_str(&format!(
+                        "\nDeleted the phone link file Hylla wrote, and its record:\n  {removed}"
+                    ));
+                }
+                if let Some(record) = removed_record_of_no_file {
+                    // By name only: it sits beside the old file named above.
+                    let name = camino::Utf8Path::new(record)
+                        .file_name()
+                        .unwrap_or(record.as_str());
+                    out.push_str(&format!("\nDeleted {name}: its file is gone."));
+                }
+                if let Some(kept) = kept_phone_link_file {
+                    let why = kept_phone_link_file_because
+                        .map_or("It is not what Hylla last wrote.", |why| why.sentence());
+                    out.push_str(&format!(
+                        "\nKept this phone link file. {why}\
+                         \nNothing reads it now:\n  {kept}"
+                    ));
+                }
+                out
+            }
+            Self::AlreadyImported { file, imported } => format!(
+                "This file was already imported. Nothing to do:\n  {file}\
+                 \nThe old file is now:\n  {imported}"
+            ),
         }
     }
 }
@@ -241,7 +408,7 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     bail!(
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
          {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
-         {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, \
+         {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          models.<algo>, providers.<id>, lagom.policy.<name> or deny_set.<name>",
         components.join(", ")
     )
@@ -359,14 +526,14 @@ impl SessionRow {
     /// Every field as stored, then any the row holds that it should not. A
     /// root with no `settings.db` yet reads the shipped row, which its first
     /// open seeds.
-    async fn get(self, config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
+    async fn get(self, env: &common::HostEnv) -> anyhow::Result<RowEntry> {
         let key = self.key();
         let shipped = self.shipped()?;
-        let db = common::settings_for_read(config_path).await?;
+        let db = common::settings_for_read(env).await?;
         let (row, source) = match stored_row(&db, key).await? {
             Some(Json::Object(row)) => (Some(row), format!("settings:{key}")),
             Some(other) => bail!("the stored `{key}` row is not an object: {other}"),
-            None if !common::settings_db_exists(config_path)? => {
+            None if !common::settings_db_exists(env)? => {
                 (Some(shipped.clone()), "shipped".to_owned())
             }
             None => (None, String::new()),
@@ -394,17 +561,20 @@ impl SessionRow {
 }
 
 /// Runs a `settings` action.
-pub async fn run(
-    config_path: Option<&Utf8Path>,
-    args: SettingsArgs,
-) -> anyhow::Result<SettingsReport> {
+pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<SettingsReport> {
     match args.action {
-        SettingsAction::Set { key, value } => {
+        SettingsAction::Set { key, value, file } => {
+            let value = match (value, file) {
+                (Some(value), None) => value,
+                (None, Some(file)) => std::fs::read_to_string(&file)
+                    .with_context(|| format!("read {file} for `{key}`; nothing was written"))?,
+                _ => bail!("give `{key}` a JSON value or --file, one of them; nothing was written"),
+            };
             if let Some(row) = SessionRow::of(&key) {
                 let patch: Json = serde_json::from_str(&value)
                     .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = row
                     .set(&db, &patch)
                     .await
@@ -412,28 +582,39 @@ pub async fn run(
                 return Ok(SettingsReport::Set { key, stored });
             }
             if key == ATTACHMENT_LIMITS_KEY {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_attachment_limits(&db, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
             if key == BOARD_RECIPIENTS_KEY {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_board_recipients(&db, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
             if key == BOARD_ALIASES_KEY {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_board_aliases(&db, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if key == PHONE_LINK_KEY {
+                let db = common::open_settings_db(env).await?;
+                let (stored, changed) = set_phone_link(&db, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::SetPhoneLink {
+                    key,
+                    stored,
+                    changed,
+                });
+            }
             if key == BOARD_SESSIONS_KEY {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_board_sessions(&db, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
@@ -442,7 +623,7 @@ pub async fn run(
             if let Some((kind, name)) = lagom_key(&key) {
                 // The raw text goes to the document reader, never through a generic JSON
                 // parse first, so what is checked is exactly what the user wrote.
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let stored = set_asset(&db, kind, name, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
@@ -450,7 +631,7 @@ pub async fn run(
             }
             let patch: Json = serde_json::from_str(&value)
                 .with_context(|| format!("`{key}`: the value is not JSON"))?;
-            let db = common::open_settings_db(config_path).await?;
+            let db = common::open_settings_db(env).await?;
             let stored = set(&db, &key, &patch)
                 .await
                 .with_context(|| format!("refused `{key}`; nothing was written"))?;
@@ -458,47 +639,47 @@ pub async fn run(
         }
         SettingsAction::Get { key } => {
             if let Some(row) = SessionRow::of(&key) {
-                return Ok(SettingsReport::Get(row.get(config_path).await?));
+                return Ok(SettingsReport::Get(row.get(env).await?));
             }
             if key == ATTACHMENT_LIMITS_KEY {
-                return Ok(SettingsReport::Get(
-                    get_attachment_limits(config_path).await?,
-                ));
+                return Ok(SettingsReport::Get(get_attachment_limits(env).await?));
             }
             if key == BOARD_RECIPIENTS_KEY {
-                return Ok(SettingsReport::Get(
-                    get_board_recipients(config_path).await?,
-                ));
+                return Ok(SettingsReport::Get(get_board_recipients(env).await?));
             }
             if key == BOARD_ALIASES_KEY {
-                return Ok(SettingsReport::Get(get_board_aliases(config_path).await?));
+                return Ok(SettingsReport::Get(get_board_aliases(env).await?));
             }
             if key == BOARD_SESSIONS_KEY {
-                return Ok(SettingsReport::Get(get_board_sessions(config_path).await?));
+                return Ok(SettingsReport::Get(get_board_sessions(env).await?));
+            }
+            if key == PHONE_LINK_KEY {
+                return Ok(SettingsReport::Get(get_phone_link(env).await?));
             }
             if let Some((kind, name)) = lagom_key(&key) {
-                let db = common::settings_for_read(config_path).await?;
+                let db = common::settings_for_read(env).await?;
                 return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
             }
-            let cascade = common::build_cascade_with_settings(config_path).await?;
+            let cascade = common::build_cascade_with_settings(env).await?;
             Ok(SettingsReport::Get(get(&cascade, &key)?))
         }
         SettingsAction::List => {
-            let cascade = common::build_cascade_with_settings(config_path).await?;
+            let cascade = common::build_cascade_with_settings(env).await?;
             let mut rows = list(&cascade)?;
-            rows.push(get_attachment_limits(config_path).await?);
-            rows.push(get_board_recipients(config_path).await?);
-            rows.push(get_board_aliases(config_path).await?);
-            rows.push(get_board_sessions(config_path).await?);
+            rows.push(get_attachment_limits(env).await?);
+            rows.push(get_board_recipients(env).await?);
+            rows.push(get_board_aliases(env).await?);
+            rows.push(get_board_sessions(env).await?);
             for row in [SessionRow::Bounds, SessionRow::Pool] {
-                rows.push(row.get(config_path).await?);
+                rows.push(row.get(env).await?);
             }
-            let db = common::settings_for_read(config_path).await?;
+            let db = common::settings_for_read(env).await?;
             rows.extend(list_assets(&db).await?);
             Ok(SettingsReport::List { rows })
         }
+        SettingsAction::ImportToml { file } => import::run(env, &file).await,
         SettingsAction::Review => {
-            let db = common::settings_for_read(config_path).await?;
+            let db = common::settings_for_read(env).await?;
             let rows = hylla_workflow::shipped_differences(&db)
                 .await
                 .context("compare settings.db with the shipped defaults")?;
@@ -511,7 +692,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is reset whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 hylla_workflow::reset_to_shipped(&db, &key)
                     .await
                     .map_err(|e| match e {
@@ -522,7 +703,7 @@ pub async fn run(
                 return Ok(SettingsReport::ResetToShipped { id: key });
             }
             if let Some(row) = SessionRow::of(&key) {
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 // Back to the shipped row, never to no row: with none declared,
                 // every ingest that needs a language server refuses.
                 row.reset(&db, field.as_deref())
@@ -535,7 +716,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 // Back to the shipped limit, never to no row: with no limit
                 // declared, every attach is refused.
                 db.attachment_limits_set(&shipped_attachment_limits()?)
@@ -547,7 +728,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 // Back to the shipped list, never to no row: with none declared,
                 // nothing the person writes starts addressed to anyone.
                 db.board_recipients_set(&shipped_board_recipients()?)
@@ -559,7 +740,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 db.board_aliases_set(&shipped_board_aliases()?)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
@@ -569,7 +750,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 db.board_sessions_set(&shipped_board_sessions()?)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
@@ -579,7 +760,7 @@ pub async fn run(
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
-                let db = common::open_settings_db(config_path).await?;
+                let db = common::open_settings_db(env).await?;
                 let removed = match kind {
                     LagomAsset::Policy => db.lagom_policy_reset(name).await,
                     LagomAsset::DenySet => db.deny_set_reset(name).await,
@@ -591,7 +772,7 @@ pub async fn run(
                     removed,
                 });
             }
-            let db = common::open_settings_db(config_path).await?;
+            let db = common::open_settings_db(env).await?;
             let removed = reset(&db, &key, field.as_deref())
                 .await
                 .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
@@ -652,7 +833,10 @@ async fn stored_row(db: &SettingsDb, key: &str) -> anyhow::Result<Option<Json>> 
         .map(|e| e.value))
 }
 
-async fn set(db: &SettingsDb, key: &str, patch: &Json) -> anyhow::Result<Json> {
+/// The row `set` would store for `patch` over what `db` holds under `key`,
+/// validated; nothing is written. A component row merges `patch` over the
+/// stored row; a model or provider row is replaced whole.
+async fn prepare(db: &SettingsDb, key: &str, patch: &Json) -> anyhow::Result<Json> {
     let row = match classify(key)? {
         RowKey::Component(_) => {
             let stored = stored_row(db, key).await?;
@@ -660,7 +844,11 @@ async fn set(db: &SettingsDb, key: &str, patch: &Json) -> anyhow::Result<Json> {
         }
         RowKey::Model(_) | RowKey::Provider(_) => patch.clone(),
     };
-    let row = checked(key, &row)?;
+    checked(key, &row)
+}
+
+async fn set(db: &SettingsDb, key: &str, patch: &Json) -> anyhow::Result<Json> {
+    let row = prepare(db, key, patch).await?;
     db.setting_set(&storage_key(key)?, &row)
         .await
         .with_context(|| format!("write settings row `{key}`"))?;
@@ -828,14 +1016,14 @@ async fn set_attachment_limits(db: &SettingsDb, value: &str) -> anyhow::Result<J
 /// The attachment size limit and where it comes from. A root with no
 /// `settings.db` yet reads the shipped limit, which its first open seeds; a
 /// removed row reads as unset, which refuses every attach.
-async fn get_attachment_limits(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
-    let db = common::settings_for_read(config_path).await?;
+async fn get_attachment_limits(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
     let (value, source) = match db.attachment_limits().await? {
         Some(limits) => (
             Some(limits.max_bytes.get()),
             Some(format!("settings:{ATTACHMENT_LIMITS_KEY}")),
         ),
-        None if !common::settings_db_exists(config_path)? => (
+        None if !common::settings_db_exists(env)? => (
             Some(shipped_attachment_limits()?.max_bytes.get()),
             Some("shipped".to_owned()),
         ),
@@ -869,14 +1057,14 @@ async fn set_board_recipients(db: &SettingsDb, value: &str) -> anyhow::Result<Js
 /// The default board recipients and where they come from. A root with no
 /// `settings.db` yet reads the shipped list, which its first open seeds; a
 /// removed row reads as unset.
-async fn get_board_recipients(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
-    let db = common::settings_for_read(config_path).await?;
+async fn get_board_recipients(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
     let (value, source) = match db.board_recipients().await? {
         Some(recipients) => (
             Some(recipients.default),
             Some(format!("settings:{BOARD_RECIPIENTS_KEY}")),
         ),
-        None if !common::settings_db_exists(config_path)? => (
+        None if !common::settings_db_exists(env)? => (
             Some(shipped_board_recipients()?.default),
             Some("shipped".to_owned()),
         ),
@@ -905,15 +1093,15 @@ async fn set_board_aliases(db: &SettingsDb, value: &str) -> anyhow::Result<Json>
 /// The board's older names and where they come from. A root with no
 /// `settings.db` yet reads the shipped ones, which its first open seeds; a
 /// removed row reads as unset.
-async fn get_board_aliases(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
-    let db = common::settings_for_read(config_path).await?;
+async fn get_board_aliases(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
     let stored = db.setting_get(BOARD_ALIASES_KEY).await?.is_some();
     let (value, source) = if stored {
         (
             Some(db.board_aliases().await?.aliases),
             Some(format!("settings:{BOARD_ALIASES_KEY}")),
         )
-    } else if !common::settings_db_exists(config_path)? {
+    } else if !common::settings_db_exists(env)? {
         (
             Some(shipped_board_aliases()?.aliases),
             Some("shipped".to_owned()),
@@ -945,14 +1133,14 @@ async fn set_board_sessions(db: &SettingsDb, value: &str) -> anyhow::Result<Json
 /// `settings.db` yet reads the shipped one, which its first open seeds; an
 /// absent row reads as unset, and the picker refuses to list sessions until
 /// one is declared.
-async fn get_board_sessions(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
-    let db = common::settings_for_read(config_path).await?;
+async fn get_board_sessions(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
     let (value, source) = match db.board_sessions().await? {
         Some(declared) => (
             Some(declared.shown_days),
             Some(format!("settings:{BOARD_SESSIONS_KEY}")),
         ),
-        None if !common::settings_db_exists(config_path)? => (
+        None if !common::settings_db_exists(env)? => (
             Some(shipped_board_sessions()?.shown_days),
             Some("shipped".to_owned()),
         ),
@@ -963,6 +1151,138 @@ async fn get_board_sessions(config_path: Option<&Utf8Path>) -> anyhow::Result<Ro
         fields: vec![FieldEntry {
             key: format!("{BOARD_SESSIONS_KEY}.shown_days"),
             value: value.map(serde_json::to_value).transpose()?,
+            source,
+        }],
+    })
+}
+
+/// Stores the whole phone link row through the same check the desktop's
+/// Pairing panel and MCP use: a missing field or a refused value writes
+/// nothing.
+/// Returns the row as stored and one plain line per group of fields that
+/// changed.
+async fn set_phone_link(db: &SettingsDb, value: &str) -> anyhow::Result<(Json, Vec<String>)> {
+    let link: PhoneLink = serde_json::from_str(value).with_context(|| {
+        format!(
+            "`{PHONE_LINK_KEY}` takes the whole row; `hylla settings get {PHONE_LINK_KEY}` shows it"
+        )
+    })?;
+    // What the link ran with before, only to say what changed: a stored row
+    // too broken to read is one this write replaces, and is then described
+    // as no link at all rather than stopping the write that repairs it.
+    let before = db.phone_link_as_launched().await.ok().flatten();
+    db.phone_link_set(&link).await?;
+    let stored = db
+        .phone_link()
+        .await?
+        .context("the phone link is absent after it was saved")?;
+    let changed = phone_link_changes(before.as_ref(), &stored)?;
+    Ok((serde_json::to_value(stored)?, changed))
+}
+
+/// Tuning fields a success line names one by one; more are counted.
+const TUNING_NAMED: usize = 3;
+
+/// Characters a success line may take: 80, less the two it is indented by.
+const SET_LINE_ROOM: usize = 78;
+
+/// One plain line per group of `after`'s fields that differs from `before`:
+/// on/off and address, commands, then tuning. Never the whole row.
+fn phone_link_changes(
+    before: Option<&PhoneLink>,
+    after: &PhoneLink,
+) -> anyhow::Result<Vec<String>> {
+    let state = |link: &PhoneLink| match (link.enabled, &link.listen) {
+        (true, Some(at)) => format!("on, listening on {at}"),
+        (true, None) => "on".to_owned(),
+        (false, _) => "off".to_owned(),
+    };
+    let commands =
+        |link: &PhoneLink| import::commands_allowed(link.commands.iter().map(String::as_str));
+    // A line too long for the room drops what it was, never what it is now.
+    let was = |head: &str, now: String, then: Option<String>, sep: &str| {
+        let line = format!("{head}: {now}");
+        match then {
+            Some(then) => {
+                let full = format!("{line} (was{sep} {then})");
+                if full.chars().count() <= SET_LINE_ROOM {
+                    full
+                } else {
+                    line
+                }
+            }
+            None => line,
+        }
+    };
+    let mut lines = Vec::new();
+    if before.is_none_or(|b| (b.enabled, &b.listen) != (after.enabled, &after.listen)) {
+        lines.push(was("phone link", state(after), before.map(state), ""));
+    }
+    // What the phone may run: one of those it always may is no change.
+    let names = |link: &PhoneLink| {
+        link.commands
+            .iter()
+            .filter(|name| !VIEW_AND_TYPE.contains(&name.as_str()))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    };
+    if before.is_none_or(|b| names(b) != names(after)) {
+        lines.push(was("commands", commands(after), before.map(commands), ":"));
+    }
+    let after_tuning = serde_json::to_value(&after.tuning)?;
+    let before_tuning = before
+        .map(|b| serde_json::to_value(&b.tuning))
+        .transpose()?;
+    match (&before_tuning, &after_tuning) {
+        (None, _) => lines.push("tuning: saved".to_owned()),
+        (Some(Json::Object(then)), Json::Object(now)) => {
+            let differ: Vec<(&String, &Json, Option<&Json>)> = now
+                .iter()
+                .filter(|(name, value)| then.get(*name) != Some(*value))
+                .map(|(name, value)| (name, value, then.get(name)))
+                .collect();
+            let counted = format!(
+                "tuning: {} values changed (see them: hylla settings get {PHONE_LINK_KEY})",
+                differ.len()
+            );
+            if differ.len() > TUNING_NAMED {
+                lines.push(counted);
+            } else if !differ.is_empty() {
+                let each: Vec<String> = differ
+                    .into_iter()
+                    .map(|(name, now, then)| match (then, now) {
+                        (Some(then), now) if !now.is_array() => format!("{name} {then} to {now}"),
+                        _ => name.clone(),
+                    })
+                    .collect();
+                let named = format!("tuning: {}", each.join(", "));
+                lines.push(if named.chars().count() <= SET_LINE_ROOM {
+                    named
+                } else {
+                    counted
+                });
+            }
+        }
+        _ => bail!("the `{PHONE_LINK_KEY}` tuning is not an object"),
+    }
+    Ok(lines)
+}
+
+/// The phone link the next launch runs with, and where it comes from.
+async fn get_phone_link(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
+    let stored = db.setting_get(PHONE_LINK_KEY).await?.is_some();
+    let link = db.phone_link_as_launched().await?;
+    let source = match (&link, stored) {
+        (None, _) => None,
+        (Some(_), true) => Some(format!("settings:{PHONE_LINK_KEY}")),
+        (Some(_), false) => Some("shipped".to_owned()),
+    };
+    Ok(RowEntry {
+        key: PHONE_LINK_KEY.to_owned(),
+        fields: vec![FieldEntry {
+            key: PHONE_LINK_KEY.to_owned(),
+            value: link.map(serde_json::to_value).transpose()?,
             source,
         }],
     })
@@ -1059,6 +1379,185 @@ mod tests {
              effort\n    yours:       not set\n    new default: \"low\"\n  \
              upstream_command\n    yours:       \"hylla\"\n    new default: \"{hylla}\"\n  \
              take the default: hylla settings reset agent_routes/enrichment"
+        );
+    }
+
+    /// A saved phone link is told back as one short line per group that
+    /// changed, never the whole row: on/off and address, commands, tuning.
+    #[test]
+    fn a_saved_phone_link_says_one_line_per_changed_group() {
+        let shipped = hylla_settings::shipped_phone_link().expect("the seed parses");
+        let mut after = shipped.clone();
+        after.enabled = true;
+        after.listen = Some("100.64.0.1:4960".into());
+        // One the phone may always run is not counted.
+        after.commands = vec!["fs_read_file".into(), "pty_open".into(), "pty_write".into()];
+        after.tuning.typing_hold_ms = 500;
+        let human = |changed: Vec<String>| {
+            SettingsReport::SetPhoneLink {
+                key: PHONE_LINK_KEY.into(),
+                stored: json!({}),
+                changed,
+            }
+            .human()
+        };
+        assert_eq!(
+            human(phone_link_changes(Some(&shipped), &after).expect("compare")),
+            format!(
+                "saved phone_link:\n  \
+                 phone link: on, listening on 100.64.0.1:4960 (was off)\n  \
+                 commands: 2 beyond view and type (was: {})\n  \
+                 tuning: typing_hold_ms {} to 500",
+                if shipped.commands.is_empty() {
+                    "view and type only".to_owned()
+                } else {
+                    format!("{} beyond view and type", shipped.commands.len())
+                },
+                shipped.tuning.typing_hold_ms
+            )
+        );
+        let mut only_always = after.clone();
+        only_always.commands = VIEW_AND_TYPE.iter().map(|n| (*n).to_owned()).collect();
+        assert_eq!(
+            phone_link_changes(Some(&after), &only_always).expect("compare"),
+            ["commands: view and type only (was: 2 beyond view and type)"]
+        );
+        assert_eq!(
+            phone_link_changes(Some(&shipped), &only_always)
+                .expect("compare")
+                .iter()
+                .filter(|line| line.starts_with("commands"))
+                .count(),
+            usize::from(!shipped.commands.is_empty()),
+            "allowing only what is always allowed is no change from an empty list"
+        );
+        assert_eq!(
+            human(phone_link_changes(Some(&after), &after).expect("compare")),
+            "saved phone_link: nothing changed"
+        );
+        let mut many = after.clone();
+        many.tuning.osc_max_bytes += 1;
+        many.tuning.reply_hold_max += 1;
+        many.tuning.typing_queue_max += 1;
+        many.tuning.origins.push("a://b".into());
+        assert_eq!(
+            phone_link_changes(Some(&after), &many).expect("compare"),
+            ["tuning: 4 values changed (see them: hylla settings get phone_link)"]
+        );
+        let none = phone_link_changes(None, &after).expect("compare");
+        assert_eq!(none.len(), 3, "{none:?}");
+        assert!(
+            none.iter()
+                .all(|line| !line.contains('{') && line.chars().count() <= SET_LINE_ROOM)
+        );
+    }
+
+    /// Every success line, as printed with its indent, fits in 80
+    /// characters, whatever the values: a long address drops what it was, and
+    /// tuning too long to name is counted.
+    #[test]
+    fn a_saved_phone_link_line_never_passes_80_characters() {
+        let shipped = hylla_settings::shipped_phone_link().expect("the seed parses");
+        let mut before = shipped.clone();
+        before.enabled = true;
+        before.listen = Some("[fd7a:115c:a1e0:ab12:4843:cd96:6258:b240]:4960".into());
+        let mut after = before.clone();
+        after.listen = Some("[fd7a:115c:a1e0:ab12:4843:cd96:6258:b241]:4961".into());
+        after.commands = (0..300).map(|n| format!("command_{n}")).collect();
+        after.tuning.typing_hold_ms += 100_000;
+        after.tuning.osc_max_bytes += 100_000_000;
+        after.tuning.reply_hold_max += 100_000;
+        let text = SettingsReport::SetPhoneLink {
+            key: PHONE_LINK_KEY.into(),
+            stored: json!({}),
+            changed: phone_link_changes(Some(&before), &after).expect("compare"),
+        }
+        .human();
+        assert_eq!(text.lines().count(), 4, "{text}");
+        for line in text.lines() {
+            assert!(line.chars().count() <= 80, "{line:?} in:\n{text}");
+        }
+        assert!(
+            text.contains("\n  phone link: on, listening on [fd7a:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n  commands: 300 beyond view and type (was: view and type only)"),
+            "{text}"
+        );
+        assert!(text.contains("\n  tuning: 3 values changed"), "{text}");
+    }
+
+    /// An import's first line never contradicts the lists below it: one that
+    /// moved no row but listed phone link keys says why nothing was written.
+    #[test]
+    fn an_imports_first_line_agrees_with_the_lists_after_it() {
+        let report = |rows: Vec<import::ImportedRow>, already: &[&str], old: &[&str]| {
+            SettingsReport::Imported {
+                file: "/d/desktop-settings.toml".into(),
+                renamed_to: "/d/desktop-settings.toml.imported".into(),
+                rows,
+                already_in_phone_link: already.iter().map(|k| (*k).to_owned()).collect(),
+                old_default_not_carried: old.iter().map(|k| (*k).to_owned()).collect(),
+                removed_phone_link_file: None,
+                removed_record_of_no_file: None,
+                kept_phone_link_file: None,
+                kept_phone_link_file_because: None,
+            }
+            .human()
+        };
+        // The file's path on its own line, then what became of its values.
+        let first = |text: String| {
+            let lines: Vec<&str> = text.lines().take(3).collect();
+            assert_eq!(
+                lines[..2],
+                ["Imported this file:", "  /d/desktop-settings.toml"]
+            );
+            lines[2].to_owned()
+        };
+        let (a, o) = (
+            &["remote_terminal.origins"][..],
+            &["remote_terminal.bind"][..],
+        );
+        let every = "Every phone link value in it";
+        assert_eq!(
+            first(report(vec![], a, o)),
+            format!("{every} is already in Hylla or was an old default.")
+        );
+        assert_eq!(
+            first(report(vec![], a, &[])),
+            format!("{every} is already in Hylla.")
+        );
+        assert_eq!(
+            first(report(vec![], &[], o)),
+            format!("{every} was an old default.")
+        );
+        assert_eq!(first(report(vec![], &[], &[])), "It holds no settings.");
+        assert!(report(vec![], a, o).contains("\nNothing was written to settings.db.\n"));
+        let row = import::ImportedRow {
+            row: "explorer".into(),
+            keys: vec!["explorer.protected_paths".into()],
+            stored: json!({}),
+        };
+        assert_eq!(first(report(vec![row], a, o)), "Moved into settings.db:");
+    }
+
+    /// The last shipped template's command list counts only what it allows
+    /// beyond view and type: 116 names, 7 of them always allowed.
+    #[test]
+    fn the_last_shipped_command_list_counts_109_beyond_view_and_type() {
+        let table: std::collections::BTreeMap<String, Vec<Json>> = serde_json::from_str(
+            include_str!("../../../hylla-config/src/retired_remote_terminal.json"),
+        )
+        .expect("the table");
+        let last = table["commands"].last().expect("a list").clone();
+        assert_eq!(last.as_array().expect("names").len(), 116);
+        let mut link = hylla_settings::shipped_phone_link().expect("the seed parses");
+        link.commands = serde_json::from_value(last).expect("names");
+        let lines = phone_link_changes(None, &link).expect("compare");
+        assert!(
+            lines.contains(&"commands: 109 beyond view and type".to_owned()),
+            "{lines:?}"
         );
     }
 }

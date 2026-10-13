@@ -97,7 +97,7 @@ pub fn make_many_nodes(artifact: &ArtifactRef, count: usize, version: i64) -> Ve
         .collect()
 }
 
-/// The arity [`embed_content_declaration`] declares, and the arity the echo
+/// The arity [`embed_content_rows`] declares, and the arity the echo
 /// endpoint it routes to must answer at.
 ///
 /// A consumer holding its own literal diverges silently: the endpoint answers
@@ -105,7 +105,7 @@ pub fn make_many_nodes(artifact: &ArtifactRef, count: usize, version: i64) -> Ve
 /// consumer derives from here so the divergence cannot be spelled.
 pub const FIXTURE_EMBEDDING_DIM: usize = 8;
 
-/// The pre-flight cap [`embed_content_declaration`] declares.
+/// The pre-flight cap [`embed_content_rows`] declares.
 ///
 /// Same hazard as [`FIXTURE_EMBEDDING_DIM`], different leaf: `fallback_policy =
 /// "split"` is batch-fatal, so a consumer holding its own stale literal aborts a
@@ -136,39 +136,8 @@ pub const FIXTURE_MAX_INPUT_TOKENS: u32 = 32768;
 /// Both outbound bounds are DECLARED: Hylla mints no timeout, and an omitted
 /// bound is a reject rather than an unbounded client.
 ///
-/// # Panics
-/// When `base_url` carries any character a TOML basic string cannot hold
-/// verbatim — `"`, `\`, a C0 control other than tab, or U+007F — because
-/// emitting malformed TOML would surface far from its cause. The C1 range
-/// U+0080-U+009F is legal there, so rejecting it would refuse valid input.
-pub fn embed_content_declaration(base_url: &str) -> String {
-    assert!(
-        !base_url
-            .chars()
-            .any(|c| matches!(c, '"' | '\\' | '\u{7f}') || (c < '\u{20}' && c != '\t')),
-        "base_url is emitted as a TOML basic string: {base_url:?}"
-    );
-    format!(
-        "[models.embed_content]\n\
-         model = \"fixture/text-embedding-fixture\"\n\
-         embedding_dim = {FIXTURE_EMBEDDING_DIM}\n\
-         max_input_tokens = {FIXTURE_MAX_INPUT_TOKENS}\n\
-         margin = 0\n\
-         tokenizer = \"cl100k_base\"\n\
-         fallback_policy = \"split\"\n\
-         \n\
-         [providers.fixture]\n\
-         base_url = \"{base_url}\"\n\
-         auth_mode = \"none\"\n\
-         timeout_ms = 30000\n\
-         connect_timeout_ms = 5000\n"
-    )
-}
-
-/// [`embed_content_declaration`] as the two `settings.db` rows `hylla settings
-/// set` stores: `(key, JSON object)` for `models.embed_content` and
-/// `providers.fixture`. Same values, so a file-free fixture declares the same
-/// route.
+/// Returned as the two `settings.db` rows `hylla settings set` stores:
+/// `(key, JSON object)` for `models.embed_content` and `providers.fixture`.
 pub fn embed_content_rows(base_url: &str) -> [(&'static str, String); 2] {
     [
         (
@@ -265,55 +234,44 @@ mod tests {
         "/../../app/tests/e2e/fixtures/embedding-declaration.json"
     );
 
-    /// SYNTAX is the assertable half here. RESOLUTION is NOT asserted: this
+    /// SHAPE is the assertable half here. RESOLUTION is NOT asserted: this
     /// crate depends on neither `hylla-config` nor `hylla-ingest`, and a
     /// hand-rolled resolver would prove a fixture against itself rather than
     /// against the production one — the consuming crates own that.
-    fn parsed(base_url: &str) -> toml::Table {
-        let emitted = embed_content_declaration(base_url);
-        emitted
-            .parse::<toml::Table>()
-            .unwrap_or_else(|e| panic!("emitted declaration is not TOML: {e}\n{emitted}"))
+    fn parsed(base_url: &str) -> serde_json::Value {
+        let mut doc = serde_json::Map::new();
+        for (key, row) in embed_content_rows(base_url) {
+            let row: serde_json::Value = serde_json::from_str(&row)
+                .unwrap_or_else(|e| panic!("row {key} is not JSON: {e}\n{row}"));
+            assert!(row.is_object(), "row {key} is not an object: {row}");
+            assert!(doc.insert(key.to_owned(), row).is_none(), "duplicate {key}");
+        }
+        serde_json::Value::Object(doc)
     }
 
-    fn collect_declaration_env(
-        prefix: &str,
-        value: &toml::Value,
-        declaration: &mut BTreeMap<String, String>,
-    ) {
-        match value {
-            toml::Value::Table(table) => {
-                for (key, value) in table {
-                    let prefix = if prefix.is_empty() {
-                        format!("HYLLA_{}", key.to_ascii_uppercase())
-                    } else {
-                        format!("{prefix}__{}", key.to_ascii_uppercase())
-                    };
-                    collect_declaration_env(&prefix, value, declaration);
-                }
-            }
-            toml::Value::Array(_) => panic!("embedding declaration env cannot encode arrays"),
-            toml::Value::String(value) => {
-                assert!(declaration.insert(prefix.into(), value.clone()).is_none());
-            }
-            value => {
+    /// The process-environment spelling of every leaf: `HYLLA_<ROW>__<FIELD>`, with the
+    /// row key's own dots as `__` too.
+    fn playwright_declaration_json() -> String {
+        let mut declaration = BTreeMap::new();
+        let doc = parsed(PLAYWRIGHT_BASE_URL);
+        for (row, fields) in doc.as_object().expect("rows") {
+            for (field, value) in fields.as_object().expect("row object") {
+                let name = format!(
+                    "HYLLA_{}__{}",
+                    row.replace('.', "__").to_ascii_uppercase(),
+                    field.to_ascii_uppercase()
+                );
+                let value = match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    serde_json::Value::Number(_) | serde_json::Value::Bool(_) => value.to_string(),
+                    other => panic!("embedding declaration env cannot encode {other}"),
+                };
                 assert!(
-                    declaration
-                        .insert(prefix.into(), value.to_string())
-                        .is_none(),
-                    "duplicate declaration env leaf {prefix}"
+                    declaration.insert(name.clone(), value).is_none(),
+                    "duplicate declaration env leaf {name}"
                 );
             }
         }
-    }
-
-    fn playwright_declaration_json() -> String {
-        let mut declaration = BTreeMap::new();
-        collect_declaration_env(
-            "",
-            &toml::Value::Table(parsed(PLAYWRIGHT_BASE_URL)),
-            &mut declaration,
-        );
         format!(
             "{}\n",
             serde_json::to_string_pretty(&declaration)
@@ -341,13 +299,13 @@ mod tests {
         );
     }
 
-    /// Keyed, never substring: `connect_timeout_ms = 5000` CONTAINS
-    /// `timeout_ms = `, so a substring table cannot tell the request timeout
-    /// from its absence — the one leaf no-silent-caps cares most about.
+    /// Keyed, never substring: `connect_timeout_ms` CONTAINS `timeout_ms`, so a
+    /// substring table cannot tell the request timeout from its absence — the
+    /// one leaf no-silent-caps cares most about.
     #[test]
     fn declaration_carries_every_leaf_the_resolver_rejects_the_absence_of() {
         let doc = parsed(BASE_URL);
-        let embed = doc["models"]["embed_content"].clone();
+        let embed = doc["models.embed_content"].clone();
         for leaf in [
             "model",
             "embedding_dim",
@@ -358,7 +316,7 @@ mod tests {
         ] {
             assert!(embed.get(leaf).is_some(), "missing {leaf} in:\n{embed}");
         }
-        let provider = doc["providers"]["fixture"].clone();
+        let provider = doc["providers.fixture"].clone();
         for leaf in ["base_url", "auth_mode", "timeout_ms", "connect_timeout_ms"] {
             assert!(
                 provider.get(leaf).is_some(),
@@ -390,27 +348,27 @@ mod tests {
     #[test]
     fn declaration_binds_the_values_a_consumer_cannot_re_derive() {
         let doc = parsed(BASE_URL);
-        let embed = doc["models"]["embed_content"].clone();
-        assert_eq!(embed["embedding_dim"].as_integer(), Some(8));
-        assert_eq!(embed["margin"].as_integer(), Some(0));
+        let embed = doc["models.embed_content"].clone();
+        assert_eq!(embed["embedding_dim"].as_i64(), Some(8));
+        assert_eq!(embed["margin"].as_i64(), Some(0));
         let effective_cap = embed["max_input_tokens"]
-            .as_integer()
+            .as_i64()
             .expect("integer max_input_tokens")
-            - embed["margin"].as_integer().expect("integer margin");
+            - embed["margin"].as_i64().expect("integer margin");
         assert!(
             effective_cap >= 27_768,
             "effective cap {effective_cap} leaves no headroom over the largest seeded node"
         );
-        let provider = doc["providers"]["fixture"].clone();
-        assert_eq!(provider["timeout_ms"].as_integer(), Some(30_000));
-        assert_eq!(provider["connect_timeout_ms"].as_integer(), Some(5_000));
+        let provider = doc["providers.fixture"].clone();
+        assert_eq!(provider["timeout_ms"].as_i64(), Some(30_000));
+        assert_eq!(provider["connect_timeout_ms"].as_i64(), Some(5_000));
     }
 
-    /// Every table, never one: a secret leaf emitted under `models` would be
-    /// just as much a secret as one under `providers`.
-    fn secret_paths(value: &toml::Value, path: &str, out: &mut Vec<String>) {
+    /// Every row and level, never one: a secret leaf emitted under `models`
+    /// would be just as much a secret as one under `providers`.
+    fn secret_paths(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
         match value {
-            toml::Value::Table(table) => {
+            serde_json::Value::Object(table) => {
                 for (key, child) in table {
                     let child_path = format!("{path}.{key}");
                     if matches!(key.as_str(), "key_env_var" | "api_key") {
@@ -419,7 +377,7 @@ mod tests {
                     secret_paths(child, &child_path, out);
                 }
             }
-            toml::Value::Array(items) => {
+            serde_json::Value::Array(items) => {
                 for (i, item) in items.iter().enumerate() {
                     secret_paths(item, &format!("{path}[{i}]"), out);
                 }
@@ -433,12 +391,9 @@ mod tests {
     #[test]
     fn declaration_names_no_secret() {
         let doc = parsed(BASE_URL);
-        assert_eq!(
-            doc["providers"]["fixture"]["auth_mode"].as_str(),
-            Some("none")
-        );
+        assert_eq!(doc["providers.fixture"]["auth_mode"].as_str(), Some("none"));
         let mut found = Vec::new();
-        secret_paths(&toml::Value::Table(doc), "", &mut found);
+        secret_paths(&doc, "", &mut found);
         assert!(found.is_empty(), "secret leaves emitted at {found:?}");
     }
 
@@ -453,44 +408,38 @@ mod tests {
     /// value a credential could be mistaken for.
     #[test]
     fn the_secret_scanner_reports_a_nested_secret_leaf() {
-        let doc = "[providers.fixture]\nkey_env_var = \"HYLLA_POSCTL_SENTINEL\"\n"
-            .parse::<toml::Table>()
-            .expect("synthetic positive-control document is TOML");
+        let doc = serde_json::json!({
+            "providers.fixture": { "nested": { "key_env_var": "HYLLA_POSCTL_SENTINEL" } }
+        });
         let mut found = Vec::new();
-        secret_paths(&toml::Value::Table(doc), "", &mut found);
+        secret_paths(&doc, "", &mut found);
         assert_eq!(
             found,
-            vec![".providers.fixture.key_env_var".to_string()],
+            vec![".providers.fixture.nested.key_env_var".to_string()],
             "the scanner standing behind declaration_names_no_secret cannot see a secret leaf"
         );
     }
 
-    /// A TOML basic string admits U+0080-U+009F verbatim; rejecting them would
-    /// refuse a valid `base_url`.
+    /// A row is JSON, which carries any `base_url` character escaped, so the
+    /// stored route is the one asked for, byte for byte.
     #[test]
-    fn a_base_url_carrying_c1_controls_is_admitted() {
-        let base_url = "http://127.0.0.1:1/v1\u{85}\u{9f}";
-        assert_eq!(
-            parsed(base_url)["providers"]["fixture"]["base_url"].as_str(),
-            Some(base_url)
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "TOML basic string")]
-    fn a_base_url_carrying_delete_fails_loud() {
-        let _ = embed_content_declaration("http://127.0.0.1:1/v1\u{7f}");
-    }
-
-    #[test]
-    #[should_panic(expected = "TOML basic string")]
-    fn a_base_url_unrepresentable_in_a_basic_string_fails_loud() {
-        let _ = embed_content_declaration("http://127.0.0.1:1/\"v1");
-    }
-
-    #[test]
-    #[should_panic(expected = "TOML basic string")]
-    fn a_base_url_carrying_a_raw_newline_fails_loud() {
-        let _ = embed_content_declaration("http://127.0.0.1:1/v1\nmodel = \"smuggled\"");
+    fn a_base_url_round_trips_whatever_it_carries() {
+        for base_url in [
+            "http://127.0.0.1:1/v1\u{85}\u{9f}",
+            "http://127.0.0.1:1/v1\u{7f}",
+            "http://127.0.0.1:1/\"v1",
+            "http://127.0.0.1:1/v1\nmodel = \"smuggled\"",
+        ] {
+            let doc = parsed(base_url);
+            assert_eq!(
+                doc["providers.fixture"]["base_url"].as_str(),
+                Some(base_url)
+            );
+            assert_eq!(
+                doc["models.embed_content"]["model"].as_str(),
+                Some("fixture/text-embedding-fixture"),
+                "{base_url:?}"
+            );
+        }
     }
 }

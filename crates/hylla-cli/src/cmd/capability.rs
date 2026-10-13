@@ -10,7 +10,6 @@
 //! interpolating `context()` is the leak.
 
 use anyhow::Context;
-use camino::Utf8Path;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use hylla_audit::AuditDb;
@@ -60,8 +59,8 @@ pub struct MintArgs {
 /// # Errors
 /// Data-dir resolution, audit-db open, a system clock before the Unix epoch, or an
 /// already-admitted workflow id. No context on any arm carries the token.
-pub async fn run(config_path: Option<&Utf8Path>, args: MintArgs) -> anyhow::Result<String> {
-    let path = common::resolve_dirs(config_path)?.audit_db().path;
+pub async fn run(env: &common::HostEnv, args: MintArgs) -> anyhow::Result<String> {
+    let path = common::resolve_dirs(env).await?.audit_db().path;
     if let Some(parent) = path.parent()
         && !parent.as_str().is_empty()
     {
@@ -143,20 +142,16 @@ mod tests {
         rendered.replace(sandbox.to_str().unwrap(), "<sandbox>")
     }
 
-    /// Pins `data_dir` into the sandbox so the audit db never lands in the platform
-    /// app_data_dir.
-    fn pinned_config(dir: &std::path::Path) -> camino::Utf8PathBuf {
+    /// Pins the data root into the sandbox so the audit db never lands in the
+    /// platform app_data_dir.
+    fn pinned_config(dir: &std::path::Path) -> common::HostEnv {
         assert!(
             std::env::var_os("HYLLA_DATA_DIR").is_none(),
             "HYLLA_DATA_DIR must be unset for this test to be hermetic"
         );
-        let path = camino::Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).unwrap();
-        std::fs::write(
-            &path,
-            format!("data_dir = {:?}\n", dir.join("state").to_str().unwrap()),
+        common::HostEnv::with_data_dir(
+            &camino::Utf8PathBuf::from_path_buf(dir.join("state")).unwrap(),
         )
-        .unwrap();
-        path
     }
 
     /// The scope flags every case below shares, so a refusal is attributable to the
@@ -254,7 +249,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = pinned_config(dir.path());
         let token = run(
-            Some(&config),
+            &config,
             MintArgs {
                 workflow_id: "wf-scope-lock-7ae1".to_owned(),
                 artifact_id: "github.com/hylla/never-a-default-artifact".to_owned(),
@@ -336,8 +331,8 @@ mod tests {
             snapshot: 1,
             run_id: None,
         };
-        let first = run(Some(&config), args()).await.expect("first mint");
-        let err = run(Some(&config), args())
+        let first = run(&config, args()).await.expect("first mint");
+        let err = run(&config, args())
             .await
             .expect_err("re-minting an admitted workflow id fails loud");
 
@@ -373,8 +368,8 @@ mod tests {
             snapshot,
             run_id: run_id.map(str::to_owned),
         };
-        run(Some(&config), args(None, 1)).await.expect("first run");
-        let refused = run(Some(&config), args(None, 1_000_000))
+        run(&config, args(None, 1)).await.expect("first run");
+        let refused = run(&config, args(None, 1_000_000))
             .await
             .expect_err("the default run id holds its capability");
         assert!(
@@ -382,7 +377,7 @@ mod tests {
             "the refusal names the way out: {refused:#}"
         );
 
-        let second = run(Some(&config), args(Some("wf-rerun-2"), 1_000_000))
+        let second = run(&config, args(Some("wf-rerun-2"), 1_000_000))
             .await
             .expect("a second run under its own id");
         let audit = AuditDb::open(dir.path().join("state").join("audit.db").to_str().unwrap())
@@ -400,7 +395,7 @@ mod tests {
             }
             other => panic!("expected a unique admission, got {other:?}"),
         }
-        run(Some(&config), args(Some("wf-rerun-2"), 1_000_000))
+        run(&config, args(Some("wf-rerun-2"), 1_000_000))
             .await
             .expect_err("a named run id also holds one capability");
     }
@@ -417,7 +412,7 @@ mod tests {
         std::fs::create_dir_all(sandbox.join("state").join("audit.db")).unwrap();
         let config = pinned_config(&sandbox);
         let err = run(
-            Some(&config),
+            &config,
             MintArgs {
                 workflow_id: "wf-open".to_owned(),
                 artifact_id: "art".to_owned(),

@@ -17,6 +17,8 @@ use hylla_settings::SettingsDb;
 use hylla_storage_sqlite::SqliteStorage;
 use serde_json::{Map, Value, json};
 
+mod settings_rows;
+
 const HELPER_MODE_ENV: &str = "HYLLA_HG3_GATE_HELPER_MODE";
 const HELPER_ENABLED: &str = "enabled";
 const HELPER_DENIED: &str = "denied";
@@ -811,29 +813,17 @@ fn assert_scope_refusal(wire_name: &str, response: &Value) {
     );
 }
 
+/// The data root a serve under `root` runs on. The corpus stays under it: a
+/// workflow run refuses an overridden one.
 fn write_cli_config(root: &tempfile::TempDir) -> std::path::PathBuf {
-    let config_path = root.path().join("hylla.toml");
     let data_dir = root.path().join("state");
-    std::fs::write(
-        &config_path,
-        format!(
-            // The corpus stays under the root: a workflow run refuses an overridden one.
-            "data_dir = {:?}\n\n{}",
-            data_dir.to_str().expect("utf8 data dir"),
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write isolated serve config");
-    config_path
+    settings_rows::declare_embedding(&data_dir);
+    data_dir
 }
 
-fn spawn_cli(config_path: &std::path::Path, bound: bool) -> RpcChild {
+fn spawn_cli(data_dir: &std::path::Path, bound: bool) -> RpcChild {
     let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
-    command.args([
-        "--config",
-        config_path.to_str().expect("utf8 config path"),
-        "serve",
-    ]);
+    command.env("HYLLA_DATA_DIR", data_dir).arg("serve");
     if bound {
         command.args([
             "--artifact-id",

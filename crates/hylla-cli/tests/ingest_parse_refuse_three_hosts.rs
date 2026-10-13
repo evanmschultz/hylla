@@ -21,9 +21,10 @@ use serde_json::{Value, json};
 const ABSENT_SERVER: &str = "hylla-absent-rust-analyzer";
 const INSTALL_HINT: &str = "cargo install hylla-absent-rust-analyzer";
 
+mod settings_rows;
+
 struct World {
     _root: tempfile::TempDir,
-    config: Utf8PathBuf,
     data_dir: Utf8PathBuf,
     corpus: Utf8PathBuf,
     blobs: Utf8PathBuf,
@@ -63,23 +64,18 @@ async fn world(files: &[(&str, &str)]) -> World {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("repo dir");
         std::fs::write(path, body).expect("write repo file");
     }
-    let config = base.join("hylla.toml");
     let embed = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
         hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
     );
-    std::fs::write(
-        &config,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n\n{}",
-            data_dir.as_str(),
-            corpus.as_str(),
-            hylla_test_support::embed_content_declaration(&format!("{embed}/v1")),
-        ),
-    )
-    .expect("write config");
+    settings_rows::declare_serve(
+        data_dir.as_std_path(),
+        corpus.as_str(),
+        &format!("{embed}/v1"),
+    );
     // The CLI's own opening seeds the shipped declarations and artifact types.
     let seeded = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config.as_str(), "--json", "lsp", "list"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .args(["--json", "lsp", "list"])
         .output()
         .expect("spawn hylla lsp list");
     assert!(
@@ -93,7 +89,6 @@ async fn world(files: &[(&str, &str)]) -> World {
     World {
         blobs: base.join("mcp-blobs"),
         _root: root,
-        config,
         data_dir,
         corpus,
         repo,
@@ -109,8 +104,6 @@ async fn settings(data_dir: &Utf8Path) -> SettingsDb {
 /// The CLI binary: exit status, stdout, stderr.
 fn cli(w: &World, call: &Call<'_>) -> (bool, String, String) {
     let mut args = vec![
-        "--config",
-        w.config.as_str(),
         "--json",
         "ingest",
         "repo",
@@ -128,6 +121,7 @@ fn cli(w: &World, call: &Call<'_>) -> (bool, String, String) {
         args.extend(["--ignore", pattern]);
     }
     let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .env("HYLLA_DATA_DIR", &w.data_dir)
         .args(&args)
         .output()
         .expect("spawn hylla ingest");
@@ -141,7 +135,8 @@ fn cli(w: &World, call: &Call<'_>) -> (bool, String, String) {
 /// `hylla_ingest` over `hylla serve`: the JSON-RPC response.
 fn mcp_raw(w: &World, arguments: Value) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", w.config.as_str(), "serve"])
+        .env("HYLLA_DATA_DIR", &w.data_dir)
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -218,9 +213,11 @@ fn mcp_refusal(response: &Value) -> String {
 /// The FE host the desktop app and the devserver build, over the same corpus
 /// file and settings.db.
 async fn fe_api(w: &World) -> LiveFeApi {
-    let (storage, cascade, dim) = hylla_cli::cmd::common::open_corpus_with_cascade(Some(&w.config))
-        .await
-        .expect("open the corpus the CLI wrote");
+    let (storage, cascade, dim) = hylla_cli::cmd::common::open_corpus_with_cascade(
+        &hylla_cli::cmd::common::HostEnv::with_data_dir(&w.data_dir),
+    )
+    .await
+    .expect("open the corpus the CLI wrote");
     let runtime =
         hylla_ingest::resolve_content_embedding_runtime(&cascade, &dim.expect("a declared width"));
     let settings = settings(&w.data_dir).await;
@@ -228,10 +225,7 @@ async fn fe_api(w: &World) -> LiveFeApi {
         .with_content_embedding(runtime)
         .with_language_server_source(Arc::new(settings.clone()))
         .with_lsp_workspace_root(w.data_dir.join("lsp-workspaces"))
-        .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(
-            settings,
-            Some(w.config.clone()),
-        )))
+        .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings)))
 }
 
 async fn fe(w: &World, call: &Call<'_>) -> Result<hylla_fe_api::IngestSummary, FeError> {
@@ -897,8 +891,6 @@ async fn a_missing_type_or_prompt_set_is_refused_on_every_host() {
         ("prompt_profile", "--prompt-profile"),
     ] {
         let mut args = vec![
-            "--config",
-            w.config.as_str(),
             "ingest",
             "repo",
             w.repo.as_str(),
@@ -914,6 +906,7 @@ async fn a_missing_type_or_prompt_set_is_refused_on_every_host() {
             args.extend(["--prompt-profile", "default"]);
         }
         let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+            .env("HYLLA_DATA_DIR", &w.data_dir)
             .args(&args)
             .output()
             .expect("spawn");
@@ -1161,9 +1154,11 @@ async fn open_edit_session(w: &World, artifact: &str) -> hylla_model::NodeId {
             |row| row.get(0),
         )
         .expect("a located node to edit");
-    let (storage, _, _) = hylla_cli::cmd::common::open_corpus_with_cascade(Some(&w.config))
-        .await
-        .expect("open the corpus");
+    let (storage, _, _) = hylla_cli::cmd::common::open_corpus_with_cascade(
+        &hylla_cli::cmd::common::HostEnv::with_data_dir(&w.data_dir),
+    )
+    .await
+    .expect("open the corpus");
     let scope = hylla_model::Scope::Artifact(ArtifactRef::new(artifact, "main").expect("ref"));
     let id: hylla_model::NodeId =
         serde_json::from_value(Value::String(located)).expect("a stored node id");

@@ -5,21 +5,23 @@
 //! so a later change to what ships reaches every install that never touched
 //! that field. Nothing is copied into a row on read.
 //!
-//! Each row projects onto the same cascade keypaths a file or env layer
-//! declares, so a component's resolver is its validator and nothing here
-//! restates a domain rule.
+//! Each row projects onto the same cascade keypaths its resolver reads, so a
+//! component's resolver is its validator and nothing here restates a domain
+//! rule.
 
 use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
+use toml::Value as Toml;
 
 use crate::ConfigError;
 use crate::board_channel::{BOARD_CHANNEL_ROW, resolve_board_channel_interval};
 use crate::cascade::Cascade;
+use crate::data_dir::{DB_PATH_KEY, GDD_WAL_DIR_KEY, PDFIUM_LIB_PATH_KEY, declared_non_blank_path};
 use crate::ingest_wait::{INGEST_WAIT_ROW, resolve_ingest_wait};
-use crate::layers::{ENV_PREFIX, Layer, PinnedLeaf};
+use crate::layers::Layer;
 use crate::notify::resolve_notify_config;
 use crate::pdf_gate::resolve_pdf_gate_caps;
 use crate::provenance::Provenance;
@@ -40,6 +42,9 @@ pub enum ComponentOwner {
     Host,
 }
 
+/// One row projected onto its cascade keypaths.
+type Values = Vec<(String, Toml)>;
+
 /// One registered component: its row key, fields, shipped definition and the
 /// resolver that validates it.
 #[derive(Debug)]
@@ -55,12 +60,9 @@ pub struct Component {
     /// Components nested under this one.
     pub children: &'static [&'static str],
     canonical: fn(&str, &Json) -> Result<Json, ConfigError>,
-    project: fn(&str, &Json) -> Result<Leaves, ConfigError>,
+    project: fn(&str, &Json) -> Result<Values, ConfigError>,
     validate: fn(&Cascade) -> Result<(), ConfigError>,
 }
-
-/// Env-spelling leaves one row projects into.
-type Leaves = Vec<(String, PinnedLeaf)>;
 
 impl Component {
     /// The row, parsed and re-serialized so it holds only the set fields.
@@ -71,11 +73,11 @@ impl Component {
         (self.canonical)(self.key, value)
     }
 
-    /// The row as typed env-spelling leaves for [`Layer::from_settings_rows`].
+    /// The row as typed values at its cascade keypaths.
     ///
     /// # Errors
     /// As [`Self::canonical`].
-    pub fn project(&self, value: &Json) -> Result<Vec<(String, PinnedLeaf)>, ConfigError> {
+    pub fn project(&self, value: &Json) -> Result<Vec<(String, Toml)>, ConfigError> {
         (self.project)(self.key, value)
     }
 
@@ -93,83 +95,67 @@ impl Component {
     }
 }
 
-/// The notification sink row. Types match what [`resolve_notify_config`] reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NotifyRow {
-    /// Turns the sink on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    /// Wire format.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    /// Where the alert is POSTed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// NAME of the env var holding a bearer token; never the token.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token_env_var: Option<String>,
-    /// Whole-request bound; `i64` so `<= 0` is a keyed refusal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<i64>,
-    /// Connect bound, same contract.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connect_timeout_ms: Option<i64>,
-    /// The APNs topic: the phone app's bundle id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apns_topic: Option<String>,
-    /// NAME of the env var holding the Apple team id; never the id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apns_team_id_env_var: Option<String>,
-    /// NAME of the env var holding the APNs key id; never the id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apns_key_id_env_var: Option<String>,
-    /// NAME of the env var holding the `.p8` key's path; never the key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apns_key_path_env_var: Option<String>,
+/// A sparse row type: every field optional, unknown fields refused, and the
+/// field list the registry advertises taken from the struct itself so the two
+/// cannot drift.
+macro_rules! sparse_row {
+    (
+        $(#[$meta:meta])*
+        $name:ident {
+            $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            $(
+                $(#[$fmeta])*
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                pub $field: Option<$ty>,
+            )*
+        }
+
+        impl $name {
+            /// Every field a row may hold, in declaration order.
+            pub const FIELDS: &'static [&'static str] = &[$(stringify!($field)),*];
+        }
+    };
 }
 
-/// The board-channel cadence row.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BoardChannelRow {
-    /// Time between two `work.db` checks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub poll_interval_ms: Option<i64>,
+sparse_row! {
+    /// The notification sink row. Types match what [`resolve_notify_config`] reads.
+    NotifyRow {
+        /// Turns the sink on.
+        enabled: bool,
+        /// Wire format.
+        kind: String,
+        /// Where the alert is POSTed.
+        url: String,
+        /// NAME of the env var holding a bearer token; never the token.
+        token_env_var: String,
+        /// Whole-request bound; `i64` so `<= 0` is a keyed refusal.
+        timeout_ms: i64,
+        /// Connect bound, same contract.
+        connect_timeout_ms: i64,
+        /// The APNs topic: the phone app's bundle id.
+        apns_topic: String,
+        /// NAME of the env var holding the Apple team id; never the id.
+        apns_team_id_env_var: String,
+        /// NAME of the env var holding the APNs key id; never the id.
+        apns_key_id_env_var: String,
+        /// NAME of the env var holding the `.p8` key's path; never the key.
+        apns_key_path_env_var: String,
+    }
 }
 
-const NOTIFY: Component = Component {
-    key: NOTIFY_ROW,
-    fields: &[
-        "enabled",
-        "kind",
-        "url",
-        "token_env_var",
-        "timeout_ms",
-        "connect_timeout_ms",
-        "apns_topic",
-        "apns_team_id_env_var",
-        "apns_key_id_env_var",
-        "apns_key_path_env_var",
-    ],
-    shipped: Some(NOTIFY_SHIPPED_JSON),
-    owner: ComponentOwner::Host,
-    children: &[],
-    canonical: canonical::<NotifyRow>,
-    project: project_notify,
-    validate: |cascade| resolve_notify_config(cascade).map(drop),
-};
-
-const BOARD_CHANNEL: Component = Component {
-    key: BOARD_CHANNEL_ROW,
-    fields: &["poll_interval_ms"],
-    shipped: None,
-    owner: ComponentOwner::Host,
-    children: &[],
-    canonical: canonical::<BoardChannelRow>,
-    project: project_board_channel,
-    validate: |cascade| resolve_board_channel_interval(cascade).map(drop),
-};
+sparse_row! {
+    /// The board-channel cadence row.
+    BoardChannelRow {
+        /// Time between two `work.db` checks.
+        poll_interval_ms: i64,
+    }
+}
 
 /// The `settings.db` row key holding the PDF gate caps.
 pub const PDF_GATE_ROW: &str = "doc.pdf_gate";
@@ -178,87 +164,463 @@ pub const PDF_GATE_ROW: &str = "doc.pdf_gate";
 /// [`crate::PDF_GATE_DEFAULTS_TOML`] by test, since the cascade folds that in.
 pub const PDF_GATE_SHIPPED_JSON: &str = r#"{"max_file_bytes":268435456,"max_object_count":1000000,"max_nesting_depth":32,"max_decompression_ratio":100,"max_total_decompressed":1073741824,"max_pages":10000}"#;
 
-/// The PDF gate caps row. `i64` so a zero or negative value reaches
-/// [`resolve_pdf_gate_caps`] and is refused there by name.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PdfGateRow {
-    /// Raw file size, bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_file_bytes: Option<i64>,
-    /// Indirect-object count.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_object_count: Option<i64>,
-    /// Array/dictionary nesting depth.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_nesting_depth: Option<i64>,
-    /// Per-stream expansion ratio.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_decompression_ratio: Option<i64>,
-    /// Running decompressed-byte budget.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_total_decompressed: Option<i64>,
-    /// Page count.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_pages: Option<i64>,
+sparse_row! {
+    /// The PDF gate caps row. `i64` so a zero or negative value reaches
+    /// [`resolve_pdf_gate_caps`] and is refused there by name.
+    PdfGateRow {
+        /// Raw file size, bytes.
+        max_file_bytes: i64,
+        /// Indirect-object count.
+        max_object_count: i64,
+        /// Array/dictionary nesting depth.
+        max_nesting_depth: i64,
+        /// Per-stream expansion ratio.
+        max_decompression_ratio: i64,
+        /// Running decompressed-byte budget.
+        max_total_decompressed: i64,
+        /// Page count.
+        max_pages: i64,
+    }
 }
-
-const PDF_GATE: Component = Component {
-    key: PDF_GATE_ROW,
-    fields: &[
-        "max_file_bytes",
-        "max_object_count",
-        "max_nesting_depth",
-        "max_decompression_ratio",
-        "max_total_decompressed",
-        "max_pages",
-    ],
-    shipped: Some(PDF_GATE_SHIPPED_JSON),
-    owner: ComponentOwner::Host,
-    children: &[],
-    canonical: canonical::<PdfGateRow>,
-    project: project_pdf_gate,
-    validate: |cascade| resolve_pdf_gate_caps(cascade).map(drop),
-};
 
 /// The ingest wait's shipped definition, as a row. Locked equal to
 /// [`crate::INGEST_WAIT_DEFAULTS_TOML`] by test, since the cascade folds that in.
 pub const INGEST_WAIT_SHIPPED_JSON: &str = r#"{"timeout_ms":1800000}"#;
 
-/// The ingest wait row. `i64` so a zero or negative value reaches
-/// [`resolve_ingest_wait`] and is refused there by name.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IngestWaitRow {
-    /// How long the app waits for one ingest to answer, ms.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<i64>,
+sparse_row! {
+    /// The ingest wait row. `i64` so a zero or negative value reaches
+    /// [`resolve_ingest_wait`] and is refused there by name.
+    IngestWaitRow {
+        /// How long the app waits for one ingest to answer, ms.
+        timeout_ms: i64,
+    }
 }
+
+/// The `settings.db` row key holding the weighted-graph rerank tuning.
+pub const WEIGHTS_ROW: &str = "weights";
+
+/// The rerank tuning's shipped definition. Locked equal to
+/// [`crate::WEIGHTS_DEFAULTS_TOML`] by test.
+pub const WEIGHTS_SHIPPED_JSON: &str = r#"{"veracity_weight":1.0,"activation_weight":0.5,"ucb_c":1.4142135623730951,"decay_half_life_snapshots":30.0,"decay_floor":0.1,"base_scale":10.0,"relevance_half_saturation":10.0,"explore_tail_fraction":0.25,"retrieve_depth":3.0}"#;
+
+sparse_row! {
+    /// The rerank tuning row; each value's domain is the resolver's.
+    WeightsRow {
+        /// Blend weight of the veracity factor.
+        veracity_weight: f64,
+        /// Blend weight of the activation factor.
+        activation_weight: f64,
+        /// UCB exploration coefficient.
+        ucb_c: f64,
+        /// Activation decay half-life, in snapshots.
+        decay_half_life_snapshots: f64,
+        /// Floor activation decay never falls below.
+        decay_floor: f64,
+        /// Top of the shared range every leg is normalised into.
+        base_scale: f64,
+        /// Relevance that normalises to half of `base_scale`.
+        relevance_half_saturation: f64,
+        /// Share of served positions reserved for exploration.
+        explore_tail_fraction: f64,
+        /// Multiple of `k` the vector leg retrieves before ranking.
+        retrieve_depth: f64,
+    }
+}
+
+/// The `settings.db` row key holding the embedding batch bounds every model
+/// without its own falls back to.
+pub const EMBED_BATCH_ROW: &str = "embeddings.batch";
+
+/// The batch bounds' shipped definition. Locked equal to
+/// [`crate::EMBED_BATCH_DEFAULTS_TOML`] by test.
+pub const EMBED_BATCH_SHIPPED_JSON: &str =
+    r#"{"max_batch_tokens":300000,"max_batch_items":2048,"max_batch_bytes":1200000}"#;
+
+sparse_row! {
+    /// The embedding batch bounds row.
+    EmbedBatchRow {
+        /// Tokens in one request.
+        max_batch_tokens: i64,
+        /// Inputs in one request.
+        max_batch_items: i64,
+        /// Bytes in one request body.
+        max_batch_bytes: i64,
+    }
+}
+
+/// The `settings.db` row key holding the workflow runner's bounds.
+pub const WORKFLOW_RUN_ROW: &str = "workflow.run";
+
+/// The workflow runner's shipped bounds. Locked equal to
+/// [`crate::WORKFLOW_RUN_DEFAULTS_TOML`] by test.
+pub const WORKFLOW_RUN_SHIPPED_JSON: &str = r#"{"spawn_concurrency":4,"step_concurrency":8,"emitter_capacity":1024,"max_retries":0,"base_backoff_ms":50,"max_backoff_ms":5000,"upstream_probe_ms":10000}"#;
+
+sparse_row! {
+    /// The workflow runner's bounds row.
+    WorkflowRunRow {
+        /// Concurrent harness spawns.
+        spawn_concurrency: i64,
+        /// Concurrent scheduled steps.
+        step_concurrency: i64,
+        /// Event emitter buffer.
+        emitter_capacity: i64,
+        /// Retries per step.
+        max_retries: i64,
+        /// Sleep before the first retry.
+        base_backoff_ms: i64,
+        /// Ceiling on any single sleep.
+        max_backoff_ms: i64,
+        /// Bound on the upstream tools probe.
+        upstream_probe_ms: i64,
+    }
+}
+
+/// The `settings.db` row key holding the write-contention policy.
+pub const STORAGE_WRITE_ROW: &str = "storage.write";
+
+/// The write-contention policy as shipped. Locked equal to
+/// [`crate::STORAGE_WRITE_DEFAULTS_TOML`] by test.
+pub const STORAGE_WRITE_SHIPPED_JSON: &str =
+    r#"{"busy_timeout_ms":5000,"max_attempts":8,"base_backoff_ms":10,"max_backoff_ms":500}"#;
+
+sparse_row! {
+    /// The write-contention policy row. `settings.db` itself always opens
+    /// under the shipped policy, since the row lives inside it.
+    StorageWriteRow {
+        /// SQLite's in-statement lock wait.
+        busy_timeout_ms: i64,
+        /// Fresh-transaction attempts, the first included.
+        max_attempts: i64,
+        /// Sleep before the second attempt.
+        base_backoff_ms: i64,
+        /// Ceiling on any single sleep.
+        max_backoff_ms: i64,
+    }
+}
+
+/// The `settings.db` row key holding the content-split size.
+pub const SPLIT_ROW: &str = "ingest.split";
+
+/// The split size as shipped. Locked equal to [`crate::SPLIT_DEFAULTS_TOML`].
+pub const SPLIT_SHIPPED_JSON: &str = r#"{"max_chars":4000}"#;
+
+sparse_row! {
+    /// The content-split size row.
+    SplitRow {
+        /// Characters in one unit before it splits.
+        max_chars: i64,
+    }
+}
+
+/// The `settings.db` row key holding the board's text limits.
+pub const WORK_LIMITS_ROW: &str = "work.limits";
+
+/// The board's text limits as shipped. Locked equal to
+/// [`crate::WORK_LIMITS_DEFAULTS_TOML`] by test.
+pub const WORK_LIMITS_SHIPPED_JSON: &str =
+    r#"{"title_max_chars":200,"body_max_chars":20000,"key_max_chars":200}"#;
+
+sparse_row! {
+    /// The board's text limits row.
+    WorkLimitsRow {
+        /// Characters in a title.
+        title_max_chars: i64,
+        /// Characters in a body.
+        body_max_chars: i64,
+        /// Characters in a caller-chosen key.
+        key_max_chars: i64,
+    }
+}
+
+/// The `settings.db` row key holding the vector search declaration. Nothing
+/// ships: with no row, search is exact.
+pub const VECTOR_SEARCH_ROW: &str = "search.vector";
+
+sparse_row! {
+    /// The vector search row; [`crate::resolve_vector_search`] refuses an
+    /// approximate declaration missing a parameter, and a parameter without one.
+    VectorSearchRow {
+        /// `exact` or `approximate`.
+        mode: String,
+        /// Index rows spent before filtering.
+        candidates: i64,
+        /// Index search list size.
+        search_l: i64,
+        /// Index insert list size.
+        insert_l: i64,
+        /// Neighbours kept per index node.
+        max_neighbors: i64,
+        /// Index pruning factor.
+        alpha: f64,
+        /// Neighbour compression.
+        compress_neighbors: String,
+    }
+}
+
+/// The `settings.db` row key holding the GDD write-ahead log root and commit
+/// identity. Nothing ships: the log root defaults under the data root, and
+/// with no identity a commit is refused.
+pub const GDD_ROW: &str = "gdd";
+
+sparse_row! {
+    /// The GDD row.
+    GddRow {
+        /// Where the write-ahead logs live.
+        wal_dir: String,
+        /// Name promoted commits carry.
+        commit_name: String,
+        /// Email promoted commits carry.
+        commit_email: String,
+    }
+}
+
+/// The `settings.db` row key holding where the PDF reader library is.
+pub const DOC_ROW: &str = "doc";
+
+sparse_row! {
+    /// The document reader row.
+    DocRow {
+        /// The pdfium library ingest binds to read PDFs.
+        pdfium_lib_path: String,
+    }
+}
+
+/// The `settings.db` row key holding where the corpus database lives. It moves
+/// the corpus only; `settings.db` and every other file stay under the root.
+pub const STORAGE_ROW: &str = "storage";
+
+sparse_row! {
+    /// The corpus location row; `:memory:` opens an in-process corpus.
+    StorageRow {
+        /// The corpus database file.
+        db_path: String,
+    }
+}
+
+/// The `settings.db` row key holding the file explorer's guarded locations.
+pub const EXPLORER_ROW: &str = "explorer";
+
+/// The explorer's shipped definition on this operating system, as a row.
+/// Locked equal to [`crate::EXPLORER_DEFAULTS_TOML`] by test, since the
+/// cascade folds that in.
+#[cfg(target_os = "macos")]
+pub const EXPLORER_SHIPPED_JSON: &str = r#"{"protected_paths":["~/Pictures","~/Music","~/Movies","~/Library","~/Desktop","~/Documents","~/Downloads","~/Library/Mobile Documents","~/Library/CloudStorage"],"protected_bundle_suffixes":[".photoslibrary",".musiclibrary"]}"#;
+
+/// The explorer's shipped definition on this operating system, as a row.
+#[cfg(not(target_os = "macos"))]
+pub const EXPLORER_SHIPPED_JSON: &str = r#"{"protected_paths":[],"protected_bundle_suffixes":[]}"#;
+
+sparse_row! {
+    /// The explorer row. A list replaces the shipped list whole.
+    ExplorerRow {
+        /// Folders treated as opaque: absolute or `~/`-relative.
+        protected_paths: Vec<String>,
+        /// Bundle name suffixes treated as opaque, each dot-prefixed.
+        protected_bundle_suffixes: Vec<String>,
+    }
+}
+
+const EXPLORER: Component = Component {
+    key: EXPLORER_ROW,
+    fields: ExplorerRow::FIELDS,
+    shipped: Some(EXPLORER_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<ExplorerRow>,
+    project: project_row::<ExplorerRow>,
+    validate: |cascade| crate::resolve_explorer_protection(cascade).map(drop),
+};
+
+const NOTIFY: Component = Component {
+    key: NOTIFY_ROW,
+    fields: NotifyRow::FIELDS,
+    shipped: Some(NOTIFY_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<NotifyRow>,
+    project: project_row::<NotifyRow>,
+    validate: |cascade| resolve_notify_config(cascade).map(drop),
+};
+
+const BOARD_CHANNEL: Component = Component {
+    key: BOARD_CHANNEL_ROW,
+    fields: BoardChannelRow::FIELDS,
+    shipped: None,
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<BoardChannelRow>,
+    project: project_row::<BoardChannelRow>,
+    validate: |cascade| resolve_board_channel_interval(cascade).map(drop),
+};
+
+const PDF_GATE: Component = Component {
+    key: PDF_GATE_ROW,
+    fields: PdfGateRow::FIELDS,
+    shipped: Some(PDF_GATE_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<PdfGateRow>,
+    project: project_row::<PdfGateRow>,
+    validate: |cascade| resolve_pdf_gate_caps(cascade).map(drop),
+};
 
 const INGEST_WAIT: Component = Component {
     key: INGEST_WAIT_ROW,
-    fields: &["timeout_ms"],
+    fields: IngestWaitRow::FIELDS,
     shipped: Some(INGEST_WAIT_SHIPPED_JSON),
     owner: ComponentOwner::Host,
     children: &[],
     canonical: canonical::<IngestWaitRow>,
-    project: project_ingest_wait,
+    project: project_row::<IngestWaitRow>,
     validate: |cascade| resolve_ingest_wait(cascade).map(drop),
 };
 
+const WEIGHTS: Component = Component {
+    key: WEIGHTS_ROW,
+    fields: WeightsRow::FIELDS,
+    shipped: Some(WEIGHTS_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<WeightsRow>,
+    project: project_row::<WeightsRow>,
+    validate: |cascade| crate::resolve_weights_config(cascade).map(drop),
+};
+
+const EMBED_BATCH: Component = Component {
+    key: EMBED_BATCH_ROW,
+    fields: EmbedBatchRow::FIELDS,
+    shipped: Some(EMBED_BATCH_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<EmbedBatchRow>,
+    project: project_row::<EmbedBatchRow>,
+    validate: crate::batch_budget::validate_batch_definition,
+};
+
+const WORKFLOW_RUN: Component = Component {
+    key: WORKFLOW_RUN_ROW,
+    fields: WorkflowRunRow::FIELDS,
+    shipped: Some(WORKFLOW_RUN_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<WorkflowRunRow>,
+    project: project_row::<WorkflowRunRow>,
+    validate: |cascade| crate::resolve_workflow_run_bounds(cascade).map(drop),
+};
+
+const STORAGE_WRITE: Component = Component {
+    key: STORAGE_WRITE_ROW,
+    fields: StorageWriteRow::FIELDS,
+    shipped: Some(STORAGE_WRITE_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<StorageWriteRow>,
+    project: project_row::<StorageWriteRow>,
+    validate: |cascade| crate::resolve_storage_write_contention(cascade).map(drop),
+};
+
+const SPLIT: Component = Component {
+    key: SPLIT_ROW,
+    fields: SplitRow::FIELDS,
+    shipped: Some(SPLIT_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<SplitRow>,
+    project: project_row::<SplitRow>,
+    validate: |cascade| crate::resolve_split_max_chars(cascade).map(drop),
+};
+
+const WORK_LIMITS: Component = Component {
+    key: WORK_LIMITS_ROW,
+    fields: WorkLimitsRow::FIELDS,
+    shipped: Some(WORK_LIMITS_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<WorkLimitsRow>,
+    project: project_row::<WorkLimitsRow>,
+    validate: |cascade| crate::resolve_work_limits(cascade).map(drop),
+};
+
+const VECTOR_SEARCH: Component = Component {
+    key: VECTOR_SEARCH_ROW,
+    fields: VectorSearchRow::FIELDS,
+    shipped: None,
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<VectorSearchRow>,
+    project: project_row::<VectorSearchRow>,
+    validate: |cascade| crate::resolve_vector_search(cascade).map(drop),
+};
+
+const GDD: Component = Component {
+    key: GDD_ROW,
+    fields: GddRow::FIELDS,
+    shipped: None,
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<GddRow>,
+    project: project_row::<GddRow>,
+    validate: |cascade| {
+        crate::resolve_git_identity(cascade)?;
+        declared_non_blank_path(cascade, GDD_WAL_DIR_KEY).map(drop)
+    },
+};
+
+const DOC: Component = Component {
+    key: DOC_ROW,
+    fields: DocRow::FIELDS,
+    shipped: None,
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<DocRow>,
+    project: project_row::<DocRow>,
+    validate: |cascade| declared_non_blank_path(cascade, PDFIUM_LIB_PATH_KEY).map(drop),
+};
+
+const STORAGE: Component = Component {
+    key: STORAGE_ROW,
+    fields: StorageRow::FIELDS,
+    shipped: None,
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<StorageRow>,
+    project: project_row::<StorageRow>,
+    validate: |cascade| declared_non_blank_path(cascade, DB_PATH_KEY).map(drop),
+};
+
 /// Every registered component.
-pub const COMPONENTS: &[Component] = &[NOTIFY, BOARD_CHANNEL, PDF_GATE, INGEST_WAIT];
+pub const COMPONENTS: &[Component] = &[
+    NOTIFY,
+    BOARD_CHANNEL,
+    PDF_GATE,
+    INGEST_WAIT,
+    WEIGHTS,
+    EMBED_BATCH,
+    WORKFLOW_RUN,
+    STORAGE_WRITE,
+    SPLIT,
+    WORK_LIMITS,
+    VECTOR_SEARCH,
+    GDD,
+    DOC,
+    STORAGE,
+    EXPLORER,
+];
 
 /// The component stored under `key`, if one is registered.
 pub fn component(key: &str) -> Option<&'static Component> {
     COMPONENTS.iter().find(|c| c.key == key)
 }
 
-fn parse<T: DeserializeOwned>(key: &str, value: &Json) -> Result<T, ConfigError> {
-    serde_json::from_value(value.clone()).map_err(|err| ConfigError::InvalidSettingsRow {
+fn invalid(key: &str, detail: impl ToString) -> ConfigError {
+    ConfigError::InvalidSettingsRow {
         key: key.to_owned(),
-        detail: err.to_string(),
-    })
+        detail: detail.to_string(),
+    }
+}
+
+fn parse<T: DeserializeOwned>(key: &str, value: &Json) -> Result<T, ConfigError> {
+    serde_json::from_value(value.clone()).map_err(|err| invalid(key, err))
 }
 
 fn canonical<T: DeserializeOwned + Serialize>(
@@ -266,96 +628,53 @@ fn canonical<T: DeserializeOwned + Serialize>(
     value: &Json,
 ) -> Result<Json, ConfigError> {
     let row: T = parse(key, value)?;
-    serde_json::to_value(&row).map_err(|err| ConfigError::InvalidSettingsRow {
-        key: key.to_owned(),
-        detail: err.to_string(),
-    })
+    serde_json::to_value(&row).map_err(|err| invalid(key, err))
 }
 
-fn env_name(key: &str, field: &str) -> String {
-    format!(
-        "{ENV_PREFIX}{}__{}",
-        key.replace('.', "__").to_ascii_uppercase(),
-        field.to_ascii_uppercase()
-    )
-}
-
-/// Strings are pinned so a numeric-looking topic or name is never coerced.
-fn project_notify(key: &str, value: &Json) -> Result<Vec<(String, PinnedLeaf)>, ConfigError> {
-    let row: NotifyRow = parse(key, value)?;
-    let name = |field| env_name(key, field);
-    let mut out = Vec::new();
-    if let Some(v) = row.enabled {
-        out.push((name("enabled"), PinnedLeaf::Inferred(v.to_string())));
-    }
-    for (field, v) in [
-        ("kind", row.kind),
-        ("url", row.url),
-        ("token_env_var", row.token_env_var),
-        ("apns_topic", row.apns_topic),
-        ("apns_team_id_env_var", row.apns_team_id_env_var),
-        ("apns_key_id_env_var", row.apns_key_id_env_var),
-        ("apns_key_path_env_var", row.apns_key_path_env_var),
-    ] {
-        if let Some(v) = v {
-            out.push((name(field), PinnedLeaf::Str(v)));
-        }
-    }
-    for (field, v) in [
-        ("timeout_ms", row.timeout_ms),
-        ("connect_timeout_ms", row.connect_timeout_ms),
-    ] {
-        if let Some(v) = v {
-            out.push((name(field), PinnedLeaf::Inferred(v.to_string())));
-        }
-    }
-    Ok(out)
-}
-
-fn project_board_channel(
+/// Every set field of the typed row at `<key>.<field>`, its JSON type kept: a
+/// string that looks like a number stays a string, and a list stays a list.
+fn project_row<T: DeserializeOwned + Serialize>(
     key: &str,
     value: &Json,
-) -> Result<Vec<(String, PinnedLeaf)>, ConfigError> {
-    let row: BoardChannelRow = parse(key, value)?;
-    Ok(row
-        .poll_interval_ms
-        .map(|v| {
-            (
-                env_name(key, "poll_interval_ms"),
-                PinnedLeaf::Inferred(v.to_string()),
-            )
-        })
+) -> Result<Values, ConfigError> {
+    let Json::Object(fields) = canonical::<T>(key, value)? else {
+        return Err(invalid(key, "expected a JSON object"));
+    };
+    fields
         .into_iter()
-        .collect())
+        .map(|(field, v)| Ok((format!("{key}.{field}"), to_toml(key, v)?)))
+        .collect()
 }
 
-fn project_pdf_gate(key: &str, value: &Json) -> Result<Vec<(String, PinnedLeaf)>, ConfigError> {
-    let row: PdfGateRow = parse(key, value)?;
-    Ok([
-        ("max_file_bytes", row.max_file_bytes),
-        ("max_object_count", row.max_object_count),
-        ("max_nesting_depth", row.max_nesting_depth),
-        ("max_decompression_ratio", row.max_decompression_ratio),
-        ("max_total_decompressed", row.max_total_decompressed),
-        ("max_pages", row.max_pages),
-    ]
-    .into_iter()
-    .filter_map(|(field, v)| v.map(|v| (env_name(key, field), PinnedLeaf::Inferred(v.to_string()))))
-    .collect())
-}
-
-fn project_ingest_wait(key: &str, value: &Json) -> Result<Vec<(String, PinnedLeaf)>, ConfigError> {
-    let row: IngestWaitRow = parse(key, value)?;
-    Ok(row
-        .timeout_ms
-        .map(|v| {
-            (
-                env_name(key, "timeout_ms"),
-                PinnedLeaf::Inferred(v.to_string()),
-            )
-        })
-        .into_iter()
-        .collect())
+/// A row value as the cascade holds it. JSON `null` never reaches here: an
+/// unset field is skipped when the typed row serializes.
+fn to_toml(key: &str, value: Json) -> Result<Toml, ConfigError> {
+    Ok(match value {
+        Json::Null => return Err(invalid(key, "a field holds null")),
+        Json::Bool(b) => Toml::Boolean(b),
+        Json::Number(n) => match (n.as_i64(), n.as_f64()) {
+            (Some(i), _) => Toml::Integer(i),
+            (None, Some(f)) if n.is_f64() => Toml::Float(f),
+            _ => {
+                return Err(invalid(
+                    key,
+                    format!("{n} does not fit a signed 64-bit integer"),
+                ));
+            }
+        },
+        Json::String(s) => Toml::String(s),
+        Json::Array(items) => Toml::Array(
+            items
+                .into_iter()
+                .map(|v| to_toml(key, v))
+                .collect::<Result<_, _>>()?,
+        ),
+        Json::Object(map) => Toml::Table(
+            map.into_iter()
+                .map(|(k, v)| Ok((k, to_toml(key, v)?)))
+                .collect::<Result<_, ConfigError>>()?,
+        ),
+    })
 }
 
 /// The layer every registered component row projects into, provenance
@@ -374,7 +693,7 @@ where
             projected.push((key, component.project(&value)?));
         }
     }
-    Ok(Layer::from_settings_rows(projected.into_iter()))
+    Ok(Layer::from_row_values(projected))
 }
 
 /// Applies `patch` over `stored` field by field; a `null` removes the field.
@@ -382,10 +701,7 @@ where
 /// # Errors
 /// [`ConfigError::InvalidSettingsRow`] when either side is not a JSON object.
 pub fn merge_row(key: &str, stored: Option<&Json>, patch: &Json) -> Result<Json, ConfigError> {
-    let not_object = || ConfigError::InvalidSettingsRow {
-        key: key.to_owned(),
-        detail: "expected a JSON object".to_owned(),
-    };
+    let not_object = || invalid(key, "expected a JSON object");
     let mut merged = match stored {
         Some(Json::Object(map)) => map.clone(),
         Some(_) => return Err(not_object()),
@@ -427,12 +743,7 @@ where
     for key in keys {
         let (value, provenance) = match cascade.resolve_raw(&key) {
             Ok(raw) => (
-                Some(serde_json::to_value(&raw.value).map_err(|err| {
-                    ConfigError::InvalidSettingsRow {
-                        key: key.clone(),
-                        detail: err.to_string(),
-                    }
-                })?),
+                Some(serde_json::to_value(&raw.value).map_err(|err| invalid(&key, err))?),
                 Some(raw.provenance),
             ),
             Err(ConfigError::MissingKey(_)) => (None, None),
@@ -478,8 +789,23 @@ mod tests {
         c
     }
 
+    fn every_shipped() -> Cascade {
+        let mut c = Cascade::new();
+        crate::push_shipped_defaults(&mut c).expect("shipped");
+        c
+    }
+
     fn over_rows(rows: &[(&str, Json)]) -> Cascade {
         let mut c = shipped();
+        c.push(
+            component_layer(rows.iter().map(|(k, v)| ((*k).to_owned(), v.clone())))
+                .expect("rows project"),
+        );
+        c
+    }
+
+    fn over_every_shipped(rows: &[(&str, Json)]) -> Cascade {
+        let mut c = every_shipped();
         c.push(
             component_layer(rows.iter().map(|(k, v)| ((*k).to_owned(), v.clone())))
                 .expect("rows project"),
@@ -494,25 +820,60 @@ mod tests {
                "apns_key_id_env_var": "APNS_KEY_ID", "apns_key_path_env_var": "APNS_KEY_PATH"})
     }
 
+    /// Every component's shipped JSON resolves to exactly what the shipped
+    /// TOML resolves to, so a row reset to its shipped definition changes
+    /// nothing, and the two copies cannot drift.
     #[test]
-    fn the_shipped_json_matches_the_shipped_toml() {
-        let from_toml = resolve_components(&shipped()).unwrap();
+    fn every_shipped_json_matches_the_shipped_toml() {
+        let from_toml = resolve_components(&every_shipped()).unwrap();
         let mut from_json = Cascade::new();
         from_json.push(
-            component_layer([(
-                NOTIFY_ROW.to_owned(),
-                serde_json::from_str(NOTIFY_SHIPPED_JSON).unwrap(),
-            )])
+            component_layer(COMPONENTS.iter().filter_map(|c| {
+                c.shipped
+                    .map(|s| (c.key.to_owned(), serde_json::from_str(s).expect("json")))
+            }))
             .unwrap(),
         );
         let from_json = resolve_components(&from_json).unwrap();
-        let values = |m: &BTreeMap<&str, Vec<ResolvedField>>| {
-            m[NOTIFY_ROW]
-                .iter()
-                .map(|f| f.value.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(values(&from_toml), values(&from_json));
+        let mut compared = 0;
+        for c in COMPONENTS.iter().filter(|c| c.shipped.is_some()) {
+            let values = |m: &BTreeMap<&str, Vec<ResolvedField>>| {
+                m[c.key].iter().map(|f| f.value.clone()).collect::<Vec<_>>()
+            };
+            assert_eq!(values(&from_toml), values(&from_json), "{}", c.key);
+            compared += 1;
+        }
+        assert_eq!(
+            compared, 10,
+            "a component gained or lost its shipped definition"
+        );
+    }
+
+    /// Every key Hylla ships a value for is a field of a registered component,
+    /// so a user can change every shipped value through a row.
+    #[test]
+    fn every_shipped_key_is_declarable_by_a_row() {
+        let declarable: std::collections::BTreeSet<String> = COMPONENTS
+            .iter()
+            .flat_map(|c| c.fields.iter().map(|f| c.keypath(f)))
+            .collect();
+        for key in every_shipped().keys_with_prefix("") {
+            assert!(
+                declarable.contains(&key),
+                "{key} ships but no row can change it"
+            );
+        }
+    }
+
+    /// A shipped component with a row reset to its shipped JSON validates.
+    #[test]
+    fn every_shipped_definition_passes_its_own_validator() {
+        for c in COMPONENTS.iter().filter(|c| c.shipped.is_some()) {
+            let row: Json = serde_json::from_str(c.shipped.unwrap()).unwrap();
+            assert_eq!(c.canonical(&row).unwrap(), row, "{}", c.key);
+            c.validate(&over_every_shipped(&[(c.key, row)]))
+                .unwrap_or_else(|e| panic!("{}: {e}", c.key));
+        }
     }
 
     #[test]
@@ -597,6 +958,12 @@ mod tests {
             (NOTIFY_ROW, json!({"timeout_ms": "5000"})),
             (BOARD_CHANNEL_ROW, json!({"enabled": true})),
             (BOARD_CHANNEL_ROW, json!({"author": "orchestrator"})),
+            (WEIGHTS_ROW, json!({"ucb": 1.0})),
+            (WEIGHTS_ROW, json!({"ucb_c": "1.0"})),
+            (STORAGE_WRITE_ROW, json!({"max_attempts": 2.5})),
+            (GDD_ROW, json!({"wal": "/x"})),
+            (STORAGE_ROW, json!({"db_path": 3})),
+            (VECTOR_SEARCH_ROW, json!({"mode": 1})),
         ] {
             let err = component_layer([(key.to_owned(), bad.clone())]).unwrap_err();
             assert!(
@@ -653,35 +1020,9 @@ mod tests {
         assert_eq!(c, json!({"timeout_ms": 5}));
     }
 
-    fn pdf_gate_shipped() -> Cascade {
-        let mut c = Cascade::new();
-        c.push(Layer::defaults(crate::PDF_GATE_DEFAULTS_TOML).expect("shipped"));
-        c
-    }
-
-    #[test]
-    fn the_pdf_gate_shipped_json_matches_the_shipped_toml() {
-        let mut from_json = Cascade::new();
-        from_json.push(
-            component_layer([(
-                PDF_GATE_ROW.to_owned(),
-                serde_json::from_str(PDF_GATE_SHIPPED_JSON).unwrap(),
-            )])
-            .unwrap(),
-        );
-        let values = |c: &Cascade| {
-            resolve_components(c).unwrap()[PDF_GATE_ROW]
-                .iter()
-                .map(|f| f.value.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(values(&pdf_gate_shipped()), values(&from_json));
-    }
-
     #[test]
     fn a_pdf_gate_row_overrides_one_cap_and_names_itself() {
-        let mut c = pdf_gate_shipped();
-        c.push(component_layer([(PDF_GATE_ROW.to_owned(), json!({"max_pages": 3}))]).unwrap());
+        let c = over_every_shipped(&[(PDF_GATE_ROW, json!({"max_pages": 3}))]);
         let caps = resolve_pdf_gate_caps(&c).unwrap();
         assert_eq!(caps.max_pages.value, 3);
         assert_eq!(
@@ -693,8 +1034,7 @@ mod tests {
 
     #[test]
     fn a_zero_pdf_gate_row_is_refused_by_the_resolver() {
-        let mut c = pdf_gate_shipped();
-        c.push(component_layer([(PDF_GATE_ROW.to_owned(), json!({"max_pages": 0}))]).unwrap());
+        let c = over_every_shipped(&[(PDF_GATE_ROW, json!({"max_pages": 0}))]);
         let err = component(PDF_GATE_ROW).unwrap().validate(&c).unwrap_err();
         assert!(
             matches!(&err, ConfigError::InvalidCap { key, value: 0 } if key == "doc.pdf_gate.max_pages"),
@@ -708,60 +1048,218 @@ mod tests {
     }
 
     #[test]
-    fn the_ingest_wait_shipped_json_matches_the_shipped_toml() {
-        let mut from_toml = Cascade::new();
-        from_toml.push(Layer::defaults(crate::INGEST_WAIT_DEFAULTS_TOML).expect("shipped"));
-        let mut from_json = Cascade::new();
-        from_json.push(
-            component_layer([(
-                INGEST_WAIT_ROW.to_owned(),
-                serde_json::from_str(INGEST_WAIT_SHIPPED_JSON).unwrap(),
-            )])
-            .unwrap(),
-        );
-        assert_eq!(
-            resolve_ingest_wait(&from_toml).unwrap().value,
-            resolve_ingest_wait(&from_json).unwrap().value
-        );
-    }
-
-    #[test]
     fn an_ingest_wait_row_overrides_the_shipped_wait_and_names_itself() {
-        let mut c = Cascade::new();
-        c.push(Layer::defaults(crate::INGEST_WAIT_DEFAULTS_TOML).expect("shipped"));
-        c.push(
-            component_layer([(INGEST_WAIT_ROW.to_owned(), json!({"timeout_ms": 2000}))]).unwrap(),
-        );
+        let c = over_every_shipped(&[(INGEST_WAIT_ROW, json!({"timeout_ms": 2000}))]);
         let got = resolve_ingest_wait(&c).unwrap();
         assert_eq!(got.value.get(), 2000);
         assert_eq!(got.provenance, Provenance::Settings(INGEST_WAIT_ROW.into()));
         let err = component(INGEST_WAIT_ROW)
             .unwrap()
-            .validate(&{
-                let mut z = Cascade::new();
-                z.push(
-                    component_layer([(INGEST_WAIT_ROW.to_owned(), json!({"timeout_ms": 0}))])
-                        .unwrap(),
-                );
-                z
-            })
+            .validate(&over_every_shipped(&[(
+                INGEST_WAIT_ROW,
+                json!({"timeout_ms": 0}),
+            )]))
             .unwrap_err();
         assert!(
             matches!(err, ConfigError::InvalidCap { value: 0, .. }),
             "{err:?}"
         );
-        let err = component_layer([(INGEST_WAIT_ROW.to_owned(), json!({"wait": 1}))]).unwrap_err();
+    }
+
+    /// The per-model analogy of a weights row: a sparse row moves one value,
+    /// keeps the shipped rest, and an out-of-domain value is the resolver's
+    /// refusal by key.
+    #[test]
+    fn a_weights_row_overrides_one_weight_and_the_resolver_refuses_its_domain() {
+        let c = over_every_shipped(&[(WEIGHTS_ROW, json!({"activation_weight": 0.25}))]);
+        let w = crate::resolve_weights_config(&c).unwrap();
+        assert_eq!(w.activation_weight.value.get(), 0.25);
+        assert_eq!(
+            w.activation_weight.provenance,
+            Provenance::Settings(WEIGHTS_ROW.into())
+        );
+        assert_eq!(w.veracity_weight.provenance, Provenance::Default);
+        let err = component(WEIGHTS_ROW)
+            .unwrap()
+            .validate(&over_every_shipped(&[(
+                WEIGHTS_ROW,
+                json!({"decay_floor": 2.0}),
+            )]))
+            .unwrap_err();
         assert!(
-            matches!(err, ConfigError::InvalidSettingsRow { .. }),
+            matches!(&err, ConfigError::WeightOutOfDomain { key, .. } if key == "weights.decay_floor"),
+            "{err:?}"
+        );
+    }
+
+    /// An integer typed into a real-valued weight is accepted as that number.
+    #[test]
+    fn an_integer_weight_reads_as_its_real_value() {
+        let c = over_every_shipped(&[(WEIGHTS_ROW, json!({"ucb_c": 2}))]);
+        assert_eq!(
+            crate::resolve_weights_config(&c).unwrap().ucb_c.value.get(),
+            2.0
+        );
+    }
+
+    #[test]
+    fn a_zero_batch_bound_is_refused_by_key() {
+        for field in EmbedBatchRow::FIELDS {
+            let err = component(EMBED_BATCH_ROW)
+                .unwrap()
+                .validate(&over_every_shipped(&[(EMBED_BATCH_ROW, {
+                    let mut row = serde_json::Map::new();
+                    row.insert((*field).to_owned(), json!(0));
+                    Json::Object(row)
+                })]))
+                .unwrap_err();
+            let want = format!("{EMBED_BATCH_ROW}.{field}");
+            assert!(
+                matches!(&err, ConfigError::InvalidCap { key, value: 0 } if *key == want),
+                "{field}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn workflow_storage_split_and_work_rows_reach_their_resolvers() {
+        let c = over_every_shipped(&[
+            (WORKFLOW_RUN_ROW, json!({"spawn_concurrency": 2})),
+            (STORAGE_WRITE_ROW, json!({"max_attempts": 3})),
+            (SPLIT_ROW, json!({"max_chars": 900})),
+            (WORK_LIMITS_ROW, json!({"title_max_chars": 80})),
+        ]);
+        assert_eq!(
+            crate::resolve_workflow_run_bounds(&c)
+                .unwrap()
+                .spawn_concurrency
+                .provenance,
+            Provenance::Settings(WORKFLOW_RUN_ROW.into())
+        );
+        assert_eq!(
+            crate::resolve_storage_write_contention(&c)
+                .unwrap()
+                .max_attempts
+                .value,
+            3
+        );
+        let split = crate::resolve_split_max_chars(&c).unwrap();
+        assert_eq!(
+            (split.value.get(), split.provenance),
+            (900, Provenance::Settings(SPLIT_ROW.into()))
+        );
+        assert_eq!(
+            crate::resolve_work_limits(&c)
+                .unwrap()
+                .title_max_chars
+                .value
+                .get(),
+            80
+        );
+        for (key, bad) in [
+            (WORKFLOW_RUN_ROW, json!({"spawn_concurrency": 0})),
+            (SPLIT_ROW, json!({"max_chars": 0})),
+            (WORK_LIMITS_ROW, json!({"body_max_chars": 0})),
+        ] {
+            assert!(
+                component(key)
+                    .unwrap()
+                    .validate(&over_every_shipped(&[(key, bad.clone())]))
+                    .is_err(),
+                "{key} {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_vector_search_row_declares_approximate_and_a_partial_one_is_refused() {
+        let full = json!({"mode": "approximate", "candidates": 64, "search_l": 32,
+            "insert_l": 64, "max_neighbors": 16, "alpha": 1.2, "compress_neighbors": "float8"});
+        let c = over_every_shipped(&[(VECTOR_SEARCH_ROW, full)]);
+        let declared = crate::resolve_vector_search(&c).unwrap();
+        assert!(matches!(
+            declared.mode,
+            crate::VectorSearchDeclaration::Approximate { .. }
+        ));
+        assert_eq!(
+            declared.declared_by,
+            Some(Provenance::Settings(VECTOR_SEARCH_ROW.into()))
+        );
+        let err = component(VECTOR_SEARCH_ROW)
+            .unwrap()
+            .validate(&over_every_shipped(&[(
+                VECTOR_SEARCH_ROW,
+                json!({"candidates": 64}),
+            )]))
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::VectorSearchParameterWithoutApproximate { .. }
+            ),
             "{err:?}"
         );
     }
 
     #[test]
-    fn every_component_is_host_owned_and_childless() {
+    fn gdd_doc_and_storage_rows_refuse_a_blank_path_and_a_half_identity() {
+        for (key, bad, want) in [
+            (GDD_ROW, json!({"wal_dir": " "}), GDD_WAL_DIR_KEY),
+            (DOC_ROW, json!({"pdfium_lib_path": ""}), PDFIUM_LIB_PATH_KEY),
+            (STORAGE_ROW, json!({"db_path": "  "}), DB_PATH_KEY),
+        ] {
+            let err = component(key)
+                .unwrap()
+                .validate(&over_every_shipped(&[(key, bad)]))
+                .unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::EmptyPathValue { key } if key == want),
+                "{err:?}"
+            );
+        }
+        let err = component(GDD_ROW)
+            .unwrap()
+            .validate(&over_every_shipped(&[(
+                GDD_ROW,
+                json!({"commit_name": "Ada"}),
+            )]))
+            .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::PartialGitIdentity { .. }),
+            "{err:?}"
+        );
+        let c = over_every_shipped(&[
+            (
+                GDD_ROW,
+                json!({"commit_name": "Ada", "commit_email": "ada@example.invalid"}),
+            ),
+            (STORAGE_ROW, json!({"db_path": ":memory:"})),
+        ]);
+        let id = crate::resolve_git_identity(&c).unwrap().expect("declared");
+        assert_eq!(id.name.provenance, Provenance::Settings(GDD_ROW.into()));
+        assert_eq!(
+            c.resolve::<String>(DB_PATH_KEY).unwrap().provenance,
+            Provenance::Settings(STORAGE_ROW.into())
+        );
+    }
+
+    #[test]
+    fn every_component_is_host_owned_and_childless_with_unique_keys() {
+        let mut seen = std::collections::BTreeSet::new();
         for c in COMPONENTS {
             assert_eq!(c.owner, ComponentOwner::Host);
             assert!(c.children.is_empty());
+            assert!(seen.insert(c.key), "{} registered twice", c.key);
         }
+    }
+
+    /// A number a signed integer cannot hold is refused by name, never wrapped.
+    #[test]
+    fn an_unsigned_number_past_i64_is_refused() {
+        let err = to_toml("x", json!(u64::MAX)).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InvalidSettingsRow { .. }),
+            "{err:?}"
+        );
     }
 }

@@ -63,6 +63,7 @@ mod prompt_group;
 mod prompt_profile;
 mod prompt_seed;
 mod question_link;
+mod repair;
 mod retry;
 mod routes;
 mod seed;
@@ -143,8 +144,9 @@ pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
     FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
-    TailscaleLookup, full_app_missing, is_unspecified_host, shipped_full_app_commands,
-    shipped_phone_link, shipped_suggested_port, shipped_tailscale_lookup,
+    TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
+    shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
+    shipped_tailscale_lookup,
 };
 pub use phone_link_addresses::{
     AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,
@@ -162,6 +164,7 @@ pub use prompt_seed::{
     SkippedProfile,
 };
 pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
+pub use repair::{BrokenRow, import_toml_command, sh_quote};
 pub use retry::OpenLockBudget;
 pub use routes::{AgentRouteRow, HYLLA_PLACEHOLDER, shipped_agent_routes};
 pub use seed::{ShippedDifference, ShippedSeedReport, kept_edit_warning, shipped_row_id};
@@ -198,7 +201,7 @@ pub use workflow::WorkflowDef;
 /// [`model_setting_key`]. Canonical `models.` matches the config cascade's
 /// `models.<algo_id>` grouping, so a settings.db row flattens straight onto the
 /// keypath `resolve_algo_model` reads.
-pub const MODEL_SETTING_PREFIX: &str = "models.";
+pub const MODEL_SETTING_PREFIX: &str = hylla_config::MODEL_ROW_PREFIX;
 
 /// Builds the canonical `settings.db` key for `algo_id`'s model setting.
 ///
@@ -225,7 +228,7 @@ pub fn strip_model_setting_prefix(key: &str) -> Option<&str> {
 /// exists: a model row names a provider, so the two namespaces must be the same
 /// pair of words the config cascade uses or one surface's endpoint is another
 /// surface's missing key.
-pub const PROVIDER_SETTING_PREFIX: &str = "providers.";
+pub const PROVIDER_SETTING_PREFIX: &str = hylla_config::PROVIDER_ROW_PREFIX;
 
 /// Builds the canonical `settings.db` key for `provider_id`'s endpoint row.
 ///

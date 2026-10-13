@@ -11,24 +11,24 @@ use serde_json::{Value, json};
 
 const SHIPPED_ID: &str = "plan-build-review";
 
+mod settings_rows;
+
+/// Declares what serve needs under `root/state` and returns that data root.
 fn write_config(root: &Path) -> std::path::PathBuf {
-    let config_path = root.join("hylla.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            root.join("state").to_str().expect("utf8 tempdir"),
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
-    config_path
+    let data_dir = root.join("state");
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
+    data_dir
 }
 
 /// Serves once, issues one `hylla_admin_workflow_get`, and returns the id=2 response.
-fn serve_get(config_path: &Path, id: &str) -> Value {
+fn serve_get(data_dir: &Path, id: &str) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config_path.to_str().unwrap(), "serve"])
+        .env("HYLLA_DATA_DIR", data_dir)
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

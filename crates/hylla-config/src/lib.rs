@@ -1,13 +1,14 @@
 //! Layered, fail-loud configuration for Hylla — the ONLY crate that reads
-//! `std::env` or config files.
+//! `std::env`.
 //!
 //! Every other crate that needs a configuration value goes through a
-//! [`Cascade`] built here, never `std::env::var`/`std::fs::read` directly.
-//! Centralizing the read means:
+//! [`Cascade`] built here, never `std::env::var` directly. Centralizing the
+//! read means:
 //!
-//! - Precedence is uniform everywhere: built-in defaults < a TOML file <
-//!   the process environment (most-specific-wins), and every resolved
-//!   value keeps [`Provenance`] recording which layer set it.
+//! - Precedence is uniform everywhere: shipped definitions < `settings.db`
+//!   rows < the process environment (most-specific-wins), and every resolved
+//!   value keeps [`Provenance`] recording which layer set it. No host reads a
+//!   settings file.
 //! - A required key that is missing from every layer is a typed
 //!   [`ConfigError::MissingKey`], never a silently-assumed default — Hylla
 //!   fails loud rather than running with a guessed value.
@@ -21,6 +22,7 @@ pub mod board_channel;
 pub mod cascade;
 pub mod components;
 pub mod data_dir;
+pub mod explorer;
 pub mod git_identity;
 pub mod ingest;
 pub mod ingest_wait;
@@ -35,6 +37,8 @@ pub mod pdfium_test_env;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
+pub mod retired;
+pub mod rows;
 pub mod sessions_env;
 pub mod shipped;
 pub mod skip_list;
@@ -47,7 +51,9 @@ pub mod weights;
 pub mod work_limits;
 pub mod workflow_run;
 
-pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
+pub use batch_budget::{
+    EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens, validate_batch_definition,
+};
 pub use board_channel::{
     BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, RETIRED_BOARD_CHANNEL_KEYS,
     RecipientRefusal, is_board_name, is_board_name_char, recipient_refusal,
@@ -56,14 +62,18 @@ pub use board_channel::{
 };
 pub use cascade::Cascade;
 pub use components::{
-    BoardChannelRow, COMPONENTS, Component, ComponentOwner, INGEST_WAIT_SHIPPED_JSON,
-    IngestWaitRow, NOTIFY_ROW, NOTIFY_SHIPPED_JSON, NotifyRow, PDF_GATE_ROW, PDF_GATE_SHIPPED_JSON,
-    PdfGateRow, ResolvedField, component, component_layer, merge_row, resolve_components,
-    resolve_keys,
+    BoardChannelRow, COMPONENTS, Component, ComponentOwner, DOC_ROW, DocRow, EMBED_BATCH_ROW,
+    EXPLORER_ROW, EXPLORER_SHIPPED_JSON, EmbedBatchRow, ExplorerRow, GDD_ROW, GddRow,
+    INGEST_WAIT_SHIPPED_JSON, IngestWaitRow, NOTIFY_ROW, NOTIFY_SHIPPED_JSON, NotifyRow,
+    PDF_GATE_ROW, PDF_GATE_SHIPPED_JSON, PdfGateRow, ResolvedField, SPLIT_ROW, STORAGE_ROW,
+    STORAGE_WRITE_ROW, SplitRow, StorageRow, StorageWriteRow, VECTOR_SEARCH_ROW, VectorSearchRow,
+    WEIGHTS_ROW, WORK_LIMITS_ROW, WORKFLOW_RUN_ROW, WeightsRow, WorkLimitsRow, WorkflowRunRow,
+    component, component_layer, merge_row, resolve_components, resolve_keys,
 };
 pub use data_dir::{
-    DATA_DIR_VAR, DataDirs, DataFlavor, HYLLA_APP_ID, PathProvenance, ResolvedPath,
-    TERMINAL_SESSIONS_SOCKET, TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, user_ssh_dir,
+    DATA_DIR_VAR, DataDirs, DataFlavor, GDD_WAL_DIR_KEY, HYLLA_APP_ID, PDFIUM_LIB_PATH_KEY,
+    PathProvenance, ResolvedPath, TERMINAL_SESSIONS_SOCKET, TEST_NO_REAL_DATA_DIR_VAR,
+    resolve_data_dirs, resolve_gdd_wal_root, resolve_pdfium_lib_path, user_ssh_dir,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
@@ -98,6 +108,14 @@ pub use providers::{
     ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
     resolve_secret_from_env, split_provider_model,
 };
+pub use retired::{
+    IMPORTED_SUFFIX, PHONE_LINK_ROW, PhoneLinkMove, RETIRED_SETTINGS_FILE, RetiredDeclarations,
+    RowMove, place_retired_declarations, remote_terminal_fields,
+};
+pub use rows::{
+    MODEL_ROW_PREFIX, PROVIDER_ROW_PREFIX, UnreadableDeclaration, cascade_over_rows,
+    settings_row_layer, settings_row_layer_leaving_out_unreadable,
+};
 pub use shipped::{SHIPPED_DEFAULTS_TOML, push_shipped_defaults, shipped_defaults_document};
 pub use skip_list::{
     SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,
@@ -105,6 +123,10 @@ pub use skip_list::{
 };
 // Keys stay module-scoped: `workflow_run`'s backoff keys already own the
 // crate-root names.
+pub use explorer::{
+    EXPLORER_DEFAULTS_TOML, ExplorerProtection, PROTECTED_BUNDLES_KEY, PROTECTED_PATHS_KEY,
+    resolve_explorer_protection,
+};
 pub use split_size::{SPLIT_DEFAULTS_TOML, SPLIT_MAX_CHARS_KEY, resolve_split_max_chars};
 pub use storage_write::{
     STORAGE_WRITE_DEFAULTS_TOML, StorageWriteContention, resolve_storage_write_contention,
@@ -148,21 +170,19 @@ pub enum ConfigError {
     )]
     MissingModelThresholds(String),
 
-    /// A config file could not be read from disk.
-    #[error("failed to read config file {path}")]
-    ReadFile {
-        path: Utf8PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// A config file (or the built-in defaults string) was not valid TOML.
+    /// A shipped definition, or a TOML document a caller passed, was not valid
+    /// TOML.
     #[error("failed to parse TOML in {path}")]
     ParseToml {
         path: Utf8PathBuf,
         #[source]
         source: toml::de::Error,
     },
+
+    /// A table compiled into Hylla does not parse: a broken build, never a
+    /// user's mistake.
+    #[error("the shipped table {name} does not parse: {detail}")]
+    ShippedTable { name: &'static str, detail: String },
 
     /// A resolved raw TOML value could not be deserialized into the type
     /// the caller requested. Names the layer that supplied it, so the operator
@@ -827,7 +847,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 24] = [
+    const ENV_CALLS: [&str; 25] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -842,6 +862,7 @@ mod env_lock_scan_tests {
         "Layer::from_env(",
         "Self::from_env(",
         "Cascade::standard(",
+        "cascade_over_rows(",
         "resolve_log_directive(",
         "resolve_secret_from_env(",
         "real_data_dir_trigger(",

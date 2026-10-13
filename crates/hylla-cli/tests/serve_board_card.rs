@@ -16,6 +16,8 @@ use hylla_work::{
 };
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 const CLIENT_NAME: &str = "board-card-test";
 const FREE_CARD: &str = "ka-free-card";
 const RUN_CARD: &str = "ka-run-step";
@@ -45,8 +47,8 @@ fn response_for(stdout: &str, id: i64) -> Value {
 
 /// Serves `initialize` then one `tools/call`, with `pin` appended to the serve
 /// argv, and returns that call's structured result.
-fn serve_one_call(config_path: &std::path::Path, pin: &[&str], name: &str, args: Value) -> Value {
-    let (response, stderr) = serve_one_response(config_path, pin, name, args);
+fn serve_one_call(data_dir: &std::path::Path, pin: &[&str], name: &str, args: Value) -> Value {
+    let (response, stderr) = serve_one_response(data_dir, pin, name, args);
     assert!(
         response.get("error").is_none(),
         "{name} must succeed: {response} stderr={stderr}"
@@ -57,17 +59,14 @@ fn serve_one_call(config_path: &std::path::Path, pin: &[&str], name: &str, args:
 /// As [`serve_one_call`], returning the whole response and stderr, so a
 /// refusal can be read.
 fn serve_one_response(
-    config_path: &std::path::Path,
+    data_dir: &std::path::Path,
     pin: &[&str],
     name: &str,
     args: Value,
 ) -> (Value, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args([
-            "--config",
-            config_path.to_str().expect("utf8 config"),
-            "serve",
-        ])
+        .env("HYLLA_DATA_DIR", data_dir)
+        .arg("serve")
         .args(pin)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -120,19 +119,13 @@ fn card_in(board: &Value, key: &str) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
     let data_dir = config_dir.path().join("state");
-    std::fs::create_dir_all(&data_dir).expect("data dir");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            // A declared embedding route, so serve starts with nothing off; no call here embeds.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    // A declared embedding route, so serve starts with nothing off; no call here embeds.
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
     let work_db = Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8 work db");
     let cascade = work_cascade();
 
@@ -179,7 +172,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
     }
 
     let asked = serve_one_call(
-        &config_path,
+        &data_dir,
         &["--card-id", FREE_CARD, "--agent-id", "orchestrator"],
         "hylla_card_ask",
         json!({"card_id": FREE_CARD, "agent_id": "orchestrator", "body": QUESTION}),
@@ -210,7 +203,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
             .to_string()
     };
 
-    let board = serve_one_call(&config_path, &[], "hylla_board_get", json!({}));
+    let board = serve_one_call(&data_dir, &[], "hylla_board_get", json!({}));
 
     let free = card_in(&board, FREE_CARD);
     assert_eq!(free["title"], json!(TITLE), "{free}");
@@ -241,7 +234,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
     // The orchestrator's unpinned serve reads one card by the start of its
     // key, and gets the same card the board shows.
     let one = serve_one_call(
-        &config_path,
+        &data_dir,
         &[],
         "hylla_card_get",
         json!({"card_id": "ka-free"}),
@@ -249,12 +242,8 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
     assert_eq!(one["card_id"], json!(FREE_CARD), "{one}");
     assert_eq!(one["questions"], free["questions"], "{one}");
     assert_eq!(one["updated_seq"], free["updated_seq"], "{one}");
-    let (shared, _) = serve_one_response(
-        &config_path,
-        &[],
-        "hylla_card_get",
-        json!({"card_id": "ka-"}),
-    );
+    let (shared, _) =
+        serve_one_response(&data_dir, &[], "hylla_card_get", json!({"card_id": "ka-"}));
     assert_eq!(
         shared["error"]["data"]["hylla_error"],
         json!("card-key-ambiguous"),
@@ -268,7 +257,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
 
     // An agent pinned to one card still reads no other.
     let (refused, _) = serve_one_response(
-        &config_path,
+        &data_dir,
         &["--card-id", FREE_CARD, "--agent-id", "orchestrator"],
         "hylla_card_get",
         json!({"card_id": RUN_CARD}),
@@ -282,7 +271,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
     // A narrowed board read carries only the named card, without its thread,
     // and says what it left out.
     let slim = serve_one_call(
-        &config_path,
+        &data_dir,
         &[],
         "hylla_board_get",
         json!({"card_ids": ["ka-free"], "include_threads": false}),

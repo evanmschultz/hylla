@@ -104,13 +104,8 @@ pub struct AbandonArgs {
 /// # Errors
 /// Every storage refusal — absent checkpoint, mismatched candidate — surfaces
 /// as a non-zero exit; a no-op never reads as a rescue.
-pub async fn abandon(
-    config_path: Option<&Utf8Path>,
-    args: AbandonArgs,
-    json: bool,
-) -> anyhow::Result<()> {
-    let (dirs, cascade, embedding_dim) =
-        common::resolve_dirs_and_embedding_dim(config_path).await?;
+pub async fn abandon(env: &common::HostEnv, args: AbandonArgs, json: bool) -> anyhow::Result<()> {
+    let (dirs, cascade, embedding_dim) = common::resolve_dirs_and_embedding_dim(env).await?;
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
     let storage = common::open_corpus_storage_at_dim(
@@ -358,12 +353,9 @@ pub struct IngestRunReport {
 }
 
 /// Ingests `args.repo` at `args.artifact_id`/`args.branch` through the storage
-/// backend `config_path`'s cascade resolves, at the auto ingest-count snapshot,
-/// then records the optional snapshot↔version mapping.
-pub async fn run(
-    config_path: Option<&Utf8Path>,
-    args: IngestArgs,
-) -> anyhow::Result<IngestRunReport> {
+/// backend `env` and its rows declare, at the auto ingest-count snapshot, then
+/// records the optional snapshot↔version mapping.
+pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<IngestRunReport> {
     // FIRST, ahead of every read and every write: a mode this command cannot
     // serve must leave the corpus byte-identical, or the refusal is
     // indistinguishable from the silent partial ingest it exists to prevent.
@@ -399,13 +391,12 @@ pub async fn run(
     // (dimension-FIRST): a missing/invalid `models.embed_content.embedding_dim`
     // fails loud here, before any corpus file exists, and the blob root below
     // reuses this exact resolved set rather than rebuilding a second cascade.
-    let (dirs, cascade, embedding_dim) =
-        common::resolve_dirs_and_embedding_dim(config_path).await?;
+    let (dirs, cascade, embedding_dim) = common::resolve_dirs_and_embedding_dim(env).await?;
     let artifact = ArtifactRef::new(&args.artifact_id, &args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
     // Opening seeds the shipped unit rules and server declarations, so the data
     // dir an ingest writes never lacks the declarations its graph is read by.
-    let settings = common::open_settings_db(config_path).await?;
+    let settings = common::open_settings_db(env).await?;
     // Servers are rooted at a copy under the resolved data dir, never at the
     // repository: a server writes into the tree it is rooted at, and ingest
     // must leave the checkout exactly as it found it.
@@ -426,13 +417,8 @@ pub async fn run(
     // after the walk and before the first write, on the kinds THIS ingest will
     // summarize. A body discovered missing after publication would leave a
     // graph only partly summarizable and nothing to say which nodes those are.
-    let declaration = resolve_ingest_declaration(
-        config_path,
-        &settings,
-        &args.artifact_type,
-        &args.prompt_profile,
-    )
-    .await?;
+    let declaration =
+        resolve_ingest_declaration(&settings, &args.artifact_type, &args.prompt_profile).await?;
     // Read before the corpus opens, so a malformed row refuses with nothing
     // written.
     let skip_list = hylla_mcp::tools::ingest::declared_skip_list(&settings)
@@ -575,7 +561,7 @@ pub async fn run(
             .with_context(|| format!("canonicalize the ingested checkout {}", args.repo))?,
     )
     .map_err(|bad| anyhow::anyhow!("ingested checkout is not UTF-8: {}", bad.display()))?;
-    let settings = common::open_settings_db(config_path).await?;
+    let settings = common::open_settings_db(env).await?;
     settings
         .artifact_root_set(
             artifact.artifact_id.as_str(),
@@ -629,12 +615,11 @@ pub async fn run(
 /// # Errors
 /// Every refusal the shared resolution raises, each before any corpus write.
 async fn resolve_ingest_declaration(
-    config_path: Option<&Utf8Path>,
     settings: &hylla_settings::SettingsDb,
     artifact_type: &str,
     prompt_set: &str,
 ) -> anyhow::Result<hylla_prompt::IngestDeclaration> {
-    let taxonomy = hylla_prompt::Taxonomy::resolve(config_path, Some(settings))
+    let taxonomy = hylla_prompt::Taxonomy::resolve(Some(settings))
         .await
         .context("read the declared prompt node-type taxonomy")?;
     hylla_prompt::resolve_ingest_declaration(
@@ -859,15 +844,14 @@ fn build_release_mapping(
 /// Resolves `doc.pdfium_lib_path` from `cascade` and, when set, binds
 /// [`PdfiumDocLoader`] at that path under the declared `doc.pdf_gate` caps.
 ///
-/// `cascade` is the settings-aware one, so a `doc.pdf_gate` settings.db row
-/// reaches the gate. A binding failure (e.g. the configured path has no native
+/// `cascade` is the settings-aware one, so the `doc` and `doc.pdf_gate` rows
+/// reach the loader. A binding failure (e.g. the configured path has no native
 /// pdfium library) is a loud, typed error via `anyhow::Context` — never silently
 /// falling back to "no doc loader" the way an unset key does, because the
 /// operator explicitly asked for PDF support and got a broken path instead.
 fn resolve_doc_loader(cascade: &Cascade) -> anyhow::Result<Option<PdfiumDocLoader>> {
-    let lib_path: Option<Resolved<String>> = cascade
-        .resolve_optional("doc.pdfium_lib_path")
-        .context("resolve doc.pdfium_lib_path")?;
+    let lib_path: Option<Resolved<String>> =
+        hylla_config::resolve_pdfium_lib_path(cascade).context("resolve doc.pdfium_lib_path")?;
     let Some(lib_path) = lib_path else {
         return Ok(None);
     };
@@ -918,10 +902,38 @@ mod tests {
     /// it), so a declaration pointing nowhere trades the missing-declaration
     /// reject for a transport error. The endpoint echoes one vector per posted
     /// input, so no fixture pins a count these real-corpus walks decide.
-    fn embed_declaration() -> String {
+    fn embed_declaration() -> Vec<(&'static str, serde_json::Value)> {
         let base_url =
             hylla_test_support::fixture_server::spawn_echo_embeddings_server(FIXTURE_EMBEDDING_DIM);
-        hylla_test_support::embed_content_declaration(&format!("{base_url}/v1"))
+        hylla_test_support::embed_content_rows(&format!("{base_url}/v1"))
+            .into_iter()
+            .map(|(key, value)| (key, serde_json::from_str(&value).expect("a json row")))
+            .collect()
+    }
+
+    /// A data root at `root` whose real `settings.db` holds `rows` plus the
+    /// `storage` row placing the corpus at `db_path`, and the environment
+    /// naming the root — never the platform app_data_dir.
+    async fn data_root(
+        root: &std::path::Path,
+        db_path: &str,
+        rows: Vec<(&str, serde_json::Value)>,
+    ) -> common::HostEnv {
+        let root = camino::Utf8PathBuf::from_path_buf(root.to_path_buf()).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let db = hylla_settings::SettingsDb::open(&root.join("settings.db"))
+            .await
+            .expect("open settings.db");
+        db.setting_set(
+            hylla_config::STORAGE_ROW,
+            &serde_json::json!({ "db_path": db_path }),
+        )
+        .await
+        .expect("write the storage row");
+        for (key, value) in rows {
+            db.setting_set(key, &value).await.expect("write the row");
+        }
+        common::HostEnv::with_data_dir(&root)
     }
 
     /// Real, no-Docker fast-tier smoke test: ingests a tiny real fixture
@@ -938,23 +950,13 @@ mod tests {
         );
 
         let config_dir = tempfile::tempdir().unwrap();
-        let config_path =
-            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        // `data_dir` roots blobs/settings under the temp dir (never the real
+        // The data root keeps blobs/settings under the temp dir (never the real
         // platform app_data_dir) while `:memory:` keeps the corpus off disk.
-        std::fs::write(
-            &config_path,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{}",
-                config_dir.path().to_str().unwrap(),
-                embed_declaration()
-            ),
-        )
-        .unwrap();
+        let config_path = data_root(config_dir.path(), ":memory:", embed_declaration()).await;
 
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
         let report = run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
@@ -985,32 +987,27 @@ mod tests {
     }
 
     /// A one-Rust-file repo — real bage parsing, real eligible content — plus a
-    /// `hylla.toml` carrying `declaration` verbatim. Returns the config path the
-    /// `run` calls below drive.
+    /// data root under `config_dir` whose `settings.db` holds `declaration`.
+    /// Returns the environment the `run` calls below drive.
     ///
     /// The corpus is ON DISK, under `config_dir`: `:memory:` dies with the
     /// storage handle `run` owns, leaving a caller nothing to read back, and
     /// what this ingest actually persisted is the only honest oracle.
-    fn repo_and_config(
+    async fn repo_and_config(
         repo_dir: &tempfile::TempDir,
         config_dir: &tempfile::TempDir,
-        declaration: &str,
-    ) -> (camino::Utf8PathBuf, camino::Utf8PathBuf) {
+        declaration: Vec<(&str, serde_json::Value)>,
+    ) -> (camino::Utf8PathBuf, common::HostEnv) {
         hylla_test_support::fixtures::write_rust_crate(
             repo_dir.path(),
             "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
         );
-        let config_path =
-            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &config_path,
-            format!(
-                "data_dir = {0:?}\n[storage]\ndb_path = {1:?}\n{declaration}",
-                config_dir.path().to_str().unwrap(),
-                config_dir.path().join("corpus.sqlite3").to_str().unwrap()
-            ),
+        let config_path = data_root(
+            config_dir.path(),
+            config_dir.path().join("corpus.sqlite3").to_str().unwrap(),
+            declaration,
         )
-        .unwrap();
+        .await;
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
         (repo, config_path)
     }
@@ -1034,16 +1031,13 @@ mod tests {
         }
     }
 
-    /// Reopens the corpus `config_path`'s own cascade resolves, so an arm reads
-    /// back what the run under test really persisted rather than what it
+    /// Reopens the corpus `config_path`'s own declarations resolve, so an arm
+    /// reads back what the run under test really persisted rather than what it
     /// reported.
-    async fn reopen_corpus(config_path: &camino::Utf8Path) -> SqliteStorage {
-        let (dirs, cascade, embedding_dim) =
-            common::resolve_dirs_and_embedding_dim(Some(config_path))
-                .await
-                .expect(
-                    "resolve the corpus location from the same cascade the run under test used",
-                );
+    async fn reopen_corpus(config_path: &common::HostEnv) -> SqliteStorage {
+        let (dirs, cascade, embedding_dim) = common::resolve_dirs_and_embedding_dim(config_path)
+            .await
+            .expect("resolve the corpus location from the same cascade the run under test used");
         let write_contention =
             common::resolve_write_contention(&cascade).expect("declared contention policy");
         let vector_index =
@@ -1080,9 +1074,10 @@ mod tests {
     async fn undeclared_cli_ingest_is_refused_while_the_declared_control_embeds() {
         let undeclared_repo = tempfile::tempdir().unwrap();
         let undeclared_config = tempfile::tempdir().unwrap();
-        let (repo, config_path) = repo_and_config(&undeclared_repo, &undeclared_config, "");
+        let (repo, config_path) =
+            repo_and_config(&undeclared_repo, &undeclared_config, Vec::new()).await;
         let error = run(
-            Some(&config_path),
+            &config_path,
             ingest_args(repo, "github.com/hylla-io/cli-undeclared-fixture"),
         )
         .await
@@ -1116,9 +1111,9 @@ mod tests {
         let declared_repo = tempfile::tempdir().unwrap();
         let declared_config = tempfile::tempdir().unwrap();
         let (repo, config_path) =
-            repo_and_config(&declared_repo, &declared_config, &embed_declaration());
+            repo_and_config(&declared_repo, &declared_config, embed_declaration()).await;
         run(
-            Some(&config_path),
+            &config_path,
             ingest_args(repo, "github.com/hylla-io/cli-declared-fixture"),
         )
         .await
@@ -1150,11 +1145,10 @@ mod tests {
         );
     }
 
-    /// The load-bearing live-wiring proof: with `doc.pdfium_lib_path` set
-    /// (via `HYLLA_DOC__PDFIUM_LIB_PATH`, `hylla-config`'s standard nesting
-    /// convention) to the native pdfium library FILE, ingesting a two-PDF
-    /// corpus loads and parses both PDFs, every page of each — not skipped
-    /// as `NoDocLoaderConfigured`.
+    /// The load-bearing live-wiring proof: with `doc.pdfium_lib_path` declared
+    /// in the `doc` settings row to the native pdfium library FILE, ingesting
+    /// a two-PDF corpus loads and parses both PDFs, every page of each — not
+    /// skipped as `NoDocLoaderConfigured`.
     #[tokio::test]
     async fn ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs() {
         let Some(dir) = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(
@@ -1183,30 +1177,17 @@ mod tests {
         let papers_dir = camino::Utf8PathBuf::from_path_buf(papers.path().to_path_buf()).unwrap();
 
         let config_dir = tempfile::tempdir().unwrap();
-        let config_path =
-            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        // `data_dir` roots blobs/settings under the temp dir (never the real
+        // The data root keeps blobs/settings under the temp dir (never the real
         // platform app_data_dir) while `:memory:` keeps the corpus off disk.
-        std::fs::write(
-            &config_path,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{}",
-                config_dir.path().to_str().unwrap(),
-                embed_declaration()
-            ),
-        )
-        .unwrap();
+        let mut rows = embed_declaration();
+        rows.push((
+            hylla_config::DOC_ROW,
+            serde_json::json!({"pdfium_lib_path": lib_path.to_str().expect("utf8 pdfium path")}),
+        ));
+        let config_path = data_root(config_dir.path(), ":memory:", rows).await;
 
-        // SAFETY: this test runs alone in its own `cargo nextest` process
-        // (nextest's default process-per-test isolation), so no other test
-        // in this binary races on the process environment while this one
-        // sets/reads it — the same guarantee `hylla-config`'s own
-        // `from_env`-reading tests document/rely on.
-        unsafe {
-            std::env::set_var("HYLLA_DOC__PDFIUM_LIB_PATH", &lib_path);
-        }
         let report = run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo: papers_dir,
                 mode: IngestMode::Embeddings,
@@ -1222,12 +1203,8 @@ mod tests {
                 ignore: Vec::new(),
             },
         )
-        .await;
-        // SAFETY: see above.
-        unsafe {
-            std::env::remove_var("HYLLA_DOC__PDFIUM_LIB_PATH");
-        }
-        let report = report.expect("ingest the PDF corpus with pdfium wired");
+        .await
+        .expect("ingest the PDF corpus with pdfium wired");
 
         assert_eq!(report.ingest.files_ingested, 2, "both PDFs must be loaded");
         assert_eq!(
@@ -1247,34 +1224,31 @@ mod tests {
     /// naming that cap. The shipped cap is 256 MiB, so `cap of 64` can only
     /// come from the row.
     ///
-    /// pdfium comes from the shared test finder.
+    /// pdfium comes from the shared test finder, declared through the `doc`
+    /// row.
     #[tokio::test]
     async fn a_settings_row_pdf_gate_cap_refuses_an_ingested_pdf() {
-        const LIB_KEY: &str = "HYLLA_DOC__PDFIUM_LIB_PATH";
         let Some(lib_dir) = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(
             "a_settings_row_pdf_gate_cap_refuses_an_ingested_pdf",
         ) else {
             return;
         };
+        let library = lib_dir.to_str().expect("utf8 pdfium dir");
 
         let config_dir = tempfile::tempdir().unwrap();
-        let config_path =
-            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &config_path,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{}",
-                config_dir.path().to_str().unwrap(),
-                embed_declaration()
-            ),
-        )
-        .unwrap();
+        let mut rows = embed_declaration();
+        rows.push((
+            hylla_config::DOC_ROW,
+            serde_json::json!({ "pdfium_lib_path": library }),
+        ));
+        let config_path = data_root(config_dir.path(), ":memory:", rows).await;
         crate::cmd::settings::run(
-            Some(&config_path),
+            &config_path,
             crate::cmd::settings::SettingsArgs {
                 action: crate::cmd::settings::SettingsAction::Set {
                     key: "doc.pdf_gate".into(),
-                    value: r#"{"max_file_bytes": 64}"#.into(),
+                    value: Some(r#"{"max_file_bytes": 64}"#.into()),
+                    file: None,
                 },
             },
         )
@@ -1289,13 +1263,8 @@ mod tests {
         .unwrap();
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
 
-        // SAFETY: nextest runs this test alone in its own process, so no
-        // sibling reads the environment while it is set.
-        unsafe {
-            std::env::set_var(LIB_KEY, &lib_dir);
-        }
         let result = run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
@@ -1312,10 +1281,6 @@ mod tests {
             },
         )
         .await;
-        // SAFETY: see above.
-        unsafe {
-            std::env::remove_var(LIB_KEY);
-        }
         let chain = format!("{:#}", result.expect_err("the row's cap refuses the pdf"));
         assert!(
             chain.contains("pdf too large") && chain.contains("cap of 64"),
@@ -1337,21 +1302,12 @@ mod tests {
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
 
         let config_dir = tempfile::tempdir().unwrap();
-        let config_path =
-            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        // `data_dir` roots blobs/settings under the temp dir (never the real
+        // The data root keeps blobs/settings under the temp dir (never the real
         // platform app_data_dir) while `:memory:` keeps the corpus off disk.
-        std::fs::write(
-            &config_path,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
-                config_dir.path().to_str().unwrap()
-            ),
-        )
-        .unwrap();
+        let config_path = data_root(config_dir.path(), ":memory:", Vec::new()).await;
 
         let err = run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
@@ -1375,32 +1331,24 @@ mod tests {
         );
     }
 
-    /// Writes a `hylla.toml` pointing `storage.db_path` at a real on-disk
-    /// SQLite file — used so successive `run` calls (and a post-run read-back
-    /// handle) all share ONE database, which `:memory:` cannot provide —
-    /// then appends `extra` verbatim (`""` for the arms that reject before any
-    /// content is reached and so declare no embedding route).
+    /// A fresh data root whose `storage` row points at a real on-disk SQLite
+    /// file — so successive `run` calls (and a post-run read-back handle) all
+    /// share ONE database, which `:memory:` cannot provide — holding `rows`
+    /// too (none for the arms that reject before any content is reached and
+    /// so declare no embedding route).
     ///
-    /// `data_dir` is declared too: `storage.db_path` moves the corpus only, so
-    /// without it `settings.db` and `blobs/` resolve under the developer's real
-    /// platform root.
-    fn write_file_db_config(db_path: &std::path::Path, extra: &str) -> camino::Utf8PathBuf {
+    /// The root is the sandbox's own: the `storage` row moves the corpus only,
+    /// so without it `settings.db` and `blobs/` would resolve under the
+    /// developer's real platform root.
+    async fn write_file_db_config(
+        db_path: &std::path::Path,
+        rows: Vec<(&str, serde_json::Value)>,
+    ) -> common::HostEnv {
         let config_dir = tempfile::tempdir().unwrap();
-        // Leak the tempdir so the config file outlives this helper; the OS
-        // reclaims it at process exit (nextest runs each test in its own).
+        // Leak the tempdir so the root outlives this helper; the OS reclaims it
+        // at process exit (nextest runs each test in its own).
         let config_dir = Box::leak(Box::new(config_dir));
-        let config_path =
-            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &config_path,
-            format!(
-                "data_dir = {:?}\n[storage]\ndb_path = {:?}\n{extra}",
-                config_dir.path().to_str().unwrap(),
-                db_path.to_str().unwrap()
-            ),
-        )
-        .unwrap();
-        config_path
+        data_root(config_dir.path(), db_path.to_str().unwrap(), rows).await
     }
 
     fn tiny_repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
@@ -1419,7 +1367,7 @@ mod tests {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
         let config_path =
-            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         let mk = || IngestArgs {
             repo: repo.clone(),
@@ -1437,8 +1385,8 @@ mod tests {
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
-        run(Some(&config_path), mk()).await.expect("first ingest");
-        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        run(&config_path, mk()).await.expect("first ingest");
+        let storage = common::open_storage(&config_path).await.unwrap();
         assert_eq!(
             Storage::get_artifact(&storage, &artifact)
                 .await
@@ -1449,8 +1397,8 @@ mod tests {
         );
         drop(storage);
 
-        run(Some(&config_path), mk()).await.expect("second ingest");
-        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        run(&config_path, mk()).await.expect("second ingest");
+        let storage = common::open_storage(&config_path).await.unwrap();
         assert_eq!(
             Storage::get_artifact(&storage, &artifact)
                 .await
@@ -1469,10 +1417,10 @@ mod tests {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
         let config_path =
-            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
@@ -1491,7 +1439,7 @@ mod tests {
         .await
         .expect("ingest with a release version");
 
-        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let storage = common::open_storage(&config_path).await.unwrap();
         let artifact = ArtifactRef::new("github.com/hylla-io/release", "main").unwrap();
         let rows = Storage::snapshot_versions(&storage, &artifact)
             .await
@@ -1515,10 +1463,10 @@ mod tests {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
         let config_path =
-            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
@@ -1537,7 +1485,7 @@ mod tests {
         .await
         .expect("ingest with a release label only");
 
-        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let storage = common::open_storage(&config_path).await.unwrap();
         let artifact = ArtifactRef::new("github.com/hylla-io/labelled", "main").unwrap();
         let rows = Storage::snapshot_versions(&storage, &artifact)
             .await
@@ -1556,10 +1504,10 @@ mod tests {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
         let config_path =
-            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
@@ -1578,7 +1526,7 @@ mod tests {
         .await
         .expect("ingest with allow_dirty");
 
-        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let storage = common::open_storage(&config_path).await.unwrap();
         let artifact = ArtifactRef::new("github.com/hylla-io/dirty", "main").unwrap();
         let rows = Storage::snapshot_versions(&storage, &artifact)
             .await
@@ -1595,11 +1543,12 @@ mod tests {
     async fn malformed_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"), "");
+        let config_path =
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), Vec::new()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/overflow", "main").unwrap();
 
         let err = run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
@@ -1625,7 +1574,7 @@ mod tests {
         // Band never consumed: the artifact row does not exist. If parsing had
         // (as in the pre-fix code) run AFTER `ingest`, band 1 would be committed
         // and `get_artifact` would succeed.
-        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let storage = common::open_storage(&config_path).await.unwrap();
         let missing = Storage::get_artifact(&storage, &artifact).await;
         assert!(
             matches!(missing, Err(StorageError::ArtifactNotFound(_))),
@@ -1655,11 +1604,12 @@ mod tests {
     async fn non_numeric_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"), "");
+        let config_path =
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), Vec::new()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/badver", "main").unwrap();
 
         let err = run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
@@ -1690,7 +1640,7 @@ mod tests {
             "reject must be the up-front release-version parse: {err:#}"
         );
 
-        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let storage = common::open_storage(&config_path).await.unwrap();
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,
@@ -2146,13 +2096,13 @@ mod tests {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
         let config_path =
-            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         // A tiny Rust repo produces NO `doc.Doc` root, so the post-commit
         // `--doi` bind fails NoDocRoot — but the structural ingest already
         // committed and must survive.
         let report = run(
-            Some(&config_path),
+            &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
@@ -2188,7 +2138,7 @@ mod tests {
         );
 
         // The committed graph actually persisted (band 1 recorded).
-        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let storage = common::open_storage(&config_path).await.unwrap();
         let artifact = ArtifactRef::new("github.com/hylla-io/doi-nofatal", "main").unwrap();
         assert_eq!(
             Storage::get_artifact(&storage, &artifact)
@@ -2437,7 +2387,8 @@ mod tests {
     async fn an_omitted_mode_is_full_and_refuses_leaving_the_corpus_empty() {
         let repo_dir = tempfile::tempdir().unwrap();
         let config_dir = tempfile::tempdir().unwrap();
-        let (repo, config_path) = repo_and_config(&repo_dir, &config_dir, &embed_declaration());
+        let (repo, config_path) =
+            repo_and_config(&repo_dir, &config_dir, embed_declaration()).await;
         let artifact_id = "github.com/hylla-io/cli-default-mode-fixture";
 
         // Parsed, never hand-built: the default under test is clap's, and a
@@ -2462,7 +2413,7 @@ mod tests {
         };
         assert_eq!(args.mode, IngestMode::Full, "omission means full");
 
-        let error = run(Some(&config_path), args)
+        let error = run(&config_path, args)
             .await
             .expect_err("full has no enrichment route on this surface");
         assert!(
@@ -2509,12 +2460,13 @@ mod tests {
     async fn the_narrow_modes_are_not_refused_and_still_complete() {
         let repo_dir = tempfile::tempdir().unwrap();
         let config_dir = tempfile::tempdir().unwrap();
-        let (repo, config_path) = repo_and_config(&repo_dir, &config_dir, &embed_declaration());
+        let (repo, config_path) =
+            repo_and_config(&repo_dir, &config_dir, embed_declaration()).await;
         let embeddings_id = "github.com/hylla-io/cli-embeddings-mode-fixture";
 
         let mut args = ingest_args(repo, embeddings_id);
         args.mode = IngestMode::Embeddings;
-        let report = run(Some(&config_path), args)
+        let report = run(&config_path, args)
             .await
             .expect("an explicitly declared narrow ingest is not refused");
         assert!(
@@ -2542,13 +2494,13 @@ mod tests {
         let structural_repo = tempfile::tempdir().unwrap();
         let structural_config = tempfile::tempdir().unwrap();
         let (empty, structural_path) =
-            repo_and_config(&structural_repo, &structural_config, &embed_declaration());
+            repo_and_config(&structural_repo, &structural_config, embed_declaration()).await;
         for file in ["lib.rs", hylla_test_support::fixtures::RUST_CRATE_MANIFEST] {
             std::fs::remove_file(structural_repo.path().join(file)).unwrap();
         }
         let mut args = ingest_args(empty, "github.com/hylla-io/cli-structural-mode-fixture");
         args.mode = IngestMode::Structural;
-        run(Some(&structural_path), args)
+        run(&structural_path, args)
             .await
             .expect("structural over content with nothing embeddable must complete");
     }
@@ -2562,11 +2514,12 @@ mod tests {
     async fn structural_mode_publishes_eligible_content_labelled() {
         let repo_dir = tempfile::tempdir().unwrap();
         let config_dir = tempfile::tempdir().unwrap();
-        let (repo, config_path) = repo_and_config(&repo_dir, &config_dir, &embed_declaration());
+        let (repo, config_path) =
+            repo_and_config(&repo_dir, &config_dir, embed_declaration()).await;
         let artifact_id = "github.com/hylla-io/cli-structural-labelled-fixture";
         let mut args = ingest_args(repo, artifact_id);
         args.mode = IngestMode::Structural;
-        let report = run(Some(&config_path), args)
+        let report = run(&config_path, args)
             .await
             .expect("structural over eligible content completes");
         assert!(report.ingest.structural_only.is_some(), "{report:?}");
@@ -2708,13 +2661,13 @@ mod tests {
 
     /// Declares `group` in `config_path`'s settings.db and gives it a body at
     /// every coordinate the taxonomy that ingest will build requires.
-    async fn seed_cli_profile(config_path: &camino::Utf8Path, group: &str) {
-        let db = common::open_settings_db(Some(config_path))
+    async fn seed_cli_profile(config_path: &common::HostEnv, group: &str) {
+        let db = common::open_settings_db(config_path)
             .await
             .expect("settings.db");
         let name = hylla_settings::ProfileName::parse(group).expect("usable profile name");
         db.group_create(&name).await.expect("create profile");
-        let taxonomy = hylla_mcp::prompt_profile::Taxonomy::resolve(Some(config_path), Some(&db))
+        let taxonomy = hylla_mcp::prompt_profile::Taxonomy::resolve(Some(&db))
             .await
             .expect("the taxonomy this ingest will read");
         for (node_type, action) in taxonomy.required_coordinates() {
@@ -2736,8 +2689,8 @@ mod tests {
         .expect("serve code");
     }
 
-    async fn recorded_profile(config_path: &camino::Utf8Path, artifact_id: &str) -> Option<String> {
-        common::open_settings_db(Some(config_path))
+    async fn recorded_profile(config_path: &common::HostEnv, artifact_id: &str) -> Option<String> {
+        common::open_settings_db(config_path)
             .await
             .expect("settings.db")
             .artifact_prompt_profile_get(artifact_id, "main")
@@ -2753,7 +2706,8 @@ mod tests {
         const ARTIFACT: &str = "github.com/hylla-io/cli-prompt-profile-fixture";
         let repo_dir = tempfile::tempdir().unwrap();
         let config_dir = tempfile::tempdir().unwrap();
-        let (repo, config_path) = repo_and_config(&repo_dir, &config_dir, &embed_declaration());
+        let (repo, config_path) =
+            repo_and_config(&repo_dir, &config_dir, embed_declaration()).await;
         seed_cli_profile(&config_path, "math-books").await;
 
         // THE CONTROL, FIRST: a profile nobody declared must refuse with the
@@ -2761,7 +2715,7 @@ mod tests {
         // finished.
         let mut refused = ingest_args(repo.clone(), ARTIFACT);
         refused.prompt_profile = "no-such-profile".to_owned();
-        let err = run(Some(&config_path), refused)
+        let err = run(&config_path, refused)
             .await
             .expect_err("an undeclared profile cannot serve an ingest");
         assert!(
@@ -2783,7 +2737,7 @@ mod tests {
 
         let mut accepted = ingest_args(repo, ARTIFACT);
         accepted.prompt_profile = "math-books".to_owned();
-        run(Some(&config_path), accepted)
+        run(&config_path, accepted)
             .await
             .expect("a covered profile ingests");
         assert_eq!(
@@ -2793,26 +2747,33 @@ mod tests {
         );
     }
 
-    /// THE §1 ROUTE ON THIS SURFACE: `prompts.node_types` in the operator's own
-    /// `hylla.toml` reaches the taxonomy the CLI ingest enforces coverage
-    /// against. The declaration files a kind under a key the shipped taxonomy
-    /// never names, so a profile covering only the shipped coordinates is
-    /// REFUSED naming that key — which no compiled taxonomy could produce.
+    /// THE §1 ROUTE ON THIS SURFACE: an operator's stored node-type row
+    /// reaches the taxonomy the CLI ingest enforces coverage against. The
+    /// declaration files a kind under a key the shipped taxonomy never names,
+    /// so a profile covering only the shipped coordinates is REFUSED naming
+    /// that key — which no compiled taxonomy could produce.
     #[tokio::test]
-    async fn an_operator_toml_node_type_declaration_reaches_the_cli_ingest_gate() {
+    async fn an_operator_node_type_row_reaches_the_cli_ingest_gate() {
         const ARTIFACT: &str = "github.com/hylla-io/cli-node-type-declaration";
         const DECLARED_KEY: &str = "operator.function";
         let repo_dir = tempfile::tempdir().unwrap();
         let config_dir = tempfile::tempdir().unwrap();
-        let (repo, config_path) = repo_and_config(
-            &repo_dir,
-            &config_dir,
-            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"operator-fn\", \
-             required = [{ action = \"summarize\", key = \"operator.function\" }] }]\n",
-        );
-        let db = common::open_settings_db(Some(&config_path))
+        let (repo, config_path) = repo_and_config(&repo_dir, &config_dir, Vec::new()).await;
+        let db = common::open_settings_db(&config_path)
             .await
             .expect("settings.db");
+        db.prompt_node_type_upsert(
+            "code.function_item",
+            &hylla_config::NodeType {
+                semantic: "operator-fn".to_owned(),
+                required: vec![hylla_config::RequiredPrompt {
+                    action: "summarize".to_owned(),
+                    key: DECLARED_KEY.to_owned(),
+                }],
+            },
+        )
+        .await
+        .expect("store the node-type declaration");
         let name = hylla_settings::ProfileName::parse("math-books").expect("usable name");
         db.group_create(&name).await.expect("create profile");
         // The SHIPPED coordinates only, so the one the declaration added is the
@@ -2840,7 +2801,7 @@ mod tests {
         let mut args = ingest_args(repo, ARTIFACT);
         args.mode = IngestMode::Structural;
         args.prompt_profile = "math-books".to_owned();
-        let err = run(Some(&config_path), args)
+        let err = run(&config_path, args)
             .await
             .expect_err("the declared coordinate has no body");
         assert!(

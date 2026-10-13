@@ -85,21 +85,23 @@ This builds the CLI, not the desktop app, which has its own Tauri manifest under
 and the Node/pnpm requirements in `app/package.json`. Every subcommand's `--help` describes its
 actual arguments. `--json` selects structured CLI reports.
 
-Point your harness's MCP configuration at the built binary, with an explicit config file:
+Point your harness's MCP configuration at the built binary. Name the data directory, so the
+server reads the same settings your commands do:
 
 ```json
 {
   "mcpServers": {
     "hylla": {
       "command": "/absolute/path/to/hylla/target/debug/hylla",
-      "args": ["--config", "/absolute/path/to/hylla.toml", "serve"]
+      "args": ["serve"],
+      "env": { "HYLLA_DATA_DIR": "/absolute/path/to/hylla-data" }
     }
   }
 }
 ```
 
-MCP runs over stdio, so stdout is protocol traffic and logs go to stderr. Use the same config file
-and data directory for ingesting and serving.
+MCP runs over stdio, so stdout is protocol traffic and logs go to stderr. Use the same data
+directory for ingesting and serving.
 
 An **unbound** `serve` is the operator surface: it can, for example, manage model settings. A
 **bound** server takes `--artifact-id`, `--branch` and `--version-pin` together — all three or
@@ -112,25 +114,32 @@ Hylla chooses no provider, model or policy for you. You declare them; Hylla chec
 enforces it, and fails loudly — with the real error — when it cannot. **Every setting below is
 yours to change.**
 
-There are four places a setting can come from:
+There are three places a setting can come from:
 
-1. **A TOML config file you pass with `--config <path>`.** Hylla does not look for a `hylla.toml`
-   automatically today.
-2. **Environment variables.** Names start with `HYLLA_`; two underscores separate nested keys, so
-   `HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS` sets `models.embed_content.max_input_tokens`.
-   Use the TOML file for arrays. Hylla does not load a `.env` file.
-3. **`settings.db`,** edited through the desktop app's settings panes or through MCP — harness
-   profiles, agent routes, prompt templates, workflow definitions, model settings, trusted paths
-   and language servers live here.
-4. **Command-line flags,** per command.
+1. **`settings.db`.** Every setting is a row here. Change one in the desktop app's settings
+   panes, through MCP, or with `hylla settings set <row> '<json>'`. A row holds only the fields
+   you set; the rest come from what Hylla ships.
+2. **Environment variables,** for one run. Names start with `HYLLA_`; two underscores separate
+   nested keys, so `HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS` sets
+   `models.embed_content.max_input_tokens`. Hylla does not load a `.env` file.
+3. **Command-line flags,** per command.
 
-**Precedence:** built-in defaults, then the config file, then the environment — a later layer wins.
-For model settings, rows saved in `settings.db` sit between the built-in defaults and the config
-file, so a config-file or environment value overrides what you saved in the desktop app.
+**Hylla reads no settings file.** `--config` is refused, and names `settings.db` as the place to
+look. The one thing a row cannot say is where `settings.db` is, so the data directory comes from
+`HYLLA_DATA_DIR` or the platform default.
 
-`hylla --config /path/hylla.toml config show` reports the resolved data directory, corpus database,
-settings database and blob directory, and where each value came from. It is not a dump of every
-setting.
+**Precedence:** what Hylla ships, then your `settings.db` rows, then the environment — a later
+layer wins.
+
+```sh
+hylla settings list                  # every row, shipped or changed
+hylla settings get storage           # one row
+hylla settings set storage '{"db_path": "/path/corpus.db"}'
+hylla settings reset storage         # back to what ships
+```
+
+`hylla config show` reports the resolved data directory, corpus database, settings database and
+blob directory, and where each value came from. It is not a dump of every setting.
 
 **Restart `hylla serve` after changing model or provider settings.** The server builds its
 embedder once, at startup; saving a setting does not change a running server.
@@ -139,12 +148,12 @@ embedder once, at startup; saving a setting does not change a running server.
 
 | Setting | Default | How to change it |
 | --- | --- | --- |
-| `data_dir` | Your platform's application-data directory under `io.hylla.app`. **Debug builds — including a plain `cargo build` — use `io.hylla.app-dev`.** | Config `data_dir`, or `HYLLA_DATA_DIR` (used exactly as given, no `-dev` suffix). |
-| `storage.db_path` | `hylla.db` in the data directory | Config or `HYLLA_STORAGE__DB_PATH`. Changes only the corpus database. |
+| `data_dir` | Your platform's application-data directory under `io.hylla.app`. **Debug builds — including a plain `cargo build` — use `io.hylla.app-dev`.** | `HYLLA_DATA_DIR` (used exactly as given, no `-dev` suffix). |
+| `storage.db_path` | `hylla.db` in the data directory | The `storage` row or `HYLLA_STORAGE__DB_PATH`. Changes only the corpus database. |
 | `settings.db`, `audit.db`, `blobs/` | In the data directory | Follow `data_dir`. |
 | `agent-runs/`, `step-cache/` | In the data directory | Follow `data_dir`. |
 | MCP ingest `blob_root` | `blobs/` in the data directory, the same store `hylla ingest` uses | Pass `blob_root` on a `hylla_ingest` call. A server with no data directory refuses an ingest that names none. |
-| `gdd.wal_dir` | `gdd-wal/` in the data directory | Config or env. A declared path is used as written. |
+| `gdd.wal_dir` | `gdd-wal/` in the data directory | The `gdd` row or env. A declared path is used as written. |
 | `RUST_LOG` | `info` | Environment. A blank value warns and uses `info`; an invalid value is an error. |
 
 A `settings.db` from an older version upgrades automatically; a newer schema, or an ambiguous
@@ -184,23 +193,16 @@ In the app: **Settings → Models → Embedding route**. It writes both halves �
 the endpoint and the model — and takes the NAME of the environment variable
 holding your key, never the key.
 
-Or declare the same two tables by hand. These values are illustrations, not
+Or store the same two rows from a shell. These values are illustrations, not
 defaults:
 
-```toml
-[models.embed_content]
-model = "openrouter/openai/text-embedding-3-small"
-embedding_dim = 1536
-max_input_tokens = 8191
-tokenizer = "cl100k_base"
-fallback_policy = "reject"
-
-[providers.openrouter]
-base_url = "https://openrouter.ai/api/v1"
-auth_mode = "api_key"
-key_env_var = "OPENROUTER_API_KEY"
-timeout_ms = 30000
-connect_timeout_ms = 5000
+```sh
+hylla settings set models.embed_content '{"model": "openrouter/openai/text-embedding-3-small",
+  "embedding_dim": 1536, "max_input_tokens": 8191, "tokenizer": "cl100k_base",
+  "fallback_policy": "reject"}'
+hylla settings set providers.openrouter '{"base_url": "https://openrouter.ai/api/v1",
+  "auth_mode": "api_key", "key_env_var": "OPENROUTER_API_KEY",
+  "timeout_ms": 30000, "connect_timeout_ms": 5000}'
 ```
 
 | Key | What it does | Default |
@@ -213,7 +215,7 @@ connect_timeout_ms = 5000
 | `models.<algo>.fallback_policy` | What happens to an input over the cap: `reject`, `split` or `resummarize`. For raw content today, `reject` omits the item and reports it, `split` refuses as not yet available, and `resummarize` is invalid. | none — required |
 | `models.<algo>.reasoning_effort` | `low`, `medium`, `high`, `xhigh` or `max`. Recorded on the entry; see the note under this table for where it is read. | none |
 | `models.<algo>.max_batch_tokens` | Per-algorithm token budget per request | inherits `embeddings.batch.max_batch_tokens` |
-| `models.<algo>.max_batch_items` | Per-algorithm input count per request. Config file or environment only. | inherits `embeddings.batch.max_batch_items` |
+| `models.<algo>.max_batch_items` | Per-algorithm input count per request. The `models.<algo>` row or the environment; the app's panes do not show it. | inherits `embeddings.batch.max_batch_items` |
 | `embeddings.batch.max_batch_tokens` | Token budget per embedding request | `300000` |
 | `embeddings.batch.max_batch_items` | Inputs per embedding request | `2048` |
 | `providers.<p>.base_url` | Your endpoint URL | none — required |
@@ -230,11 +232,11 @@ model key above except `max_batch_items`. A saved model row does not by itself m
 Hylla uses that algorithm.
 
 **`reasoning_effort` and `response_format` are chat-only keys, and no chat request reads them out
-of this file yet.** They ride the body of the one chat request Hylla makes — the pairwise judge
+of a row yet.** They ride the body of the one chat request Hylla makes — the pairwise judge
 inside `hylla_link_corpus` — and that tool takes its own `models_toml` argument from whoever calls
-it. A value declared here, or in the desktop app, or through `hylla_settings_model_set`, is stored
-and goes no further today. Every other key above is read from this file. Where a declared tier
-should reach a spawned CLI agent is still open (`docs/DEFERRED.md` AF59).
+it. A value saved in a row, in the desktop app or through `hylla_settings_model_set` is stored and
+goes no further today. Every other key above is read from the rows. Where a declared tier should
+reach a spawned CLI agent is still open (`docs/DEFERRED.md` AF59).
 
 **`request_extra` is validated but not yet sent by `hylla_link_corpus`.** A declared value is parsed
 and checked, and the judge's request goes out without it.
@@ -242,17 +244,18 @@ and checked, and the judge's request goes out without it.
 **The chat route Hylla's own dev and live test tiers declare** is GLM 5.3 Flash through OpenRouter,
 pinned to Together AI. It is our choice for our own runs, never a default Hylla picks for you:
 
-```toml
-[models.analogy_judge]
-model = "openrouter/z-ai/glm-5.3-flash"
-
-[providers.openrouter]
-base_url = "https://openrouter.ai/api/v1"
-auth_mode = "api_key"
-key_env_var = "OPENROUTER_API_KEY"
-timeout_ms = 30000
-connect_timeout_ms = 5000
-request_extra = '{"provider":{"only":["together"],"allow_fallbacks":false,"require_parameters":true}}'
+```json
+{
+  "models.analogy_judge": { "model": "openrouter/z-ai/glm-5.3-flash" },
+  "providers.openrouter": {
+    "base_url": "https://openrouter.ai/api/v1",
+    "auth_mode": "api_key",
+    "key_env_var": "OPENROUTER_API_KEY",
+    "timeout_ms": 30000,
+    "connect_timeout_ms": 5000,
+    "request_extra": "{\"provider\":{\"only\":[\"together\"],\"allow_fallbacks\":false,\"require_parameters\":true}}"
+  }
+}
 ```
 
 The live chat tiers read the same values from `hylla_test_support::dev_route`. They are ignored by
@@ -264,8 +267,8 @@ cargo nextest run -p hylla-llm -p hylla-concept --run-ignored ignored-only decla
 
 **A provider failure stops the run.** A provider that errors or times out fails the ingest or query
 loudly. The one case that does not stop is an input over the model's cap with `fallback_policy`
-`reject`: that item is left unembedded and reported, and the rest continue. Put your key in the environment, never in the
-config file: `key_env_var` holds a variable name, not a key.
+`reject`: that item is left unembedded and reported, and the rest continue. Put your key in the environment, never in a
+row: `key_env_var` holds a variable name, not a key, and a row carrying a key's value is refused.
 
 ### Phone alerts for questions
 
@@ -348,7 +351,7 @@ language-server-assisted ingest is still being built.)
 | `structural` | Builds the graph without embeddings. Content that could be embedded is currently refused. |
 
 ```sh
-./target/debug/hylla --config /path/hylla.toml ingest repo /path/project \
+./target/debug/hylla ingest repo /path/project \
   --artifact-id my-project --branch main --mode embeddings \
   --type code --prompt-profile default
 ```
@@ -387,9 +390,9 @@ is planned for after MVP.
 **Documents.** Code and Markdown are parsed from source. PDF loading keeps the original bytes, a PNG
 of each page and the extracted text, and builds page-chunk nodes; document chunks currently use
 fixed sizes (500 / 1000 / 100 characters minimum / soft maximum / overlap) that you cannot change yet.
-Point Hylla at your PDF library with `doc.pdfium_lib_path` (config or env); without it, PDFs are
-reported as having no loader and are not loaded. MCP ingest reads the library path only from the
-`HYLLA_DOC__PDFIUM_LIB_PATH` environment variable. EPUB files are routed as documents but there is no
+Point Hylla at your PDF library with the `doc` row (`{"pdfium_lib_path": "/path/libpdfium.dylib"}`)
+or `HYLLA_DOC__PDFIUM_LIB_PATH`; without it, PDFs are reported as having no loader and are not
+loaded. The command line and MCP ingest read the same row. EPUB files are routed as documents but there is no
 EPUB loader, and there is no document-format conversion. PDF safety limits are currently fixed:
 256 MiB per file, 1,000,000 objects, nesting depth 32, decompression ratio 100, 1 GiB total
 decompressed, 10,000 pages.
@@ -409,7 +412,7 @@ unchanged re-ingest is planned for after MVP.
 candidate to abandon:
 
 ```sh
-./target/debug/hylla --config /path/hylla.toml ingest abandon \
+./target/debug/hylla ingest abandon \
   --artifact-id my-project --branch main --candidate CANDIDATE_FROM_ERROR
 ```
 
@@ -432,7 +435,7 @@ choice of neighbour count; there is no default. Vector search reads the current 
 refuses `fields`, `imports`, `language`, `kind`, `version_range`, a cursor and historical pins.
 
 By default a search records which nodes it returned, which feeds ranking; set `"reinforce": false`
-to skip that. Ranking settings (config file or environment):
+to skip that. Ranking settings (the `weights` row or the environment):
 
 | Setting | Default | Range |
 | --- | --- | --- |
@@ -555,7 +558,7 @@ workflow. Today a run refuses once any agent route is saved, because the CLI can
 inputs an agent spawn needs — so a saved workflow and profile do not yet make a runnable agent
 workflow.
 
-| Run setting (config file or environment) | Default |
+| Run setting (the `workflow.run` row or environment) | Default |
 | --- | --- |
 | `workflow.run.spawn_concurrency` | `4` |
 | `workflow.run.step_concurrency` | `8` |
@@ -577,8 +580,7 @@ project, and let it use Hylla over MCP. The graph, settings, trust and ingest vi
 ## Designed and in development — settings you will be able to change
 
 These are ratified designs, **not shipped behaviour**. They are listed so they are not lost and so
-you know what you will be able to change. Do not add these keys to your config expecting them to
-work.
+you know what you will be able to change. Do not store these keys in a row expecting them to work.
 
 - **Development happens on a copy (GDD).** When agents edit through Hylla, they will work on a copy:
   a new branch of your project's graph paired with a git worktree in a temp directory for code, or a
@@ -609,10 +611,11 @@ work.
   groups (as many as you want), per-node-type summary granularity, and full create/edit/delete in the
   desktop app **and** over MCP. Each ingest will record its artifact type and prompt group, and you
   will be able to filter searches by them.
-- **Project files.** A git-tracked `hylla.toml` for what a teammate should share (prompt groups,
-  workflows, embedding model and dimension, policies) and a gitignored `hylla.local.toml` for this
-  machine; corpus and audit databases per project, rebuildable from those declarations and your
-  source.
+- **Project declarations.** A git-tracked `.hylla/` folder of JSON declarations a teammate should
+  share (workflows, agent definitions, prompt groups, taxonomies, lagom policies). They apply to that
+  project only. Opening the project shows what would change in `settings.db` and asks before
+  applying. Machine settings and secret values never go in the folder. Corpus and audit databases
+  per project, rebuildable from those declarations and your source.
 - **Audit retention**, set by you, default 30 days, "forever" allowed.
 - **Agent launching.** Placeholders you write into `argv` for the run directory, settings and MCP
   config paths; declared tool inventories; separate editor and

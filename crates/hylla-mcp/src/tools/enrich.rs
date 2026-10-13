@@ -2092,20 +2092,22 @@ mod tests {
         assert!(wire.message.contains("conflict"), "{}", wire.message);
         assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml"))
-            .expect("utf8 tempdir");
-        std::fs::write(&config, "[prompts\nnot toml").expect("write a malformed config");
         let covered = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings.db");
         seed_marked_profile(&covered, &profile("math-books"), "MATH").await;
+        covered
+            .setting_set(
+                "prompts.node_types.code.function_item",
+                &serde_json::json!("not a node type"),
+            )
+            .await
+            .expect("store a row that does not read as a node type");
         let server = server_with(vec![function.clone()], Vec::new(), scope)
             .await
             .with_eligibility(grammar_eligibility())
             .with_settings(covered)
-            .with_prompt_profile(profile("math-books"))
-            .with_config_path(config);
+            .with_prompt_profile(profile("math-books"));
         let wire = server
             .hylla_enrichment_context_tool(params())
             .await

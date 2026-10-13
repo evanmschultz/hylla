@@ -1,79 +1,31 @@
-//! The desktop app's declaration file, layered beneath the environment in
-//! every cascade the app builds.
+//! The retired desktop settings file, and the error text shared by every
+//! launch refusal.
 //!
-//! A launch from Finder or Spotlight inherits no shell environment, so without
-//! a file nothing an operator declares can reach it.
-//!
-//! A data directory with no file gets [`SHIPPED`] written into it once. That is
-//! a DEFINITION delivered to disk, not a compiled fallback: resolution still
-//! reads only declarations, every value stays a line the operator can edit, and
-//! deleting one still refuses the launch by name.
-
-use std::fmt;
+//! Every setting is a `settings.db` row, so nothing reads the file. One that
+//! still declares a value refuses the launch: running on with the value
+//! ignored would quietly undo what the operator set. The refusal names each key
+//! and the row it goes to, and gives the one command that moves them all,
+//! because no Settings panel holds most of these rows. A file holding only
+//! comments declares nothing and is left where it is.
 
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_config::{Cascade, ConfigError, Layer};
+use hylla_config::{place_retired_declarations, ConfigError, RetiredDeclarations};
+use hylla_settings::{import_toml_command, sh_quote};
 
-/// Keys that locate the file itself: one declared inside it would be read only
-/// from the directory it says the data does not live in.
-const LOCATING_KEYS: [&str; 1] = ["data_dir"];
+/// The file's name inside the data directory.
+pub const RETIRED_FILE: &str = hylla_config::RETIRED_SETTINGS_FILE;
 
-/// The declaration a fresh install receives, and the ONE text every shipped
-/// value lives in — the repository file is what is written, so the documented
-/// example and what lands on disk cannot drift.
-pub const SHIPPED: &str = include_str!("../../../docs/examples/desktop-settings.toml");
-
-#[derive(Debug, Clone)]
-pub struct DesktopSettings {
-    path: Utf8PathBuf,
-    /// `None` when no file exists: the environment alone declares.
-    file: Option<Layer>,
+/// What the launch found where the retired file goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Retired {
+    /// No file.
+    Absent,
+    /// A file with only blank lines and `#` comments, at this path.
+    CommentsOnly(Utf8PathBuf),
 }
 
-#[derive(Debug)]
-pub enum DesktopSettingsError {
-    Locate(Box<ConfigError>),
-    File {
-        path: Utf8PathBuf,
-        source: Box<ConfigError>,
-    },
-    Locating {
-        path: Utf8PathBuf,
-        key: &'static str,
-    },
-}
-
-impl fmt::Display for DesktopSettingsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Locate(e) => write!(
-                f,
-                "the data directory holding the desktop settings file did not resolve: {}",
-                chain(e)
-            ),
-            Self::File { path, source } => {
-                write!(f, "desktop settings file {path} is invalid: {}", chain(source))
-            }
-            Self::Locating { path, key } => write!(
-                f,
-                "desktop settings file {path} declares {key}, which locates that file; declare it as {} in the launch environment instead",
-                env_var(key)
-            ),
-        }
-    }
-}
-
-impl std::error::Error for DesktopSettingsError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Locate(e) | Self::File { source: e, .. } => Some(e.as_ref()),
-            Self::Locating { .. } => None,
-        }
-    }
-}
-
-/// `ConfigError`'s own text names the file but not the fault; the operator
-/// needs both on one line.
+/// The text `error` and each of its causes print, on one line: the operator
+/// needs the fault and what it was about together.
 pub(crate) fn chain(e: &dyn std::error::Error) -> String {
     let mut text = e.to_string();
     let mut next = e.source();
@@ -94,109 +46,280 @@ pub fn env_var(key: &str) -> String {
     )
 }
 
-/// Writes [`SHIPPED`] to `path` when nothing is there.
+/// Refuses a launch whose data directory still holds a retired file that
+/// declares something.
 ///
-/// `create_new` is the whole guard: it is one atomic syscall, so two launches
-/// racing cannot interleave a half-written file, and an existing file is never
-/// reopened for writing — an operator's edits are not ours to revise.
+/// A line declares when it is neither blank nor a `#` comment. A file that
+/// does not parse still held the operator's intent, so it refuses too, with the
+/// parse error in place of the keys.
 ///
-/// Not fatal. A read-only or unwritable data directory still launches, because
-/// an absent file is a legitimate state: the environment alone then declares.
-fn seed(path: &Utf8Path) {
-    use std::io::Write;
-
-    if path.exists() {
-        return;
+/// `refusal_file` is where the launch writes this text, named in it because a
+/// native dialog's text cannot be copied.
+///
+/// # Errors
+/// The refusal text; or, when the file exists but cannot be read, that text
+/// naming the read error.
+pub fn refuse_a_declaring_file(
+    data_root: &Utf8Path,
+    refusal_file: &str,
+) -> Result<Retired, String> {
+    let path = data_root.join(RETIRED_FILE);
+    let copy = data_root.join(refusal_file);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Retired::Absent),
+        Err(e) => {
+            let why = match e.kind() {
+                std::io::ErrorKind::InvalidData => "it is not text".to_owned(),
+                std::io::ErrorKind::PermissionDenied => "no permission to read it".to_owned(),
+                _ => e.to_string(),
+            };
+            return Err(format!(
+                "{HEAD}\n\nThis old settings file is in the way:\n{path}\n\n\
+                 Hylla cannot read it ({why}).\n\n\
+                 To fix it:\n\
+                 1. Delete the file.\n\
+                 2. Open Hylla again."
+            ));
+        }
+    };
+    let declares = text
+        .lines()
+        .map(str::trim)
+        .any(|line| !line.is_empty() && !line.starts_with('#'));
+    if !declares {
+        return Ok(Retired::CommentsOnly(path));
     }
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-        })
-        .and_then(|mut file| file.write_all(SHIPPED.as_bytes()));
-    match written {
-        Ok(()) => log::info!("wrote the shipped declaration to {path}"),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => log::warn!("{path} not written ({e}); the environment alone declares"),
-    }
+    let root = sh_quote(data_root.as_str());
+    let body = match place_retired_declarations(&path, &text) {
+        Ok(found) => moves(&found, &import_toml_command(data_root, &path)),
+        Err(e) => format!(
+            "It is not valid TOML, so Hylla cannot tell which setting each line is:\n\
+             {}\n\n\
+             To fix it:\n\
+             1. See every setting:\n   HYLLA_DATA_DIR={root} hylla settings list\n\
+             2. Set each value again:\n   HYLLA_DATA_DIR={root} hylla settings set <row> '<json>'\n\
+             3. Delete the file, or keep only # comments in it.\n\
+             4. Open Hylla again.",
+            // The parser's own text, without its copy of the path named above.
+            match &e {
+                ConfigError::ParseToml { source, .. } => source.to_string(),
+                other => chain(other),
+            }
+            .trim_end()
+        ),
+    };
+    Err(format!(
+        "{HEAD}\n\nThis old settings file still holds settings:\n{path}\n\n\
+         Hylla no longer reads it. Settings now live in settings.db.\n\n\
+         {body}\n\n\
+         To copy the commands, open:\n{copy}"
+    ))
 }
 
-impl DesktopSettings {
-    /// `locate` must carry only what finds the data directory, since the file
-    /// cannot help find itself.
-    pub fn load(locate: &Cascade) -> Result<Self, DesktopSettingsError> {
-        let path = hylla_config::resolve_data_dirs(locate, None)
-            .map_err(|e| DesktopSettingsError::Locate(Box::new(e)))?
-            .desktop_settings()
-            .path;
-        seed(&path);
-        let file =
-            Layer::from_optional_file(&path).map_err(|source| DesktopSettingsError::File {
-                path: path.clone(),
-                source: Box::new(source),
-            })?;
-        if let Some(layer) = &file {
-            let mut alone = Cascade::new();
-            alone.push(layer.clone());
-            if let Some(key) = LOCATING_KEYS
-                .into_iter()
-                .find(|key| alone.resolve_raw(key).is_ok())
-            {
-                return Err(DesktopSettingsError::Locating { path, key });
-            }
+const HEAD: &str = "Hylla did not start.";
+
+/// The steps that clear the file: delete what no row holds, then `import`,
+/// which moves every other value at once; then where each key goes.
+fn moves(found: &RetiredDeclarations, import: &str) -> String {
+    if found.moves.is_empty() && found.phone_link.is_empty() {
+        return format!(
+            "To fix it:\n\
+             1. Delete the file, or keep only # comments in it.\n\
+             2. Open Hylla again.\n\n\
+             No setting holds these now:\n{}",
+            found.unplaced.join("\n")
+        );
+    }
+    let mut steps = Vec::new();
+    if !found.unplaced.is_empty() {
+        steps.push(format!(
+            "Delete these lines from the file. No setting holds them now:\n   {}",
+            found.unplaced.join("\n   ")
+        ));
+    }
+    let mut run = format!(
+        "Run this in Terminal:\n   {import}\n   \
+         It moves every setting below into settings.db, then renames the file."
+    );
+    if !found.phone_link.is_empty() {
+        run.push_str(
+            "\n   Phone link values are only checked, never copied: Settings > Pairing \
+             holds them now.\n   If one differs, it stops and shows both values.",
+        );
+    }
+    steps.push(run);
+    steps.push("Open Hylla again.".to_owned());
+    let mut text = String::from("To fix it:");
+    for (n, step) in steps.iter().enumerate() {
+        text.push_str(&format!("\n{}. {step}", n + 1));
+    }
+    text.push_str("\n\nWhere each setting goes:");
+    for row in &found.moves {
+        for key in &row.keys {
+            text.push_str(&format!("\n{key} -> {}", row.row));
         }
-        Ok(Self { path, file })
     }
-
-    pub fn path(&self) -> &Utf8Path {
-        &self.path
+    for link in &found.phone_link {
+        text.push_str(&format!(
+            "\n{} -> {} (checked)",
+            link.key,
+            hylla_config::PHONE_LINK_ROW
+        ));
     }
-
-    /// The file, then `env` above it: per-launch input outranks what is on disk.
-    pub fn push_with_env(&self, cascade: &mut Cascade, env: Layer) {
-        if let Some(file) = &self.file {
-            cascade.push(file.clone());
-        }
-        cascade.push(env);
-    }
-
-    pub fn cascade(&self, env: Layer) -> Cascade {
-        let mut cascade = Cascade::new();
-        self.push_with_env(&mut cascade, env);
-        cascade
-    }
+    text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_seed_writes_the_shipped_text_and_creates_the_directory() {
+    const COPY: &str = "refusal.txt";
+
+    fn root_with(text: Option<&[u8]>) -> (tempfile::TempDir, Utf8PathBuf) {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("nested/desktop-settings.toml"))
-            .expect("a utf-8 temp dir");
-
-        seed(&path);
-
-        assert_eq!(std::fs::read_to_string(&path).expect("the seed"), SHIPPED);
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf-8");
+        if let Some(text) = text {
+            std::fs::write(root.join(RETIRED_FILE), text).expect("the file");
+        }
+        (dir, root)
     }
 
-    /// The seed must not hold a launch: an unwritable data directory is a real
-    /// condition, and the environment alone can still declare.
+    /// The shipped file was comments only, so an install that never edited it
+    /// launches, and so do an empty file and no file.
     #[test]
-    fn an_unwritable_path_is_survived_rather_than_refused() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path =
-            Utf8PathBuf::from_path_buf(dir.path().join("desktop-settings.toml")).expect("utf-8");
-        std::fs::create_dir(&path).expect("a directory where the file goes");
+    fn no_file_an_empty_file_and_a_comments_only_file_launch() {
+        let (_d, absent) = root_with(None);
+        assert_eq!(refuse_a_declaring_file(&absent, COPY), Ok(Retired::Absent));
+        for text in [
+            &b"# Hylla desktop settings\n\n   # indented\n"[..],
+            b"",
+            b"\n \t\n",
+        ] {
+            let (_d, root) = root_with(Some(text));
+            assert_eq!(
+                refuse_a_declaring_file(&root, COPY),
+                Ok(Retired::CommentsOnly(root.join(RETIRED_FILE))),
+                "{text:?}"
+            );
+        }
+    }
 
-        seed(&path);
+    /// The refusal gives the one import command, runnable as written (the data
+    /// directory and the file are each one shell word), names where each key
+    /// goes, and has the keys no row holds deleted first.
+    #[test]
+    fn a_declaring_file_gives_the_import_command_and_where_each_key_goes() {
+        let (_d, root) = root_with(Some(
+            b"# kept\nlog = \"debug\"\n[explorer]\nprotected_paths = [\"~/It's\"]\n\
+              protected_bundle_suffixes = [\".x\"]\n[storage]\ndb_path = \"/c.db\"\n",
+        ));
+        let refusal = refuse_a_declaring_file(&root, COPY).expect_err("declares");
+        let file = root.join(RETIRED_FILE);
+        for want in [
+            file.to_string(),
+            root.join(COPY).to_string(),
+            "1. Delete these lines from the file. No setting holds them now:\n   log\n".to_owned(),
+            format!("2. Run this in Terminal:\n   HYLLA_DATA_DIR='{root}' hylla settings import-toml '{file}'\n"),
+            "3. Open Hylla again.".to_owned(),
+            "explorer.protected_bundle_suffixes -> explorer\n\
+             explorer.protected_paths -> explorer\n\
+             storage.db_path -> storage"
+                .to_owned(),
+        ] {
+            assert!(refusal.contains(&want), "missing {want:?} in:\n{refusal}");
+        }
+        assert!(!refusal.contains("Settings panel"), "{refusal}");
+        assert!(!refusal.contains("hylla settings set"), "{refusal}");
+    }
 
-        assert!(path.is_dir(), "the seed must not have replaced it");
+    /// The old phone link keys are named as checked against `phone_link`,
+    /// never as moved, and never as keys no setting holds.
+    #[test]
+    fn remote_terminal_keys_are_named_as_checked_against_the_phone_link() {
+        let (_d, root) = root_with(Some(
+            b"[remote_terminal]\ntyping_hold_ms = 400\norigins = \"tauri://localhost\"\n",
+        ));
+        let refusal = refuse_a_declaring_file(&root, COPY).expect_err("declares");
+        for want in [
+            "1. Run this in Terminal:",
+            "only checked, never copied: Settings > Pairing",
+            "remote_terminal.origins -> phone_link (checked)\n\
+             remote_terminal.typing_hold_ms -> phone_link (checked)",
+        ] {
+            assert!(refusal.contains(want), "missing {want:?} in:\n{refusal}");
+        }
+        assert!(!refusal.contains("No setting holds"), "{refusal}");
+    }
+
+    /// With nothing to move, there is no command to run, so no step says to.
+    #[test]
+    fn a_file_with_only_dead_keys_asks_only_for_the_delete() {
+        let (_d, root) = root_with(Some(b"log = \"debug\"\n[editor]\nfont = \"x\"\n"));
+        let refusal = refuse_a_declaring_file(&root, COPY).expect_err("declares");
+        assert!(
+            refusal.contains("No setting holds these now:\neditor.font\nlog")
+                && refusal.contains("1. Delete the file, or keep only # comments in it.")
+                && !refusal.contains("Run this")
+                && !refusal.contains("import-toml"),
+            "{refusal}"
+        );
+    }
+
+    /// Text that does not parse held something the operator meant: it refuses,
+    /// naming the file, the parse error and how to find each row.
+    #[test]
+    fn a_file_that_does_not_parse_refuses_with_the_parse_error() {
+        let (_d, root) = root_with(Some(b"[editor\nfont = "));
+        let refusal = refuse_a_declaring_file(&root, COPY).expect_err("not toml");
+        for want in [
+            root.join(RETIRED_FILE).as_str(),
+            "not valid TOML",
+            "hylla settings list",
+            "hylla settings set <row> '<json>'",
+        ] {
+            assert!(refusal.contains(want), "missing {want:?} in:\n{refusal}");
+        }
+        // Named once, above: the parser's own copy of the path is dropped.
+        assert_eq!(
+            refusal.matches(root.join(RETIRED_FILE).as_str()).count(),
+            1,
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_file_refuses_naming_it_and_why() {
+        let (_d, dir_in_place) = root_with(None);
+        std::fs::create_dir(dir_in_place.join(RETIRED_FILE)).expect("a directory");
+        let (_d, binary) = root_with(Some(&[0xff, 0xfe, 0x00, 0x9f]));
+        #[allow(unused_mut)]
+        let mut cases = vec![
+            (dir_in_place, "Hylla cannot read it ("),
+            (binary, "(it is not text)"),
+        ];
+        #[cfg(unix)]
+        let _locked_dir = {
+            use std::os::unix::fs::PermissionsExt;
+            let (dir, locked) = root_with(Some(b"log = 1\n"));
+            let file = locked.join(RETIRED_FILE);
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))
+                .expect("mode 000");
+            // A user who reads a mode-000 file anyway (root) cannot see this
+            // refusal, so the case reports SKIP rather than passing vacuously.
+            if std::fs::read(&file).is_ok() {
+                eprintln!("SKIP the permission case: this user reads a mode-000 file");
+            } else {
+                cases.push((locked, "(no permission to read it)"));
+            }
+            dir
+        };
+        for (root, why) in cases {
+            let refusal = refuse_a_declaring_file(&root, COPY).expect_err("unreadable");
+            assert!(
+                refusal.contains(root.join(RETIRED_FILE).as_str()) && refusal.contains(why),
+                "{refusal}"
+            );
+        }
     }
 }

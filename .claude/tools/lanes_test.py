@@ -2291,16 +2291,17 @@ def hooks_lease_and_rebuild_on_commit():
 
 def gate_backend_is_the_gate_maps_answer():
     """DL-440: whether a change may run on main's prebuilt binaries is the gate map's answer, on
-    this checkout's real map. The desktop app compiles docs/examples/desktop-settings.toml in, so
-    it is a Rust change though it sits under docs/; the app's own source is front end."""
+    this checkout's real map. The desktop app compiles app/src/lib/remote/rpc-vectors.json in, so
+    it is a Rust change though it sits in front-end source; the rest of that source is front end."""
     if not MAP_TARGET:
         return fail("gate_backend_is_the_gate_maps_answer needs CARGO_TARGET_DIR for the map's "
                     "xtask build, as the gate's tool-suites step passes it")
     words = "app/src/modules/notices/private-words.json"
-    for paths, want in ((["docs/examples/desktop-settings.toml"], False),
+    vectors = "app/src/lib/remote/rpc-vectors.json"
+    for paths, want in (([vectors], False),
                         (["app/src/App.tsx"], True),
                         (["app/src/App.tsx", "docs/DEFERRED.md"], True),
-                        (["app/src/App.tsx", "docs/examples/desktop-settings.toml"], False),
+                        (["app/src/App.tsx", vectors], False),
                         ([words], False),
                         (["app/src/lib/appStore.ts"], False)):
         got, why = lanes.map_backend(CHECKOUT, paths, MAP_TARGET)

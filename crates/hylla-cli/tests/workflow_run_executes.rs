@@ -13,10 +13,10 @@
 //! the normal cargo suite — no browser, no port, no devserver (the executed
 //! precedent is `serve_audit_wired.rs`).
 //!
-//! HERMETIC BY PIN. Every run gets a `--config` file pinning `data_dir` into a
-//! tempdir, and `HYLLA_DATA_DIR` is asserted UNSET rather
-//! than forced: a spawned `hylla` without that pin opens the developer's REAL
-//! settings db, which has already migrated real state once in this repo.
+//! HERMETIC BY PIN. Every run is handed `HYLLA_DATA_DIR` naming a tempdir, and the
+//! test's own `HYLLA_DATA_DIR` is asserted UNSET rather than forced: a spawned
+//! `hylla` without that pin opens the developer's REAL settings db, which has
+//! already migrated real state once in this repo.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
@@ -65,33 +65,21 @@ const NODE_TYPE_TWO: &str = "run-executes.second";
 const BODY_ONE: &str = "List the declared inputs of this step.\nNothing else.\n";
 const BODY_TWO: &str = "Name every unknown this step cannot resolve.\nStop there.\n";
 
-/// A sandbox plus the `--config` file that pins every path into it.
+/// A sandbox whose data root every path is pinned into.
 struct Sandbox {
     dir: tempfile::TempDir,
-    config: String,
 }
 
 impl Sandbox {
-    /// Asserts hermeticity, then writes the pinned config and creates the data
-    /// root the two dbs live under.
+    /// Asserts hermeticity, then creates the data root the two dbs live under.
     fn new() -> Self {
         assert!(
             std::env::var_os("HYLLA_DATA_DIR").is_none(),
             "HYLLA_DATA_DIR must be unset for this test to be hermetic"
         );
         let dir = tempfile::tempdir().expect("tempdir");
-        let state = dir.path().join("state");
-        std::fs::create_dir_all(&state).expect("create the data root");
-        let config = dir.path().join("hylla.toml");
-        std::fs::write(
-            &config,
-            format!("data_dir = {:?}\n", state.to_str().expect("utf8 tempdir")),
-        )
-        .expect("write the pinned config");
-        Self {
-            config: config.to_str().expect("utf8 tempdir").to_owned(),
-            dir,
-        }
+        std::fs::create_dir_all(dir.path().join("state")).expect("create the data root");
+        Self { dir }
     }
 
     fn state(&self) -> std::path::PathBuf {
@@ -123,7 +111,7 @@ impl Sandbox {
         .expect("open the real audit.db")
     }
 
-    /// Runs the SHIPPED binary with the pinned config and `--json`.
+    /// Runs the SHIPPED binary on the pinned data root with `--json`.
     fn run_workflow(&self, capability: &str) -> Output {
         self.run_workflow_with(capability, Command::new(env!("CARGO_BIN_EXE_hylla")))
     }
@@ -138,9 +126,7 @@ impl Sandbox {
 
     /// `command` with the `workflow run` argv appended, not yet started.
     fn workflow_command(&self, capability: &str, mut command: Command) -> Command {
-        command.args([
-            "--config",
-            &self.config,
+        command.env("HYLLA_DATA_DIR", self.state()).args([
             "--json",
             "workflow",
             "run",
@@ -1395,7 +1381,7 @@ async fn run_recording_the_key(value: Option<&str>) -> (serde_json::Value, Strin
         .await
         .expect("read the route")
         .expect("declared");
-    route.upstream_args = vec!["--config".into(), sandbox.config.clone(), "serve".into()];
+    route.upstream_args = vec!["serve".into()];
     settings.routes_set(&route).await.expect("serve upstream");
     drop(settings);
     let minted = mint(&sandbox).await;
@@ -1673,9 +1659,8 @@ async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
     write_script(
         &upstream,
         &format!(
-            "exec \"{}\" --config \"{}\" serve --board-channel builder\n",
-            env!("CARGO_BIN_EXE_hylla"),
-            sandbox.config
+            "exec \"{}\" serve --board-channel builder\n",
+            env!("CARGO_BIN_EXE_hylla")
         ),
     );
     declare_route(&settings, &harness, &upstream).await;

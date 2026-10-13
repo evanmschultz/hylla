@@ -26,8 +26,10 @@ const ABSENT_CARD: &str = "reach-card-absent";
 const AGENT: &str = "builder-reach";
 const ORCH: &str = "orch-main-1";
 
-/// A data dir holding a work graph with two cards, and the config that points
-/// `hylla serve` at it.
+mod settings_rows;
+
+/// A data dir holding a work graph with two cards and the rows `hylla serve`
+/// needs to start over it.
 struct Sandbox {
     dir: tempfile::TempDir,
 }
@@ -38,18 +40,12 @@ impl Sandbox {
         // The project serve works in, so a file here is linked where it lies.
         std::fs::create_dir_all(dir.path().join(".git")).expect("a repository");
         let data_dir = dir.path().join("state");
-        std::fs::create_dir_all(&data_dir).expect("data dir");
-        std::fs::write(
-            dir.path().join("hylla.toml"),
-            format!(
-                "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-                data_dir.to_str().expect("utf8 tempdir"),
-                // A declared embedding route, so serve starts with nothing off; no call here
-                // embeds.
-                hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-            ),
-        )
-        .expect("write config");
+        // A declared embedding route, so serve starts with nothing off; no call here embeds.
+        settings_rows::declare_serve(
+            &data_dir,
+            ":memory:",
+            settings_rows::UNREACHABLE_EMBED_BASE_URL,
+        );
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
         let work_db = Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8 work db");
@@ -73,8 +69,8 @@ impl Sandbox {
         Self { dir }
     }
 
-    fn config(&self) -> PathBuf {
-        self.dir.path().join("hylla.toml")
+    fn data_dir(&self) -> PathBuf {
+        self.dir.path().join("state")
     }
 
     /// A real file a card can attach.
@@ -86,13 +82,13 @@ impl Sandbox {
 
     /// The orchestrator's unpinned serve.
     fn orchestrator(&self, calls: &[(&str, Value)]) -> Vec<Value> {
-        serve(&self.config(), &[], calls)
+        serve(&self.data_dir(), &[], calls)
     }
 
     /// An agent's serve pinned to `card`.
     fn agent_on(&self, card: &str, calls: &[(&str, Value)]) -> Vec<Value> {
         serve(
-            &self.config(),
+            &self.data_dir(),
             &["--card-id", card, "--agent-id", AGENT],
             calls,
         )
@@ -113,13 +109,15 @@ impl Sandbox {
     }
 }
 
-/// Serves `initialize` then each call in order over stdio, with `pin` appended
-/// to the serve argv, and returns every call's raw response.
-fn serve(config: &Path, pin: &[&str], calls: &[(&str, Value)]) -> Vec<Value> {
+/// Serves `initialize` then each call in order over stdio, over the data root
+/// `data_dir` with `pin` appended to the serve argv, and returns every call's
+/// raw response.
+fn serve(data_dir: &Path, pin: &[&str], calls: &[(&str, Value)]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config.to_str().expect("utf8 config"), "serve"])
+        .env("HYLLA_DATA_DIR", data_dir)
+        .arg("serve")
         .args(pin)
-        .current_dir(config.parent().expect("the sandbox holds the config"))
+        .current_dir(data_dir.parent().expect("the sandbox holds the data root"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

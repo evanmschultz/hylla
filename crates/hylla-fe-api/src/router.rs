@@ -1787,6 +1787,9 @@ impl IntoResponse for SettingsHttpError {
                     // A row this host needs is absent: the operator restores
                     // it; no request supplied or can supply it.
                     | SettingsError::Undeclared { .. }
+                    // A stored row that does not read back as its declaration:
+                    // the operator repairs or resets the row.
+                    | SettingsError::UnreadableDeclaration { .. }
                     | SettingsError::Backend(_)
                     | SettingsError::Json(_)
                     // Storage could not guarantee secure deletion — a backend
@@ -6569,7 +6572,7 @@ mod tests {
                 SqliteStorage::open_in_memory().await.expect("corpus"),
             ))
             .with_prompt_profile_gate(Arc::new(ParkedGate {
-                inner: crate::api::SettingsPromptGate::new(db.clone(), None),
+                inner: crate::api::SettingsPromptGate::new(db.clone()),
                 entered: Arc::clone(&entered),
                 release: Arc::clone(&release),
             })),

@@ -61,7 +61,7 @@ async fn every_bage_kind_in_foundation_fixture_classifies_once() {
     let world = Foundation::new();
     // The production open path: migrations and any shipped seeding run here.
     drop(
-        hylla_cli::cmd::common::open_settings_db(Some(&world.config))
+        hylla_cli::cmd::common::open_settings_db(&world.config)
             .await
             .expect("setup: open settings.db"),
     );

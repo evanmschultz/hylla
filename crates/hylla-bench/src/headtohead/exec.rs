@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use hylla_config::DATA_DIR_VAR;
 use serde::Serialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -79,9 +80,10 @@ pub struct H2hConfig {
     pub step_timeout: Duration,
     pub ingest_timeout: Duration,
     pub hylla_bin: Option<PathBuf>,
-    /// TOML declaring `[models.embed_content]` and its provider. The only route source:
-    /// the harness never picks a provider, model or dimension.
-    pub hylla_embed_config: Option<PathBuf>,
+    /// JSON object of settings rows, key to row, declaring `models.embed_content` and its
+    /// provider. The only route source: the harness never picks a provider, model or
+    /// dimension.
+    pub hylla_embed_rows: Option<PathBuf>,
     pub artifact_id: String,
     /// Artifact type the Hylla ingest declares.
     pub hylla_type: String,
@@ -111,7 +113,7 @@ struct Manifest {
 struct HyllaRecord {
     bin: InputRecord,
     version: String,
-    embed_config: Option<InputRecord>,
+    embed_rows: Option<InputRecord>,
 }
 
 pub struct H2hOutcome {
@@ -331,11 +333,7 @@ pub fn run(config: &H2hConfig) -> Result<H2hOutcome, H2hError> {
                 t,
                 "hylla --version",
             )?),
-            embed_config: config
-                .hylla_embed_config
-                .as_deref()
-                .map(record)
-                .transpose()?,
+            embed_rows: config.hylla_embed_rows.as_deref().map(record).transpose()?,
         }),
         None => None,
     };
@@ -476,7 +474,8 @@ fn hylla_arms(
 
 struct Prepared {
     bin: PathBuf,
-    config_file: PathBuf,
+    /// The data root every Hylla process of this run is started on.
+    data: PathBuf,
     tree_root: String,
 }
 
@@ -486,10 +485,11 @@ fn hylla_prepare(config: &H2hConfig, raw: &Path, commit: &str) -> Result<Prepare
         .hylla_bin
         .clone()
         .ok_or("no --hylla-bin given; the Hylla arms did not run")?;
-    let embed = config.hylla_embed_config.as_deref().ok_or(
-        "no embedding route declared: pass --hylla-embed-config <toml> declaring \
-         [models.embed_content] (model, embedding_dim, max_input_tokens, tokenizer, \
-         fallback_policy) and its [providers.<name>] route; the harness never chooses one",
+    let embed = config.hylla_embed_rows.as_deref().ok_or(
+        "no embedding route declared: pass --hylla-embed-rows <json> mapping \
+         `models.embed_content` (model, embedding_dim, max_input_tokens, tokenizer, \
+         fallback_policy) and its `providers.<name>` route to their rows; the harness never \
+         chooses one",
     )?;
     let work = &config.work_dir;
     create_fresh(work).map_err(|e| e.to_string())?;
@@ -520,25 +520,32 @@ fn hylla_prepare(config: &H2hConfig, raw: &Path, commit: &str) -> Result<Prepare
     .map_err(|e| e.to_string())?;
     let tree = std::fs::canonicalize(&tree).map_err(|e| format!("canonicalize tree: {e}"))?;
 
-    // The user's declaration is appended verbatim; `data_dir` leads because TOML
-    // top-level keys must precede tables, and a user file that also sets it is a
-    // duplicate-key parse error rather than a silent override.
+    // Each declared row is stored through `hylla settings set`, the operator's own path, so
+    // a row the binary would refuse fails the run here, naming the row.
     let declared =
         std::fs::read_to_string(embed).map_err(|e| format!("read {}: {e}", embed.display()))?;
+    let rows: serde_json::Map<String, Value> = serde_json::from_str(&declared)
+        .map_err(|e| format!("{}: not a JSON object of rows: {e}", embed.display()))?;
     let data = work.join("data");
-    let config_file = work.join("hylla.toml");
-    std::fs::write(
-        &config_file,
-        format!("data_dir = {:?}\n{declared}", s(&data)?),
-    )
-    .map_err(|e| format!("write {}: {e}", config_file.display()))?;
+    for (key, row) in &rows {
+        checked(
+            Command::new(&bin).env(DATA_DIR_VAR, &data).args([
+                "settings",
+                "set",
+                key,
+                &row.to_string(),
+            ]),
+            t,
+            "hylla settings set",
+        )
+        .map_err(|e| format!("{key}: {e}"))?;
+    }
 
     let dir = raw.join("hylla");
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let mut ingest = Command::new(&bin);
     ingest
-        .arg("--config")
-        .arg(&config_file)
+        .env(DATA_DIR_VAR, &data)
         .arg("--json")
         .args(["ingest", "repo"])
         .arg(&tree)
@@ -560,7 +567,7 @@ fn hylla_prepare(config: &H2hConfig, raw: &Path, commit: &str) -> Result<Prepare
     }
     Ok(Prepared {
         bin,
-        config_file,
+        data,
         tree_root: s(&tree)?,
     })
 }
@@ -576,8 +583,7 @@ struct Serve {
 impl Serve {
     fn start(p: &Prepared, timeout: Duration) -> Result<Self, String> {
         let mut child = Command::new(&p.bin)
-            .arg("--config")
-            .arg(&p.config_file)
+            .env(DATA_DIR_VAR, &p.data)
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -7,44 +7,18 @@
 //! link leads is never judged here: following one is the user's own act of
 //! opening it, judged like opening any path.
 //!
-//! The set is a DECLARATION: seeded per OS beneath the desktop settings file
-//! and the environment, both of which override it.
+//! The set is a DECLARATION: shipped per OS, changed by the `explorer`
+//! settings row or the environment, both of which override it.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use hylla_config::{Cascade, Layer};
+use hylla_config::Cascade;
 
-use crate::desktop_settings::{chain, DesktopSettings};
+use crate::desktop_settings::chain;
 
-pub const PATHS_KEY: &str = "explorer.protected_paths";
-pub const BUNDLES_KEY: &str = "explorer.protected_bundle_suffixes";
-
-#[cfg(target_os = "macos")]
-const SEED: &str = r#"
-[explorer]
-protected_paths = [
-    "~/Pictures",
-    "~/Music",
-    "~/Movies",
-    "~/Library",
-    "~/Desktop",
-    "~/Documents",
-    "~/Downloads",
-    "~/Library/Mobile Documents",
-    "~/Library/CloudStorage",
-]
-protected_bundle_suffixes = [".photoslibrary", ".musiclibrary"]
-"#;
-
-// Declared empty, not absent: other OSes raise no folder-access prompts.
-#[cfg(not(target_os = "macos"))]
-const SEED: &str = r#"
-[explorer]
-protected_paths = []
-protected_bundle_suffixes = []
-"#;
+pub use hylla_config::{PROTECTED_BUNDLES_KEY as BUNDLES_KEY, PROTECTED_PATHS_KEY as PATHS_KEY};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProtectedSet {
@@ -228,30 +202,16 @@ impl ProtectedSet {
         })
     }
 
-    /// Seed beneath `desktop`'s file, then `env` above both.
-    pub fn from_desktop(
-        desktop: &DesktopSettings,
-        env: Layer,
-        homes: &[PathBuf],
-    ) -> Result<Self, String> {
-        let mut cascade = Cascade::new();
-        cascade.push(Layer::defaults(SEED).map_err(|e| chain(&e))?);
-        desktop.push_with_env(&mut cascade, env);
-        Self::from_cascade(&cascade, homes)
-    }
-
     /// Both keys are required: an absent declaration is refused, never read
     /// as "nothing protected".
     pub fn from_cascade(cascade: &Cascade, homes: &[PathBuf]) -> Result<Self, String> {
-        let paths: Vec<String> = cascade
-            .resolve(PATHS_KEY)
-            .map_err(|e| format!("protected folders undeclared: {}", chain(&e)))?
-            .value;
-        let bundles: Vec<String> = cascade
-            .resolve(BUNDLES_KEY)
-            .map_err(|e| format!("protected bundles undeclared: {}", chain(&e)))?
-            .value;
-        Self::declared(&paths, &bundles, homes)
+        let declared = hylla_config::resolve_explorer_protection(cascade)
+            .map_err(|e| format!("protected folders not declared: {}", chain(&e)))?;
+        Self::declared(
+            &declared.paths.value,
+            &declared.bundle_suffixes.value,
+            homes,
+        )
     }
 
     /// `path` itself is guarded. Its descendants are "inside" it, which is a
@@ -521,9 +481,9 @@ mod tests {
     }
 
     #[test]
-    fn seed_resolves_and_file_or_env_overrides_it() {
+    fn the_shipped_definition_resolves_and_a_row_overrides_it() {
         let mut cascade = Cascade::new();
-        cascade.push(Layer::defaults(SEED).unwrap());
+        hylla_config::push_shipped_defaults(&mut cascade).unwrap();
         let seeded = ProtectedSet::from_cascade(&cascade, &[home()]).unwrap();
         #[cfg(target_os = "macos")]
         {
@@ -545,9 +505,13 @@ mod tests {
         assert_eq!(seeded, ProtectedSet::default());
 
         cascade.push(
-            Layer::defaults(
-                "[explorer]\nprotected_paths = [\"~/Only\"]\nprotected_bundle_suffixes = []\n",
-            )
+            hylla_config::settings_row_layer(std::iter::once((
+                hylla_config::EXPLORER_ROW.to_owned(),
+                serde_json::json!({
+                    "protected_paths": ["~/Only"],
+                    "protected_bundle_suffixes": [],
+                }),
+            )))
             .unwrap(),
         );
         let overridden = ProtectedSet::from_cascade(&cascade, &[home()]).unwrap();

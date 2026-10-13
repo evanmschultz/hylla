@@ -32,7 +32,7 @@ use hylla_storage::{GraphHead, Storage};
 use hylla_storage_sqlite::SqliteStorage;
 use tauri::State;
 
-use crate::desktop_settings::{chain, DesktopSettings};
+use crate::desktop_settings::chain;
 use crate::modules::workspace::WorkspaceRegistry;
 
 /// A store under the data root refused to open. The operator can only act on
@@ -77,12 +77,41 @@ impl std::error::Error for StoreOpenError {
     }
 }
 
+/// A stored row the launch cannot read, refused with the steps every host
+/// gives for one.
+#[derive(Debug)]
+pub struct BrokenRow(hylla_settings::BrokenRow);
+
+impl std::fmt::Display for BrokenRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Hylla did not start.\n\n{}",
+            self.0.refusal("Open Hylla again.")
+        )
+    }
+}
+
+impl std::error::Error for BrokenRow {}
+
+/// `error` as a [`BrokenRow`] when it is one stored row that does not read,
+/// else unchanged.
+fn broken_row(root: &Utf8Path, error: SettingsError) -> Box<dyn std::error::Error> {
+    match hylla_settings::BrokenRow::from_error(root, &error) {
+        Some(row) => Box::new(BrokenRow(row)),
+        None => Box::new(error),
+    }
+}
+
 /// Why the desktop's own state did not construct at launch.
 #[derive(Debug)]
 pub struct StartupError(Box<dyn std::error::Error>);
 
 impl std::fmt::Display for StartupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(row) = self.0.downcast_ref::<BrokenRow>() {
+            return write!(f, "{row}");
+        }
         match self.0.downcast_ref::<StoreOpenError>() {
             Some(store) => write!(f, "Hylla could not start: {store}"),
             None => write!(f, "Hylla could not start: {}", chain(&*self.0)),
@@ -419,16 +448,15 @@ pub async fn hylla_workflow_run(
         .map_err(|e| e.to_string())
 }
 
-/// The BOOTSTRAP cascade: shipped definitions < the desktop settings file <
-/// the process environment.
+/// The BOOTSTRAP cascade: shipped definitions < the process environment.
 ///
-/// `data_dir` / `storage.db_path` are the chicken-and-egg keys — settings.db
-/// cannot supply the path to itself — so path resolution runs on this stack
-/// alone, before [`build_cascade_with_settings`] can read a row.
-fn build_cascade(desktop: &DesktopSettings) -> Cascade {
+/// `data_dir` is the chicken-and-egg key — settings.db cannot supply the path
+/// to itself — so locating the root runs on this stack alone, before
+/// [`build_cascade_with_settings`] can read a row.
+fn build_cascade() -> Cascade {
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade);
-    desktop.push_with_env(&mut cascade, Layer::from_env());
+    cascade.push(Layer::from_env());
     cascade
 }
 
@@ -439,110 +467,58 @@ fn push_shipped_defaults(cascade: &mut Cascade) {
         .expect("every shipped definition is a valid defaults layer (hylla-config)");
 }
 
-/// Projects every `models.<algo_id>` row of an open `settings.db` onto the exact
-/// config keypaths [`models::resolve_algo_model`] reads.
-///
-/// Deserialization and projection both fail LOUD, naming the row: a row written
-/// through a settings surface is a DECLARATION, so one that cannot be read back
-/// is a broken declaration the operator must be told about — skipping it would
-/// silently restore the vector-less startup the row exists to replace.
-async fn settings_model_layer(db: &SettingsDb) -> Result<Layer, Box<dyn std::error::Error>> {
-    // Limit-less: cursor-drained, never a silent cap on how many algorithms an
-    // operator may declare.
-    let rows = db.setting_list(None).await?;
-    let mut projected = Vec::new();
-    for entry in rows.items {
-        let Some(algo_id) = hylla_settings::strip_model_setting_prefix(&entry.key) else {
-            continue;
-        };
-        let setting: models::AlgoModelSetting = serde_json::from_value(entry.value)
-            .map_err(|err| format!("settings.db model row {} is unreadable: {err}", entry.key))?;
-        let pairs = setting.to_layer_pairs(algo_id).map_err(|err| {
-            format!(
-                "settings.db model row {} does not project onto its config keypaths: {err}",
-                entry.key
-            )
-        })?;
-        projected.push((entry.key, pairs));
-    }
-    Ok(Layer::from_settings_rows(projected.into_iter()))
-}
-
-/// Projects every `providers.<provider_id>` row onto the keypaths
-/// `hylla_config::resolve_provider` reads.
-///
-/// Separate from [`settings_model_layer`] only in which prefix it keeps. A model
-/// row names a provider, so without this layer a route declared in the app
-/// resolves to a provider table that exists nowhere, and the endpoint stays
-/// reachable only by hand-editing `desktop-settings.toml`.
-async fn settings_provider_layer(db: &SettingsDb) -> Result<Layer, Box<dyn std::error::Error>> {
-    let rows = db.setting_list(None).await?;
-    let mut projected = Vec::new();
-    for entry in rows.items {
-        let Some(provider_id) = hylla_settings::strip_provider_setting_prefix(&entry.key) else {
-            continue;
-        };
-        let setting: hylla_config::ProviderSetting =
-            serde_json::from_value(entry.value).map_err(|err| {
-                format!(
-                    "settings.db provider row {} is unreadable: {err}",
-                    entry.key
-                )
-            })?;
-        let pairs = setting.to_layer_pairs(provider_id).map_err(|err| {
-            format!(
-                "settings.db provider row {} does not project onto its config keypaths: {err}",
-                entry.key
-            )
-        })?;
-        projected.push((entry.key, pairs));
-    }
-    Ok(Layer::from_settings_rows(projected.into_iter()))
-}
-
-/// The GOVERNING startup cascade: shipped defaults < settings.db `models.*`
-/// rows < the desktop settings file < the process environment.
+/// The GOVERNING startup cascade: shipped definitions < every declaring
+/// `settings.db` row < the process environment — the stack every other host
+/// resolves through.
 ///
 /// PRECEDENCE is the correctness question. A settings row is a PERSISTED
 /// declaration; the environment is PER-LAUNCH operator input and must outrank
 /// it, or a bad stored width becomes unfixable by anyone who cannot reach the
-/// db. The desktop file outranks the row for the same reason: it is the
-/// operator's hand-edited text, the one fix a Finder launch can reach without
-/// the db. Above the shipped defaults, the row beats what Hylla compiled in and
-/// loses to what the operator says now.
+/// db. Above the shipped definitions, the row beats what Hylla ships and loses
+/// to what the operator says now.
 ///
-/// A Finder-launched app inherits no `HYLLA_*` environment, so the row layer is
-/// the only route by which such a launch resolves `models.embed_content` at all
-/// — without it the corpus opens vector-less and DL-161 makes ingest refuse.
+/// A Finder-launched app inherits no `HYLLA_*` environment, so the rows are the
+/// only route by which such a launch resolves `models.embed_content` at all —
+/// without them the corpus opens vector-less and DL-161 makes ingest refuse.
 ///
-/// An absent settings.db contributes an EMPTY layer and is not created:
-/// resolving config must not mint state, and a file that does not exist
-/// provably holds no declarations.
+/// A row that does not read back as its declaration refuses, naming the row:
+/// skipping it would silently restore the shipped behaviour it replaces.
+///
+/// An absent settings.db contributes nothing and is not created: resolving
+/// config must not mint state, and a file that does not exist provably holds no
+/// declarations.
 async fn build_cascade_with_settings(
-    desktop: &DesktopSettings,
     app_data_dir: Option<&Utf8Path>,
 ) -> Result<Cascade, Box<dyn std::error::Error>> {
-    let bootstrap = build_cascade(desktop);
+    let bootstrap = build_cascade();
     let dirs = resolve_data_dirs(&bootstrap, app_data_dir)?;
     let path = &dirs.settings_db.path;
 
-    let (settings_layer, provider_layer) = if path.is_file() {
+    let rows = if path.is_file() {
         // Bootstrap budget: settings rows cannot declare the budget that reads them.
-        let db = open_settings(&bootstrap, path).await?;
-        (
-            settings_model_layer(&db).await?,
-            settings_provider_layer(&db).await?,
-        )
+        open_settings(&bootstrap, path)
+            .await?
+            .declared_layer()
+            .await
+            .map_err(|e| broken_row(&dirs.root.path, e))?
     } else {
-        (Layer::default(), Layer::default())
+        Layer::default()
     };
 
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade);
-    cascade.push(settings_layer);
-    cascade.push(provider_layer);
-    desktop.push_with_env(&mut cascade, Layer::from_env());
+    cascade.push(rows);
+    cascade.push(Layer::from_env());
     Ok(cascade)
+}
+
+/// The cascade the launch reads before the state opens: what the file
+/// explorer guards is declared there, and the explorer is installed first.
+///
+/// # Errors
+/// As [`build_cascade_with_settings`], as a launch refusal.
+pub fn launch_cascade() -> Result<Cascade, StartupError> {
+    tauri::async_runtime::block_on(build_cascade_with_settings(None)).map_err(StartupError)
 }
 
 /// PERSISTENT-SEAM entry point (INV-010 / HYLLA.md §1 persistence split):
@@ -561,10 +537,9 @@ async fn build_cascade_with_settings(
 /// Creates the resolved root dir before opening either db (a fresh install may
 /// not have it yet), so first run is a loud create, never a silent open-fail.
 async fn build_state_with(
-    desktop: &DesktopSettings,
     app_data_dir: Option<Utf8PathBuf>,
 ) -> Result<HyllaState, Box<dyn std::error::Error>> {
-    let cascade = build_cascade_with_settings(desktop, app_data_dir.as_deref()).await?;
+    let cascade = build_cascade_with_settings(app_data_dir.as_deref()).await?;
     build_state_from(cascade, app_data_dir).await
 }
 
@@ -617,11 +592,9 @@ fn desktop_api(
         // without it every disk leg on a freshly ingested artifact refuses.
         .with_artifact_root_sink(Arc::new(settings.clone()))
         // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
-        // longer serve this artifact refuses before a node is published. No
-        // config file: this host's cascade declares none.
+        // longer serve this artifact refuses before a node is published.
         .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
             settings.clone(),
-            None,
         )))
         // Servers are rooted at a copy under this host's resolved data dir,
         // never at the repository: a server writes into the tree it is rooted
@@ -897,11 +870,8 @@ async fn seed_and_capture_donor(
 ///
 /// Takes the data directory's [`Claim`](crate::instance::Claim), so no build
 /// of the app can open these databases before it knows no other app has them.
-pub fn init_state(
-    desktop: &DesktopSettings,
-    _claim: &crate::instance::Claim,
-) -> Result<HyllaState, StartupError> {
-    tauri::async_runtime::block_on(build_state_with(desktop, None)).map_err(StartupError)
+pub fn init_state(_claim: &crate::instance::Claim) -> Result<HyllaState, StartupError> {
+    tauri::async_runtime::block_on(build_state_with(None)).map_err(StartupError)
 }
 
 /// The shipped unit declaration with every language declared serverless and no
@@ -1070,7 +1040,6 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
             .with_language_server_source(Arc::new(serverless_unit_declarations().await))
             .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
                 settings.clone(),
-                None,
             ))),
     );
     let cascade = test_cascade(root);
@@ -1200,18 +1169,6 @@ mod tests {
         );
     }
 
-    /// Loaded through the production path from a root that holds no file, so
-    /// these stacks stay exactly the environment they always were.
-    fn no_file() -> DesktopSettings {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut locate = Cascade::new();
-        locate.push(Layer::from_pairs(std::iter::once((
-            "HYLLA_DATA_DIR".to_owned(),
-            dir.path().to_str().expect("utf-8 tempdir").to_owned(),
-        ))));
-        DesktopSettings::load(&locate).expect("an empty root holds no file")
-    }
-
     /// Carries the SHARED in-process runtime, so an ingest of eligible content
     /// embeds here exactly as a declared host does: without it every such test
     /// would only ever observe the DL-161 refusal.
@@ -1233,13 +1190,10 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let dirs =
-            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
 
         // Session one: materialize the persistent db + schema on disk.
-        let state1 = build_state_with(&no_file(), Some(base.clone()))
-            .await
-            .expect("open 1");
+        let state1 = build_state_with(Some(base.clone())).await.expect("open 1");
         assert!(
             list_artifacts_impl(&state1)
                 .await
@@ -1271,9 +1225,7 @@ mod tests {
         }
 
         // Session two: the same seam sees session one's persisted write.
-        let state2 = build_state_with(&no_file(), Some(base))
-            .await
-            .expect("open 2");
+        let state2 = build_state_with(Some(base)).await.expect("open 2");
         let rows = list_artifacts_impl(&state2).await.expect("list 2");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].meta.display_name, "persist");
@@ -1306,11 +1258,7 @@ mod tests {
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let launch = || async {
-            build_state_with(&no_file(), Some(base.clone()))
-                .await
-                .expect("launch")
-        };
+        let launch = || async { build_state_with(Some(base.clone())).await.expect("launch") };
         let held = |state: HyllaState| async move {
             state
                 .settings
@@ -1351,12 +1299,9 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let dirs =
-            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
 
-        let _state = build_state_with(&no_file(), Some(base))
-            .await
-            .expect("open");
+        let _state = build_state_with(Some(base)).await.expect("open");
 
         // The `-dev` leaf only applies to a fed base (an ambient
         // `HYLLA_DATA_DIR` would win verbatim — then this assertion is inapt).
@@ -1375,12 +1320,9 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let dirs =
-            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
 
-        let state = build_state_with(&no_file(), Some(base))
-            .await
-            .expect("open");
+        let state = build_state_with(Some(base)).await.expect("open");
 
         let want = match dirs.flavor() {
             hylla_config::DataFlavor::Stable => "hylla",
@@ -1403,9 +1345,7 @@ mod tests {
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
         const SHIPPED_ID: &str = "plan-build-review";
 
-        let state1 = build_state_with(&no_file(), Some(base.clone()))
-            .await
-            .expect("open 1");
+        let state1 = build_state_with(Some(base.clone())).await.expect("open 1");
         let listed = state1.settings.workflow_list(None).await.expect("list");
         assert!(
             listed.items.iter().any(|w| w.id == SHIPPED_ID),
@@ -1430,9 +1370,7 @@ mod tests {
             .expect("edit");
         drop(state1);
 
-        let state2 = build_state_with(&no_file(), Some(base))
-            .await
-            .expect("open 2");
+        let state2 = build_state_with(Some(base)).await.expect("open 2");
         let kept = state2
             .settings
             .workflow_get(SHIPPED_ID)
@@ -1451,9 +1389,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
 
-        let fresh = build_state_with(&no_file(), Some(base.clone()))
-            .await
-            .expect("open 1");
+        let fresh = build_state_with(Some(base.clone())).await.expect("open 1");
         assert_eq!(fresh.kept_edits(), [] as [String; 0]);
         fresh
             .settings
@@ -1473,9 +1409,7 @@ mod tests {
             .expect("edit judge");
         drop(fresh);
 
-        let reopened = build_state_with(&no_file(), Some(base))
-            .await
-            .expect("open 2");
+        let reopened = build_state_with(Some(base)).await.expect("open 2");
         assert_eq!(
             reopened.kept_edits(),
             ["workflow_composites/judge", "lsp_servers/rust"]
@@ -1518,8 +1452,7 @@ mod tests {
         let mut shipped = Cascade::new();
         shipped.push(Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).expect("def"));
         assert_eq!(
-            resolve_write_contention(&build_cascade(&no_file()))
-                .expect("production stack resolves"),
+            resolve_write_contention(&build_cascade()).expect("production stack resolves"),
             resolve_write_contention(&shipped).expect("definition resolves"),
         );
     }
@@ -1528,7 +1461,7 @@ mod tests {
     /// loads too, key for key, so no call here fails on a key the serve has.
     #[test]
     fn every_shipped_definition_the_serve_loads_is_loaded_here() {
-        let cascade = build_cascade(&no_file());
+        let cascade = build_cascade();
         for toml in hylla_config::SHIPPED_DEFAULTS_TOML {
             let layer = Layer::defaults(toml).expect("a shipped definition");
             for key in layer.keys() {
@@ -1659,7 +1592,7 @@ mod tests {
     #[test]
     fn build_cascade_resolves_a_batch_bound_with_no_declaration() {
         assert_batch_env_unset();
-        let mut cascade = build_cascade(&no_file());
+        let mut cascade = build_cascade();
         cascade.push(Layer::defaults(ROUTE_WITHOUT_A_BATCH_BOUND).expect("valid route toml"));
         let corpus_dim = hylla_config::Resolved {
             value: std::num::NonZeroU32::new(8).expect("nonzero"),
@@ -1675,21 +1608,22 @@ mod tests {
     #[test]
     fn a_declared_batch_bound_outranks_the_shipped_definition() {
         assert_batch_env_unset();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).expect("utf8 tempdir");
-        std::fs::write(
-            path.as_std_path(),
-            "[embeddings.batch]\nmax_batch_tokens = 7\n",
-        )
-        .expect("write the operator config");
-
-        let mut cascade = build_cascade(&no_file());
-        cascade.push(Layer::from_file(&path).expect("operator config layer"));
+        let mut cascade = build_cascade();
+        cascade.push(
+            hylla_config::settings_row_layer(std::iter::once((
+                "embeddings.batch".to_owned(),
+                serde_json::json!({ "max_batch_tokens": 7 }),
+            )))
+            .expect("the row projects"),
+        );
         let resolved: hylla_config::Resolved<i64> = cascade
             .resolve("embeddings.batch.max_batch_tokens")
             .expect("a declared bound resolves");
         assert_eq!(resolved.value, 7);
-        assert_eq!(resolved.provenance, hylla_config::Provenance::File(path));
+        assert_eq!(
+            resolved.provenance,
+            hylla_config::Provenance::Settings("embeddings.batch".to_owned())
+        );
     }
 
     /// E4C-1B0F: a configured width is resolved from the INJECTED cascade and
@@ -1869,6 +1803,42 @@ mod tests {
         );
     }
 
+    /// A stored row that does not read refuses the launch naming the row and
+    /// the command that clears it, each once.
+    #[tokio::test]
+    async fn a_broken_stored_row_refuses_with_the_command_that_clears_it() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("create the data root");
+        let db = SettingsDb::open(&dirs.settings_db.path)
+            .await
+            .expect("open real settings.db");
+        db.setting_set("explorer", &serde_json::json!({"protected_paths": "~/x"}))
+            .await
+            .expect("the raw row store takes any JSON");
+        drop(db);
+
+        let refusal = StartupError(
+            build_cascade_with_settings(Some(base.as_path()))
+                .await
+                .expect_err("a broken row refuses"),
+        )
+        .to_string();
+        let reset = format!(
+            "HYLLA_DATA_DIR='{}' hylla settings reset explorer",
+            dirs.root.path
+        );
+        assert!(
+            refusal.starts_with("Hylla did not start.")
+                && refusal.contains("\nexplorer: ")
+                && refusal.matches("expected a sequence").count() == 1
+                && refusal.contains(&reset),
+            "{refusal}"
+        );
+    }
+
     /// THE ACCEPTANCE: a model declaration written through the shipped settings
     /// write path is HONOURED by app startup — the corpus index is built at that
     /// width — with no `HYLLA_MODELS__EMBED_CONTENT__*` variable set, which is
@@ -1884,8 +1854,7 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let dirs =
-            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
 
         // The SAME canonical key + serialized DTO `hylla_settings_model_set`
         // writes; nothing here is a test-only storage shape.
@@ -1914,7 +1883,7 @@ mod tests {
         .expect("write the model declaration");
         drop(db);
 
-        let cascade = build_cascade_with_settings(&no_file(), Some(base.as_path()))
+        let cascade = build_cascade_with_settings(Some(base.as_path()))
             .await
             .expect("compose the startup cascade");
         let resolved = models::resolve_optional_embedding_dim(&cascade, EMBED_CONTENT_ALGO)
@@ -1927,7 +1896,7 @@ mod tests {
         );
 
         drop(
-            build_state_with(&no_file(), Some(base))
+            build_state_with(Some(base))
                 .await
                 .expect("startup honours the declared width"),
         );
@@ -2599,21 +2568,16 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let dirs =
-            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
         std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
         let holder = exclusive_holder(&dirs.settings_db.path).await;
-        let desktop = no_file();
         let started = std::time::Instant::now();
 
         let (built, released) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::join!(
-                build_cascade_with_settings(&desktop, Some(base.as_path())),
-                async {
-                    tokio::time::sleep(LOCK_HOLD).await;
-                    holder.execute_batch("COMMIT")
-                }
-            )
+            tokio::join!(build_cascade_with_settings(Some(base.as_path())), async {
+                tokio::time::sleep(LOCK_HOLD).await;
+                holder.execute_batch("COMMIT")
+            })
         })
         .await
         .expect("the contended open must not hang");
@@ -2634,14 +2598,13 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let dirs =
-            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
         std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
         let _holder = exclusive_holder(&dirs.settings_db.path).await;
 
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(30),
-            build_cascade_with_settings(&no_file(), Some(base.as_path())),
+            build_cascade_with_settings(Some(base.as_path())),
         )
         .await
         .expect("an exhausted budget must not hang")

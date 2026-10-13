@@ -6,7 +6,6 @@
 use std::time::Duration;
 
 use anyhow::Context;
-use camino::Utf8Path;
 use serde::Serialize;
 
 use crate::cmd::common;
@@ -138,16 +137,11 @@ fn span(secs: u64) -> String {
     }
 }
 
-/// Runs a `terminal` action against the service on `config_path`'s data root,
-/// under the reply bound settings.db declares for it.
-pub async fn run(
-    config_path: Option<&Utf8Path>,
-    args: TerminalArgs,
-) -> anyhow::Result<TerminalReport> {
-    let socket = common::resolve_dirs(config_path)?
-        .terminal_sessions_socket()
-        .path;
-    let settings = common::settings_for_read(config_path).await?;
+/// Runs a `terminal` action against the service on `env`'s data root, under
+/// the reply bound settings.db declares for it.
+pub async fn run(env: &common::HostEnv, args: TerminalArgs) -> anyhow::Result<TerminalReport> {
+    let socket = common::root_dirs(env)?.terminal_sessions_socket().path;
+    let settings = common::settings_for_read(env).await?;
     let bounds = settings
         .terminal_sessions()
         .await

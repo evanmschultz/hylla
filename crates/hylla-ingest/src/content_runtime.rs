@@ -636,7 +636,6 @@ fn bind_declared_split_size(
 mod tests {
     use std::error::Error as _;
 
-    use camino::Utf8PathBuf;
     use hylla_config::{
         Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, SPLIT_DEFAULTS_TOML, resolve_provider_model,
     };
@@ -1231,14 +1230,14 @@ connect_timeout_ms = 5000
     fn dimension_mismatch_displays_both_widths_and_both_provenances() {
         let err = ContentRuntimeError::DimensionMismatch {
             entry_dim: NonZeroU32::new(1536).expect("nonzero"),
-            entry_provenance: Provenance::File(Utf8PathBuf::from("/etc/hylla/config.toml")),
+            entry_provenance: Provenance::Settings("models.embed_content".to_string()),
             corpus_dim: NonZeroU32::new(384).expect("nonzero"),
             corpus_provenance: Provenance::Env("HYLLA_MODELS__EMBED_CONTENT".to_string()),
         };
         let rendered = err.to_string();
         assert!(rendered.contains("1536"), "{rendered}");
         assert!(
-            rendered.contains("file:/etc/hylla/config.toml"),
+            rendered.contains("settings:models.embed_content"),
             "{rendered}"
         );
         assert!(rendered.contains("384"), "{rendered}");

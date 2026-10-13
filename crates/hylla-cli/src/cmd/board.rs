@@ -9,7 +9,6 @@
 //! recipients as the app's do.
 
 use anyhow::Context;
-use camino::Utf8Path;
 use clap::{Args, Subcommand};
 use hylla_settings::{BoardTags, SettingsDb};
 use hylla_work::{Author, Board, WorkGraph, WorkLimits, WorkNode, WorkNodeKind};
@@ -267,10 +266,11 @@ struct Stores {
     limits: WorkLimits,
 }
 
-async fn stores(config_path: Option<&Utf8Path>) -> anyhow::Result<Stores> {
-    let cascade = common::build_cascade(config_path)?;
-    let dirs = common::resolve_dirs(config_path)?;
-    let settings = common::open_settings_db(config_path).await?;
+async fn stores(env: &common::HostEnv) -> anyhow::Result<Stores> {
+    let cascade = common::build_cascade_with_settings(env).await?;
+    let dirs = hylla_config::resolve_data_dirs(&cascade, None)
+        .context("resolve hylla data directories")?;
+    let settings = common::open_settings_db(env).await?;
     let path = dirs.work_db().path;
     if let Some(parent) = path.parent()
         && !parent.as_str().is_empty()
@@ -354,8 +354,8 @@ fn tags(what: &str) -> BoardTags {
 /// # Errors
 /// The refusal of the change, naming what the board declares, or a store
 /// failure.
-pub async fn run(config_path: Option<&Utf8Path>, args: BoardArgs) -> anyhow::Result<BoardReport> {
-    let s = stores(config_path).await?;
+pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<BoardReport> {
+    let s = stores(env).await?;
     let board = Board::new(&s.work, &s.settings);
     match args.action {
         BoardAction::Columns => {

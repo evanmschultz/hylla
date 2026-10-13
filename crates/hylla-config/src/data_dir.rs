@@ -8,10 +8,11 @@
 //!
 //! Precedence for the root directory (most specific first):
 //!
-//! 1. Cascade key `data_dir` (= `HYLLA_DATA_DIR` env / `data_dir` TOML, via
-//!    the standard [`crate::layers`] translation) — used **verbatim**, no
-//!    `-dev` suffix ever. This is the portable-mode / explicit escape hatch;
-//!    an operator who names a directory means exactly that directory.
+//! 1. Cascade key `data_dir` (= `HYLLA_DATA_DIR` env, via the standard
+//!    [`crate::layers`] translation) — used **verbatim**, no `-dev` suffix
+//!    ever. It is the one location the environment carries, because
+//!    `settings.db` lives under it and cannot hold the path to itself; an
+//!    operator who names a directory means exactly that directory.
 //! 2. `fed_base` — the base dir a Tauri edge feeds in (its `app_data_dir`).
 //! 3. Platform default — [`dirs::data_dir`]`/`[`HYLLA_APP_ID`].
 //!
@@ -36,7 +37,7 @@ use crate::provenance::Provenance;
 pub const HYLLA_APP_ID: &str = "io.hylla.app";
 
 /// The cascade key holding an explicit, verbatim data-directory override
-/// (`HYLLA_DATA_DIR` env / `data_dir` TOML).
+/// (`HYLLA_DATA_DIR`).
 const DATA_DIR_KEY: &str = "data_dir";
 
 /// The environment spelling of [`DATA_DIR_KEY`]. Named so a process handing its OWN resolved
@@ -44,7 +45,57 @@ const DATA_DIR_KEY: &str = "data_dir";
 pub const DATA_DIR_VAR: &str = "HYLLA_DATA_DIR";
 
 /// The cascade key holding a most-specific corpus-db path override.
-const DB_PATH_KEY: &str = "storage.db_path";
+pub(crate) const DB_PATH_KEY: &str = "storage.db_path";
+
+/// The cascade key naming where the GDD write-ahead logs live.
+pub const GDD_WAL_DIR_KEY: &str = "gdd.wal_dir";
+
+/// The cascade key naming the pdfium library ingest binds to read PDFs.
+pub const PDFIUM_LIB_PATH_KEY: &str = "doc.pdfium_lib_path";
+
+/// A declared path at `key`, or `None` when nothing declares one.
+///
+/// # Errors
+/// [`ConfigError::EmptyPathValue`] for a blank declaration, which would resolve
+/// against the working directory; a wrongly typed value as the cascade refuses.
+pub(crate) fn declared_non_blank_path(
+    cascade: &crate::Cascade,
+    key: &str,
+) -> Result<Option<crate::Resolved<String>>, ConfigError> {
+    let declared = cascade.resolve_optional::<String>(key)?;
+    if declared.as_ref().is_some_and(|d| d.value.trim().is_empty()) {
+        return Err(ConfigError::EmptyPathValue {
+            key: key.to_owned(),
+        });
+    }
+    Ok(declared)
+}
+
+/// The ROOT the GDD write-ahead logs live under: a declared `gdd.wal_dir`
+/// verbatim, else `gdd-wal/` under the data root. Never the working dir, which
+/// is whatever checkout the process was started from.
+///
+/// # Errors
+/// A blank or wrongly typed declaration.
+pub fn resolve_gdd_wal_root(
+    cascade: &crate::Cascade,
+    dirs: &DataDirs,
+) -> Result<Utf8PathBuf, ConfigError> {
+    Ok(match declared_non_blank_path(cascade, GDD_WAL_DIR_KEY)? {
+        Some(declared) => Utf8PathBuf::from(declared.value),
+        None => dirs.gdd_wal().path,
+    })
+}
+
+/// The declared pdfium library, if any.
+///
+/// # Errors
+/// A blank or wrongly typed declaration.
+pub fn resolve_pdfium_lib_path(
+    cascade: &crate::Cascade,
+) -> Result<Option<crate::Resolved<String>>, ConfigError> {
+    declared_non_blank_path(cascade, PDFIUM_LIB_PATH_KEY)
+}
 
 /// The `:memory:` in-process sentinel — an ephemeral SQLite db, never a
 /// filesystem path; passed through unchanged.
@@ -156,23 +207,6 @@ impl DataDirs {
     pub fn work_db(&self) -> ResolvedPath {
         ResolvedPath {
             path: self.root.path.join("work.db"),
-            provenance: PathProvenance::UnderRoot,
-        }
-    }
-
-    /// The desktop app's hand-edited declaration file
-    /// (`desktop-settings.toml` under [`DataDirs::root`]).
-    ///
-    /// A launch from Finder or Spotlight inherits no shell environment, so a
-    /// declaration the desktop needs has to live where the app can find it
-    /// without one. Derived from the root, so a dogfood root and its `-dev`
-    /// sibling each read their own file.
-    ///
-    /// A method rather than a struct field for the additive reason spelled out
-    /// on [`DataDirs::audit_db`].
-    pub fn desktop_settings(&self) -> ResolvedPath {
-        ResolvedPath {
-            path: self.root.path.join("desktop-settings.toml"),
             provenance: PathProvenance::UnderRoot,
         }
     }
@@ -414,15 +448,10 @@ fn resolve_corpus_db(
     cascade: &crate::Cascade,
     root: &Utf8Path,
 ) -> Result<ResolvedPath, ConfigError> {
-    if let Some(resolved) = cascade.resolve_optional::<String>(DB_PATH_KEY)? {
-        // Empty/whitespace-only db path = SQLite private anonymous temp db
-        // (silent zero-persistence); reject loudly. `:memory:` is a distinct,
-        // explicit sentinel that survives the trim check untouched.
-        if resolved.value.trim().is_empty() {
-            return Err(ConfigError::EmptyPathValue {
-                key: DB_PATH_KEY.to_owned(),
-            });
-        }
+    // A blank db path is SQLite's private anonymous temp db (silent
+    // zero-persistence), so it is refused; `:memory:` is a distinct, explicit
+    // sentinel that survives the blank check untouched.
+    if let Some(resolved) = declared_non_blank_path(cascade, DB_PATH_KEY)? {
         let provenance = if resolved.value == MEMORY_SENTINEL {
             PathProvenance::Memory
         } else {
@@ -811,24 +840,6 @@ mod tests {
         assert_ne!(work.path, dirs.corpus_db.path);
         assert_ne!(work.path, dirs.settings_db.path);
         assert_ne!(work.path, dirs.audit_db().path);
-    }
-
-    #[test]
-    fn desktop_settings_is_under_root_and_ignores_corpus_db_override() {
-        let cascade = cascade_from(&[
-            ("HYLLA_DATA_DIR", "/root"),
-            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
-        ]);
-        let file = resolve_data_dirs(&cascade, None)
-            .expect("ok")
-            .desktop_settings();
-        assert_eq!(
-            (file.path, file.provenance),
-            (
-                Utf8PathBuf::from("/root/desktop-settings.toml"),
-                PathProvenance::UnderRoot
-            )
-        );
     }
 
     /// The agent run-tree base lands under the resolved root and is NOT moved

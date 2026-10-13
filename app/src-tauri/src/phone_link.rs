@@ -5,29 +5,10 @@
 
 use camino::Utf8Path;
 use hylla_config::{Cascade, Layer, PinnedLeaf};
+pub use hylla_settings::VIEW_AND_TYPE;
 use hylla_settings::{
     AddressOrder, AddressPreference, InvalidPhoneLink, PhoneLink, TailscaleLookup,
 };
-
-/// What a paired phone may always do, whatever `commands` holds: list the
-/// desktop's own terminals, watch them, type into them, and paint them in the
-/// desktop's theme; and take back the output of a terminal it opened itself
-/// once a dropped link comes back. None of these starts a process — a PTY the
-/// phone did not open is written only by attaching, and an attached PTY's size
-/// stays the desktop's — so an empty `commands` is a phone with no shell of its
-/// own. The theme is read only; changing it stays a declared command.
-pub const VIEW_AND_TYPE: [&str; 10] = [
-    "remote_sessions",
-    "theme_authority_snapshot",
-    "remote_pty_attach",
-    "remote_pty_reattach",
-    "terminal_owner",
-    "terminal_take",
-    "pty_write",
-    "pty_resize",
-    "plugin:event|listen",
-    "plugin:event|unlisten",
-];
 
 /// What is known about an offered address, which is what the panel names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

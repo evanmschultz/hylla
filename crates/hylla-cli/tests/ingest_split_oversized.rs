@@ -43,33 +43,51 @@ fn markdown_source() -> String {
     format!("# Notes\n\n{}\n", paragraph.join(" "))
 }
 
-fn declaration(base_url: &str, cap: usize, split_chars: usize, policy: &str) -> String {
-    format!(
-        "[models.embed_content]\n\
-         model = \"fixture/text-embedding-fixture\"\n\
-         embedding_dim = {FIXTURE_EMBEDDING_DIM}\n\
-         max_input_tokens = {cap}\n\
-         margin = 0\n\
-         tokenizer = \"cl100k_base\"\n\
-         fallback_policy = \"{policy}\"\n\
-         \n\
-         [providers.fixture]\n\
-         base_url = \"{base_url}\"\n\
-         auth_mode = \"none\"\n\
-         timeout_ms = 30000\n\
-         connect_timeout_ms = 5000\n\
-         \n\
-         [ingest.split]\n\
-         max_chars = {split_chars}\n"
-    )
+/// The rows an operator stores for this fixture: the corpus, the embedding
+/// route at `cap` tokens under `policy`, and the global split size.
+fn declaration(
+    base_url: &str,
+    cap: usize,
+    split_chars: usize,
+    policy: &str,
+    corpus: &Utf8Path,
+) -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("storage", serde_json::json!({ "db_path": corpus.as_str() })),
+        (
+            "models.embed_content",
+            serde_json::json!({
+                "model": "fixture/text-embedding-fixture",
+                "embedding_dim": FIXTURE_EMBEDDING_DIM,
+                "max_input_tokens": cap,
+                "margin": 0,
+                "tokenizer": "cl100k_base",
+                "fallback_policy": policy,
+            }),
+        ),
+        (
+            "providers.fixture",
+            serde_json::json!({
+                "base_url": base_url,
+                "auth_mode": "none",
+                "timeout_ms": 30000,
+                "connect_timeout_ms": 5000,
+            }),
+        ),
+        (
+            "ingest.split",
+            serde_json::json!({ "max_chars": split_chars }),
+        ),
+    ]
 }
 
 struct World {
     _repo: tempfile::TempDir,
     state: tempfile::TempDir,
     repo: Utf8PathBuf,
-    config: Utf8PathBuf,
-    /// The global `ingest.split.max_chars` the config declares.
+    /// What the data root's `settings.db` declares, stored before each ingest.
+    rows: Vec<(&'static str, serde_json::Value)>,
+    /// The global `ingest.split.max_chars` the rows declare.
     split_chars: usize,
 }
 
@@ -93,29 +111,36 @@ fn world_writing(
     let repo_dir = tempfile::tempdir().expect("repo tempdir");
     write(repo_dir.path());
     let state = tempfile::tempdir().expect("state tempdir");
-    let config = Utf8PathBuf::from_path_buf(state.path().join("hylla.toml")).expect("utf8");
     let base_url = format!(
         "{}/v1",
         hylla_test_support::fixture_server::spawn_echo_embeddings_server(FIXTURE_EMBEDDING_DIM)
     );
-    std::fs::write(
-        &config,
-        format!(
-            "data_dir = {0:?}\n[storage]\ndb_path = {1:?}\n{2}",
-            state.path().to_str().expect("utf8"),
-            state.path().join("corpus.sqlite3").to_str().expect("utf8"),
-            declaration(&base_url, cap, split_chars, policy)
-        ),
-    )
-    .expect("write config");
+    let corpus = Utf8PathBuf::from_path_buf(state.path().join("corpus.sqlite3")).expect("utf8");
+    let rows = declaration(&base_url, cap, split_chars, policy, &corpus);
     let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8");
     World {
         _repo: repo_dir,
         state,
         repo,
-        config,
+        rows,
         split_chars,
     }
+}
+
+/// The data root's own `settings.db`.
+async fn settings(world: &World) -> hylla_settings::SettingsDb {
+    hylla_settings::SettingsDb::open(
+        &Utf8PathBuf::from_path_buf(world.state.path().join("settings.db")).expect("utf8"),
+    )
+    .await
+    .expect("open settings.db")
+}
+
+/// The environment an ingest of `world` reads: its data root and nothing else.
+fn env_of(world: &World) -> hylla_cli::cmd::common::HostEnv {
+    hylla_cli::cmd::common::HostEnv::with_data_dir(
+        &Utf8PathBuf::from_path_buf(world.state.path().to_path_buf()).expect("utf8"),
+    )
 }
 
 async fn ingest(world: &World, artifact: &str) -> anyhow::Result<()> {
@@ -125,11 +150,12 @@ async fn ingest(world: &World, artifact: &str) -> anyhow::Result<()> {
 /// Declares the size this ingest splits at on the `code` type, as a user
 /// would, so the type and the ingest name one size (DL-395 item 3).
 async fn declare_code_split(world: &World, chars: usize) {
-    let db = hylla_settings::SettingsDb::open(
-        &Utf8PathBuf::from_path_buf(world.state.path().join("settings.db")).expect("utf8"),
-    )
-    .await
-    .expect("open settings.db");
+    let db = settings(world).await;
+    for (key, row) in &world.rows {
+        db.setting_set(key, row)
+            .await
+            .expect("store the declaration");
+    }
     db.seed_default_artifact_types()
         .await
         .expect("the shipped types");
@@ -156,7 +182,7 @@ async fn ingest_declaring(
 ) -> anyhow::Result<()> {
     declare_code_split(world, split_max_chars.unwrap_or(world.split_chars)).await;
     run(
-        Some(world.config.as_path()),
+        &env_of(world),
         IngestArgs {
             repo: world.repo.clone(),
             mode,

@@ -76,9 +76,9 @@ fn declaration_with(base: &str, dir: &Path, edit: impl FnOnce(&mut serde_json::V
 /// Points `v` (a copy of `openrouter.json`) at a loopback route to `base_url` instead of
 /// the hosted one, and names that route's own model and dimension. Returns the route text.
 fn loopback(v: &mut serde_json::Value, dir: &Path, base_url: &str) -> String {
-    let text = hylla_test_support::fixtures::embed_content_declaration(&format!("{base_url}/v1"));
+    let text = route_rows(&format!("{base_url}/v1"), None);
     std::fs::create_dir_all(dir).expect("mkdir");
-    let route = dir.join("route.toml");
+    let route = dir.join("route.json");
     std::fs::write(&route, &text).expect("write route");
     let ingest = &mut v["retriever"]["fusion"]["ingest"];
     ingest["route"] = route.to_str().expect("utf8").into();
@@ -87,6 +87,28 @@ fn loopback(v: &mut serde_json::Value, dir: &Path, base_url: &str) -> String {
         serde_json::json!([{ "role": "embedding", "id": "fixture/text-embedding-fixture" }]);
     v["embedding_dimension"] = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM.into();
     text
+}
+
+/// A route file: the fixture embedding rows routed at `base_url`, plus a `storage` row
+/// placing the corpus at `corpus` when one is given.
+fn route_rows(base_url: &str, corpus: Option<&Path>) -> String {
+    let mut rows: serde_json::Map<String, serde_json::Value> =
+        hylla_test_support::fixtures::embed_content_rows(base_url)
+            .into_iter()
+            .map(|(key, row)| {
+                (
+                    key.to_owned(),
+                    serde_json::from_str(&row).expect("fixture row json"),
+                )
+            })
+            .collect();
+    if let Some(corpus) = corpus {
+        rows.insert(
+            "storage".to_owned(),
+            serde_json::json!({ "db_path": corpus.to_str().expect("utf8") }),
+        );
+    }
+    serde_json::to_string_pretty(&rows).expect("route json")
 }
 
 /// Set only on the child [`in_declared_env`] spawns, so that child runs the test body
@@ -227,12 +249,8 @@ fn a_route_that_moves_the_corpus_out_of_the_scratch_dir_is_refused() {
     }
     let tmp = tempfile::tempdir().expect("tempdir");
     let outside = tmp.path().join("outside.db");
-    let text = format!(
-        "{}\n[storage]\ndb_path = {:?}\n",
-        hylla_test_support::fixtures::embed_content_declaration("http://127.0.0.1:9/v1"),
-        outside.to_str().expect("utf8")
-    );
-    let route = tmp.path().join("route.toml");
+    let text = route_rows("http://127.0.0.1:9/v1", Some(&outside));
+    let route = tmp.path().join("route.json");
     std::fs::write(&route, &text).expect("write route");
     let decl = declaration_with("openrouter.json", &tmp.path().join("decl"), |v| {
         let ingest = &mut v["retriever"]["fusion"]["ingest"];

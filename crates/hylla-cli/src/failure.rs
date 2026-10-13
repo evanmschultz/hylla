@@ -7,6 +7,8 @@
 //! a `--json` caller already parses on success.
 
 use hylla_config::ConfigError;
+
+use crate::cmd::common::BrokenRow;
 use hylla_ingest::lsp::bodies::DeclaredBodyError;
 use hylla_ingest::lsp::calls::{CallEdgeError, ServerNotReady, ServerTimedOut};
 use hylla_ingest::lsp::implements::ImplementsEdgeError;
@@ -74,6 +76,9 @@ pub enum FailureKind {
         /// The refusal, naming the field where there is one.
         detail: String,
     },
+    /// `settings import-toml` refused before writing anything; carries the
+    /// file and every key that stopped it, each with its row and why.
+    SettingsImportRefused(crate::cmd::settings::ImportRefused),
     /// A card was written into a column a removal marked: one running, or
     /// one that stopped before it finished. `message` says how to finish it.
     ColumnBeingRemoved {
@@ -120,6 +125,13 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
         Some(FailureKind::InvalidSetting {
             key: key.clone(),
             detail: detail.clone(),
+        })
+    } else if let Some(refused) = cause.downcast_ref::<crate::cmd::settings::ImportRefused>() {
+        Some(FailureKind::SettingsImportRefused(refused.clone()))
+    } else if let Some(BrokenRow(row)) = cause.downcast_ref::<BrokenRow>() {
+        Some(FailureKind::InvalidSetting {
+            key: row.row.clone(),
+            detail: row.detail.clone(),
         })
     } else {
         column_going(cause).map(|column| FailureKind::ColumnBeingRemoved { column })

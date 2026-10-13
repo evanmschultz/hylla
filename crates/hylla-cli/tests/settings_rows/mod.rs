@@ -39,7 +39,38 @@ pub fn settings_set(data_dir: &Path, key: &str, json: &str) {
 
 /// A content-embedding route, as rows.
 pub fn declare_embedding(data_dir: &Path) {
-    for (key, json) in hylla_test_support::embed_content_rows(UNREACHABLE_EMBED_BASE_URL) {
+    declare_embedding_at(data_dir, UNREACHABLE_EMBED_BASE_URL);
+}
+
+/// A content-embedding route, routed at `base_url`, as rows.
+pub fn declare_embedding_at(data_dir: &Path, base_url: &str) {
+    for (key, json) in hylla_test_support::embed_content_rows(base_url) {
         settings_set(data_dir, key, &json);
     }
+}
+
+/// The `storage` row placing the corpus at `db_path` (`:memory:` keeps it
+/// off disk). It moves the corpus only: `settings.db` stays under `data_dir`.
+pub fn declare_corpus(data_dir: &Path, db_path: &str) {
+    settings_set(
+        data_dir,
+        "storage",
+        &serde_json::json!({ "db_path": db_path }).to_string(),
+    );
+}
+
+/// The `gdd` row placing the write-ahead logs under `wal_dir`.
+pub fn declare_gdd_wal(data_dir: &Path, wal_dir: &Path) {
+    settings_set(
+        data_dir,
+        "gdd",
+        &serde_json::json!({ "wal_dir": wal_dir.to_str().expect("utf8 wal dir") }).to_string(),
+    );
+}
+
+/// A serve fixture: the corpus at `db_path` and a content-embedding route at
+/// `base_url`.
+pub fn declare_serve(data_dir: &Path, db_path: &str, base_url: &str) {
+    declare_corpus(data_dir, db_path);
+    declare_embedding_at(data_dir, base_url);
 }

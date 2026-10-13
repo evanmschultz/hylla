@@ -10,6 +10,8 @@ use std::process::{Command, Stdio};
 
 use serde_json::json;
 
+mod settings_rows;
+
 /// Runs `hylla serve` against an in-memory (`:memory:`) corpus rooted at a
 /// tmp `data_dir` (so the one on-disk file serve now needs — the settings.db
 /// trust store it wires unconditionally — lands in the sandbox, never the
@@ -27,22 +29,18 @@ use serde_json::json;
 #[test]
 fn serve_writes_only_json_rpc_to_stdout_and_logs_go_to_stderr() {
     let config_dir = tempfile::tempdir().expect("tempdir");
-    let config_path = config_dir.path().join("hylla.toml");
     let data_dir = config_dir.path().join("state");
-    std::fs::write(
-        &config_path,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            // Serve RESOLVES the declaration; only an ingest would dial the
-            // route, and this run never ingests.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    // Serve RESOLVES the declaration; only an ingest would dial the route, and
+    // this run never ingests.
+    settings_rows::declare_serve(
+        &data_dir,
+        ":memory:",
+        settings_rows::UNREACHABLE_EMBED_BASE_URL,
+    );
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config_path.to_str().unwrap(), "serve"])
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .arg("serve")
         .env("RUST_LOG", "info")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
