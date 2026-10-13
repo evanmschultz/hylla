@@ -89,6 +89,12 @@ export async function initWorkbench(opts: {
   persist: boolean;
   client?: HyllaClient;
 }): Promise<void> {
+  // A write the last session scheduled would land this one's slices in the
+  // row without anything here having changed.
+  if (timer !== null) {
+    clearTimeout(timer);
+    timer = null;
+  }
   slices.sidebar = null;
   slices.chosen = { ...NONE_CHOSEN };
   slices.sizes = {};

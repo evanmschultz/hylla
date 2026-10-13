@@ -31,6 +31,22 @@ const analyze = process.env.ANALYZE === "true";
 // `pnpm dev` from paying its transform-tracking overhead on every run.
 const inspectGraph = process.env.INSPECT === "true";
 
+/**
+ * Whether this build carries the in-app chat: `on` or `off`, `off` when the
+ * builder declares nothing. A build-time value, so a bundle built `off` holds
+ * no chat path at all. Anything else fails the build: a misspelt `on` that
+ * quietly ships `off` (or the reverse) is the misreport this guards.
+ */
+function aiChatDeclared(): "on" | "off" {
+  const declared = process.env.VITE_HYLLA_AI_CHAT ?? "off";
+  if (declared !== "on" && declared !== "off") {
+    throw new Error(
+      `VITE_HYLLA_AI_CHAT must be "on" or "off", got ${JSON.stringify(declared)}`,
+    );
+  }
+  return declared;
+}
+
 const MOBILE_IPC_SHIM = path.resolve(__dirname, "src/mobile/ipc/core.ts");
 const TAURI_CORE = /[\\/]@tauri-apps[\\/]api[\\/]core\.js$/;
 const CORE_SPECIFIER = /^@tauri-apps\/api\/core(\.js)?$|(^|\/)core\.js$/;
@@ -172,6 +188,11 @@ function pdfjsData(): Plugin {
 // https://vite.dev/config/
 export default defineConfig(
   async ({ mode }): Promise<UserConfig> => ({
+    // A build replaces the key with its literal, so `off` folds the chat away.
+    // Vitest turns it into an env value instead, which `vi.stubEnv` can set.
+    define: {
+      "import.meta.env.VITE_HYLLA_AI_CHAT": JSON.stringify(aiChatDeclared()),
+    },
     test: {
       exclude: SPEC_EXCLUDE,
       projects: [

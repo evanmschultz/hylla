@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
+import { ownStamp, showOnlyColumn } from "./board-own-column";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -41,10 +42,11 @@ test.describe("moving a card by touch", () => {
     );
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
-    const stamp = `${testInfo.project.name}-${Date.now().toString(36)}`;
+    const stamp = ownStamp(testInfo);
     const home = `e2e-touch-${stamp}`.toLowerCase();
     const added = await page.request.post(`${BACKEND_URL}/board_column`, {
-      data: { op: "add", name: home },
+      // Labelled with its own id, so the Column filter names it exactly.
+      data: { op: "add", name: home, label: home },
     });
     expect(added.ok(), `add ${home}: ${added.status()}`).toBe(true);
     const ids: string[] = [];
@@ -75,6 +77,7 @@ test.describe("moving a card by touch", () => {
     try {
       await page.goto("/kanban.html");
       await expect.poll(() => shown(page, home)).toEqual([c, b, a]);
+      await showOnlyColumn(page, home);
       await page
         .locator(`section[data-column="${home}"]`)
         .scrollIntoViewIfNeeded();

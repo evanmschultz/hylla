@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
+import { ownStamp, showOnlyColumn } from "./board-own-column";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -9,7 +10,8 @@ import { collectBrowserErrors } from "./console-collectors";
  * sit on top, the latest activity first among them.
  *
  * The board is shared with every other spec, so this one works in a column
- * of its own and takes its cards and the column away again.
+ * of its own, shows only that one, and takes its cards and the column away
+ * again.
  */
 
 /** The ids of the cards in `column` on screen, top first. */
@@ -19,6 +21,30 @@ async function shown(page: Page, column: string): Promise<string[]> {
     .evaluateAll((els) =>
       els.map((e) => e.getAttribute("data-board-card-id") ?? ""),
     );
+}
+
+/** The lines card `id`'s thread holds for a move within its column. */
+async function movedLines(page: Page, id: string): Promise<string[]> {
+  return page.evaluate(
+    async ({ backend, id }) => {
+      const clientModule = "/src/lib/hylla/client.ts";
+      const mod = await import(clientModule);
+      const client = mod.createHyllaClient({
+        transport: { kind: "http", baseUrl: backend },
+      });
+      type Card = {
+        id: string;
+        comments: { body: string; change?: { action: string } | null }[];
+      };
+      const card = ((await client.kanbanBoard()).free_cards as Card[]).find(
+        (c) => c.id === id,
+      );
+      return (card?.comments ?? [])
+        .filter((c) => c.change?.action === "reordered")
+        .map((c) => c.body);
+    },
+    { backend: BACKEND_URL, id },
+  );
 }
 
 type Step =
@@ -80,10 +106,11 @@ test.describe("what a move says", () => {
     page,
   }, testInfo) => {
     test.setTimeout(120_000);
-    const stamp = `${testInfo.project.name}-${Date.now().toString(36)}`;
+    const stamp = ownStamp(testInfo);
     const home = `e2e-longtitle-${stamp}`.toLowerCase();
     const added = await page.request.post(`${BACKEND_URL}/board_column`, {
-      data: { op: "add", name: home },
+      // Labelled with its own id, so the Column filter names it exactly.
+      data: { op: "add", name: home, label: home },
     });
     expect(added.ok(), `add ${home}: ${added.status()}`).toBe(true);
     const ids: string[] = [];
@@ -104,6 +131,7 @@ test.describe("what a move says", () => {
       await page.goto("/kanban.html");
       const long = page.locator(`[data-board-card-id="${ids[1]}"]`);
       await expect(long).toBeVisible();
+      await showOnlyColumn(page, home);
       await long.focus();
       await long.press("Alt+ArrowDown");
       const notice = page.getByTestId("kanban-notice");
@@ -130,10 +158,11 @@ test.describe("board order follows activity", () => {
   }, testInfo) => {
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
-    const stamp = `${testInfo.project.name}-${Date.now().toString(36)}`;
+    const stamp = ownStamp(testInfo);
     const home = `e2e-activity-${stamp}`.toLowerCase();
     const added = await page.request.post(`${BACKEND_URL}/board_column`, {
-      data: { op: "add", name: home },
+      // Labelled with its own id, so the Column filter names it exactly.
+      data: { op: "add", name: home, label: home },
     });
     expect(added.ok(), `add ${home}: ${added.status()}`).toBe(true);
     const ids: string[] = [];
@@ -157,14 +186,28 @@ test.describe("board order follows activity", () => {
       await expect
         .poll(() => shown(page, home), { message: "newest first" })
         .toEqual([c, b, a]);
+      await showOnlyColumn(page, home);
 
-      // Down twice by key: c goes to the bottom, and stays there.
+      // Down by key, once and then twice more in a run: c goes to the bottom,
+      // and stays there.
       const cardC = page.locator(`[data-board-card-id="${c}"]`);
       await cardC.focus();
       await cardC.press("Alt+ArrowDown");
       await expect.poll(() => shown(page, home)).toEqual([b, c, a]);
       await cardC.press("Alt+ArrowDown");
+      await cardC.press("Alt+ArrowDown");
       await expect.poll(() => shown(page, home)).toEqual([b, a, c]);
+      // The run is one move, and the card's thread says it once.
+      const notice = page.getByTestId("kanban-notice");
+      await expect(notice).toHaveText(
+        `Moved “Activity c ${stamp}” to place 3 in ${home}.`,
+      );
+      await expect
+        .poll(() => movedLines(page, c), { message: "one line per move" })
+        .toEqual([
+          `Moved to place 2 in ${home}.`,
+          `Moved to place 3 in ${home}.`,
+        ]);
 
       // A comment on c brings it back on top; b and a keep their places.
       await run(page, {

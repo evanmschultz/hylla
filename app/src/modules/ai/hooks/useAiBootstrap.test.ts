@@ -6,11 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 const toast = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 // No build ships the chat; this covers the kept code as it runs once one does.
-// The switch is a build-time constant, set here as a build would set it.
-vi.mock("../lib/availability", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../lib/availability")>()),
-  AI_CHAT_ON_THIS_BUILD: true,
-}));
+// The switch is a build-time value, declared here as a build would declare it,
+// before any import reads it.
+vi.hoisted(() => vi.stubEnv("VITE_HYLLA_AI_CHAT", "on"));
 
 const ENDPOINT = {
   id: "ep1",

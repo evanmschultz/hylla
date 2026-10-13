@@ -26,6 +26,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { LinkMark } from "./Attachments";
+import { ARCHIVED_EMPTY_TEXT, ARCHIVED_LANE_FILL } from "./archivedLane";
 import { attachmentCount, layoutBoard } from "./board";
 import {
   DEFAULT_SORT,
@@ -365,7 +366,7 @@ function DragGhost({
   );
 }
 
-/** Where a dragged card would land, drawn as a line between cards. */
+/** Where a moved card would land, drawn as a line between cards. */
 function DropLine(): ReactElement {
   return (
     <div aria-hidden data-drop-line="" className="h-1 shrink-0 bg-primary" />
@@ -386,7 +387,7 @@ export function KanbanBoardView({
 }: {
   /**
    * The person put a card somewhere, by drag or by key. Absent, cards do
-   * not move. A promise holds keys pressed meanwhile until it settles.
+   * not move. A promise holds key presses made meanwhile until it settles.
    */
   onMoveCard?: MoveCard;
   /** What a key press did when no move says it, in words to say. */
@@ -420,7 +421,9 @@ export function KanbanBoardView({
     onMoveCard === undefined
       ? undefined
       : { ...moving, dragging: dragging?.card.id ?? null };
-  const landing = dragging?.landing ?? null;
+  // A drag shows where it would drop; key presses not yet made, where they
+  // will leave the card.
+  const landing = dragging?.landing ?? moving.planned;
   const archived =
     board.archived_lane_shown === true && onlyColumn === null
       ? (board.archived_cards ?? [])
@@ -529,7 +532,10 @@ export function KanbanBoardView({
           <section
             data-archived-lane=""
             aria-label="Archived"
-            className="flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border border-dashed bg-muted/30 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56"
+            className={cn(
+              "flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border border-dashed p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56",
+              ARCHIVED_LANE_FILL,
+            )}
           >
             <div className="flex items-center justify-between px-1">
               <span className="text-section">Archived</span>
@@ -543,7 +549,7 @@ export function KanbanBoardView({
             </div>
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
               {archived.length === 0 && (
-                <p className="px-1 text-small text-muted-foreground">
+                <p className={cn("px-1 text-small", ARCHIVED_EMPTY_TEXT)}>
                   Nothing archived.
                 </p>
               )}

@@ -25,7 +25,7 @@ import {
   edgeScroll,
   isMoveKey,
   type KeyColumn,
-  keyPlace,
+  keysPlace,
   type Landing,
   type MoveKey,
   visibleColumns,
@@ -118,32 +118,52 @@ function staysPut(
 }
 
 /**
- * Told where the person put a card. A promise says when the move is done and
- * the board read after it is on screen: `true` when the card moved, `false`
- * when it did not. Nothing returned, the move is not waited on.
+ * How a move ended: `moved` with the board read after it on screen,
+ * `refused` when the card did not move, `unread` when it moved but the board
+ * could not be read again, so the screen is not where the card now is.
+ */
+export type MoveOutcome = "moved" | "refused" | "unread";
+
+/**
+ * Told where the person put a card. A promise says when the move is done,
+ * and how it ended. Nothing returned, the move is not waited on.
  */
 export type MoveCard = (
   card: KanbanFreeCard,
   landing: Landing,
-) => Promise<boolean> | undefined;
+) => Promise<MoveOutcome> | undefined;
 
-/** A key pressed while a move was on its way, made once that one is done. */
-interface QueuedKey {
+/**
+ * Key presses on one card, made as one move: one write and one line in the
+ * card's thread for where they leave it, never one per press.
+ */
+interface Burst {
   id: string;
-  key: MoveKey;
+  keys: MoveKey[];
 }
 
-/** "1 more move", "3 more moves". */
-function moreMoves(n: number): string {
-  return `${n} more move${n === 1 ? "" : "s"}`;
+/**
+ * How long the keys rest before a run of presses is made as one move. Short
+ * enough that a single press feels made at once.
+ */
+const KEYS_REST_MS = 300;
+
+/** "1 press", "3 presses". */
+function presses(n: number): string {
+  return `${n} press${n === 1 ? "" : "es"}`;
+}
+
+/** Presses not yet made, counted over every card. */
+function pressCount(queue: readonly Burst[]): number {
+  return queue.reduce((n, b) => n + b.keys.length, 0);
 }
 
 /**
  * @param strip the column strip; its sections and cards are read for places
  * @param onMove told where the person put a card; absent, nothing moves
  * @param onSay told what a key press did when no move says it, in words to say
- * @param cards the board's cards as read now: a queued key moves the card as
- *   it is after the move before it
+ * @param cards the board's cards as read now: presses made after a move are
+ *   worked out from the card as it is after that move
  */
 export function useCardMover(
   strip: RefObject<HTMLElement | null>,
@@ -155,6 +175,8 @@ export function useCardMover(
   onPointerDown: (card: KanbanFreeCard, e: ReactPointerEvent) => void;
   onKey: (card: KanbanFreeCard, e: ReactKeyboardEvent) => void;
   takeClick: () => boolean;
+  /** Where the key presses not yet made would leave their card. */
+  planned: Landing | null;
 } {
   const press = useRef<Press | null>(null);
   const [dragging, setDragging] = useState<Dragging | null>(null);
@@ -166,12 +188,17 @@ export function useCardMover(
   sayRef.current = onSay;
   const cardsRef = useRef(cards);
   cardsRef.current = cards;
-  // A move on its way, and the keys pressed meanwhile: every press counts,
-  // each worked out from where the move before it left the card.
+  // A move on its way, and the key presses not yet made: every press counts,
+  // and a run of them on one card is made as one move once the keys rest and
+  // no move is on its way.
   const inFlight = useRef(false);
-  const queue = useRef<QueuedKey[]>([]);
-  // Bumped when a move is done, so the next queued key goes once the board
-  // read after it is drawn.
+  const queue = useRef<Burst[]>([]);
+  const resting = useRef(true);
+  const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Where the presses not yet made will leave their card, drawn as a drop is.
+  const [planned, setPlanned] = useState<Landing | null>(null);
+  // Bumped when a move is done, so the presses waiting go once the board read
+  // after it is drawn.
   const [settled, setSettled] = useState(0);
 
   const keyColumns = useCallback((): KeyColumn[] => {
@@ -184,55 +211,78 @@ export function useCardMover(
     }));
   }, [strip]);
 
-  /** Hands one move on; a promise holds the next key until it is done. */
-  const send = useCallback((card: KanbanFreeCard, landing: Landing): void => {
-    const done = moveRef.current?.(card, landing);
-    if (!(done instanceof Promise)) return;
-    inFlight.current = true;
-    const finish = (moved: boolean): void => {
-      inFlight.current = false;
-      if (!moved) {
-        // The move did not happen, so the keys after it would start from the
-        // wrong place: they are dropped, and the person is told.
-        const dropped = queue.current.length;
-        queue.current = [];
-        if (dropped > 0)
-          sayRef.current?.(
-            `${moreMoves(dropped)} not made: “${card.title}” did not move.`,
-          );
-        return;
-      }
-      setSettled((n) => n + 1);
-    };
-    done.then(finish, () => finish(false));
+  /** Drops every press not yet made, and says why. */
+  const dropQueue = useCallback((why: string): void => {
+    const dropped = pressCount(queue.current);
+    queue.current = [];
+    setPlanned(null);
+    if (dropped > 0) sayRef.current?.(`${presses(dropped)} not made: ${why}`);
   }, []);
 
-  /** Makes the first queued key that leads somewhere. */
-  const nextQueued = useCallback((): void => {
-    while (!inFlight.current && queue.current.length > 0) {
-      const next = queue.current.shift() as QueuedKey;
-      const card = cardsRef.current.find((c) => c.id === next.id);
+  /** Hands one move on; a promise holds the presses after it until it is done. */
+  const send = useCallback(
+    (card: KanbanFreeCard, landing: Landing): void => {
+      const done = moveRef.current?.(card, landing);
+      if (!(done instanceof Promise)) return;
+      inFlight.current = true;
+      const finish = (outcome: MoveOutcome): void => {
+        inFlight.current = false;
+        // Not moved, or moved where the screen cannot show: the presses after
+        // it would start from the wrong place, so they are dropped and the
+        // person is told which it was.
+        if (outcome === "refused") dropQueue(`“${card.title}” did not move.`);
+        else if (outcome === "unread")
+          dropQueue(
+            `“${card.title}” moved, but the board could not be read again.`,
+          );
+        else setSettled((n) => n + 1);
+      };
+      done.then(finish, () => finish("refused"));
+    },
+    [dropQueue],
+  );
+
+  /**
+   * Makes the presses on the first card waiting as one move, once the keys
+   * rest and no move is on its way; presses on another card wait for it.
+   */
+  const flush = useCallback((): void => {
+    while (!inFlight.current && resting.current && queue.current.length > 0) {
+      const burst = queue.current.shift() as Burst;
+      const card = cardsRef.current.find((c) => c.id === burst.id);
       if (card === undefined) {
-        const dropped = queue.current.length + 1;
-        queue.current = [];
-        sayRef.current?.(
-          `${moreMoves(dropped)} not made: the card is no longer on the board.`,
-        );
+        queue.current.unshift(burst);
+        dropQueue("the card is no longer on the board.");
         return;
       }
-      const landing = keyPlace(keyColumns(), card.id, next.key);
+      const columns = keyColumns();
+      const landing = keysPlace(columns, card.id, burst.keys);
       if (landing === null) {
+        setPlanned(null);
         sayRef.current?.(`“${card.title}” can't move that way.`);
         continue;
       }
+      if (staysPut(columns, card, landing)) {
+        setPlanned(null);
+        sayRef.current?.(`“${card.title}” is back where it was.`);
+        continue;
+      }
+      setPlanned(null);
       send(card, landing);
     }
-  }, [keyColumns, send]);
+  }, [keyColumns, send, dropQueue]);
 
-  // A move is done and its board drawn: the next key pressed meanwhile goes.
+  // A move is done and its board drawn: the presses made meanwhile go.
   useEffect(() => {
-    if (settled > 0) nextQueued();
-  }, [settled, nextQueued]);
+    if (settled > 0) flush();
+  }, [settled, flush]);
+
+  useEffect(
+    () => () => {
+      if (restTimer.current !== null) clearTimeout(restTimer.current);
+    },
+    [],
+  );
 
   const landingAt = useCallback(
     (p: Press): Landing | null => {
@@ -381,21 +431,31 @@ export function useCardMover(
       if (!e.altKey || !isMoveKey(e.key) || moveRef.current === undefined)
         return;
       e.preventDefault();
-      if (inFlight.current || queue.current.length > 0) {
-        queue.current.push({ id: card.id, key: e.key });
+      const last = queue.current[queue.current.length - 1];
+      if (last?.id === card.id) last.keys.push(e.key);
+      else queue.current.push({ id: card.id, keys: [e.key] });
+      const burst = queue.current[queue.current.length - 1] as Burst;
+      // Drawn where the presses so far would leave it, from the screen as it
+      // is; once a move on its way lands, the board drawn after it decides.
+      const columns = keyColumns();
+      const landing = keysPlace(columns, card.id, burst.keys);
+      const shown =
+        landing !== null && !staysPut(columns, card, landing) ? landing : null;
+      setPlanned(inFlight.current ? null : shown);
+      if (burst.keys.length > 1)
         sayRef.current?.(
-          `Moving “${card.title}”: ${moreMoves(queue.current.length)} to go.`,
+          `Moving “${card.title}”: ${presses(burst.keys.length)} so far.`,
         );
-        return;
-      }
-      const landing = keyPlace(keyColumns(), card.id, e.key);
-      if (landing === null) {
-        sayRef.current?.(`“${card.title}” can't move that way.`);
-        return;
-      }
-      send(card, landing);
+      // Every press puts the move off until the keys rest.
+      resting.current = false;
+      if (restTimer.current !== null) clearTimeout(restTimer.current);
+      restTimer.current = setTimeout(() => {
+        restTimer.current = null;
+        resting.current = true;
+        flush();
+      }, KEYS_REST_MS);
     },
-    [keyColumns, send],
+    [keyColumns, flush],
   );
 
   const takeClick = useCallback((): boolean => {
@@ -404,5 +464,5 @@ export function useCardMover(
     return performance.now() < until;
   }, []);
 
-  return { dragging, onPointerDown, onKey, takeClick };
+  return { dragging, onPointerDown, onKey, takeClick, planned };
 }

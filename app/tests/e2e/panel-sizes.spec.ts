@@ -292,6 +292,43 @@ test.describe("panel sizes are the person's (DL-606)", () => {
     expect(await width(page, "Hylla")).toBe(before);
   });
 
+  /**
+   * Found by the entropy pass on the real app (DL-576): a Hylla sidebar open
+   * at quit came back folded in the 800-wide window, because a window under
+   * 1024 started it folded whatever the saved layout said.
+   */
+  test("in the 800-wide window, a Hylla sidebar open when the app went away is open when it comes back", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "sets its own window size: one project runs it",
+    );
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openShell(page);
+    const hylla = page.getByRole("complementary", { name: "Hylla" });
+    const unfold = hylla.getByRole("button", { name: "Show Hylla" });
+    await expect(async () => {
+      if (await unfold.isVisible()) await unfold.click();
+      await expect(hylla).not.toHaveAttribute("data-folded", "true", {
+        timeout: 1_000,
+      });
+    }).toPass({ timeout: 20_000 });
+    await settle(page);
+    // Past the layout's quiet period, so the open sidebar is the saved one.
+    await page.waitForTimeout(1_000);
+    const before = await width(page, "Hylla");
+    await page.reload({ waitUntil: "load" });
+    await expect(hylla).toBeVisible({ timeout: 30_000 });
+    await settle(page);
+    await page.waitForTimeout(600);
+    await page.screenshot({
+      path: testInfo.outputPath("hylla-open-after-reload-800.png"),
+    });
+    await expect(hylla).not.toHaveAttribute("data-folded", "true");
+    expect(await width(page, "Hylla")).toBe(before);
+  });
+
   test("the board beside the tabs keeps its width through a window under 768 px and a fast shake", async ({
     page,
   }, testInfo) => {

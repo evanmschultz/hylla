@@ -57,10 +57,34 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
     return shown.map((id) => letter.get(id) ?? "?").join("");
   }
 
-  async function untilOrder(want: string, what: string): Promise<void> {
-    await wd.until(`${what}: ${want}`, async () =>
-      (await order()) === want ? true : null,
+  /** What the board shows now, said when an order never comes. */
+  async function boardNow(): Promise<string> {
+    return JSON.stringify(
+      await wd.run<unknown>(
+        `return {
+           page: document.querySelector("[data-board-page]") !== null,
+           column: document.querySelector('section[data-column="' + arguments[0] + '"]') !== null,
+           cards: [...document.querySelectorAll("[data-board-card-id]")].length,
+           sidebars: [...document.querySelectorAll("aside[data-sidebar-group]")].map((a) => a.getAttribute("aria-label") + ":" + (a.getAttribute("data-folded") ?? "open")),
+           error: document.querySelector('[data-testid="kanban-error"]')?.textContent ?? null,
+         };`,
+        column,
+      ),
     );
+  }
+
+  async function untilOrder(want: string, what: string): Promise<void> {
+    let seen = "";
+    await wd
+      .until(`${what}: ${want}`, async () => {
+        seen = await order();
+        return seen === want ? true : null;
+      })
+      .catch(async (e: unknown) => {
+        throw new Error(
+          `${e instanceof Error ? e.message : String(e)}; last seen “${seen}”, board ${await boardNow()}`,
+        );
+      });
   }
 
   /** Where card `k` is on screen, in CSS pixels, with the pixel ratio. */
@@ -209,34 +233,99 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
         "return document.activeElement?.getAttribute('data-board-card-id') ?? null;",
       ),
     ).toBe(ids.c);
-    expect(await notice()).toContain("Moved “Order C” in Real app order.");
+    await untilNotice("Moved “Order C” to place 2 in Real app order.");
     await shot("board-control-2-key");
   }, 60_000);
 
-  // Found by the check: quick presses while a move was on its way were
-  // dropped, and nothing said so. From B C A, Down, Up, Up, Up moves C to the
-  // top on the third and finds no way on the fourth: only with every press
-  // made does the board end at C B A saying C can't move that way.
-  it("quick presses while a move is on its way are each made, in turn", async () => {
+  /** The lines card `k`'s thread holds for a move within its column. */
+  async function movedLines(k: string): Promise<string[]> {
+    const read = await wd.invoke("hylla_kanban_board");
+    if (!("ok" in read)) throw new Error(JSON.stringify(read));
+    type Card = {
+      id: string;
+      comments: { body: string; change?: { action: string } | null }[];
+    };
+    const card = (read.ok as { free_cards: Card[] }).free_cards.find(
+      (c) => c.id === ids[k],
+    );
+    return (card?.comments ?? [])
+      .filter((c) => c.change?.action === "reordered")
+      .map((c) => c.body);
+  }
+
+  async function untilNotice(want: string): Promise<void> {
+    await wd.until(`the notice “${want}”`, async () =>
+      (await notice()) === want ? true : null,
+    );
+  }
+
+  // Found by the check: forty quick presses while a move was on its way made
+  // no net move; then each press wrote its own line in the card's thread.
+  // From B C A: twenty Ups take C to the top and find no way on; ten Downs
+  // and ten Ups bring it back there. Every press counts, and the run is ONE
+  // move and ONE line, for where it ends.
+  it("forty quick presses are one move and one line, to where they end", async () => {
+    const before = await movedLines("c");
     await wd.run(
       `const card = document.querySelector('[data-board-card-id="' + arguments[0] + '"]');
        card.focus();
-       for (const key of ["ArrowDown", "ArrowUp", "ArrowUp", "ArrowUp"]) {
+       const keys = [
+         ...Array(20).fill("ArrowUp"),
+         ...Array(10).fill("ArrowDown"),
+         ...Array(10).fill("ArrowUp"),
+       ];
+       for (const key of keys) {
          card.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, bubbles: true, cancelable: true }));
        }
        return true;`,
       ids.c,
     );
-    await wd.until("every press made", async () =>
-      (await notice()) === "“Order C” can't move that way." ? true : null,
+    await untilNotice("Moved “Order C” to place 1 in Real app order.");
+    await untilOrder("cba", "the run's one move");
+    await wd.until("one more line in C's thread", async () =>
+      (await movedLines("c")).length > before.length ? true : null,
     );
-    expect(await order()).toBe("cba");
+    // Long enough for any second write to land, were there one.
+    await new Promise((r) => setTimeout(r, 1_500));
+    const after = await movedLines("c");
+    expect(after.slice(before.length)).toEqual([
+      "Moved to place 1 in Real app order.",
+    ]);
     expect(
       await wd.run<string | null>(
         "return document.activeElement?.getAttribute('data-board-card-id') ?? null;",
       ),
     ).toBe(ids.c);
-  }, 60_000);
+    await shot("board-control-2b-forty-presses");
+    // The card's own thread, on screen: the run's one line.
+    await wd.click(
+      await wd.until("card C", () =>
+        wd.find(`[data-board-card-id="${ids.c}"]`),
+      ),
+    );
+    const detail = '[data-testid="kanban-card-detail"]';
+    await wd.until("C's thread", async () =>
+      (await wd.run<number>(
+        `const d = document.querySelector(arguments[0]);
+         return d ? (d.textContent.match(/Moved to place 1 in Real app order\\./g) ?? []).length : -1;`,
+        detail,
+      )) === 1
+        ? true
+        : null,
+    );
+    await wd.run(
+      `[...document.querySelectorAll(arguments[0] + " *")].reverse()
+         .find((e) => e.children.length === 0 && e.textContent.includes("Moved to place 1"))
+         ?.scrollIntoView({ block: "center" });
+       return true;`,
+      detail,
+    );
+    await shot("board-control-2c-forty-presses-thread");
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
+    await untilOrder("cba", "back on the board");
+  }, 90_000);
 
   it("a card dragged by the mouse lands where it is let go", async () => {
     const from = await centre("b");

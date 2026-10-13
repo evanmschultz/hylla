@@ -84,6 +84,7 @@ import {
   viewBoard,
 } from "./boardView";
 import { type Landing, orderPosition } from "./cardDrag";
+import type { MoveOutcome } from "./useCardMover";
 import { KanbanBoardView } from "./KanbanBoardView";
 import {
   type DetailCard,
@@ -500,19 +501,20 @@ export default function KanbanPage({
     keepFocus.current = null;
   }, [board]);
   /**
-   * Asks the desktop to put `card` at `landing`. Settles `true` once it moved
+   * Asks the desktop to put `card` at `landing`. Settles `moved` once it moved
    * and the board read after the move is in hand, so a next move is worked
-   * out from where the card now is; `false` when nothing moved or the board
-   * could not be read again.
+   * out from where the card now is; `refused` when nothing moved; `unread`
+   * when it moved but the board could not be read again, which is said as an
+   * error, never as a move that did not happen.
    */
   const moveCard = (
     card: KanbanFreeCard,
     landing: Landing,
-  ): Promise<boolean> => {
-    if (board === null) return Promise.resolve(false);
+  ): Promise<MoveOutcome> => {
+    if (board === null) return Promise.resolve("refused");
     if (moving.current) {
       setNotice("Still moving the last card. Try again in a moment.");
-      return Promise.resolve(false);
+      return Promise.resolve("refused");
     }
     const column = board.columns.find((c) => c.name === landing.column);
     const order =
@@ -538,15 +540,12 @@ export default function KanbanPage({
       .kanbanCardMove(card.id, card.version, landing.column, position)
       .then(
         () => {
-          const moved =
-            landing.column === card.column
-              ? `Moved “${card.title}” in ${where}.`
-              : `Moved “${card.title}” to ${where}.`;
           // A pin keeps a card at the top and nowhere else (DL-619 item 3).
+          // Counted as the card's thread counts it, in the column's whole order.
           const said =
             card.pinned === true
-              ? `${moved} It is pinned, so it stays at the top.`
-              : moved;
+              ? `Moved “${card.title}” to ${where}. It is pinned, so it stays at the top.`
+              : `Moved “${card.title}” to place ${position + 1} in ${where}.`;
           setNotice(
             switched
               ? `${said} Showing ${SORT_LABEL.board}: a card stays where you put it until something new happens on it.`
@@ -565,7 +564,18 @@ export default function KanbanPage({
       )
       .then((moved) => {
         moving.current = false;
-        return refresh().then((read) => moved && read);
+        return refresh().then((read): MoveOutcome => {
+          if (!moved) return "refused";
+          if (read) return "moved";
+          // The move landed; only the screen is behind. Saying it did not
+          // move would send the person to move it again.
+          keepFocus.current = null;
+          setMoveError({
+            title: "Card moved, board not refreshed",
+            reason: `“${card.title}” moved, but the board could not be read again, so it may not show where the card is now.`,
+          });
+          return "unread";
+        });
       });
   };
   const restoreCard = (card: KanbanFreeCard): void => {

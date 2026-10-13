@@ -9,7 +9,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { layoutBoard } from "./board";
 import { NO_FILTER, viewBoard } from "./boardView";
 import { KanbanBoardView } from "./KanbanBoardView";
@@ -353,48 +353,87 @@ describe("moving a card", () => {
     return b;
   }
 
-  it("Alt with an arrow key moves the focused card, and its name says how", () => {
-    const b = twoColumns();
-    const onMoveCard = vi.fn();
-    render(<KanbanBoardView board={b} runId={null} onMoveCard={onMoveCard} />);
-    const button = screen.getByRole("button", { name: /^Open Title c/ });
-    expect(
-      screen.getByRole("button", {
-        name: /^Open Title c/,
-        description: /Alt and the arrow keys move it/,
-      }),
-    ).toBe(button);
-    fireEvent.keyDown(button, { key: "ArrowUp", altKey: true });
-    expect(onMoveCard).toHaveBeenLastCalledWith(b.free_cards[2], {
-      column: "intake",
-      before: "b",
-    });
-    fireEvent.keyDown(button, { key: "ArrowRight", altKey: true });
-    expect(onMoveCard).toHaveBeenLastCalledWith(b.free_cards[2], {
-      column: "triage",
-      before: null,
-    });
-    // An arrow alone still scrolls and moves nothing.
-    fireEvent.keyDown(button, { key: "ArrowUp" });
-    expect(onMoveCard).toHaveBeenCalledTimes(2);
-  });
+  describe("by key", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+    /** The keys rest: the presses so far are made. */
+    const rest = () => act(() => vi.advanceTimersByTime(1000));
 
-  it("an arrow that leads nowhere says so instead of moving", () => {
-    const b = twoColumns();
-    const onMoveCard = vi.fn();
-    const onNotMoved = vi.fn();
-    render(
-      <KanbanBoardView
-        board={b}
-        runId={null}
-        onMoveCard={onMoveCard}
-        onNotMoved={onNotMoved}
-      />,
-    );
-    const button = screen.getByRole("button", { name: /^Open Title a/ });
-    fireEvent.keyDown(button, { key: "ArrowUp", altKey: true });
-    expect(onMoveCard).not.toHaveBeenCalled();
-    expect(onNotMoved).toHaveBeenCalledWith("“Title a” can't move that way.");
+    it("Alt with an arrow key moves the focused card once the keys rest, and its name says how", () => {
+      const b = twoColumns();
+      const onMoveCard = vi.fn();
+      render(
+        <KanbanBoardView board={b} runId={null} onMoveCard={onMoveCard} />,
+      );
+      const button = screen.getByRole("button", { name: /^Open Title c/ });
+      expect(
+        screen.getByRole("button", {
+          name: /^Open Title c/,
+          description: /Alt and the arrow keys move it/,
+        }),
+      ).toBe(button);
+      fireEvent.keyDown(button, { key: "ArrowUp", altKey: true });
+      // Drawn where it will land before the move is made.
+      expect(onMoveCard).not.toHaveBeenCalled();
+      const line = document.querySelector("[data-drop-line]");
+      expect(line?.nextElementSibling?.textContent).toContain("Title b");
+      rest();
+      expect(onMoveCard).toHaveBeenLastCalledWith(b.free_cards[2], {
+        column: "intake",
+        before: "b",
+      });
+      expect(document.querySelector("[data-drop-line]")).toBeNull();
+      fireEvent.keyDown(button, { key: "ArrowRight", altKey: true });
+      rest();
+      expect(onMoveCard).toHaveBeenLastCalledWith(b.free_cards[2], {
+        column: "triage",
+        before: null,
+      });
+      // An arrow alone still scrolls and moves nothing.
+      fireEvent.keyDown(button, { key: "ArrowUp" });
+      rest();
+      expect(onMoveCard).toHaveBeenCalledTimes(2);
+    });
+
+    it("a run of presses is one move, to where they all leave the card", () => {
+      const b = twoColumns();
+      const onMoveCard = vi.fn();
+      render(
+        <KanbanBoardView board={b} runId={null} onMoveCard={onMoveCard} />,
+      );
+      const button = screen.getByRole("button", { name: /^Open Title c/ });
+      for (let n = 0; n < 5; n += 1) {
+        fireEvent.keyDown(button, { key: "ArrowUp", altKey: true });
+        act(() => vi.advanceTimersByTime(100));
+      }
+      fireEvent.keyDown(button, { key: "ArrowRight", altKey: true });
+      expect(onMoveCard).not.toHaveBeenCalled();
+      rest();
+      expect(onMoveCard).toHaveBeenCalledTimes(1);
+      expect(onMoveCard).toHaveBeenCalledWith(b.free_cards[2], {
+        column: "triage",
+        before: null,
+      });
+    });
+
+    it("an arrow that leads nowhere says so instead of moving", () => {
+      const b = twoColumns();
+      const onMoveCard = vi.fn();
+      const onNotMoved = vi.fn();
+      render(
+        <KanbanBoardView
+          board={b}
+          runId={null}
+          onMoveCard={onMoveCard}
+          onNotMoved={onNotMoved}
+        />,
+      );
+      const button = screen.getByRole("button", { name: /^Open Title a/ });
+      fireEvent.keyDown(button, { key: "ArrowUp", altKey: true });
+      rest();
+      expect(onMoveCard).not.toHaveBeenCalled();
+      expect(onNotMoved).toHaveBeenCalledWith("“Title a” can't move that way.");
+    });
   });
 
   /**

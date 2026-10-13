@@ -165,7 +165,7 @@ describe("moving cards on the board", () => {
     });
     await waitFor(() =>
       expect(screen.getByTestId("kanban-notice").textContent).toBe(
-        "Moved “Card b” in Backlog.",
+        "Moved “Card b” to place 1 in Backlog.",
       ),
     );
   });
@@ -202,25 +202,32 @@ describe("moving cards on the board", () => {
     });
     await waitFor(() =>
       expect(screen.getByTestId("kanban-notice").textContent).toBe(
-        "Moved “Card e” to Done.",
+        "Moved “Card e” to place 1 in Done.",
       ),
     );
   });
 
   // Found by the check on the real app: forty quick presses while a move was
-  // on its way made no net move, and nothing said so.
-  describe("keys pressed while a move is on its way", () => {
-    /** A desktop whose moves wait for `release`, then really move the card. */
-    function slowDesktop(): { release: () => void } {
+  // on its way made no net move, and nothing said so; then each press wrote
+  // its own line in the card's thread.
+  describe("a run of key presses", () => {
+    /**
+     * A desktop whose moves wait for `release`, then really move the card.
+     * With `readsFail` set, every board read after that fails.
+     */
+    function slowDesktop(): { release: () => void; readsFail: () => void } {
       let gates: (() => void)[] = [];
       let mark = 0;
+      let down = false;
       mockIPC(async (cmd, raw) => {
         const args = (raw ?? {}) as Record<string, unknown>;
         sent.push({ cmd, args });
         switch (cmd) {
           case "hylla_kanban_board":
+            if (down) throw "the desktop did not answer";
             return board;
           case "hylla_kanban_board_mark":
+            if (down) throw "the desktop did not answer";
             mark += 1;
             return { mark: String(mark) };
           case "hylla_workflow_events":
@@ -275,6 +282,9 @@ describe("moving cards on the board", () => {
           gates = [];
           for (const go of open) go();
         },
+        readsFail: () => {
+          down = true;
+        },
       };
     }
 
@@ -285,39 +295,34 @@ describe("moving cards on the board", () => {
           .querySelectorAll("[data-board-card-id]"),
       ].map((e) => e.getAttribute("data-board-card-id"));
 
-    it("every press counts: each is made in turn, from where the last left the card", async () => {
+    const press = (el: HTMLElement, key: string, times = 1) => {
+      for (let n = 0; n < times; n += 1)
+        fireEvent.keyDown(el, { key, altKey: true });
+    };
+
+    it("forty quick presses make one move, to where they all leave the card", async () => {
       const desktop = slowDesktop();
       page();
       const e = await screen.findByRole("button", { name: /^Open Card e/ });
-      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
-      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(1));
-      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
-      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
+      // Up twice reaches the top; every press after leads nowhere from there
+      // and down then up comes back to it: the presses end at the top.
+      press(e, "ArrowUp", 20);
+      press(e, "ArrowDown", 10);
+      press(e, "ArrowUp", 10);
       expect(screen.getByTestId("kanban-notice").textContent).toBe(
-        "Moving “Card e”: 2 more moves to go.",
+        "Moving “Card e”: 40 presses so far.",
       );
-      // Each move is let through once it is asked for.
-      for (let n = 1; n <= 2; n += 1) {
-        await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(n));
-        desktop.release();
-      }
+      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(1));
+      desktop.release();
       await waitFor(() =>
         expect(screen.getByTestId("kanban-notice").textContent).toBe(
-          "“Card e” can't move that way.",
+          "Moved “Card e” to place 1 in Backlog.",
         ),
       );
       expect(calls("hylla_card_move").map((a) => a.request)).toEqual([
-        // Above b: place 2 in the whole order a, run-step, b.
         {
           card_id: ID("e"),
           card_version: "e-v",
-          column: "backlog",
-          position: 2,
-        },
-        // Then above a, from the card as the first move left it.
-        {
-          card_id: ID("e"),
-          card_version: "e-v+",
           column: "backlog",
           position: 0,
         },
@@ -327,24 +332,96 @@ describe("moving cards on the board", () => {
       );
     });
 
+    it("presses made while a move is on its way go as one move once it lands", async () => {
+      const desktop = slowDesktop();
+      page();
+      const e = await screen.findByRole("button", { name: /^Open Card e/ });
+      press(e, "ArrowUp", 2);
+      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(1));
+      press(e, "ArrowDown", 5);
+      desktop.release();
+      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(2));
+      desktop.release();
+      await waitFor(() =>
+        expect(shownBacklog()).toEqual([ID("a"), ID("b"), ID("e")]),
+      );
+      expect(calls("hylla_card_move").map((a) => a.request)).toEqual([
+        {
+          card_id: ID("e"),
+          card_version: "e-v",
+          column: "backlog",
+          position: 0,
+        },
+        // From the top, worked out from the card as the first move left it:
+        // the end of the whole order e, a, run-step, b.
+        {
+          card_id: ID("e"),
+          card_version: "e-v+",
+          column: "backlog",
+          position: 3,
+        },
+      ]);
+      expect(screen.getByTestId("kanban-notice").textContent).toBe(
+        "Moved “Card e” to place 4 in Backlog.",
+      );
+    });
+
+    it("presses that end where the card started move nothing, and say so", async () => {
+      slowDesktop();
+      page();
+      const e = await screen.findByRole("button", { name: /^Open Card e/ });
+      press(e, "ArrowUp");
+      press(e, "ArrowDown");
+      await waitFor(() =>
+        expect(screen.getByTestId("kanban-notice").textContent).toBe(
+          "“Card e” is back where it was.",
+        ),
+      );
+      expect(calls("hylla_card_move")).toHaveLength(0);
+    });
+
     it("a refused move drops the presses after it and says how many", async () => {
       const desktop = slowDesktop();
       refuse = "card hylla.work@main/card/e changed since it was read";
       page();
       const e = await screen.findByRole("button", { name: /^Open Card e/ });
-      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
+      press(e, "ArrowUp");
       await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(1));
-      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
-      fireEvent.keyDown(e, { key: "ArrowUp", altKey: true });
+      press(e, "ArrowUp", 2);
       desktop.release();
       await waitFor(() =>
         expect(screen.getByTestId("kanban-notice").textContent).toBe(
-          "2 more moves not made: “Card e” did not move.",
+          "2 presses not made: “Card e” did not move.",
         ),
       );
       expect(screen.getByTestId("kanban-move-error").textContent).toContain(
         "changed since it was read",
       );
+      expect(calls("hylla_card_move")).toHaveLength(1);
+    });
+
+    // Found by the check: a move that landed, followed by a board read that
+    // failed, was said as "did not move".
+    it("a move that landed but whose board read failed says it moved, as an alert", async () => {
+      const desktop = slowDesktop();
+      page();
+      const e = await screen.findByRole("button", { name: /^Open Card e/ });
+      press(e, "ArrowUp");
+      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(1));
+      press(e, "ArrowUp");
+      desktop.readsFail();
+      desktop.release();
+      const alert = await screen.findByTestId("kanban-move-error");
+      expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.textContent).toContain("Card moved, board not refreshed");
+      expect(alert.textContent).toContain("“Card e” moved");
+      await waitFor(() =>
+        expect(screen.getByTestId("kanban-notice").textContent).toBe(
+          "1 press not made: “Card e” moved, but the board could not be read again.",
+        ),
+      );
+      expect(document.body.textContent).not.toContain("did not move");
+      expect(document.body.textContent).not.toContain("Card not moved");
       expect(calls("hylla_card_move")).toHaveLength(1);
     });
   });

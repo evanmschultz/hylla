@@ -193,6 +193,55 @@ export interface KeyColumn {
 }
 
 /**
+ * The columns with card `id` taken out of its place and put at `landing`;
+ * unchanged when the card is on none of them.
+ */
+export function landIn(
+  columns: readonly KeyColumn[],
+  id: string,
+  landing: Landing,
+): KeyColumn[] {
+  const card = columns.flatMap((c) => c.cards).find((c) => c.id === id);
+  if (card === undefined) return [...columns];
+  return columns.map((c) => {
+    const rest = c.cards.filter((k) => k.id !== id);
+    if (c.name !== landing.column) return { ...c, cards: rest };
+    const at =
+      landing.before === null
+        ? -1
+        : rest.findIndex((k) => k.id === landing.before);
+    rest.splice(at === -1 ? rest.length : at, 0, card);
+    return { ...c, cards: rest };
+  });
+}
+
+/**
+ * Where a run of key presses leaves card `id`, each press worked out from
+ * where the one before it left the card; `null` when no press led anywhere.
+ * A press that leads nowhere from where the card then is moves nothing and
+ * the next press goes on from there.
+ */
+export function keysPlace(
+  columns: readonly KeyColumn[],
+  id: string,
+  keys: readonly MoveKey[],
+): Landing | null {
+  let now: readonly KeyColumn[] = columns;
+  let moved = false;
+  for (const key of keys) {
+    const landing = keyPlace(now, id, key);
+    if (landing === null) continue;
+    now = landIn(now, id, landing);
+    moved = true;
+  }
+  if (!moved) return null;
+  const column = now.find((c) => c.cards.some((k) => k.id === id));
+  if (column === undefined) return null;
+  const at = column.cards.findIndex((k) => k.id === id);
+  return { column: column.name, before: column.cards[at + 1]?.id ?? null };
+}
+
+/**
  * Where a key press moves card `id`: up or down one place in its column, or
  * to the top of the column beside it, under that column's pinned cards. A
  * pinned card only changes column. `null` where the key leads nowhere.

@@ -7,6 +7,10 @@ import { COUNT_BUBBLE } from "@/components/ui/count-bubble";
 import { tabsTriggerClasses } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { NEW_DOT } from "@/components/ui/new-dot";
+import {
+  ARCHIVED_EMPTY_TEXT,
+  ARCHIVED_LANE_FILL,
+} from "@/features/kanban/archivedLane";
 import { afterAll, describe, expect, it } from "vitest";
 import { newDotFill, readableAccent } from "../readableAccent";
 import type { ThemeColors } from "../types";
@@ -24,6 +28,15 @@ const DOT_TABLE: {
   primary: string;
   card: string;
   fill: string;
+  r: number;
+}[] = [];
+
+/** Every empty-Archived-lane pair measured, written where HYLLA_ARCHIVED_TABLE names. */
+const ARCHIVED_TABLE: {
+  id: string;
+  surface: string;
+  words: string;
+  lane: string;
   r: number;
 }[] = [];
 
@@ -309,6 +322,58 @@ describe("shipped theme contrast", () => {
     colors,
   }) => {
     expect(uncheckedEdge(colors, mode)).toEqual([]);
+  });
+
+  /**
+   * What the empty Archived lane says, in its own text colour over the lane's
+   * see-through fill, drawn over the surfaces a board sits on: the page (the
+   * phone, a view beside the tabs) and the sidebar. Read off the class
+   * strings the lane renders. Small text, so the AA body floor.
+   */
+  function archivedNote(id: string, colors: ThemeColors, mode: Mode): string[] {
+    const on = new Set(modeVariants(mode));
+    const { bg } = resolveColours(ARCHIVED_LANE_FILL.split(/\s+/), on, colors);
+    const { text } = resolveColours(
+      ARCHIVED_EMPTY_TEXT.split(/\s+/),
+      on,
+      colors,
+    );
+    if (bg === undefined || text === undefined) return ["no fill or no text"];
+    return (["background", "sidebar"] as const).flatMap((s) => {
+      const surface = colors[s];
+      if (!surface) return [];
+      const lane = paint(bg, colors, surface);
+      const words = paint(text, colors, lane);
+      const r = contrast(words, lane);
+      ARCHIVED_TABLE.push({ id, surface: s, words, lane, r });
+      return r < AA_BODY ? [`${s}: ${words} on ${lane} ${r.toFixed(2)}:1`] : [];
+    });
+  }
+
+  it.each([
+    [":root", "light"],
+    [".dark", "dark"],
+  ] as const)("stylesheet default %s: the empty Archived lane's words clear AA", (selector, mode) => {
+    const block = GLOBALS.split(`\n${selector} {`)[1]?.split("\n}")[0] ?? "";
+    const token = (name: string) =>
+      new RegExp(`--${name}:\\s*([^;]+);`).exec(block)?.[1] ?? "";
+    const kebab = (k: string) =>
+      k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+    const colors = Object.fromEntries(
+      ["background", "sidebar", "muted", "mutedForeground"].map((k) => [
+        k,
+        oklchHex(token(kebab(k))),
+      ]),
+    ) as unknown as ThemeColors;
+    expect(archivedNote(`stylesheet ${mode}`, colors, mode)).toEqual([]);
+  });
+
+  it.each(cases)("$id: the empty Archived lane's words clear AA", ({
+    id,
+    mode,
+    colors,
+  }) => {
+    expect(archivedNote(id, colors, mode)).toEqual([]);
   });
 
   it("covers every shipped theme that declares colours", () => {
@@ -619,6 +684,9 @@ describe("shipped theme contrast", () => {
   afterAll(() => {
     const out = process.env.HYLLA_DOT_TABLE;
     if (out) writeFileSync(out, JSON.stringify(DOT_TABLE, null, 1));
+    const archived = process.env.HYLLA_ARCHIVED_TABLE;
+    if (archived)
+      writeFileSync(archived, JSON.stringify(ARCHIVED_TABLE, null, 1));
   });
 
   it("names only variants that exist in the debt list", () => {

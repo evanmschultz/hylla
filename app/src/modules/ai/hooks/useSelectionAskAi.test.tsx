@@ -53,11 +53,12 @@ describe("selecting text with the chat hidden", () => {
   // Control: the same drive DOES reach the popup when the chat is on, so the
   // silence above is the gate, not a selection the test failed to make.
   it("the same selection opens the popup on a build with the chat on", async () => {
+    // Declared as a build declares it, then loaded fresh so the switch is read.
+    vi.stubEnv("VITE_HYLLA_AI_CHAT", "on");
     vi.resetModules();
-    vi.doMock("../lib/availability", () => ({ AI_CHAT_ON_THIS_BUILD: true }));
     const { useSelectionAskAi: onBuild } = await import("./useSelectionAskAi");
+    vi.unstubAllEnvs();
     const { capture, popup } = selectInEditor(onBuild);
-    vi.doUnmock("../lib/availability");
     expect(capture).toHaveBeenCalledTimes(1);
     expect(popup).toEqual({ x: 5, y: 5 });
   });

@@ -5,6 +5,8 @@ import {
   edgeScroll,
   ghostBox,
   keyPlace,
+  keysPlace,
+  landIn,
   orderPosition,
   visibleColumns,
 } from "./cardDrag";
@@ -229,5 +231,68 @@ describe("keyPlace", () => {
       column: "later",
       before: null,
     });
+  });
+});
+
+describe("keysPlace", () => {
+  const columns = [
+    {
+      name: "now",
+      cards: [
+        { id: "a", pinned: true },
+        { id: "b", pinned: false },
+        { id: "c", pinned: false },
+        { id: "d", pinned: false },
+      ],
+    },
+    { name: "later", cards: [{ id: "z", pinned: false }] },
+  ];
+
+  it("takes each press from where the one before left the card", () => {
+    expect(keysPlace(columns, "d", ["ArrowUp", "ArrowUp"])).toEqual({
+      column: "now",
+      before: "b",
+    });
+    expect(
+      keysPlace(columns, "d", ["ArrowUp", "ArrowRight", "ArrowLeft"]),
+    ).toEqual({ column: "now", before: "b" });
+  });
+
+  it("goes on past a press that leads nowhere", () => {
+    // Up three times stops under the pinned card; down then counts from there.
+    expect(
+      keysPlace(columns, "d", ["ArrowUp", "ArrowUp", "ArrowUp", "ArrowDown"]),
+    ).toEqual({ column: "now", before: "c" });
+  });
+
+  it("names the place the card ends in, even where it started", () => {
+    expect(keysPlace(columns, "c", ["ArrowUp", "ArrowDown"])).toEqual({
+      column: "now",
+      before: "d",
+    });
+  });
+
+  it("is null when no press led anywhere", () => {
+    expect(keysPlace(columns, "b", ["ArrowUp", "ArrowLeft"])).toBeNull();
+    expect(keysPlace(columns, "missing", ["ArrowUp"])).toBeNull();
+  });
+});
+
+describe("landIn", () => {
+  it("takes the card out of its place and puts it at the landing", () => {
+    const columns = [
+      { name: "now", cards: [{ id: "b", pinned: false }] },
+      { name: "later", cards: [{ id: "z", pinned: false }] },
+    ];
+    expect(landIn(columns, "b", { column: "later", before: "z" })).toEqual([
+      { name: "now", cards: [] },
+      {
+        name: "later",
+        cards: [
+          { id: "b", pinned: false },
+          { id: "z", pinned: false },
+        ],
+      },
+    ]);
   });
 });
