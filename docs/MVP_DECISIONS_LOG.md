@@ -19345,6 +19345,18 @@ If d2 is that, then it is definitely mvp".
    approves, nothing changes, and a denial returns the full context, his reason included, to the
    asking agent (DL-574 item 6, now for every setting, not only columns).
 3. **The per-model thresholds panel in the desktop app is MVP.**
+4. **Lagom decides which agents get the settings tools at all**, and those that do are limited to
+   their own projects and the like. In his words: "lagom controls what agents get what mcp tools,
+   so the vast majority of agents will not get the tools to update settings, and even those that
+   can will be limited to their projects". Reaching a setting through MCP never means every agent
+   can.
+5. **`hylla_link_corpus` reads settings rows, not TOML text** (card e3824936 D1, answer A). Its
+   `models_toml` and `thresholds_toml` arguments are removed; the models, providers and per-model
+   thresholds the user declared are what it uses, so a declared `reasoning_effort` reaches the
+   judge. The tool and its direct-API judge route stay (DL-478). This closes the contract question
+   DEFERRED leaves to him for this tool.
 
 Broken if: a setting exists that the app cannot show and change; a setting MCP cannot reach; an
-MCP setting change takes effect before the user approves it.
+MCP setting change takes effect before the user approves it; an agent lagom did not grant the
+settings tools can change a setting; `hylla_link_corpus` accepts model or threshold text from its
+caller.
