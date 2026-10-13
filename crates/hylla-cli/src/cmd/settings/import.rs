@@ -58,7 +58,8 @@ What it does:
   3. Renames the file to desktop-settings.toml.imported. It is never deleted.
   4. Deletes the phone link file and its .sha256 record, if the file is still
      what Hylla last wrote. A phone link file that changed since Hylla wrote
-     it is kept, and named.
+     it is kept, and named. A .sha256 record with no file is deleted, and
+     named.
 
 Run it again and it says the file was already imported.";
 
@@ -161,7 +162,7 @@ impl std::fmt::Display for ImportRefused {
                  \n     It was kept, so it may not hold the values in {toml}:",
                 why.sentence()
             ),
-            None => "Check the phone link they make:".to_owned(),
+            None => "Check the phone link this file would make:".to_owned(),
         };
         write!(
             f,
@@ -319,6 +320,8 @@ pub(super) async fn run(env: &common::HostEnv, file: &Utf8Path) -> anyhow::Resul
         already_in_phone_link: phone_link.already,
         old_default_not_carried: phone_link.old_default,
         removed_phone_link_file: (left == Left::Removed).then(|| proposal.to_string()),
+        removed_record_of_no_file: (left == Left::RecordOfNoFile)
+            .then(|| record_path(&proposal).to_string()),
         kept_phone_link_file: matches!(left, Left::Kept(_)).then(|| proposal.to_string()),
         kept_phone_link_file_because: match left {
             Left::Kept(why) => Some(why),
@@ -406,8 +409,10 @@ fn write_proposal(path: &Utf8Path, text: &str) -> anyhow::Result<Proposal> {
 /// What became of the phone link file once an import went through.
 #[derive(Debug, PartialEq, Eq)]
 enum Left {
-    /// There was none.
+    /// There was none, and no record.
     Absent,
+    /// There was none, but its record was there, and was deleted.
+    RecordOfNoFile,
     /// It held what Hylla last wrote, and was deleted with its record.
     Removed,
     /// It was not what Hylla last wrote, so it was kept.
@@ -430,13 +435,12 @@ fn remove_proposal(path: &Utf8Path) -> anyhow::Result<Left> {
     };
     let record = record_path(path);
     match std::fs::remove_file(&record) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(anyhow::Error::new(e).context(format!("delete {record}. {then}")));
-        }
+        // A record with no file beside it is said, never deleted unseen.
+        Ok(()) if left == Left::Absent => Ok(Left::RecordOfNoFile),
+        Ok(()) => Ok(left),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(left),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("delete {record}. {then}"))),
     }
-    Ok(left)
 }
 
 /// What comparing the file's `[remote_terminal]` keys with `phone_link` found.
@@ -691,10 +695,14 @@ fn commands_count(n: usize) -> String {
     }
 }
 
-/// What a command list lets the phone do, completing "phone_link allows …":
-/// counted beyond [`VIEW_AND_TYPE`], since naming one of those adds nothing.
+/// What a command list lets the phone do, in the fewest words, for a line
+/// that must stay short: counted beyond [`VIEW_AND_TYPE`], since naming one
+/// of those adds nothing.
 pub(super) fn commands_allowed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    commands_count(beyond_view_and_type(names).len())
+    match beyond_view_and_type(names).len() {
+        0 => "view and type only".to_owned(),
+        n => format!("{n} beyond view and type"),
+    }
 }
 
 /// Every field of `a` and `b` alike, as [`same`] reads them.
@@ -891,7 +899,11 @@ mod tests {
         );
         assert_eq!(
             commands_allowed(long.iter().map(String::as_str)),
-            "40 commands beyond view and type"
+            "40 beyond view and type"
+        );
+        assert_eq!(
+            commands_allowed(VIEW_AND_TYPE.iter().copied()),
+            "view and type only"
         );
     }
 

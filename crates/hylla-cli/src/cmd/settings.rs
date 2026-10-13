@@ -86,14 +86,19 @@ pub enum SettingsAction {
     /// Lists every row Hylla ships a default for that holds something else:
     /// your edit, then the new default.
     Review,
-    /// Moves every value an old `desktop-settings.toml` holds into
-    /// settings.db, then renames the file to `<file>.imported`. Checks every
-    /// value first: one that fits no setting refuses the whole import, and
-    /// nothing is written.
-    #[command(after_long_help = import::HELP)]
+    /// Moves an old desktop-settings.toml into settings.db, once.
+    // Spelled out, not taken from the doc comment: clap joins a paragraph
+    // into one line, and every line of this help stays within 80 characters.
+    #[command(
+        about = "Moves an old desktop-settings.toml into settings.db, once",
+        long_about = "\
+Moves every value in an old desktop-settings.toml into settings.db, then
+renames the file to desktop-settings.toml.imported.
+Every value is checked first. If one fits no setting, nothing is written.",
+        after_long_help = import::HELP
+    )]
     ImportToml {
-        /// The old settings file. It must be the one inside the data folder
-        /// this command writes to.
+        /// The old desktop-settings.toml, in the data folder this changes.
         file: camino::Utf8PathBuf,
     },
 }
@@ -174,6 +179,10 @@ pub enum SettingsReport {
         /// that nothing will read it.
         #[serde(skip_serializing_if = "Option::is_none")]
         removed_phone_link_file: Option<String>,
+        /// A `.sha256` record with no phone link file beside it, deleted
+        /// now that nothing will read it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        removed_record_of_no_file: Option<String>,
         /// A phone link file beside the old one that is not what Hylla last
         /// wrote, kept because it may hold a change made since.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -273,6 +282,7 @@ impl SettingsReport {
                 already_in_phone_link,
                 old_default_not_carried,
                 removed_phone_link_file,
+                removed_record_of_no_file,
                 kept_phone_link_file,
                 kept_phone_link_file_because,
             } => {
@@ -325,6 +335,13 @@ impl SettingsReport {
                     out.push_str(&format!(
                         "\nDeleted the phone link file Hylla wrote, and its record:\n  {removed}"
                     ));
+                }
+                if let Some(record) = removed_record_of_no_file {
+                    // By name only: it sits beside the old file named above.
+                    let name = camino::Utf8Path::new(record)
+                        .file_name()
+                        .unwrap_or(record.as_str());
+                    out.push_str(&format!("\nDeleted {name}: its file is gone."));
                 }
                 if let Some(kept) = kept_phone_link_file {
                     let why = kept_phone_link_file_because
@@ -1166,6 +1183,9 @@ async fn set_phone_link(db: &SettingsDb, value: &str) -> anyhow::Result<(Json, V
 /// Tuning fields a success line names one by one; more are counted.
 const TUNING_NAMED: usize = 3;
 
+/// Characters a success line may take: 80, less the two it is indented by.
+const SET_LINE_ROOM: usize = 78;
+
 /// One plain line per group of `after`'s fields that differs from `before`:
 /// on/off and address, commands, then tuning. Never the whole row.
 fn phone_link_changes(
@@ -1179,16 +1199,24 @@ fn phone_link_changes(
     };
     let commands =
         |link: &PhoneLink| import::commands_allowed(link.commands.iter().map(String::as_str));
-    let was = |now: String, then: Option<String>| match then {
-        Some(then) => format!("{now} (was {then})"),
-        None => now,
+    // A line too long for the room drops what it was, never what it is now.
+    let was = |head: &str, now: String, then: Option<String>, sep: &str| {
+        let line = format!("{head}: {now}");
+        match then {
+            Some(then) => {
+                let full = format!("{line} (was{sep} {then})");
+                if full.chars().count() <= SET_LINE_ROOM {
+                    full
+                } else {
+                    line
+                }
+            }
+            None => line,
+        }
     };
     let mut lines = Vec::new();
     if before.is_none_or(|b| (b.enabled, &b.listen) != (after.enabled, &after.listen)) {
-        lines.push(format!(
-            "phone link: {}",
-            was(state(after), before.map(state))
-        ));
+        lines.push(was("phone link", state(after), before.map(state), ""));
     }
     // What the phone may run: one of those it always may is no change.
     let names = |link: &PhoneLink| {
@@ -1199,10 +1227,7 @@ fn phone_link_changes(
             .collect::<BTreeSet<_>>()
     };
     if before.is_none_or(|b| names(b) != names(after)) {
-        lines.push(format!(
-            "commands: {}",
-            was(commands(after), before.map(commands))
-        ));
+        lines.push(was("commands", commands(after), before.map(commands), ":"));
     }
     let after_tuning = serde_json::to_value(&after.tuning)?;
     let before_tuning = before
@@ -1216,11 +1241,12 @@ fn phone_link_changes(
                 .filter(|(name, value)| then.get(*name) != Some(*value))
                 .map(|(name, value)| (name, value, then.get(name)))
                 .collect();
+            let counted = format!(
+                "tuning: {} values changed (see them: hylla settings get {PHONE_LINK_KEY})",
+                differ.len()
+            );
             if differ.len() > TUNING_NAMED {
-                lines.push(format!(
-                    "tuning: {} values changed (see them: hylla settings get {PHONE_LINK_KEY})",
-                    differ.len()
-                ));
+                lines.push(counted);
             } else if !differ.is_empty() {
                 let each: Vec<String> = differ
                     .into_iter()
@@ -1229,7 +1255,12 @@ fn phone_link_changes(
                         _ => name.clone(),
                     })
                     .collect();
-                lines.push(format!("tuning: {}", each.join(", ")));
+                let named = format!("tuning: {}", each.join(", "));
+                lines.push(if named.chars().count() <= SET_LINE_ROOM {
+                    named
+                } else {
+                    counted
+                });
             }
         }
         _ => bail!("the `{PHONE_LINK_KEY}` tuning is not an object"),
@@ -1375,12 +1406,12 @@ mod tests {
             format!(
                 "saved phone_link:\n  \
                  phone link: on, listening on 100.64.0.1:4960 (was off)\n  \
-                 commands: 2 commands beyond view and type (was {})\n  \
+                 commands: 2 beyond view and type (was: {})\n  \
                  tuning: typing_hold_ms {} to 500",
                 if shipped.commands.is_empty() {
-                    "only the view and type commands".to_owned()
+                    "view and type only".to_owned()
                 } else {
-                    format!("{} commands beyond view and type", shipped.commands.len())
+                    format!("{} beyond view and type", shipped.commands.len())
                 },
                 shipped.tuning.typing_hold_ms
             )
@@ -1389,7 +1420,7 @@ mod tests {
         only_always.commands = VIEW_AND_TYPE.iter().map(|n| (*n).to_owned()).collect();
         assert_eq!(
             phone_link_changes(Some(&after), &only_always).expect("compare"),
-            ["commands: only the view and type commands (was 2 commands beyond view and type)"]
+            ["commands: view and type only (was: 2 beyond view and type)"]
         );
         assert_eq!(
             phone_link_changes(Some(&shipped), &only_always)
@@ -1417,8 +1448,44 @@ mod tests {
         assert_eq!(none.len(), 3, "{none:?}");
         assert!(
             none.iter()
-                .all(|line| !line.contains('{') && line.len() < 80)
+                .all(|line| !line.contains('{') && line.chars().count() <= SET_LINE_ROOM)
         );
+    }
+
+    /// Every success line, as printed with its indent, fits in 80
+    /// characters, whatever the values: a long address drops what it was, and
+    /// tuning too long to name is counted.
+    #[test]
+    fn a_saved_phone_link_line_never_passes_80_characters() {
+        let shipped = hylla_settings::shipped_phone_link().expect("the seed parses");
+        let mut before = shipped.clone();
+        before.enabled = true;
+        before.listen = Some("[fd7a:115c:a1e0:ab12:4843:cd96:6258:b240]:4960".into());
+        let mut after = before.clone();
+        after.listen = Some("[fd7a:115c:a1e0:ab12:4843:cd96:6258:b241]:4961".into());
+        after.commands = (0..300).map(|n| format!("command_{n}")).collect();
+        after.tuning.typing_hold_ms += 100_000;
+        after.tuning.osc_max_bytes += 100_000_000;
+        after.tuning.reply_hold_max += 100_000;
+        let text = SettingsReport::SetPhoneLink {
+            key: PHONE_LINK_KEY.into(),
+            stored: json!({}),
+            changed: phone_link_changes(Some(&before), &after).expect("compare"),
+        }
+        .human();
+        assert_eq!(text.lines().count(), 4, "{text}");
+        for line in text.lines() {
+            assert!(line.chars().count() <= 80, "{line:?} in:\n{text}");
+        }
+        assert!(
+            text.contains("\n  phone link: on, listening on [fd7a:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n  commands: 300 beyond view and type (was: view and type only)"),
+            "{text}"
+        );
+        assert!(text.contains("\n  tuning: 3 values changed"), "{text}");
     }
 
     /// An import's first line never contradicts the lists below it: one that
@@ -1433,6 +1500,7 @@ mod tests {
                 already_in_phone_link: already.iter().map(|k| (*k).to_owned()).collect(),
                 old_default_not_carried: old.iter().map(|k| (*k).to_owned()).collect(),
                 removed_phone_link_file: None,
+                removed_record_of_no_file: None,
                 kept_phone_link_file: None,
                 kept_phone_link_file_because: None,
             }
@@ -1488,7 +1556,7 @@ mod tests {
         link.commands = serde_json::from_value(last).expect("names");
         let lines = phone_link_changes(None, &link).expect("compare");
         assert!(
-            lines.contains(&"commands: 109 commands beyond view and type".to_owned()),
+            lines.contains(&"commands: 109 beyond view and type".to_owned()),
             "{lines:?}"
         );
     }

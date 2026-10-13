@@ -540,7 +540,7 @@ async fn keep_the_files_link(root: &Root, failure: &Value, kept: &Value) -> Stri
 }
 
 /// `set phone_link` says what changed in a few short lines, one per group of
-/// fields, never the whole row.
+/// fields, never the whole row, each within [`LINE_MAX`].
 fn short_set_success(printed: &str) {
     let lines: Vec<&str> = printed.lines().collect();
     assert!(
@@ -552,7 +552,7 @@ fn short_set_success(printed: &str) {
     assert!((1..=4).contains(&lines.len()), "{printed}");
     for line in &lines {
         assert!(
-            line.chars().count() <= 100 && !line.contains('{') && !line.contains("null"),
+            line.chars().count() <= LINE_MAX && !line.contains('{') && !line.contains("null"),
             "{printed}"
         );
     }
@@ -709,10 +709,7 @@ async fn a_hand_changed_old_template_refuses_in_short_lines_with_a_json_file() {
     let set = keep_the_files_link(&root, &failure, &kept).await;
     // 115 names, 7 of them ones the phone may always run.
     assert!(
-        set.contains(
-            "\n  commands: 108 commands beyond view and type \
-             (was only the view and type commands)\n"
-        ),
+        set.contains("\n  commands: 108 beyond view and type (was: view and type only)\n"),
         "{set}"
     );
 }
@@ -1387,7 +1384,118 @@ async fn a_refused_run_keeps_a_phone_link_file_that_changed_since_hylla_wrote_it
     );
 }
 
-/// `--help` names both apps' folders, so the right one is changed.
+/// A refused run rewrites the phone link file Hylla wrote when the old file
+/// changes: refused at 401, the old file then says 402, and the next refused
+/// run writes 402 and a record of it, and says nothing changed or was kept.
+/// What Hylla wrote is judged by its record, never by what it would write now.
+#[tokio::test]
+async fn a_refused_run_rewrites_hyllas_phone_link_file_when_the_old_file_changes() {
+    let root = Root::new();
+    app_settings_db(&root, None).await;
+    std::fs::write(root.file(), "[remote_terminal]\ntyping_hold_ms = 401\n").expect("write");
+    let first = json_of(&root.import(&root.file()));
+    assert!(
+        first["error"].get("phone_link_file_kept").is_none(),
+        "{first}"
+    );
+    let mut link = shipped_link();
+    link["tuning"]["typing_hold_ms"] = json!(401);
+    let at_401 = std::fs::read_to_string(root.proposal()).expect("written");
+    assert_eq!(serde_json::from_str::<Value>(&at_401).expect("json"), link);
+
+    std::fs::write(root.file(), "[remote_terminal]\ntyping_hold_ms = 402\n").expect("write");
+    let out = hylla(&root.data)
+        .args(["settings", "import-toml"])
+        .arg(root.file())
+        .output()
+        .expect("run");
+    assert!(!out.status.success(), "{}", said(&out));
+    let printed = String::from_utf8_lossy(&out.stderr).into_owned();
+    eprintln!("--- as printed ---\n{printed}--- end ---");
+    assert_short_lines(&root, &printed);
+    assert!(
+        printed.contains("1. Check the phone link this file would make:"),
+        "{printed}"
+    );
+    for never in ["changed", "kept", "Kept"] {
+        assert!(!printed.contains(never), "{never:?} in:\n{printed}");
+    }
+    link["tuning"]["typing_hold_ms"] = json!(402);
+    let at_402 = std::fs::read_to_string(root.proposal()).expect("rewritten");
+    assert_eq!(serde_json::from_str::<Value>(&at_402).expect("json"), link);
+    assert_eq!(
+        std::fs::read_to_string(record_of(&root.proposal())).expect("record"),
+        sha256_line(&at_402),
+        "the record is not of the bytes now there"
+    );
+    let failure = json_of(&root.import(&root.file()));
+    assert!(
+        failure["error"].get("phone_link_file_kept").is_none(),
+        "{failure}"
+    );
+    keep_the_files_link(&root, &failure, &link).await;
+}
+
+/// A `.sha256` record with no phone link file beside it records nothing: a
+/// refused run writes a fresh file and a record of it, and a successful import
+/// deletes such a record and says so in one line.
+#[tokio::test]
+async fn a_record_with_no_phone_link_file_is_replaced_or_deleted_and_said() {
+    let orphan = sha256_line("{\"gone\": true}\n");
+
+    let root = Root::new();
+    app_settings_db(&root, None).await;
+    std::fs::write(root.file(), "[remote_terminal]\ntyping_hold_ms = 401\n").expect("write");
+    std::fs::write(record_of(&root.proposal()), &orphan).expect("record");
+    let failure = json_of(&root.import(&root.file()));
+    assert!(
+        failure["error"].get("phone_link_file_kept").is_none(),
+        "{failure}"
+    );
+    let written = std::fs::read_to_string(root.proposal()).expect("a fresh file");
+    assert_eq!(
+        std::fs::read_to_string(record_of(&root.proposal())).expect("record"),
+        sha256_line(&written)
+    );
+
+    let root = Root::new();
+    app_settings_db(&root, None).await;
+    std::fs::write(root.file(), "[explorer]\nprotected_paths = [\"~/K\"]\n").expect("write");
+    std::fs::write(record_of(&root.proposal()), &orphan).expect("record");
+    let out = hylla(&root.data)
+        .args(["settings", "import-toml"])
+        .arg(root.file())
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "{}", said(&out));
+    let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+    eprintln!("--- as printed ---\n{printed}--- end ---");
+    assert_short_lines(&root, &printed);
+    assert!(!record_of(&root.proposal()).exists(), "the record was left");
+    assert!(!root.proposal().exists());
+    assert!(
+        printed.contains("\nDeleted desktop-settings.phone_link.json.sha256: its file is gone.\n")
+            || printed
+                .ends_with("\nDeleted desktop-settings.phone_link.json.sha256: its file is gone."),
+        "{printed}"
+    );
+    assert!(!printed.contains("Kept"), "{printed}");
+
+    let root = Root::new();
+    app_settings_db(&root, None).await;
+    std::fs::write(root.file(), "[explorer]\nprotected_paths = [\"~/K\"]\n").expect("write");
+    std::fs::write(record_of(&root.proposal()), &orphan).expect("record");
+    let report = json_of(&root.import(&root.file()));
+    assert_eq!(
+        report["removed_record_of_no_file"],
+        json!(record_of(&root.proposal()).to_str().expect("utf8")),
+        "{report}"
+    );
+    assert!(report.get("removed_phone_link_file").is_none(), "{report}");
+}
+
+/// `--help` names both apps' folders, so the right one is changed, and the
+/// whole of it, the clap part included, is short lines of plain words.
 #[test]
 fn help_names_the_command_for_hylla_and_for_hylla_dev() {
     let root = Root::new();
@@ -1408,9 +1516,13 @@ fn help_names_the_command_for_hylla_and_for_hylla_dev() {
             "{want:?} missing from:\n{text}"
         );
     }
-    let ours = text
-        .split_once("Which app this changes:")
-        .expect("the import's own help")
-        .1;
-    assert_short_lines(&root, ours);
+    assert!(
+        text.contains("Which app this changes:") && text.contains("Usage: "),
+        "not the whole help:\n{text}"
+    );
+    assert_short_lines(&root, &text);
+    // No rustdoc link or code span leaks in from a doc comment.
+    for never in ["`", "module doc", "](", "[Self"] {
+        assert!(!text.contains(never), "{never:?} in:\n{text}");
+    }
 }

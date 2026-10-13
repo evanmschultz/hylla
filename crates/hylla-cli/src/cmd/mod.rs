@@ -46,8 +46,9 @@ use crate::report::Report;
     about = "Hylla: a deterministic graph-context provider"
 )]
 pub struct Cli {
-    /// Emit machine-readable JSON on stdout instead of a human-readable
-    /// summary line. Has no effect on `serve` (see [`serve`]'s module doc).
+    /// Prints JSON on stdout instead of a short summary. Not for hylla serve.
+    // The doc line is the help every command prints, so it stays plain and
+    // short; `serve` speaks MCP on stdout and has no summary to replace.
     #[arg(long, global = true)]
     pub json: bool,
     /// Kept only so a script still passing a settings file is refused by name
