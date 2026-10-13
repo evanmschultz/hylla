@@ -143,10 +143,24 @@ pub struct Served {
 /// concurrently, so a call that must see another's write goes in its own
 /// session.
 pub fn serve(data_dir: &Path, key: Option<&str>, calls: &[(&str, Value)]) -> Served {
+    serve_with_env(data_dir, key, &[], calls)
+}
+
+/// [`serve`] with `env` added to the child's environment, the way an operator
+/// declares a setting by variable.
+pub fn serve_with_env(
+    data_dir: &Path,
+    key: Option<&str>,
+    env: &[(&str, &str)],
+    calls: &[(&str, Value)],
+) -> Served {
     let mut command = settings_rows::hylla(data_dir);
     command.arg("serve").env_remove(KEY_VAR);
     if let Some(key) = key {
         command.env(KEY_VAR, key);
+    }
+    for (name, value) in env {
+        command.env(name, value);
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -198,6 +212,21 @@ pub fn serve(data_dir: &Path, key: Option<&str>, calls: &[(&str, Value)]) -> Ser
         stdout,
         stderr,
     }
+}
+
+/// Writes `value` into settings.db under `key` as it stands, past every
+/// settings surface's validation: how a row an older build wrote, or a hand
+/// edit, reaches a serve. The file must exist; [`serve`] with no calls makes it.
+pub fn put_raw_row(data_dir: &Path, key: &str, value: &str) {
+    let path = data_dir.join("settings.db");
+    assert!(path.is_file(), "settings.db exists before a raw row is put");
+    let conn = rusqlite::Connection::open(&path).expect("open settings.db");
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '2026-10-12T00:00:00Z')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )
+    .expect("put the raw row");
 }
 
 /// One call on its own session; returns the response and the session.

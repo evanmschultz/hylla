@@ -9,12 +9,14 @@
 //! Typed errors, never `anyhow`: every caller decides where a failure surfaces,
 //! and a server that cannot embed still serves everything else.
 
+use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
 use hylla_config::{
-    Cascade, ConfigError, ModelEntry, Provenance, Resolved, resolve_max_batch_tokens,
-    resolve_provider_model, resolve_secret_from_env, resolve_split_max_chars,
+    Cascade, ConfigError, EnvVarName, ModelEntry, Provenance, Resolved, ResolvedProviderModel,
+    resolve_max_batch_tokens, resolve_provider_model, resolve_secret_from_env,
+    resolve_split_max_chars,
 };
 use hylla_llm::{
     BatchLimits, BoundedEmbedder, DeclaredWidth, GuardConfig, LlmError, OpenAiCompat, TokenCounter,
@@ -41,6 +43,23 @@ pub enum ContentRuntimeError {
     /// an `Ok(None)` silent downgrade; DL-161 makes it a reject.
     #[error("corpus was opened vector-less; declare models.embed_content.embedding_dim")]
     CorpusWidthUnresolved,
+    /// The corpus width is declared but does not resolve, so the corpus was
+    /// opened vector-less. The config authority's own reason names the key.
+    #[error("corpus was opened vector-less: models.embed_content's width does not resolve")]
+    CorpusWidthInvalid {
+        /// The config authority's reason, naming the key at fault.
+        #[source]
+        source: Box<ConfigError>,
+    },
+    /// A settings.db row this route reads could not be read as a declaration,
+    /// so it was left out. Carries the row key and the reader's reason.
+    #[error("settings.db row `{key}` is not a readable declaration: {reason}")]
+    DeclarationRowUnreadable {
+        /// The settings.db row key, e.g. `models.embed_content`.
+        key: String,
+        /// Why the row could not be read.
+        reason: String,
+    },
     /// Model entry present but declares no width — cannot guess one.
     #[error("models.{algo}.embedding_dim is required")]
     MissingEmbeddingDim {
@@ -176,15 +195,64 @@ impl ContentRuntimeError {
     /// fault rather than only the stage that failed.
     #[must_use]
     pub fn explain(&self) -> String {
-        let mut text = self.to_string();
+        // A cause's own Display may span lines (a TOML parse error does); one
+        // line is what this promises.
+        let one_line = |part: String| {
+            part.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut text = one_line(self.to_string());
         let mut cause = std::error::Error::source(self);
         while let Some(inner) = cause {
             text.push_str(": ");
-            text.push_str(&inner.to_string());
+            text.push_str(&one_line(inner.to_string()));
             cause = inner.source();
         }
         text
     }
+
+    /// This error, or the settings.db row that caused it: a key missing only
+    /// because its row in `unreadable` (row key → reason) was left out names
+    /// that row, so the operator is sent to the row to fix rather than told to
+    /// declare a key that is declared.
+    #[must_use]
+    pub fn naming_unreadable(self, unreadable: &BTreeMap<String, String>) -> Self {
+        let row_of = |algo: &str| unreadable.get_key_value(&format!("models.{algo}"));
+        let row = match &self {
+            Self::CorpusWidthUnresolved | Self::MissingFallbackPolicy => row_of(EMBED_CONTENT_ALGO),
+            Self::CorpusWidthInvalid { source } | Self::ProviderRouteUnresolved { source, .. } => {
+                missing_under(source, unreadable)
+            }
+            Self::MissingEmbeddingDim { algo }
+            | Self::MissingTokenizer { algo }
+            | Self::MissingMaxInputTokens { algo } => row_of(algo),
+            _ => None,
+        };
+        match row {
+            Some((key, reason)) => Self::DeclarationRowUnreadable {
+                key: key.clone(),
+                reason: reason.clone(),
+            },
+            None => self,
+        }
+    }
+}
+
+/// The row in `unreadable` a missing key lies under, if any.
+fn missing_under<'a>(
+    source: &ConfigError,
+    unreadable: &'a BTreeMap<String, String>,
+) -> Option<(&'a String, &'a String)> {
+    let ConfigError::MissingKey(key) = source else {
+        return None;
+    };
+    unreadable.iter().find(|(row, _)| {
+        key.strip_prefix(row.as_str())
+            .is_some_and(|rest| rest.starts_with('.'))
+    })
 }
 
 /// Every keypath that may supply one aggregate batch bound. Both are named
@@ -360,6 +428,38 @@ pub struct DeclaredEmbedder {
     pub entry: ModelEntry,
 }
 
+/// `models.<algo>` and the provider it names, as declared. The one place an
+/// embedding route is resolved; [`resolve_declared_embedder`] and
+/// [`declared_key_variable`] both start here.
+fn declared_route(
+    cascade: &Cascade,
+    algo: &str,
+) -> Result<ResolvedProviderModel, ContentRuntimeError> {
+    resolve_provider_model(cascade, algo).map_err(|source| {
+        ContentRuntimeError::ProviderRouteUnresolved {
+            algo: algo.to_owned(),
+            source: Box::new(source),
+        }
+    })
+}
+
+/// The key variable `models.<algo>`'s provider names, if it names one, read
+/// off the declared route alone: no value is read and no client is built, so
+/// a host handing the variable on to a server it starts learns its NAME
+/// through the same route the server embeds by.
+///
+/// # Errors
+/// [`ContentRuntimeError::ProviderRouteUnresolved`] naming the key at fault.
+pub fn declared_key_variable(
+    cascade: &Cascade,
+    algo: &str,
+) -> Result<Option<EnvVarName>, ContentRuntimeError> {
+    Ok(declared_route(cascade, algo)?
+        .provider
+        .key_env_var
+        .map(|name| name.value))
+}
+
 /// THE embedding route: `models.<algo>` → its provider → one timeout-bounded
 /// OpenAI-compatible client, plus the input guard the same entry declares.
 ///
@@ -381,12 +481,7 @@ pub fn resolve_declared_embedder(
     cascade: &Cascade,
     algo: &str,
 ) -> Result<DeclaredEmbedder, ContentRuntimeError> {
-    let resolved = resolve_provider_model(cascade, algo).map_err(|source| {
-        ContentRuntimeError::ProviderRouteUnresolved {
-            algo: algo.to_owned(),
-            source: Box::new(source),
-        }
-    })?;
+    let resolved = declared_route(cascade, algo)?;
     let entry = resolved.model;
     let dim = entry
         .require_embedding_dim(algo)
@@ -1286,5 +1381,97 @@ connect_timeout_ms = 5000
         let text = err.explain();
         assert!(text.starts_with(&err.to_string()), "{text}");
         assert!(text.contains(&cause), "{text}");
+    }
+
+    /// A width that does not parse keeps the key in its one-line explanation,
+    /// though the parser's own message spans lines.
+    #[test]
+    fn a_width_that_does_not_parse_explains_on_one_line_naming_the_key() {
+        let source = hylla_config::models::resolve_optional_embedding_dim(
+            &cascade("[models.embed_content]\nmodel = \"ollama/x\"\nembedding_dim = \"wide\"\n"),
+            EMBED_CONTENT_ALGO,
+        )
+        .expect_err("a width that is not a number");
+        let err = ContentRuntimeError::CorpusWidthInvalid {
+            source: Box::new(source),
+        };
+        let text = err.explain();
+        assert!(!text.contains('\n'), "{text:?}");
+        assert!(
+            text.contains("models.embed_content.embedding_dim"),
+            "{text}"
+        );
+    }
+
+    /// The key variable comes off the declared route with no value read, and
+    /// a keyless provider names none; a route that does not resolve is the
+    /// route's own typed refusal.
+    #[test]
+    fn the_key_variable_comes_off_the_declared_route() {
+        const ABSENT: &str = "CONTENT_RUNTIME_TEST_ABSENT_ROUTE_KEY";
+        assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
+        let keyed = cascade(&format!(
+            "[models.{BOARD}]\nmodel = \"localcompat/embedder\"\n\n[providers.localcompat]\nbase_url = \"http://127.0.0.1:1/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"{ABSENT}\"\ntimeout_ms = 1000\nconnect_timeout_ms = 1000\n"
+        ));
+        assert_eq!(
+            declared_key_variable(&keyed, BOARD)
+                .expect("a declared route")
+                .map(|name| name.as_str().to_owned()),
+            Some(ABSENT.to_owned())
+        );
+        assert_eq!(
+            declared_key_variable(&board_route(""), BOARD).expect("a keyless route"),
+            None
+        );
+        assert!(matches!(
+            declared_key_variable(&cascade(OLLAMA), BOARD),
+            Err(ContentRuntimeError::ProviderRouteUnresolved { .. })
+        ));
+    }
+
+    /// A key missing because its row was left out names the row; a key
+    /// missing under no left-out row, or a row under another model, keeps
+    /// the error as it was.
+    #[test]
+    fn a_key_missing_under_an_unreadable_row_names_the_row() {
+        let unreadable = BTreeMap::from([
+            ("models.embed_board".to_owned(), "not a string".to_owned()),
+            ("providers.localcompat".to_owned(), "bad url".to_owned()),
+        ]);
+        let named = |err: ContentRuntimeError| match err.naming_unreadable(&unreadable) {
+            ContentRuntimeError::DeclarationRowUnreadable { key, .. } => Some(key),
+            _ => None,
+        };
+        let route = |key: &str| ContentRuntimeError::ProviderRouteUnresolved {
+            algo: BOARD.to_owned(),
+            source: Box::new(ConfigError::MissingKey(key.to_owned())),
+        };
+        assert_eq!(
+            named(route("models.embed_board.model")).as_deref(),
+            Some("models.embed_board")
+        );
+        assert_eq!(
+            named(route("providers.localcompat.base_url")).as_deref(),
+            Some("providers.localcompat")
+        );
+        assert_eq!(named(route("models.embed_boarding.model")), None);
+        assert_eq!(named(route("providers.other.base_url")), None);
+        assert_eq!(
+            named(ContentRuntimeError::MissingTokenizer {
+                algo: BOARD.to_owned()
+            })
+            .as_deref(),
+            Some("models.embed_board")
+        );
+        assert_eq!(named(ContentRuntimeError::CorpusWidthUnresolved), None);
+
+        let content = BTreeMap::from([("models.embed_content".to_owned(), "x".to_owned())]);
+        let shown = ContentRuntimeError::CorpusWidthUnresolved.naming_unreadable(&content);
+        assert!(
+            shown
+                .to_string()
+                .contains("settings.db row `models.embed_content`"),
+            "{shown}"
+        );
     }
 }

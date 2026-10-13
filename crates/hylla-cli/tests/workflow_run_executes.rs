@@ -1345,19 +1345,32 @@ fn mcp_capturing_harness(dir: &Path, copy_to: &Path, var: &str, env_to: &Path) -
     path
 }
 
-/// A server's embedding features need its provider's key, and every server a run starts begins
-/// from a cleared environment. The run passes the variable its own embedding declaration names,
-/// by that name, to each one. The agent's MCP config names the key only as `${KEY}`, which Claude
-/// Code expands from the harness's own environment, and the harness process is the one place the
-/// value goes: no byte of it is written into the config. The route declares no variable at all.
-#[tokio::test]
-async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
-    const KEY: &str = "RUN_EXECUTES_EMBED_KEY_6B21";
-    const VALUE: &str = "embed-key-value-6b21";
+/// The key variable the embedding route below names.
+const RUN_EMBED_KEY: &str = "RUN_EXECUTES_EMBED_KEY_6B21";
+
+/// What a key-recording server wrote when the variable was absent from its environment.
+const KEY_ABSENT: &str = "<absent>";
+
+/// One run whose embedding provider names [`RUN_EMBED_KEY`], driven with the variable set to
+/// `value` or absent. The route's upstream is the real `hylla serve` behind a wrapper that
+/// appends the variable's value as the server sees it to a log, one line per server the run
+/// starts. Asserts the agent's MCP config names the variable exactly when the run held it.
+/// Returns the run's report, what the harness process held, and the log's lines.
+async fn run_recording_the_key(value: Option<&str>) -> (serde_json::Value, String, Vec<String>) {
+    const KEY: &str = RUN_EMBED_KEY;
     let sandbox = Sandbox::new();
     let captured = sandbox.dir.path().join("agent-mcp.json");
     let harness_env = sandbox.dir.path().join("harness-key.txt");
     let harness = mcp_capturing_harness(sandbox.dir.path(), &captured, KEY, &harness_env);
+    let seen = sandbox.dir.path().join("server-key.log");
+    let upstream = real_upstream_with(
+        sandbox.dir.path(),
+        "key-recording-serve.sh",
+        &format!(
+            "printf '%s\\n' \"${{{KEY}:-{KEY_ABSENT}}}\" >> \"{}\"\n",
+            seen.display()
+        ),
+    );
 
     let settings = sandbox.settings().await;
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
@@ -1376,8 +1389,7 @@ async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
         .await
         .expect("declare the workflow");
     declare_prompts(&settings).await;
-    let hylla = Path::new(env!("CARGO_BIN_EXE_hylla"));
-    declare_route(&settings, &harness, hylla).await;
+    declare_route(&settings, &harness, &upstream).await;
     let mut route = settings
         .routes_get(ROUTED_AGENT)
         .await
@@ -1389,38 +1401,83 @@ async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
     let minted = mint(&sandbox).await;
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
-    command.env(KEY, VALUE);
+    command.env_remove(KEY);
+    if let Some(value) = value {
+        command.env(KEY, value);
+    }
     let json = report(&sandbox.run_workflow_with(&minted.token, command));
+    let written = std::fs::read_to_string(&captured).expect("the harness captured its MCP config");
+    if let Some(value) = value {
+        assert!(
+            !written.contains(value),
+            "the key's value was written to disk: {written}"
+        );
+    }
+    let mcp: serde_json::Value = serde_json::from_str(&written).expect("mcp config json");
+    let mut expected_env = serde_json::Map::new();
+    expected_env.insert(
+        "HYLLA_DATA_DIR".to_owned(),
+        sandbox.state().to_str().expect("utf8").into(),
+    );
+    if value.is_some() {
+        expected_env.insert(KEY.to_owned(), format!("${{{KEY}}}").into());
+    }
+    assert_eq!(
+        mcp["mcpServers"]["hylla"]["env"],
+        serde_json::Value::Object(expected_env),
+        "the agent's server entry: {mcp}"
+    );
+    let harness_held =
+        std::fs::read_to_string(&harness_env).expect("the harness recorded its environment");
+    let servers = std::fs::read_to_string(&seen)
+        .expect("the run started a server")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    (json, harness_held, servers)
+}
+
+/// A server's embedding features need its provider's key, and every server a run starts begins
+/// from a cleared environment. The run passes the variable its own embedding declaration names,
+/// by that name, to each one: each server the run starts records the value it was handed. The
+/// agent's MCP config names the key only as `${KEY}`, which Claude Code expands from the
+/// harness's own environment, and the harness process is the one place the value goes: no byte
+/// of it is written into the config. The route declares no variable at all.
+#[tokio::test]
+async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
+    const VALUE: &str = "embed-key-value-6b21";
+    let (json, harness_held, servers) = run_recording_the_key(Some(VALUE)).await;
     assert_eq!(
         json["status"], "completed",
         "the run did not complete: {json}"
     );
-
-    let written = std::fs::read_to_string(&captured).expect("the harness captured its MCP config");
+    assert!(!servers.is_empty(), "the run started no server");
     assert!(
-        !written.contains(VALUE),
-        "the key's value was written to disk: {written}"
-    );
-    let mcp: serde_json::Value = serde_json::from_str(&written).expect("mcp config json");
-    let expected: serde_json::Map<String, serde_json::Value> = [
-        (
-            "HYLLA_DATA_DIR".to_owned(),
-            sandbox.state().to_str().expect("utf8").into(),
-        ),
-        (KEY.to_owned(), format!("${{{KEY}}}").into()),
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(
-        mcp["mcpServers"]["hylla"]["env"],
-        serde_json::Value::Object(expected),
-        "the agent's server entry: {mcp}"
+        servers.iter().all(|seen| seen == VALUE),
+        "every server the run started holds the key: {servers:?}"
     );
     assert_eq!(
-        std::fs::read_to_string(&harness_env).expect("the harness recorded its environment"),
-        VALUE,
+        harness_held, VALUE,
         "the reference resolves only where the harness process holds the value"
     );
+}
+
+/// The same run with the key absent from the run's own environment still completes: every
+/// server it starts starts without the key, and the agent's config names no variable the run
+/// could not pass. The servers say what is off and refuse each embedding feature on their own.
+#[tokio::test]
+async fn a_run_without_the_embedding_key_starts_its_servers_without_it() {
+    let (json, harness_held, servers) = run_recording_the_key(None).await;
+    assert_eq!(
+        json["status"], "completed",
+        "the run did not complete: {json}"
+    );
+    assert!(!servers.is_empty(), "the run started no server");
+    assert!(
+        servers.iter().all(|seen| seen == KEY_ABSENT),
+        "no server was handed a key: {servers:?}"
+    );
+    assert_eq!(harness_held, "", "the harness held no key");
 }
 
 /// A server that exits before answering the probe is reported with its OWN reason, not as a

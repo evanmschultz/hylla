@@ -4101,6 +4101,7 @@ dependencies = [
  "hylla-audit",
  "hylla-config",
  "hylla-harness",
+ "hylla-ingest",
  "hylla-model",
  "hylla-settings",
  "hylla-storage",

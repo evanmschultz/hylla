@@ -544,8 +544,20 @@ impl HyllaServer {
             request,
             withheld,
         )
-        .await?;
+        .await
+        .map_err(|e| self.naming_unreadable(e))?;
         Ok(output(page))
+    }
+
+    /// A board model refused for a key that lies under a settings.db row this
+    /// serve left out as unreadable names that row instead.
+    fn naming_unreadable(&self, refusal: BoardSearchRefusal) -> BoardSearchRefusal {
+        match refusal {
+            BoardSearchRefusal::Model(why) => BoardSearchRefusal::Model(Box::new(
+                why.naming_unreadable(self.unreadable_declarations()),
+            )),
+            other => other,
+        }
     }
 
     async fn run_board_search_settings_get(
@@ -578,7 +590,8 @@ impl HyllaServer {
             self.board_cascade(),
             params.into_settings(),
         )
-        .await?;
+        .await
+        .map_err(|e| self.naming_unreadable(e))?;
         Ok(BoardSearchSettingsSetOutput {
             settings: settings_dto(&stored),
         })

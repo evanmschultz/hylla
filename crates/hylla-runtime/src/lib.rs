@@ -400,7 +400,7 @@ pub mod run {
             composition.serve.server_env(),
             composition.gate,
         )
-        .with_server_secrets(composition.serve.server_secrets()?);
+        .with_server_secrets(composition.serve.server_secrets());
         let claim_units = u32::try_from(composition.spawn_concurrency).map_err(|_| {
             RuntimeError::SpawnBoundTooLarge {
                 spawn_concurrency: composition.spawn_concurrency,

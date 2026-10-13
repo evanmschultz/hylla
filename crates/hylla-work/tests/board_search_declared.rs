@@ -142,6 +142,39 @@ async fn embeddings_on_without_model_declarations_offers_keyword_and_says_why() 
     }
 }
 
+/// A `board.search` row that cannot be read: keyword search reads past it and
+/// offers keyword alone, and vector and mixed refuse naming the row (DL-627).
+#[tokio::test]
+async fn an_unreadable_setting_row_leaves_keyword_search_and_refuses_the_rest_naming_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = board(&dir, 1).await;
+    let db = settings(false).await;
+    db.setting_set(BOARD_SEARCH_KEY, &serde_json::json!({"embeddings": "yes"}))
+        .await
+        .expect("put a row no settings surface would write");
+    let found = search_board_as_declared(
+        &work,
+        Some(&db),
+        Some(&cascade()),
+        asking(SearchMode::Keyword),
+    )
+    .await
+    .expect("keyword search reads past the row");
+    assert_eq!(found.modes, vec![SearchMode::Keyword]);
+    assert_eq!(found.cards.len(), 1);
+    for mode in [SearchMode::Vector, SearchMode::Mixed] {
+        let err = search_board_as_declared(&work, Some(&db), Some(&cascade()), asking(mode))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(&err, BoardSearchRefusal::Settings(e)
+                if matches!(**e, hylla_settings::SettingsError::CorruptRow(_))),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains(BOARD_SEARCH_KEY), "{err}");
+    }
+}
+
 /// Through the one function every surface calls: 45 matches page 20 at a
 /// time, every page names the whole count and where the next starts, and a
 /// zero limit is refused rather than read as "none".

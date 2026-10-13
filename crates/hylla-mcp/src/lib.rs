@@ -467,6 +467,9 @@ pub struct HyllaServer {
     /// board search setting turns embeddings on. `None` = vector and mixed
     /// board search refuse by name.
     board_cascade: Option<std::sync::Arc<hylla_config::Cascade>>,
+    /// settings.db rows left out of `board_cascade` as unreadable, row key to
+    /// reason. Empty when every row read.
+    unreadable_declarations: std::sync::Arc<std::collections::BTreeMap<String, String>>,
     /// Where a question to the developer is pushed. `None` = questions refuse
     /// by name, so an unwired push is never mistaken for a disabled one.
     notify: Option<hylla_config::NotifyConfig>,
@@ -756,6 +759,7 @@ impl HyllaServer {
             work: None,
             work_limits: None,
             board_cascade: None,
+            unreadable_declarations: std::sync::Arc::default(),
             notify: None,
             apns: notify::apns::ApnsSender::apple(),
             question_link: None,
@@ -1000,6 +1004,22 @@ impl HyllaServer {
 
     pub(crate) fn board_cascade(&self) -> Option<&hylla_config::Cascade> {
         self.board_cascade.as_deref()
+    }
+
+    /// The settings.db rows left out of the board cascade because they could
+    /// not be read, row key to reason, so a board model refused for a key one
+    /// of them would have declared names that row.
+    #[must_use]
+    pub fn with_unreadable_declarations(
+        mut self,
+        unreadable: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        self.unreadable_declarations = std::sync::Arc::new(unreadable);
+        self
+    }
+
+    pub(crate) fn unreadable_declarations(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.unreadable_declarations
     }
 
     /// Wires the declared sink questions to the developer are pushed to.

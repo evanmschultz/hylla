@@ -12,6 +12,7 @@
 //! calls `Report::print` for `serve`, so nothing this crate writes can ever
 //! land on stdout during (or after) a serve session.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -218,13 +219,22 @@ const EMBEDDING_TOOLS: &str = "hylla_ingest with mode embeddings, hylla_submit_s
 /// The startup notice: what is off and why, one short line each. Empty when
 /// every embedding this serve may be asked for resolves.
 ///
-/// `content` is why corpus embeddings cannot run; `board` is the board model
-/// the setting names, with why it cannot run.
+/// `unreadable` is each settings.db row left out, row key to reason; `content`
+/// is why corpus embeddings cannot run; `board` is the board model the setting
+/// names, with why it cannot run.
 fn embedding_notice(
+    unreadable: &BTreeMap<String, String>,
     content: Option<&hylla_ingest::ContentRuntimeError>,
     board: Option<(&str, Option<&hylla_ingest::ContentRuntimeError>)>,
 ) -> Vec<String> {
-    let mut lines = Vec::new();
+    let mut lines: Vec<String> = unreadable
+        .iter()
+        .map(|(key, reason)| {
+            format!(
+                "hylla serve: settings.db row `{key}` is left out, as it cannot be read: {reason}"
+            )
+        })
+        .collect();
     if let Some(cause) = content {
         lines.push(format!(
             "hylla serve: embeddings are off: {}",
@@ -325,7 +335,9 @@ pub async fn run(config_path: Option<&Utf8Path>, args: &ServeArgs) -> anyhow::Re
 ///
 /// The embedding declaration is the exception: its resolution is held, said
 /// on stderr at startup, and raised by each tool that needs it, so the board
-/// serves whatever that declaration's state.
+/// serves whatever that declaration's state — part-declared, malformed, or a
+/// `models.*`/`providers.*` row in settings.db that cannot be read, which is
+/// left out and named.
 async fn build_server(
     config_path: Option<&Utf8Path>,
     args: &ServeArgs,
@@ -358,18 +370,33 @@ async fn build_server(
     // ONE cascade for BOTH the corpus width and the embedding declaration
     // resolved against it: a second cascade could answer differently after a
     // mid-run env edit and mint a runtime whose width the open index rejects.
-    let (storage, cascade, embedding_dim) = common::open_corpus_with_cascade(config_path).await?;
+    let common::ServeCorpus {
+        storage,
+        cascade,
+        width,
+        unreadable,
+    } = common::open_corpus_for_serve(config_path).await?;
     if let Some(binding) = &pinned {
         refuse_a_pin_that_sees_nothing(&storage, binding).await?;
     }
+    let unreadable: BTreeMap<String, String> = unreadable
+        .iter()
+        .map(|row| (row.key.clone(), row.reason()))
+        .collect();
     // Held, never raised: the board and every tool that needs no embedding
     // serve whatever the declaration's state, and each tool that does refuses
     // with this typed reason when it is called. A vector-less corpus
     // has nowhere for an embedding to land, so it holds that reason too.
-    let content_embedding = match embedding_dim.as_ref() {
-        Some(corpus_dim) => hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim),
-        None => Err(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved),
-    };
+    let content_embedding = match width {
+        Ok(Some(corpus_dim)) => {
+            hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)
+        }
+        Ok(None) => Err(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved),
+        Err(source) => Err(hylla_ingest::ContentRuntimeError::CorpusWidthInvalid {
+            source: Box::new(source),
+        }),
+    }
+    .map_err(|why| why.naming_unreadable(&unreadable));
     // The durable, config-resolved WAL root. Every serve on this data dir
     // shares it, so this one claims its own locked directory under it and
     // recovery replays only the logs of serves that are gone (SPEC §6.7.6, G2).
@@ -515,10 +542,13 @@ async fn build_server(
         }
     };
     let board_embedding = board_model.map(|algo| {
-        let refused = hylla_work::BoardEmbedder::resolve(&cascade, &algo).err();
+        let refused = hylla_work::BoardEmbedder::resolve(&cascade, &algo)
+            .err()
+            .map(|why| why.naming_unreadable(&unreadable));
         (algo, refused)
     });
     for line in embedding_notice(
+        &unreadable,
         content_embedding.as_ref().err(),
         board_embedding
             .as_ref()
@@ -548,6 +578,7 @@ async fn build_server(
         .with_work(work)
         .with_work_limits(work_limits)
         .with_board_cascade(board_cascade)
+        .with_unreadable_declarations(unreadable)
         .with_notify(notify)
         .with_question_link(question_link)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
@@ -1153,10 +1184,21 @@ mod tests {
     /// embedding resolves.
     #[test]
     fn the_startup_notice_names_what_is_off_and_why() {
-        assert!(embedding_notice(None, None).is_empty());
-        assert!(embedding_notice(None, Some(("embed_board", None))).is_empty());
+        let none = BTreeMap::new();
+        assert!(embedding_notice(&none, None, None).is_empty());
+        assert!(embedding_notice(&none, None, Some(("embed_board", None))).is_empty());
+
+        let left_out = BTreeMap::from([("models.summarize".to_owned(), "not a string".to_owned())]);
+        let rows = embedding_notice(&left_out, None, None);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(
+            rows[0].contains("settings.db row `models.summarize`")
+                && rows[0].contains("not a string"),
+            "{rows:?}"
+        );
 
         let content = embedding_notice(
+            &none,
             Some(&hylla_ingest::ContentRuntimeError::ApiKeyEnvVarUnset {
                 algo: "embed_content".to_owned(),
                 var: "NOTICE_TEST_KEY".to_owned(),
@@ -1179,6 +1221,7 @@ mod tests {
         }
 
         let board = embedding_notice(
+            &none,
             None,
             Some((
                 "embed_board",

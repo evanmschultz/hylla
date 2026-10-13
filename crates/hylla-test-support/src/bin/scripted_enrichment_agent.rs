@@ -286,7 +286,7 @@ fn run() -> Result<(), String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // Inherited, not nulled: the upstream's own diagnostics are the only explanation a caller
-        // gets when the server refuses to start at all.
+        // gets when the server exits before it answers.
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|err| {

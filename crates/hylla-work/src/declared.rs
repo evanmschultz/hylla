@@ -233,14 +233,25 @@ pub async fn search_board_withholding(
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
-    let setting = board_search_setting(settings).await?;
+    let mode = req.mode.unwrap_or(SearchMode::Keyword);
+    // A row that cannot be read is the board embedding declaration's fault,
+    // so keyword search, which needs none, reads past it as undeclared, and
+    // every other mode refuses naming it (DL-627).
+    let setting = match board_search_setting(settings).await {
+        Ok(setting) => setting,
+        Err(BoardSearchRefusal::Settings(e))
+            if mode == SearchMode::Keyword && matches!(*e, SettingsError::CorruptRow(_)) =>
+        {
+            None
+        }
+        Err(e) => return Err(e),
+    };
     let modes = offered_modes(setting.as_ref(), cascade);
     let limit = match req.limit {
         Some(0) => return Err(BoardSearchRefusal::ZeroLimit),
         Some(n) => usize::try_from(n).ok().and_then(NonZeroUsize::new),
         None => None,
     };
-    let mode = req.mode.unwrap_or(SearchMode::Keyword);
     let off = || BoardSearchRefusal::EmbeddingsOff { mode };
     let embedding = match &setting {
         Some(setting) => setting.embedding()?,

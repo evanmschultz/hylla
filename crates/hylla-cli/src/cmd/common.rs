@@ -163,11 +163,14 @@ fn push_operator_overrides(
 /// Projects every `models.<algo_id>` row of an open `settings.db` onto the exact
 /// config keypaths [`models::resolve_algo_model`] reads.
 ///
-/// Deserialization and projection both fail LOUD, naming the row: a row written
+/// Deserialization and projection both fail per row, naming it: a row written
 /// through a settings surface is a DECLARATION, so one that cannot be read back
-/// is a broken declaration the operator must be told about — skipping it would
-/// silently restore the compiled/absent behaviour the row exists to replace.
-async fn settings_model_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
+/// is a broken declaration the operator must be told about — reading past it
+/// silently would restore the compiled/absent behaviour the row exists to
+/// replace. Every such row is handed back beside the layer of those that read,
+/// for the caller to refuse on ([`build_cascade_with_settings`]) or to name
+/// ([`open_corpus_for_serve`]).
+async fn settings_model_layer(db: &SettingsDb) -> anyhow::Result<(Layer, Vec<UnreadableRow>)> {
     // Limit-less: cursor-drained, never a silent cap on how many algorithms an
     // operator may declare.
     let rows = db
@@ -175,21 +178,48 @@ async fn settings_model_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
         .await
         .context("list settings.db rows for the model config layer")?;
     let mut projected = Vec::new();
+    let mut unreadable = Vec::new();
     for entry in rows.items {
         let Some(algo_id) = hylla_settings::strip_model_setting_prefix(&entry.key) else {
             continue;
         };
-        let setting: models::AlgoModelSetting = serde_json::from_value(entry.value)
-            .with_context(|| format!("deserialize settings.db model row {}", entry.key))?;
-        let pairs = setting.to_layer_pairs(algo_id).with_context(|| {
-            format!(
-                "project settings.db model row {} onto its config keypaths",
-                entry.key
-            )
-        })?;
-        projected.push((entry.key, pairs));
+        let read = serde_json::from_value::<models::AlgoModelSetting>(entry.value)
+            .with_context(|| format!("deserialize settings.db model row {}", entry.key))
+            .and_then(|setting| {
+                setting.to_layer_pairs(algo_id).with_context(|| {
+                    format!(
+                        "project settings.db model row {} onto its config keypaths",
+                        entry.key
+                    )
+                })
+            });
+        match read {
+            Ok(pairs) => projected.push((entry.key, pairs)),
+            Err(error) => unreadable.push(UnreadableRow {
+                key: entry.key,
+                error,
+            }),
+        }
     }
-    Ok(Layer::from_settings_rows(projected.into_iter()))
+    Ok((Layer::from_settings_rows(projected.into_iter()), unreadable))
+}
+
+/// A `models.*` or `providers.*` settings.db row left out of a cascade because
+/// it could not be read as a declaration, with the reader's error.
+#[derive(Debug)]
+pub struct UnreadableRow {
+    /// The row key, e.g. `models.embed_content`.
+    pub key: String,
+    /// Why it could not be read, naming the row.
+    pub error: anyhow::Error,
+}
+
+impl UnreadableRow {
+    /// The reader's whole cause chain on one line.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        format!("{:#}", self.error)
+    }
 }
 
 /// Projects every `providers.<provider_id>` row of an open `settings.db` onto
@@ -200,28 +230,38 @@ async fn settings_model_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
 /// settings surface resolves to a provider table that exists nowhere and the
 /// endpoint is reachable only by hand-editing a TOML file.
 ///
-/// Fails LOUD per row, for the same reason the model layer does.
-async fn settings_provider_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
+/// Fails per row and hands the rows back, for the same reason the model layer
+/// does.
+async fn settings_provider_layer(db: &SettingsDb) -> anyhow::Result<(Layer, Vec<UnreadableRow>)> {
     let rows = db
         .setting_list(None)
         .await
         .context("list settings.db rows for the provider config layer")?;
     let mut projected = Vec::new();
+    let mut unreadable = Vec::new();
     for entry in rows.items {
         let Some(provider_id) = hylla_settings::strip_provider_setting_prefix(&entry.key) else {
             continue;
         };
-        let setting: hylla_config::ProviderSetting = serde_json::from_value(entry.value)
-            .with_context(|| format!("deserialize settings.db provider row {}", entry.key))?;
-        let pairs = setting.to_layer_pairs(provider_id).with_context(|| {
-            format!(
-                "project settings.db provider row {} onto its config keypaths",
-                entry.key
-            )
-        })?;
-        projected.push((entry.key, pairs));
+        let read = serde_json::from_value::<hylla_config::ProviderSetting>(entry.value)
+            .with_context(|| format!("deserialize settings.db provider row {}", entry.key))
+            .and_then(|setting| {
+                setting.to_layer_pairs(provider_id).with_context(|| {
+                    format!(
+                        "project settings.db provider row {} onto its config keypaths",
+                        entry.key
+                    )
+                })
+            });
+        match read {
+            Ok(pairs) => projected.push((entry.key, pairs)),
+            Err(error) => unreadable.push(UnreadableRow {
+                key: entry.key,
+                error,
+            }),
+        }
     }
-    Ok(Layer::from_settings_rows(projected.into_iter()))
+    Ok((Layer::from_settings_rows(projected.into_iter()), unreadable))
 }
 
 /// [`build_cascade`] plus a `settings.db` model layer:
@@ -261,17 +301,35 @@ async fn compose_with_settings(
     config_path: Option<&Utf8Path>,
     env: Layer,
 ) -> anyhow::Result<Cascade> {
+    let (cascade, unreadable) = compose_leaving_out_unreadable(config_path, env).await?;
+    // The first row in read order, models before providers: the same row this
+    // refusal has always named.
+    match unreadable.into_iter().next() {
+        Some(row) => Err(row.error),
+        None => Ok(cascade),
+    }
+}
+
+/// [`compose_with_settings`] with every unreadable `models.*` and
+/// `providers.*` row left out of the cascade and handed back, rather than
+/// refused on. For `hylla serve`, which starts whatever the embedding
+/// declaration's state and names each row it left out (DL-627).
+async fn compose_leaving_out_unreadable(
+    config_path: Option<&Utf8Path>,
+    env: Layer,
+) -> anyhow::Result<(Cascade, Vec<UnreadableRow>)> {
     let bootstrap = build_cascade(config_path)?;
     let dirs = resolve_data_dirs(&bootstrap, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
 
+    let mut unreadable = Vec::new();
     let (settings_layer, provider_layer, component_layer) = if path.is_file() {
         let db = open_settings_at(&bootstrap, path).await?;
-        (
-            settings_model_layer(&db).await?,
-            settings_provider_layer(&db).await?,
-            settings_component_layer(&db).await?,
-        )
+        let (models, unread_models) = settings_model_layer(&db).await?;
+        let (providers, unread_providers) = settings_provider_layer(&db).await?;
+        unreadable.extend(unread_models);
+        unreadable.extend(unread_providers);
+        (models, providers, settings_component_layer(&db).await?)
     } else {
         (Layer::default(), Layer::default(), Layer::default())
     };
@@ -282,7 +340,7 @@ async fn compose_with_settings(
     cascade.push(provider_layer);
     cascade.push(component_layer);
     push_operator_overrides(&mut cascade, config_path, env)?;
-    Ok(cascade)
+    Ok((cascade, unreadable))
 }
 
 /// Projects every registered component row (`notify`, `board.channel`) of an
@@ -690,18 +748,65 @@ pub async fn open_corpus_with_cascade(
     config_path: Option<&Utf8Path>,
 ) -> anyhow::Result<(SqliteStorage, Cascade, Option<Resolved<NonZeroU32>>)> {
     let cascade = build_cascade_with_settings(config_path).await?;
-    let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let embedding_dim = resolve_embed_content_dim(&cascade)?;
-    let write_contention = resolve_write_contention(&cascade)?;
-    let vector_index = resolve_vector_index(&cascade)?;
-    let storage = open_corpus_storage_at_dim(
+    let storage = open_corpus_from(&cascade, embedding_dim.as_ref()).await?;
+    Ok((storage, cascade, embedding_dim))
+}
+
+/// Opens the corpus `cascade` locates, at `embedding_dim`, under the write and
+/// index declarations `cascade` makes: the one shape both the strict and the
+/// serve openers share, so neither can drift from the other.
+async fn open_corpus_from(
+    cascade: &Cascade,
+    embedding_dim: Option<&Resolved<NonZeroU32>>,
+) -> anyhow::Result<SqliteStorage> {
+    let dirs = resolve_data_dirs(cascade, None).context("resolve hylla data directories")?;
+    let write_contention = resolve_write_contention(cascade)?;
+    let vector_index = resolve_vector_index(cascade)?;
+    open_corpus_storage_at_dim(
         &dirs.corpus_db,
-        embedding_dim.as_ref(),
+        embedding_dim,
         write_contention,
         vector_index,
     )
-    .await?;
-    Ok((storage, cascade, embedding_dim))
+    .await
+}
+
+/// What `hylla serve` opens: the corpus, the cascade it was opened from, and
+/// every embedding declaration that did not resolve, held rather than raised.
+pub struct ServeCorpus {
+    /// The corpus, vector-less where the width is undeclared or broken.
+    pub storage: SqliteStorage,
+    /// The cascade, with every row in [`Self::unreadable`] left out.
+    pub cascade: Cascade,
+    /// The corpus width: `Ok(None)` undeclared, `Err` declared but broken.
+    pub width: Result<Option<Resolved<NonZeroU32>>, hylla_config::ConfigError>,
+    /// Each `models.*` and `providers.*` row left out, keyed by row.
+    pub unreadable: Vec<UnreadableRow>,
+}
+
+/// [`open_corpus_with_cascade`] for `hylla serve`, which starts whatever the
+/// embedding declaration's state (DL-627): an unreadable `models.*` or
+/// `providers.*` row is left out and handed back, and a width that does not
+/// resolve opens the corpus vector-less and is handed back as its typed
+/// reason. Every other failure still refuses, as it does for every verb.
+///
+/// # Errors
+/// As [`open_corpus_with_cascade`], less the two held above.
+pub async fn open_corpus_for_serve(config_path: Option<&Utf8Path>) -> anyhow::Result<ServeCorpus> {
+    let (cascade, unreadable) =
+        compose_leaving_out_unreadable(config_path, Layer::from_env()).await?;
+    let width = models::resolve_optional_embedding_dim(&cascade, EMBED_CONTENT_ALGO);
+    if matches!(width, Ok(None)) {
+        tracing::info!("{}", vectorless_diagnostic()?);
+    }
+    let storage = open_corpus_from(&cascade, width.as_ref().ok().and_then(Option::as_ref)).await?;
+    Ok(ServeCorpus {
+        storage,
+        cascade,
+        width,
+        unreadable,
+    })
 }
 
 /// Convenience for subcommands that need only the corpus store (`skill`,
@@ -1714,7 +1819,8 @@ mod tests {
 
     /// Structural lock: [`open_corpus_storage_at_dim`] is the ONLY corpus
     /// opener and has exactly THREE non-test callers in this crate —
-    /// [`open_storage`], `cmd::ingest::run` and `cmd::ingest::abandon`. A
+    /// [`open_corpus_from`] (behind [`open_storage`] and
+    /// [`open_corpus_for_serve`]), `cmd::ingest::run` and `cmd::ingest::abandon`. A
     /// fourth (or a resurrected dimension-less opener) would reintroduce a
     /// vectorless bootstrap path.
     #[test]
