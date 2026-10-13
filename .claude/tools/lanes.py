@@ -1903,9 +1903,10 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
                launch=focus.launch, park=focus.park, sleep=time.sleep, watch=focus.Watch,
                keep=focus.spawn_parker, inherit=None):
     """Launch the lane app in the BACKGROUND, start the lane's watcher that keeps every test
-    window parked (`focus.spawn_parker`), park the app's first window (`focus.park`), and prove it
-    did not take the front. The watcher starts before the park, so a window that appears after a
-    park gave up is still parked. With no window hook declared there is no watcher, and `park`
+    window parked (`focus.spawn_parker`), park the app's first window (`focus.park`, which says so
+    only once the park is confirmed and fails loudly when the app exits first), and prove it did
+    not take the front. The watcher starts before the park, so a window that appears after a park
+    gave up is still parked. With no window hook declared there is no watcher, and `park`
     says once that nothing is parked.
 
     Returns (pid, verdict, parked). The app gets HYLLA_DATA_DIR, `env`, and the job's own HOME,
