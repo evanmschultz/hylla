@@ -104,6 +104,9 @@ pub(crate) enum ToolError {
         /// What to change.
         reason: &'static str,
     },
+    /// A vector or mixed search reached a server that cannot embed the query.
+    #[error(transparent)]
+    EmbeddingUnavailable(#[from] crate::EmbeddingUnavailable),
 }
 
 impl From<ToolError> for rmcp::ErrorData {
@@ -120,6 +123,7 @@ impl From<ToolError> for rmcp::ErrorData {
     fn from(err: ToolError) -> Self {
         match err {
             ToolError::Scope(inner) => inner.into(),
+            ToolError::EmbeddingUnavailable(unavailable) => unavailable.error_data(),
             ToolError::VectorModeUnsupported { refusal } => rmcp::ErrorData::invalid_params(
                 ToolError::VectorModeUnsupported { refusal }.to_string(),
                 Some(serde_json::json!({
@@ -604,6 +608,9 @@ impl HyllaServer {
         let weights = self.blend_weights();
         let (hits, truncated, next_cursor, approximate) = match params.mode {
             Some(mode) => {
+                // First in this arm: nothing more is read for a search this
+                // server cannot embed.
+                let runtime = self.content_embedding()?;
                 // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
                 // `@LATEST` through the one authority path, so a pin that already
                 // names HEAD (every lagom-pinned spawn) still succeeds.
@@ -619,11 +626,7 @@ impl HyllaServer {
                     .ok_or(ToolError::ZeroBound { field: "mode.k" })?;
                 // Before the query embed, which the caller pays for.
                 self.refuse_structural_only(&bounded.artifact_ref).await?;
-                let embedded = self
-                    .content_embedding
-                    .embedder()
-                    .embed(&[params.query.as_str()])
-                    .await?;
+                let embedded = runtime.embedder().embed(&[params.query.as_str()]).await?;
                 let embedding = embedded
                     .into_iter()
                     .next()
@@ -1132,7 +1135,7 @@ mod tests {
             ScopeBinding::unrestricted(),
             Arc::new(storage),
             std::env::temp_dir().join(format!("hylla-vector-refusal-wal-{}", uuid::Uuid::new_v4())),
-            runtime,
+            Ok(runtime),
         );
         Observed { server, embeds }
     }

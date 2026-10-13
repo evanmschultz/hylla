@@ -18,52 +18,57 @@ use hylla_ingest::{
     pipeline::{EmbeddingExecutionError, IngestError},
 };
 use hylla_llm::{
-    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, OpenAiCompat,
-    TokenCounter,
+    BoundedEmbedder, CL100K_BASE, DeclaredWidth, FallbackPolicy, GuardConfig, LlmError,
+    OpenAiCompat, TokenCounter,
 };
 use hylla_model::{ArtifactRef, Scope, Snapshot};
 use hylla_storage::{Storage, StorageError};
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::fixture_server::{
+    EmbeddingsCall, EmbeddingsReply, spawn_embeddings_server,
+};
 use tempfile::TempDir;
 
 const MODEL: &str = "test/tiny-embed-v1";
 const DIMENSION: u32 = 2;
 
-struct TinyEmbedder {
-    calls: AtomicUsize,
-    fail: bool,
+/// Hylla's own client against a loopback provider answering each request with
+/// `answer`, plus a count of the requests it received. The client is never
+/// stood in for; only the provider is.
+fn provider<F>(answer: F) -> (BoundedEmbedder, Arc<AtomicUsize>)
+where
+    F: Fn(&EmbeddingsCall) -> EmbeddingsReply + Send + 'static,
+{
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let (base_url, _) = spawn_embeddings_server(move |call| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        answer(call)
+    });
+    let embedder = OpenAiCompat::new(
+        format!("{base_url}/v1"),
+        MODEL,
+        None,
+        Duration::from_secs(10),
+        Duration::from_secs(5),
+    )
+    .expect("a loopback client builds")
+    .into_bounded(DeclaredWidth {
+        width: NonZeroU32::new(DIMENSION).expect("non-zero"),
+        request: false,
+    });
+    (embedder, calls)
 }
 
-impl TinyEmbedder {
-    fn new() -> Self {
-        Self {
-            calls: AtomicUsize::new(0),
-            fail: false,
-        }
-    }
-
-    fn failing() -> Self {
-        Self {
-            calls: AtomicUsize::new(0),
-            fail: true,
-        }
-    }
+/// A provider answering one constant vector per input.
+fn tiny_provider() -> (BoundedEmbedder, Arc<AtomicUsize>) {
+    provider(|call| {
+        EmbeddingsReply::Vectors(call.inputs.iter().map(|_| vec![0.25, 0.75]).collect())
+    })
 }
 
-#[async_trait::async_trait]
-impl Embedder for TinyEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        if self.fail {
-            return Err(LlmError::Transport("test provider failure".to_owned()));
-        }
-        Ok(inputs.iter().map(|_| vec![0.25, 0.75]).collect())
-    }
-
-    fn model_id(&self) -> &str {
-        MODEL
-    }
-}
+/// The body this test's failing provider answers with.
+const PROVIDER_DOWN: &str = r#"{"error":{"message":"test provider failure"}}"#;
 
 async fn store(dimension: Option<NonZeroU32>) -> SqliteStorage {
     let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
@@ -136,10 +141,7 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
     let storage = store(Some(dimension)).await;
     let (blobs, _blob_dir) = blob_store();
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(
-            Arc::new(TinyEmbedder::new()),
-            Duration::from_secs(5),
-        ),
+        tiny_provider().0,
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
@@ -214,9 +216,9 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
 async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate_state() {
     let storage = store(NonZeroU32::new(DIMENSION)).await;
     let (blobs, _blob_dir) = blob_store();
-    let embedder = Arc::new(TinyEmbedder::new());
+    let (embedder, calls) = tiny_provider();
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(embedder.clone(), Duration::from_secs(5)),
+        embedder,
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
@@ -251,7 +253,7 @@ async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate
         } if runtime == NonZeroU32::new(DIMENSION + 1).unwrap()
             && configured == NonZeroU32::new(DIMENSION).unwrap()
     ));
-    assert_eq!(embedder.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         storage
             .graph_head(Some(Scope::Artifact(artifact.clone())))
@@ -271,9 +273,9 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
     let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
     let storage = store(Some(dimension)).await;
     let (blobs, _blob_dir) = blob_store();
-    let embedder = Arc::new(TinyEmbedder::new());
+    let (embedder, calls) = tiny_provider();
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(embedder.clone(), Duration::from_secs(5)),
+        embedder,
         GuardConfig {
             max_input_tokens: 1,
             margin: 0,
@@ -310,7 +312,7 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
         }
         other => panic!("expected split-deferred embedding failure, got {other:?}"),
     }
-    assert_eq!(embedder.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         storage
             .graph_head(Some(Scope::Artifact(artifact.clone())))
@@ -326,24 +328,28 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
 }
 
 /// A provider that accepts and never answers must STOP the ingest with the
-/// typed timeout, landing nothing. The inner client's own bound sits past the
-/// outer bound, so the hatch's deadline is the only one that can fire inside
-/// it; the outer bound makes its absence a red test instead of a hung suite.
+/// typed timeout, landing nothing. The client's own declared request bound is
+/// the only one that can fire; the outer bound makes its absence a red test
+/// instead of a hung suite.
 #[tokio::test]
 async fn hung_provider_times_out_and_aborts_ingest_with_typed_timeout() {
     let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
     let storage = store(Some(dimension)).await;
     let (blobs, _blob_dir) = blob_store();
     let silent = hylla_test_support::fixture_server::spawn_silent_server();
-    let inner_bound = Duration::from_secs(600);
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(
-            Arc::new(
-                OpenAiCompat::new(silent, MODEL, None, inner_bound, inner_bound)
-                    .expect("client builds"),
-            ),
+        OpenAiCompat::new(
+            format!("{silent}/v1"),
+            MODEL,
+            None,
             Duration::from_millis(200),
-        ),
+            Duration::from_millis(200),
+        )
+        .expect("client builds")
+        .into_bounded(DeclaredWidth {
+            width: dimension,
+            request: false,
+        }),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
@@ -526,42 +532,24 @@ async fn reject_refuses_over_cap_content_before_any_provider_request_or_write() 
 const LENGTH_REJECTION: &str =
     include_str!("../../hylla-llm/tests/fixtures/openai_input_too_long_400.json");
 
-/// Refuses, with the provider's own length bytes, any request carrying `huge`
-/// — the case a local counter under-counts and only the provider catches.
-struct LengthRefusingEmbedder {
-    calls: AtomicUsize,
-}
-
-#[async_trait::async_trait]
-impl Embedder for LengthRefusingEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        if inputs.iter().any(|input| input.contains("huge")) {
-            return Err(LlmError::Status {
-                status: 400,
-                body: LENGTH_REJECTION.to_owned(),
-            });
-        }
-        Ok(inputs.iter().map(|_| vec![0.25, 0.75]).collect())
-    }
-
-    fn model_id(&self) -> &str {
-        MODEL
-    }
-}
-
 /// An offender the provider isolates after the local preflight passed it is
-/// refused the same way: no terminal row, no candidate, no checkpoint.
+/// refused the same way: no terminal row, no candidate, no checkpoint. The
+/// provider refuses, with its own length bytes, any request carrying `huge` —
+/// the case a local counter under-counts and only the provider catches.
 #[tokio::test]
 async fn reject_refuses_provider_isolated_over_cap_content_before_apply() {
     let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
     let storage = store(Some(dimension)).await;
     let (blobs, _blob_dir) = blob_store();
-    let embedder = Arc::new(LengthRefusingEmbedder {
-        calls: AtomicUsize::new(0),
+    let (embedder, calls) = provider(|call| {
+        if call.inputs.iter().any(|input| input.contains("huge")) {
+            EmbeddingsReply::Status(400, LENGTH_REJECTION.to_owned())
+        } else {
+            EmbeddingsReply::Vectors(call.inputs.iter().map(|_| vec![0.25, 0.75]).collect())
+        }
     });
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(embedder.clone(), Duration::from_secs(5)),
+        embedder,
         GuardConfig {
             max_input_tokens: 1_000_000,
             margin: 0,
@@ -605,7 +593,7 @@ async fn reject_refuses_provider_isolated_over_cap_content_before_apply() {
         },
         other => panic!("expected a post-provider refusal, got {other:?}"),
     }
-    assert!(embedder.calls.load(Ordering::Relaxed) > 0);
+    assert!(calls.load(Ordering::SeqCst) > 0);
     assert_eq!(
         storage
             .graph_head(Some(Scope::Artifact(artifact.clone())))
@@ -629,9 +617,9 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
     let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
     let storage = store(Some(dimension)).await;
     let (blobs, _blob_dir) = blob_store();
-    let embedder = Arc::new(TinyEmbedder::failing());
+    let (embedder, calls) = provider(|_| EmbeddingsReply::Status(503, PROVIDER_DOWN.to_owned()));
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(embedder.clone(), Duration::from_secs(5)),
+        embedder,
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
@@ -668,14 +656,17 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
                 Default::default(),
                 "reconcile must be exactly clean"
             );
-            assert!(matches!(
-                *source,
-                LlmError::Transport(ref message) if message == "test provider failure"
-            ));
+            assert!(
+                matches!(
+                    *source,
+                    LlmError::Status { status: 503, ref body } if body.contains("test provider failure")
+                ),
+                "{source:?}"
+            );
         }
         other => panic!("expected provider embedding failure, got {other:?}"),
     }
-    assert_eq!(embedder.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         storage
             .graph_head(Some(Scope::Artifact(artifact.clone())))

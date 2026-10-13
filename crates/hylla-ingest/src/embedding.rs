@@ -1706,31 +1706,27 @@ mod tests {
     use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, SLOT_ANCHOR_KIND, SnapshotWindow};
     use smol_str::SmolStr;
 
-    struct FakeEmbedder {
-        model: String,
-        _secret: &'static str,
-        _input: &'static str,
+    /// Hylla's own client for `model`, holding a sentinel key a `Debug` must
+    /// never print. These tests construct runtimes and never embed, so the
+    /// unroutable address is never dialled.
+    fn declared_embedder(model: &str) -> BoundedEmbedder {
+        hylla_llm::OpenAiCompat::bounded(
+            "http://127.0.0.1:1/v1",
+            model,
+            Some("SENTINEL_RUNTIME_PROVIDER_SECRET".to_owned()),
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(3).unwrap(),
+                request: false,
+            },
+        )
+        .unwrap()
     }
 
-    #[async_trait::async_trait]
-    impl Embedder for FakeEmbedder {
-        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
-            Ok(vec![vec![0.0; 3]; inputs.len()])
-        }
-
-        fn model_id(&self) -> &str {
-            &self.model
-        }
-    }
-
-    fn fake_embedder(model: &str) -> Arc<dyn Embedder> {
-        Arc::new(FakeEmbedder {
-            model: model.to_owned(),
-            _secret: "SENTINEL_RUNTIME_PROVIDER_SECRET",
-            _input: "SENTINEL_RUNTIME_PROVIDER_INPUT",
-        })
-    }
-
+    /// An `Embedder` whose id changes after the first read. A double on
+    /// purpose: no real client misbehaves this way, and the property under
+    /// test is that `ContentEmbeddingRuntime::new` reads the id only once.
     struct FirstModelOnlyEmbedder {
         model_id_calls: AtomicUsize,
     }
@@ -1765,10 +1761,7 @@ mod tests {
     #[test]
     fn content_embedding_runtime_keeps_exact_validated_dependencies() {
         let guard = runtime_guard();
-        let bounded = BoundedEmbedder::from_double_for_tests(
-            fake_embedder("provider/embed-v1"),
-            Duration::from_secs(5),
-        );
+        let bounded = declared_embedder("provider/embed-v1");
         let same_embedder = Arc::clone(bounded.as_arc());
         let runtime = ContentEmbeddingRuntime::new(
             bounded,
@@ -1795,10 +1788,7 @@ mod tests {
     /// or embedder would let two surfaces embed under different providers.
     #[test]
     fn content_embedding_runtime_clone_keeps_the_exact_declaration() {
-        let bounded = BoundedEmbedder::from_double_for_tests(
-            fake_embedder("provider/embed-v1"),
-            Duration::from_secs(5),
-        );
+        let bounded = declared_embedder("provider/embed-v1");
         let same_embedder = Arc::clone(bounded.as_arc());
         let runtime = ContentEmbeddingRuntime::new(
             bounded,
@@ -1822,10 +1812,7 @@ mod tests {
     fn content_embedding_runtime_rejects_blank_and_mismatched_models() {
         for model in ["", " \t\n"] {
             let error = ContentEmbeddingRuntime::new(
-                BoundedEmbedder::from_double_for_tests(
-                    fake_embedder("provider/embed-v1"),
-                    Duration::from_secs(5),
-                ),
+                declared_embedder("provider/embed-v1"),
                 runtime_guard(),
                 runtime_counter(),
                 model,
@@ -1841,10 +1828,7 @@ mod tests {
         }
 
         let error = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                fake_embedder("provider/embed-v1"),
-                Duration::from_secs(5),
-            ),
+            declared_embedder("provider/embed-v1"),
             runtime_guard(),
             runtime_counter(),
             "provider/other-v1",
@@ -1894,10 +1878,7 @@ mod tests {
             (FallbackPolicy::Reject, ContentFallback::Reject),
         ] {
             let runtime = ContentEmbeddingRuntime::new(
-                BoundedEmbedder::from_double_for_tests(
-                    fake_embedder("provider/embed-v1"),
-                    Duration::from_secs(5),
-                ),
+                declared_embedder("provider/embed-v1"),
                 runtime_guard(),
                 runtime_counter(),
                 "provider/embed-v1",
@@ -1912,10 +1893,7 @@ mod tests {
     #[test]
     fn content_embedding_runtime_preserves_the_exact_fallback_matrix_source() {
         let error = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                fake_embedder("provider/embed-v1"),
-                Duration::from_secs(5),
-            ),
+            declared_embedder("provider/embed-v1"),
             runtime_guard(),
             runtime_counter(),
             "provider/embed-v1",
@@ -1932,10 +1910,7 @@ mod tests {
     #[test]
     fn content_embedding_runtime_debug_redacts_provider_internals_and_input() {
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                fake_embedder("provider/embed-v1"),
-                Duration::from_secs(5),
-            ),
+            declared_embedder("provider/embed-v1"),
             runtime_guard(),
             runtime_counter(),
             "provider/embed-v1",
@@ -1950,7 +1925,6 @@ mod tests {
         assert!(debug.contains(hylla_llm::CL100K_BASE));
         assert!(debug.contains("Reject"));
         assert!(!debug.contains("SENTINEL_RUNTIME_PROVIDER_SECRET"));
-        assert!(!debug.contains("SENTINEL_RUNTIME_PROVIDER_INPUT"));
         assert!(!debug.contains("0.0"));
     }
 
@@ -1965,10 +1939,7 @@ mod tests {
     /// re-wrap, no substitution between construction and use.
     #[test]
     fn content_embedding_runtime_takes_only_a_bounded_embedder_and_round_trips_it() {
-        let bounded = BoundedEmbedder::from_double_for_tests(
-            fake_embedder("provider/embed-v1"),
-            Duration::from_secs(5),
-        );
+        let bounded = declared_embedder("provider/embed-v1");
         let embedder = Arc::clone(bounded.as_arc());
         let runtime = ContentEmbeddingRuntime::new(
             bounded,

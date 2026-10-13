@@ -4,18 +4,24 @@
 //! attach a runtime; each minting its own would make every declared test value
 //! a separate source of truth for what a content-embedding runtime looks like.
 //!
+//! Every runtime here embeds through Hylla's own client, `OpenAiCompat`,
+//! against a loopback provider: the client is Hylla's code, so it is never
+//! stood in for; only the provider is.
+//!
 //! Feature-gated rather than `#[cfg(test)]` because `tests/` cannot reach a
 //! `cfg(test)` module, and dev-dependency-only so a shipped artifact cannot
 //! contain it.
 
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use hylla_llm::{
-    BatchLimits, BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError,
+    BatchLimits, CL100K_BASE, DeclaredWidth, FallbackPolicy, GuardConfig, OpenAiCompat,
     TokenCounter,
 };
+use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
 
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
 
@@ -58,37 +64,61 @@ pub fn one_request_limits() -> BatchLimits {
     }
 }
 
-/// In-process fixed-vector [`Embedder`].
-///
-/// In-process is what makes "reaches no network" a property of the TYPE rather
-/// than a bet on an address being unroutable — there is no client here to make
-/// a request with.
-struct FixedEmbedder;
-
-#[async_trait::async_trait]
-impl Embedder for FixedEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        Ok(inputs.iter().map(|_| expected_vector()).collect())
-    }
-
-    fn model_id(&self) -> &str {
-        MODEL
-    }
+/// The loopback provider answering every input with [`expected_vector`], one
+/// per test process: it keeps no state, so every runtime may share it.
+fn fixed_provider() -> &'static str {
+    static PROVIDER: OnceLock<String> = OnceLock::new();
+    PROVIDER.get_or_init(|| {
+        spawn_embeddings_server(|call| {
+            EmbeddingsReply::Vectors(call.inputs.iter().map(|_| expected_vector()).collect())
+        })
+        .0
+    })
 }
 
-/// [`FixedEmbedder`] under another model id, for a declaration that names
-/// another model at the same width.
-struct RenamedEmbedder(String);
+/// The loopback provider answering each input with its [`text_vector`].
+fn text_provider() -> &'static str {
+    static PROVIDER: OnceLock<String> = OnceLock::new();
+    PROVIDER.get_or_init(|| {
+        spawn_embeddings_server(|call| {
+            EmbeddingsReply::Vectors(call.inputs.iter().map(|t| text_vector(t)).collect())
+        })
+        .0
+    })
+}
 
-#[async_trait::async_trait]
-impl Embedder for RenamedEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        FixedEmbedder.embed(inputs).await
-    }
-
-    fn model_id(&self) -> &str {
-        &self.0
-    }
+/// A runtime whose client is Hylla's own, dialling `base_url`.
+fn runtime(
+    base_url: &str,
+    model: &str,
+    max_input_tokens: usize,
+    fallback: FallbackPolicy,
+) -> ContentEmbeddingRuntime {
+    let embedder = OpenAiCompat::new(
+        format!("{base_url}/v1"),
+        model,
+        None,
+        Duration::from_secs(10),
+        Duration::from_secs(5),
+    )
+    .expect("a loopback client builds")
+    .into_bounded(DeclaredWidth {
+        width: dimension(),
+        request: false,
+    });
+    ContentEmbeddingRuntime::new(
+        embedder,
+        GuardConfig {
+            max_input_tokens,
+            margin: 0,
+            batch: one_request_limits(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
+        model,
+        dimension(),
+        fallback,
+    )
+    .expect("test runtime values are self-consistent")
 }
 
 /// [`content_embedding_runtime`] declaring `model` instead of [`MODEL`], at
@@ -98,22 +128,7 @@ impl Embedder for RenamedEmbedder {
 /// On a defect in this file's own declared values.
 #[must_use]
 pub fn content_embedding_runtime_for_model(model: &str) -> ContentEmbeddingRuntime {
-    ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(
-            Arc::new(RenamedEmbedder(model.to_owned())),
-            std::time::Duration::from_secs(5),
-        ),
-        GuardConfig {
-            max_input_tokens: 8_192,
-            margin: 0,
-            batch: one_request_limits(),
-        },
-        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
-        model,
-        dimension(),
-        FallbackPolicy::Reject,
-    )
-    .expect("test runtime values are self-consistent")
+    runtime(fixed_provider(), model, 8_192, FallbackPolicy::Reject)
 }
 
 /// Deterministic vector of `text`: distinct texts get distinct vectors, so a
@@ -135,42 +150,6 @@ pub fn text_vector(text: &str) -> Vec<f32> {
         .collect()
 }
 
-/// In-process [`Embedder`] returning [`text_vector`] of each input, under the
-/// model it names.
-struct TextEmbedder(String);
-
-#[async_trait::async_trait]
-impl Embedder for TextEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        Ok(inputs.iter().map(|text| text_vector(text)).collect())
-    }
-
-    fn model_id(&self) -> &str {
-        &self.0
-    }
-}
-
-fn runtime(
-    embedder: Arc<dyn Embedder>,
-    max_input_tokens: usize,
-    fallback: FallbackPolicy,
-) -> ContentEmbeddingRuntime {
-    let model = embedder.model_id().to_owned();
-    ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(embedder, std::time::Duration::from_secs(5)),
-        GuardConfig {
-            max_input_tokens,
-            margin: 0,
-            batch: one_request_limits(),
-        },
-        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
-        &model,
-        dimension(),
-        fallback,
-    )
-    .expect("test runtime values are self-consistent")
-}
-
 /// [`content_embedding_runtime`] whose vectors are [`text_vector`] of the
 /// input.
 #[must_use]
@@ -182,11 +161,7 @@ pub fn text_embedding_runtime() -> ContentEmbeddingRuntime {
 /// same width, so a re-ingest can run under another embedding declaration.
 #[must_use]
 pub fn text_embedding_runtime_for_model(model: &str) -> ContentEmbeddingRuntime {
-    runtime(
-        Arc::new(TextEmbedder(model.to_owned())),
-        8_192,
-        FallbackPolicy::Reject,
-    )
+    runtime(text_provider(), model, 8_192, FallbackPolicy::Reject)
 }
 
 /// [`text_embedding_runtime`] with a declared token cap and fallback, for
@@ -196,34 +171,11 @@ pub fn capped_text_embedding_runtime(
     max_input_tokens: usize,
     fallback: FallbackPolicy,
 ) -> ContentEmbeddingRuntime {
-    runtime(
-        Arc::new(TextEmbedder(MODEL.to_owned())),
-        max_input_tokens,
-        fallback,
-    )
+    runtime(text_provider(), MODEL, max_input_tokens, fallback)
 }
 
-/// [`TextEmbedder`] that counts provider calls, so a test can prove a refusal
-/// spent nothing.
-struct CountingTextEmbedder {
-    inner: TextEmbedder,
-    calls: Arc<AtomicUsize>,
-}
-
-#[async_trait::async_trait]
-impl Embedder for CountingTextEmbedder {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.inner.embed(inputs).await
-    }
-
-    fn model_id(&self) -> &str {
-        self.inner.model_id()
-    }
-}
-
-/// [`capped_text_embedding_runtime`] under `model`, plus the count of
-/// provider calls it makes.
+/// [`capped_text_embedding_runtime`] under `model`, plus the count of requests
+/// its own provider received, so a test can prove a refusal spent nothing.
 #[must_use]
 pub fn counting_text_embedding_runtime(
     model: &str,
@@ -231,17 +183,12 @@ pub fn counting_text_embedding_runtime(
     fallback: FallbackPolicy,
 ) -> (ContentEmbeddingRuntime, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
-    (
-        runtime(
-            Arc::new(CountingTextEmbedder {
-                inner: TextEmbedder(model.to_owned()),
-                calls: Arc::clone(&calls),
-            }),
-            max_input_tokens,
-            fallback,
-        ),
-        calls,
-    )
+    let counted = Arc::clone(&calls);
+    let (base_url, _) = spawn_embeddings_server(move |call| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        EmbeddingsReply::Vectors(call.inputs.iter().map(|t| text_vector(t)).collect())
+    });
+    (runtime(&base_url, model, max_input_tokens, fallback), calls)
 }
 
 /// The shipped per-language unit declaration, as a host reading a freshly
@@ -289,22 +236,7 @@ pub fn serverless_requirements() -> Vec<(String, bool)> {
 /// an unwired tokenizer, or a model/embedder mismatch.
 #[must_use]
 pub fn content_embedding_runtime() -> ContentEmbeddingRuntime {
-    ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(
-            Arc::new(FixedEmbedder),
-            std::time::Duration::from_secs(5),
-        ),
-        GuardConfig {
-            max_input_tokens: 8_192,
-            margin: 0,
-            batch: one_request_limits(),
-        },
-        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
-        MODEL,
-        dimension(),
-        FallbackPolicy::Reject,
-    )
-    .expect("test runtime values are self-consistent")
+    runtime(fixed_provider(), MODEL, 8_192, FallbackPolicy::Reject)
 }
 
 /// [`content_embedding_runtime`] under fallback `split`, carrying a declared
@@ -315,24 +247,9 @@ pub fn content_embedding_runtime() -> ContentEmbeddingRuntime {
 /// values.
 #[must_use]
 pub fn split_content_embedding_runtime(chars: usize) -> ContentEmbeddingRuntime {
-    ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_double_for_tests(
-            Arc::new(FixedEmbedder),
-            std::time::Duration::from_secs(5),
-        ),
-        GuardConfig {
-            max_input_tokens: 8_192,
-            margin: 0,
-            batch: one_request_limits(),
-        },
-        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
-        MODEL,
-        dimension(),
-        FallbackPolicy::Split,
-    )
-    .expect("test runtime values are self-consistent")
-    .with_split_size(std::num::NonZeroUsize::new(chars).expect("positive"))
-    .expect("the declared size fits this fixture's cap")
+    runtime(fixed_provider(), MODEL, 8_192, FallbackPolicy::Split)
+        .with_split_size(std::num::NonZeroUsize::new(chars).expect("positive"))
+        .expect("the declared size fits this fixture's cap")
 }
 
 #[cfg(test)]
@@ -369,7 +286,7 @@ mod tests {
             .embedder()
             .embed(&["alpha", "beta"])
             .await
-            .expect("in-process embedder cannot fail");
+            .expect("the loopback provider answers");
 
         assert_eq!(vectors, vec![expected_vector(), expected_vector()]);
         assert_eq!(vectors[0].len(), DIMENSION as usize);

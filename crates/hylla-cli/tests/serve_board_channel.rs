@@ -57,7 +57,6 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("state");
         std::fs::create_dir_all(&data_dir).expect("data dir");
-        settings_rows::declare_embedding(&data_dir);
         settings_rows::settings_set(
             &data_dir,
             "board.channel",
@@ -1130,7 +1129,6 @@ async fn a_second_serve_on_a_connected_name_is_refused_naming_the_live_one() {
 #[test]
 fn the_flag_without_a_cadence_row_names_the_command() {
     let dir = tempfile::tempdir().expect("tempdir");
-    settings_rows::declare_embedding(dir.path());
     let stderr = refused_serve(dir.path(), &["--board-channel", ASKER]);
     assert!(
         stderr.contains("hylla settings set board.channel"),

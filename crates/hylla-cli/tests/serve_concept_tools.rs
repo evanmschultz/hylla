@@ -118,7 +118,8 @@ fn write_config(dir: &Path, db_path: &Path) -> std::path::PathBuf {
             "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n{}",
             dir.join("state").to_str().expect("utf8 tmp path"),
             db_path.to_str().expect("utf8 tmp path"),
-            // Nothing here embeds; the declaration only lets `serve` start.
+            // A declared embedding route, so `serve` starts with nothing off; nothing here
+            // embeds.
             hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
         ),
     )

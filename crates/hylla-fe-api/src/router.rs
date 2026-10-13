@@ -1781,6 +1781,9 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::BoardDeclarationInUse { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
+                    // A stored row no request wrote: the operator declares it
+                    // again; the request reading it cannot correct it.
+                    | SettingsError::UnreadableBoardSearch { .. }
                     // A row this host needs is absent: the operator restores
                     // it; no request supplied or can supply it.
                     | SettingsError::Undeclared { .. }

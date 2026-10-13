@@ -20,7 +20,6 @@ fn env() -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
     let data_dir = dir.path().join("state");
     std::fs::create_dir_all(&data_dir).expect("data dir");
-    settings_rows::declare_embedding(&data_dir);
     Env {
         _dir: dir,
         data_dir,

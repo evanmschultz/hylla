@@ -143,12 +143,16 @@ pub(crate) enum EnrichToolError {
     /// Reading the artifact's profile or its declared granularity failed.
     #[error("read the prompt declarations for this node: {0}")]
     PromptSettings(#[source] hylla_settings::SettingsError),
+    /// A summary always carries a vector, and this server cannot embed.
+    #[error(transparent)]
+    EmbeddingUnavailable(#[from] crate::EmbeddingUnavailable),
 }
 
 impl From<EnrichToolError> for rmcp::ErrorData {
     fn from(err: EnrichToolError) -> Self {
         let msg = err.to_string();
         match err {
+            EnrichToolError::EmbeddingUnavailable(unavailable) => unavailable.error_data(),
             // Reuse `ToolError`'s own conversion so scope/authority typed tags
             // (`out-of-scope`/`authority-missing`/`branch-mismatch`) reach the
             // client exactly as `McpError` defines them, not flattened to a
@@ -1010,6 +1014,10 @@ impl HyllaServer {
         // in place on committed nodes), so `@LATEST` supplies the authority ceiling
         // only. The per-item `check_write(kind)` below stays the symmetric kind
         // half (SPEC §1.1.16), independent of this identity gate.
+        //
+        // Before both: a summary always carries a vector, so a server that
+        // cannot embed refuses every item before it reads one.
+        let content = self.content_embedding()?;
         let bounded = self
             .resolve_authority(params.artifact_id, params.branch, Some("@LATEST"), None)
             .await?;
@@ -1026,7 +1034,6 @@ impl HyllaServer {
         let policy = self.eligibility()?;
         // The summary facet rides the SAME declared model as content: one
         // corpus, one declaration, one index width.
-        let content = self.content_embedding();
         let embedder = hylla_enrich::SummaryEmbeddingRuntime::new(
             content.bounded(),
             *content.guard(),

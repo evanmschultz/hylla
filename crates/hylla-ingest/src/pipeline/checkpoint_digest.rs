@@ -742,13 +742,9 @@ fn insert_prepared_identity<'a>(
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
-    use std::sync::Arc;
 
-    use async_trait::async_trait;
     use camino::Utf8PathBuf;
-    use hylla_llm::{
-        BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
-    };
+    use hylla_llm::{BoundedEmbedder, CL100K_BASE, FallbackPolicy, GuardConfig, TokenCounter};
     use hylla_model::{NodeIdBuilder, ReleaseStamp, SnapshotWindow, VersionScheme};
     use smol_str::SmolStr;
 
@@ -758,19 +754,21 @@ mod tests {
         resolve_embedding_inputs,
     };
 
-    struct FakeEmbedder {
-        model: String,
-    }
-
-    #[async_trait]
-    impl Embedder for FakeEmbedder {
-        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-            Ok(vec![vec![0.0; 2]; inputs.len()])
-        }
-
-        fn model_id(&self) -> &str {
-            &self.model
-        }
+    /// Hylla's own client for `provider/model`. A digest never embeds, so the
+    /// unroutable address is never dialled.
+    fn never_dialled_embedder() -> BoundedEmbedder {
+        hylla_llm::OpenAiCompat::bounded(
+            "http://127.0.0.1:1/v1",
+            "provider/model",
+            None,
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(5),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(2).unwrap(),
+                request: false,
+            },
+        )
+        .unwrap()
     }
 
     fn artifact() -> ArtifactRef {
@@ -1372,12 +1370,7 @@ mod tests {
         let prepared =
             resolve_embedding_inputs(plan, |_| panic!("direct content needs no read")).unwrap();
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                Arc::new(FakeEmbedder {
-                    model: "provider/model".to_owned(),
-                }),
-                std::time::Duration::from_secs(5),
-            ),
+            never_dialled_embedder(),
             GuardConfig {
                 max_input_tokens: 8192,
                 margin: 32,
@@ -1488,12 +1481,7 @@ mod tests {
             "precondition: the blank span is omitted as no content"
         );
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                Arc::new(FakeEmbedder {
-                    model: "provider/model".to_owned(),
-                }),
-                std::time::Duration::from_secs(5),
-            ),
+            never_dialled_embedder(),
             GuardConfig {
                 max_input_tokens: 8192,
                 margin: 32,

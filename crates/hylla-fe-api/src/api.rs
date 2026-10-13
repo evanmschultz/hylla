@@ -4859,7 +4859,7 @@ mod tests {
             other => panic!("carried resolver error, got {other:?}"),
         };
         assert!(
-            matches!(carried, ContentRuntimeError::ApiKeyEnvVarUnset { var } if var == ABSENT),
+            matches!(carried, ContentRuntimeError::ApiKeyEnvVarUnset { var, .. } if var == ABSENT),
             "exact cause, got {carried:?}"
         );
         let rendered = error.to_string();

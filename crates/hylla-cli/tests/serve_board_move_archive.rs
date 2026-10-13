@@ -34,8 +34,7 @@ fn env() -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
     let data_dir = dir.path().join("state");
     std::fs::create_dir_all(&data_dir).expect("data dir");
-    // No call here embeds; the declaration only lets serve start.
-    settings_rows::declare_embedding(&data_dir);
+    // No call here embeds, so nothing is declared: the board serves without.
     Env {
         _dir: dir,
         data_dir,
