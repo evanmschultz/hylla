@@ -1267,8 +1267,15 @@ class MovingScreen(FakeXcode):
     def __init__(self, dev, spaces):
         super().__init__(dev)
         self.spaces = list(spaces)
+        # AeroSpace's config, parking test windows on D as this host's does.
+        self.config = os.path.join(BOX, "aerospace.toml")
+        write(self.config, "[[on-window-detected]]\n    if.app-name-regex-substring = "
+                           "'^Hylla Test '\n    run = ['move-node-to-workspace D']\n")
 
     def __call__(self, argv):
+        if argv == ["aerospace", "config", "--config-path"]:
+            self.calls.append(list(argv))
+            return (0, self.config + "\n", "")
         if argv == ["aerospace", "list-workspaces", "--focused"]:
             self.calls.append(list(argv))
             return (0, (self.spaces.pop(0) if len(self.spaces) > 1 else self.spaces[0]) + "\n",
@@ -1282,7 +1289,8 @@ class MovingScreen(FakeXcode):
 def watches_fail_when_the_screen_moves():
     """AeroSpace moved the developer's screen to the parking workspace while the front app stayed
     his, and every watch read only the front app. `focus-check` and the launch's own watch fail
-    when AeroSpace's focused workspace changes, and pass while it stays."""
+    when AeroSpace's focused workspace moves to the parking workspace its config names, and pass
+    while it stays or moves between the developer's own workspaces."""
     import io
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
@@ -1291,7 +1299,7 @@ def watches_fail_when_the_screen_moves():
     dev, root = fake_xcode_root("screen")
     lanetest.ensure("screen", root)
     try:
-        for spaces, want in ((["S", "D"], 1), (["S"], 0)):
+        for spaces, want in ((["S", "D"], 1), (["S"], 0), (["S", "T"], 0)):
             out, saved = io.StringIO(), sys.stdout
             sys.stdout = out
             try:
@@ -1301,11 +1309,12 @@ def watches_fail_when_the_screen_moves():
             finally:
                 sys.stdout = saved
             said = out.getvalue()
-            if err or code != want or (want and "SCREEN MOVED" not in said):
+            if err or code != want or (want and "SCREEN MOVED TO THE PARKING" not in said) \
+                    or (spaces == ["S", "T"] and "not to the parking workspace D" not in said):
                 fail(f"focus-check over workspaces {spaces} exited {code}, want {want}: "
                      f"{err!r} {said!r}")
         conf = {"identifier": "app.hylla.test.screen"}
-        for spaces, moved in ((["S", "D"], True), (["S"], False)):
+        for spaces, moved in ((["S", "D"], True), (["S"], False), (["S", "T"], False)):
             app = subprocess.Popen(["/bin/sleep", "300"])
             try:
                 got, err = attempt(lambda: lanes.launch_app(

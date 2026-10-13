@@ -1433,9 +1433,11 @@ fn show_windowless(text: String) -> ! {
     let mut context = app_context();
     context.config_mut().app.windows.clear();
     let identifier = focus::launch_identity(&context.config().identifier);
+    let held = identifier.clone();
     let built = focus::at_launch(tauri::Builder::default(), &identifier)
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
+            focus::release_after_launch(&*app, &held)?;
             let handle = app.handle().clone();
             refusal::present(
                 app.handle(),
@@ -1447,11 +1449,14 @@ fn show_windowless(text: String) -> ! {
         })
         .build(context);
     match built {
-        Ok(app) => app.run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                exit_refused(app);
-            }
-        }),
+        Ok(mut app) => {
+            focus::hold_at_launch(&mut app, &identifier);
+            app.run(|app, event| {
+                if let tauri::RunEvent::Exit = event {
+                    exit_refused(app);
+                }
+            });
+        }
         Err(e) => eprintln!("the refusal dialog could not open: {e}"),
     }
     std::process::exit(1);
@@ -1607,12 +1612,13 @@ pub fn run() {
     let identifier = focus::launch_identity(&context.config().identifier);
     let builder = focus::at_launch(tauri::Builder::default(), &identifier);
     let launch_line = focus::launch_line(&identifier);
+    let held = identifier.clone();
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
     // only way a test reaches this app's real `invoke()` path on macOS. Behind
     // an off-by-default feature so it cannot reach a shipped binary.
     #[cfg(feature = "wdio")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
-    builder
+    let mut app = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
         // Skip restoring VISIBLE: the front end shows the window after first
@@ -1640,6 +1646,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            focus::release_after_launch(&*_app, &held)?;
             log::info!("{launch_line}");
             #[cfg(all(feature = "wdio", target_os = "macos"))]
             wdio_native::install(_app.handle());
@@ -1741,28 +1748,29 @@ pub fn run() {
         // operator's to fix, so it gets the same refusal as ours.
         .unwrap_or_else(|e| {
             refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
-        })
-        .run(|app, event| {
-            // Servers exit on stdin EOF, but destructors are not guaranteed
-            // on process exit; kill explicitly.
-            match event {
-                tauri::RunEvent::ExitRequested {
-                    code: None, api, ..
-                } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
-                tauri::RunEvent::Exit => {
-                    if let Some(state) = app.try_state::<lsp::LspState>() {
-                        state.kill_all();
-                    }
-                    // Desktop terminals live in the session daemon and outlive
-                    // the quit; the next launch reattaches them.
-                    pty::quit_sessions();
-                    if LAUNCH_REFUSED.load(Ordering::SeqCst) {
-                        exit_refused(app);
-                    }
-                }
-                _ => {}
-            }
         });
+    focus::hold_at_launch(&mut app, &identifier);
+    app.run(|app, event| {
+        // Servers exit on stdin EOF, but destructors are not guaranteed
+        // on process exit; kill explicitly.
+        match event {
+            tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
+            tauri::RunEvent::Exit => {
+                if let Some(state) = app.try_state::<lsp::LspState>() {
+                    state.kill_all();
+                }
+                // Desktop terminals live in the session daemon and outlive
+                // the quit; the next launch reattaches them.
+                pty::quit_sessions();
+                if LAUNCH_REFUSED.load(Ordering::SeqCst) {
+                    exit_refused(app);
+                }
+            }
+            _ => {}
+        }
+    });
 }
 
 /// Points presence at this app's windows. Named for the same reason the

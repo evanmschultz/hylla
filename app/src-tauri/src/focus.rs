@@ -180,6 +180,132 @@ pub fn at_launch<B: Launch>(builder: B, identifier: &str) -> B {
     builder.activate_at_launch(may_activate(identifier))
 }
 
+/// Whether macOS lets the app become active and gives it a Dock icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// Never active, no Dock icon: AppKit's `Prohibited`.
+    Prohibited,
+    /// A regular app with a Dock icon.
+    Regular,
+}
+
+/// What [`hold_at_launch`] and [`release_after_launch`] set on a built app.
+/// A trait for the same reason as [`Window`].
+pub trait Activation {
+    /// The policy the runtime applies as AppKit finishes the launch. Only
+    /// before the event loop runs.
+    fn policy_at_launch(&mut self, policy: Policy);
+    /// The policy, applied at once. Only once the launch has finished.
+    ///
+    /// # Errors
+    /// The runtime could not be told.
+    fn policy_now(&self, policy: Policy) -> tauri::Result<()>;
+}
+
+impl<R: tauri::Runtime> Activation for tauri::App<R> {
+    fn policy_at_launch(&mut self, policy: Policy) {
+        #[cfg(target_os = "macos")]
+        {
+            appkit_policy_now(policy);
+            self.set_activation_policy(macos_policy(policy));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = policy; // WHY: only macOS activates an app as its launch finishes.
+    }
+    fn policy_now(&self, policy: Policy) -> tauri::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            use tauri::Manager as _;
+            self.app_handle()
+                .set_activation_policy(macos_policy(policy))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = policy; // WHY: as in `policy_at_launch`.
+            Ok(())
+        }
+    }
+}
+
+/// Sets `policy` on AppKit's application at once. Before the event loop runs,
+/// tao only records a policy and applies it in `applicationDidFinishLaunching`,
+/// after AppKit's own launch has already asked to bring the app in front (seen
+/// in WindowServer's log before the launch signals ready). Set here, AppKit
+/// finishes the launch with the app already held.
+#[cfg(target_os = "macos")]
+fn appkit_policy_now(policy: Policy) {
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{msg_send, MainThreadMarker};
+    // NSApplicationActivationPolicy's raw values.
+    let value: isize = match policy {
+        Policy::Regular => 0,
+        Policy::Prohibited => 2,
+    };
+    if MainThreadMarker::new().is_none() {
+        log::error!("focus: the activation policy was not set: not on the main thread");
+        return;
+    }
+    let Some(class) = AnyClass::get(c"NSApplication") else {
+        log::error!("focus: the activation policy was not set: AppKit has no NSApplication");
+        return;
+    };
+    // SAFETY: on the main thread, checked above; `sharedApplication` returns
+    // the app tao already made, and `setActivationPolicy:` takes the raw value.
+    let set: Bool = unsafe {
+        let app: *mut AnyObject = msg_send![class, sharedApplication];
+        msg_send![app, setActivationPolicy: value]
+    };
+    if !set.as_bool() {
+        log::error!("focus: AppKit refused the activation policy {policy:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_policy(policy: Policy) -> tauri::ActivationPolicy {
+    match policy {
+        Policy::Prohibited => tauri::ActivationPolicy::Prohibited,
+        Policy::Regular => tauri::ActivationPolicy::Regular,
+    }
+}
+
+/// Holds a build that runs unseen out of the activation its launch asks for.
+/// Call between `build` and `run`. Returns whether it held it.
+///
+/// WHY: AppKit's launch asks WindowServer to bring the app in front, and tao's
+/// `applicationDidFinishLaunching` asks again (`activateIgnoringOtherApps`,
+/// whatever [`at_launch`] said; `false` only stops it ignoring other apps).
+/// macOS usually denies a request from an app launched with `open -g`, but not
+/// always, and when one is granted the developer's window manager follows the
+/// app to the workspace its windows are parked on, moving his screen. AppKit
+/// does not activate a `Prohibited` app. The requests are still sent: held,
+/// WindowServer rejects each one, where unheld it judged the app frontable.
+/// Setup is too late: tao runs it after both.
+pub fn hold_at_launch(app: &mut impl Activation, identifier: &str) -> bool {
+    if may_activate(identifier) {
+        return false;
+    }
+    app.policy_at_launch(Policy::Prohibited);
+    true
+}
+
+/// Makes a build [`hold_at_launch`] held a regular app again, with its Dock
+/// icon. Call first thing in setup: tao runs setup on the main thread right
+/// after its launch-time activation, within the same
+/// `applicationDidFinishLaunching`, and the runtime applies a policy set from
+/// the main thread at once, before any window shows (config windows are
+/// created hidden just before setup). Returns whether it changed anything.
+///
+/// # Errors
+/// The runtime could not be told; the app would stay without a Dock icon.
+pub fn release_after_launch(app: &impl Activation, identifier: &str) -> tauri::Result<bool> {
+    if may_activate(identifier) {
+        return Ok(false);
+    }
+    app.policy_now(Policy::Regular)?;
+    log::info!("focus: {identifier} held back through its launch, now a regular app");
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +362,26 @@ mod tests {
     impl Launch for Launched {
         fn activate_at_launch(self, activate: bool) -> Self {
             Self(Some(activate))
+        }
+    }
+
+    /// A built app that records each policy it is given, and when.
+    #[derive(Default)]
+    struct Held {
+        calls: RefCell<Vec<(&'static str, Policy)>>,
+        fail_now: bool,
+    }
+
+    impl Activation for Held {
+        fn policy_at_launch(&mut self, policy: Policy) {
+            self.calls.borrow_mut().push(("at launch", policy));
+        }
+        fn policy_now(&self, policy: Policy) -> tauri::Result<()> {
+            self.calls.borrow_mut().push(("now", policy));
+            if self.fail_now {
+                return Err(tauri::Error::FailedToReceiveMessage);
+            }
+            Ok(())
         }
     }
 
@@ -369,6 +515,54 @@ mod tests {
     }
 
     #[test]
+    fn a_test_build_is_held_through_its_launch_then_made_regular() {
+        for unseen in UNSEEN {
+            let mut app = Held::default();
+            assert!(hold_at_launch(&mut app, unseen), "{unseen}");
+            assert_eq!(
+                release_after_launch(&app, unseen).ok(),
+                Some(true),
+                "{unseen}"
+            );
+            assert_eq!(
+                app.calls.into_inner(),
+                [("at launch", Policy::Prohibited), ("now", Policy::Regular)],
+                "{unseen}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_real_app_is_never_held_unless_driven() {
+        let driven = cfg!(feature = "wdio");
+        for shown in SHOWN {
+            let mut app = Held::default();
+            assert_eq!(hold_at_launch(&mut app, shown), driven, "{shown}");
+            assert_eq!(
+                release_after_launch(&app, shown).ok(),
+                Some(driven),
+                "{shown}"
+            );
+            let want: &[(&str, Policy)] = if driven {
+                &[("at launch", Policy::Prohibited), ("now", Policy::Regular)]
+            } else {
+                &[]
+            };
+            assert_eq!(app.calls.into_inner(), want, "{shown}");
+        }
+    }
+
+    /// A held app the runtime cannot release has no Dock icon: setup fails.
+    #[test]
+    fn a_failed_release_is_passed_up() {
+        let app = Held {
+            fail_now: true,
+            ..Held::default()
+        };
+        assert!(release_after_launch(&app, LANE).is_err());
+    }
+
+    #[test]
     fn the_launch_line_names_the_identity_and_whether_it_runs_unseen() {
         for unseen in UNSEEN {
             assert_eq!(launch_line(unseen), format!("focus: {unseen} runs unseen"));
@@ -441,9 +635,10 @@ mod tests {
     /// in each spelling: a method call, a path call such as
     /// `WebviewWindow::set_focus(&w)`, a builder flag, and AppKit's own
     /// selectors through objc2 or `msg_send!`.
-    const BACKEND_CALLS: [&str; 14] = [
+    const BACKEND_CALLS: [&str; 15] = [
         "set_focus(",
         "activate_ignoring_other_apps(",
+        "activation_policy(",
         "activateIgnoringOtherApps",
         "activateWithOptions",
         ".activate(",
@@ -467,6 +662,7 @@ mod tests {
             "w.set_focus()",
             "tauri::WebviewWindow::set_focus(&w)",
             "builder.activate_ignoring_other_apps(true)",
+            "app.handle().set_activation_policy(ActivationPolicy::Regular)",
             "app.activateIgnoringOtherApps(true)",
             "running.activateWithOptions(opts)",
             "NSApplication::sharedApplication(mtm).activate()",
@@ -618,15 +814,21 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let own = ["src/focus.rs"];
         let builders = callers(&src, &["rs"], &["tauri::Builder::default()"], &own);
-        let asked = callers(&src, &["rs"], &["focus::at_launch("], &own);
         assert!(!builders.is_empty(), "no app builder found to check");
-        assert_eq!(
-            builders.len(),
-            asked.len(),
-            "built:\n{}\nasked at launch:\n{}",
-            builders.join("\n"),
-            asked.join("\n")
-        );
+        for call in [
+            "focus::at_launch(",
+            "focus::hold_at_launch(",
+            "focus::release_after_launch(",
+        ] {
+            let asked = callers(&src, &["rs"], &[call], &own);
+            assert_eq!(
+                builders.len(),
+                asked.len(),
+                "built:\n{}\ncalling {call}:\n{}",
+                builders.join("\n"),
+                asked.join("\n")
+            );
+        }
     }
 
     /// The page cannot focus, float or bounce its window itself: its ways

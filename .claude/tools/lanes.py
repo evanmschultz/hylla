@@ -50,8 +50,9 @@ opens it on `home/workspace`; `focus.launch` refuses any launch that would reach
 APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, NEVER IN FRONT (`focus.py`). `app` and `sim` watch the
 front app through the launch and exit 1 if theirs took it; `focus-check` runs the same watch around
 any later step, and fails when the lane's app is ALREADY in front as it begins. Where AeroSpace
-runs, every watch also fails when its focused workspace changes: the developer's screen moved even
-though the front app stayed his. Under a tiling
+runs, every watch also fails when its focused workspace moves TO the parking workspace AeroSpace's
+config parks test windows on (`focus.parking_workspace`): the developer's screen moved even though
+the front app stayed his. His other switches are noted, never failed. Under a tiling
 window manager, `app` parks the lane window through the machine's declared window hook
 (`focus.park`, `$PARK_TEST_WINDOW_HOOK`): left where the developer works, it is what the manager
 activates when another lane's app quits. WebDriver screenshots still render wherever it is parked.
@@ -2087,7 +2088,8 @@ def focus_targets(job, root=None):
 
 def focus_check(job, seconds, sim=False, root=None, sleep=time.sleep, runner=None):
     """Watch `seconds`; exit 1 if the front moved to this job's app (or, with `sim`, a simulator
-    viewer), or AeroSpace's focused workspace changed at all (`focus.Watch`). For an agent to run
+    viewer), or AeroSpace's focused workspace moved to the parking workspace (`focus.Watch`); other
+    workspace changes are printed, not failed. For an agent to run
     around any step that might raise its window. `runner` stands in for lsappinfo and aerospace."""
     bundles, pids = focus_targets(job, root)
     verdict = focus.watch_for(seconds, list(bundles) + (list(focus.SIM_VIEWERS) if sim else []),

@@ -1,9 +1,9 @@
-//! A test build stays a regular app with its Dock icon, and never becomes the
-//! front app. An accessory app (no Dock icon) is what the developer's window
-//! manager ignores, so its windows stayed on his screen instead of being moved
-//! to the parking workspace. The launch's own bundle id
-//! (`app.hylla.test.bg-<port>`) is a test build's, though the binary was
-//! compiled as the real app.
+//! A test build ends a regular app with its Dock icon, is never made the front
+//! app, and never takes the developer's screen to the parking workspace. An
+//! accessory app (no Dock icon) is what the developer's window manager
+//! ignores, so its windows stayed on his screen instead of being moved to the
+//! parking workspace. The launch's own bundle id (`app.hylla.test.bg-<port>`)
+//! is a test build's, though the binary was compiled as the real app.
 
 #![cfg(target_os = "macos")]
 
@@ -13,11 +13,15 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use background::{
-    app_type, focused_workspace, front_bundle, info_field, read_workspace, Workspace,
+    app_type, focused_workspace, front_bundle, front_requests, front_requests_since, info_field,
+    parking_workspace, read_parking, read_workspace, ScreenWatch, Workspace, NO_AEROSPACE_EXIT,
 };
 
 /// The `type` LaunchServices records for a regular app, one with a Dock icon.
 const REGULAR: &str = "Foreground";
+/// The `type` it records while the app is held (`Prohibited`): no Dock icon,
+/// never active.
+const HELD: &str = "BackgroundOnly";
 
 #[test]
 fn the_field_reader_reads_lsappinfo_and_refuses_null() {
@@ -80,15 +84,94 @@ fn the_workspace_reader_names_the_workspace_and_never_reads_a_failure_as_absent(
 }
 
 #[test]
+fn the_parking_reader_reads_the_tool_and_never_reads_a_failure_as_absent() {
+    assert_eq!(read_parking(Some(0), "D\n", ""), Ok(Some("D".to_owned())));
+    assert_eq!(
+        read_parking(Some(NO_AEROSPACE_EXIT), "AeroSpace is not running\n", ""),
+        Ok(None)
+    );
+    for (code, out) in [
+        (Some(2), ""),
+        (Some(0), ""),
+        (Some(0), "D\nT\n"),
+        (None, "D\n"),
+    ] {
+        assert!(
+            read_parking(code, out, "boom").is_err(),
+            "{code:?} {out:?} must be an error"
+        );
+    }
+}
+
+/// The workspace watch the launch test runs, driven by a fake reader: it
+/// fails only a move onto the parking workspace. A watch that never reads, or
+/// counts every move, fails here.
+#[test]
+fn the_screen_watch_fails_only_a_move_to_the_parking_workspace() {
+    let focused = |name: &str| Ok(Workspace::Focused(name.to_owned()));
+    let mut watch = ScreenWatch::new("S", "D");
+    for (i, read) in [
+        focused("S"),
+        focused("T"),
+        focused("D"),
+        focused("D"),
+        focused("S"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        watch.read(read, &format!("read {i}"));
+    }
+    assert_eq!(watch.to_parking(), [("T".to_owned(), "D".to_owned())]);
+    assert_eq!(watch.moves.len(), 3, "{watch:?}");
+    let mut own = ScreenWatch::new("S", "D");
+    own.read(focused("T"), "a");
+    own.read(focused("S"), "b");
+    assert!(own.to_parking().is_empty(), "{own:?}");
+    assert_eq!(own.moves.len(), 2, "{own:?}");
+    let mut blind = ScreenWatch::new("S", "D");
+    blind.read(Err("cannot read".to_owned()), "mid-watch");
+    blind.read(Ok(Workspace::Absent("gone".to_owned())), "after");
+    assert_eq!(blind.unread.len(), 2, "{blind:?}");
+}
+
+/// Lines from WindowServer's log on this host, byte for byte apart from the
+/// pids: two refusals and a grant to another app.
+#[test]
+fn the_front_request_reader_tells_refused_from_granted() {
+    let text = "\
+2026-10-12 22:06:15.927 E  WindowServer[623:13c8] [com.apple.SkyLight:processes] 1009cf[SetFrontProcessWithInfo]: CPS: Rejecting the request for pid 44896 due to the activation count being 0; launch ts=687377779543958, current time=687381384123750, window count = 0.
+2026-10-12 22:06:15.948 E  WindowServer[623:13c8] [com.apple.SkyLight:processes] 1009cf[SetFrontProcessWithInfo]: CPS: The requested process (pid = 44896) presents 0 windows, is not a UI element and is frontable. Denying the request.
+2026-10-12 17:12:24.054 Df WindowServer[623:13c8] [com.apple.SkyLight.processes:Focus] c0b2b[SetFrontProcessWithInfo]: [DeferringManager] Deferring events from frontmost process PSN 0x0-0x26e8ae64 (Hylla Test notoml) -> <pid: 35244>
+2026-10-12 22:06:15.949 E  WindowServer[623:13c8] [com.apple.SkyLight:processes] 1009cf[SetFrontProcessWithInfo]: CPS: The requested process (pid = 448960) presents 0 windows, is not a UI element and is frontable. Denying the request.
+";
+    let (requests, granted) = front_requests(text, 44896);
+    assert_eq!(requests.len(), 2, "{requests:#?}");
+    assert!(granted.is_empty(), "{granted:#?}");
+    let (requests, granted) = front_requests(text, 35244);
+    assert!(requests.is_empty(), "{requests:#?}");
+    assert_eq!(granted.len(), 1, "{granted:#?}");
+}
+
+#[test]
 fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
     // Before the launch: what the developer's screen showed when it began.
     let start = focused_workspace().expect("AeroSpace's focused workspace");
-    match &start {
-        Workspace::Absent(why) => eprintln!("SKIP the workspace watch: {why}"),
-        Workspace::Focused(name) => eprintln!("watching AeroSpace's focused workspace {name}"),
-    }
-    let mut spaces = Vec::new();
-    let mut unread = Vec::new();
+    let mut screen = match &start {
+        Workspace::Absent(why) => {
+            eprintln!("SKIP the workspace watch: {why}");
+            ScreenWatch::default()
+        }
+        Workspace::Focused(name) => {
+            let parking = parking_workspace()
+                .expect("the parking workspace")
+                .expect("AeroSpace runs, so it parks test windows somewhere");
+            eprintln!(
+                "watching AeroSpace's focused workspace {name}; test windows park on {parking}"
+            );
+            ScreenWatch::new(name, &parking)
+        }
+    };
     let data = tempfile::tempdir().expect("a temp data root");
     let dir = data.path().to_str().expect("a utf-8 temp dir").to_owned();
     let mut app = background::launch(
@@ -122,48 +205,59 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
         if set_up.is_none() && app.output().contains("focus: app.hylla") {
             set_up = Some(started.elapsed());
         }
-        if let Workspace::Focused(first) = &start {
-            match focused_workspace() {
-                Ok(Workspace::Focused(now)) => {
-                    if spaces.last().unwrap_or(first) != &now {
-                        spaces.push(now);
-                    }
-                }
-                Ok(Workspace::Absent(why)) => unread.push(format!("mid-watch: {why}")),
-                Err(why) => unread.push(why),
-            }
-        }
+        screen.read(focused_workspace(), "mid-watch");
         std::thread::sleep(Duration::from_millis(100));
     }
+    let pid = app.pid.expect("the launched app's pid");
     // Read once more after the app is gone: its exit may move the screen too.
     app.stop();
-    if let Workspace::Focused(first) = &start {
-        match focused_workspace() {
-            Ok(Workspace::Focused(now)) if spaces.last().unwrap_or(first) != &now => {
-                spaces.push(now);
-            }
-            Ok(Workspace::Focused(_)) => {}
-            Ok(Workspace::Absent(why)) => unread.push(format!("after the app ended: {why}")),
-            Err(why) => unread.push(why),
-        }
-    }
+    screen.read(focused_workspace(), "after the app ended");
+    let (requests, granted) =
+        front_requests_since(pid, started.elapsed()).expect("WindowServer's log");
+    // Measured: AppKit and tao still SEND their launch requests while the app
+    // is held; WindowServer refuses each. Only a granted one moves the front.
+    eprintln!(
+        "{} front requests from pid {pid}, all refused:\n{}",
+        requests.len(),
+        requests.join("\n")
+    );
+    assert!(
+        granted.is_empty(),
+        "WindowServer made {id} (pid {pid}) the front process:\n{}",
+        granted.join("\n")
+    );
     assert!(
         took_front.is_empty(),
         "{id} was the front app at {took_front:?} after launch"
     );
+    if !screen.moves.is_empty() {
+        eprintln!(
+            "the developer's own workspace switches while {id} ran: {:?}",
+            screen.moves
+        );
+    }
     assert!(
-        spaces.is_empty(),
-        "AeroSpace's focused workspace moved from {start:?} through {spaces:?} while {id} ran: \
-         the developer's screen must stay where he left it"
+        screen.to_parking().is_empty(),
+        "AeroSpace's focused workspace moved onto the parking workspace {:?} ({:?}) while {id} \
+         ran: the developer's screen must never follow a test window",
+        screen.parking,
+        screen.to_parking()
     );
     assert!(
-        unread.is_empty(),
-        "AeroSpace's focused workspace could not be read: {unread:?}"
+        screen.unread.is_empty(),
+        "AeroSpace's focused workspace could not be read: {:?}",
+        screen.unread
     );
+    // Held through its launch, the app reads as background-only until setup
+    // makes it regular; it must end regular and never be an accessory.
     assert_eq!(
-        seen,
-        [REGULAR],
-        "{id} must stay a regular app with a Dock icon; LaunchServices recorded types {seen:?}"
+        seen.last().map(String::as_str),
+        Some(REGULAR),
+        "{id} must end a regular app with a Dock icon; LaunchServices recorded types {seen:?}"
+    );
+    assert!(
+        seen.iter().all(|t| t == REGULAR || t == HELD),
+        "{id} took a type other than held or regular: {seen:?}"
     );
     // macOS keeps a background launch out of the front even when it asks to
     // come forward, so the front alone cannot show which identity it took:

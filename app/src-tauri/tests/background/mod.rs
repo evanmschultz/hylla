@@ -787,6 +787,174 @@ pub fn focused_workspace() -> Result<Workspace, String> {
     })
 }
 
+/// The workspace AeroSpace parks test windows on, as the tooling reads it
+/// (`focus.py parking-workspace`, from AeroSpace's own config): `None` when no
+/// AeroSpace runs.
+///
+/// # Errors
+/// AeroSpace runs and the workspace could not be read.
+#[cfg(target_os = "macos")]
+pub fn parking_workspace() -> Result<Option<String>, String> {
+    let tool = manifest_dir().join("../../.claude/tools/focus.py");
+    let out = Command::new("python3")
+        .arg("-B")
+        .arg(&tool)
+        .arg("parking-workspace")
+        .output()
+        .map_err(|e| format!("{} could not run: {e}", tool.display()))?;
+    read_parking(
+        out.status.code(),
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+    )
+}
+
+/// `focus.py parking-workspace`'s exit when no AeroSpace runs.
+pub const NO_AEROSPACE_EXIT: i32 = 3;
+
+/// [`parking_workspace`] from the tool's exit code and output.
+///
+/// # Errors
+/// Any exit but 0 (one name) and [`NO_AEROSPACE_EXIT`].
+pub fn read_parking(code: Option<i32>, out: &str, err: &str) -> Result<Option<String>, String> {
+    let lines: Vec<&str> = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    match (code, lines.as_slice()) {
+        (Some(0), [name]) => Ok(Some((*name).to_owned())),
+        (Some(NO_AEROSPACE_EXIT), _) => Ok(None),
+        _ => Err(format!(
+            "focus.py parking-workspace exited {code:?}: {} {}",
+            out.trim(),
+            err.trim()
+        )),
+    }
+}
+
+/// What a test saw of AeroSpace's focused workspace while a test app ran.
+/// Only a move TO the parking workspace is the app's doing: the developer's
+/// screen then lands where test windows live. Any other move is his own
+/// switching, kept to report and never failed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ScreenWatch {
+    /// The workspace focused as the watch began; `None` when none was read.
+    pub start: Option<String>,
+    /// The workspace test windows are parked on.
+    pub parking: Option<String>,
+    /// Each change seen, in order: `(from, to)`.
+    pub moves: Vec<(String, String)>,
+    /// Reads that failed.
+    pub unread: Vec<String>,
+}
+
+impl ScreenWatch {
+    /// A watch from `start` with test windows parked on `parking`.
+    #[must_use]
+    pub fn new(start: &str, parking: &str) -> Self {
+        Self {
+            start: Some(start.to_owned()),
+            parking: Some(parking.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// Takes one read of the focused workspace; `when` names it in a failure.
+    pub fn read(&mut self, read: Result<Workspace, String>, when: &str) {
+        let Some(start) = &self.start else { return };
+        match read {
+            Ok(Workspace::Focused(now)) => {
+                let last = self.moves.last().map_or(start, |(_, to)| to);
+                if last != &now {
+                    self.moves.push((last.clone(), now));
+                }
+            }
+            Ok(Workspace::Absent(why)) => self.unread.push(format!("{when}: {why}")),
+            Err(why) => self.unread.push(format!("{when}: {why}")),
+        }
+    }
+
+    /// The moves that landed on the parking workspace.
+    #[must_use]
+    pub fn to_parking(&self) -> Vec<(String, String)> {
+        self.moves
+            .iter()
+            .filter(|(_, to)| Some(to) == self.parking.as_ref())
+            .cloned()
+            .collect()
+    }
+}
+
+/// What WindowServer said about requests to bring `pid` in front, from `log
+/// show` output: `(requests, granted)`. A request it refused names the pid as
+/// `(pid = N)` or `for pid N `; one it granted is followed by a line handing
+/// events to `<pid: N>` as the new frontmost process.
+#[must_use]
+pub fn front_requests(text: &str, pid: u32) -> (Vec<String>, Vec<String>) {
+    let (eq, bare, to) = (
+        format!("(pid = {pid})"),
+        format!("for pid {pid} "),
+        format!("<pid: {pid}>"),
+    );
+    let mut requests = Vec::new();
+    let mut granted = Vec::new();
+    for line in text
+        .lines()
+        .filter(|l| l.contains("SetFrontProcessWithInfo"))
+    {
+        if line.contains(&eq) || line.contains(&bare) {
+            requests.push(line.trim().to_owned());
+        } else if line.contains("Deferring events from frontmost process") && line.contains(&to) {
+            granted.push(line.trim().to_owned());
+        }
+    }
+    (requests, granted)
+}
+
+/// [`front_requests`] for `pid` in WindowServer's log since `since` ago. The
+/// log can trail the event, so it is read until it has caught up with the
+/// moment of this call.
+#[cfg(target_os = "macos")]
+pub fn front_requests_since(
+    pid: u32,
+    since: Duration,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let last = format!("{}m", since.as_secs() / 60 + 2);
+    // Written after the requests, so once it shows the log holds them too.
+    let mark = format!("hylla-front-requests-mark-{pid}-{}", free_port());
+    Command::new("/usr/bin/logger")
+        .arg(&mark)
+        .status()
+        .map_err(|e| format!("logger could not run: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let shown = Command::new("/usr/bin/log")
+            .args(["show", "--last", &last, "--style", "compact", "--predicate"])
+            .arg(format!(
+                "(process == \"WindowServer\" AND eventMessage CONTAINS \"SetFrontProcessWithInfo\") \
+                 OR eventMessage CONTAINS \"{mark}\""
+            ))
+            .output()
+            .map_err(|e| format!("log show could not run: {e}"))?;
+        if !shown.status.success() {
+            return Err(format!(
+                "log show failed, {}: {}",
+                shown.status,
+                String::from_utf8_lossy(&shown.stderr).trim()
+            ));
+        }
+        let text = String::from_utf8_lossy(&shown.stdout);
+        if text.contains(&mark) {
+            return Ok(front_requests(&text, pid));
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the log never showed {mark} within 30s"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 /// The quoted value after `key` in `lsappinfo` output; `[ NULL ]` is none.
 pub fn info_field(text: &str, key: &str) -> Option<String> {
     let rest = &text[text.find(key)? + key.len()..];
