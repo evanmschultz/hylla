@@ -12,6 +12,33 @@ pub fn may_activate(identifier: &str) -> bool {
     !crate::notices::runs_unseen(identifier)
 }
 
+/// Whether the build named `identifier` runs as an accessory app: no Dock
+/// icon, not in Cmd-Tab, and never made active by launching. Its windows still
+/// show, so a WebDriver run can drive them.
+#[must_use]
+pub fn runs_as_accessory(identifier: &str) -> bool {
+    !may_activate(identifier)
+}
+
+/// The bundle id this process runs under, else `compiled`, the identifier the
+/// build was compiled with. They differ when a suite wraps the compiled app in
+/// a bundle of its own id (`app.hylla.test.bg-<port>`), and the wrapper's id is
+/// the one that says whether this run is a test.
+#[must_use]
+pub fn launch_identity(compiled: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let bundled = objc2_foundation::NSBundle::mainBundle()
+            .bundleIdentifier()
+            .map(|id| id.to_string())
+            .filter(|id| !id.is_empty());
+        if let Some(id) = bundled {
+            return id;
+        }
+    }
+    compiled.to_owned()
+}
+
 /// Runs `raise` when the build named `identifier` [`may_activate`]. Returns
 /// whether it ran.
 ///
@@ -59,7 +86,7 @@ pub trait Window {
 impl<R: tauri::Runtime> Window for tauri::WebviewWindow<R> {
     fn build_identifier(&self) -> String {
         use tauri::Manager as _;
-        self.app_handle().config().identifier.clone()
+        launch_identity(&self.app_handle().config().identifier)
     }
     fn show_window(&self) -> tauri::Result<()> {
         self.show()
@@ -145,6 +172,32 @@ impl<R: tauri::Runtime> Launch for tauri::Builder<R> {
 #[must_use]
 pub fn at_launch<B: Launch>(builder: B, identifier: &str) -> B {
     builder.activate_at_launch(may_activate(identifier))
+}
+
+/// What [`before_run`] sets on a built app. A trait for the same reason as
+/// [`Window`].
+pub trait Policy {
+    /// Makes the app an accessory app from the moment its launch finishes.
+    fn run_as_accessory(&mut self);
+}
+
+impl<R: tauri::Runtime> Policy for tauri::App<R> {
+    fn run_as_accessory(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+}
+
+/// `app`, made an accessory app when the build named `identifier`
+/// [`runs_as_accessory`]. Called between `build` and `run`: the policy is then
+/// held until AppKit finishes launching and applied before its one activation
+/// call. Setup is too late; it runs after that call.
+#[must_use]
+pub fn before_run<A: Policy>(mut app: A, identifier: &str) -> A {
+    if runs_as_accessory(identifier) {
+        app.run_as_accessory();
+    }
+    app
 }
 
 #[cfg(test)]
@@ -325,6 +378,45 @@ mod tests {
         }
     }
 
+    /// A built app that records whether it was made an accessory.
+    #[derive(Debug, PartialEq)]
+    struct Built(bool);
+
+    impl Policy for Built {
+        fn run_as_accessory(&mut self) {
+            self.0 = true;
+        }
+    }
+
+    /// The lane builds `lanes.py app` makes and the ones the Tauri suites wrap
+    /// (`background::launch`).
+    const UNSEEN: [&str; 3] = [LANE, "app.hylla.test.shared", "app.hylla.test.bg-49651"];
+
+    #[test]
+    fn a_test_build_runs_as_an_accessory() {
+        for unseen in UNSEEN {
+            assert!(runs_as_accessory(unseen), "{unseen}");
+            assert_eq!(before_run(Built(false), unseen), Built(true), "{unseen}");
+        }
+    }
+
+    #[test]
+    fn the_real_app_stays_a_regular_app_unless_driven() {
+        let driven = cfg!(feature = "wdio");
+        for shown in SHOWN {
+            assert_eq!(runs_as_accessory(shown), driven, "{shown}");
+            assert_eq!(before_run(Built(false), shown), Built(driven), "{shown}");
+        }
+    }
+
+    /// A test binary runs as no bundle, so the compiled identifier stands.
+    #[test]
+    fn an_unbundled_process_keeps_its_compiled_identifier() {
+        for id in SHOWN.iter().chain(&UNSEEN) {
+            assert_eq!(launch_identity(id), *id);
+        }
+    }
+
     fn files(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
             let path = entry.expect("entry").path();
@@ -424,6 +516,106 @@ mod tests {
         );
     }
 
+    /// Every way the backend can put a window or a dialog in front: a native
+    /// dialog, or showing a window, which on macOS orders it front and makes
+    /// it key.
+    const SHOW_CALLS: [&str; 5] = [
+        "dialog()",
+        "MessageDialog",
+        ".show(",
+        "::show(",
+        "set_visible(",
+    ];
+
+    /// The calls of [`SHOW_CALLS`] outside this module, each gated: `(file,
+    /// line, why)`. A line listed here that is gone fails too, so the list
+    /// never outlives the call it excuses.
+    const GATED_SHOWS: [(&str, &str, &str); 5] = [
+        (
+            "src/notices/mod.rs",
+            ".show()",
+            "a system notice off macOS, posted only through post_unless_unseen",
+        ),
+        (
+            "src/refusal.rs",
+            "use tauri_plugin_dialog::{DialogExt, MessageDialogKind};",
+            "the native dialog's import",
+        ),
+        (
+            "src/refusal.rs",
+            ".dialog()",
+            "only for DialogMode::Native, which a build that runs unseen never gets",
+        ),
+        (
+            "src/refusal.rs",
+            ".kind(MessageDialogKind::Error)",
+            "the same native dialog",
+        ),
+        (
+            "src/refusal.rs",
+            ".show(move |_| then()),",
+            "the same native dialog",
+        ),
+    ];
+
+    /// Lines of `hits` that no `(file, line)` of `gated` excuses, and the
+    /// entries of `gated` no hit matched.
+    fn ungated(hits: &[String], gated: &[(&str, &str, &str)]) -> (Vec<String>, Vec<String>) {
+        let excuses = |hit: &str, (file, line, _): &(&str, &str, &str)| {
+            hit.split_once(": ").is_some_and(|(at, text)| {
+                text == *line && at.rsplit_once(':').is_some_and(|(f, _)| f.ends_with(file))
+            })
+        };
+        let open = hits
+            .iter()
+            .filter(|h| !gated.iter().any(|g| excuses(h, g)))
+            .cloned()
+            .collect();
+        let stale = gated
+            .iter()
+            .filter(|g| !hits.iter().any(|h| excuses(h, g)))
+            .map(|(f, l, _)| format!("{f}: {l}"))
+            .collect();
+        (open, stale)
+    }
+
+    #[test]
+    fn the_show_scan_sees_every_spelling_and_excuses_only_listed_lines() {
+        let dir = tempfile::tempdir().expect("dir");
+        let samples = [
+            "app.dialog().message(t).show(|_| ())",
+            "MessageDialogBuilder::new(d, t, m)",
+            "w.show()",
+            "WebviewWindow::show(&w)",
+            "w.set_visible(true)",
+        ];
+        for (i, sample) in samples.iter().enumerate() {
+            std::fs::write(dir.path().join(format!("s{i}.rs")), sample).expect("sample");
+        }
+        let hits = callers(dir.path(), &["rs"], &SHOW_CALLS, &[]);
+        assert_eq!(hits.len(), samples.len(), "{}", hits.join("\n"));
+        let gated = [("s2.rs", "w.show()", "a sample"), ("gone.rs", "x", "stale")];
+        let (open, stale) = ungated(&hits, &gated);
+        assert_eq!(open.len(), samples.len() - 1, "{open:#?}");
+        assert!(open.iter().all(|h| !h.contains("s2.rs")), "{open:#?}");
+        assert_eq!(stale, ["gone.rs: x"]);
+    }
+
+    /// No window or dialog comes forward in the backend but through this
+    /// module or a call gated on the build running unseen.
+    #[test]
+    fn nothing_in_the_backend_shows_a_window_ungated() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let hits = callers(&src, &["rs"], &SHOW_CALLS, &["src/focus.rs"]);
+        let (open, stale) = ungated(&hits, &GATED_SHOWS);
+        assert!(
+            open.is_empty(),
+            "shows a window or dialog ungated, outside focus.rs:\n{}",
+            open.join("\n")
+        );
+        assert!(stale.is_empty(), "excused lines that are gone: {stale:#?}");
+    }
+
     /// AppKit makes an app active as it finishes launching unless told not
     /// to, so every app this crate builds is told through [`at_launch`].
     #[test]
@@ -432,13 +624,15 @@ mod tests {
         let own = ["src/focus.rs"];
         let builders = callers(&src, &["rs"], &["tauri::Builder::default()"], &own);
         let asked = callers(&src, &["rs"], &["focus::at_launch("], &own);
+        let policed = callers(&src, &["rs"], &["focus::before_run("], &own);
         assert!(!builders.is_empty(), "no app builder found to check");
         assert_eq!(
-            builders.len(),
-            asked.len(),
-            "built:\n{}\nasked at launch:\n{}",
+            (builders.len(), builders.len()),
+            (asked.len(), policed.len()),
+            "built:\n{}\nasked at launch:\n{}\npolicy set before run:\n{}",
             builders.join("\n"),
-            asked.join("\n")
+            asked.join("\n"),
+            policed.join("\n")
         );
     }
 

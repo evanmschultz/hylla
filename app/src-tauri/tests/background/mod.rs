@@ -666,6 +666,42 @@ pub fn app_pids(id: &str) -> Vec<u32> {
     pids
 }
 
+/// The `type` LaunchServices records for the app running as `id`:
+/// `Foreground` for a regular app, `UIElement` for an accessory one.
+#[cfg(target_os = "macos")]
+pub fn app_type(id: &str) -> Option<String> {
+    let out = Command::new("lsappinfo")
+        .args(["info", "-only", "ApplicationType", "-app", id])
+        .output()
+        .expect("run lsappinfo info");
+    info_field(&String::from_utf8_lossy(&out.stdout), "type=")
+}
+
+/// The bundle id of the app in front.
+#[cfg(target_os = "macos")]
+pub fn front_bundle() -> Option<String> {
+    let front = Command::new("lsappinfo")
+        .arg("front")
+        .output()
+        .expect("run lsappinfo front");
+    let asn = String::from_utf8_lossy(&front.stdout).trim().to_owned();
+    if asn.is_empty() {
+        return None;
+    }
+    let out = Command::new("lsappinfo")
+        .args(["info", "-only", "bundleid", &asn])
+        .output()
+        .expect("run lsappinfo info");
+    info_field(&String::from_utf8_lossy(&out.stdout), "bundleID=")
+}
+
+/// The quoted value after `key` in `lsappinfo` output; `[ NULL ]` is none.
+pub fn info_field(text: &str, key: &str) -> Option<String> {
+    let rest = &text[text.find(key)? + key.len()..];
+    let rest = rest.strip_prefix('"')?;
+    Some(rest[..rest.find('"')?].to_owned())
+}
+
 /// The pid in `lsappinfo info -only pid` output, which macOS has printed both as
 /// `"pid"=N` and as `pid = N` inside a record of NULL fields. Read only where a
 /// line starts with the key: the full record also carries `token=[… pid=…]`.
