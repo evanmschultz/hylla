@@ -464,6 +464,11 @@ export function KanbanBoardView({
       <div
         ref={strip}
         data-column-strip=""
+        // Pressed and dragged, never read: on the phone a hold just off a
+        // card would otherwise select a column's title and open the system's
+        // Copy menu (`phoneSelect.css`). An open card is read, and is not
+        // in here.
+        data-press-region=""
         // Snapping would pull the strip back while a held card scrolls it.
         className={cn(
           "flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2",

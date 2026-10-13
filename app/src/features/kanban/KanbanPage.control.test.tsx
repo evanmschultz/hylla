@@ -215,7 +215,11 @@ describe("moving cards on the board", () => {
      * A desktop whose moves wait for `release`, then really move the card.
      * With `readsFail` set, every board read after that fails.
      */
-    function slowDesktop(): { release: () => void; readsFail: () => void } {
+    function slowDesktop(): {
+      release: () => void;
+      readsFail: () => void;
+      readsWork: () => void;
+    } {
       let gates: (() => void)[] = [];
       let mark = 0;
       let down = false;
@@ -284,6 +288,9 @@ describe("moving cards on the board", () => {
         },
         readsFail: () => {
           down = true;
+        },
+        readsWork: () => {
+          down = false;
         },
       };
     }
@@ -424,6 +431,36 @@ describe("moving cards on the board", () => {
       expect(document.body.textContent).not.toContain("Card not moved");
       expect(calls("hylla_card_move")).toHaveLength(1);
     });
+
+    // Ruled: the alert says only that the screen is behind, so it holds while
+    // the board stays unread and clears on the next board read that lands.
+    it("the moved-but-unread alert stays while reads fail and clears on the next read", async () => {
+      const desktop = slowDesktop();
+      page();
+      const e = await screen.findByRole("button", { name: /^Open Card e/ });
+      press(e, "ArrowUp");
+      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(1));
+      desktop.readsFail();
+      desktop.release();
+      await screen.findByTestId("kanban-move-error");
+      // Two more polls fail: the board is still unread, so the alert holds.
+      const marks = calls("hylla_kanban_board_mark").length;
+      await waitFor(
+        () =>
+          expect(calls("hylla_kanban_board_mark").length).toBeGreaterThan(
+            marks + 1,
+          ),
+        { timeout: 4000 },
+      );
+      expect(screen.getByTestId("kanban-move-error").textContent).toContain(
+        "Card moved, board not refreshed",
+      );
+      desktop.readsWork();
+      await waitFor(
+        () => expect(screen.queryByTestId("kanban-move-error")).toBeNull(),
+        { timeout: 4000 },
+      );
+    }, 15_000);
   });
 
   it("a refused move says why, as an error", async () => {

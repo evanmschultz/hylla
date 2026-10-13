@@ -480,10 +480,19 @@ export default function KanbanPage({
     return from?.isConnected === true ? from : columnsButtonRef.current;
   };
   // What a refused move or restore says, under a title naming which it was.
+  // `untilReadPast` marks an alert that only says the board is behind: it
+  // holds until a board read lands after that count, and no longer.
   const [moveError, setMoveError] = useState<{
     title: string;
     reason: string;
+    untilReadPast?: number;
   } | null>(null);
+  const readsNow = useRef(reads);
+  readsNow.current = reads;
+  useEffect(() => {
+    const past = moveError?.untilReadPast;
+    if (past !== undefined && reads > past) setMoveError(null);
+  }, [reads, moveError]);
   const moving = useRef(false);
   // Cards being restored now: a second press while one is on its way would
   // be refused as someone else's change, when it was the person's own.
@@ -573,6 +582,7 @@ export default function KanbanPage({
           setMoveError({
             title: "Card moved, board not refreshed",
             reason: `“${card.title}” moved, but the board could not be read again, so it may not show where the card is now.`,
+            untilReadPast: readsNow.current,
           });
           return "unread";
         });

@@ -270,11 +270,14 @@ test.describe("a new file (live devserver)", () => {
 
     // On the board, as the orchestrator reads it: the person's card, in the
     // first column, with the file it was made with.
+    let madeId = "";
+    let madeColumn = "";
     await expect
       .poll(
         () => {
           const board = workWrite("hylla_board_get", {}) as {
             cards: {
+              node_id: string;
               title: string;
               body: string;
               column: string;
@@ -282,12 +285,13 @@ test.describe("a new file (live devserver)", () => {
             }[];
           };
           const made = board.cards.find((c) => c.title === title);
-          return made === undefined
-            ? null
-            : {
-                body: made.body,
-                files: made.attachments?.map((a) => a.path),
-              };
+          if (made === undefined) return null;
+          madeId = made.node_id;
+          madeColumn = made.column;
+          return {
+            body: made.body,
+            files: made.attachments?.map((a) => a.path),
+          };
         },
         { timeout: 15_000 },
       )
@@ -295,12 +299,18 @@ test.describe("a new file (live devserver)", () => {
         body: "Made in the **app**, with a picture.",
         files: [saved],
       });
-    const opener = page
-      .locator("[data-board-card-id]")
-      .filter({ hasText: title });
+    // By its own id in its own column: the first column holds every card the
+    // suite makes, hundreds by the end of a run, and words alone match
+    // inside any of them.
+    const opener = page.locator(
+      `[data-column="${madeColumn}"] [data-board-card-id="${madeId}"]`,
+    );
     await expect(opener).toBeVisible({ timeout: 15_000 });
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
+    // A press that opened nothing fails here, by name, not as a timeout on
+    // what the card holds.
+    await expect(detail).toBeVisible();
     const files = detail.getByRole("region", { name: "Linked files (1)" });
     // It opens on its Details; its file is one press away (DL-613).
     await files.getByRole("button", { name: "Show linked files" }).click();

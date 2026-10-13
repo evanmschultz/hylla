@@ -50,8 +50,13 @@ th,
  * above, and reaching inside, so a paragraph in a button stays part of it.
  * The callout is the link-and-image preview sheet, which a control has no use
  * for either. A fold bar is one button the size of the bar (DL-564), so its
- * words are that button's label, whatever element holds them.
+ * words are that button's label, whatever element holds them. A region
+ * marked `data-press-region` is pressed and dragged as a whole, as the
+ * board's strip of columns is: a hold anywhere in it, a column's title or
+ * the empty room under its cards, is a press too.
  */
+[data-press-region],
+[data-press-region] *,
 button,
 button *,
 label,
