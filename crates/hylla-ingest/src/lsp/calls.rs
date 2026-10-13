@@ -151,6 +151,61 @@ pub struct ServerNotReady {
     pub cause: String,
 }
 
+impl ServerNotReady {
+    /// The refusal `source` is when a query found no moment its server was
+    /// ready within the declared query bound; `None` for any other failure.
+    /// `path` is the root-relative file the query was about.
+    pub(crate) fn of(
+        language: &str,
+        command: &str,
+        path: Utf8PathBuf,
+        source: &LspError,
+    ) -> Option<Box<Self>> {
+        let LspError::NotReadyDeadline {
+            method,
+            after,
+            signal,
+            latest,
+            withdrawals,
+            ..
+        } = source
+        else {
+            return None;
+        };
+        Some(Box::new(Self {
+            language: language.to_owned(),
+            command: command.to_owned(),
+            path,
+            request: format!("`{method}`"),
+            signal: signal
+                .as_ref()
+                .map(|s| format!("`{}` {}", s.method, s.when)),
+            latest: latest.as_ref().map(|params| params.to_string()),
+            withdrawals: *withdrawals,
+            bound: "query_deadline_ms",
+            after: *after,
+            cause: source.to_string(),
+        }))
+    }
+
+    /// [`Self::of`] for a pass that asks about files under `root`, the
+    /// directory its server was opened at: the file is the one the server was
+    /// asked about, made root-relative.
+    pub(crate) fn of_pass(
+        language: &str,
+        command: &str,
+        root: &Utf8Path,
+        source: &LspError,
+    ) -> Option<Box<Self>> {
+        let LspError::NotReadyDeadline { path, .. } = source else {
+            return None;
+        };
+        let path = Utf8Path::new(path);
+        let path = path.strip_prefix(root).unwrap_or(path).to_owned();
+        Self::of(language, command, path, source)
+    }
+}
+
 /// A bound as the milliseconds it is declared in.
 fn millis<S: serde::Serializer>(after: &Duration, to: S) -> Result<S::Ok, S::Error> {
     to.serialize_u128(after.as_millis())
@@ -519,29 +574,10 @@ fn still_loading(
 /// server that stayed not ready is told apart from one that stayed silent.
 fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration) -> CallEdgeError {
     let NotReady { path, source } = failed;
-    let cause = source.to_string();
-    if let LspError::NotReadyDeadline {
-        method,
-        after,
-        signal,
-        latest,
-        withdrawals,
-        ..
-    } = *source
-    {
-        return CallEdgeError::NotReady(Box::new(ServerNotReady {
-            language: language.to_owned(),
-            command: command.to_owned(),
-            path,
-            request: format!("`{method}`"),
-            signal: signal.map(|s| format!("`{}` {}", s.method, s.when)),
-            latest: latest.map(|params| params.to_string()),
-            withdrawals,
-            bound: "query_deadline_ms",
-            after,
-            cause,
-        }));
+    if let Some(not_ready) = ServerNotReady::of(language, command, path.clone(), &source) {
+        return CallEdgeError::NotReady(not_ready);
     }
+    let cause = source.to_string();
     let expired = match *source {
         // One declared bound covers both halves of the readiness gate; which
         // half ran out decides what the refusal says: a signal that never held

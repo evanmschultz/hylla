@@ -4222,6 +4222,7 @@ dependencies = [
  "futures",
  "h2",
  "http",
+ "hylla-config",
  "hylla-model",
  "hylla-storage",
  "rusqlite",

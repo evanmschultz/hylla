@@ -31,6 +31,7 @@ pub mod login_shell;
 pub mod models;
 pub mod notify;
 pub mod pdf_gate;
+pub mod pdfium_test_env;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
@@ -826,7 +827,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 22] = [
+    const ENV_CALLS: [&str; 24] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -849,6 +850,8 @@ mod env_lock_scan_tests {
         "sessions_test_fault(",
         "hylla_env_names(",
         "terminal_identity(",
+        "pdfium_test_lib_dir(",
+        "pdfium_test_required(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a

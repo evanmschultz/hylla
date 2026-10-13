@@ -232,6 +232,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pathlib
 import re
 import shlex
 import shutil
@@ -262,6 +263,13 @@ LOCK_WAIT_S = 120.0
 # cleans, so it is pure weight; test debuginfo is the gate's own disk saving.
 PROFILE_ENV = {"CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
 JOBS_VAR = "CARGO_BUILD_JOBS"
+# Where every real-pdfium test finds the library (`hylla_test_support::pdfium`), and the flag that
+# makes its absence FAIL those tests instead of passing them as skips. Outside the product's HYLLA_
+# prefix: the product reads every such variable as configuration. The library is gitignored, so it
+# lives only in the integration checkout's `vendor/`; a lane borrows that copy.
+PDFIUM_DIR_VAR = "PDFIUM_TEST_LIB_DIR"
+PDFIUM_REQUIRED_VAR = "PDFIUM_TEST_REQUIRED"
+PDFIUM_VENDOR = ("vendor", "pdfium", "lib")
 # A lane's share of the cores when CARGO_BUILD_JOBS is not exported: three lanes compiling at once
 # fill the machine, and a fourth queues on the CPU instead of multiplying the load.
 JOBS_SHARE = 3
@@ -375,6 +383,25 @@ def build_jobs(env=None):
 def lane_env():
     """The profile env and the job bound: what the seed built under and every lane must match."""
     return {**PROFILE_ENV, JOBS_VAR: str(build_jobs())}
+
+
+def pdfium_dir(checkout=None):
+    """The pdfium dir a gate or lane hands its tests: `vendor/pdfium/lib` of the integration
+    checkout `checkout` belongs to (default this tool's own), so a lane finds main's copy. With an
+    ordinary repository that is the `.git` dir's own checkout; with this project's bare layout,
+    `main/` beside the lanes."""
+    checkout = checkout or reap.REPO
+    common = worktrees.common_dir(checkout)
+    if os.path.basename(common) == ".git":
+        main = os.path.dirname(common)
+    else:
+        main = str(worktrees.main_checkout(pathlib.Path(checkout)))
+    return os.path.join(main, *PDFIUM_VENDOR)
+
+
+def pdfium_env(checkout=None):
+    """Both pdfium variables: the library's dir, and the flag that makes its absence a failure."""
+    return {PDFIUM_DIR_VAR: pdfium_dir(checkout), PDFIUM_REQUIRED_VAR: "1"}
 
 
 def cargo_env(target, extra=None):
@@ -1432,8 +1459,9 @@ def env_lines(job, root=None, repo=None, foreign=False):
                 f"{shared}",
                 "# cold build: no seed for another repository; the job bound keeps it a share",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
+    pdfium = " ".join(f"{k}={v}" for k, v in pdfium_env(repo or reap.REPO).items())
     lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')} "
-             f"{shared}"]
+             f"{shared} {pdfium}"]
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: CARGO_TARGET_DIR={lane_target(root, job, s)} {shared}")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
@@ -2923,6 +2951,9 @@ def main(argv):
     gt.add_argument("--checkout", required=True)
     gt.add_argument("--base", default="main")
     gt.add_argument("--filter", help="real-app: the nextest filter the recipe runs")
+    pd = sub.add_parser("pdfium-dir", help="print the pdfium dir the gate hands its tests: the "
+                                           "integration checkout's vendor/pdfium/lib")
+    pd.add_argument("--checkout", help="default the checkout this tool lives in")
     hk = sub.add_parser("hooks", help="install (or check) the after-merge git hooks")
     hk.add_argument("action", choices=("install", "check"))
     a = sub.add_parser("app")
@@ -2989,6 +3020,9 @@ def main(argv):
                 "self-pair.sh print it, and nothing records it")
     if args.cmd == "pair" and not 0 < args.port < 65536:
         pp.error(f"--port {args.port} is not a TCP port")
+    if args.cmd == "pdfium-dir":
+        print(pdfium_dir(args.checkout))
+        return 0
     if args.repo is None and args.cmd == "new":
         refuse_unnamed_other_repo(os.getcwd())
     repo = os.path.realpath(args.repo or reap.REPO)

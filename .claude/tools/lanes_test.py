@@ -1730,6 +1730,44 @@ def app_wdio_builds_the_seeded_argv():
             lanes.STEPS = STEPS
 
 
+def pdfium_env_points_every_lane_at_the_integration_checkout():
+    """A lane's env line and the gate recipe hand tests the same two pdfium variables, the names
+    the Rust finder reads, with the dir in the integration checkout: a lane has no `vendor/` of its
+    own, and only the flag turns a missing library from a passing skip into a failure."""
+    source = read(os.path.join(CHECKOUT, "crates", "hylla-config", "src", "pdfium_test_env.rs"))
+    for var in (lanes.PDFIUM_DIR_VAR, lanes.PDFIUM_REQUIRED_VAR):
+        if f'"{var}"' not in source:
+            fail(f"hylla-config's finder does not read {var}")
+        if var.startswith("HYLLA_"):
+            fail(f"{var} is in the product's namespace, which reads it as configuration")
+    # This project's bare layout: a lane beside main/ borrows main's copy.
+    bare = os.path.join(CHECKOUT, *lanes.PDFIUM_VENDOR)
+    if os.path.basename(os.path.dirname(CHECKOUT)) == "lanes":
+        bare = os.path.join(os.path.dirname(os.path.dirname(CHECKOUT)), "main", *lanes.PDFIUM_VENDOR)
+    if lanes.pdfium_dir(CHECKOUT) != bare:
+        fail(f"this checkout's pdfium dir is {lanes.pdfium_dir(CHECKOUT)}, not {bare}")
+    # An ordinary repository: the dir is the repository's own, whichever checkout asks.
+    repo, root = make_case("pdfiumenv")
+    want = os.path.join(repo, *lanes.PDFIUM_VENDOR)
+    if lanes.pdfium_dir(repo) != want:
+        fail(f"an ordinary repository's pdfium dir is {lanes.pdfium_dir(repo)}, not {want}")
+    first = lanes.env_lines("pdfiumenv", root, repo=repo)[0]
+    for k, v in {lanes.PDFIUM_DIR_VAR: want, lanes.PDFIUM_REQUIRED_VAR: "1"}.items():
+        if f"{k}={v}" not in first.split():
+            fail(f"the lane's export line lacks {k}={v}: {first}")
+    recipe = gate_recipe()
+    if "lanes.py pdfium-dir" not in recipe:
+        fail("the gate recipe does not ask lanes.py for the pdfium dir")
+    if not re.search(rf"^export [^\n]*\b{lanes.PDFIUM_DIR_VAR}\b[^\n]*"
+                     rf"\b{lanes.PDFIUM_REQUIRED_VAR}=1\b", recipe, re.M):
+        fail("the gate recipe does not export both pdfium variables, the flag set")
+    out = subprocess.run([sys.executable, "-B", os.path.join(TOOLS, "lanes.py"), "pdfium-dir"],
+                         capture_output=True, text=True)
+    if out.returncode or out.stdout.strip() != bare:
+        fail(f"`lanes.py pdfium-dir` printed {out.stdout.strip()!r} (exit {out.returncode}), "
+             f"not {bare}")
+
+
 def gate_env_is_the_lane_env():
     """The gate exports exactly PROFILE_ENV, and the env line a lane agent copies carries it and
     names `reseed`: one source, so a lane's test units are the gate's."""
@@ -2633,7 +2671,9 @@ def main():
                  foreign_lane_builds_cold_on_its_own_base,
                  new_inside_another_repository_names_it,
                  steps_cover_what_lanes_build, app_wdio_builds_the_seeded_argv,
-                 gate_env_is_the_lane_env, seed_stamp_records_profile_tables,
+                 gate_env_is_the_lane_env,
+                 pdfium_env_points_every_lane_at_the_integration_checkout,
+                 seed_stamp_records_profile_tables,
                  reseed_swaps_a_moved_lane_for_the_new_seed):
         try:
             case()

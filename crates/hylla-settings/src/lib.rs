@@ -132,7 +132,7 @@ pub use lagom_assets::{
 };
 pub use lsp::{
     InvalidLspDeclaration, LspCandidate, LspDeclaration, LspProjects, LspReadyFailure,
-    LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
+    LspReadyMode, LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
 };
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,

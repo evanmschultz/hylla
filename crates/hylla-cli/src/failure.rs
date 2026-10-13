@@ -7,7 +7,11 @@
 //! a `--json` caller already parses on success.
 
 use hylla_config::ConfigError;
+use hylla_ingest::lsp::bodies::DeclaredBodyError;
 use hylla_ingest::lsp::calls::{CallEdgeError, ServerNotReady, ServerTimedOut};
+use hylla_ingest::lsp::implements::ImplementsEdgeError;
+use hylla_ingest::lsp::imports::ImportEdgeError;
+use hylla_ingest::lsp::re_exports::ReExportError;
 use hylla_ingest::{
     EditSessionOpen, LanguageServerMissing, TypeDoesNotCover, TypeSplitMismatch, Unparseable,
     UnsupportedLanguage,
@@ -104,6 +108,8 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
             }
             _ => None,
         }
+    } else if let Some(not_ready) = pass_not_ready(cause) {
+        Some(FailureKind::ServerNotReady(not_ready.clone()))
     } else if let Some(SettingsError::CorruptRow(detail)) = cause.downcast_ref::<SettingsError>() {
         Some(FailureKind::CorruptSettingsRow {
             detail: detail.clone(),
@@ -117,6 +123,22 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
         })
     } else {
         column_going(cause).map(|column| FailureKind::ColumnBeingRemoved { column })
+    }
+}
+
+/// The server-not-ready refusal of an LSP pass other than calls, whose
+/// transparent variant is never a chain element of its own.
+fn pass_not_ready<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a ServerNotReady> {
+    if let Some(ImportEdgeError::NotReady(not_ready)) = cause.downcast_ref() {
+        Some(not_ready)
+    } else if let Some(ImplementsEdgeError::NotReady(not_ready)) = cause.downcast_ref() {
+        Some(not_ready)
+    } else if let Some(DeclaredBodyError::NotReady(not_ready)) = cause.downcast_ref() {
+        Some(not_ready)
+    } else if let Some(ReExportError::NotReady(not_ready)) = cause.downcast_ref() {
+        Some(not_ready)
+    } else {
+        None
     }
 }
 
@@ -287,6 +309,77 @@ mod tests {
             "{}",
             failure.message
         );
+    }
+
+    /// Every LSP pass's not-ready refusal, wrapped as `hylla ingest` wraps it,
+    /// reaches `--json` as the one `server_not_ready` type, naming the method,
+    /// file, signal, withdrawals and the setting with the command to raise it.
+    #[test]
+    fn every_pass_not_ready_is_the_one_typed_refusal() {
+        type Ingest = hylla_ingest::IngestError<hylla_doc::DocLoadError>;
+        let not_ready = || {
+            Box::new(ServerNotReady {
+                language: "go".into(),
+                command: "gopls".into(),
+                path: "pkg/a.go".into(),
+                request: "`textDocument/definition`".into(),
+                signal: Some(
+                    r#"`window/showMessage` {"message":"Finished loading packages."}"#.into(),
+                ),
+                latest: Some(r#"{"message":"other"}"#.into()),
+                withdrawals: 1,
+                bound: "query_deadline_ms",
+                after: std::time::Duration::from_secs(45),
+                cause: "lsp: never answered while ready".into(),
+            })
+        };
+        let passes: [(&str, Ingest); 5] = [
+            (
+                "calls",
+                Ingest::CallEdges(CallEdgeError::NotReady(not_ready())),
+            ),
+            (
+                "imports",
+                Ingest::ImportEdges(ImportEdgeError::NotReady(not_ready())),
+            ),
+            (
+                "implements",
+                Ingest::ImplementsEdges(ImplementsEdgeError::NotReady(not_ready())),
+            ),
+            (
+                "bodies",
+                Ingest::DeclaredBodyEdges(DeclaredBodyError::NotReady(not_ready())),
+            ),
+            (
+                "re-exports",
+                Ingest::ReExportEdges(ReExportError::NotReady(not_ready())),
+            ),
+        ];
+        for (pass, error) in passes {
+            let failure = Failure::from_error(&anyhow::Error::new(error).context("ingest /repo"));
+            let json = serde_json::to_value(&failure).expect("serialize");
+            assert_eq!(json["error"]["type"], "server_not_ready", "{pass}");
+            assert_eq!(
+                json["error"]["request"], "`textDocument/definition`",
+                "{pass}"
+            );
+            assert_eq!(json["error"]["path"], "pkg/a.go", "{pass}");
+            assert_eq!(json["error"]["withdrawals"], 1, "{pass}");
+            assert_eq!(json["error"]["bound"], "query_deadline_ms", "{pass}");
+            assert!(
+                json["error"]["signal"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Finished loading packages.")),
+                "{pass}: {json}"
+            );
+            assert!(
+                failure.message.contains(
+                    "hylla settings set lsp.session_bounds '{\"query_deadline_ms\": <ms>}'"
+                ),
+                "{pass}: {}",
+                failure.message
+            );
+        }
     }
 
     #[test]

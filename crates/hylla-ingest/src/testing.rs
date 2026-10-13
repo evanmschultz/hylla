@@ -252,6 +252,36 @@ pub fn split_content_embedding_runtime(chars: usize) -> ContentEmbeddingRuntime 
         .expect("the declared size fits this fixture's cap")
 }
 
+/// Hylla's own pdfium loader under the SHIPPED gate caps, bound at the
+/// library [`hylla_test_support::pdfium`] finds, or `None` after it printed a
+/// SKIP line.
+///
+/// pdfium is the one thing outside Hylla here; the loader is Hylla's, so tests
+/// that reach a paged document go through it rather than a stand-in.
+///
+/// # Panics
+/// As the finder does, or when binding fails.
+#[must_use]
+pub fn pdfium_loader_or_skip(test: &str) -> Option<&'static hylla_doc::PdfiumDocLoader> {
+    // One loader per process: pdfium's bindings are a process-global that
+    // binds once, so tests sharing a process must share it.
+    static LOADER: OnceLock<hylla_doc::PdfiumDocLoader> = OnceLock::new();
+    let lib_dir = hylla_test_support::pdfium::pdfium_lib_dir_or_skip(test)?;
+    let lib_dir = camino::Utf8PathBuf::from_path_buf(lib_dir).expect("utf8 pdfium dir");
+    Some(LOADER.get_or_init(|| {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::PDF_GATE_DEFAULTS_TOML)
+                .expect("shipped pdf gate definition parses"),
+        );
+        let caps = hylla_doc::PdfGateCaps::from_declared(
+            &hylla_config::resolve_pdf_gate_caps(&cascade).expect("shipped caps resolve"),
+        )
+        .expect("caps fit usize");
+        hylla_doc::PdfiumDocLoader::bind_at(&lib_dir, caps).expect("bind native pdfium library")
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;

@@ -166,7 +166,12 @@ export CARGO_INCREMENTAL=0
 # [profile.dev.package."*"] override outranks the env var (§11). COST: a failing gate gives a
 # symbol-only backtrace; re-run without this var, or in the workspace target/, to debug.
 export CARGO_PROFILE_TEST_DEBUG=0
-mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG"
+# pdfium for every real-loader test (`hylla_test_support::pdfium`): the integration checkout's
+# gitignored vendor/pdfium/lib, which a lane borrows. REQUIRED here, so a missing library FAILS
+# those tests; nextest would count their skip as a pass.
+PDFIUM_TEST_LIB_DIR="${PDFIUM_TEST_LIB_DIR:-$(python3 -B .claude/tools/lanes.py pdfium-dir)}" || exit 1
+export PDFIUM_TEST_LIB_DIR PDFIUM_TEST_REQUIRED=1
+mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG PDFIUM_TEST_LIB_DIR=$PDFIUM_TEST_LIB_DIR"
 GATE_FAILURES=""
 GATE_SKIPS=""
 step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
@@ -424,6 +429,11 @@ files tier (`real_app_files`) or the `.claude/tools` suites (`cargo xtask tool-s
 coverage runs only nightly.** A `compile_fail` seam lock, the size report and every RUNTIME FE contract remain
 invisible to it. **Never treat a green CI as evidence for any of them — the local `GATE_RESULT: PASS`
 is the only thing that covers them.**
+**HOSTED CI REQUIRES PDFIUM WHERE THE WORKSPACE SUITE RUNS.** `ci.yml`'s `test` job and
+`coverage.yml` use `.github/actions/pdfium`: the release the code names, its Linux asset for the
+runner's architecture, pinned by URL and sha256 and checked before extraction. It exports
+`PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`, so a real-pdfium test there runs or fails, never
+skips. No other job sets them, so a real-pdfium test reached from any other job still skips green.
 **NOTHING ON THE PUSH PATH RUNS `doc-counts` OR `doc-foundation`.** Only `cargo xtask ci` runs them;
 the §2.1 recipe and hosted CI do not. They guard `HYLLA.md`, `SPEC.md`, the plan and
 `docs/constitution/crates.md` — after changing one, run `cargo xtask doc-counts` and

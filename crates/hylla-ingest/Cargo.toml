@@ -42,7 +42,8 @@ hylla-llm = { version = "=0.0.1", path = "../hylla-llm" }
 # holds; production ingest reads no settings and takes it from its host.
 hylla-settings = { path = "../hylla-settings", optional = true }
 # The loopback provider `src/testing.rs` runtimes embed through, with Hylla's
-# own client. Reached only through `test-doubles`.
+# own client, and the pdfium finder its real loader binds at. Reached only
+# through `test-doubles`.
 hylla-test-support = { path = "../hylla-test-support", optional = true }
 # WHY: a plain-text split must never cut inside a grapheme cluster; UAX #29
 # boundaries are not something to hand-roll. Justification: DL-404.

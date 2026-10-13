@@ -28,6 +28,7 @@ use bage::lsp::{Client, LspError, ReadyProbe};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{Node, NodeId};
 
+use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::session::SessionScope;
 use crate::lsp::symbols::SymbolError;
@@ -98,6 +99,21 @@ pub(crate) enum PassFailure {
     /// See the type.
     #[error(transparent)]
     Server(#[from] LspError),
+}
+
+impl PassFailure {
+    /// The typed refusal this is when the server of `language`, opened at
+    /// `root`, found no ready moment for a query within the declared query
+    /// bound; `None` for any other failure.
+    pub(crate) fn not_ready(
+        &self,
+        language: &str,
+        command: &str,
+        root: &Utf8Path,
+    ) -> Option<Box<ServerNotReady>> {
+        let Self::Server(source) = self;
+        ServerNotReady::of_pass(language, command, root, source)
+    }
 }
 
 impl From<NotReady> for PassFailure {
