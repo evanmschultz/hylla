@@ -170,6 +170,22 @@ pub enum SettingsReport {
         /// Each `[remote_terminal]` key still holding the old shipped
         /// template's value, which nobody chose, so `phone_link` kept its own.
         old_default_not_carried: Vec<String>,
+        /// The phone link file an earlier refused run wrote, deleted now that
+        /// nothing will read it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        removed_phone_link_file: Option<String>,
+    },
+    /// `set phone_link`: the row as stored, and what changed, one line per
+    /// group of fields, so a success is short.
+    #[serde(rename = "set")]
+    SetPhoneLink {
+        /// Row key.
+        key: String,
+        /// The stored row.
+        stored: Json,
+        /// One plain line per group that changed: on/off and address,
+        /// commands, tuning. Empty when nothing changed.
+        changed: Vec<String>,
     },
     /// `import-toml` on a file an earlier import already moved.
     AlreadyImported {
@@ -197,6 +213,16 @@ impl SettingsReport {
         };
         match self {
             Self::Set { key, stored } => format!("saved {key}: {stored}"),
+            Self::SetPhoneLink { key, changed, .. } if changed.is_empty() => {
+                format!("saved {key}: nothing changed")
+            }
+            Self::SetPhoneLink { key, changed, .. } => {
+                let mut out = format!("saved {key}:");
+                for line in changed {
+                    out.push_str(&format!("\n  {line}"));
+                }
+                out
+            }
             Self::Get(r) => row(r),
             Self::List { rows } => rows.iter().map(row).collect::<Vec<_>>().join("\n"),
             Self::Reset {
@@ -239,6 +265,7 @@ impl SettingsReport {
                 rows,
                 already_in_phone_link,
                 old_default_not_carried,
+                removed_phone_link_file,
             } => {
                 let mut out = if rows.is_empty() {
                     format!("{file} holds no settings to move; nothing was written.")
@@ -270,6 +297,11 @@ impl SettingsReport {
                     }
                 }
                 out.push_str(&format!("\n\nThe old file is now {renamed_to}"));
+                if let Some(removed) = removed_phone_link_file {
+                    out.push_str(&format!(
+                        "\nDeleted {removed}, which an earlier refused run wrote."
+                    ));
+                }
                 out
             }
             Self::AlreadyImported { file, imported } => {
@@ -522,10 +554,14 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             }
             if key == PHONE_LINK_KEY {
                 let db = common::open_settings_db(env).await?;
-                let stored = set_phone_link(&db, &value)
+                let (stored, changed) = set_phone_link(&db, &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
-                return Ok(SettingsReport::Set { key, stored });
+                return Ok(SettingsReport::SetPhoneLink {
+                    key,
+                    stored,
+                    changed,
+                });
             }
             if key == BOARD_SESSIONS_KEY {
                 let db = common::open_settings_db(env).await?;
@@ -1073,18 +1109,98 @@ async fn get_board_sessions(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
 /// Stores the whole phone link row through the same check the desktop's
 /// Pairing panel and MCP use: a missing field or a refused value writes
 /// nothing.
-async fn set_phone_link(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
+/// Returns the row as stored and one plain line per group of fields that
+/// changed.
+async fn set_phone_link(db: &SettingsDb, value: &str) -> anyhow::Result<(Json, Vec<String>)> {
     let link: PhoneLink = serde_json::from_str(value).with_context(|| {
         format!(
             "`{PHONE_LINK_KEY}` takes the whole row; `hylla settings get {PHONE_LINK_KEY}` shows it"
         )
     })?;
+    // What the link ran with before, only to say what changed: a stored row
+    // too broken to read is one this write replaces, and is then described
+    // as no link at all rather than stopping the write that repairs it.
+    let before = db.phone_link_as_launched().await.ok().flatten();
     db.phone_link_set(&link).await?;
     let stored = db
         .phone_link()
         .await?
         .context("the phone link is absent after it was saved")?;
-    Ok(serde_json::to_value(stored)?)
+    let changed = phone_link_changes(before.as_ref(), &stored)?;
+    Ok((serde_json::to_value(stored)?, changed))
+}
+
+/// Tuning fields a success line names one by one; more are counted.
+const TUNING_NAMED: usize = 3;
+
+/// One plain line per group of `after`'s fields that differs from `before`:
+/// on/off and address, commands, then tuning. Never the whole row.
+fn phone_link_changes(
+    before: Option<&PhoneLink>,
+    after: &PhoneLink,
+) -> anyhow::Result<Vec<String>> {
+    let state = |link: &PhoneLink| match (link.enabled, &link.listen) {
+        (true, Some(at)) => format!("on, listening on {at}"),
+        (true, None) => "on".to_owned(),
+        (false, _) => "off".to_owned(),
+    };
+    let commands = |link: &PhoneLink| {
+        let set: BTreeSet<&String> = link.commands.iter().collect();
+        match set.len() {
+            0 => "only the always-allowed view and type commands".to_owned(),
+            1 => "1 command beyond view and type".to_owned(),
+            n => format!("{n} commands beyond view and type"),
+        }
+    };
+    let was = |now: String, then: Option<String>| match then {
+        Some(then) => format!("{now} (was {then})"),
+        None => now,
+    };
+    let mut lines = Vec::new();
+    if before.is_none_or(|b| (b.enabled, &b.listen) != (after.enabled, &after.listen)) {
+        lines.push(format!(
+            "phone link: {}",
+            was(state(after), before.map(state))
+        ));
+    }
+    let names = |link: &PhoneLink| link.commands.iter().cloned().collect::<BTreeSet<_>>();
+    if before.is_none_or(|b| names(b) != names(after)) {
+        lines.push(format!(
+            "commands: {}",
+            was(commands(after), before.map(commands))
+        ));
+    }
+    let after_tuning = serde_json::to_value(&after.tuning)?;
+    let before_tuning = before
+        .map(|b| serde_json::to_value(&b.tuning))
+        .transpose()?;
+    match (&before_tuning, &after_tuning) {
+        (None, _) => lines.push("tuning: saved".to_owned()),
+        (Some(Json::Object(then)), Json::Object(now)) => {
+            let differ: Vec<(&String, &Json, Option<&Json>)> = now
+                .iter()
+                .filter(|(name, value)| then.get(*name) != Some(*value))
+                .map(|(name, value)| (name, value, then.get(name)))
+                .collect();
+            if differ.len() > TUNING_NAMED {
+                lines.push(format!(
+                    "tuning: {} values changed (see them: hylla settings get {PHONE_LINK_KEY})",
+                    differ.len()
+                ));
+            } else if !differ.is_empty() {
+                let each: Vec<String> = differ
+                    .into_iter()
+                    .map(|(name, now, then)| match (then, now) {
+                        (Some(then), now) if !now.is_array() => format!("{name} {then} to {now}"),
+                        _ => name.clone(),
+                    })
+                    .collect();
+                lines.push(format!("tuning: {}", each.join(", ")));
+            }
+        }
+        _ => bail!("the `{PHONE_LINK_KEY}` tuning is not an object"),
+    }
+    Ok(lines)
 }
 
 /// The phone link the next launch runs with, and where it comes from.
@@ -1198,6 +1314,60 @@ mod tests {
              effort\n    yours:       not set\n    new default: \"low\"\n  \
              upstream_command\n    yours:       \"hylla\"\n    new default: \"{hylla}\"\n  \
              take the default: hylla settings reset agent_routes/enrichment"
+        );
+    }
+
+    /// A saved phone link is told back as one short line per group that
+    /// changed, never the whole row: on/off and address, commands, tuning.
+    #[test]
+    fn a_saved_phone_link_says_one_line_per_changed_group() {
+        let shipped = hylla_settings::shipped_phone_link().expect("the seed parses");
+        let mut after = shipped.clone();
+        after.enabled = true;
+        after.listen = Some("100.64.0.1:4960".into());
+        after.commands = vec!["fs_read_file".into(), "pty_open".into()];
+        after.tuning.typing_hold_ms = 500;
+        let human = |changed: Vec<String>| {
+            SettingsReport::SetPhoneLink {
+                key: PHONE_LINK_KEY.into(),
+                stored: json!({}),
+                changed,
+            }
+            .human()
+        };
+        assert_eq!(
+            human(phone_link_changes(Some(&shipped), &after).expect("compare")),
+            format!(
+                "saved phone_link:\n  \
+                 phone link: on, listening on 100.64.0.1:4960 (was off)\n  \
+                 commands: 2 commands beyond view and type (was {})\n  \
+                 tuning: typing_hold_ms {} to 500",
+                if shipped.commands.is_empty() {
+                    "only the always-allowed view and type commands".to_owned()
+                } else {
+                    format!("{} commands beyond view and type", shipped.commands.len())
+                },
+                shipped.tuning.typing_hold_ms
+            )
+        );
+        assert_eq!(
+            human(phone_link_changes(Some(&after), &after).expect("compare")),
+            "saved phone_link: nothing changed"
+        );
+        let mut many = after.clone();
+        many.tuning.osc_max_bytes += 1;
+        many.tuning.reply_hold_max += 1;
+        many.tuning.typing_queue_max += 1;
+        many.tuning.origins.push("a://b".into());
+        assert_eq!(
+            phone_link_changes(Some(&after), &many).expect("compare"),
+            ["tuning: 4 values changed (see them: hylla settings get phone_link)"]
+        );
+        let none = phone_link_changes(None, &after).expect("compare");
+        assert_eq!(none.len(), 3, "{none:?}");
+        assert!(
+            none.iter()
+                .all(|line| !line.contains('{') && line.len() < 80)
         );
     }
 }

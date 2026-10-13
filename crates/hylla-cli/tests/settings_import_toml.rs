@@ -420,7 +420,10 @@ async fn one_phone_link_value_that_differs_refuses_naming_both_and_the_command()
     );
     let reason = offenders[0]["reason"].as_str().expect("reason");
     assert!(
-        reason.contains("phone_link tuning.typing_hold_ms holds 400; the file says 401."),
+        reason.contains(
+            "phone_link tuning.typing_hold_ms holds 400.\n  The file says 401.\n  \
+             To keep what phone_link holds, delete the typing_hold_ms line from the file."
+        ),
         "{reason}"
     );
     let command = failure["error"]["phone_link_command"]
@@ -473,11 +476,41 @@ async fn keep_the_files_link(root: &Root, failure: &Value, kept: &Value) {
         .output()
         .expect("run hylla settings set --file");
     assert!(out.status.success(), "{}", said(&out));
+    let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+    eprintln!("--- set, as printed ---\n{printed}--- end ---");
+    short_set_success(&printed);
 
     let out = root.import(&root.file());
     assert!(out.status.success(), "{}", said(&out));
     let stored: std::collections::BTreeMap<String, Value> = root.rows().await.into_iter().collect();
     assert_eq!(&stored["phone_link"], kept);
+    // Hylla's own file is gone once nothing will read it, and the report says so.
+    assert!(!root.proposal().exists(), "the phone link file was left");
+    assert_eq!(
+        json_of(&out)["removed_phone_link_file"],
+        json!(proposal),
+        "{}",
+        said(&out)
+    );
+}
+
+/// `set phone_link` says what changed in a few short lines, one per group of
+/// fields, never the whole row.
+fn short_set_success(printed: &str) {
+    let lines: Vec<&str> = printed.lines().collect();
+    assert!(
+        lines
+            .first()
+            .is_some_and(|l| l.starts_with("saved phone_link")),
+        "{printed}"
+    );
+    assert!((1..=4).contains(&lines.len()), "{printed}");
+    for line in &lines {
+        assert!(
+            line.chars().count() <= 100 && !line.contains('{') && !line.contains("null"),
+            "{printed}"
+        );
+    }
 }
 
 /// The old template, as the desktop wrote it into every data folder.
@@ -592,15 +625,22 @@ async fn a_hand_changed_old_template_refuses_in_short_lines_with_a_json_file() {
         );
     }
     for want in [
-        "remote_terminal.typing_hold_ms\n  phone_link tuning.typing_hold_ms holds 400; the file says 500.",
-        "remote_terminal.commands\n  phone_link commands holds none; the file says 115 entries: pty_open, \
-         pty_write, pty_resize, … (full list in desktop-settings.phone_link.json).",
+        "remote_terminal.typing_hold_ms\n  phone_link tuning.typing_hold_ms holds 400.\n  \
+         The file says 500.\n  \
+         To keep what phone_link holds, delete the typing_hold_ms line from the file.",
+        "remote_terminal.commands\n  \
+         phone_link commands holds only the always-allowed view and type commands.\n  \
+         The file says 115 entries: pty_open, pty_write, pty_resize, … \
+         (full list in desktop-settings.phone_link.json).\n  \
+         To keep what phone_link holds, delete the commands list from the file.",
         "2. Run this:\n     HYLLA_DATA_DIR=",
         "hylla settings set phone_link --file ",
     ] {
         assert!(printed.contains(want), "missing {want:?} in:\n{printed}");
     }
-    assert!(!printed.contains("replay_ring_bytes"), "{printed}");
+    for never in ["replay_ring_bytes", "null", "none", "this line"] {
+        assert!(!printed.contains(never), "{never:?} in:\n{printed}");
+    }
 
     let out = root.import(&root.file());
     let failure = json_of(&out);
@@ -803,6 +843,226 @@ async fn nothing_is_written_for_a_missing_file_bad_toml_or_a_taken_name() {
         "kept from before"
     );
     assert!(root.rows().await.is_empty() && root.file().is_file());
+}
+
+/// The one table of old shipped `[remote_terminal]` values Hylla compares with.
+const OLD_TABLE: &str = include_str!("../../hylla-config/src/retired_remote_terminal.json");
+
+/// Each version of `docs/examples/desktop-settings.toml` that carried
+/// `[remote_terminal]`, 97dc23bec to 77a1153d7, as read from git: its `bind`,
+/// and each other key's value as an index into [`OLD_TABLE`].
+const TEMPLATE_VERSIONS: &str = include_str!("fixtures/remote_terminal_template_versions.json");
+
+/// One shipped template's `[remote_terminal]` table, rebuilt.
+struct TemplateVersion {
+    commit: String,
+    bind: Option<String>,
+    /// The table without `bind`.
+    block: String,
+    keys: BTreeSet<String>,
+}
+
+/// Every shipped template version, rebuilt from the table; and the table holds
+/// exactly the values some version used, no more.
+fn template_versions() -> Vec<TemplateVersion> {
+    let table: std::collections::BTreeMap<String, Vec<Value>> =
+        serde_json::from_str(OLD_TABLE).expect("the table is JSON");
+    let versions: Vec<Value> = serde_json::from_str(TEMPLATE_VERSIONS).expect("versions");
+    let mut used = BTreeSet::new();
+    let built: Vec<TemplateVersion> = versions
+        .iter()
+        .map(|v| {
+            let mut block = String::from("[remote_terminal]\n");
+            let mut keys = BTreeSet::new();
+            for (key, index) in v["values"].as_object().expect("values") {
+                let i = usize::try_from(index.as_u64().expect("an index")).expect("small");
+                // JSON's strings, numbers and lists are TOML's too.
+                block.push_str(&format!("{key} = {}\n", table[key][i]));
+                keys.insert(format!("remote_terminal.{key}"));
+                used.insert((key.clone(), i));
+            }
+            TemplateVersion {
+                commit: v["commit"].as_str().expect("commit").to_owned(),
+                bind: v["bind"].as_str().map(str::to_owned),
+                block,
+                keys,
+            }
+        })
+        .collect();
+    let every: BTreeSet<(String, usize)> = table
+        .iter()
+        .flat_map(|(key, values)| (0..values.len()).map(move |i| (key.clone(), i)))
+        .collect();
+    assert_eq!(used, every, "the table holds a value no version shipped");
+    assert_eq!(built.len(), 12);
+    built
+}
+
+/// Every shipped template, never edited, imports untouched, whatever the link
+/// holds: each key is already in the link or an old default passed over,
+/// nothing refuses, and the link is not written. `bind` aside: an uncommented
+/// one is the person's own (next test).
+#[tokio::test]
+async fn every_shipped_template_version_imports_untouched() {
+    let mut edited = shipped_link();
+    edited["enabled"] = json!(true);
+    edited["listen"] = json!("100.64.0.1:4960");
+    edited["tuning"]["typing_hold_ms"] = json!(250);
+    edited["commands"] = json!(["fs_read_file"]);
+    for version in template_versions() {
+        for saved in [None, Some(&edited)] {
+            let root = Root::new();
+            app_settings_db(&root, saved).await;
+            std::fs::write(root.file(), &version.block).expect("write");
+            let link_before = root
+                .rows()
+                .await
+                .into_iter()
+                .find(|(k, _)| k == "phone_link");
+
+            let out = root.import(&root.file());
+            let at = format!("{} (edited link: {})", version.commit, saved.is_some());
+            assert!(out.status.success(), "{at}: {}", said(&out));
+            let report = json_of(&out);
+            let listed = |field: &str| -> BTreeSet<String> {
+                report[field]
+                    .as_array()
+                    .expect("listed")
+                    .iter()
+                    .map(|k| k.as_str().expect("a key").to_owned())
+                    .collect()
+            };
+            let (already, old) = (
+                listed("already_in_phone_link"),
+                listed("old_default_not_carried"),
+            );
+            assert!(already.is_disjoint(&old), "{at}: {report}");
+            assert_eq!(&already | &old, version.keys, "{at}: {report}");
+            if saved.is_some() && version.keys.contains("remote_terminal.commands") {
+                assert!(old.contains("remote_terminal.commands"), "{at}: {report}");
+            }
+            assert_eq!(
+                root.rows()
+                    .await
+                    .into_iter()
+                    .find(|(k, _)| k == "phone_link"),
+                link_before,
+                "{at}: the import wrote the phone link"
+            );
+            assert!(!root.proposal().exists(), "{at}: a proposal for nothing");
+        }
+    }
+}
+
+/// An uncommented `bind`, even the one early templates carried, is the
+/// person's own: it turns the link on, so it refuses, naming the line as the
+/// file wrote it and what it does, never the row's fields.
+#[tokio::test]
+async fn a_bind_in_the_file_refuses_naming_the_line_and_what_it_does() {
+    let versions = template_versions();
+    let with_bind: Vec<&TemplateVersion> = versions.iter().filter(|v| v.bind.is_some()).collect();
+    assert_eq!(with_bind.len(), 10);
+    for version in with_bind {
+        let bind = version.bind.as_deref().expect("bind");
+        let root = Root::new();
+        app_settings_db(&root, None).await;
+        std::fs::write(root.file(), format!("{}bind = {bind:?}\n", version.block)).expect("write");
+        let out = hylla(&root.data)
+            .args(["settings", "import-toml"])
+            .arg(root.file())
+            .output()
+            .expect("run");
+        assert!(!out.status.success(), "{}: {}", version.commit, said(&out));
+        let printed = String::from_utf8_lossy(&out.stderr).into_owned();
+        let want = format!(
+            "remote_terminal.bind\n  \
+             The file says bind = {bind}. A bind turns the phone link on.\n  \
+             phone_link is off now.\n  \
+             To keep what phone_link holds, delete the bind line from the file."
+        );
+        assert!(printed.contains(&want), "{}: {printed}", version.commit);
+        for never in ["enabled", "null", "listen holds"] {
+            assert!(!printed.contains(never), "{never:?}: {printed}");
+        }
+        let failure = json_of(&root.import(&root.file()));
+        let keys: Vec<&Value> = failure["error"]["offenders"]
+            .as_array()
+            .expect("offenders")
+            .iter()
+            .map(|o| &o["keys"])
+            .collect();
+        assert_eq!(keys, [&json!(["remote_terminal.bind"])], "{failure}");
+    }
+}
+
+/// A refused run never overwrites a phone link file that differs from what it
+/// would write: it keeps it, names it, and says how to get a new one. Once
+/// that file is gone, the next refused run writes one and offers the command.
+#[tokio::test]
+async fn a_refused_run_keeps_a_phone_link_file_it_did_not_write() {
+    let root = Root::new();
+    app_settings_db(&root, None).await;
+    std::fs::write(root.file(), "[remote_terminal]\ntyping_hold_ms = 401\n").expect("write");
+    let mine = "{\"mine\": true}\n";
+    std::fs::write(root.proposal(), mine).expect("write");
+
+    let out = root.import(&root.file());
+    assert!(!out.status.success(), "{}", said(&out));
+    let failure = json_of(&out);
+    assert_eq!(
+        std::fs::read_to_string(root.proposal()).expect("kept"),
+        mine,
+        "overwritten"
+    );
+    let proposal = root.proposal().to_str().expect("utf8").to_owned();
+    assert_eq!(failure["error"]["phone_link_file_kept"], json!(proposal));
+    assert!(
+        failure["error"].get("phone_link_command").is_none(),
+        "{failure}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for want in [
+        proposal.as_str(),
+        "It was kept, not overwritten.",
+        "To get a new one, delete it and run this again.",
+    ] {
+        assert!(stderr.contains(want), "{want:?} missing: {stderr}");
+    }
+
+    std::fs::remove_file(root.proposal()).expect("delete");
+    let failure = json_of(&root.import(&root.file()));
+    assert!(
+        failure["error"].get("phone_link_file_kept").is_none(),
+        "{failure}"
+    );
+    let mut kept = shipped_link();
+    kept["tuning"]["typing_hold_ms"] = json!(401);
+    // The same file again is no reason to stop: it is what this run writes.
+    let again = json_of(&root.import(&root.file()));
+    assert_eq!(
+        again["error"]["phone_link_file"],
+        json!(proposal),
+        "{again}"
+    );
+    keep_the_files_link(&root, &failure, &kept).await;
+}
+
+/// A successful import deletes only Hylla's own phone link file: one there
+/// that does not read as a whole phone link row is not its to delete.
+#[tokio::test]
+async fn a_successful_import_keeps_a_file_that_is_no_phone_link() {
+    let root = Root::new();
+    app_settings_db(&root, None).await;
+    std::fs::write(root.file(), "[remote_terminal]\ntyping_hold_ms = 400\n").expect("write");
+    let mine = "{\"mine\": true}\n";
+    std::fs::write(root.proposal(), mine).expect("write");
+    let out = root.import(&root.file());
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(json_of(&out).get("removed_phone_link_file").is_none());
+    assert_eq!(
+        std::fs::read_to_string(root.proposal()).expect("kept"),
+        mine
+    );
 }
 
 /// `--help` names both apps' folders, so the right one is changed.

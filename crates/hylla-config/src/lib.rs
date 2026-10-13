@@ -179,6 +179,11 @@ pub enum ConfigError {
         source: toml::de::Error,
     },
 
+    /// A table compiled into Hylla does not parse: a broken build, never a
+    /// user's mistake.
+    #[error("the shipped table {name} does not parse: {detail}")]
+    ShippedTable { name: &'static str, detail: String },
+
     /// A resolved raw TOML value could not be deserialized into the type
     /// the caller requested. Names the layer that supplied it, so the operator
     /// is sent to the variable, file or row that holds the bad value.
