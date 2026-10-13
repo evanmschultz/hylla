@@ -11,6 +11,7 @@
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
+import { failedOnLink } from "@/lib/boardReader";
 import { cn } from "@/lib/utils";
 import { Undo02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -79,8 +80,15 @@ export function ArchivedLane({
   const restoring = useRef(new Set<string>());
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   const { cards } = read;
-  const next = read.unread[0] ?? null;
   const held = read.total ?? count;
+  // Nothing read yet, as when the lane opened with the desktop away: "Show
+  // more" reads from the top, so the count and the way to it stay in view.
+  const next: Unread | "top" | null =
+    read.unread.length > 0
+      ? read.unread[0]
+      : read.total === null && held > 0
+        ? "top"
+        : null;
 
   const load = useCallback(
     async (from: Unread | null) => {
@@ -93,7 +101,9 @@ export function ArchivedLane({
         // The pages already read stay, so the place in the lane is kept.
         setRead((was) => withPage(was, from, page));
       } catch (err) {
-        setError(message(err));
+        // The link's own band says the desktop is away; the lane keeps what
+        // it has read and its way to the rest, off until the link is back.
+        if (!failedOnLink(err)) setError(message(err));
       } finally {
         setLoading(false);
       }
@@ -223,7 +233,7 @@ export function ArchivedLane({
             data-testid="kanban-archived-more"
             disabled={off !== null}
             aria-describedby={off ?? undefined}
-            onClick={() => void load(next)}
+            onClick={() => void load(next === "top" ? null : next)}
           >
             Show more ({Math.max(0, held - cards.length)} left)
           </Button>

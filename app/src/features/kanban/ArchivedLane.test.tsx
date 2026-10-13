@@ -11,6 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { ArchivedLane } from "./ArchivedLane";
 import { type Answer, desktop } from "./desktop.test-support";
 
@@ -267,6 +268,80 @@ describe("the Archived lane", () => {
     expect(restore.getAttribute("aria-describedby")).toBe("off");
     const more = screen.getByTestId("kanban-archived-more");
     expect((more as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("offline after pages were read: Show more stays, off, with its count", async () => {
+    const d = laneDesktop();
+    const lane = (off: string | null) => (
+      <>
+        <p id="off">Not connected.</p>
+        <ArchivedLane
+          client={d.client}
+          count={5}
+          off={off}
+          onRestored={() => {}}
+          onRefused={() => {}}
+          onChanged={() => {}}
+        />
+      </>
+    );
+    const view = render(lane(null));
+    await waitFor(() => expect(items()).toHaveLength(2));
+    view.rerender(lane("off"));
+    const more = screen.getByRole("button", { name: "Show more (3 left)" });
+    expect((more as HTMLButtonElement).disabled).toBe(true);
+    expect(more.getAttribute("aria-describedby")).toBe("off");
+    fireEvent.click(more);
+    expect(d.calls("hylla_kanban_archived")).toHaveLength(1);
+    expect(screen.getByTestId("kanban-count-archived").textContent).toBe("5");
+  });
+
+  it("opened offline: no alert, Show more off with the whole count, and it reads the top once the link is back", async () => {
+    let linked = false;
+    // The phone's router refuses a desktop command while no link is up.
+    const offline = laneDesktop(5, {
+      hylla_kanban_archived: () => {
+        if (!linked) throw new RemoteNotConnected("hylla_kanban_archived");
+        return {
+          at: 9,
+          cards: [archived(1), archived(2)],
+          next: ID(2),
+          total: 5,
+        } satisfies KanbanArchivedPage;
+      },
+    });
+    const lane = (off: string | null) => (
+      <>
+        <p id="off">Not connected.</p>
+        <ArchivedLane
+          client={offline.client}
+          count={5}
+          off={off}
+          onRestored={() => {}}
+          onRefused={() => {}}
+          onChanged={() => {}}
+        />
+      </>
+    );
+    const view = render(lane("off"));
+    const more = await screen.findByRole("button", {
+      name: "Show more (5 left)",
+    });
+    expect((more as HTMLButtonElement).disabled).toBe(true);
+    expect(more.getAttribute("aria-describedby")).toBe("off");
+    // The link's band says the desktop is away; the lane does not repeat it.
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    linked = true;
+    view.rerender(lane(null));
+    fireEvent.click(screen.getByRole("button", { name: "Show more (5 left)" }));
+    await waitFor(() => expect(items()).toHaveLength(2));
+    expect(
+      offline.calls("hylla_kanban_archived").map((a) => a.request),
+    ).toEqual([{ cursor: null }, { cursor: null }]);
+    expect(
+      screen.getByRole("button", { name: "Show more (3 left)" }),
+    ).toBeTruthy();
   });
 
   it("says a refused page as an error", async () => {

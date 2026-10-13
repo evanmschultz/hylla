@@ -79,7 +79,7 @@ export interface BoardCopyStore {
 }
 
 /** The read failed because the phone's link to the desktop did. */
-function failedOnLink(err: unknown): boolean {
+export function failedOnLink(err: unknown): boolean {
   return (
     isLinkFailure(err) ||
     (err instanceof HyllaClientError && isLinkFailure(err.cause))

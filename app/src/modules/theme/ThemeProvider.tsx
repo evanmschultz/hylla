@@ -1,4 +1,6 @@
 import { isTauriRuntime } from "@/lib/hylla";
+import { onLinkStatus } from "@/lib/remote/linkStatus";
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import {
   DEFAULT_THEME_ID,
   loadPreferences,
@@ -159,11 +161,21 @@ export async function loadAndAdoptThemeAuthority(
 type ThemeAuthorityFeedOps = {
   load: typeof loadThemeAuthoritySnapshot;
   subscribe: typeof onCustomThemesChange;
+  /**
+   * Calls back each time a link to the desktop comes up. On the phone the
+   * authority sits across that link, and a link coming back changes no theme,
+   * so no change event would ever ask for the snapshot the phone missed.
+   */
+  onLinkLive?: (fn: () => void) => () => void;
 };
 
 const themeAuthorityFeedOps: ThemeAuthorityFeedOps = {
   load: loadThemeAuthoritySnapshot,
   subscribe: onCustomThemesChange,
+  onLinkLive: (fn) =>
+    onLinkStatus((status) => {
+      if (status === "live") fn();
+    }),
 };
 
 /**
@@ -194,9 +206,17 @@ export class ThemeAuthorityFeed {
         // built-in themes stand and no error surfaces.
         if (snapshot !== null) publish(projectThemeAuthoritySnapshot(snapshot));
       } catch (error) {
+        // A phone with no link has no authority to ask yet. The saved theme
+        // stands, the link's own notice already says why, and the link coming
+        // back reloads; a red line over the board would say it twice and
+        // outlive the cause.
+        if (isLinkFailure(error)) return;
         if (current(sequence)) publishError(errorMessage(error));
       }
     };
+    const stopLink = this.ops.onLinkLive?.(() => {
+      if (current()) void reload();
+    });
 
     void this.ops
       .subscribe(() => {
@@ -216,6 +236,7 @@ export class ThemeAuthorityFeed {
 
     return () => {
       if (generation === this.generation) this.generation += 1;
+      stopLink?.();
       unlisten?.();
     };
   }
