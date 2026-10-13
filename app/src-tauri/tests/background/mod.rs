@@ -886,40 +886,57 @@ impl ScreenWatch {
     }
 }
 
-/// What WindowServer said about requests to bring `pid` in front, from `log
-/// show` output: `(requests, granted)`. A request it refused names the pid as
-/// `(pid = N)` or `for pid N `; one it granted is followed by a line handing
-/// events to `<pid: N>` as the new frontmost process.
+/// WindowServer's refusal of a front request from an app that cannot be
+/// activated: the form it takes for an app held `Prohibited`.
+pub const HELD_REFUSAL: &str = "due to the activation count being 0";
+
+/// What WindowServer said about requests to bring one pid in front.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct FrontRequests {
+    /// Refused because the app could not be activated at all ([`HELD_REFUSAL`]).
+    pub held: Vec<String>,
+    /// Every other line about a request from the pid: a refusal WindowServer
+    /// judged on the app's windows ("is frontable. Denying"), which it grants
+    /// once a window exists, or wording this reader does not know.
+    pub other: Vec<String>,
+    /// Lines handing events to the pid as the new frontmost process.
+    pub granted: Vec<String>,
+}
+
+/// [`FrontRequests`] for `pid` from `log show` output. A request names the
+/// pid as `(pid = N)` or `for pid N `; one granted is followed by a line
+/// handing events to `<pid: N>` as the new frontmost process.
 #[must_use]
-pub fn front_requests(text: &str, pid: u32) -> (Vec<String>, Vec<String>) {
+pub fn front_requests(text: &str, pid: u32) -> FrontRequests {
     let (eq, bare, to) = (
         format!("(pid = {pid})"),
         format!("for pid {pid} "),
         format!("<pid: {pid}>"),
     );
-    let mut requests = Vec::new();
-    let mut granted = Vec::new();
+    let mut seen = FrontRequests::default();
     for line in text
         .lines()
         .filter(|l| l.contains("SetFrontProcessWithInfo"))
     {
+        let kept = line.trim().to_owned();
         if line.contains(&eq) || line.contains(&bare) {
-            requests.push(line.trim().to_owned());
+            if line.contains(HELD_REFUSAL) {
+                seen.held.push(kept);
+            } else {
+                seen.other.push(kept);
+            }
         } else if line.contains("Deferring events from frontmost process") && line.contains(&to) {
-            granted.push(line.trim().to_owned());
+            seen.granted.push(kept);
         }
     }
-    (requests, granted)
+    seen
 }
 
 /// [`front_requests`] for `pid` in WindowServer's log since `since` ago. The
 /// log can trail the event, so it is read until it has caught up with the
 /// moment of this call.
 #[cfg(target_os = "macos")]
-pub fn front_requests_since(
-    pid: u32,
-    since: Duration,
-) -> Result<(Vec<String>, Vec<String>), String> {
+pub fn front_requests_since(pid: u32, since: Duration) -> Result<FrontRequests, String> {
     let last = format!("{}m", since.as_secs() / 60 + 2);
     // Written after the requests, so once it shows the log holds them too.
     let mark = format!("hylla-front-requests-mark-{pid}-{}", free_port());

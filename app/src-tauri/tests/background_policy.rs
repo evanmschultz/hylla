@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use background::{
     app_type, focused_workspace, front_bundle, front_requests, front_requests_since, info_field,
-    parking_workspace, read_parking, read_workspace, ScreenWatch, Workspace, NO_AEROSPACE_EXIT,
+    parking_workspace, read_parking, read_workspace, ScreenWatch, Workspace, HELD_REFUSAL,
+    NO_AEROSPACE_EXIT,
 };
 
 /// The `type` LaunchServices records for a regular app, one with a Dock icon.
@@ -145,12 +146,18 @@ fn the_front_request_reader_tells_refused_from_granted() {
 2026-10-12 17:12:24.054 Df WindowServer[623:13c8] [com.apple.SkyLight.processes:Focus] c0b2b[SetFrontProcessWithInfo]: [DeferringManager] Deferring events from frontmost process PSN 0x0-0x26e8ae64 (Hylla Test notoml) -> <pid: 35244>
 2026-10-12 22:06:15.949 E  WindowServer[623:13c8] [com.apple.SkyLight:processes] 1009cf[SetFrontProcessWithInfo]: CPS: The requested process (pid = 448960) presents 0 windows, is not a UI element and is frontable. Denying the request.
 ";
-    let (requests, granted) = front_requests(text, 44896);
-    assert_eq!(requests.len(), 2, "{requests:#?}");
-    assert!(granted.is_empty(), "{granted:#?}");
-    let (requests, granted) = front_requests(text, 35244);
-    assert!(requests.is_empty(), "{requests:#?}");
-    assert_eq!(granted.len(), 1, "{granted:#?}");
+    let seen = front_requests(text, 44896);
+    assert_eq!(seen.held.len(), 1, "{seen:#?}");
+    assert!(seen.held[0].contains("Rejecting the request"), "{seen:#?}");
+    assert_eq!(seen.other.len(), 1, "{seen:#?}");
+    assert!(seen.other[0].contains("is frontable"), "{seen:#?}");
+    assert!(seen.granted.is_empty(), "{seen:#?}");
+    let seen = front_requests(text, 35244);
+    assert!(seen.held.is_empty() && seen.other.is_empty(), "{seen:#?}");
+    assert_eq!(seen.granted.len(), 1, "{seen:#?}");
+    // Wording the reader does not know is never read as the held refusal.
+    let odd = "x WindowServer [SetFrontProcessWithInfo]: CPS: something new for pid 7 here";
+    assert_eq!(front_requests(odd, 7).other.len(), 1);
 }
 
 #[test]
@@ -212,19 +219,26 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
     // Read once more after the app is gone: its exit may move the screen too.
     app.stop();
     screen.read(focused_workspace(), "after the app ended");
-    let (requests, granted) =
-        front_requests_since(pid, started.elapsed()).expect("WindowServer's log");
+    let requests = front_requests_since(pid, started.elapsed()).expect("WindowServer's log");
     // Measured: AppKit and tao still SEND their launch requests while the app
-    // is held; WindowServer refuses each. Only a granted one moves the front.
+    // is held; WindowServer refuses each because the app cannot be activated
+    // at all. Any other refusal is one it judged on the app's windows and
+    // grants once a window exists, so it fails as a grant does.
     eprintln!(
-        "{} front requests from pid {pid}, all refused:\n{}",
-        requests.len(),
-        requests.join("\n")
+        "{} front requests from pid {pid}, refused as held:\n{}",
+        requests.held.len(),
+        requests.held.join("\n")
     );
     assert!(
-        granted.is_empty(),
+        requests.granted.is_empty(),
         "WindowServer made {id} (pid {pid}) the front process:\n{}",
-        granted.join("\n")
+        requests.granted.join("\n")
+    );
+    assert!(
+        requests.other.is_empty(),
+        "WindowServer weighed bringing {id} (pid {pid}) in front instead of refusing a held \
+         app ({HELD_REFUSAL:?}):\n{}",
+        requests.other.join("\n")
     );
     assert!(
         took_front.is_empty(),
@@ -267,5 +281,18 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
     assert!(
         output.contains(&said),
         "{id} did not run unseen under its launch's own id; want {said:?} in:\n{output}"
+    );
+    // The app's own account, read from AppKit as setup released it: a regular
+    // app (policy 0) with items in its menu bar. Held, it would have neither.
+    let read = format!("focus: {id} reads back activation policy 0 and a main menu of ");
+    let items = output
+        .lines()
+        .find_map(|l| l.split_once(&read).map(|(_, rest)| rest))
+        .and_then(|rest| rest.trim_end().strip_suffix(" items"))
+        .and_then(|n| n.trim().parse::<u32>().ok());
+    eprintln!("{id} read back a regular app with a main menu of {items:?} items");
+    assert!(
+        items.is_some_and(|n| n > 0),
+        "{id} did not read back a regular app with a menu bar; want {read:?}N items in:\n{output}"
     );
 }

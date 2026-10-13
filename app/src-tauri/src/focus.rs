@@ -200,6 +200,69 @@ pub trait Activation {
     /// # Errors
     /// The runtime could not be told.
     fn policy_now(&self, policy: Policy) -> tauri::Result<()>;
+    /// What AppKit itself reports of the app now.
+    ///
+    /// # Errors
+    /// AppKit could not be read.
+    fn read_back(&self) -> Result<ReadBack, String>;
+}
+
+/// What AppKit reports of a running app: the policy it holds and its menu
+/// bar. A regular app with no main menu shows an empty menu bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadBack {
+    /// `NSApplicationActivationPolicy`'s raw value: 0 regular, 1 accessory,
+    /// 2 prohibited.
+    pub policy: isize,
+    /// The items of `NSApp.mainMenu`; `None` when it has none.
+    pub menu_items: Option<isize>,
+}
+
+impl ReadBack {
+    /// A regular app whose menu bar has something in it.
+    #[must_use]
+    pub fn is_regular_with_menu(&self) -> bool {
+        self.policy == 0 && self.menu_items.is_some_and(|n| n > 0)
+    }
+}
+
+/// The log line naming what a released build read back; a suite that runs
+/// the app asserts it, so it is the account of the app's own state.
+#[must_use]
+pub fn read_back_line(identifier: &str, read: &ReadBack) -> String {
+    format!(
+        "focus: {identifier} reads back activation policy {} and a main menu of {} items",
+        read.policy,
+        read.menu_items.map_or("no".to_owned(), |n| n.to_string())
+    )
+}
+
+/// Why [`release_after_launch`] did not leave a regular app with a menu bar.
+#[derive(Debug)]
+pub enum ReleaseError {
+    /// The runtime could not be told.
+    Runtime(tauri::Error),
+    /// AppKit could not be read, or read back something other than a regular
+    /// app with a main menu.
+    NotRegular(String),
+}
+
+impl std::fmt::Display for ReleaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Runtime(e) => write!(f, "the activation policy was not set: {e}"),
+            Self::NotRegular(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for ReleaseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Runtime(e) => Some(e),
+            Self::NotRegular(_) => None,
+        }
+    }
 }
 
 impl<R: tauri::Runtime> Activation for tauri::App<R> {
@@ -224,6 +287,45 @@ impl<R: tauri::Runtime> Activation for tauri::App<R> {
             let _ = policy; // WHY: as in `policy_at_launch`.
             Ok(())
         }
+    }
+    fn read_back(&self) -> Result<ReadBack, String> {
+        #[cfg(target_os = "macos")]
+        {
+            appkit_read_back()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err("only macOS holds an app through its launch".to_owned())
+        }
+    }
+}
+
+/// AppKit's own account of the app: `NSApp.activationPolicy` and the items of
+/// `NSApp.mainMenu`.
+#[cfg(target_os = "macos")]
+fn appkit_read_back() -> Result<ReadBack, String> {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{msg_send, MainThreadMarker};
+    if MainThreadMarker::new().is_none() {
+        return Err("AppKit is read only on the main thread".to_owned());
+    }
+    let class = AnyClass::get(c"NSApplication").ok_or("AppKit has no NSApplication")?;
+    // SAFETY: on the main thread, checked above; `sharedApplication` returns
+    // the app tao made, `activationPolicy` an NSInteger, `mainMenu` an NSMenu
+    // or nil, and `numberOfItems` an NSInteger.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class, sharedApplication];
+        if app.is_null() {
+            return Err("NSApplication has no shared application".to_owned());
+        }
+        let policy: isize = msg_send![app, activationPolicy];
+        let menu: *mut AnyObject = msg_send![app, mainMenu];
+        let menu_items = if menu.is_null() {
+            None
+        } else {
+            Some(msg_send![menu, numberOfItems])
+        };
+        Ok(ReadBack { policy, menu_items })
     }
 }
 
@@ -293,16 +395,31 @@ pub fn hold_at_launch(app: &mut impl Activation, identifier: &str) -> bool {
 /// after its launch-time activation, within the same
 /// `applicationDidFinishLaunching`, and the runtime applies a policy set from
 /// the main thread at once, before any window shows (config windows are
-/// created hidden just before setup). Returns whether it changed anything.
+/// created hidden just before setup). The policy is then read back from
+/// AppKit with the menu bar: an app left held has no Dock icon and an empty
+/// menu bar. Returns whether it changed anything.
 ///
 /// # Errors
-/// The runtime could not be told; the app would stay without a Dock icon.
-pub fn release_after_launch(app: &impl Activation, identifier: &str) -> tauri::Result<bool> {
+/// The runtime could not be told, or AppKit read back no regular app with a
+/// main menu.
+pub fn release_after_launch(app: &impl Activation, identifier: &str) -> Result<bool, ReleaseError> {
     if may_activate(identifier) {
         return Ok(false);
     }
-    app.policy_now(Policy::Regular)?;
-    log::info!("focus: {identifier} held back through its launch, now a regular app");
+    app.policy_now(Policy::Regular)
+        .map_err(ReleaseError::Runtime)?;
+    let read = app.read_back().map_err(|e| {
+        ReleaseError::NotRegular(format!(
+            "focus: {identifier}: AppKit could not be read: {e}"
+        ))
+    })?;
+    let line = read_back_line(identifier, &read);
+    if !read.is_regular_with_menu() {
+        return Err(ReleaseError::NotRegular(format!(
+            "{line}; a released build must be a regular app (0) with a main menu"
+        )));
+    }
+    log::info!("{line}");
     Ok(true)
 }
 
@@ -365,12 +482,19 @@ mod tests {
         }
     }
 
-    /// A built app that records each policy it is given, and when.
+    /// A built app that records each policy it is given, and when, and reads
+    /// back `read`, else a regular app with a menu of five items.
     #[derive(Default)]
     struct Held {
         calls: RefCell<Vec<(&'static str, Policy)>>,
         fail_now: bool,
+        read: Option<Result<ReadBack, String>>,
     }
+
+    const REGULAR_WITH_MENU: ReadBack = ReadBack {
+        policy: 0,
+        menu_items: Some(5),
+    };
 
     impl Activation for Held {
         fn policy_at_launch(&mut self, policy: Policy) {
@@ -382,6 +506,9 @@ mod tests {
                 return Err(tauri::Error::FailedToReceiveMessage);
             }
             Ok(())
+        }
+        fn read_back(&self) -> Result<ReadBack, String> {
+            self.read.clone().unwrap_or(Ok(REGULAR_WITH_MENU))
         }
     }
 
@@ -559,7 +686,75 @@ mod tests {
             fail_now: true,
             ..Held::default()
         };
-        assert!(release_after_launch(&app, LANE).is_err());
+        assert!(matches!(
+            release_after_launch(&app, LANE),
+            Err(ReleaseError::Runtime(_))
+        ));
+    }
+
+    /// A released build AppKit reads back held, as an accessory, with no main
+    /// menu or an empty one, or not at all, fails setup.
+    #[test]
+    fn a_release_appkit_reads_back_wrong_is_passed_up() {
+        for (name, read) in [
+            (
+                "held",
+                Ok(ReadBack {
+                    policy: 2,
+                    menu_items: Some(5),
+                }),
+            ),
+            (
+                "accessory",
+                Ok(ReadBack {
+                    policy: 1,
+                    menu_items: Some(5),
+                }),
+            ),
+            (
+                "no menu",
+                Ok(ReadBack {
+                    policy: 0,
+                    menu_items: None,
+                }),
+            ),
+            (
+                "empty menu",
+                Ok(ReadBack {
+                    policy: 0,
+                    menu_items: Some(0),
+                }),
+            ),
+            ("unreadable", Err("no AppKit".to_owned())),
+        ] {
+            let app = Held {
+                read: Some(read),
+                ..Held::default()
+            };
+            assert!(
+                matches!(
+                    release_after_launch(&app, LANE),
+                    Err(ReleaseError::NotRegular(_))
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_read_back_line_names_the_policy_and_the_menu() {
+        assert_eq!(
+            read_back_line(LANE, &REGULAR_WITH_MENU),
+            format!("focus: {LANE} reads back activation policy 0 and a main menu of 5 items")
+        );
+        let none = ReadBack {
+            policy: 2,
+            menu_items: None,
+        };
+        assert_eq!(
+            read_back_line(LANE, &none),
+            format!("focus: {LANE} reads back activation policy 2 and a main menu of no items")
+        );
     }
 
     #[test]
