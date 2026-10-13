@@ -473,6 +473,9 @@ pub(crate) struct Watcher {
     rows_read: usize,
     /// When this session last marked its name as still connected.
     marked: Option<tokio::time::Instant>,
+    /// The person's columns as the session's tool list last named them;
+    /// `None` before the first look.
+    columns: Option<Vec<hylla_settings::BoardColumnDecl>>,
 }
 
 impl Watcher {
@@ -490,7 +493,21 @@ impl Watcher {
             sent: HashSet::new(),
             rows_read: 0,
             marked: None,
+            columns: None,
         }
+    }
+
+    /// Whether the person's columns changed since the last look. The first
+    /// look only notes them: the session read its tool list as it started.
+    /// A serve with no `settings.db` declares no columns, so none change.
+    pub(crate) async fn columns_changed(&mut self) -> Result<bool, BoardChannelError> {
+        let Some(settings) = &self.settings else {
+            return Ok(false);
+        };
+        let now = hylla_work::board_columns(settings).await?.list().to_vec();
+        let changed = self.columns.as_ref().is_some_and(|was| *was != now);
+        self.columns = Some(now);
+        Ok(changed)
     }
 
     /// Marks the channel's name as still connected when the last mark is
@@ -564,10 +581,21 @@ impl Watcher {
 
     /// Polls until the client goes away. A closed transport is the client
     /// leaving, which ends the serve on its own; every other failure is loud.
+    ///
+    /// A change to the person's columns is sent as a changed tool list, never
+    /// as a message (DL-574 item 5): the tools that take a column name them.
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
+        self.columns_changed().await?;
         loop {
             tokio::time::sleep(self.channel.poll_interval).await;
             self.mark_connected().await?;
+            if self.columns_changed().await? {
+                match peer.notify_tool_list_changed().await {
+                    Ok(()) => {}
+                    Err(ServiceError::TransportClosed) => return Ok(()),
+                    Err(other) => return Err(BoardChannelError::Send(other)),
+                }
+            }
             for event in self.poll().await? {
                 match peer.send_notification(event.notification()).await {
                     Ok(()) => self.delivered(&event).await?,

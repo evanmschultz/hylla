@@ -187,6 +187,125 @@ async fn your_order_keeps_the_persons_places_new_cards_on_top_and_pins_first() {
     assert!(!now(&s, &b).await.pinned);
 }
 
+/// One thread entry of `kind` on `on` by an agent, linked by `edge`.
+async fn entry(s: &Stores, key: &str, kind: WorkNodeKind, edge: WorkEdgeKind, on: &NodeId) {
+    s.work
+        .create(
+            NewWorkNode {
+                kind,
+                key: key.to_owned(),
+                author: agent(),
+                body: format!("{key} says"),
+                to: Vec::new(),
+            },
+            &[(edge, on.clone())],
+        )
+        .await
+        .expect("entry");
+}
+
+/// The board follows activity (DL-616 item 1, DL-619 items 2-3): a card the
+/// person dragged keeps its place only until its next comment, question,
+/// answer, outcome or change, which brings it back to the top; the cards
+/// around it keep theirs; pinned cards sit above the rest, the latest
+/// activity first among them, whatever order they were pinned in.
+#[tokio::test]
+async fn activity_brings_a_dragged_card_back_to_the_top_and_orders_the_pins() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card(&s, "a", "backlog").await;
+    let b = card(&s, "b", "backlog").await;
+    let c = card(&s, "c", "backlog").await;
+    board
+        .place(&now(&s, &c).await, &developer(), "backlog", Some(2))
+        .await
+        .expect("drag c to the bottom");
+    assert_eq!(
+        order_of(&s, "backlog").await,
+        [b.id.clone(), a.id.clone(), c.id.clone()],
+        "the drag holds"
+    );
+
+    // Each kind of activity on the dragged card brings it back on top, and
+    // the person's other places stay as they were.
+    let question = s.work.id_for(WorkNodeKind::Question, "q").expect("id");
+    let steps: [(&str, WorkNodeKind, WorkEdgeKind, &NodeId); 4] = [
+        ("comment", WorkNodeKind::Comment, WorkEdgeKind::On, &c.id),
+        ("q", WorkNodeKind::Question, WorkEdgeKind::On, &c.id),
+        (
+            "answer",
+            WorkNodeKind::Answer,
+            WorkEdgeKind::Answers,
+            &question,
+        ),
+        ("outcome", WorkNodeKind::Outcome, WorkEdgeKind::On, &c.id),
+    ];
+    for (key, kind, edge, on) in steps {
+        board
+            .place(&now(&s, &c).await, &developer(), "backlog", Some(2))
+            .await
+            .expect("drag c down again");
+        assert_eq!(order_of(&s, "backlog").await[2], c.id, "{key}: placed");
+        entry(&s, key, kind, edge, on).await;
+        assert_eq!(
+            order_of(&s, "backlog").await,
+            [c.id.clone(), b.id.clone(), a.id.clone()],
+            "{key} brings the dragged card back on top"
+        );
+    }
+    board
+        .place(&now(&s, &c).await, &developer(), "backlog", Some(2))
+        .await
+        .expect("drag c down once more");
+    board
+        .edit(
+            &now(&s, &c).await,
+            &agent(),
+            Some("Card c, renamed".to_owned()),
+            None,
+            &WorkLimits::resolve(&cascade()).expect("limits"),
+        )
+        .await
+        .expect("edit");
+    assert_eq!(
+        order_of(&s, "backlog").await[0],
+        c.id,
+        "an edit is activity too"
+    );
+
+    // Pinned in the order a then b; b's latest activity puts it first, and a
+    // comment on a puts a first again.
+    board
+        .pin(&now(&s, &a).await, &developer(), true)
+        .await
+        .expect("pin a");
+    board
+        .pin(&now(&s, &b).await, &developer(), true)
+        .await
+        .expect("pin b");
+    assert_eq!(
+        order_of(&s, "backlog").await,
+        [b.id.clone(), a.id.clone(), c.id.clone()],
+        "the latest pin first"
+    );
+    entry(&s, "on-a", WorkNodeKind::Comment, WorkEdgeKind::On, &a.id).await;
+    assert_eq!(
+        order_of(&s, "backlog").await,
+        [a.id.clone(), b.id.clone(), c.id.clone()],
+        "among pins, the latest activity first"
+    );
+    // A drag cannot put a pinned card anywhere but the top.
+    board
+        .place(&now(&s, &b).await, &developer(), "backlog", Some(2))
+        .await
+        .expect("drag a pinned card down");
+    assert_eq!(
+        order_of(&s, "backlog").await[..2],
+        [b.id.clone(), a.id.clone()],
+        "a pinned card stays among the pins, its drag its latest activity"
+    );
+}
+
 /// A move to another column at a place lands there and leaves its old
 /// column's order; a move with no place arrives on top. Each writes one line
 /// in the card's thread naming who and when, and the person's moves are sent

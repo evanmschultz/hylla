@@ -5,7 +5,7 @@ import { collectBrowserErrors } from "./console-collectors";
 
 /**
  * The Archived lane against the LIVE devserver (HYLLA.md §9): read only once
- * it is shown, a page at a time, and a card in it put back on the board.
+ * it is shown, a page at a time, and a card in it restored to the board.
  *
  * Whether the lane shows is one setting every spec running beside this one
  * shares, so this spec never flips it: the page is shown the lane by the
@@ -17,7 +17,8 @@ test("the Archived lane reads its page when shown, and puts a card back", async 
 }, testInfo) => {
   test.setTimeout(120_000);
   const errors = collectBrowserErrors(page);
-  const stamp = `${testInfo.project.name}-${Date.now().toString(36)}`;
+  // The repeat in it too: repeats in one millisecond would share a column.
+  const stamp = `${testInfo.project.name}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
   const home = `e2e-archive-${stamp}`.toLowerCase();
   const title = `Archived ${stamp}`;
   const post = async (path: string, data: unknown) => {
@@ -60,9 +61,11 @@ test("the Archived lane reads its page when shown, and puts a card back", async 
   });
   await page.goto("/kanban.html");
 
-  const lane = page.getByRole("region", { name: "Archived cards" });
-  const putBack = lane.getByRole("button", { name: `Put back ${title}` });
-  await expect(putBack).toBeVisible({ timeout: 30_000 });
+  const lane = page.getByRole("region", { name: "Archived" });
+  const restore = lane.getByRole("button", { name: `Restore ${title}` });
+  await expect(restore).toBeAttached({ timeout: 30_000 });
+  await restore.scrollIntoViewIfNeeded();
+  await expect(restore).toBeVisible();
   expect(pages[0], "the first page, from the top").toBe('{"cursor":null}');
   await lane.scrollIntoViewIfNeeded();
   // Kept beside the run, so the lane as drawn can be looked at.
@@ -78,10 +81,13 @@ test("the Archived lane reads its page when shown, and puts a card back", async 
     .analyze();
   expect(scan.violations.map((v) => v.id)).toEqual([]);
 
-  await putBack.click();
-  await expect(
-    lane.getByText(`Put “${title}” back on the board.`),
-  ).toBeVisible();
+  // Pressed twice: the second press, while the first is on its way, is
+  // ignored, so no refusal blames the person's own press on someone else.
+  await restore.dblclick();
+  await expect(page.getByTestId("kanban-notice")).toHaveText(
+    `Restored “${title}”.`,
+  );
+  await expect(page.getByTestId("kanban-move-error")).toHaveCount(0);
   await expect(
     page.locator(`[data-board-card-id="${made.node_id}"]`),
   ).toBeVisible({ timeout: 30_000 });
@@ -98,6 +104,8 @@ test("the Archived lane reads its page when shown, and puts a card back", async 
     };
   };
   expect(card.free_card.archived).toBe(false);
+  // A poll still in flight through the rewrite must not outlive the test.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   await post("/card_delete", {
     card_id: made.node_id,
     card_version: card.free_card.version,

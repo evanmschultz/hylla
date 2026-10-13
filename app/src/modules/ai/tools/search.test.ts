@@ -1,16 +1,34 @@
+// @vitest-environment jsdom
 import type { ToolExecutionOptions } from "ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolContext } from "./context";
 
-const nativeMock = vi.hoisted(() => ({
-  canonicalize: vi.fn(async (path: string) => path),
-  glob: vi.fn(),
-  grep: vi.fn(),
+/** What the desktop's search commands answer next. */
+const desk = vi.hoisted(() => ({
+  grep: null as unknown,
+  glob: null as unknown,
 }));
 
-vi.mock("../lib/native", () => ({
-  native: nativeMock,
-}));
+// The desktop's file commands at Tauri's IPC, answering before any module
+// loads: the real `native` client and the real tools send them. The desktop
+// resolves every path as given.
+await vi.hoisted(async () => {
+  const { mockIPC } = await import("@tauri-apps/api/mocks");
+  mockIPC((cmd, raw) => {
+    const args = (raw ?? {}) as Record<string, unknown>;
+    if (cmd.startsWith("plugin:event|")) return null;
+    switch (cmd) {
+      case "fs_canonicalize":
+        return args.path;
+      case "fs_grep":
+        return desk.grep;
+      case "fs_glob":
+        return desk.glob;
+      default:
+        throw `the test's desktop has no ${cmd}`;
+    }
+  });
+});
 
 import { buildSearchTools } from "./search";
 
@@ -44,13 +62,12 @@ type GlobToolResult = {
 
 describe("AI search tools path safety", () => {
   beforeEach(() => {
-    nativeMock.canonicalize.mockClear();
-    nativeMock.glob.mockReset();
-    nativeMock.grep.mockReset();
+    desk.grep = null;
+    desk.glob = null;
   });
 
   it("filters grep hits that read_file would refuse", async () => {
-    nativeMock.grep.mockResolvedValue({
+    desk.grep = {
       hits: [
         {
           path: "/workspace/src/app.ts",
@@ -79,7 +96,8 @@ describe("AI search tools path safety", () => {
       ],
       truncated: false,
       files_scanned: 4,
-    });
+      skipped_protected: [],
+    };
 
     const tools = buildSearchTools(makeContext());
     const execute = tools.grep.execute;
@@ -96,7 +114,7 @@ describe("AI search tools path safety", () => {
   });
 
   it("filters glob hits that enumerate sensitive paths", async () => {
-    nativeMock.glob.mockResolvedValue({
+    desk.glob = {
       hits: [
         { path: "/home/me/project/src/index.ts", rel: "src/index.ts" },
         { path: "/home/me/project/id_rsa", rel: "id_rsa" },
@@ -105,7 +123,8 @@ describe("AI search tools path safety", () => {
         { path: "/etc/passwd", rel: "../../etc/passwd" },
       ],
       truncated: false,
-    });
+      skipped_protected: [],
+    };
 
     const tools = buildSearchTools(makeContext());
     const execute = tools.glob.execute;

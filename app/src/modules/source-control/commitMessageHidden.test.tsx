@@ -7,58 +7,39 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const git = vi.hoisted(() => ({
-  gitDiff: vi.fn(async () => ({ diffText: "diff", truncated: false })),
-}));
+/** Every command the page sent the desktop, by name. */
+const sent = vi.hoisted(() => [] as string[]);
 
-// A provider that needs no key and a ready model, so the only thing left that
-// can stop the generator is the chat's own off switch.
-vi.mock(import("@/modules/ai/config"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  modelSupportsTemperature: () => true,
-  providerNeedsKey: () => false,
-  resolveModel: () =>
-    ({ id: "gpt-test", provider: "openai" }) as unknown as ReturnType<
-      typeof import("@/modules/ai/config").resolveModel
-    >,
-}));
-vi.mock("@/modules/ai/store/chatStore", () => {
-  const state = {
-    selectedModelId: "gpt-test",
-    agentMeta: { status: "idle" },
-    apiKeys: {},
-  };
-  const useChatStore = (sel: (s: typeof state) => unknown) => sel(state);
-  useChatStore.getState = () => state;
-  return { useChatStore };
+// The desktop at Tauri's IPC, answering before any module loads: a repo with
+// a diff to read. Every Hylla module runs as shipped.
+await vi.hoisted(async () => {
+  const { mockIPC } = await import("@tauri-apps/api/mocks");
+  mockIPC(
+    (cmd) => {
+      sent.push(cmd);
+      if (cmd === "git_diff") return { diffText: "diff", truncated: false };
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
 });
-vi.mock("@/modules/settings/preferences", () => {
-  const state = {
-    lmstudioModelId: "",
-    mlxModelId: "",
-    ollamaModelId: "",
-    openaiCompatibleBaseURL: "",
-    openaiCompatibleModelId: "",
-    openrouterModelId: "",
-  };
-  const usePreferencesStore = (sel: (s: typeof state) => unknown) => sel(state);
-  usePreferencesStore.getState = () => state;
-  return { usePreferencesStore };
-});
-vi.mock("@/modules/ai/lib/native", () => ({ native: git }));
-// Stubbed so that a broken gate fails fast on the assertions below, instead of
-// hanging on a real model call and leaking into the next test.
+
+// The model call is the boundary: stubbed so that a broken gate fails fast on
+// the assertions below, instead of reaching a real model and leaking into the
+// next test.
 const model = vi.hoisted(() => ({
   generateText: vi.fn(async () => ({ text: "feat: stub" })),
 }));
-vi.mock("@/modules/ai/lib/agent", () => ({
-  buildConfiguredLanguageModel: async () => ({}),
+vi.mock("ai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("ai")>()),
+  generateText: model.generateText,
 }));
-vi.mock("ai", () => ({ generateText: model.generateText }));
 
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
+import { useChatStore } from "@/modules/ai/store/chatStore";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { SourceControlPanel } from "./SourceControlPanel";
 import type { SourceControlSummary } from "./useSourceControl";
 import { useSourceControlPanel } from "./useSourceControlPanel";
@@ -105,9 +86,22 @@ const summary: SourceControlSummary = {
   runRemoteAction: async () => ({}) as never,
 };
 
+// A local model, which needs no key, chosen and set up: the only thing left
+// that can stop the generator is the chat's own off switch.
+beforeEach(() => {
+  useChatStore.setState({
+    selectedModelId: "ollama-local",
+    agentMeta: { ...useChatStore.getState().agentMeta, status: "idle" },
+  });
+  usePreferencesStore.setState({
+    ollamaBaseURL: "http://127.0.0.1:11434",
+    ollamaModelId: "llama3",
+  });
+});
+
 afterEach(() => {
   cleanup();
-  git.gitDiff.mockClear();
+  sent.length = 0;
   model.generateText.mockClear();
 });
 
@@ -125,7 +119,7 @@ describe("the AI commit message generator", () => {
 
     expect(result.current.canGenerateCommitMessage).toBe(false);
     await act(() => result.current.generateCommitMessage());
-    expect(git.gitDiff).not.toHaveBeenCalled();
+    expect(sent).not.toContain("git_diff");
     expect(model.generateText).not.toHaveBeenCalled();
     expect(result.current.actionBusy).toBeNull();
   });

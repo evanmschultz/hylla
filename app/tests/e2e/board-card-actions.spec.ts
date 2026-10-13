@@ -1,6 +1,13 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { ownCard } from "./board-own-card";
 import { cardActionsTrigger, openCardHeader, pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 
@@ -10,10 +17,8 @@ import { collectBrowserErrors } from "./console-collectors";
  * LIVE devserver. The phone app renders this same screen, so every viewport
  * runs it, WebKit's too.
  *
- * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes, per viewport
- * project, one card keyed `e2e-move-<project>` and one keyed
- * `e2e-archive-<project>`, both in Backlog with no thread, so each project
- * changes ITS OWN cards and no other spec reads them.
+ * Each test makes its own card in Backlog, with no thread: a card moved or
+ * archived once is gone from where a repeat or a retry would look for it.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -24,21 +29,33 @@ interface FreeCard {
   column: string;
 }
 
-/**
- * This project's seeded card, without its place in the column: every
- * project's seeded cards share Backlog, so the place moves while this card
- * does not.
- */
-async function seeded(
+/** A card of this test's own in Backlog, read back from the devserver. */
+async function mint(
   page: Page,
-  key: string,
-  project: string,
-): Promise<FreeCard | undefined> {
+  info: TestInfo,
+  what: string,
+  title: string,
+): Promise<FreeCard> {
+  const { id } = ownCard(info, what, {
+    column: "backlog",
+    title,
+    body: "A card made by board-card-actions.spec.ts.",
+  });
+  const card = await readCard(page, id);
+  if (card === undefined) throw new Error(`card ${id} is not on the board`);
+  return card;
+}
+
+/**
+ * The card as the devserver reads it, without its place in the column: other
+ * specs' cards share Backlog, so the place moves while this card does not.
+ */
+async function readCard(page: Page, id: string): Promise<FreeCard | undefined> {
   const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
   expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
   const card = (
     (await res.json()) as { free_cards: FreeCard[] }
-  ).free_cards.find((c) => c.id.endsWith(`/${key}-${project}`));
+  ).free_cards.find((c) => c.id === id);
   if (card === undefined) return undefined;
   const { position: _place, ...rest } = card as FreeCard & {
     position?: unknown;
@@ -70,11 +87,7 @@ test.describe("board card actions (live devserver)", () => {
   }, testInfo) => {
     const project = testInfo.project.name;
     const errors = collectBrowserErrors(page);
-    const card = await seeded(page, "e2e-move", project);
-    if (card === undefined)
-      throw new Error(
-        `no move card seeded for ${project}; the devserver runs without --seed-board`,
-      );
+    const card = await mint(page, testInfo, "move", "Card to move");
     const detail = await openCard(page, card);
     await expect(status(detail)).toHaveText("In Backlog");
 
@@ -152,7 +165,7 @@ test.describe("board card actions (live devserver)", () => {
       "Moved to Ready.",
     );
     await expect
-      .poll(async () => (await seeded(page, "e2e-move", project))?.column)
+      .poll(async () => (await readCard(page, card.id))?.column)
       .toBe("ready");
 
     await pick(page, detail, "Done");
@@ -160,7 +173,7 @@ test.describe("board card actions (live devserver)", () => {
     await pick(page, detail, "Move left to Skipped");
     await expect(status(detail)).toHaveText("In Skipped");
     await expect
-      .poll(async () => (await seeded(page, "e2e-move", project))?.column)
+      .poll(async () => (await readCard(page, card.id))?.column)
       .toBe("skipped");
     await page.screenshot({
       path: testInfo.outputPath(`board-card-actions-moved-${project}.png`),
@@ -179,11 +192,7 @@ test.describe("board card actions (live devserver)", () => {
   }, testInfo) => {
     const project = testInfo.project.name;
     const errors = collectBrowserErrors(page);
-    const card = await seeded(page, "e2e-archive", project);
-    if (card === undefined)
-      throw new Error(
-        `no archive card seeded for ${project}; the devserver runs without --seed-board`,
-      );
+    const card = await mint(page, testInfo, "archive", "Done note");
     const detail = await openCard(page, card);
 
     await pick(page, detail, "Archive…");
@@ -200,10 +209,9 @@ test.describe("board card actions (live devserver)", () => {
     });
     await cancel.click();
     await expect(ask).toBeHidden();
-    expect(
-      await seeded(page, "e2e-archive", project),
-      "Cancel archives nothing",
-    ).toEqual(card);
+    expect(await readCard(page, card.id), "Cancel archives nothing").toEqual(
+      card,
+    );
 
     await pick(page, detail, "Archive…");
     await ask.getByRole("button", { name: "Archive card" }).click();
@@ -215,7 +223,7 @@ test.describe("board card actions (live devserver)", () => {
       0,
     );
     expect(
-      await seeded(page, "e2e-archive", project),
+      await readCard(page, card.id),
       "off the backend's board",
     ).toBeUndefined();
     expect(errors, errors.join("\n")).toHaveLength(0);

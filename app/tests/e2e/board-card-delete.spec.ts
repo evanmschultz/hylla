@@ -1,6 +1,13 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { ownCard } from "./board-own-card";
 import { cardActionsTrigger, openCardHeader } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 
@@ -8,9 +15,8 @@ import { collectBrowserErrors } from "./console-collectors";
  * A board card deleted from its panel against the LIVE devserver. The phone
  * app renders this same screen, so every viewport runs it.
  *
- * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
- * project keyed `e2e-delete-<project>`, with no thread, so each project deletes
- * ITS OWN card and no other spec reads it.
+ * Each test makes its own card in Backlog, with no thread: a card deleted
+ * once is not there for a repeat or a retry to delete.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -27,18 +33,28 @@ async function boardCards(page: Page): Promise<FreeCard[]> {
   return ((await res.json()) as { free_cards: FreeCard[] }).free_cards;
 }
 
+/** A card of this test's own to delete, read back from the devserver. */
+async function mint(page: Page, info: TestInfo): Promise<FreeCard> {
+  const { id } = ownCard(info, "delete", {
+    column: "backlog",
+    title: "Old spike",
+    body: "A spike that is no longer needed.",
+  });
+  const card = await deleteTarget(page, id);
+  if (card === undefined) throw new Error(`card ${id} is not on the board`);
+  return card;
+}
+
 /**
- * This project's card to delete; `undefined` once it is gone. Its place in
- * the column is left out: every project's seeded cards share Backlog, so the
- * place moves while this card does not.
+ * The card to delete; `undefined` once it is gone. Its place in the column
+ * is left out: other specs' cards share Backlog, so the place moves while
+ * this card does not.
  */
 async function deleteTarget(
   page: Page,
-  project: string,
+  id: string,
 ): Promise<FreeCard | undefined> {
-  const card = (await boardCards(page)).find((c) =>
-    c.id.endsWith(`/e2e-delete-${project}`),
-  );
+  const card = (await boardCards(page)).find((c) => c.id === id);
   if (card === undefined) return undefined;
   const { position: _place, ...rest } = card as FreeCard & {
     position?: unknown;
@@ -86,18 +102,11 @@ async function askToDelete(page: Page, detail: Locator) {
 }
 
 test.describe("board card delete (live devserver)", () => {
-  // The refusal must find the card the delete then removes.
-  test.describe.configure({ mode: "serial" });
-
   test("a refused delete shows the server's reason and keeps the card", async ({
     page,
   }, testInfo) => {
     const project = testInfo.project.name;
-    const card = await deleteTarget(page, project);
-    if (card === undefined)
-      throw new Error(
-        `no delete card seeded for ${project}; the devserver runs without --seed-board`,
-      );
+    const card = await mint(page, testInfo);
     const { detail } = await openPanel(page, card);
 
     // The REAL server refuses: the request is re-aimed at a card that does
@@ -127,7 +136,7 @@ test.describe("board card delete (live devserver)", () => {
       path: testInfo.outputPath(`board-card-delete-refused-${project}.png`),
     });
     await page.unrouteAll({ behavior: "ignoreErrors" });
-    expect(await deleteTarget(page, project), "the card survives").toEqual(
+    expect(await deleteTarget(page, card.id), "the card survives").toEqual(
       card,
     );
   });
@@ -137,11 +146,7 @@ test.describe("board card delete (live devserver)", () => {
   }, testInfo) => {
     const project = testInfo.project.name;
     const errors = collectBrowserErrors(page);
-    let card = await deleteTarget(page, project);
-    if (card === undefined)
-      throw new Error(
-        `no delete card seeded for ${project}; the devserver runs without --seed-board`,
-      );
+    const card = await mint(page, testInfo);
     const { detail } = await openPanel(page, card);
 
     await cardActionsTrigger(detail);
@@ -196,7 +201,7 @@ test.describe("board card delete (live devserver)", () => {
     await expect(ask).toBeHidden();
     // Back where the person was: the control that asked.
     await expect(actions).toBeFocused();
-    expect(await deleteTarget(page, project), "Cancel deletes nothing").toEqual(
+    expect(await deleteTarget(page, card.id), "Cancel deletes nothing").toEqual(
       card,
     );
 
@@ -218,8 +223,10 @@ test.describe("board card delete (live devserver)", () => {
       0,
     );
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
-    card = await deleteTarget(page, project);
-    expect(card, "gone from the backend's board").toBeUndefined();
+    expect(
+      await deleteTarget(page, card.id),
+      "gone from the backend's board",
+    ).toBeUndefined();
     await page.screenshot({
       path: testInfo.outputPath(`board-card-delete-done-${project}.png`),
     });

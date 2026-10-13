@@ -36,9 +36,9 @@ function store(
 }
 
 describe("useBoardSort", () => {
-  it("starts newest first and, with no store, keeps a choice for the page only", () => {
+  it("starts in the board's own order and, with no store, keeps a choice for the page only", () => {
     const { result } = renderHook(() => useBoardSort(null));
-    expect(result.current[0]).toBe("newest");
+    expect(result.current[0]).toBe("board");
     act(() => result.current[1]("title"));
     expect(result.current[0]).toBe("title");
     expect(toastError).not.toHaveBeenCalled();
@@ -51,11 +51,11 @@ describe("useBoardSort", () => {
     expect(calls).toEqual([`get ${SORT_KEY}`]);
   });
 
-  it("nothing saved keeps newest first and says nothing", async () => {
+  it("nothing saved keeps the board's own order and says nothing", async () => {
     const { held, calls } = store(async () => undefined);
     const { result } = renderHook(() => useBoardSort(held));
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(result.current[0]).toBe("newest");
+    expect(result.current[0]).toBe("board");
     expect(toastError).not.toHaveBeenCalled();
   });
 
@@ -87,7 +87,7 @@ describe("useBoardSort", () => {
     const { result } = renderHook(() => useBoardSort(held));
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
     expect(toastError.mock.calls[0][0]).toBe("Saved sort not known");
-    expect(result.current[0]).toBe("newest");
+    expect(result.current[0]).toBe("board");
   });
 
   it("says when the sort cannot be read", async () => {
@@ -98,7 +98,7 @@ describe("useBoardSort", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
     expect(toastError.mock.calls[0]).toEqual([
       "Sort not loaded",
-      { description: "Showing Newest first. settings.db is locked" },
+      { description: "Showing Your order. settings.db is locked" },
     ]);
   });
 

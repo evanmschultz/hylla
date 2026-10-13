@@ -83,9 +83,34 @@ describe("phone: what is read selects, what is pressed does not", () => {
       "a terminal row",
       '<div class="xterm"><div><span data-probe>$ ls</span></div></div>',
     ],
+    [
+      "a board column's title",
+      "<div data-press-region><section><div><span data-probe>Backlog</span></div></section></div>",
+    ],
+    [
+      "the empty body of a board column",
+      "<div data-press-region><section><div data-probe></div></section></div>",
+    ],
   ];
   it.each(PRESSED)("%s does not", (_name, html) => {
     expect(effective(mount(html))).toBe("none");
+  });
+
+  // No browser off the phone knows the callout, so the rule itself is read:
+  // a hold on the board opens no Copy / Look Up / Translate menu.
+  it("a press region turns the system's callout off", () => {
+    const rules = CSS.replace(/\/\*[\s\S]*?\*\//g, "").split("}");
+    const rule = rules.find((block) =>
+      block
+        .split("{")[0]
+        .split(",")
+        .some((s) => s.trim() === "[data-press-region]"),
+    );
+    expect(rule, "a rule names [data-press-region]").toBeDefined();
+    const selectors = (rule ?? "").split("{")[0];
+    expect(selectors).toMatch(/\[data-press-region\] \*/);
+    expect(rule).toMatch(/-webkit-touch-callout:\s*none;/);
+    expect(rule).toMatch(/-webkit-user-select:\s*none;/);
   });
 
   it("the desktop rule alone selects nothing, so these cases can fail", () => {

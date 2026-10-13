@@ -60,9 +60,10 @@ export function useCompactLayout(): boolean {
 }
 
 /**
- * Two docked sidebars plus a usable workspace need this much window. Below it
- * the second one starts FOLDED to its edge — still declared, still one click
- * away, just not taking space the workspace needs.
+ * Two docked sidebars plus a usable workspace need this much window. Below it,
+ * where no layout was saved, the second one starts FOLDED to its edge — still
+ * declared, still one click away, just not taking space the workspace needs.
+ * A saved layout starts as it was saved.
  *
  * NOT phone chrome: a narrow desktop window keeps the desktop layout, and this
  * changes only which sidebar holds the space it has.

@@ -187,7 +187,7 @@ describe("the board's finder (DL-517, DL-557)", () => {
     const sort = await screen.findByTestId("kanban-sort");
     await waitFor(() =>
       expect(sort.textContent?.replace(/\s+/g, " ").trim()).toBe(
-        "Sort: Newest first",
+        "Sort: Your order",
       ),
     );
     // Named by the word it shows; the order is its value.

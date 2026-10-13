@@ -11,12 +11,15 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ArchivedLane } from "./ArchivedLane";
-import { desktop } from "./desktop.test-support";
+// The extension tells this module from `archivedLane.ts` on a case-blind disk.
+import { ArchivedLane } from "./ArchivedLane.tsx";
+import { type Answer, desktop } from "./desktop.test-support";
+
+const ID = (n: number) => `hylla.work@main/card/old-${n}`;
 
 function archived(n: number): KanbanFreeCard {
   return {
-    id: `hylla.work@main/card/old-${n}`,
+    id: ID(n),
     title: `Old card ${n}`,
     column: "done",
     branch: null,
@@ -34,27 +37,64 @@ function archived(n: number): KanbanFreeCard {
   };
 }
 
-/** A lane of five archived cards the desktop pages two at a time. */
-function laneDesktop() {
-  const lane = [1, 2, 3, 4, 5].map(archived);
-  return desktop({
+/**
+ * A lane of `n` archived cards the desktop pages two at a time, from where
+ * the last page ended; a restore takes the card out of the lane.
+ */
+function laneDesktop(n = 5, more: Record<string, Answer> = {}) {
+  const lane = Array.from({ length: n }, (_, i) => archived(i + 1));
+  const d = desktop({
     hylla_kanban_archived: (args) => {
       const cursor = (args.request as { cursor: string | null }).cursor;
-      const from = cursor === null ? 0 : Number(cursor);
+      const from =
+        cursor === null ? 0 : lane.findIndex((c) => c.id === cursor) + 1;
+      const cards = lane.slice(from, from + 2);
       const page: KanbanArchivedPage = {
         at: 9,
-        cards: lane.slice(from, from + 2),
-        next: from + 2 < lane.length ? String(from + 2) : null,
+        cards,
+        next:
+          from + 2 < lane.length ? (cards[cards.length - 1]?.id ?? null) : null,
         total: lane.length,
       };
       return page;
     },
-    hylla_card_restore: () => ({ card_id: "x", version: "v" }),
-    hylla_board_archived_lane: (args) => ({
-      shown: (args.request as { shown: boolean }).shown,
-    }),
+    hylla_card_restore: (args) => {
+      const id = (args.request as { card_id: string }).card_id;
+      lane.splice(
+        lane.findIndex((c) => c.id === id),
+        1,
+      );
+      return { card_id: id, version: "next" };
+    },
+    ...more,
   });
+  return { ...d, lane };
 }
+
+function renderLane(
+  d: ReturnType<typeof laneDesktop>,
+  props: Partial<Parameters<typeof ArchivedLane>[0]> = {},
+) {
+  const said = {
+    restored: vi.fn(),
+    refused: vi.fn(),
+    changed: vi.fn(),
+  };
+  const view = render(
+    <ArchivedLane
+      client={d.client}
+      count={d.lane.length}
+      onRestored={said.restored}
+      onRefused={said.refused}
+      onChanged={said.changed}
+      {...props}
+    />,
+  );
+  return { ...said, ...view };
+}
+
+const items = () =>
+  within(screen.getByTestId("kanban-archived-list")).queryAllByRole("listitem");
 
 describe("the Archived lane", () => {
   afterEach(() => {
@@ -62,81 +102,139 @@ describe("the Archived lane", () => {
     clearMocks();
   });
 
-  it("reads nothing while hidden, and showing it asks the desktop to", async () => {
+  it("reads a page, says what is left, and reads the next on asking", async () => {
     const d = laneDesktop();
-    const changed = vi.fn();
-    render(
-      <ArchivedLane
-        client={d.client}
-        count={5}
-        shown={false}
-        onChanged={changed}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Show archived cards" }),
-    );
-    await waitFor(() => expect(changed).toHaveBeenCalled());
-    expect(d.calls("hylla_board_archived_lane")).toEqual([
-      { request: { shown: true } },
-    ]);
-    expect(d.calls("hylla_kanban_archived")).toEqual([]);
-  });
-
-  it("reads a page when shown, says what is left, and reads the next on asking", async () => {
-    const d = laneDesktop();
-    render(
-      <ArchivedLane client={d.client} count={5} shown onChanged={() => {}} />,
-    );
-    const list = await screen.findByTestId("kanban-archived-list");
-    await waitFor(() =>
-      expect(within(list).getAllByRole("listitem")).toHaveLength(2),
-    );
+    renderLane(d);
+    await waitFor(() => expect(items()).toHaveLength(2));
+    expect(screen.getByRole("region", { name: "Archived" })).toBeTruthy();
+    expect(screen.getByTestId("kanban-count-archived").textContent).toBe("5");
     fireEvent.click(screen.getByRole("button", { name: "Show more (3 left)" }));
-    await waitFor(() =>
-      expect(within(list).getAllByRole("listitem")).toHaveLength(4),
-    );
+    await waitFor(() => expect(items()).toHaveLength(4));
     fireEvent.click(screen.getByRole("button", { name: "Show more (1 left)" }));
-    await waitFor(() =>
-      expect(within(list).getAllByRole("listitem")).toHaveLength(5),
-    );
+    await waitFor(() => expect(items()).toHaveLength(5));
     expect(screen.queryByTestId("kanban-archived-more")).toBeNull();
     expect(d.calls("hylla_kanban_archived").map((a) => a.request)).toEqual([
       { cursor: null },
-      { cursor: "2" },
-      { cursor: "4" },
+      { cursor: ID(2) },
+      { cursor: ID(4) },
     ]);
   });
 
-  it("puts a card back by the version it showed and says so", async () => {
+  it("restores a card by the version it showed, and says so", async () => {
     const d = laneDesktop();
-    const changed = vi.fn();
-    render(
-      <ArchivedLane client={d.client} count={5} shown onChanged={changed} />,
-    );
+    const said = renderLane(d);
     fireEvent.click(
-      await screen.findByRole("button", { name: "Put back Old card 1" }),
+      await screen.findByRole("button", { name: "Restore Old card 1" }),
     );
-    await waitFor(() => expect(changed).toHaveBeenCalled());
+    await waitFor(() => expect(said.changed).toHaveBeenCalled());
     expect(d.calls("hylla_card_restore")).toEqual([
-      {
-        request: { card_id: "hylla.work@main/card/old-1", card_version: "v1" },
-      },
+      { request: { card_id: ID(1), card_version: "v1" } },
     ]);
+    expect(said.restored).toHaveBeenCalledWith(archived(1));
+    expect(said.refused).not.toHaveBeenCalled();
+    expect(screen.queryByText("Old card 1")).toBeNull();
+  });
+
+  // Ruled: a restore never sends the reader back to the first page.
+  it("a restore deep in the lane keeps every page read, and reads none again", async () => {
+    const d = laneDesktop();
+    const said = renderLane(d);
+    await waitFor(() => expect(items()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Show more (3 left)" }));
+    await waitFor(() => expect(items()).toHaveLength(4));
+    fireEvent.click(screen.getByRole("button", { name: "Restore Old card 3" }));
+    await waitFor(() => expect(said.restored).toHaveBeenCalled());
+    // The board read after it brings the lower count.
+    said.rerender(
+      <ArchivedLane
+        client={d.client}
+        count={d.lane.length}
+        onRestored={said.restored}
+        onRefused={said.refused}
+        onChanged={said.changed}
+      />,
+    );
+    await waitFor(() => expect(items()).toHaveLength(3));
     expect(
-      screen.getByText("Put “Old card 1” back on the board."),
+      items().map((li) => li.getAttribute("data-archived-card-id")),
+    ).toEqual([ID(1), ID(2), ID(4)]);
+    expect(
+      screen.getByRole("button", { name: "Show more (1 left)" }),
     ).toBeTruthy();
+    expect(d.calls("hylla_kanban_archived")).toHaveLength(2);
+  });
+
+  it("cards archived elsewhere come in at the top, and the pages read stay", async () => {
+    const d = laneDesktop();
+    const said = renderLane(d);
+    await waitFor(() => expect(items()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Show more (3 left)" }));
+    await waitFor(() => expect(items()).toHaveLength(4));
+    d.lane.unshift(archived(9));
+    said.rerender(
+      <ArchivedLane
+        client={d.client}
+        count={d.lane.length}
+        onRestored={said.restored}
+        onRefused={said.refused}
+        onChanged={said.changed}
+      />,
+    );
+    await waitFor(() => expect(items()).toHaveLength(5));
+    expect(items()[0].getAttribute("data-archived-card-id")).toBe(ID(9));
+  });
+
+  it("a refusal names the card by its title, never its stored id", async () => {
+    const d = laneDesktop(2, {
+      hylla_card_restore: () => {
+        throw `another writer deleted it first, so card "${ID(1)}" was not changed; reload and try again`;
+      },
+      hylla_kanban_card: () => ({ card: null, free_card: null }),
+    });
+    const said = renderLane(d);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restore Old card 1" }),
+    );
+    await waitFor(() => expect(said.refused).toHaveBeenCalled());
+    const reason = said.refused.mock.calls[0][1] as string;
+    expect(reason).toContain("“Old card 1”");
+    expect(reason).not.toContain(ID(1));
+    // Gone from the lane, as the desktop says it now is.
+    await waitFor(() => expect(screen.queryByText("Old card 1")).toBeNull());
+    expect(said.changed).toHaveBeenCalled();
+  });
+
+  it("with changes off, Restore and Show more say why and do nothing", async () => {
+    const d = laneDesktop();
+    render(
+      <>
+        <p id="off">Not connected.</p>
+        <ArchivedLane
+          client={d.client}
+          count={5}
+          off="off"
+          onRestored={() => {}}
+          onRefused={() => {}}
+          onChanged={() => {}}
+        />
+      </>,
+    );
+    const restore = await screen.findByRole("button", {
+      name: "Restore Old card 1",
+    });
+    expect((restore as HTMLButtonElement).disabled).toBe(true);
+    expect(restore.getAttribute("aria-describedby")).toBe("off");
+    const more = screen.getByTestId("kanban-archived-more");
+    expect((more as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("says a refused page as an error", async () => {
-    const d = desktop({
+    const d = laneDesktop(2, {
       hylla_kanban_archived: () => {
         throw "No board sync setting is declared";
       },
     });
-    render(
-      <ArchivedLane client={d.client} count={2} shown onChanged={() => {}} />,
-    );
+    renderLane(d);
     expect((await screen.findByRole("alert")).textContent).toContain(
       "No board sync setting is declared",
     );

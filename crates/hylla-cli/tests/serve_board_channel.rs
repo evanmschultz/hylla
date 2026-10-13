@@ -973,6 +973,94 @@ async fn with_the_channel_off_nothing_is_declared_or_sent() {
     assert!(channel_events(&seen).is_empty(), "sent while off: {seen:?}");
 }
 
+const LIST_CHANGED: &str = "notifications/tools/list_changed";
+
+impl Serve {
+    /// The tools the serve lists now, as `(name, description)`.
+    fn tools(&mut self) -> Vec<(String, String)> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}));
+        let msg = self.recv();
+        assert_eq!(msg["id"], json!(id), "{msg}");
+        msg["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no tools: {msg}"))
+            .iter()
+            .map(|t| {
+                (
+                    t["name"].as_str().expect("name").to_owned(),
+                    t["description"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn described(&mut self, tool: &str) -> String {
+        self.tools()
+            .into_iter()
+            .find(|(name, _)| name == tool)
+            .unwrap_or_else(|| panic!("{tool} is not listed"))
+            .1
+    }
+}
+
+/// A change the person makes to the columns is not sent as a message
+/// (DL-574 item 5): the session is told its tool list changed, and the tools
+/// that take a column name the columns as they are now. A sentinel comment
+/// after it arrives next, so the change was said once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_the_person_makes_to_the_columns_refreshes_the_tool_list() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    let init = serve.initialize();
+    assert_eq!(
+        init["capabilities"]["tools"]["listChanged"],
+        json!(true),
+        "{init}"
+    );
+    let before = serve.described("hylla_card_move");
+    assert!(before.contains(COLUMN), "{before}");
+    assert!(!before.contains("(review)"), "{before}");
+
+    let settings = fixture.settings().await;
+    hylla_work::Board::new(&work, &settings)
+        .change_column(
+            &hylla_work::ColumnChange::Add {
+                name: "review".to_owned(),
+                label: Some("Ready for review".to_owned()),
+            },
+            &author(PERSON),
+        )
+        .await
+        .expect("the person adds a column");
+    let told = serve.recv();
+    assert_eq!(told["method"], json!(LIST_CHANGED), "{told}");
+    for tool in ["hylla_card_move", "hylla_card_create", "hylla_board_get"] {
+        let now = serve.described(tool);
+        assert!(now.contains("Ready for review (review)"), "{tool}: {now}");
+    }
+
+    let sentinel = fixture.comment(CARD, "z-sentinel", "done", &[ASKER]).await;
+    assert_comment_event(&serve.next_event(), &sentinel, "done");
+    let rest = serve.finish();
+    assert!(
+        rest.iter().all(|m| m["method"] != json!(LIST_CHANGED)),
+        "the change was said more than once: {rest:?}"
+    );
+
+    let mut off = Serve::spawn(&fixture.data_dir, false);
+    let init = off.initialize();
+    assert!(
+        init["capabilities"]["tools"].get("listChanged").is_none(),
+        "a serve that watches nothing promises no change: {init}"
+    );
+    off.finish();
+}
+
 /// `hylla serve <args>` against `data_dir` with stdin closed: it must refuse
 /// before serving a byte. Returns stderr.
 fn refused_serve(data_dir: &Path, args: &[&str]) -> String {

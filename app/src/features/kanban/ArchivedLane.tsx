@@ -1,42 +1,80 @@
 /**
- * The Archived lane: cards taken off the board, kept with their threads. It is
- * read only while it is shown, a page at a time, so a board with a long
- * history costs nothing until the person looks. Each card can be put back.
+ * The Archived lane: cards taken off the board, kept with their threads,
+ * drawn last in the column strip while the person shows it (from Columns).
+ * It is read only while shown, a page at a time, so a board with a long
+ * history costs nothing until the person looks. Each card can be restored,
+ * through this one path: a second press while one is on its way is ignored,
+ * since the desktop would refuse it as someone else's change when it was the
+ * person's own.
  */
 
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
-import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { type ReactElement, useCallback, useEffect, useState } from "react";
+import { cn } from "@/lib/utils";
+import { Undo02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import {
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+// The extension tells this module from `ArchivedLane.tsx` on a case-blind disk.
+import { ARCHIVED_EMPTY_TEXT, ARCHIVED_LANE_FILL } from "./archivedLane.ts";
+import { ColumnCount } from "./KanbanBoardView";
+import { refusalReason } from "./KanbanCardDetail";
 
 function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return refusalReason(err instanceof Error ? err.message : String(err));
+}
+
+/**
+ * A refusal in the person's words: the card is named by its title, never by
+ * the id the desktop stores it under.
+ */
+function sayRefusal(err: unknown, card: KanbanFreeCard): string {
+  const title = `“${card.title}”`;
+  return message(err)
+    .split(JSON.stringify(card.id))
+    .join(title)
+    .split(card.id)
+    .join(title);
 }
 
 /**
  * @param count how many cards the lane holds, from the board read
- * @param shown whether the person shows the lane; it ships hidden
- * @param onChanged the board changed here (shown, hidden, a card put back)
+ * @param off the id of what says why changes are off, while they are
+ * @param onRestored a card came back on the board
+ * @param onRefused a restore was refused, with why in the person's words
+ * @param onChanged the board changed here, so it is read again
  */
 export function ArchivedLane({
   client,
   count,
-  shown,
+  off = null,
+  onRestored,
+  onRefused,
   onChanged,
 }: {
   client: HyllaClient;
   count: number;
-  shown: boolean;
+  off?: string | null;
+  onRestored: (card: KanbanFreeCard) => void;
+  onRefused: (card: KanbanFreeCard, reason: string) => void;
   onChanged: () => void;
-}): ReactElement | null {
+}): ReactElement {
   const [cards, setCards] = useState<KanbanFreeCard[]>([]);
   const [next, setNext] = useState<string | null>(null);
-  const [total, setTotal] = useState(0);
+  const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [said, setSaid] = useState<string | null>(null);
-  const size = isPhoneBuild() ? "touch" : "sm";
+  // Restores on their way, by card id: in a ref so two presses in one frame
+  // see the first, and in state so the button says it is busy.
+  const restoring = useRef(new Set<string>());
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const held = total ?? count;
 
   const load = useCallback(
     async (cursor: string | null) => {
@@ -44,10 +82,14 @@ export function ArchivedLane({
       setError(null);
       try {
         const page = await client.kanbanArchived(cursor);
-        setCards((was) =>
-          cursor === null ? page.cards : [...was, ...page.cards],
-        );
-        setNext(page.next);
+        setCards((was) => {
+          const known = new Set(was.map((c) => c.id));
+          const fresh = page.cards.filter((c) => !known.has(c.id));
+          // The top read again: cards archived since come first, and the
+          // pages already read stay, so the place in the lane is kept.
+          return cursor === null ? [...fresh, ...was] : [...was, ...fresh];
+        });
+        setNext((was) => (cursor === null && was !== null ? was : page.next));
         setTotal(page.total);
       } catch (err) {
         setError(message(err));
@@ -58,102 +100,132 @@ export function ArchivedLane({
     [client],
   );
 
-  // Read from the top whenever the lane opens or what it holds changes.
+  // The first page when the lane opens; the top again only when the count
+  // rises above the one last caught up with, which is cards archived since.
+  // A restore lowers the count, and never sends the reader back to page one.
+  const known = useRef<number | null>(null);
   useEffect(() => {
-    if (shown && count > 0) void load(null);
-    if (!shown) setCards([]);
-  }, [shown, count, load]);
-
-  const showLane = async (show: boolean): Promise<void> => {
-    setError(null);
-    try {
-      await client.boardArchivedLaneSet(show);
-      onChanged();
-    } catch (err) {
-      setError(message(err));
+    if (count === 0) return;
+    if (known.current !== null && count <= known.current) {
+      known.current = count;
+      return;
     }
-  };
+    known.current = count;
+    void load(null);
+  }, [count, load]);
 
   const restore = async (card: KanbanFreeCard): Promise<void> => {
-    setError(null);
+    if (restoring.current.has(card.id)) return;
+    restoring.current.add(card.id);
+    setPending(new Set(restoring.current));
     try {
       await client.kanbanCardRestore(card.id, card.version);
-      setSaid(`Put “${card.title}” back on the board.`);
-      onChanged();
+      setCards((was) => was.filter((c) => c.id !== card.id));
+      setTotal((was) => (was === null ? was : Math.max(0, was - 1)));
+      onRestored(card);
     } catch (err) {
-      setError(message(err));
+      onRefused(card, sayRefusal(err, card));
+      // The card as it is now: back on the board already, or archived under
+      // a newer version the next press restores by.
+      try {
+        const now = await client.kanbanCard(card.id);
+        const fresh = now.free_card;
+        setCards((was) =>
+          fresh === null || fresh.archived !== true
+            ? was.filter((c) => c.id !== card.id)
+            : was.map((c) =>
+                c.id === card.id ? { ...c, version: fresh.version } : c,
+              ),
+        );
+      } catch {
+        // Left as listed: the refusal already says what happened, and the
+        // next press is refused again with the same words if it still holds.
+      }
+    } finally {
+      restoring.current.delete(card.id);
+      setPending(new Set(restoring.current));
+      onChanged();
     }
   };
 
-  if (count === 0 && said === null) return null;
   return (
     <section
-      aria-label="Archived cards"
+      data-archived-lane=""
       data-testid="kanban-archived"
-      className="flex flex-col gap-2 border-t pt-3"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-section">Archived ({count})</h2>
-        <Button
-          variant="ghost"
-          size={size}
-          data-testid="kanban-archived-toggle"
-          aria-expanded={shown}
-          onClick={() => void showLane(!shown)}
-        >
-          {shown ? "Hide archived cards" : "Show archived cards"}
-        </Button>
-      </div>
-      <p role="status" className={said === null ? "sr-only" : "text-body"}>
-        {said}
-      </p>
-      {error !== null && (
-        <Alert variant="destructive" data-tone="error" role="alert">
-          <AlertTitle>{error}</AlertTitle>
-        </Alert>
+      aria-label="Archived"
+      className={cn(
+        "flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border border-dashed p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56",
+        ARCHIVED_LANE_FILL,
       )}
-      {shown && (
-        <>
-          <ul
-            className="flex flex-col gap-2"
-            data-testid="kanban-archived-list"
-          >
-            {cards.map((card) => (
+    >
+      <div className="flex items-center justify-between px-1">
+        <span className="text-section">Archived</span>
+        <ColumnCount name="archived" count={held} />
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
+        {error !== null && (
+          <Alert variant="destructive" data-tone="error" role="alert">
+            <AlertTitle>{error}</AlertTitle>
+          </Alert>
+        )}
+        {held === 0 && !loading && (
+          <p className={cn("px-1 text-small", ARCHIVED_EMPTY_TEXT)}>
+            Nothing archived.
+          </p>
+        )}
+        <ul className="flex flex-col gap-2" data-testid="kanban-archived-list">
+          {cards.map((card) => {
+            const busy = pending.has(card.id);
+            return (
               <li
                 key={card.id}
-                className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2"
+                data-archived-card-id={card.id}
+                className="flex flex-col items-start gap-1 rounded-md border border-dashed bg-background px-2 py-1.5 text-body text-muted-foreground"
               >
-                <span className="min-w-0 flex-1 wrap-anywhere">
-                  {card.title}
+                <span className="max-w-full wrap-anywhere">{card.title}</span>
+                <span className="max-w-full truncate text-small">
+                  by {card.author}
                 </span>
                 <Button
+                  type="button"
                   variant="outline"
-                  size={size}
-                  aria-label={`Put back ${card.title}`}
+                  size="touch"
+                  aria-label={`Restore ${card.title}`}
+                  disabled={busy || off !== null}
+                  aria-disabled={busy || off !== null}
+                  aria-busy={busy || undefined}
+                  aria-describedby={off ?? undefined}
                   onClick={() => void restore(card)}
                 >
-                  Put back
+                  <HugeiconsIcon icon={Undo02Icon} aria-hidden="true" />
+                  {busy ? "Restoring…" : "Restore"}
                 </Button>
               </li>
-            ))}
-          </ul>
-          {loading && (
-            <p role="status" className="text-muted-foreground">
-              Loading archived cards…
-            </p>
-          )}
-          {!loading && next !== null && (
-            <Button
-              variant="outline"
-              size={size}
-              data-testid="kanban-archived-more"
-              onClick={() => void load(next)}
-            >
-              Show more ({total - cards.length} left)
-            </Button>
-          )}
-        </>
-      )}
+            );
+          })}
+        </ul>
+        {loading && (
+          <p
+            role="status"
+            className={cn("px-1 text-small", ARCHIVED_EMPTY_TEXT)}
+          >
+            Loading archived cards…
+          </p>
+        )}
+        {!loading && next !== null && (
+          <Button
+            type="button"
+            variant="outline"
+            size="touch"
+            data-testid="kanban-archived-more"
+            disabled={off !== null}
+            aria-describedby={off ?? undefined}
+            onClick={() => void load(next)}
+          >
+            Show more ({Math.max(0, held - cards.length)} left)
+          </Button>
+        )}
+      </div>
     </section>
   );
 }

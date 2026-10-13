@@ -168,9 +168,19 @@ export class BoardReader {
     };
   }
 
-  /** Reads what changed now, for a caller that just changed the board. */
-  refresh(): void {
-    void this.tick(true);
+  /**
+   * Reads what changed now, for a caller that just changed the board. Settles
+   * once a read begun after this call has landed, `true` when it read the
+   * board: a read already running may predate the change.
+   */
+  refresh(): Promise<boolean> {
+    const running = this.running;
+    if (running === null) return this.tick(true).then((o) => o.ok);
+    this.forceAgain = true;
+    // By the time the running read settles, its follow-up has begun.
+    return running.then(() =>
+      (this.running ?? this.tick(true)).then((o) => o.ok),
+    );
   }
 
   /**
@@ -437,6 +447,21 @@ export function keepBoardCopiesIn(store: BoardCopyStore | null): void {
   if (store === sharedStore) return;
   sharedStore = store;
   shared = null;
+}
+
+/**
+ * Whether the app's reader has a board saved on this device to show before
+ * the desktop is reached. A store that cannot be read has none to show.
+ */
+export async function hasSavedBoard(): Promise<boolean> {
+  const store = sharedStore;
+  if (store === null) return false;
+  try {
+    return (await store.load()) !== null;
+  } catch (err) {
+    console.warn(`board: the saved board could not be read: ${message(err)}`);
+    return false;
+  }
 }
 
 /** The app's own reader, over the client the app runs on, built on first use. */

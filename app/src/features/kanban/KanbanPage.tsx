@@ -31,6 +31,7 @@ import {
   createHyllaClient,
   type HyllaClient,
   type KanbanBoard,
+  type KanbanFreeCard,
 } from "@/lib/hylla";
 import { MEANING_SETTING_PLACE } from "@/lib/hylla/boardSearchWords";
 import {
@@ -47,7 +48,11 @@ import {
   dropOpenedQuestions,
 } from "@/modules/notices/bell";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { Add01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+import {
+  Add01Icon,
+  LayoutTwoColumnIcon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
@@ -60,22 +65,34 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ArchivedLane } from "./ArchivedLane";
+// The extension tells this module from `archivedLane.ts` on a case-blind disk.
+import { ArchivedLane } from "./ArchivedLane.tsx";
+import { BoardColumns } from "./BoardColumns";
 import { BoardFinder } from "./BoardFinder";
-import { isBoardCard, type RunStatus, type RunSummary } from "./board";
+import {
+  columnLabel,
+  isBoardCard,
+  type RunStatus,
+  type RunSummary,
+} from "./board";
 import { type BoardSessions, BoardSessionsContext } from "./boardNames";
 import {
   type BoardFilter,
   cardAuthors,
+  compareCards,
   NO_FILTER,
   type ShownSort,
+  SORT_LABEL,
   viewBoard,
 } from "./boardView";
+import { type Landing, orderPosition } from "./cardDrag";
+import type { MoveOutcome } from "./useCardMover";
 import { KanbanBoardView } from "./KanbanBoardView";
 import {
   type DetailCard,
   KanbanCardDetail,
   lostThread,
+  refusalReason,
 } from "./KanbanCardDetail";
 import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
@@ -440,6 +457,10 @@ export default function KanbanPage({
     );
   }, [board]);
   const boardCards = board?.free_cards.length ?? 0;
+  // A shown Archived lane holding cards is the only way back to them.
+  const archivedCount = board?.archived_count ?? 0;
+  const archivedShown =
+    board?.archived_lane_shown === true && archivedCount > 0;
   const [sort, setSort] = useBoardSort();
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
   const [searchMode, setSearchMode] = useState<BoardSearchMode>("keyword");
@@ -473,6 +494,149 @@ export default function KanbanPage({
     if (searchOn) setSearchSort(next);
     else if (next !== "best") setSort(next);
   };
+
+  // The person's own columns, and their moves (DL-531, DL-574).
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  // Where focus goes back to when the list closes: the button that opened it,
+  // or the header's Columns button when that one is gone (WCAG 2.4.3).
+  const columnsOpener = useRef<HTMLElement | null>(null);
+  const columnsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const openColumns = (from: HTMLElement) => {
+    columnsOpener.current = from;
+    setColumnsOpen(true);
+  };
+  const columnsReturn = (): HTMLElement | null => {
+    const from = columnsOpener.current;
+    return from?.isConnected === true ? from : columnsButtonRef.current;
+  };
+  // What a refused move or restore says, under a title naming which it was.
+  // `untilReadPast` marks an alert that only says the board is behind: it
+  // holds until a board read lands after that count, and no longer.
+  const [moveError, setMoveError] = useState<{
+    title: string;
+    reason: string;
+    untilReadPast?: number;
+  } | null>(null);
+  const readsNow = useRef(reads);
+  readsNow.current = reads;
+  useEffect(() => {
+    const past = moveError?.untilReadPast;
+    if (past !== undefined && reads > past) setMoveError(null);
+  }, [reads, moveError]);
+  const moving = useRef(false);
+  // A card moved by key keeps focus, even where it changed column.
+  const keepFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const id = keepFocus.current;
+    const root = rootRef.current;
+    if (id === null || root === null || board === null) return;
+    const el = cardOnBoard(root, id);
+    if (el === null) return;
+    if (!el.contains(document.activeElement))
+      el.focus({ preventScroll: false });
+    keepFocus.current = null;
+  }, [board]);
+  /**
+   * Asks the desktop to put `card` at `landing`. Settles `moved` once it moved
+   * and the board read after the move is in hand, so a next move is worked
+   * out from where the card now is; `refused` when nothing moved; `unread`
+   * when it moved but the board could not be read again, which is said as an
+   * error, never as a move that did not happen.
+   */
+  const moveCard = (
+    card: KanbanFreeCard,
+    landing: Landing,
+  ): Promise<MoveOutcome> => {
+    if (board === null) return Promise.resolve("refused");
+    if (moving.current) {
+      setNotice("Still moving the last card. Try again in a moment.");
+      return Promise.resolve("refused");
+    }
+    const column = board.columns.find((c) => c.name === landing.column);
+    const order =
+      column?.order ??
+      board.free_cards
+        .filter((c) => c.column === landing.column)
+        .sort(compareCards("board"))
+        .map((c) => c.id);
+    const position = orderPosition(order, card.id, landing.before);
+    // Under any other order a placed card would seem not to move, so the
+    // board shows the person's own order (DL-574 item 2).
+    const switched = shownSort !== "board";
+    if (switched) {
+      if (searchOn) setSearchSort("board");
+      else setSort("board");
+    }
+    if (document.activeElement?.closest("[data-board-card-id]"))
+      keepFocus.current = card.id;
+    moving.current = true;
+    setMoveError(null);
+    const where = columnLabel(board.columns, landing.column);
+    return seam
+      .kanbanCardMove(card.id, card.version, landing.column, position)
+      .then(
+        () => {
+          // A pin keeps a card at the top and nowhere else (DL-619 item 3).
+          // Counted as the card's thread counts it, in the column's whole order.
+          const said =
+            card.pinned === true
+              ? `Moved “${card.title}” to ${where}. It is pinned, so it stays at the top.`
+              : `Moved “${card.title}” to place ${position + 1} in ${where}.`;
+          setNotice(
+            switched
+              ? `${said} Showing ${SORT_LABEL.board}: a card stays where you put it until something new happens on it.`
+              : said,
+          );
+          return true;
+        },
+        (e: unknown) => {
+          keepFocus.current = null;
+          setMoveError({
+            title: "Card not moved",
+            reason: refusalReason(e instanceof Error ? e.message : String(e)),
+          });
+          return false;
+        },
+      )
+      .then((moved) => {
+        moving.current = false;
+        return refresh().then((read): MoveOutcome => {
+          if (!moved) return "refused";
+          if (read) return "moved";
+          // The move landed; only the screen is behind. Saying it did not
+          // move would send the person to move it again.
+          keepFocus.current = null;
+          setMoveError({
+            title: "Card moved, board not refreshed",
+            reason: `“${card.title}” moved, but the board could not be read again, so it may not show where the card is now.`,
+            untilReadPast: readsNow.current,
+          });
+          return "unread";
+        });
+      });
+  };
+  // The lane restores; the board says what came of it, where moves are said.
+  const archivedLane =
+    board === null ? null : (
+      <ArchivedLane
+        client={seam}
+        count={archivedCount}
+        off={writesOff === null ? null : WRITES_OFF_ID}
+        onRestored={(card) => {
+          setMoveError(null);
+          setNotice(`Restored “${card.title}”.`);
+        }}
+        onRefused={(_card, reason) =>
+          setMoveError({ title: "Card not restored", reason })
+        }
+        onChanged={() => void refresh()}
+      />
+    );
+  const hiddenColumns = board?.columns.filter((c) => c.hidden === true) ?? [];
+  const allHidden =
+    board !== null &&
+    board.columns.length > 0 &&
+    hiddenColumns.length === board.columns.length;
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
@@ -637,6 +801,34 @@ export default function KanbanPage({
         New card
       </Button>
     ) : null;
+  const columnsButton =
+    board !== null && !away ? (
+      <Button
+        variant="ghost"
+        size={isPhoneBuild() ? "touch" : "sm"}
+        data-testid="kanban-columns-open"
+        // In a narrow panel the words wrap inside the button, never run past
+        // the panel's edge where "hidden" would be cut off.
+        className={`h-auto max-w-full shrink whitespace-normal py-1 text-start ${
+          isPhoneBuild() ? "min-h-(--touch-target)" : "min-h-8"
+        }`}
+        aria-label={
+          hiddenColumns.length > 0
+            ? `Columns, ${hiddenColumns.length} hidden`
+            : "Columns"
+        }
+        ref={columnsButtonRef}
+        onClick={(e) => openColumns(e.currentTarget)}
+      >
+        <HugeiconsIcon icon={LayoutTwoColumnIcon} aria-hidden="true" />
+        Columns
+        {hiddenColumns.length > 0 && (
+          <span aria-hidden className="whitespace-nowrap text-muted-foreground">
+            · {hiddenColumns.length} hidden
+          </span>
+        )}
+      </Button>
+    ) : null;
   return (
     <BoardSessionsContext.Provider value={sessions}>
       {/* Container queries, not viewport ones: the board lays out by its own
@@ -731,8 +923,11 @@ export default function KanbanPage({
               )}
               {/* Wraps inside itself where even its own line is too narrow, as
               a board in a narrow main area is: no button runs past the
-              view's edge, under whatever stands beside it. */}
+              view's edge, under whatever stands beside it. Columns sits with
+              the search, so a narrow board's header takes two lines, not
+              three. */}
               <div className="ml-auto flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-1">
+                {searching ? null : columnsButton}
                 {canSearch && !searching ? (
                   <Button
                     ref={searchButton}
@@ -806,7 +1001,9 @@ export default function KanbanPage({
           className={
             notice === null
               ? "sr-only"
-              : "text-body focus-visible:outline-2 focus-visible:outline-ring"
+              : // A card's title may be one unbroken word, which must break
+                // rather than run past the board's edge.
+                "wrap-anywhere text-body focus-visible:outline-2 focus-visible:outline-ring"
           }
         >
           {notice}
@@ -924,27 +1121,90 @@ export default function KanbanPage({
           </div>
         )}
 
-        {board !== null && sortedRuns.length === 0 && (
-          <p
+        {/* Outside the board strip: an empty board has columns to hide too. */}
+        {allHidden && (
+          <div
             hidden={away}
-            className="text-muted-foreground"
-            data-testid="kanban-empty"
+            data-testid="kanban-all-hidden"
+            className="flex flex-col items-start gap-2 text-body text-muted-foreground"
           >
-            No workflow runs yet.
-          </p>
+            <p>
+              Every column is hidden.
+              <br />
+              Show one to see its cards.
+            </p>
+            <Button
+              variant="outline"
+              size="touch"
+              onClick={(e) => openColumns(e.currentTarget)}
+            >
+              Show columns
+            </Button>
+          </div>
         )}
+
+        {/* An empty board says what to do; with cards but no run, only that
+            no run has started. Every column hidden says so above instead. */}
+        {board !== null &&
+          sortedRuns.length === 0 &&
+          (boardCards === 0 && !archivedShown ? (
+            !allHidden && (
+              <div
+                hidden={away}
+                className="flex flex-col items-start gap-1 text-body text-muted-foreground"
+                data-testid="kanban-empty"
+                data-empty-board=""
+              >
+                <p>No cards yet.</p>
+                <p>Make one with New card.</p>
+              </div>
+            )
+          ) : (
+            <p
+              hidden={away}
+              className="text-muted-foreground"
+              data-testid="kanban-empty"
+            >
+              No workflow runs yet.
+            </p>
+          ))}
 
         {/* Board cards need no run, so the strip shows whenever either exists.
           An open card keeps it mounted too, hidden: the way back finds it as
           it was, and the last card on the board, archived by someone else,
           must not take the board away under it. */}
         {board !== null &&
-          (selectedRun !== null || boardCards > 0 || openCard !== null) && (
+          (selectedRun !== null ||
+            boardCards > 0 ||
+            archivedShown ||
+            openCard !== null) && (
             <div
               hidden={away}
               className="flex min-h-0 flex-1 flex-col gap-3"
               data-testid="kanban-board"
             >
+              {moveError !== null && (
+                <Alert
+                  variant="destructive"
+                  data-tone="error"
+                  data-testid="kanban-move-error"
+                  // In a narrow panel Dismiss drops below the words rather
+                  // than squeeze them into a column one word wide.
+                  className="flex flex-wrap items-start gap-2"
+                >
+                  <div className="min-w-[min(100%,14rem)] flex-1">
+                    <AlertTitle>{moveError.title}</AlertTitle>
+                    <AlertDescription>{moveError.reason}</AlertDescription>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setMoveError(null)}
+                  >
+                    Dismiss
+                  </Button>
+                </Alert>
+              )}
               <KanbanBoardView
                 board={board}
                 shown={view?.board}
@@ -952,6 +1212,9 @@ export default function KanbanPage({
                 onlyColumn={filter.column}
                 runId={shownRunId}
                 seen={seen}
+                onMoveCard={moveCard}
+                onNotMoved={setNotice}
+                archivedLane={archivedLane}
                 onOpenCard={(cardId, button) => {
                   // The notice reports the last thing done; opening a card moves on.
                   setNotice(null);
@@ -972,21 +1235,17 @@ export default function KanbanPage({
             </div>
           )}
 
-        {board !== null && !away && (
-          // Disabled whole while the computer cannot be reached: its reads and
-          // its Put back both need it.
-          <fieldset
-            disabled={writesOff !== null}
-            aria-describedby={writesOff === null ? undefined : WRITES_OFF_ID}
-            className="contents"
-          >
-            <ArchivedLane
-              client={seam}
-              count={board.archived_count ?? 0}
-              shown={board.archived_lane_shown ?? false}
-              onChanged={refresh}
-            />
-          </fieldset>
+        {board !== null && (
+          <BoardColumns
+            client={seam}
+            columns={board.columns}
+            archivedShown={board.archived_lane_shown === true}
+            archivedCount={archivedCount}
+            open={columnsOpen}
+            onOpenChange={setColumnsOpen}
+            returnFocus={columnsReturn}
+            onChanged={() => void refresh()}
+          />
         )}
 
         {creating && board !== null && (

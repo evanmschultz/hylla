@@ -25,11 +25,9 @@ await vi.hoisted(async () => {
 
 // The shipped build has the in-app chat off (`ModelsSection.shipped.test`).
 // The chat's keychain code is kept for a build that turns it back on, and is
-// reachable only with that compiled switch on, so this file turns it on.
-vi.mock("@/modules/ai/lib/availability", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/modules/ai/lib/availability")>()),
-  AI_CHAT_ON_THIS_BUILD: true,
-}));
+// reachable only with that build switch on, so this file declares it on, as a
+// build would, before any import reads it.
+vi.hoisted(() => vi.stubEnv("VITE_HYLLA_AI_CHAT", "on"));
 
 /** A read that never answers, so only the other one decides the screen. */
 const never = () => new Promise<never>(() => {});

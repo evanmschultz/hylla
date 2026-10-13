@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
-import { TEST_BOARD_SYNC } from "@/lib/boardSync.test-support";
+import { keepBoardCopiesIn } from "@/lib/boardReader";
+import { applyChanges } from "@/lib/boardSync";
+import { TEST_BOARD_SYNC, wholeChanges } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard } from "@/lib/hylla";
 import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -207,6 +210,73 @@ describe("KanbanPage while the phone's link to the computer is down", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("kanban-stale")).toBeNull(),
     );
+  });
+
+  // The phone started with the computer away: the saved board, said to be
+  // the saved one, with changes off; then the link comes up by itself.
+  it("started with no link, shows the saved board with changes off, and catches up when the link comes", async () => {
+    let up = false;
+    const away = (cmd: string) => () => {
+      throw new RemoteNotConnected(cmd);
+    };
+    desktop({
+      hylla_kanban_board: () => {
+        if (!up) away("hylla_kanban_board")();
+        return {
+          ...BOARD,
+          free_cards: [
+            {
+              ...BOARD.free_cards[0],
+              title: "Release name, renamed",
+              touched_seq: 9,
+            },
+          ],
+        };
+      },
+      hylla_kanban_board_mark: () => {
+        if (!up) away("hylla_kanban_board_mark")();
+        return { mark: "2" };
+      },
+      hylla_board_sync_settings: () => {
+        if (!up) away("hylla_board_sync_settings")();
+        return TEST_BOARD_SYNC;
+      },
+      hylla_workflow_events: () => {
+        if (!up) away("hylla_workflow_events")();
+        return { items: [], truncated: false };
+      },
+    });
+    const saved = applyChanges(null, wholeChanges(BOARD));
+    keepBoardCopiesIn({
+      load: async () => ({ copy: saved, savedAt: "2026-10-12T08:00:00Z" }),
+      save: async () => {},
+    });
+    try {
+      act(() => setLinkStatus("lost"));
+      render(<KanbanPage />);
+
+      await screen.findByRole("button", { name: /^Open Release name/ });
+      const stale = await screen.findByTestId("kanban-stale");
+      expect(stale.textContent).toMatch(/^Saved .+\. Not connected/);
+      expect(
+        (screen.getByTestId("kanban-new-card-open") as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+      expect(screen.getByTestId("kanban-writes-off")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      up = true;
+      act(() => setLinkStatus("live"));
+      await screen.findByRole("button", {
+        name: /^Open Release name, renamed/,
+      });
+      await waitFor(() =>
+        expect(screen.queryByTestId("kanban-stale")).toBeNull(),
+      );
+      expect(screen.queryByTestId("kanban-writes-off")).toBeNull();
+    } finally {
+      keepBoardCopiesIn(null);
+    }
   });
 
   it("switches every change off, says why, and switches them back on with the link", async () => {

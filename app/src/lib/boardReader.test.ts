@@ -271,6 +271,44 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  // A caller that changed the board waits for a read that shows the change;
+  // a read already running when it asked may predate it.
+  it("refresh settles only once a read begun after it has landed", async () => {
+    const b = backend();
+    let release: () => void = () => {};
+    b.nextAnswer(
+      "hylla_kanban_board_since",
+      (args) =>
+        new Promise((done) => {
+          // Answered as the desktop stood when the read began.
+          const before = b.answer(args.request as KanbanBoardSinceRequest);
+          release = () => done(before);
+        }),
+    );
+    const reader = new BoardReader(b.client);
+    const w = watching(reader);
+    await vi.advanceTimersByTimeAsync(0);
+
+    b.write("k", "After the write");
+    let settled: { read: boolean; title?: string } | null = null;
+    void reader.refresh().then((read) => {
+      settled = { read, title: reader.current.board?.free_cards[0].title };
+    });
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.asks()).toEqual([0, 1]);
+    expect(settled).toEqual({ read: true, title: "After the write" });
+    w.stop();
+  });
+
+  it("refresh settles false when its read fails", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    b.failOnce("hylla_kanban_board_since", "busy");
+    expect(await reader.refresh()).toBe(false);
+    expect(await reader.refresh()).toBe(true);
+  });
+
   it("two watchers share one poll at the faster cadence, and read() costs no ask", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);

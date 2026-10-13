@@ -870,8 +870,10 @@ export interface KanbanColumn {
   /** One of the board's colours; `null` for none. */
   colour?: string | null;
   /**
-   * Its cards' ids in "Your order", top first: pinned cards, then new
-   * arrivals newest first, then the cards in the order the person put them.
+   * Its cards' ids in "Your order", top first: pinned cards, the latest
+   * activity first; then every card with activity since the person last
+   * ordered the column, the latest first; then the cards in the order the
+   * person put them.
    */
   order?: string[];
 }

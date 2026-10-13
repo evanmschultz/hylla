@@ -55,9 +55,20 @@ export interface UndeclaredColumn extends ColumnCards {
   column: string;
 }
 
-/** {@link layoutBoard}'s result: declared columns in order, plus the refusals. */
+/** A column the person hid, and how many cards wait in it. */
+export interface HiddenColumn {
+  name: string;
+  label: string;
+  count: number;
+}
+
+/**
+ * {@link layoutBoard}'s result: the shown columns in declared order, the
+ * hidden ones, and the refusals.
+ */
 export interface BoardLayout {
   columns: LaidOutColumn[];
+  hidden: HiddenColumn[];
   undeclared: UndeclaredColumn[];
 }
 
@@ -72,12 +83,15 @@ export function isBoardCard(
  * Groups ONE run's cards, plus every board card, under the declared columns in
  * declared order. `runId` null shows board cards only. A card whose column is
  * undeclared lands in `undeclared` — never dropped, never given a column of its
- * own — so the viewer can refuse it loudly by name.
+ * own — so the viewer can refuse it loudly by name. A column the person hid
+ * is left out of `columns` and listed in `hidden`, with its card count: it is
+ * declared, so its cards are never refused.
  */
 export function layoutBoard(
   board: KanbanBoard,
   runId: string | null,
 ): BoardLayout {
+  const declared = [...board.columns].sort((a, b) => a.position - b.position);
   const byColumn = new Map<string, ColumnCards>();
   for (const col of board.columns)
     byColumn.set(col.name, { cards: [], boardCards: [] });
@@ -93,12 +107,23 @@ export function layoutBoard(
   for (const card of board.cards) {
     if (card.run_id === runId) slot(card.column).cards.push(card);
   }
+  const held = (name: string) =>
+    byColumn.get(name) ?? { cards: [], boardCards: [] };
   return {
-    columns: board.columns.map((col) => ({
-      name: col.name,
-      label: columnLabel(board.columns, col.name),
-      ...(byColumn.get(col.name) ?? { cards: [], boardCards: [] }),
-    })),
+    columns: declared
+      .filter((col) => col.hidden !== true)
+      .map((col) => ({
+        name: col.name,
+        label: columnLabel(board.columns, col.name),
+        ...held(col.name),
+      })),
+    hidden: declared
+      .filter((col) => col.hidden === true)
+      .map((col) => ({
+        name: col.name,
+        label: columnLabel(board.columns, col.name),
+        count: held(col.name).cards.length + held(col.name).boardCards.length,
+      })),
     undeclared: [...undeclared].map(([column, held]) => ({
       column,
       ...held,

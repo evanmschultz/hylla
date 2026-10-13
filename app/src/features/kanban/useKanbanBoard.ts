@@ -3,8 +3,8 @@
  * the board's mark at the desktop's declared cadence and reads what changed
  * only when the mark moved. A rejected read keeps the last board and surfaces
  * the error, cleared by the next success. `refresh` reads now, for a caller
- * that just changed the graph; `hold` keeps one card's whole thread read while
- * it is open.
+ * that just changed the graph, and says when that read has landed; `hold`
+ * keeps one card's whole thread read while it is open.
  */
 
 import {
@@ -16,7 +16,8 @@ import type { HyllaClient } from "@/lib/hylla";
 import { useCallback, useEffect, useState } from "react";
 
 export interface KanbanBoardState extends BoardReadState {
-  refresh: () => void;
+  /** Settles once a read begun after the call landed; `true` if it read. */
+  refresh: () => Promise<boolean>;
   /** Reads card `id`'s whole thread, and keeps it read; returns the release. */
   hold: (id: string) => () => void;
 }
