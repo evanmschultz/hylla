@@ -41,6 +41,9 @@ os.environ["CARGO_NET_OFFLINE"] = "true"
 # that outlives the suite.
 for _name in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
     os.environ.pop(_name, None)
+# The machine's own window hook is never reached from here: a case that needs one declares its
+# stand-in.
+os.environ.pop(lanes.focus.PARK_HOOK_VAR, None)
 os.environ["PATH"] = lanes.CARGO_BIN + os.pathsep + os.environ["PATH"]
 
 # The real declaration, kept before the cases swap in one cheap step.
@@ -1302,37 +1305,29 @@ def app_launch_parks_its_window():
             app.wait()
 
 
-class MovingScreen(FakeXcode):
-    """FakeXcode's lsappinfo, on a host where AeroSpace runs and reports `spaces` as its focused
-    workspace, one per read, then the last."""
-
-    def __init__(self, dev, spaces):
-        super().__init__(dev)
-        self.spaces = list(spaces)
-        # AeroSpace's config, parking test windows on D as this host's does.
-        self.config = os.path.join(BOX, "aerospace.toml")
-        write(self.config, "[[on-window-detected]]\n    if.app-name-regex-substring = "
-                           "'^Hylla Test '\n    run = ['move-node-to-workspace D']\n")
-
-    def __call__(self, argv):
-        if argv == ["aerospace", "config", "--config-path"]:
-            self.calls.append(list(argv))
-            return (0, self.config + "\n", "")
-        if argv == ["aerospace", "list-workspaces", "--focused"]:
-            self.calls.append(list(argv))
-            return (0, (self.spaces.pop(0) if len(self.spaces) > 1 else self.spaces[0]) + "\n",
-                    "")
-        if argv == ["lsappinfo", "find", f"bundleid={lanes.focus.AEROSPACE_ID}"]:
-            self.calls.append(list(argv))
-            return (0, 'ASN:0x0-0x5e05e-"AeroSpace":\n', "")
-        return super().__call__(argv)
+def screen_hook(spaces, parking="D"):
+    """{PARK_TEST_WINDOW_HOOK: a stand-in hook}: its query form answers `focused <s>` for each of
+    `spaces` in turn, then the last, and `parking <parking>`. The window manager sits behind the
+    hook, outside this repository, so the hook is the true boundary."""
+    folder = tempfile.mkdtemp(dir=BOX, prefix="screen-hook-")
+    write(os.path.join(folder, "spaces.json"), json.dumps(list(spaces)))
+    hook = os.path.join(folder, "park-test-window")
+    write(hook, f"#!{sys.executable} -B\nimport json, os, sys\n"
+                "if sys.argv[1:] != ['workspace']:\n    sys.exit(75)\n"
+                "path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'spaces.json')\n"
+                "spaces = json.load(open(path))\n"
+                "now = spaces.pop(0) if len(spaces) > 1 else spaces[0]\n"
+                "json.dump(spaces, open(path, 'w'))\n"
+                f"print('focused ' + now)\nprint('parking {parking}')\n")
+    os.chmod(hook, 0o755)
+    return {lanes.focus.PARK_HOOK_VAR: hook}
 
 
 def watches_fail_when_the_screen_moves():
-    """AeroSpace moved the developer's screen to the parking workspace while the front app stayed
-    his, and every watch read only the front app. `focus-check` and the launch's own watch fail
-    when AeroSpace's focused workspace moves to the parking workspace its config names, and pass
-    while it stays or moves between the developer's own workspaces."""
+    """A window manager moved the developer's screen to the parking workspace while the front app
+    stayed his, and every watch read only the front app. `focus-check` and the launch's own watch
+    fail when the focused workspace moves to the parking workspace the hook names, and pass while
+    it stays or moves between the developer's own workspaces."""
     import io
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
@@ -1347,7 +1342,7 @@ def watches_fail_when_the_screen_moves():
             try:
                 code, err = attempt(lambda: lanes.focus_check(
                     "screen", 0, root=root, sleep=lambda s: None,
-                    runner=MovingScreen(dev, spaces)))
+                    runner=FakeXcode(dev), environ=screen_hook(spaces)))
             finally:
                 sys.stdout = saved
             said = out.getvalue()
@@ -1365,7 +1360,7 @@ def watches_fail_when_the_screen_moves():
                     park=lambda pid, bundle_id: "parked", sleep=lambda s: None,
                     keep=lambda job, r: None,
                     watch=lambda ids, spaces=spaces: lanes.focus.Watch(
-                        ids, runner=MovingScreen(dev, spaces))))
+                        ids, runner=FakeXcode(dev), environ=screen_hook(spaces))))
                 verdict = got[1] if got else None
                 if err or lanes.focus.failed(verdict) != moved \
                         or bool(verdict["moved"]) != moved:

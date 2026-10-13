@@ -50,13 +50,18 @@ HOOK_NO_WINDOW: the app has no window yet. Any other exit, or a run past HOOK_TI
 failure, said loudly. It is called several times a second, so it must be quick
 and idempotent.
 
-THE ONE WINDOW MANAGER THE TOOLING READS IS AEROSPACE, AND IT ONLY READS IT (`focused_workspace`):
-AeroSpace moved the developer's screen to the parking workspace while his own app stayed in front,
-so every watch also fails when AeroSpace's focused workspace moves TO the parking workspace, read
-from the `[[on-window-detected]]` rule in AeroSpace's own config that parks test windows
-(`parking_workspace`). Any other change is his own switching: noted, never failed. The parking
-watcher logs each change, the move to the parking workspace loudly. Nothing here moves a
-workspace. No AeroSpace running: the watch says the workspace was not watched.
+THE HOOK'S QUERY FORM: `<hook> workspace` prints two lines, `focused <name>` (the workspace the
+developer's screen shows) and `parking <name>` (where the hook parks test windows), and exits 0.
+Exit HOOK_NO_MANAGER: no window manager runs here. Any other answer, or a run past HOOK_TIMEOUT_S,
+is a failure (`read_query` says why a hook that predates the query is one). It is read as often as
+the front app, so it must be quick and must move nothing.
+
+WHY THE SCREEN IS WATCHED (`workspaces`): a window manager moved the developer's screen to the
+parking workspace while his own app stayed in front, so a watch of the front app saw nothing. Every
+watch also fails when the focused workspace moves TO the parking workspace. Any other change is his
+own switching: noted, never failed. The parking watcher logs each change, the move to the parking
+workspace loudly. Nothing here moves a workspace. No hook declared, or no window manager running:
+the watch says the workspace was NOT WATCHED, never that it passed.
 
 WHY A WATCHER KEEPS THEM PARKED (`keep-parked`): `park` acts on the windows that exist at launch. A
 window the app opens later, such as Settings or a dialog, is placed like any other, and a
@@ -301,111 +306,77 @@ def front(runner=None):
     return (bundle.group(1) if bundle else None, int(pid.group(1)))
 
 
-# AeroSpace, the tiling window manager on hosts that run one. Its own bundle id, as LaunchServices
-# lists the running app.
-AEROSPACE_ID = "bobko.aerospace"
+# The hook's query form (module docstring): `<hook> workspace`.
+HOOK_QUERY = "workspace"
+# sysexits' EX_UNAVAILABLE: the hook's word that no window manager runs here.
+HOOK_NO_MANAGER = 69
+# The two lines the query prints, each `<key> <workspace name>`.
+QUERY_KEYS = ("focused", "parking")
 
 
-def focused_workspace(runner=None):
-    """(name, None) of the workspace AeroSpace has focused, or (None, why) when no AeroSpace runs
-    here, so there is no workspace to watch. Raises when AeroSpace runs and its focused workspace
-    cannot be read: a check that cannot see is not a check that passed.
+def read_query(hook, code, out, err):
+    """(focused, parking, None) from one answer to `<hook> workspace`, or (None, None, why) when
+    the hook says no window manager runs here. Raises on any other answer.
 
-    Whether AeroSpace runs is LaunchServices' answer, never the CLI's error text."""
-    code, out, err = _run(["aerospace", "list-workspaces", "--focused"], runner)
-    lines = [line.strip() for line in (out or "").splitlines() if line.strip()]
-    if code == 0 and len(lines) == 1:
-        return lines[0], None
-    said = (err or out or "").strip() or f"exit {code}, no output"
-    found, listed, why = _run(["lsappinfo", "find", f"bundleid={AEROSPACE_ID}"], runner)
-    if found:
-        raise FocusError(f"aerospace list-workspaces --focused: {said}; and whether AeroSpace "
-                         f"runs is unknown (lsappinfo find: {(why or listed).strip()})")
-    if not _ASN.search(listed or ""):
-        return None, f"AeroSpace ({AEROSPACE_ID}) is not running"
-    if code == 0:
-        said = f"{len(lines)} lines where one workspace name was expected: {lines}"
-    raise FocusError(f"AeroSpace runs, but its focused workspace could not be read: {said}")
+    WHY A HOOK THAT PREDATES THE QUERY RAISES: asked for `workspace`, it reads the word as a pid
+    and answers exit 0 with nothing or HOOK_NO_WINDOW. Read as "no window manager", every watch
+    would quietly stop watching the screen."""
+    said = (err or out or "").strip() or "no output"
+    if code == HOOK_NO_MANAGER:
+        return None, None, f"{hook} says no window manager runs here: {said}"
+    lines = [line.split(None, 1) for line in (out or "").splitlines() if line.strip()]
+    got = {line[0]: line[1].strip() for line in lines if len(line) == 2}
+    if code == 0 and len(lines) == len(QUERY_KEYS) and set(got) == set(QUERY_KEYS):
+        return got["focused"], got["parking"], None
+    raise FocusError(f"`{hook} {HOOK_QUERY}` exited {code} without one `focused <name>` and one "
+                     f"`parking <name>` line ({said}); a hook that predates the query answers "
+                     "like this: give it the query form")
 
 
-# The names AeroSpace sees a test app's windows under: a lane app (`Hylla Test <job>`) and a Tauri
-# suite's background launch (`hylla-app`, `tests/background/mod.rs`).
-TEST_APP_NAMES = ("Hylla Test lane", "hylla-app")
-# `focus.py parking-workspace`'s exit when no AeroSpace runs, so there is nothing parked.
-NO_AEROSPACE_EXIT = 3
-_MOVE_TO = re.compile(r"^\s*move-node-to-workspace\s+(?:--\S+\s+)*(\S+)\s*$")
-
-
-def _read_text(path):
-    with open(path, encoding="utf-8") as f:
-        return f.read()
-
-
-def parking_workspace(runner=None, read=_read_text):
-    """(name, None) of the workspace AeroSpace parks test app windows on, or (None, why) when no
-    AeroSpace runs here. Raises when AeroSpace runs and its config names no single such workspace.
-
-    Read from the config AeroSpace loaded (`aerospace config --config-path`): every
-    `[[on-window-detected]]` rule whose `app-name-regex-substring` matches a TEST_APP_NAMES name,
-    and the workspace its `move-node-to-workspace` sends the window to. That rule is what put a
-    test window there and the screen after it; the window hook parks on the same workspace."""
-    import tomllib
-    code, out, err = _run(["aerospace", "config", "--config-path"], runner)
-    path = (out or "").strip()
-    if code or not path:
-        _, absent = focused_workspace(runner)
-        if absent:
-            return None, absent
-        raise FocusError("AeroSpace runs, but `aerospace config --config-path` failed: "
-                         f"{(err or out or '').strip() or f'exit {code}'}")
+def query_hook(hook, timeout=None):
+    """`read_query` over one run of `<hook> workspace`, bounded by `timeout` (HOOK_TIMEOUT_S when
+    None)."""
+    timeout = HOOK_TIMEOUT_S if timeout is None else timeout
     try:
-        rules = tomllib.loads(read(path)).get("on-window-detected", [])
-    except (OSError, ValueError) as e:
-        raise FocusError(f"AeroSpace's config {path} could not be read: {e}") from e
-    found = set()
-    for rule in rules if isinstance(rules, list) else []:
-        pattern = (rule.get("if") or {}).get("app-name-regex-substring")
-        if not isinstance(pattern, str):
-            continue
-        try:
-            matches = any(re.search(pattern, name, re.I) for name in TEST_APP_NAMES)
-        except re.error as e:
-            raise FocusError(f"AeroSpace's config {path}: rule {pattern!r}: {e}") from e
-        if not matches:
-            continue
-        run = rule.get("run", [])
-        for command in [run] if isinstance(run, str) else run:
-            moved = _MOVE_TO.match(command) if isinstance(command, str) else None
-            if moved:
-                found.add(moved.group(1))
-    if len(found) != 1:
-        raise FocusError(f"AeroSpace's config {path} names {sorted(found) or 'no'} workspace(s) "
-                         f"for test windows ({', '.join(TEST_APP_NAMES)}); one was expected")
-    return found.pop(), None
+        p = subprocess.run([hook, HOOK_QUERY], capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise FocusError(f"`{hook} {HOOK_QUERY}` ran past {timeout:g}s") from None
+    except OSError as e:
+        raise FocusError(f"`{hook} {HOOK_QUERY}` could not run: {e}") from None
+    return read_query(hook, p.returncode, p.stdout, p.stderr)
+
+
+def workspaces(environ=None):
+    """(focused, parking, None) through the declared hook, or (None, None, why) when there is no
+    workspace to watch: no hook declared, or the hook says no window manager runs here. Raises
+    when the screen cannot be read: a check that cannot see is not a check that passed."""
+    hook = park_hook(environ)
+    if hook is None:
+        return None, None, f"no {PARK_HOOK_VAR} declared, so no window manager is asked"
+    return query_hook(hook)
 
 
 class Watch:
-    """Polls the frontmost app on a thread and records every change, and, where AeroSpace runs,
-    every change of its focused workspace.
+    """Polls the frontmost app on a thread and records every change, and, through the declared
+    hook's query form, every change of the focused workspace.
 
-    WHY THE WORKSPACE TOO: AeroSpace moved the developer's screen to the workspace test windows are
-    parked on while the front app stayed his own, so a watch of the front app alone saw nothing.
-    A move TO that parking workspace (`parking_workspace`) fails the watch, whoever caused it: his
-    screen landed where only test windows live. Any other change is his own switching between his
-    workspaces, so it is noted, never failed."""
+    WHY THE WORKSPACE TOO (module docstring): a move TO the parking workspace fails the watch,
+    whoever caused it: the developer's screen landed where only test windows live. Any other change
+    is his own switching between his workspaces, so it is noted, never failed. `environ` is where
+    the hook is declared; None is this process's environment."""
 
     def __init__(self, bundles=(), pids=(), runner=None, interval=POLL_S, clock=time.monotonic,
-                 alive=None, workspace=None, parking=None):
+                 alive=None, environ=None):
         self.bundles, self.pids = set(bundles), set(pids)
         self.runner, self.interval, self.clock = runner, interval, clock
         self.alive = alive or _alive
-        self.workspace = workspace or (lambda: focused_workspace(self.runner))
-        self.parking_reader = parking or (lambda: parking_workspace(self.runner))
-        # The parking workspace, read once AeroSpace is first seen running.
+        self.environ = environ
+        # The parking workspace, from the first answer that names one.
         self.parking = None
         self.seen = []  # [(seconds since start, (bundle, pid))]
         self.spaces = []  # [(seconds since start, focused workspace)]
-        # Why the workspace is not watched, once the first read found no AeroSpace.
+        # Why the workspace is not watched, once the first read found nothing to watch.
         self.unwatched = None
         self.errors = []
         # Indexes into `seen` where the previous front app had exited: macOS hands the front to
@@ -436,31 +407,27 @@ class Watch:
         return app
 
     def _poll_workspace(self, t):
-        """Records the focused workspace when it changes. No AeroSpace at the first read: nothing
-        is watched, said once in the verdict. Gone or unreadable later: an error."""
+        """Records the focused workspace when it changes. Nothing to watch at the first read: said
+        once in the verdict. Gone or unreadable later, or a parking workspace that changes
+        mid-watch: an error."""
         if self.unwatched is not None:
             return
         try:
-            name, absent = self.workspace()
+            name, parking, absent = workspaces(self.environ)
         except FocusError as e:
-            self.errors.append((t, f"AeroSpace: {e}"))
+            self.errors.append((t, f"the workspace: {e}"))
             return
         if absent:
             if self.spaces:
-                self.errors.append((t, f"AeroSpace stopped answering mid-watch: {absent}"))
+                self.errors.append((t, f"the window manager stopped answering mid-watch: {absent}"))
             else:
                 self.unwatched = absent
             return
         if self.parking is None:
-            try:
-                self.parking, why = self.parking_reader()
-            except FocusError as e:
-                self.parking = ""
-                self.errors.append((t, f"the parking workspace: {e}"))
-            else:
-                if why:
-                    self.parking = ""
-                    self.errors.append((t, f"the parking workspace: {why}"))
+            self.parking = parking
+        elif parking != self.parking:
+            self.errors.append((t, f"the parking workspace changed mid-watch: {self.parking} -> "
+                                   f"{parking}; a move to it cannot be judged"))
         if not self.spaces or self.spaces[-1][1] != name:
             self.spaces.append((t, name))
 
@@ -504,11 +471,11 @@ class Watch:
             if self.parking and name == self.parking:
                 moved.append((t, prev, name))
             else:
-                notes.append(f"AeroSpace's focused workspace went {prev} -> {name} at +{t}s, not "
-                             f"to the parking workspace {self.parking or '(unread)'}: the "
+                notes.append(f"the focused workspace went {prev} -> {name} at +{t}s, not "
+                             f"to the parking workspace {self.parking}: the "
                              "developer's own switch; not counted")
         if self.unwatched is not None:
-            notes.append(f"AeroSpace's focused workspace NOT WATCHED: {self.unwatched}")
+            notes.append(f"the focused workspace NOT WATCHED: {self.unwatched}")
         return {"took": took, "front_at_start": at_start, "moved": moved, "notes": notes,
                 "errors": list(self.errors), "seen": list(self.seen),
                 "spaces": list(self.spaces), "parking": self.parking}
@@ -539,7 +506,7 @@ def describe(verdict):
              "front of the developer; stop, release it, and drive nothing until his own app is "
              "in front" for app in verdict.get("front_at_start", [])]
     lines += [f"TOOK FOCUS at +{t}s: {_label(app)}" for t, app in verdict["took"]]
-    lines += [f"SCREEN MOVED TO THE PARKING WORKSPACE at +{t}s: AeroSpace's focused workspace went "
+    lines += [f"SCREEN MOVED TO THE PARKING WORKSPACE at +{t}s: the focused workspace went "
               f"{prev} -> {name} while this watched; the developer's screen landed where test "
               "windows are parked: stop, release the lane, and report it"
               for t, prev, name in verdict.get("moved", [])]
@@ -549,16 +516,15 @@ def describe(verdict):
         spaces = verdict.get("spaces")
         where = ""
         if spaces:
-            where = (f"; AeroSpace's focused workspace never moved to the parking workspace "
+            where = (f"; the focused workspace never moved to the parking workspace "
                      f"{verdict.get('parking')}: " + " -> ".join(s for _, s in spaces))
         lines.insert(0, "ok front never moved to a watched app: " + " -> ".join(
             _label(app) for _, app in verdict["seen"]) + where)
     return "\n".join(lines)
 
 
-def watch_for(seconds, bundles=(), pids=(), runner=None, sleep=time.sleep, workspace=None,
-              parking=None):
-    w = Watch(bundles, pids, runner, workspace=workspace, parking=parking).start()
+def watch_for(seconds, bundles=(), pids=(), runner=None, sleep=time.sleep, environ=None):
+    w = Watch(bundles, pids, runner, environ=environ).start()
     sleep(seconds)
     return w.stop()
 
@@ -839,8 +805,7 @@ def sweep(hook, runner=None, timeout=HOOK_TIMEOUT_S):
 
 
 def keep_parked(alive, hook, runner=None, say=print, sleep=time.sleep, clock=time.monotonic,
-                poll_s=PARK_POLL_S, alive_s=ALIVE_POLL_S, timeout=HOOK_TIMEOUT_S, workspace=None,
-                parking=None):
+                poll_s=PARK_POLL_S, alive_s=ALIVE_POLL_S, timeout=HOOK_TIMEOUT_S):
     """Sweeps every `poll_s` while `alive()`, asked every `alive_s`, says so. Returns how many
     lines of action the hook printed. Says each with a timestamp.
 
@@ -848,12 +813,10 @@ def keep_parked(alive, hook, runner=None, say=print, sleep=time.sleep, clock=tim
     stopping would leave every later test window where the developer works. Each failure is said
     once until it changes, so a long outage does not flood the log.
 
-    Where AeroSpace runs, every change of its focused workspace is said too, in the same log as the
-    hook's moves (`Watch` says why): a move to the parking workspace loudly, as `SCREEN MOVED TO
-    THE PARKING WORKSPACE`, any other as the developer's own switch. The log then shows what moved
-    his screen and when. Saying it never moves the screen back."""
-    workspace = workspace or (lambda: focused_workspace(runner))
-    park = {"name": None, "read": parking or (lambda: parking_workspace(runner))}
+    Every change of the focused workspace, read through the same hook's query form, is said too,
+    in the same log as the hook's moves (`Watch` says why): a move to the parking workspace loudly,
+    as `SCREEN MOVED TO THE PARKING WORKSPACE`, any other as the developer's own switch. The log
+    then shows what moved his screen and when. Saying it never moves the screen back."""
     total, last, check_at, space, unread = 0, set(), clock(), None, None
     while True:
         if clock() >= check_at:
@@ -866,7 +829,7 @@ def keep_parked(alive, hook, runner=None, say=print, sleep=time.sleep, clock=tim
         except FocusError as e:
             did, now = [], {str(e)}
         if space != "":
-            space, unread = _note_workspace(workspace, space, unread, say, park)
+            space, unread = _note_workspace(lambda: query_hook(hook, timeout), space, unread, say)
         for failure in sorted(now - last):
             say(f"{_stamp()} NOT PARKED: {failure}; retrying every {poll_s:g}s", flush=True)
         if last and not now:
@@ -878,41 +841,32 @@ def keep_parked(alive, hook, runner=None, say=print, sleep=time.sleep, clock=tim
         sleep(poll_s)
 
 
-def _note_workspace(workspace, space, unread, say, park):
-    """One read of AeroSpace's focused workspace for `keep_parked`. `space` is the last name read,
-    None before the first, "" once the first read found no AeroSpace (never read again); `unread`
-    the last failure said, so a long outage is said once; `park` holds the parking workspace's
-    reader and, once read, its name ("" when it could not be read, said once). Returns the new
+def _note_workspace(read, space, unread, say):
+    """One read of the focused workspace for `keep_parked`. `read` is the hook's query; `space` the
+    last name read, None before the first, "" once the first read found nothing to watch (never
+    read again); `unread` the last failure said, so a long outage is said once. Returns the new
     (space, unread)."""
     try:
-        name, absent = workspace()
+        name, parking, absent = read()
     except FocusError as e:
-        name, absent, why = None, None, str(e)
+        name, parking, absent, why = None, None, None, str(e)
     else:
-        why = f"AeroSpace stopped answering: {absent}" if absent and space is not None else None
+        why = (f"the window manager stopped answering: {absent}"
+               if absent and space is not None else None)
     if absent and space is None:
-        say(f"{_stamp()} AeroSpace's focused workspace not watched: {absent}", flush=True)
+        say(f"{_stamp()} the focused workspace not watched: {absent}", flush=True)
         return "", None
     if why:
         if why != unread:
             say(f"{_stamp()} WORKSPACE UNREADABLE: {why}", flush=True)
         return space, why
-    if park["name"] is None:
-        try:
-            park["name"], missing = park["read"]()
-        except FocusError as e:
-            park["name"], missing = "", str(e)
-        if missing:
-            park["name"] = ""
-            say(f"{_stamp()} PARKING WORKSPACE UNREADABLE: {missing}; a move to it cannot be told "
-                "from any other", flush=True)
     if space is not None and name != space:
-        if park["name"] and name == park["name"]:
-            say(f"{_stamp()} SCREEN MOVED TO THE PARKING WORKSPACE: AeroSpace's focused workspace "
+        if name == parking:
+            say(f"{_stamp()} SCREEN MOVED TO THE PARKING WORKSPACE: the focused workspace "
                 f"went {space} -> {name}", flush=True)
         else:
             say(f"{_stamp()} workspace changed {space} -> {name}, not to the parking workspace "
-                f"{park['name'] or '(unread)'}", flush=True)
+                f"{parking}", flush=True)
     return name, None
 
 
@@ -1051,13 +1005,7 @@ def main(argv):
     serves.add_argument("--job", help="serve while any app recorded for this lane runs")
     serves.add_argument("--pid", type=int, help="serve while this one app runs")
     k.add_argument("--root", help="the scratch root the lane's records live under")
-    sub.add_parser("parking-workspace", help="print the workspace AeroSpace parks test windows "
-                                             f"on; exit {NO_AEROSPACE_EXIT} when none runs")
     args = ap.parse_args(argv)
-    if args.cmd == "parking-workspace":
-        name, absent = parking_workspace()
-        print(name or absent)
-        return NO_AEROSPACE_EXIT if absent else 0
     if args.cmd == "keep-parked":
         if args.job:
             lanetest.check_job(args.job)

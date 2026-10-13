@@ -14,6 +14,9 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import focus  # noqa: E402
 
+# The machine's own window hook is never reached from here: every case declares its stand-in.
+os.environ.pop(focus.PARK_HOOK_VAR, None)
+
 checks = []
 
 
@@ -77,22 +80,19 @@ class FakeFront:
             if asn != self.current[0]:
                 return (1, "", f"asked for {asn}, front was {self.current[0]}")
             return (0, self.current[1], "")
-        return no_aerospace(argv)
+        return unexpected(argv)
 
 
-def no_aerospace(argv):
-    """A host with no AeroSpace: the CLI is not installed and LaunchServices lists no such app."""
-    if argv[:1] == ["aerospace"]:
-        return (127, "", "[Errno 2] No such file or directory: 'aerospace'")
-    if argv == ["lsappinfo", "find", f"bundleid={focus.AEROSPACE_ID}"]:
-        return (0, "\n", "")
+def unexpected(argv):
+    """Any command a fake was not built for: a failure the test sees."""
     return (1, "", f"unexpected argv {argv}")
 
 
 def run_watch(sequence, bundles=(), pids=(), gone=()):
+    """A front-app watch with no window hook declared, so the workspace is not watched."""
     fake = FakeFront(sequence)
     w = focus.Watch(bundles, pids, runner=fake, clock=iter(range(1000)).__next__,
-                    alive=lambda pid: pid not in gone)
+                    alive=lambda pid: pid not in gone, environ={})
     for _ in sequence:
         w.poll()
     return w.verdict(), fake
@@ -201,7 +201,7 @@ check("watch FIRES: the simulator viewer (Device Hub) taking the front", focus.f
 
 fake = FakeFront([GHOSTTY, GHOSTTY, LANE])
 w = focus.Watch(["app.hylla.test.nofocus"], runner=fake, interval=0.01,
-                alive=lambda pid: True).start()
+                alive=lambda pid: True, environ={}).start()
 import time  # noqa: E402
 deadline = time.monotonic() + 5
 while len([c for c in fake.calls if c == ["lsappinfo", "front"]]) < 4 and time.monotonic() < deadline:
@@ -209,240 +209,6 @@ while len([c for c in fake.calls if c == ["lsappinfo", "front"]]) < 4 and time.m
 v = w.stop()
 check("watch: the polling thread sees a change made while the caller sleeps", focus.failed(v),
       str(v))
-
-# ---------------------------------------------------------------- AeroSpace's focused workspace
-
-# Measured on this host: `aerospace list-workspaces --focused` prints the name and a newline, and
-# `lsappinfo find bundleid=bobko.aerospace` prints the running app's named ASN, or an empty line.
-AERO_ASN = 'ASN:0x0-0x5e05e-"AeroSpace":\n'
-
-
-class FakeAero:
-    """`aerospace list-workspaces --focused` reporting `spaces` one per call, then the last; an
-    entry None is a failed read. `running` is what LaunchServices says about AeroSpace."""
-
-    def __init__(self, spaces, running=True, cli=True, config="/home/.aerospace.toml"):
-        self.spaces, self.running, self.cli, self.calls = list(spaces), running, cli, []
-        self.config = config
-
-    def __call__(self, argv):
-        self.calls.append(list(argv))
-        if argv == ["aerospace", "config", "--config-path"]:
-            if not self.cli:
-                return (127, "", "[Errno 2] No such file or directory: 'aerospace'")
-            if not self.running or self.config is None:
-                return (1, "", "Can't connect to AeroSpace server. Is AeroSpace.app running?")
-            return (0, self.config + "\n", "")
-        if argv == ["aerospace", "list-workspaces", "--focused"]:
-            if not self.cli:
-                return (127, "", "[Errno 2] No such file or directory: 'aerospace'")
-            item = self.spaces.pop(0) if len(self.spaces) > 1 else self.spaces[0]
-            if item is None:
-                return (1, "", "Can't connect to AeroSpace server. Is AeroSpace.app running?")
-            return (0, item, "")
-        if argv == ["lsappinfo", "find", f"bundleid={focus.AEROSPACE_ID}"]:
-            if self.running is None:
-                return (1, "", "lsappinfo: kLSServerCommunicationErr")
-            return (0, AERO_ASN if self.running else "\n", "")
-        return (1, "", f"unexpected argv {argv}")
-
-
-got, err = attempt(lambda: focus.focused_workspace(FakeAero(["S\n"])))
-check("workspace: reads the measured `list-workspaces --focused` output", got == ("S", None),
-      f"{got} {err}")
-for name, fake in (("no CLI installed", FakeAero(["S\n"], running=False, cli=False)),
-                   ("the CLI cannot reach a server", FakeAero([None], running=False))):
-    got, err = attempt(lambda: focus.focused_workspace(fake))
-    check(f"workspace: {name} and LaunchServices lists no AeroSpace is 'not watched', loudly",
-          err is None and got[0] is None and "not running" in got[1], f"{got} {err}")
-for name, fake in (("AeroSpace runs but its CLI fails", FakeAero([None])),
-                   ("AeroSpace runs but the CLI is missing", FakeAero(["S\n"], cli=False)),
-                   ("two names where one was asked for", FakeAero(["S\nD\n"])),
-                   ("no name at all", FakeAero(["\n"])),
-                   ("whether AeroSpace runs cannot be read", FakeAero([None], running=None))):
-    got, err = attempt(lambda: focus.focused_workspace(fake))
-    check(f"workspace: {name} raises, never reads as absent", isinstance(err, focus.FocusError),
-          f"{got} {err}")
-
-
-# This host's AeroSpace config, the part that parks test windows, byte for byte, with a rule for
-# another app and commented-out rules beside it.
-HOST_CONFIG = """
-[mode.main.binding]
-    alt-1 = 'workspace 1'
-
-    # [[on-window-detected]]
-    #     if.app-id = 'Ghostty'
-    #     run       = ['move-node-to-workspace D']
-
-[[on-window-detected]]
-    if.app-id = 'com.tinyspeck.slackmacgap'
-    run = 'move-node-to-workspace S'
-
-# Hylla test-lane apps ("Hylla Test <lane>"), and every window they open (Settings
-# included), go to workspace D, so a window an agent's test opens never lands where
-# you are typing. Your own Hylla and Hylla Dev are not matched.
-[[on-window-detected]]
-    if.app-name-regex-substring = '^Hylla Test '
-    run = ['move-node-to-workspace D']
-
-# The Tauri test suites start the app under the bundle name "hylla-app"
-# (app.hylla.test.bg-<port>), which the rule above does not match.
-[[on-window-detected]]
-    if.app-name-regex-substring = '^hylla-app$'
-    run = ['move-node-to-workspace D']
-"""
-
-
-def parking(config_text, **fake):
-    """parking_workspace over a FakeAero whose config file holds `config_text`."""
-    aero, read = FakeAero([None] if fake.get("running") is False else ["S\n"], **fake), []
-
-    def reader(path):
-        read.append(path)
-        if config_text is None:
-            raise OSError(f"[Errno 2] No such file or directory: '{path}'")
-        return config_text
-    got, err = attempt(lambda: focus.parking_workspace(aero, read=reader))
-    return got, err, read
-
-
-got, err, read = parking(HOST_CONFIG)
-check("parking: this host's config parks test windows on D, read from the path AeroSpace names",
-      got == ("D", None) and read == ["/home/.aerospace.toml"], f"{got} {err} {read}")
-got, err, _ = parking(HOST_CONFIG.replace("'^hylla-app$'\n    run = ['move-node-to-workspace D']",
-                                          "'^hylla-app$'\n    run = 'move-node-to-workspace T'"))
-check("parking FIRES: two workspaces for test windows is an error, never a guess",
-      isinstance(err, focus.FocusError) and "'D', 'T'" in str(err), f"{got} {err}")
-got, err, _ = parking(HOST_CONFIG.replace("^Hylla Test ", "^Other ").replace("^hylla-app$", "x^"))
-check("parking FIRES: a config that parks no test window is an error",
-      isinstance(err, focus.FocusError) and "no workspace" in str(err), f"{got} {err}")
-got, err, _ = parking(None)
-check("parking FIRES: a config AeroSpace names that cannot be read is an error",
-      isinstance(err, focus.FocusError) and "could not be read" in str(err), f"{got} {err}")
-got, err, _ = parking("[[on-window-detected]\n")
-check("parking FIRES: a config that is not TOML is an error",
-      isinstance(err, focus.FocusError), f"{got} {err}")
-got, err, read = parking(HOST_CONFIG, running=False)
-check("parking: no AeroSpace running is 'nothing parked', said, and no config is read",
-      err is None and got[0] is None and "not running" in got[1] and not read, f"{got} {err}")
-got, err, _ = parking(HOST_CONFIG, config=None)
-check("parking FIRES: AeroSpace runs but will not name its config: an error",
-      isinstance(err, focus.FocusError) and "config-path" in str(err), f"{got} {err}")
-got, err, _ = parking("[[on-window-detected]]\nif.app-name-regex-substring = '(^Hylla'\n"
-                      "run = 'move-node-to-workspace D'\n")
-check("parking FIRES: a rule whose pattern is no regex is an error, not a skip",
-      isinstance(err, focus.FocusError) and "(^Hylla" in str(err), f"{got} {err}")
-
-
-def run_spaces(spaces, front=(GHOSTTY,), absent=None, parked=("D", None)):
-    """A watch over a steady front app and `spaces`, one per poll: a name, a FocusError to raise,
-    or "-" for no AeroSpace. `parked` is what the parking workspace reads as, or an exception."""
-    seq = list(spaces)
-
-    def workspace():
-        item = seq.pop(0) if len(seq) > 1 else seq[0]
-        if isinstance(item, Exception):
-            raise item
-        return (None, absent or "AeroSpace (bobko.aerospace) is not running") if item == "-" \
-            else (item, None)
-
-    def parking_reader():
-        if isinstance(parked, Exception):
-            raise parked
-        return parked
-    w = focus.Watch(["app.hylla.test.nofocus"], runner=FakeFront(list(front)),
-                    clock=iter(range(1000)).__next__, alive=lambda pid: True,
-                    workspace=workspace, parking=parking_reader)
-    for _ in spaces:
-        w.poll()
-    return w.verdict()
-
-
-v = run_spaces(["S", "S", "D", "D"])
-check("watch FIRES: the screen moved to the parking workspace while the front app stayed his own",
-      focus.failed(v) and v["moved"] == [(3, "S", "D")] and not v["took"], str(v))
-check("watch: the move is named with its time and both workspaces, and says to stop",
-      "SCREEN MOVED TO THE PARKING WORKSPACE at +3s" in focus.describe(v)
-      and "S -> D" in focus.describe(v) and not focus.describe(v).startswith("ok"),
-      focus.describe(v))
-v = run_spaces(["S", "D", "S"])
-check("watch FIRES: a move to the parking workspace and back fails once, for the move there",
-      focus.failed(v) and [m[1:] for m in v["moved"]] == [("S", "D")]
-      and any("D -> S" in n and "not counted" in n for n in v["notes"]), str(v))
-v = run_spaces(["S", "T", "A", "S"])
-check("watch HOLDS: the developer's own switches between other workspaces are noted, not failed",
-      not focus.failed(v) and not v["moved"]
-      and sum("not to the parking workspace D" in n for n in v["notes"]) == 3, str(v))
-check("watch: the ok line names the parking workspace and the path the screen took",
-      focus.describe(v).startswith("ok") and "parking workspace D: S -> T -> A -> S"
-      in focus.describe(v), focus.describe(v))
-v = run_spaces(["D", "D"])
-check("watch HOLDS: a watch that begins on the parking workspace has made no move",
-      not focus.failed(v), str(v))
-v = run_spaces(["S", "S", "S"])
-check("watch HOLDS: the focused workspace never changing is a pass, and the ok line says where",
-      not focus.failed(v) and "parking workspace D: S" in focus.describe(v), focus.describe(v))
-v = run_spaces(["S", "D"], parked=focus.FocusError("no single workspace"))
-check("watch FIRES: a parking workspace that cannot be read is an error, never a pass",
-      focus.failed(v) and any("parking workspace" in e and "no single" in e
-                              for _, e in v["errors"]), str(v))
-v = run_spaces(["S", "S"], parked=(None, "AeroSpace (bobko.aerospace) is not running"))
-check("watch FIRES: AeroSpace answering the workspace but not the parking read is an error",
-      focus.failed(v) and any("parking workspace" in e for _, e in v["errors"]), str(v))
-v = run_spaces(["-", "-"])
-check("watch: no AeroSpace on this host is a pass that SAYS the workspace was not watched",
-      not focus.failed(v) and any("NOT WATCHED" in n and "not running" in n for n in v["notes"])
-      and "NOT WATCHED" in focus.describe(v), focus.describe(v))
-v = run_spaces(["S", "-"])
-check("watch FIRES: AeroSpace gone mid-watch is an error, not a quiet stop", focus.failed(v)
-      and v["errors"] and "mid-watch" in v["errors"][0][1], str(v))
-v = run_spaces(["S", focus.FocusError("cannot read"), "S"])
-check("watch FIRES: a workspace read that failed is an error", focus.failed(v)
-      and any("cannot read" in e for _, e in v["errors"]), str(v))
-v, _ = run_watch([GHOSTTY, GHOSTTY], bundles=["app.hylla.test.nofocus"])
-check("watch: the default workspace reader asks the runner it was given, never the real host",
-      not focus.failed(v) and any("NOT WATCHED" in n for n in v["notes"]), str(v))
-front_fake, aero_fake = FakeFront([GHOSTTY]), FakeAero(["S\n", "S\n", "D\n"])
-w = focus.Watch(["app.hylla.test.nofocus"], clock=iter(range(1000)).__next__,
-                runner=lambda argv: (aero_fake if argv[0] == "aerospace" or argv[:2] == [
-                    "lsappinfo", "find"] else front_fake)(argv), alive=lambda pid: True,
-                parking=lambda: ("D", None))
-for _ in range(3):
-    w.poll()
-v = w.verdict()
-check("watch FIRES: a Watch built with no workspace reader reads AeroSpace through its runner",
-      focus.failed(v) and v["moved"] == [(3, "S", "D")], str(v))
-w = focus.Watch(["app.hylla.test.nofocus"], clock=iter(range(1000)).__next__,
-                runner=lambda argv: (aero_fake if argv[0] == "aerospace" or argv[:2] == [
-                    "lsappinfo", "find"] else front_fake)(argv), alive=lambda pid: True)
-w.poll()
-check("watch: a Watch built with no parking reader asks AeroSpace through its runner for its config",
-      ["aerospace", "config", "--config-path"] in aero_fake.calls, str(aero_fake.calls))
-
-
-def keep_with_spaces(spaces, parked=("D", None)):
-    """keep_parked over a quiet lane, reading `spaces` one per sweep, the parking workspace as
-    `parked` (or raising it)."""
-    hook = Hook(DEV_WINDOWS)
-    seq, said, clock = list(spaces), [], [0.0]
-
-    def workspace():
-        item = seq.pop(0) if len(seq) > 1 else seq[0]
-        if isinstance(item, Exception):
-            raise item
-        return (None, "AeroSpace (bobko.aerospace) is not running") if item == "-" \
-            else (item, None)
-
-    def parking_reader():
-        if isinstance(parked, Exception):
-            raise parked
-        return parked
-    got, err = attempt(lambda: focus.keep_parked(
-        lambda: clock[0] < len(spaces) * focus.PARK_POLL_S, hook.path, FakeApps(hook),
-        lambda m, **kw: said.append(m), sleep=lambda s: clock.__setitem__(0, clock[0] + s),
-        clock=lambda: clock[0], alive_s=0.0, workspace=workspace, parking=parking_reader))
-    return got, err, said
 
 # ---------------------------------------------------------------- parking through the declared hook
 
@@ -457,11 +223,40 @@ PARKED = "P"
 # The machine's window manager sits behind the hook, outside this repository, so the hook is the
 # true boundary and the stand-in is a real executable behind it: it keeps each pid's windows in
 # state.json, parks each on PARKED, says each move, and logs every call it is given.
+#
+# Its query form answers from state["spaces"], one entry per query, then the last: a workspace
+# name ("S", or "S@Q" for a parking workspace other than state["parking"]), "-" for no window
+# manager, "!" for a failure, "raw:<text>" for an answer printed as it is. No "spaces": no window
+# manager. state["old"] answers the query as a hook that predates it does, with that exit and
+# nothing printed. Queries are logged apart from park calls, to queries.log.
 HOOK_SRC = '''import json, os, sys, time
 d = os.path.dirname(os.path.abspath(__file__))
 path = os.path.join(d, "state.json")
 with open(path) as fh:
     state = json.load(fh)
+if sys.argv[1:] == ["workspace"]:
+    with open(os.path.join(d, "queries.log"), "a") as fh:
+        fh.write("workspace\\n")
+    time.sleep(state.get("sleep", 0))
+    if "old" in state:
+        sys.exit(state["old"])
+    spaces = state.get("spaces") or ["-"]
+    item = spaces.pop(0) if len(spaces) > 1 else spaces[0]
+    with open(path, "w") as fh:
+        json.dump(state, fh)
+    if item == "-":
+        print("no window manager runs here")
+        sys.exit(69)
+    if item == "!":
+        print("cannot reach the window manager", file=sys.stderr)
+        sys.exit(1)
+    if item.startswith("raw:"):
+        sys.stdout.write(item[4:])
+        sys.exit(0)
+    name, _, parking = item.partition("@")
+    print(f"focused {name}")
+    print(f"parking {parking or state.get('parking', 'P')}")
+    sys.exit(0)
 with open(os.path.join(d, "calls.log"), "a") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\\n")
 state["calls"] = state.get("calls", 0) + 1
@@ -514,12 +309,15 @@ class Hook:
     def env(self):
         return {focus.PARK_HOOK_VAR: self.path}
 
-    def calls(self):
-        log = os.path.join(self.dir, "calls.log")
+    def calls(self, log="calls.log"):
+        log = os.path.join(self.dir, log)
         if not os.path.exists(log):
             return []
         with open(log, encoding="utf-8") as fh:
             return [line.split() for line in fh if line.strip()]
+
+    def queries(self):
+        return len(self.calls("queries.log"))
 
     def ws(self, pid, window):
         return {w: ws for w, ws in self._load()["windows"].get(str(pid), [])}.get(window)
@@ -633,6 +431,125 @@ code, lines, why = focus.call_hook(hook.path, LANE_PID, LANE_ID, timeout=0.5)
 check("park FIRES: a hook that runs past its timeout is a failure, and the wait is bounded",
       why is not None and "ran past" in why and time.monotonic() - started < 4, f"{code} {why}")
 
+# ---------------------------------------------------------------- the screen, through the hook's query
+
+for out, want in (("focused S\nparking P\n", ("S", "P", None)),
+                  ("parking P\nfocused S\n", ("S", "P", None)),
+                  ("focused 1 Main\nparking P\n", ("1 Main", "P", None))):
+    got, err = attempt(lambda: focus.read_query("/h", 0, out, ""))
+    check(f"query: reads {out!r}", got == want, f"{got} {err}")
+got, err = attempt(lambda: focus.read_query("/h", focus.HOOK_NO_MANAGER, "none here\n", ""))
+check("query: the hook's no-window-manager exit is 'nothing to watch', with its words",
+      err is None and got[:2] == (None, None) and "none here" in got[2], f"{got} {err}")
+for code, out, why in ((0, "", "a hook that predates the query, on a host with no manager"),
+                       (focus.HOOK_NO_WINDOW, "", "a hook that predates the query"),
+                       (1, "focused S\nparking P\n", "a failing exit"),
+                       (0, "focused S\n", "no parking line"),
+                       (0, "focused S\nfocused T\n", "a key twice"),
+                       (0, "focused S\nparking P\nparking Q\n", "an extra line"),
+                       (0, "S\nP\n", "lines without keys")):
+    got, err = attempt(lambda: focus.read_query("/h", code, out, "boom"))
+    check(f"query FIRES: {why} raises, never reads as 'no window manager'",
+          isinstance(err, focus.FocusError) and "/h workspace" in str(err), f"{got} {err}")
+_, err = attempt(lambda: focus.read_query("/h", 0, "", ""))
+check("query: the error for a hook that predates the query says so",
+      err is not None and "predates" in str(err), repr(err))
+
+hook = Hook(spaces=["S"], sleep=5)
+started = time.monotonic()
+_, err = attempt(lambda: focus.query_hook(hook.path, timeout=0.5))
+check("query FIRES: a query that runs past its timeout is a failure, and the wait is bounded",
+      isinstance(err, focus.FocusError) and "ran past" in str(err)
+      and time.monotonic() - started < 4, repr(err))
+
+got, err = attempt(lambda: focus.workspaces({}))
+check("query: no hook declared is 'nothing to watch', naming the variable",
+      err is None and got[:2] == (None, None) and focus.PARK_HOOK_VAR in got[2], f"{got} {err}")
+_, err = attempt(lambda: focus.workspaces({focus.PARK_HOOK_VAR: noexec.path}))
+check("query FIRES: a declared hook that cannot run raises, never 'nothing to watch'",
+      isinstance(err, focus.FocusError) and focus.PARK_HOOK_VAR in str(err), repr(err))
+
+
+def run_spaces(spaces, front=(GHOSTTY,), **state):
+    """A watch over a steady front app, its workspace read through a stand-in hook answering
+    `spaces`, one per poll (HOOK_SRC says what each entry means)."""
+    hook = Hook(spaces=list(spaces), **state)
+    w = focus.Watch(["app.hylla.test.nofocus"], runner=FakeFront(list(front)),
+                    clock=iter(range(1000)).__next__, alive=lambda pid: True, environ=hook.env())
+    for _ in spaces:
+        w.poll()
+    return w.verdict()
+
+
+v = run_spaces(["S", "S", "P", "P"])
+check("watch FIRES: the screen moved to the parking workspace while the front app stayed his own",
+      focus.failed(v) and v["moved"] == [(3, "S", "P")] and not v["took"], str(v))
+check("watch: the move is named with its time and both workspaces, and says to stop",
+      "SCREEN MOVED TO THE PARKING WORKSPACE at +3s" in focus.describe(v)
+      and "S -> P" in focus.describe(v) and not focus.describe(v).startswith("ok"),
+      focus.describe(v))
+v = run_spaces(["S", "P", "S"])
+check("watch FIRES: a move to the parking workspace and back fails once, for the move there",
+      focus.failed(v) and [m[1:] for m in v["moved"]] == [("S", "P")]
+      and any("P -> S" in n and "not counted" in n for n in v["notes"]), str(v))
+v = run_spaces(["S", "T", "A", "S"])
+check("watch HOLDS: the developer's own switches between other workspaces are noted, not failed",
+      not focus.failed(v) and not v["moved"]
+      and sum("not to the parking workspace P" in n for n in v["notes"]) == 3, str(v))
+check("watch: the ok line names the parking workspace and the path the screen took",
+      focus.describe(v).startswith("ok") and "parking workspace P: S -> T -> A -> S"
+      in focus.describe(v), focus.describe(v))
+v = run_spaces(["P", "P"])
+check("watch HOLDS: a watch that begins on the parking workspace has made no move",
+      not focus.failed(v), str(v))
+v = run_spaces(["S", "S", "S"])
+check("watch HOLDS: the focused workspace never changing is a pass, and the ok line says where",
+      not focus.failed(v) and "parking workspace P: S" in focus.describe(v), focus.describe(v))
+v = run_spaces(["S", "raw:focused P\n"])
+check("watch FIRES: an answer with no parking workspace is an error, never a pass",
+      focus.failed(v) and any("parking <name>" in e for _, e in v["errors"]), str(v))
+v = run_spaces(["S", "S@Q", "Q@Q"])
+check("watch FIRES: a parking workspace that changes mid-watch is an error",
+      focus.failed(v) and any("changed mid-watch" in e for _, e in v["errors"]), str(v))
+v = run_spaces(["-", "-"])
+check("watch: no window manager on this host is a pass that SAYS the workspace was not watched",
+      not focus.failed(v) and any("NOT WATCHED" in n and "no window manager" in n
+                                  for n in v["notes"])
+      and "NOT WATCHED" in focus.describe(v), focus.describe(v))
+v = run_spaces(["S", "-"])
+check("watch FIRES: the window manager gone mid-watch is an error, not a quiet stop",
+      focus.failed(v) and v["errors"] and "mid-watch" in v["errors"][0][1], str(v))
+v = run_spaces(["S", "!", "S"])
+check("watch FIRES: a workspace read that failed is an error, with the hook's words",
+      focus.failed(v) and any("cannot reach the window manager" in e for _, e in v["errors"]),
+      str(v))
+for old in (0, focus.HOOK_NO_WINDOW):
+    v = run_spaces(["S", "S"], old=old)
+    check(f"watch FIRES: a hook that predates the query (exit {old}) is an error, never "
+          "'not watched'", focus.failed(v) and not any("NOT WATCHED" in n for n in v["notes"])
+          and any("predates" in e for _, e in v["errors"]), str(v))
+v, _ = run_watch([GHOSTTY, GHOSTTY], bundles=["app.hylla.test.nofocus"])
+check("watch: no hook declared is a pass that SAYS the workspace was not watched, and why",
+      not focus.failed(v) and any("NOT WATCHED" in n and focus.PARK_HOOK_VAR in n
+                                  for n in v["notes"]), str(v))
+hook = Hook(spaces=["S", "S", "P"])
+saved_hook = os.environ.get(focus.PARK_HOOK_VAR)
+os.environ[focus.PARK_HOOK_VAR] = hook.path
+try:
+    w = focus.Watch(["app.hylla.test.nofocus"], runner=FakeFront([GHOSTTY]),
+                    clock=iter(range(1000)).__next__, alive=lambda pid: True)
+    for _ in range(3):
+        w.poll()
+finally:
+    if saved_hook is None:
+        os.environ.pop(focus.PARK_HOOK_VAR)
+    else:
+        os.environ[focus.PARK_HOOK_VAR] = saved_hook
+v = w.verdict()
+check("watch FIRES: a Watch given no environ asks the hook this process declares",
+      focus.failed(v) and v["moved"] == [(3, "S", "P")] and hook.queries() == 3,
+      f"{v} queries={hook.queries()}")
+
 # ---------------------------------------------------------------- keeping later windows parked
 
 def app_record(n, bundle, pid):
@@ -673,7 +590,7 @@ class FakeApps:
     def __call__(self, argv):
         self.calls.append(list(argv))
         if argv != ["lsappinfo", "list"]:
-            return no_aerospace(argv)
+            return unexpected(argv)
         self.lists += 1
         self.apps.update(self.opens.get(self.lists, {}))
         for pid, window in self.windows_at.get(self.lists, []):
@@ -773,29 +690,47 @@ check("keep: ends when what it serves ends, asking about that at most once a sec
       err is None and got == 0 and 3 <= asked <= 5 and fake.lists == 12,
       f"{got} {err} asked={asked} lists={fake.lists}")
 
-got, err, said = keep_with_spaces(["S", "S", "D", "D"])
+
+
+def keep_with_spaces(spaces, **state):
+    """keep_parked over a quiet lane, its hook's query answering `spaces`, one per sweep."""
+    hook = Hook(DEV_WINDOWS, spaces=list(spaces), **state)
+    said, clock = [], [0.0]
+    got, err = attempt(lambda: focus.keep_parked(
+        lambda: clock[0] < len(spaces) * focus.PARK_POLL_S, hook.path, FakeApps(hook),
+        lambda m, **kw: said.append(m), sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+        clock=lambda: clock[0], alive_s=0.0))
+    return got, err, said, hook
+
+
+got, err, said, _ = keep_with_spaces(["S", "S", "P", "P"])
 moved = [s for s in said if "SCREEN MOVED TO THE PARKING WORKSPACE" in s]
 check("keep FIRES: a move to the parking workspace is said loudly, once, with both names",
-      err is None and len(moved) == 1 and "S -> D" in moved[0], f"{err} {said}")
-got, err, said = keep_with_spaces(["S", "T", "S"])
+      err is None and len(moved) == 1 and "S -> P" in moved[0], f"{err} {said}")
+got, err, said, _ = keep_with_spaces(["S", "T", "S"])
 check("keep: the developer's own switches are said quietly, never as a move to the parking one",
       err is None and not any("SCREEN MOVED" in s for s in said)
-      and sum("not to the parking workspace D" in s for s in said) == 2, str(said))
-got, err, said = keep_with_spaces(["S", "D", "D"], parked=focus.FocusError("no single"))
-check("keep FIRES: a parking workspace that cannot be read is said loudly once, and the watch goes on",
-      err is None and sum("PARKING WORKSPACE UNREADABLE" in s for s in said) == 1
+      and sum("not to the parking workspace P" in s for s in said) == 2, str(said))
+got, err, said, _ = keep_with_spaces(["S", "raw:focused P\n", "raw:focused P\n", "S"])
+check("keep FIRES: an answer with no parking workspace is said loudly once, and the watch goes on",
+      err is None and sum("WORKSPACE UNREADABLE" in s and "parking <name>" in s
+                          for s in said) == 1
       and not any("SCREEN MOVED" in s for s in said), str(said))
-got, err, said = keep_with_spaces(["S", "S", "S"])
+got, err, said, _ = keep_with_spaces(["S", "S", "S"])
 check("keep HOLDS: a workspace that never changes says nothing about it",
       err is None and not any("SCREEN MOVED" in s or "WORKSPACE" in s for s in said), str(said))
-got, err, said = keep_with_spaces(["-", "-", "-"])
-check("keep: no AeroSpace is said once, and never read again",
-      err is None and sum("not watched" in s for s in said) == 1, str(said))
-boom = focus.FocusError("AeroSpace runs, but its focused workspace could not be read")
-got, err, said = keep_with_spaces(["S", boom, boom, boom, "S"])
+got, err, said, hook = keep_with_spaces(["-", "-", "-"])
+check("keep: no window manager is said once, and never asked again",
+      err is None and sum("not watched" in s for s in said) == 1 and hook.queries() == 1,
+      f"{said} queries={hook.queries()}")
+got, err, said, _ = keep_with_spaces(["S", "!", "!", "!", "S"])
 check("keep FIRES: an unreadable workspace is said loudly, once per outage, and the watch goes on",
       err is None and sum("WORKSPACE UNREADABLE" in s for s in said) == 1
       and not any("SCREEN MOVED" in s for s in said), str(said))
+got, err, said, _ = keep_with_spaces(["S", "S"], old=focus.HOOK_NO_WINDOW)
+check("keep FIRES: a hook that predates the query is said loudly, never as 'not watched'",
+      err is None and any("WORKSPACE UNREADABLE" in s and "predates" in s for s in said)
+      and not any("not watched" in s for s in said), str(said))
 
 
 # A first window later than the park's wait: the park fails loudly while the app still runs, and

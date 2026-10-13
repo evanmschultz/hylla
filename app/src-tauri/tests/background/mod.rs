@@ -696,147 +696,133 @@ pub fn front_bundle() -> Option<String> {
     info_field(&String::from_utf8_lossy(&out.stdout), "bundleID=")
 }
 
-/// AeroSpace's focused workspace, where AeroSpace runs. A test app must never
-/// change it: AeroSpace moved the developer's screen to the workspace test
-/// windows are parked on while the front app stayed his own, so the front app
-/// alone cannot show it.
+/// What the machine's declared window hook says of the screen. A test app must
+/// never move the developer's screen to the parking workspace: a window manager
+/// did so while the front app stayed his own, so the front app alone cannot
+/// show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Workspace {
-    /// The focused workspace's name.
-    Focused(String),
-    /// No AeroSpace runs here, so there is no workspace to watch; why.
+    /// The workspace the screen shows, and the one test windows are parked on.
+    Focused {
+        /// The focused workspace's name.
+        name: String,
+        /// The parking workspace's name.
+        parking: String,
+    },
+    /// Nothing to watch here, no hook declared or no window manager running;
+    /// why.
     Absent(String),
 }
 
-/// AeroSpace's own bundle id, as LaunchServices lists the running app.
-pub const AEROSPACE_ID: &str = "bobko.aerospace";
+/// The variable naming the machine's window hook (`focus.py` holds its
+/// contract). The hook sits outside this repository: only the machine knows
+/// its window manager.
+pub const PARK_HOOK_VAR: &str = "PARK_TEST_WINDOW_HOOK";
 
-/// Reads `aerospace list-workspaces --focused`: `cli` is its (success,
-/// stdout, stderr), or why it could not run. Whether AeroSpace runs is asked
-/// of LaunchServices through `running` only when the CLI gave no name, and its
-/// answer decides absent against unreadable, never the CLI's error text. An
-/// AeroSpace that runs and cannot be read is an error: a watch that cannot see
-/// is not one that passed.
+/// The hook's query form: `<hook> workspace`.
+pub const HOOK_QUERY: &str = "workspace";
+
+/// The hook's exit when no window manager runs here.
+pub const HOOK_NO_MANAGER: i32 = 69;
+
+/// A query past this is a failure: a watch must never hang on its hook.
+pub const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One answer to `<hook> workspace`: exit 0 with one `focused <name>` and one
+/// `parking <name>` line, or [`HOOK_NO_MANAGER`].
 ///
 /// # Errors
-/// AeroSpace runs but gave no single name, or whether it runs is unknown.
-pub fn read_workspace(
-    cli: Result<(bool, String, String), String>,
-    running: impl FnOnce() -> Result<bool, String>,
-) -> Result<Workspace, String> {
-    let said = match &cli {
-        Ok((ok, out, err)) => {
-            let names: Vec<&str> = out
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .collect();
-            match (ok, names.as_slice()) {
-                (true, [name]) => return Ok(Workspace::Focused((*name).to_owned())),
-                (true, _) => format!(
-                    "{} lines where one workspace name was expected: {names:?}",
-                    names.len()
-                ),
-                (false, _) => format!("{} {}", err.trim(), out.trim()).trim().to_owned(),
-            }
-        }
-        Err(why) => why.clone(),
-    };
-    match running() {
-        Ok(false) => Ok(Workspace::Absent(format!(
-            "AeroSpace ({AEROSPACE_ID}) is not running"
-        ))),
-        Ok(true) => Err(format!(
-            "AeroSpace runs, but its focused workspace could not be read: {said}"
-        )),
-        Err(why) => Err(format!(
-            "aerospace list-workspaces --focused: {said}; and whether AeroSpace runs is unknown: {why}"
-        )),
+/// Any other answer. A hook that predates the query reads the word as a pid
+/// and answers exit 0 with nothing, or 75; read as "no window manager", the
+/// watch would quietly stop watching the screen.
+pub fn read_query(code: Option<i32>, out: &str, err: &str) -> Result<Workspace, String> {
+    let said = format!("{} {}", err.trim(), out.trim()).trim().to_owned();
+    if code == Some(HOOK_NO_MANAGER) {
+        return Ok(Workspace::Absent(format!(
+            "the window hook says no window manager runs here: {said}"
+        )));
     }
-}
-
-/// [`read_workspace`] on this machine.
-///
-/// # Errors
-/// As [`read_workspace`].
-#[cfg(target_os = "macos")]
-pub fn focused_workspace() -> Result<Workspace, String> {
-    let cli = Command::new("aerospace")
-        .args(["list-workspaces", "--focused"])
-        .output()
-        .map(|out| {
-            (
-                out.status.success(),
-                String::from_utf8_lossy(&out.stdout).into_owned(),
-                String::from_utf8_lossy(&out.stderr).into_owned(),
-            )
-        })
-        .map_err(|e| format!("aerospace could not run: {e}"));
-    read_workspace(cli, || {
-        let out = Command::new("lsappinfo")
-            .args(["find", &format!("bundleid={AEROSPACE_ID}")])
-            .output()
-            .map_err(|e| format!("lsappinfo could not run: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "lsappinfo find: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).contains("ASN:"))
-    })
-}
-
-/// The workspace AeroSpace parks test windows on, as the tooling reads it
-/// (`focus.py parking-workspace`, from AeroSpace's own config): `None` when no
-/// AeroSpace runs.
-///
-/// # Errors
-/// AeroSpace runs and the workspace could not be read.
-#[cfg(target_os = "macos")]
-pub fn parking_workspace() -> Result<Option<String>, String> {
-    let tool = manifest_dir().join("../../.claude/tools/focus.py");
-    let out = Command::new("python3")
-        .arg("-B")
-        .arg(&tool)
-        .arg("parking-workspace")
-        .output()
-        .map_err(|e| format!("{} could not run: {e}", tool.display()))?;
-    read_parking(
-        out.status.code(),
-        &String::from_utf8_lossy(&out.stdout),
-        &String::from_utf8_lossy(&out.stderr),
-    )
-}
-
-/// `focus.py parking-workspace`'s exit when no AeroSpace runs.
-pub const NO_AEROSPACE_EXIT: i32 = 3;
-
-/// [`parking_workspace`] from the tool's exit code and output.
-///
-/// # Errors
-/// Any exit but 0 (one name) and [`NO_AEROSPACE_EXIT`].
-pub fn read_parking(code: Option<i32>, out: &str, err: &str) -> Result<Option<String>, String> {
     let lines: Vec<&str> = out
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
-    match (code, lines.as_slice()) {
-        (Some(0), [name]) => Ok(Some((*name).to_owned())),
-        (Some(NO_AEROSPACE_EXIT), _) => Ok(None),
+    let value = |key: &str| -> Option<String> {
+        let mut found = lines.iter().filter_map(|l| {
+            l.split_once(char::is_whitespace)
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.trim().to_owned())
+        });
+        let first = found.next();
+        found.next().map_or(first, |_| None)
+    };
+    match (code, lines.len(), value("focused"), value("parking")) {
+        (Some(0), 2, Some(name), Some(parking)) => Ok(Workspace::Focused { name, parking }),
         _ => Err(format!(
-            "focus.py parking-workspace exited {code:?}: {} {}",
-            out.trim(),
-            err.trim()
+            "`<hook> {HOOK_QUERY}` exited {code:?} without one `focused <name>` and one \
+             `parking <name>` line ({said}); a hook that predates the query answers like this: \
+             give it the query form"
         )),
     }
 }
 
-/// What a test saw of AeroSpace's focused workspace while a test app ran.
-/// Only a move TO the parking workspace is the app's doing: the developer's
-/// screen then lands where test windows live. Any other move is his own
-/// switching, kept to report and never failed.
+/// [`read_query`] over one run of the declared hook's query form, bounded by
+/// [`HOOK_TIMEOUT`]. No hook declared: [`Workspace::Absent`], said.
+///
+/// # Errors
+/// The hook could not run, ran past its bound, or gave any answer
+/// [`read_query`] refuses.
+#[cfg(target_os = "macos")]
+pub fn focused_workspace() -> Result<Workspace, String> {
+    use std::io::Read as _;
+    let Some(hook) = std::env::var_os(PARK_HOOK_VAR).filter(|v| !v.is_empty()) else {
+        return Ok(Workspace::Absent(format!(
+            "no {PARK_HOOK_VAR} declared, so no window manager is asked"
+        )));
+    };
+    let shown = Path::new(&hook).display().to_string();
+    let mut child = Command::new(&hook)
+        .arg(HOOK_QUERY)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("`{shown} {HOOK_QUERY}` could not run: {e}"))?;
+    let deadline = Instant::now() + HOOK_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                // Killed so the watch never waits on it; its exit is not read.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "`{shown} {HOOK_QUERY}` ran past {}s",
+                    HOOK_TIMEOUT.as_secs()
+                ));
+            }
+            Err(e) => return Err(format!("`{shown} {HOOK_QUERY}`: {e}")),
+        }
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_string(&mut out)
+            .map_err(|e| format!("`{shown} {HOOK_QUERY}` stdout: {e}"))?;
+    }
+    if let Some(mut pipe) = child.stderr.take() {
+        pipe.read_to_string(&mut err)
+            .map_err(|e| format!("`{shown} {HOOK_QUERY}` stderr: {e}"))?;
+    }
+    read_query(status.code(), &out, &err).map_err(|e| e.replace("<hook>", &shown))
+}
+
+/// What a test saw of the focused workspace while a test app ran. Only a move
+/// TO the parking workspace is the app's doing: the developer's screen then
+/// lands where test windows live. Any other move is his own switching, kept to
+/// report and never failed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ScreenWatch {
     /// The workspace focused as the watch began; `None` when none was read.
@@ -845,7 +831,7 @@ pub struct ScreenWatch {
     pub parking: Option<String>,
     /// Each change seen, in order: `(from, to)`.
     pub moves: Vec<(String, String)>,
-    /// Reads that failed.
+    /// Reads that failed, or named another parking workspace.
     pub unread: Vec<String>,
 }
 
@@ -860,18 +846,25 @@ impl ScreenWatch {
         }
     }
 
-    /// Takes one read of the focused workspace; `when` names it in a failure.
+    /// Takes one read of the screen; `when` names it in a failure. A parking
+    /// workspace other than the one the watch began with is a failure: a move
+    /// to it could not be judged.
     pub fn read(&mut self, read: Result<Workspace, String>, when: &str) {
         let Some(start) = &self.start else { return };
         match read {
-            Ok(Workspace::Focused(now)) => {
+            Ok(Workspace::Focused { name, parking }) => {
+                if Some(&parking) != self.parking.as_ref() {
+                    self.unread.push(format!(
+                        "{when}: the parking workspace changed from {:?} to {parking:?}",
+                        self.parking
+                    ));
+                }
                 let last = self.moves.last().map_or(start, |(_, to)| to);
-                if last != &now {
-                    self.moves.push((last.clone(), now));
+                if last != &name {
+                    self.moves.push((last.clone(), name));
                 }
             }
-            Ok(Workspace::Absent(why)) => self.unread.push(format!("{when}: {why}")),
-            Err(why) => self.unread.push(format!("{when}: {why}")),
+            Ok(Workspace::Absent(why)) | Err(why) => self.unread.push(format!("{when}: {why}")),
         }
     }
 

@@ -14,8 +14,7 @@ use std::time::{Duration, Instant};
 
 use background::{
     app_type, focused_workspace, front_bundle, front_requests, front_requests_since, info_field,
-    parking_workspace, read_parking, read_workspace, ScreenWatch, Workspace, HELD_REFUSAL,
-    NO_AEROSPACE_EXIT,
+    read_query, ScreenWatch, Workspace, HELD_REFUSAL, HOOK_NO_MANAGER,
 };
 
 /// The `type` LaunchServices records for a regular app, one with a Dock icon.
@@ -36,80 +35,61 @@ fn the_field_reader_reads_lsappinfo_and_refuses_null() {
     assert_eq!(info_field("", "type="), None);
 }
 
-/// `aerospace list-workspaces --focused` as this host prints it: the name and
-/// a newline.
-fn cli(ok: bool, out: &str, err: &str) -> Result<(bool, String, String), String> {
-    Ok((ok, out.to_owned(), err.to_owned()))
+fn seen(name: &str, parking: &str) -> Workspace {
+    Workspace::Focused {
+        name: name.to_owned(),
+        parking: parking.to_owned(),
+    }
 }
 
+/// The window hook's query form, as `focus.py` declares it: the answer is
+/// read, the no-window-manager exit is absent, and anything else, a hook that
+/// predates the query above all, is an error, never absent.
 #[test]
-fn the_workspace_reader_names_the_workspace_and_never_reads_a_failure_as_absent() {
-    let never = || -> Result<bool, String> { panic!("asked whether AeroSpace runs") };
+fn the_query_reader_names_both_workspaces_and_never_reads_a_failure_as_absent() {
     assert_eq!(
-        read_workspace(cli(true, "S\n", ""), never),
-        Ok(Workspace::Focused("S".to_owned()))
+        read_query(Some(0), "focused S\nparking D\n", ""),
+        Ok(seen("S", "D"))
     );
-    let down = "Can't connect to AeroSpace server. Is AeroSpace.app running?";
-    for (name, read) in [
-        (
-            "no CLI",
-            Err("aerospace could not run: No such file".to_owned()),
+    assert_eq!(
+        read_query(Some(0), "parking D\nfocused 1 Main\n", ""),
+        Ok(seen("1 Main", "D"))
+    );
+    assert!(
+        matches!(
+            read_query(Some(HOOK_NO_MANAGER), "no window manager here\n", ""),
+            Ok(Workspace::Absent(ref why)) if why.contains("no window manager here")
         ),
-        ("no server", cli(false, "", down)),
+        "the no-window-manager exit must read as absent, with the hook's words"
+    );
+    for (name, code, out) in [
+        ("a hook that predates the query, no manager", Some(0), ""),
+        ("a hook that predates the query", Some(75), ""),
+        ("a failing exit", Some(1), "focused S\nparking D\n"),
+        ("killed", None, "focused S\nparking D\n"),
+        ("no parking line", Some(0), "focused S\n"),
+        ("a key twice", Some(0), "focused S\nfocused T\n"),
+        (
+            "an extra line",
+            Some(0),
+            "focused S\nparking D\nparking E\n",
+        ),
+        ("lines without keys", Some(0), "S\nD\n"),
     ] {
+        let got = read_query(code, out, "boom");
         assert!(
-            matches!(read_workspace(read, || Ok(false)), Ok(Workspace::Absent(ref w)) if w.contains("not running")),
-            "{name}: no AeroSpace running must read as absent, loudly"
-        );
-    }
-    for (name, read, running) in [
-        ("runs, CLI fails", cli(false, "", down), Ok(true)),
-        (
-            "runs, CLI missing",
-            Err("no such file".to_owned()),
-            Ok(true),
-        ),
-        ("two names", cli(true, "S\nD\n", ""), Ok(true)),
-        ("no name", cli(true, "\n", ""), Ok(true)),
-        (
-            "unknown whether it runs",
-            cli(false, "", down),
-            Err("lsappinfo: err".to_owned()),
-        ),
-    ] {
-        assert!(
-            read_workspace(read, || running.clone()).is_err(),
-            "{name}: must be an error, never absent"
+            got.as_ref().is_err_and(|e| e.contains("predates")),
+            "{name}: must be an error that names an old hook, never absent: {got:?}"
         );
     }
 }
 
-#[test]
-fn the_parking_reader_reads_the_tool_and_never_reads_a_failure_as_absent() {
-    assert_eq!(read_parking(Some(0), "D\n", ""), Ok(Some("D".to_owned())));
-    assert_eq!(
-        read_parking(Some(NO_AEROSPACE_EXIT), "AeroSpace is not running\n", ""),
-        Ok(None)
-    );
-    for (code, out) in [
-        (Some(2), ""),
-        (Some(0), ""),
-        (Some(0), "D\nT\n"),
-        (None, "D\n"),
-    ] {
-        assert!(
-            read_parking(code, out, "boom").is_err(),
-            "{code:?} {out:?} must be an error"
-        );
-    }
-}
-
-/// The workspace watch the launch test runs, driven by a fake reader: it
-/// fails only a move onto the parking workspace. A watch that never reads, or
+/// The workspace watch the launch test runs, driven by fake reads: it fails
+/// only a move onto the parking workspace. A watch that never reads, or
 /// counts every move, fails here.
 #[test]
 fn the_screen_watch_fails_only_a_move_to_the_parking_workspace() {
-    let focused = |name: &str| Ok(Workspace::Focused(name.to_owned()));
+    let focused = |name: &str| Ok(seen(name, "D"));
     let mut watch = ScreenWatch::new("S", "D");
     for (i, read) in [
         focused("S"),
@@ -134,6 +114,9 @@ fn the_screen_watch_fails_only_a_move_to_the_parking_workspace() {
     blind.read(Err("cannot read".to_owned()), "mid-watch");
     blind.read(Ok(Workspace::Absent("gone".to_owned())), "after");
     assert_eq!(blind.unread.len(), 2, "{blind:?}");
+    let mut moved = ScreenWatch::new("S", "D");
+    moved.read(Ok(seen("S", "E")), "mid-watch");
+    assert_eq!(moved.unread.len(), 1, "{moved:?}");
 }
 
 /// Lines from WindowServer's log on this host, byte for byte apart from the
@@ -163,20 +146,15 @@ fn the_front_request_reader_tells_refused_from_granted() {
 #[test]
 fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
     // Before the launch: what the developer's screen showed when it began.
-    let start = focused_workspace().expect("AeroSpace's focused workspace");
+    let start = focused_workspace().expect("the window hook's answer");
     let mut screen = match &start {
         Workspace::Absent(why) => {
-            eprintln!("SKIP the workspace watch: {why}");
+            eprintln!("SKIP the workspace watch, the screen is NOT WATCHED: {why}");
             ScreenWatch::default()
         }
-        Workspace::Focused(name) => {
-            let parking = parking_workspace()
-                .expect("the parking workspace")
-                .expect("AeroSpace runs, so it parks test windows somewhere");
-            eprintln!(
-                "watching AeroSpace's focused workspace {name}; test windows park on {parking}"
-            );
-            ScreenWatch::new(name, &parking)
+        Workspace::Focused { name, parking } => {
+            eprintln!("watching the focused workspace {name}; test windows park on {parking}");
+            ScreenWatch::new(name, parking)
         }
     };
     let data = tempfile::tempdir().expect("a temp data root");
@@ -252,14 +230,14 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
     }
     assert!(
         screen.to_parking().is_empty(),
-        "AeroSpace's focused workspace moved onto the parking workspace {:?} ({:?}) while {id} \
+        "the focused workspace moved onto the parking workspace {:?} ({:?}) while {id} \
          ran: the developer's screen must never follow a test window",
         screen.parking,
         screen.to_parking()
     );
     assert!(
         screen.unread.is_empty(),
-        "AeroSpace's focused workspace could not be read: {:?}",
+        "the focused workspace could not be read: {:?}",
         screen.unread
     );
     // Held through its launch, the app reads as background-only until setup
