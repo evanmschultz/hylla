@@ -4,7 +4,7 @@
 //! slug-chain, rename alias) against a REAL [`SqliteStorage`]-backed slot
 //! registry, and [`hylla_ingest::builder::docload::DocLoadBuilder`]
 //! (`doc.Doc`->`doc.Page` spine) against a REAL `PdfiumDocLoader` +
-//! `FsBlobStore`.
+//! `FsBlobStore` wherever the native pdfium library is present.
 
 use camino::Utf8PathBuf;
 use hylla_ingest::StorageNodeLookup;
@@ -298,79 +298,20 @@ async fn builder_doc_heading_renamed_repeatedly_keeps_its_first_id() {
     }
 }
 
-/// Builds a minimal-but-valid single-page PDF (correct byte-offset `xref`
-/// table) containing `body_text` as its page content stream — the same
-/// hand-built-fixture technique `hylla_doc::loader`'s own tests use.
-fn minimal_pdf_bytes(body_text: &str) -> Vec<u8> {
-    let mut buf: Vec<u8> = Vec::new();
-    buf.extend_from_slice(b"%PDF-1.4\n");
-
-    let stream = format!("BT /F1 24 Tf 20 100 Td ({body_text}) Tj ET");
-    let objects = [
-        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
-        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
-         /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n"
-            .to_string(),
-        format!(
-            "4 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n",
-            stream.len()
-        ),
-        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string(),
-    ];
-
-    let mut offsets = Vec::with_capacity(objects.len());
-    for object in &objects {
-        offsets.push(buf.len());
-        buf.extend_from_slice(object.as_bytes());
-    }
-
-    let xref_offset = buf.len();
-    let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for offset in &offsets {
-        xref.push_str(&format!("{offset:010} 00000 n \n"));
-    }
-    buf.extend_from_slice(xref.as_bytes());
-
-    buf.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF",
-            objects.len() + 1
-        )
-        .as_bytes(),
-    );
-
-    buf
-}
-
 /// The real end-to-end acceptance proof: bind the native pdfium library,
 /// load a hand-built fixture PDF, and assert the `doc.Doc`/`doc.Page`
 /// spine, `contains` edges, and blob refs + page text all landed.
 ///
-/// `#[ignore]`d (never a silent skip counted as PASS) because it needs the
-/// native pdfium dynamic library on disk, which this workspace does not
-/// vendor — see `hylla_doc::PDFIUM_MAC_ARM64_DOWNLOAD_URL`. Run via
-/// `cargo nextest run -p hylla-ingest --run-ignored ignored-only builder_doc`
-/// with `HYLLA_PDFIUM_LIB_DIR` set to the extracted library's directory.
+/// pdfium is found through `HYLLA_PDFIUM_LIB_DIR`, else the checkout's
+/// `vendor/pdfium/lib`; without it the test prints a SKIP line, and fails
+/// instead when `HYLLA_REQUIRE_PDFIUM` is set.
 #[tokio::test]
-#[ignore = "requires the native pdfium dynamic library on disk; see \
-            hylla_doc::PDFIUM_MAC_ARM64_DOWNLOAD_URL, extract it, and set \
-            HYLLA_PDFIUM_LIB_DIR before running with --run-ignored ignored-only"]
 async fn builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_page_text() {
-    let lib_dir = std::env::var("HYLLA_PDFIUM_LIB_DIR")
-        .expect("HYLLA_PDFIUM_LIB_DIR must be set to run this ignored test");
-    let lib_dir = Utf8PathBuf::from(lib_dir);
-    let mut cascade = hylla_config::Cascade::new();
-    cascade.push(
-        hylla_config::Layer::defaults(hylla_config::PDF_GATE_DEFAULTS_TOML)
-            .expect("shipped pdf gate definition parses"),
-    );
-    let caps = hylla_doc::PdfGateCaps::from_declared(
-        &hylla_config::resolve_pdf_gate_caps(&cascade).expect("shipped caps resolve"),
-    )
-    .expect("caps fit usize");
-    let loader =
-        hylla_doc::PdfiumDocLoader::bind_at(&lib_dir, caps).expect("bind native pdfium library");
+    let Some(loader) = hylla_ingest::testing::pdfium_loader_or_skip(
+        "builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_page_text",
+    ) else {
+        return;
+    };
 
     let blob_dir = TempDir::new().expect("tempdir");
     let blob_root =
@@ -379,10 +320,14 @@ async fn builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_pa
 
     let src_dir = TempDir::new().expect("tempdir");
     let pdf_path = Utf8PathBuf::from_path_buf(src_dir.path().join("doc.pdf")).expect("utf8 path");
-    std::fs::write(&pdf_path, minimal_pdf_bytes("Hello Hylla")).expect("write fixture");
+    std::fs::write(
+        &pdf_path,
+        hylla_ingest::testing::minimal_pdf_bytes("Hello Hylla"),
+    )
+    .expect("write fixture");
 
     let artifact = ArtifactRef::new("github.com/me/doc-pdf", "main").unwrap();
-    let out = DocLoadBuilder::new(&loader)
+    let out = DocLoadBuilder::new(loader)
         .build_file(&artifact, Snapshot::new(1), &pdf_path, &blobs)
         .await
         .expect("build pdf doc load output");
