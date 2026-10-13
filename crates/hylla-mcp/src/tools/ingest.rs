@@ -312,8 +312,10 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
             .map(|s| hylla_ingest::ReadySignal {
                 method: s.method.clone(),
                 when: s.when.clone(),
-                // A declaration carries no mode, so each is read as a state.
-                mode: hylla_ingest::ReadyMode::Latest,
+                mode: match s.mode {
+                    hylla_settings::LspReadyMode::Latest => hylla_ingest::ReadyMode::Latest,
+                    hylla_settings::LspReadyMode::Once => hylla_ingest::ReadyMode::Once,
+                },
             })
             .collect(),
         ready_failures: ready_failures
@@ -322,6 +324,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
                 method: f.method.clone(),
                 when: f.when.clone(),
                 message_pointer: f.message_pointer.clone(),
+                // A failure rule declares no mode, so each is read as a state.
                 mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
@@ -2060,6 +2063,46 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    /// Each declared ready signal reaches the server ingest launches with the
+    /// mode it was declared with: gopls's shipped `once` signal read as
+    /// `latest` holds every Go answer once gopls sends any other message.
+    #[test]
+    fn a_declared_ready_mode_reaches_the_launched_server() {
+        let signal = |mode| hylla_settings::LspReadySignal {
+            method: "window/showMessage".into(),
+            when: serde_json::json!({}),
+            mode,
+        };
+        let declared = hylla_settings::LspCandidate {
+            ready_signals: vec![
+                signal(hylla_settings::LspReadyMode::Latest),
+                signal(hylla_settings::LspReadyMode::Once),
+            ],
+            ..hylla_settings::LspCandidate::new("gopls", vec![])
+        };
+        let modes: Vec<hylla_ingest::ReadyMode> = server_candidate(&declared)
+            .ready_signals
+            .iter()
+            .map(|s| s.mode)
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                hylla_ingest::ReadyMode::Latest,
+                hylla_ingest::ReadyMode::Once
+            ]
+        );
+        let go = hylla_settings::shipped_lsp_declarations()
+            .expect("shipped seed")
+            .into_iter()
+            .find(|d| d.language() == "go")
+            .expect("go ships a server");
+        assert_eq!(
+            server_candidate(&go.candidates()[0]).ready_signals[0].mode,
+            hylla_ingest::ReadyMode::Once
+        );
+    }
 
     /// A `doc.pdf_gate` settings.db row reaches the caps the MCP ingest binds
     /// its loader under; with no row, the shipped definition answers.
