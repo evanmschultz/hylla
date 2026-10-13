@@ -85,7 +85,6 @@ import {
   viewBoard,
 } from "./boardView";
 import { type Landing, orderPosition } from "./cardDrag";
-import type { MoveOutcome } from "./useCardMover";
 import { KanbanBoardView } from "./KanbanBoardView";
 import {
   type DetailCard,
@@ -106,9 +105,11 @@ import {
 } from "./seen";
 import { useBoardSearch } from "./useBoardSearch";
 import { useBoardSort } from "./useBoardSort";
+import type { MoveOutcome } from "./useCardMover";
 import { useFitsSticky } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
+import { WRITES_OFF, WritesOffNote } from "./WritesOff";
 
 /** Short, stable run-id suffix (last 6 chars) — disambiguates duplicate
  * workflow names in the run selector without dumping the full ULID. */
@@ -168,9 +169,6 @@ function cardOnBoard(root: HTMLElement, cardId: string): HTMLElement | null {
   return null;
 }
 
-/** Why the board's changes are off while the computer cannot be reached. */
-export const WRITES_OFF =
-  "Not connected to your computer. Changes need the connection, so they are off until it is back.";
 const WRITES_OFF_ID = "kanban-writes-off";
 
 /** When a saved board last matched the computer, in the reader's own words. */
@@ -1059,15 +1057,13 @@ export default function KanbanPage({
         )}
         {/* What every switched-off change on the board names as its reason. */}
         {writesOff !== null && (
-          <p
+          <WritesOffNote
             id={WRITES_OFF_ID}
+            text={writesOff}
             data-testid="kanban-writes-off"
             // A card shown says it in its own reply box's place.
             hidden={cardShown}
-            className="text-small text-muted-foreground"
-          >
-            {writesOff}
-          </p>
+          />
         )}
 
         {linkMissed && (
@@ -1239,7 +1235,7 @@ export default function KanbanPage({
             columns={board.columns}
             archivedShown={board.archived_lane_shown === true}
             archivedCount={archivedCount}
-            off={writesOff === null ? null : WRITES_OFF_ID}
+            writesOff={writesOff}
             open={columnsOpen}
             onOpenChange={setColumnsOpen}
             returnFocus={columnsReturn}

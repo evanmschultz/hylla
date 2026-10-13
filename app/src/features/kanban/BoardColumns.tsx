@@ -33,6 +33,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useId, useState } from "react";
 import { columnLabel } from "./board";
 import { refusalReason } from "./KanbanCardDetail";
+import { WritesOffNote } from "./WritesOff";
 
 /**
  * The id a new column is stored by, made from the words the person typed:
@@ -201,7 +202,7 @@ export function BoardColumns({
   columns,
   archivedShown,
   archivedCount,
-  off = null,
+  writesOff = null,
   open,
   onOpenChange,
   returnFocus,
@@ -212,11 +213,11 @@ export function BoardColumns({
   archivedShown: boolean;
   archivedCount: number;
   /**
-   * The id of what says why changes are off, while they are. Every change
-   * here is saved on the desktop, so with no way to reach it each control is
-   * off and points there, instead of failing only once pressed.
+   * Why changes are off, while they are. Every change here is saved on the
+   * desktop, so with no way to reach it each control is off and points at
+   * this line, said inside the dialog since the modal hides the board's.
    */
-  off?: string | null;
+  writesOff?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
@@ -235,6 +236,8 @@ export function BoardColumns({
   const [newWords, setNewWords] = useState("");
   const newId = useId();
   const laneId = useId();
+  const offId = useId();
+  const off = writesOff === null ? null : offId;
   const list = inOrder(answered ?? columns);
   const lane = laneShown ?? archivedShown;
   const label = (c: KanbanColumn) => columnLabel(list, c.name);
@@ -310,6 +313,7 @@ export function BoardColumns({
           </DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+          {writesOff !== null && <WritesOffNote id={offId} text={writesOff} />}
           {failure !== null && (
             <Alert variant="destructive" data-tone="error">
               <AlertTitle>Column not changed</AlertTitle>

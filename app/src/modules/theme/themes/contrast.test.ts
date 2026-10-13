@@ -4,13 +4,13 @@ import { fileURLToPath } from "node:url";
 import { buttonVariants } from "@/components/ui/button";
 import { CHECKBOX } from "@/components/ui/checkbox";
 import { COUNT_BUBBLE } from "@/components/ui/count-bubble";
-import { tabsTriggerClasses } from "@/components/ui/tabs";
-import { cn } from "@/lib/utils";
 import { NEW_DOT } from "@/components/ui/new-dot";
+import { tabsTriggerClasses } from "@/components/ui/tabs";
 import {
   ARCHIVED_EMPTY_TEXT,
   ARCHIVED_LANE_FILL,
 } from "@/features/kanban/archivedLaneTone";
+import { cn } from "@/lib/utils";
 import { afterAll, describe, expect, it } from "vitest";
 import { newDotFill, readableAccent } from "../readableAccent";
 import type { ThemeColors } from "../types";
@@ -454,6 +454,54 @@ describe("shipped theme contrast", () => {
         const r = contrast(fg, bg);
         return r < AA_BODY
           ? [`${state} on ${s}: ${fg} on ${bg} ${r.toFixed(2)}:1`]
+          : [];
+      });
+    });
+    expect(failures).toEqual([]);
+  });
+
+  /**
+   * A DISABLED BUTTON is still read: its label is what says what it would do.
+   * Read off the class string `Button` renders, every variant, in every theme,
+   * on every surface. A fade is drawn as the browser draws `opacity`: the
+   * whole button, label and fill, composited over the surface.
+   */
+  it.each(cases)("$id: a disabled button's label clears AA in every variant", ({
+    mode,
+    colors,
+  }) => {
+    const on = new Set([...modeVariants(mode), "disabled"]);
+    const failures = (
+      [
+        "default",
+        "outline",
+        "secondary",
+        "ghost",
+        "destructive",
+        "link",
+      ] as const
+    ).flatMap((variant) => {
+      const classes = cn(buttonVariants({ variant })).split(/\s+/);
+      const fade = classes
+        .filter((c) => {
+          const parts = c.split(":");
+          const utility = parts.pop() ?? "";
+          return /^opacity-\d+$/.test(utility) && parts.every((v) => on.has(v));
+        })
+        .map((c) => Number(c.split("-").pop()) / 100);
+      const alpha = fade.length === 0 ? 1 : Math.min(...fade);
+      const { text, bg: fill } = resolveColours(classes, on, colors);
+      // An arbitrary label colour is not read here, so it is not measured.
+      if (text === undefined) return [`${variant}: no label colour read`];
+      return SURFACES.flatMap((s) => {
+        const surface = colors[s];
+        if (!surface) return [];
+        const bg = fill === undefined ? surface : paint(fill, colors, surface);
+        const drawnBg = over(bg, alpha, surface);
+        const drawnFg = over(paint(text, colors, bg), alpha, surface);
+        const r = contrast(drawnFg, drawnBg);
+        return r < AA_BODY
+          ? [`${variant} on ${s}: ${drawnFg} on ${drawnBg} ${r.toFixed(2)}:1`]
           : [];
       });
     });

@@ -1,6 +1,7 @@
 import { isTauriRuntime } from "@/lib/hylla";
 import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { isLinkFailure } from "@/mobile/ipc/routes";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   DEFAULT_THEME_ID,
   loadPreferences,
@@ -280,12 +281,17 @@ export function ThemeProvider({
 
   useEffect(() => {
     let alive = true;
+    // The phone's settings file never holds the desktop's theme, so its
+    // `themeId` row is the shipped default or a stale pick. Taking it would
+    // replace the kept desktop theme offline, and overwrite the copy the next
+    // cold start paints. On the phone only the desktop's authority sets it.
+    const themeIdIsLocal = !isPhoneBuild();
     loadPreferences().then(
       (p) => {
         if (!alive) return;
         setModeState(p.theme);
         writeFastMode(p.theme);
-        if (!authorityReadyRef.current) {
+        if (themeIdIsLocal && !authorityReadyRef.current) {
           setThemeIdState(p.themeId);
           writeFastThemeId(p.themeId);
         }
@@ -313,7 +319,7 @@ export function ThemeProvider({
         setModeState(value);
         writeFastMode(value);
       } else if (key === "themeId" && typeof value === "string") {
-        if (!authorityReadyRef.current) {
+        if (themeIdIsLocal && !authorityReadyRef.current) {
           setThemeIdState(value);
           writeFastThemeId(value);
         }

@@ -3,10 +3,15 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Slot } from "radix-ui";
 import * as React from "react";
 
-// Opacity is NOT transitioned: a fade out of `disabled:opacity-50` renders the
-// enabled label below AA contrast until it settles.
+// A disabled button is not faded: a fade takes its label under what can be
+// read, as a dim label on a dark accent showed. It draws the muted pair every
+// theme measures at AA instead, and a filled variant adds a dashed edge, a
+// shape cue no theme's colours can hide.
+const DISABLED_FILL =
+  "disabled:border-dashed disabled:border-muted-foreground disabled:bg-muted";
+
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-label whitespace-nowrap transition-[color,background-color,border-color,box-shadow,translate] outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 data-[focus-ring]:border-ring data-[focus-ring]:ring-3 data-[focus-ring]:ring-ring/30 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-label whitespace-nowrap transition-[color,background-color,border-color,box-shadow,translate] outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 data-[focus-ring]:border-ring data-[focus-ring]:ring-3 data-[focus-ring]:ring-ring/30 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:text-muted-foreground aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -14,12 +19,11 @@ const buttonVariants = cva(
         // on every surface of both default themes. Hover moves the fill
         // TOWARD the text's opposite, never toward the surface: fading the
         // fill lets a light label wash out on a light theme.
-        default:
-          "bg-primary text-primary-foreground hover:bg-[color-mix(in_oklab,var(--primary)_85%,var(--foreground))]",
-        outline:
-          "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:bg-transparent dark:hover:bg-input/30",
-        secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+        default: `bg-primary text-primary-foreground hover:bg-[color-mix(in_oklab,var(--primary)_85%,var(--foreground))] ${DISABLED_FILL}`,
+        // Dark's see-through fill ties with the disabled fill in the cascade,
+        // so the disabled fill is named for dark too.
+        outline: `border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:bg-transparent dark:hover:bg-input/30 ${DISABLED_FILL} dark:disabled:bg-muted`,
+        secondary: `bg-secondary text-secondary-foreground hover:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground ${DISABLED_FILL}`,
         ghost:
           "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
         // A solid fill with its own label colour: the one destructive pair that
@@ -27,8 +31,7 @@ const buttonVariants = cva(
         // Many themes clear it by a hair, so hover keeps the fill and
         // underlines the label, and focus keeps every button's own ring: a
         // halo on hover would look like focus.
-        destructive:
-          "bg-destructive text-destructive-foreground underline-offset-2 hover:underline",
+        destructive: `bg-destructive text-destructive-foreground underline-offset-2 hover:underline ${DISABLED_FILL}`,
         link: "text-[color-mix(in_oklab,var(--primary)_85%,var(--foreground))] underline-offset-4 hover:underline",
       },
       size: {

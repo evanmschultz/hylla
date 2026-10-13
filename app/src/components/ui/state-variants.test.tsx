@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
+import { loadAppDesign } from "@/styles/tailwindDesign";
 import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { loadAppDesign } from "@/styles/tailwindDesign";
+import { Button } from "./button";
 import { Checkbox } from "./checkbox";
 import { RadioGroup, RadioGroupItem } from "./radio-group";
 import { Switch } from "./switch";
@@ -54,6 +55,12 @@ function selectorsOf(token: string): string[] {
         continue;
       }
       const parent = stack[stack.length - 1];
+      // A nested at-rule (`hover:` wraps its rule in a media query) selects
+      // nothing itself; the element is judged by the selectors around it.
+      if (line.startsWith("@")) {
+        stack.push(parent);
+        continue;
+      }
       const parts = splitTopLevel(line.slice(0, -1).trim());
       stack.push(
         parent.flatMap((p) =>
@@ -75,6 +82,30 @@ function selectorsOf(token: string): string[] {
 
 const selects = (el: Element, token: string) =>
   selectorsOf(token).some((s) => el.matches(s));
+
+/** The element's classes whose compiled rule selects it as rendered. */
+const landing = (el: Element) =>
+  [...el.classList].filter((t) => compile(t) !== null && selects(el, t));
+const declares = (tokens: string[], css: RegExp) =>
+  tokens.filter((t) => css.test(compile(t) ?? ""));
+/**
+ * The landing tokens setting `prop` whose variants hold every other's: the
+ * one the cascade draws. Empty when two tie, which is itself a defect.
+ */
+const winner = (tokens: string[], prop: RegExp) => {
+  const setting = declares(tokens, prop);
+  const vars = (t: string) => new Set(t.split(":").slice(0, -1));
+  return setting.filter((t) =>
+    setting.every(
+      (o) =>
+        o === t ||
+        ([...vars(o)].every((v) => vars(t).has(v)) &&
+          vars(t).size > vars(o).size),
+    ),
+  );
+};
+const DASHED = /border-style:\s*dashed/;
+const FADE = /opacity:\s*0?\.\d|opacity:\s*\d+%/;
 
 function stateTokens(el: Element) {
   const tokens = [...el.classList];
@@ -174,23 +205,6 @@ describe("on and off styles select what Radix renders", () => {
   // a dashed edge is a shape cue no colour or theme can hide, and no fade
   // takes the edge below what can be seen.
   it("draws a disabled checkbox differently from an enabled one, ticked or not", () => {
-    const landing = (el: Element) =>
-      [...el.classList].filter((t) => compile(t) !== null && selects(el, t));
-    const declares = (tokens: string[], css: RegExp) =>
-      tokens.filter((t) => css.test(compile(t) ?? ""));
-    /** The landing tokens setting `prop` whose variants hold every other's. */
-    const winner = (tokens: string[], prop: RegExp) => {
-      const setting = declares(tokens, prop);
-      const vars = (t: string) => new Set(t.split(":").slice(0, -1));
-      return setting.filter((t) =>
-        setting.every(
-          (o) =>
-            o === t ||
-            ([...vars(o)].every((v) => vars(t).has(v)) &&
-              vars(t).size > vars(o).size),
-        ),
-      );
-    };
     const box = (wrap: string, checked: boolean, disabled: boolean) =>
       slot(
         render(
@@ -200,8 +214,6 @@ describe("on and off styles select what Radix renders", () => {
         ).container,
         "checkbox",
       );
-    const DASHED = /border-style:\s*dashed/;
-    const FADE = /opacity:\s*0?\.\d|opacity:\s*\d+%/;
     const seen: Record<string, unknown> = {};
     for (const wrap of ["", "dark"]) {
       for (const checked of [false, true]) {
@@ -239,6 +251,73 @@ describe("on and off styles select what Radix renders", () => {
       "dark unticked": plain,
       "dark ticked": ticked,
     });
+  });
+
+  // A button that cannot be pressed must still be read: no fade, which takes
+  // a label under what can be read (dim text on a dark accent), but the muted
+  // pair every theme measures at AA. A filled button keeps a shape cue, a
+  // dashed edge, so off never reads as merely another colour.
+  it("draws a disabled button readable and plainly off, in every variant and both themes", () => {
+    const VARIANTS = [
+      "default",
+      "outline",
+      "secondary",
+      "ghost",
+      "destructive",
+      "link",
+    ] as const;
+    const FILLED = new Set(["default", "outline", "secondary", "destructive"]);
+    const button = (
+      wrap: string,
+      variant: (typeof VARIANTS)[number],
+      disabled: boolean,
+    ) =>
+      slot(
+        render(
+          <div className={wrap}>
+            <Button variant={variant} disabled={disabled}>
+              Add column
+            </Button>
+          </div>,
+        ).container,
+        "button",
+      );
+    const seen: Record<string, unknown> = {};
+    const want: Record<string, unknown> = {};
+    for (const wrap of ["", "dark"]) {
+      for (const variant of VARIANTS) {
+        const on = landing(button(wrap, variant, false));
+        const off = landing(button(wrap, variant, true));
+        const key = `${wrap || "light"} ${variant}`;
+        seen[key] = {
+          enabledTakesDisabled: on.filter((t) => t.includes("disabled:")),
+          faded: declares(off, FADE),
+          label: winner(off, /(^|[^-])color:/),
+          fill: winner(off, /background-color:/),
+          dashed: declares(off, DASHED).length > 0,
+          edge: winner(off, /border-color:/),
+        };
+        const filled = FILLED.has(variant);
+        want[key] = {
+          enabledTakesDisabled: [],
+          faded: [],
+          label: ["disabled:text-muted-foreground"],
+          fill: filled
+            ? [
+                wrap === "dark" && variant === "outline"
+                  ? "dark:disabled:bg-muted"
+                  : "disabled:bg-muted",
+              ]
+            : [],
+          dashed: filled,
+          edge: filled
+            ? ["disabled:border-muted-foreground"]
+            : // The base's see-through edge, drawn as nothing.
+              ["border-transparent"],
+        };
+      }
+    }
+    expect(seen).toEqual(want);
   });
 
   it("paints the chosen radio differently from the others", () => {

@@ -176,6 +176,7 @@ import {
 } from "./recipients";
 import { othersCommentsOn } from "./seen";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
+import { WritesOffNote } from "./WritesOff";
 
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
@@ -3320,13 +3321,12 @@ export function KanbanCardDetail({
                 box's description. What was typed stays in the box, kept on
                 this device, for when the link is back. */}
               {writesOff !== null && (
-                <p
+                <WritesOffNote
                   id={writesOffId}
+                  text={writesOff}
                   data-testid="kanban-card-writes-off"
-                  className="py-1 text-small text-muted-foreground"
-                >
-                  {writesOff}
-                </p>
+                  className="py-1"
+                />
               )}
               {replyTo !== null ? (
                 <AnswerForm
