@@ -9,6 +9,7 @@ import {
   FORKED_APP_NAME as FORK,
   LEGACY_LOCAL_KEYS,
   LOCAL_KEYS,
+  NEW_LOCAL_KEYS,
   readLocal,
 } from "./storageNames";
 
@@ -102,9 +103,14 @@ describe("no persisted name carries the fork", () => {
     expect(names.filter((n) => FORK.test(n))).toEqual([]);
   });
 
-  it("keeps an older name for every current key, and only the fork's", () => {
+  it("keeps an older name for every key the fork wrote, and only the fork's", () => {
+    const legacy: Record<string, string | undefined> = LEGACY_LOCAL_KEYS;
     for (const key of Object.values(LOCAL_KEYS)) {
-      expect(LEGACY_LOCAL_KEYS[key], key).toMatch(FORK);
+      if (NEW_LOCAL_KEYS.has(key)) {
+        expect(legacy[key], key).toBeUndefined();
+      } else {
+        expect(legacy[key], key).toMatch(FORK);
+      }
     }
   });
 

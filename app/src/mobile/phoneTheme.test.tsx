@@ -7,6 +7,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { forgetDesktopListeners, setRemoteInvoker } from "./ipc/routes";
+import { stubBrowserGaps } from "./phoneShell.test-support";
 
 /**
  * The phone's graph: every desktop command rides the real IPC shim and its
@@ -40,6 +41,7 @@ afterEach(async () => {
   forgetDesktopListeners();
   clearMocks();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("the phone's theme across a cold offline start", () => {
@@ -81,5 +83,65 @@ describe("the phone's theme across a cold offline start", () => {
     expect(asked).toContain("theme_authority_snapshot");
     expect(screen.getByTestId("theme-id").textContent).toBe("desk-theme");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // The desktop's theme, once adopted, is the phone's look: a cold start with
+  // the desktop away shows it again, not the shipped default, until the link
+  // brings the live one.
+  it("keeps the last adopted desktop theme across a cold offline start", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    stubBrowserGaps();
+    mockIPC((cmd) => {
+      if (cmd in PHONE_LOCAL) return PHONE_LOCAL[cmd];
+      throw new Error(`the phone's IPC was asked for ${cmd}`);
+    });
+    const desk = (selected: string, revision: number) =>
+      setRemoteInvoker(async <T,>(cmd: string): Promise<T> => {
+        if (cmd === "theme_authority_snapshot") {
+          return authority(revision, selected, [selected]) as T;
+        }
+        if (cmd === "plugin:event|listen") return 41 as T;
+        if (cmd === "plugin:event|unlisten") return null as T;
+        throw new Error(`the desktop was asked for ${cmd}`);
+      });
+    const root = document.documentElement;
+    const shown = () => ({
+      id: screen.getByTestId("theme-id").textContent,
+      background: root.style.getPropertyValue("--background"),
+    });
+
+    // First launch: the link comes up and the desktop's theme is adopted.
+    setLinkStatus("lost");
+    const first = render(
+      <ThemeProvider>
+        <ThemeId />
+      </ThemeProvider>,
+    );
+    await settle();
+    desk("desk-theme", 3);
+    act(() => setLinkStatus("live"));
+    await settle();
+    expect(shown()).toEqual({ id: "desk-theme", background: "#101010" });
+    first.unmount();
+    await settle();
+
+    // Cold start with the desktop away: the same look, from what was kept.
+    setRemoteInvoker(null);
+    setLinkStatus("lost");
+    root.removeAttribute("style");
+    render(
+      <ThemeProvider>
+        <ThemeId />
+      </ThemeProvider>,
+    );
+    await settle();
+    expect(shown()).toEqual({ id: "desk-theme", background: "#101010" });
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // The link back: the live desktop theme wins over the kept one.
+    desk("desk-next", 4);
+    act(() => setLinkStatus("live"));
+    await settle();
+    expect(shown()).toEqual({ id: "desk-next", background: "#101010" });
   });
 });

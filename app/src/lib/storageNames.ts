@@ -10,6 +10,7 @@ export const LOCAL_KEYS = {
   miniWindowGeometry: "hylla-ui-mini-window-geom",
   themeMode: "hylla-ui-theme-shadow",
   themeId: "hylla-ui-theme-id-shadow",
+  themeRecord: "hylla-ui-theme-record-shadow",
   backgroundKind: "hylla-ui-bg-kind-shadow",
   backgroundImage: "hylla-ui-bg-image-shadow",
   backgroundCleanupLedger: "hylla-background-cleanup-ledger",
@@ -20,13 +21,21 @@ export type LocalKey = (typeof LOCAL_KEYS)[keyof typeof LOCAL_KEYS];
 /** The forked app's name, which a current persisted name must never carry. */
 export const FORKED_APP_NAME = /terax/i;
 
+/** Keys the forked app never wrote, so no older name can hold their value. */
+type NewLocalKey = typeof LOCAL_KEYS.themeRecord;
+export const NEW_LOCAL_KEYS: ReadonlySet<LocalKey> = new Set<NewLocalKey>([
+  LOCAL_KEYS.themeRecord,
+]);
+
 /**
  * The same values under the forked app's names. Read only while the current
  * key is absent, and removed once the current key holds a value: a failed
  * write leaves the old value to be read again, and a current key the app
  * later removes cannot bring the old value back.
  */
-export const LEGACY_LOCAL_KEYS: Readonly<Record<LocalKey, string>> = {
+export const LEGACY_LOCAL_KEYS: Readonly<
+  Record<Exclude<LocalKey, NewLocalKey>, string>
+> = {
   [LOCAL_KEYS.paletteMru]: "terax-palette-mru",
   [LOCAL_KEYS.miniWindowGeometry]: "terax-ui-mini-window-geom",
   [LOCAL_KEYS.themeMode]: "terax-ui-theme-shadow",
@@ -36,14 +45,21 @@ export const LEGACY_LOCAL_KEYS: Readonly<Record<LocalKey, string>> = {
   [LOCAL_KEYS.backgroundCleanupLedger]: "terax-background-cleanup-ledger",
 };
 
+function legacyName(key: LocalKey): string | undefined {
+  return (LEGACY_LOCAL_KEYS as Readonly<Partial<Record<LocalKey, string>>>)[
+    key
+  ];
+}
+
 /**
  * `localStorage.getItem` for a current key, moving an older build's value
  * under it on first read. Throws what `localStorage` throws, like the call it
  * replaces.
  */
 export function readLocal(key: LocalKey): string | null {
-  const legacy = LEGACY_LOCAL_KEYS[key];
+  const legacy = legacyName(key);
   const current = window.localStorage.getItem(key);
+  if (legacy === undefined) return current;
   if (current !== null) {
     window.localStorage.removeItem(legacy);
     return current;
@@ -61,5 +77,6 @@ export function readLocal(key: LocalKey): string | null {
  */
 export function removeLocal(key: LocalKey): void {
   window.localStorage.removeItem(key);
-  window.localStorage.removeItem(LEGACY_LOCAL_KEYS[key]);
+  const legacy = legacyName(key);
+  if (legacy !== undefined) window.localStorage.removeItem(legacy);
 }

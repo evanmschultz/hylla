@@ -4,6 +4,7 @@ import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { loadAppDesign } from "@/styles/tailwindDesign";
+import { Checkbox } from "./checkbox";
 import { RadioGroup, RadioGroupItem } from "./radio-group";
 import { Switch } from "./switch";
 
@@ -167,6 +168,77 @@ describe("on and off styles select what Radix renders", () => {
       lightOff: painted("", false).thumb.includes("data-checked:bg-white"),
       darkOff: painted("dark", false).thumb.includes("data-checked:bg-white"),
     }).toEqual({ lightOn: on, darkOn: on, lightOff: false, darkOff: false });
+  });
+
+  // A box that cannot be pressed must look it, ticked or not, in both themes:
+  // a dashed edge is a shape cue no colour or theme can hide, and no fade
+  // takes the edge below what can be seen.
+  it("draws a disabled checkbox differently from an enabled one, ticked or not", () => {
+    const landing = (el: Element) =>
+      [...el.classList].filter((t) => compile(t) !== null && selects(el, t));
+    const declares = (tokens: string[], css: RegExp) =>
+      tokens.filter((t) => css.test(compile(t) ?? ""));
+    /** The landing tokens setting `prop` whose variants hold every other's. */
+    const winner = (tokens: string[], prop: RegExp) => {
+      const setting = declares(tokens, prop);
+      const vars = (t: string) => new Set(t.split(":").slice(0, -1));
+      return setting.filter((t) =>
+        setting.every(
+          (o) =>
+            o === t ||
+            ([...vars(o)].every((v) => vars(t).has(v)) &&
+              vars(t).size > vars(o).size),
+        ),
+      );
+    };
+    const box = (wrap: string, checked: boolean, disabled: boolean) =>
+      slot(
+        render(
+          <div className={wrap}>
+            <Checkbox checked={checked} disabled={disabled} />
+          </div>,
+        ).container,
+        "checkbox",
+      );
+    const DASHED = /border-style:\s*dashed/;
+    const FADE = /opacity:\s*0?\.\d|opacity:\s*\d+%/;
+    const seen: Record<string, unknown> = {};
+    for (const wrap of ["", "dark"]) {
+      for (const checked of [false, true]) {
+        const on = landing(box(wrap, checked, false));
+        const off = landing(box(wrap, checked, true));
+        const key = `${wrap || "light"} ${checked ? "ticked" : "unticked"}`;
+        seen[key] = {
+          enabledDashed: declares(on, DASHED).length > 0,
+          disabledDashed: declares(off, DASHED).length > 0,
+          disabledFaded: declares(off, FADE),
+          ...(checked
+            ? {
+                fill: winner(off, /background-color:/),
+                tick: winner(off, /(^|[^-])color:/),
+                edge: winner(off, /border-color:/),
+              }
+            : {}),
+        };
+      }
+    }
+    const plain = {
+      enabledDashed: false,
+      disabledDashed: true,
+      disabledFaded: [],
+    };
+    const ticked = {
+      ...plain,
+      fill: ["disabled:data-[state=checked]:bg-muted"],
+      tick: ["disabled:data-[state=checked]:text-muted-foreground"],
+      edge: ["disabled:data-[state=checked]:border-muted-foreground"],
+    };
+    expect(seen).toEqual({
+      "light unticked": plain,
+      "light ticked": ticked,
+      "dark unticked": plain,
+      "dark ticked": ticked,
+    });
   });
 
   it("paints the chosen radio differently from the others", () => {

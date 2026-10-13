@@ -239,6 +239,47 @@ describe("BoardColumns", () => {
     }
   });
 
+  // Every column change is saved on the desktop too: offline, each control is
+  // off and names the line that says why, so nothing is pressed only to fail.
+  it("with changes off, every column control says why and sends nothing", async () => {
+    const why = document.createElement("p");
+    why.id = "writes-off";
+    why.textContent = "Not connected.";
+    document.body.append(why);
+    try {
+      const { desk, dialog } = open({}, COLUMNS, "writes-off");
+      const running = row(dialog, "Running");
+      const controls = [
+        within(running).getByRole("checkbox", { name: "Show Running" }),
+        within(running).getByRole("button", { name: "Move Running up" }),
+        within(running).getByRole("button", { name: "Move Running down" }),
+        within(running).getByRole("button", { name: "Rename Running" }),
+        within(dialog).getByRole("textbox", { name: "New column" }),
+        within(dialog).getByRole("button", { name: "Add column" }),
+      ];
+      for (const c of controls) {
+        expect(c.hasAttribute("disabled"), c.outerHTML).toBe(true);
+        expect(c.getAttribute("aria-describedby"), c.outerHTML).toBe(
+          "writes-off",
+        );
+        fireEvent.click(c);
+      }
+      fireEvent.click(
+        within(dialog).getByText("Running", {
+          selector: "[data-column-row-label]",
+        }),
+      );
+      expect(within(dialog).queryByRole("textbox", { name: "New name" })).toBe(
+        null,
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      expect(desk.calls("hylla_board_column")).toEqual([]);
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+    } finally {
+      why.remove();
+    }
+  });
+
   it("says when no column is shown, and each can still be ticked back", () => {
     const { dialog } = open(
       {},

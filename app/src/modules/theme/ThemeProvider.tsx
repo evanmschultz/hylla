@@ -31,9 +31,11 @@ import {
   FIRST_RUN_MODE,
   readFastMode as readStoredMode,
   readFastThemeId as readStoredThemeId,
+  readFastThemeRecord as readStoredThemeRecord,
   readSystemDark,
   writeFastMode,
   writeFastThemeId,
+  writeFastThemeRecord,
 } from "./fastPath";
 import { SurfaceLayer } from "./SurfaceLayer";
 import type { Theme } from "./types";
@@ -253,7 +255,12 @@ export function ThemeProvider({
     readStoredThemeId(DEFAULT_THEME_ID),
   );
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const [customThemes, setCustomThemes] = useState<Theme[]>([]);
+  // The custom theme last selected, so a start with no authority to reach (a
+  // phone with the desktop away) draws it until the authority answers.
+  const [customThemes, setCustomThemes] = useState<Theme[]>(() => {
+    const kept = readStoredThemeRecord(themeId);
+    return kept === null ? [] : [kept];
+  });
   const [customThemeConflicts, setCustomThemeConflicts] = useState<
     CustomThemeConflict[]
   >([]);
@@ -334,6 +341,9 @@ export function ThemeProvider({
     authorityReadyRef.current = true;
     setThemeIdState(view.selectedThemeId);
     writeFastThemeId(view.selectedThemeId);
+    writeFastThemeRecord(
+      view.customThemes.find((t) => t.id === view.selectedThemeId) ?? null,
+    );
     setCustomThemes(view.customThemes);
     setCustomThemeConflicts(view.customThemeConflicts);
     setThemeAuthorityError(null);

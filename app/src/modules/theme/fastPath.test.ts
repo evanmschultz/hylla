@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { LEGACY_LOCAL_KEYS, LOCAL_KEYS } from "@/lib/storageNames";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { paintStoredTheme, readFastMode, readFastThemeId } from "./fastPath";
+import {
+  paintStoredTheme,
+  readFastMode,
+  readFastThemeId,
+  readFastThemeRecord,
+  writeFastThemeRecord,
+} from "./fastPath";
 import { getDefaultTheme } from "./themes";
 
 const MODE_KEY = LOCAL_KEYS.themeMode;
@@ -88,6 +94,39 @@ describe("paintStoredTheme", () => {
     expect(fallback).not.toBe(kanagawa);
     expect(fallback).toBe(getDefaultTheme().variants.dark?.colors?.background);
     expect(root().classList.contains("dark")).toBe(true);
+  });
+
+  it("wears the custom theme the authority kept, and only that one, checked", () => {
+    window.localStorage.setItem(MODE_KEY, "dark");
+    window.localStorage.setItem(THEME_ID_KEY, "desk-theme");
+    const desk = {
+      id: "desk-theme",
+      name: "Desk",
+      variants: { dark: { colors: { background: "#101010" } } },
+    };
+    writeFastThemeRecord(desk);
+    paintStoredTheme(root());
+    expect(root().style.getPropertyValue("--background")).toBe("#101010");
+
+    const fallback = getDefaultTheme().variants.dark?.colors?.background;
+    // Kept for another id: not this one.
+    window.localStorage.setItem(THEME_ID_KEY, "other-theme");
+    paintStoredTheme(root());
+    expect(root().style.getPropertyValue("--background")).toBe(fallback);
+    // A value storage mangled: refused, never painted.
+    window.localStorage.setItem(THEME_ID_KEY, "desk-theme");
+    window.localStorage.setItem(
+      LOCAL_KEYS.themeRecord,
+      JSON.stringify({ ...desk, variants: "nope" }),
+    );
+    paintStoredTheme(root());
+    expect(root().style.getPropertyValue("--background")).toBe(fallback);
+    window.localStorage.setItem(LOCAL_KEYS.themeRecord, "{torn");
+    expect(readFastThemeRecord("desk-theme")).toBeNull();
+    // Forgotten when the authority selects a built-in.
+    writeFastThemeRecord(desk);
+    writeFastThemeRecord(null);
+    expect(window.localStorage.getItem(LOCAL_KEYS.themeRecord)).toBeNull();
   });
 
   it("reads the same keys the authority writes", () => {
