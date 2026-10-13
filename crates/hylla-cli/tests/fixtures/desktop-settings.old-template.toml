@@ -1,0 +1,218 @@
+# Hylla desktop settings — the DECLARATION file, and yours to edit.
+#
+# Hylla compiles in no value for any key below. Each one is read only from a
+# declaration. This file IS that declaration: Hylla writes this exact text into
+# your data directory the first time it starts, and never touches it again.
+# Delete a key and Hylla refuses to start, naming it. That is the point.
+#
+# TO SHARE THIS DESKTOP WITH YOUR PHONE: uncomment `bind` below. Everything it
+# needs is already declared here.
+#
+# WHERE THE FILE GOES: `desktop-settings.toml` in Hylla's data directory.
+#   macOS release build: ~/Library/Application Support/io.hylla.app/
+#   macOS debug build:   ~/Library/Application Support/io.hylla.app-dev/
+#   With HYLLA_DATA_DIR set in the launch environment: that directory, verbatim.
+# The pairing panel (Settings) shows the exact path when the server is off.
+#
+# PRECEDENCE: a HYLLA_* environment variable outranks this file, so a launch
+# from a shell can override it per run. The spelling is HYLLA_ + the key in
+# upper case with `.` written `__`, e.g. HYLLA_REMOTE_TERMINAL__BIND.
+#
+# READ AT LAUNCH ONLY: relaunch Hylla after editing. A deleted file is written
+# again, from this same text, on the next launch. A file that cannot be read or
+# parsed stops the launch, naming the file and the problem on stderr and in
+# desktop-settings-refusal.txt beside it.
+#
+# `data_dir` may NOT be declared here: this file lives inside the data
+# directory, so it cannot say where that is. Use HYLLA_DATA_DIR instead.
+
+[remote_terminal]
+# Socket address the paired-phone server listens on. COMMENTED OUT = the
+# server is OFF and no socket is bound; that is the shipped state. Uncomment it
+# and put this machine's address in to share the desktop with your phone.
+# Once this is declared, every key below except `origins` is required, and a
+# missing or invalid one stops the launch.
+# Every record after the handshake is encrypted and authenticated (SECURITY.md,
+# "Phone link", says what that does and does not hide). At home and on shared
+# networks, prefer this machine's Tailscale 100.x address, so the port is not
+# on the LAN at all; away from home, Tailscale is required. Prefer an explicit
+# address over 0.0.0.0; with an unspecified address only `origins` entries are
+# admitted.
+# bind = "192.168.1.20:4960"
+
+# Comma-separated exact origins admitted beside the bound address itself.
+# `tauri://localhost` is the iOS app's webview. No trailing slash.
+origins = "tauri://localhost"
+
+# Seconds a pairing code stays valid before a new one is minted.
+pairing_ttl_secs = 86400
+
+# Seconds a paired phone stays admitted before it must pair again.
+device_ttl_secs = 2592000
+
+# Longest wait, in seconds, between two pairing checks, and so the retry pace
+# after a failed one. At least 1.
+expiry_recheck_secs = 60
+
+# Bytes of recent terminal output replayed to a phone when it attaches.
+# At least 1.
+replay_ring_bytes = 262144
+
+# Output chunks a phone may fall behind before it is resynced from the replay
+# ring. At least 1.
+broadcast_chunks = 256
+
+# OSC selectors a phone may receive, as comma-separated decimals
+# (0 = icon name and window title, 2 = window title, 8 = hyperlinks).
+# At least one.
+osc_selectors = "0,2,8"
+
+# Bytes an OSC sequence may run before it is discarded unforwarded. At least 1.
+osc_max_bytes = 4096
+
+# CSI parameter bytes scanned for a terminal reply in phone input. At least 1.
+reply_hold_max = 64
+
+# Milliseconds one side's keystrokes hold a shared terminal against the other.
+# Both sides stay live and see each other; control follows whoever types, and
+# this is only how long the side mid-burst keeps it so two keyboards cannot
+# interleave inside one word. Raise it if you type in bursts with long gaps,
+# lower it to switch devices faster. At least 1.
+typing_hold_ms = 400
+
+# Milliseconds a held-off side keeps resending its own keystrokes before it
+# says so and stops. Past this the other side has been typing continuously for
+# so long that holding the keystrokes on would be a silent cap. At least 1.
+typing_wait_limit_ms = 10000
+
+# Input chunks one held-off viewer may have waiting to land. The wait limit
+# above bounds that queue in time only, so this bounds it in count: a viewer
+# pasting while the other side types would otherwise grow it without limit.
+# Past this the viewer's link is closed (code 4007 `input_backlog`) rather than
+# its keystrokes being silently dropped. At least 1.
+typing_queue_max = 256
+
+# Frames one phone app connection may have waiting to be read: call answers,
+# terminal output and desktop events. When a phone falls this far behind, its
+# connection is closed (code 4005 `outbound_full`) rather than slowing the
+# terminals feeding it; the phone reconnects. At least 1.
+outbound_frames = 1024
+
+# Commands one phone app connection may have running at once. Past this, the
+# phone's next command waits until one finishes. At least 1.
+concurrent_calls = 16
+
+# Connections the desktop will hold mid-handshake at once, from every source
+# together. Each costs key-exchange work and a socket until it is admitted or
+# refused, so past this a new connection is refused at once (and logged)
+# rather than waited on. At least 1.
+pending_handshakes = 8
+
+# Handshakes one network address may start per `handshake_window_secs`. Past
+# this that address is refused (and logged) until its window ends; other
+# addresses are unaffected. At least 1.
+handshakes_per_source = 30
+
+# The window, in seconds, `handshakes_per_source` counts over. At least 1.
+handshake_window_secs = 60
+
+# Failed authentications one paired phone may produce before this desktop
+# unpairs it. A phone loses its pairing to an ACTION, never to time away: being
+# asleep, backgrounded or off the network for any length costs it nothing.
+# What counts is narrow on purpose. A connection names a paired phone by its
+# key and then fails to finish proving it holds that key. Your own phone never
+# does this; someone replaying a recording of your phone's connection does.
+# A dropped connection, a refused address and an expired code are none of them
+# and are never counted, so a bad train signal cannot unpair you. One
+# successful connection clears the count.
+# The unpaired phone is named in the pairing panel. Pair it again from there.
+# At least 1.
+failed_auths_before_revoke = 3
+
+# Sizes, in bytes, every encrypted record is padded up to, strictly ascending.
+# An observer of the link then sees which size a message fit, never its exact
+# length. The phone learns these from the desktop when it connects. Each must
+# exceed 3 and none may exceed 65519; the largest must also fit the desktop's
+# admission record (47 bytes plus 2 per size). Fewer, larger sizes hide more
+# and cost more bandwidth. An array or one comma-separated string.
+record_buckets = [64, 256, 1024, 4096, 16384, 65519]
+
+# Keystroke-timing protection, after OpenSSH 9.5's ObscureKeystrokeTiming,
+# whose defaults these are (20 ms; chaff for 1024 to 3072 ms). While you type
+# on the phone it sends exactly one record every `keystroke_tick_ms`, a real
+# keystroke or a dummy, and keeps sending dummies for a random time between
+# the two chaff bounds after the last real one; while it does, this desktop
+# holds its output (the shell's echo) to the same tick. Added delay: under one
+# tick for a keystroke, plus one tick per keystroke queued ahead of it, and
+# under one tick for its echo. Cost: one `keystroke_record_bytes` record per
+# tick during typing and the tail (256 bytes every 20 ms is about 13 KB/s).
+# The phone learns these from the desktop when it connects. Each at least 1;
+# chaff min no greater than chaff max.
+keystroke_tick_ms = 20
+keystroke_chaff_min_ms = 1024
+keystroke_chaff_max_ms = 3072
+# The one size every paced record is padded to: one of `record_buckets`. A
+# phone message larger than this less 3 bytes (a paste) is sent at once,
+# unpaced. 256 holds a keystroke message with room to spare.
+keystroke_record_bytes = 256
+
+# Commands the paired phone app may run on this desktop: exact names, or
+# `prefix|*` for every command of one plugin (e.g. `plugin:event|*`). An array
+# or one comma-separated string. A command not listed is refused, naming it.
+# Pairing already grants a shell, so this is not a privilege boundary: it keeps
+# accidents and secrets off a plaintext link. This list is everything the
+# desktop UI uses EXCEPT `secrets_*`, `pty_close_all` (would end every desktop
+# terminal), `open_settings_window`, `remote_pairing_*`,
+# `remote_device_revoke`, `remote_link_rotate`, and the updater,
+# autostart, window-state and process plugins. `ai_http_*` carries AI keys in
+# its headers over this plaintext link; drop it to keep them on the desktop.
+commands = [
+  # terminals
+  "pty_open", "pty_write", "pty_resize", "pty_close",
+  "pty_has_foreground_process", "pty_has_foreground_job",
+  "pty_shell_name", "pty_list_shells",
+  # attaching the desktop's own terminals; control follows whoever types, and
+  # `terminal_take` is a tap saying the same thing without a keystroke
+  "remote_sessions", "remote_pty_attach", "terminal_owner", "terminal_take",
+  # files
+  "list_subdirs", "fs_read_dir", "fs_read_file", "fs_write_file", "fs_stat",
+  "fs_canonicalize", "fs_create_file", "fs_create_dir", "fs_rename",
+  "fs_delete", "fs_copy", "fs_watch_add", "fs_watch_remove",
+  "fs_search", "fs_list_files", "fs_grep", "fs_grep_interactive", "fs_glob",
+  # source control
+  "git_resolve_repo", "git_panel_snapshot", "git_status", "git_diff",
+  "git_diff_content", "git_stage", "git_unstage", "git_discard", "git_commit",
+  "git_fetch", "git_pull_ff_only", "git_push", "git_log", "git_show_commit",
+  "git_commit_files", "git_commit_file_diff", "git_remote_url",
+  "git_list_branches", "git_checkout_branch",
+  # editor, shell, workspace
+  "theme_authority_snapshot", "theme_authority_mutate",
+  "lsp_detect", "lsp_host_pid", "lsp_resolve_root", "lsp_spawn", "lsp_send",
+  "lsp_kill",
+  "shell_run_command", "shell_session_open", "shell_session_run",
+  "shell_session_close", "shell_bg_spawn", "shell_bg_logs", "shell_bg_kill",
+  "shell_bg_list",
+  "wsl_list_distros", "wsl_default_distro", "wsl_home",
+  "workspace_authorize", "workspace_current_dir", "get_launch_dir",
+  "agent_enable_hooks", "agent_hooks_status",
+  "history_suggest", "history_commands", "history_record", "history_list",
+  # graph, kanban, settings
+  "hylla_list_artifacts", "hylla_graph_view", "hylla_search",
+  "hylla_node_detail", "hylla_graph_stats", "hylla_graph_head",
+  "hylla_ingest_start", "hylla_enrichment_coverage", "hylla_card_answer",
+  "hylla_trust_check", "hylla_trust_set", "hylla_trust_list",
+  "hylla_harness_list", "hylla_harness_upsert", "hylla_harness_delete",
+  "hylla_prompt_list", "hylla_prompt_upsert", "hylla_prompt_get",
+  "hylla_prompt_delete",
+  "hylla_group_create", "hylla_group_get", "hylla_group_list",
+  "hylla_group_delete",
+  "hylla_model_settings_list", "hylla_model_settings_upsert",
+  "hylla_model_settings_delete",
+  "hylla_provider_settings_list", "hylla_provider_settings_upsert",
+  "hylla_provider_settings_delete",
+  "hylla_workflow_events", "hylla_kanban_board", "hylla_workflow_upsert",
+  "hylla_workflow_list", "hylla_workflow_get",
+  "hylla_routes_set", "hylla_routes_list",
+  # desktop events, notifications, reveal-in-folder
+  "plugin:event|*", "plugin:notification|*", "plugin:opener|*",
+]

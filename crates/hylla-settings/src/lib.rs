@@ -144,8 +144,9 @@ pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
     FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
-    TailscaleLookup, full_app_missing, is_unspecified_host, shipped_full_app_commands,
-    shipped_phone_link, shipped_suggested_port, shipped_tailscale_lookup,
+    TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
+    shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
+    shipped_tailscale_lookup,
 };
 pub use phone_link_addresses::{
     AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,

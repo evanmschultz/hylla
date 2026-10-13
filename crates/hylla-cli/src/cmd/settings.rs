@@ -60,7 +60,12 @@ pub enum SettingsAction {
         /// `lagom.policy.<name>` or `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
-        value: String,
+        #[arg(required_unless_present = "file")]
+        value: Option<String>,
+        /// Read the JSON object from this file instead, for a value too long
+        /// to type; it is checked exactly as a typed one.
+        #[arg(long, conflicts_with = "value")]
+        file: Option<camino::Utf8PathBuf>,
     },
     /// Shows each field's resolved value and where it came from.
     Get {
@@ -162,6 +167,9 @@ pub enum SettingsReport {
         /// Each `[remote_terminal]` key whose value `phone_link` already
         /// held, so nothing was written for it.
         already_in_phone_link: Vec<String>,
+        /// Each `[remote_terminal]` key still holding the old shipped
+        /// template's value, which nobody chose, so `phone_link` kept its own.
+        old_default_not_carried: Vec<String>,
     },
     /// `import-toml` on a file an earlier import already moved.
     AlreadyImported {
@@ -230,6 +238,7 @@ impl SettingsReport {
                 renamed_to,
                 rows,
                 already_in_phone_link,
+                old_default_not_carried,
             } => {
                 let mut out = if rows.is_empty() {
                     format!("{file} holds no settings to move; nothing was written.")
@@ -241,12 +250,23 @@ impl SettingsReport {
                         out.push_str(&format!("\n  {key} -> {}", row.row));
                     }
                 }
-                if !already_in_phone_link.is_empty() {
-                    out.push_str(&format!(
-                        "\n\nAlready in {PHONE_LINK_KEY}, so nothing was written for them:"
-                    ));
-                    for key in already_in_phone_link {
-                        out.push_str(&format!("\n  {key}"));
+                for (keys, head) in [
+                    (
+                        already_in_phone_link,
+                        format!("Already in {PHONE_LINK_KEY}, so nothing was written for them:"),
+                    ),
+                    (
+                        old_default_not_carried,
+                        format!(
+                            "Old default, not carried over ({PHONE_LINK_KEY} keeps its own value):"
+                        ),
+                    ),
+                ] {
+                    if !keys.is_empty() {
+                        out.push_str(&format!("\n\n{head}"));
+                        for key in keys {
+                            out.push_str(&format!("\n  {key}"));
+                        }
                     }
                 }
                 out.push_str(&format!("\n\nThe old file is now {renamed_to}"));
@@ -461,7 +481,13 @@ impl SessionRow {
 /// Runs a `settings` action.
 pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<SettingsReport> {
     match args.action {
-        SettingsAction::Set { key, value } => {
+        SettingsAction::Set { key, value, file } => {
+            let value = match (value, file) {
+                (Some(value), None) => value,
+                (None, Some(file)) => std::fs::read_to_string(&file)
+                    .with_context(|| format!("read {file} for `{key}`; nothing was written"))?,
+                _ => bail!("give `{key}` a JSON value or --file, one of them; nothing was written"),
+            };
             if let Some(row) = SessionRow::of(&key) {
                 let patch: Json = serde_json::from_str(&value)
                     .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))

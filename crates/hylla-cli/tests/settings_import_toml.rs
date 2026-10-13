@@ -42,6 +42,11 @@ impl Root {
         self.data.join("desktop-settings.toml.imported")
     }
 
+    /// Where a refusal puts the phone link the file's values make.
+    fn proposal(&self) -> PathBuf {
+        self.data.join("desktop-settings.phone_link.json")
+    }
+
     /// The fixture with its paths under this root, then `extra`.
     fn write(&self, extra: &str) -> String {
         let text = format!(
@@ -395,8 +400,9 @@ async fn one_phone_link_value_that_differs_refuses_naming_both_and_the_command()
 
     let mut file = held.clone();
     file["tuning"]["typing_hold_ms"] = json!(401);
-    // The same commands in another order are the same allowlist.
-    file["commands"] = json!(["fs_read_file", "pty_open"]);
+    // The same commands in another order are the same allowlist, and so is
+    // one the desktop always allowed beside the list.
+    file["commands"] = json!(["fs_read_file", "pty_open", "pty_write"]);
     root.write(&format!("\n{}", remote_terminal_block(&file)));
 
     let out = root.import(&root.file());
@@ -429,30 +435,200 @@ async fn one_phone_link_value_that_differs_refuses_naming_both_and_the_command()
     assert_eq!(snapshot(&root).await, before, "a refused import wrote");
     assert!(root.file().is_file() && !root.imported().exists());
 
-    // `HYLLA_DATA_DIR='<root>' hylla settings set phone_link '<json>'`.
+    let mut kept = held.clone();
+    kept["tuning"]["typing_hold_ms"] = json!(401);
+    keep_the_files_link(&root, &failure, &kept).await;
+}
+
+/// Runs the refusal's short command as written, checks the row it stores is
+/// `kept`, and that the import then goes through.
+async fn keep_the_files_link(root: &Root, failure: &Value, kept: &Value) {
+    let command = failure["error"]["phone_link_command"]
+        .as_str()
+        .expect("the command");
+    let proposal = failure["error"]["phone_link_file"]
+        .as_str()
+        .expect("the file");
+    assert_eq!(Path::new(proposal), root.proposal().as_path());
+    // `HYLLA_DATA_DIR='<root>' hylla settings set phone_link --file '<path>'`.
     let words: Vec<&str> = command.split('\'').skip(1).step_by(2).collect();
-    let [dir, json] = words[..] else {
+    let [dir, path] = words[..] else {
         panic!("not two quoted words: {command}")
     };
     assert!(
         command.starts_with("HYLLA_DATA_DIR='")
-            && command.contains("' hylla settings set phone_link '"),
+            && command.contains("' hylla settings set phone_link --file '"),
         "{command}"
     );
-    assert_eq!(Path::new(dir), root.data.as_path());
-    let mut kept = held.clone();
-    kept["tuning"]["typing_hold_ms"] = json!(401);
+    assert_eq!((Path::new(dir), path), (root.data.as_path(), proposal));
+    let text = std::fs::read_to_string(path).expect("the proposed link");
+    assert!(text.lines().count() > 10, "not laid out to read: {text}");
     assert_eq!(
-        serde_json::from_str::<Value>(json).expect("json"),
+        &serde_json::from_str::<Value>(&text).expect("json"),
         kept,
-        "the command must change only the differing value"
+        "the file must change only the differing values"
     );
-    settings_rows::settings_set(Path::new(dir), "phone_link", json);
+    let out = hylla(Path::new(dir))
+        .args(["settings", "set", "phone_link", "--file", path])
+        .output()
+        .expect("run hylla settings set --file");
+    assert!(out.status.success(), "{}", said(&out));
 
     let out = root.import(&root.file());
     assert!(out.status.success(), "{}", said(&out));
     let stored: std::collections::BTreeMap<String, Value> = root.rows().await.into_iter().collect();
-    assert_eq!(stored["phone_link"], kept);
+    assert_eq!(&stored["phone_link"], kept);
+}
+
+/// The old template, as the desktop wrote it into every data folder.
+const OLD_TEMPLATE: &str = include_str!("fixtures/desktop-settings.old-template.toml");
+
+/// The old shipped template, never edited, imports whatever the link holds:
+/// each key is listed as already in the link or as an old default not
+/// carried over, nothing refuses, and the link is not written. With the
+/// seeded link, with none yet, and with one the person has since edited.
+#[tokio::test]
+async fn the_untouched_old_template_imports_listing_each_key_and_refuses_nothing() {
+    let mut edited = shipped_link();
+    edited["enabled"] = json!(true);
+    edited["listen"] = json!("100.64.0.1:4960");
+    edited["tuning"]["typing_hold_ms"] = json!(250);
+    edited["commands"] = json!(["fs_read_file"]);
+    for (seeded, saved) in [(false, None), (true, None), (true, Some(edited))] {
+        let root = Root::new();
+        if seeded {
+            app_settings_db(&root, saved.as_ref()).await;
+        }
+        std::fs::write(root.file(), OLD_TEMPLATE).expect("write");
+        let link_before = root
+            .rows()
+            .await
+            .into_iter()
+            .find(|(k, _)| k == "phone_link");
+
+        let out = root.import(&root.file());
+        assert!(out.status.success(), "seeded {seeded}: {}", said(&out));
+        let report = json_of(&out);
+        let listed = |field: &str| -> BTreeSet<String> {
+            report[field]
+                .as_array()
+                .expect("listed")
+                .iter()
+                .map(|k| k.as_str().expect("a key").to_owned())
+                .collect()
+        };
+        let (already, old) = (
+            listed("already_in_phone_link"),
+            listed("old_default_not_carried"),
+        );
+        assert!(already.is_disjoint(&old), "{report}");
+        let every: BTreeSet<String> = hylla_config::remote_terminal_fields()
+            .map(|(k, _)| k)
+            .filter(|k| k != "remote_terminal.bind")
+            .collect();
+        assert_eq!(&already | &old, every, "{report}");
+        // The ones the current link holds otherwise are the old defaults.
+        for key in [
+            "remote_terminal.commands",
+            "remote_terminal.replay_ring_bytes",
+        ] {
+            assert!(old.contains(key), "{key}: {report}");
+        }
+        assert_eq!(
+            old.contains("remote_terminal.typing_hold_ms"),
+            saved.is_some(),
+            "{report}"
+        );
+        assert_eq!(
+            root.rows()
+                .await
+                .into_iter()
+                .find(|(k, _)| k == "phone_link"),
+            link_before,
+            "the import wrote the phone link"
+        );
+        assert!(!root.proposal().exists(), "a proposal for nothing");
+        assert!(root.imported().is_file() && !root.file().exists());
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(!text.is_empty());
+    }
+}
+
+/// The old template with one value and its command list changed by hand:
+/// those two refuse, each in a few short lines, the long list summarized with
+/// where the whole of it is; every untouched key stays quiet; the proposed
+/// link is written beside the file; and the short command keeps it.
+#[tokio::test]
+async fn a_hand_changed_old_template_refuses_in_short_lines_with_a_json_file() {
+    let root = Root::new();
+    app_settings_db(&root, None).await;
+    let text = OLD_TEMPLATE
+        .replace("typing_hold_ms = 400", "typing_hold_ms = 500")
+        .replace("\"git_push\", ", "");
+    assert_ne!(text, OLD_TEMPLATE);
+    std::fs::write(root.file(), &text).expect("write");
+
+    let out = hylla(&root.data)
+        .args(["settings", "import-toml"])
+        .arg(root.file())
+        .output()
+        .expect("run");
+    assert!(!out.status.success(), "must refuse: {}", said(&out));
+    let printed = String::from_utf8_lossy(&out.stderr).into_owned();
+    eprintln!("--- as printed ---\n{printed}--- end ---");
+    // A path is as long as the folder it is in; every other word is short.
+    // The command names two paths, so only its line gets the room for both.
+    let path = root.proposal().as_os_str().len();
+    for line in printed.lines() {
+        let room = if line.contains(" hylla settings set ") {
+            80 + 2 * path
+        } else {
+            120 + path
+        };
+        assert!(
+            line.chars().count() <= room,
+            "a line of {} chars:\n{printed}",
+            line.chars().count()
+        );
+    }
+    for want in [
+        "remote_terminal.typing_hold_ms\n  phone_link tuning.typing_hold_ms holds 400; the file says 500.",
+        "remote_terminal.commands\n  phone_link commands holds none; the file says 115 entries: pty_open, \
+         pty_write, pty_resize, … (full list in desktop-settings.phone_link.json).",
+        "2. Run this:\n     HYLLA_DATA_DIR=",
+        "hylla settings set phone_link --file ",
+    ] {
+        assert!(printed.contains(want), "missing {want:?} in:\n{printed}");
+    }
+    assert!(!printed.contains("replay_ring_bytes"), "{printed}");
+
+    let out = root.import(&root.file());
+    let failure = json_of(&out);
+    let keys: BTreeSet<&str> = failure["error"]["offenders"]
+        .as_array()
+        .expect("offenders")
+        .iter()
+        .flat_map(|o| o["keys"].as_array().expect("keys"))
+        .map(|k| k.as_str().expect("key"))
+        .collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from(["remote_terminal.commands", "remote_terminal.typing_hold_ms"]),
+        "{failure}"
+    );
+    let mut kept = shipped_link();
+    kept["tuning"]["typing_hold_ms"] = json!(500);
+    kept["commands"] =
+        hylla_config::place_retired_declarations(camino::Utf8Path::new("/old.toml"), &text)
+            .expect("toml")
+            .phone_link
+            .into_iter()
+            .find(|m| m.key == "remote_terminal.commands")
+            .and_then(|m| m.fields.ok())
+            .expect("commands")[0]
+            .1
+            .clone();
+    keep_the_files_link(&root, &failure, &kept).await;
 }
 
 /// A refused import leaves a `settings.db` that already exists exactly as it
@@ -464,7 +640,8 @@ async fn a_refused_import_leaves_an_existing_settings_db_byte_identical() {
         ("a key no row holds", "[gone]\nx = 1\n"),
         (
             "a phone link value that differs",
-            "[remote_terminal]\nreplay_ring_bytes = 262144\n",
+            // Neither the link's value nor the old template's.
+            "[remote_terminal]\nreplay_ring_bytes = 262145\n",
         ),
     ] {
         let root = Root::new();

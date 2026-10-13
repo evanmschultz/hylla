@@ -1247,7 +1247,8 @@ mod tests {
             crate::cmd::settings::SettingsArgs {
                 action: crate::cmd::settings::SettingsAction::Set {
                     key: "doc.pdf_gate".into(),
-                    value: r#"{"max_file_bytes": 64}"#.into(),
+                    value: Some(r#"{"max_file_bytes": 64}"#.into()),
+                    file: None,
                 },
             },
         )
