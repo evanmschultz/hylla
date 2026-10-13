@@ -407,12 +407,19 @@ mod tests {
         }
     }
 
-    /// Lines of the files under `dir` holding any of `calls`, apart from the
-    /// files `allowed` names.
+    /// `text` without any whitespace: Rust lets a call be spelled `.show ()`
+    /// or `. show(`, and each is the same call.
+    fn compact(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// Lines of the files under `dir` holding any of `calls`, whitespace
+    /// ignored, apart from the files `allowed` names.
     fn callers(dir: &Path, exts: &[&str], calls: &[&str], allowed: &[&str]) -> Vec<String> {
         let mut found = Vec::new();
         files(dir, exts, &mut found);
         assert!(!found.is_empty(), "no source read under {}", dir.display());
+        let calls: Vec<String> = calls.iter().map(|c| compact(c)).collect();
         let mut hits = Vec::new();
         for path in found {
             let name = path.to_string_lossy();
@@ -421,7 +428,8 @@ mod tests {
             }
             let text = std::fs::read_to_string(&path).expect("source");
             for (n, line) in text.lines().enumerate() {
-                if calls.iter().any(|c| line.contains(c)) {
+                let line_compact = compact(line);
+                if calls.iter().any(|c| line_compact.contains(c.as_str())) {
                     hits.push(format!("{name}:{}: {}", n + 1, line.trim()));
                 }
             }
@@ -492,14 +500,18 @@ mod tests {
     }
 
     /// Every way the backend can put a window or a dialog in front: a native
-    /// dialog, or showing a window, which on macOS orders it front and makes
-    /// it key.
-    const SHOW_CALLS: [&str; 5] = [
+    /// dialog (shown or blocking), showing a window, which on macOS orders it
+    /// front and makes it key, and a window builder told to be visible or
+    /// focused as it is created, which tao does with `makeKeyAndOrderFront`.
+    const SHOW_CALLS: [&str; 8] = [
         "dialog()",
         "MessageDialog",
         ".show(",
         "::show(",
+        "blocking_show(",
         "set_visible(",
+        ".visible(true)",
+        ".focused(true)",
     ];
 
     /// The calls of [`SHOW_CALLS`] outside this module, each gated: `(file,
@@ -563,6 +575,14 @@ mod tests {
             "w.show()",
             "WebviewWindow::show(&w)",
             "w.set_visible(true)",
+            "w.show ()",
+            "w . show(  )",
+            "WebviewWindow:: show (&w)",
+            "d.blocking_show()",
+            "WebviewWindowBuilder::new(a, l, u).visible(true)",
+            "    .visible( true )",
+            "WebviewWindowBuilder::new(a, l, u).focused(true)",
+            "    .focused (true)",
         ];
         for (i, sample) in samples.iter().enumerate() {
             std::fs::write(dir.path().join(format!("s{i}.rs")), sample).expect("sample");

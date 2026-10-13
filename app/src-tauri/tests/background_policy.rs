@@ -12,7 +12,9 @@ mod background;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use background::{app_type, front_bundle, info_field};
+use background::{
+    app_type, focused_workspace, front_bundle, info_field, read_workspace, Workspace,
+};
 
 /// The `type` LaunchServices records for a regular app, one with a Dock icon.
 const REGULAR: &str = "Foreground";
@@ -29,8 +31,64 @@ fn the_field_reader_reads_lsappinfo_and_refuses_null() {
     assert_eq!(info_field("", "type="), None);
 }
 
+/// `aerospace list-workspaces --focused` as this host prints it: the name and
+/// a newline.
+fn cli(ok: bool, out: &str, err: &str) -> Result<(bool, String, String), String> {
+    Ok((ok, out.to_owned(), err.to_owned()))
+}
+
+#[test]
+fn the_workspace_reader_names_the_workspace_and_never_reads_a_failure_as_absent() {
+    let never = || -> Result<bool, String> { panic!("asked whether AeroSpace runs") };
+    assert_eq!(
+        read_workspace(cli(true, "S\n", ""), never),
+        Ok(Workspace::Focused("S".to_owned()))
+    );
+    let down = "Can't connect to AeroSpace server. Is AeroSpace.app running?";
+    for (name, read) in [
+        (
+            "no CLI",
+            Err("aerospace could not run: No such file".to_owned()),
+        ),
+        ("no server", cli(false, "", down)),
+    ] {
+        assert!(
+            matches!(read_workspace(read, || Ok(false)), Ok(Workspace::Absent(ref w)) if w.contains("not running")),
+            "{name}: no AeroSpace running must read as absent, loudly"
+        );
+    }
+    for (name, read, running) in [
+        ("runs, CLI fails", cli(false, "", down), Ok(true)),
+        (
+            "runs, CLI missing",
+            Err("no such file".to_owned()),
+            Ok(true),
+        ),
+        ("two names", cli(true, "S\nD\n", ""), Ok(true)),
+        ("no name", cli(true, "\n", ""), Ok(true)),
+        (
+            "unknown whether it runs",
+            cli(false, "", down),
+            Err("lsappinfo: err".to_owned()),
+        ),
+    ] {
+        assert!(
+            read_workspace(read, || running.clone()).is_err(),
+            "{name}: must be an error, never absent"
+        );
+    }
+}
+
 #[test]
 fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
+    // Before the launch: what the developer's screen showed when it began.
+    let start = focused_workspace().expect("AeroSpace's focused workspace");
+    match &start {
+        Workspace::Absent(why) => eprintln!("SKIP the workspace watch: {why}"),
+        Workspace::Focused(name) => eprintln!("watching AeroSpace's focused workspace {name}"),
+    }
+    let mut spaces = Vec::new();
+    let mut unread = Vec::new();
     let data = tempfile::tempdir().expect("a temp data root");
     let dir = data.path().to_str().expect("a utf-8 temp dir").to_owned();
     let mut app = background::launch(
@@ -64,11 +122,43 @@ fn a_test_build_keeps_its_dock_icon_and_never_takes_the_front() {
         if set_up.is_none() && app.output().contains("focus: app.hylla") {
             set_up = Some(started.elapsed());
         }
+        if let Workspace::Focused(first) = &start {
+            match focused_workspace() {
+                Ok(Workspace::Focused(now)) => {
+                    if spaces.last().unwrap_or(first) != &now {
+                        spaces.push(now);
+                    }
+                }
+                Ok(Workspace::Absent(why)) => unread.push(format!("mid-watch: {why}")),
+                Err(why) => unread.push(why),
+            }
+        }
         std::thread::sleep(Duration::from_millis(100));
+    }
+    // Read once more after the app is gone: its exit may move the screen too.
+    app.stop();
+    if let Workspace::Focused(first) = &start {
+        match focused_workspace() {
+            Ok(Workspace::Focused(now)) if spaces.last().unwrap_or(first) != &now => {
+                spaces.push(now);
+            }
+            Ok(Workspace::Focused(_)) => {}
+            Ok(Workspace::Absent(why)) => unread.push(format!("after the app ended: {why}")),
+            Err(why) => unread.push(why),
+        }
     }
     assert!(
         took_front.is_empty(),
         "{id} was the front app at {took_front:?} after launch"
+    );
+    assert!(
+        spaces.is_empty(),
+        "AeroSpace's focused workspace moved from {start:?} through {spaces:?} while {id} ran: \
+         the developer's screen must stay where he left it"
+    );
+    assert!(
+        unread.is_empty(),
+        "AeroSpace's focused workspace could not be read: {unread:?}"
     );
     assert_eq!(
         seen,

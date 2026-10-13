@@ -54,6 +54,11 @@ pub fn unseen(identifier: &str, data_root: Option<&Path>) -> Option<Unseen> {
     })
 }
 
+/// The text and mode of the dialog for a refusal `rendered` in the build named
+/// `identifier`, whose data directory is `data_root` when it resolved. A
+/// malformed declaration is said beside the refusal, never instead of it, and
+/// falls back to a mode the build is allowed.
+///
 /// Environment only: the refusal may be about the desktop settings file, so
 /// that file cannot be trusted to say how its own refusal is shown.
 ///
@@ -63,14 +68,39 @@ pub fn unseen(identifier: &str, data_root: Option<&Path>) -> Option<Unseen> {
 /// exit status carry the refusal, and a declared `native` is refused. A build
 /// that runs unseen never gets it either: its absent declaration records to
 /// its data directory, and a declared `native` is refused.
-pub fn dialog_mode(env: &Cascade, unseen: Option<&Unseen>) -> Result<DialogMode, String> {
-    mode_in(env, hylla_config::data_dir::test_process_marker(), unseen)
+pub fn presentation(
+    rendered: &str,
+    identifier: &str,
+    data_root: Option<&Path>,
+    env: &Cascade,
+) -> (String, DialogMode) {
+    presentation_in(
+        rendered,
+        identifier,
+        data_root,
+        env,
+        hylla_config::data_dir::test_process_marker(),
+    )
 }
 
-/// What a refused dialog declaration falls back to: never a dialog a test
-/// process or a build that runs unseen is denied.
-pub fn fallback_mode(unseen: Option<&Unseen>) -> DialogMode {
-    fallback_in(hylla_config::data_dir::test_process_marker(), unseen)
+fn presentation_in(
+    rendered: &str,
+    identifier: &str,
+    data_root: Option<&Path>,
+    env: &Cascade,
+    test_marker: Option<&str>,
+) -> (String, DialogMode) {
+    let unseen = unseen(identifier, data_root);
+    match mode_in(env, test_marker, unseen.as_ref()) {
+        Ok(mode) => (rendered.to_owned(), mode),
+        Err(why) => {
+            eprintln!("{why}");
+            (
+                format!("{rendered}\n\n{why}"),
+                fallback_in(test_marker, unseen.as_ref()),
+            )
+        }
+    }
 }
 
 /// The mode an absent declaration means where the native dialog is denied.
@@ -234,6 +264,51 @@ mod tests {
                     PathBuf::from("/lane/data").join(UNSEEN_RECORD_FILE)
                 )),
                 "{id}"
+            );
+        }
+    }
+
+    /// What a refusal in a test build presents, from its identifier alone, as
+    /// the launch path asks: recorded beside its data, never a native dialog,
+    /// even when one is declared, and outside a test process too.
+    #[test]
+    fn a_refusal_in_a_test_build_is_recorded_never_shown() {
+        let root = Path::new("/lane/data");
+        let recorded = DialogMode::Record(root.join(UNSEEN_RECORD_FILE));
+        for id in UNSEEN {
+            assert_eq!(
+                presentation_in("refused", id, Some(root), &env(&[]), None),
+                ("refused".to_owned(), recorded.clone()),
+                "{id}"
+            );
+            let native = env(&[("HYLLA_DESKTOP__REFUSAL_DIALOG", "native")]);
+            let (text, mode) = presentation_in("refused", id, Some(root), &native, None);
+            assert_eq!(
+                mode, recorded,
+                "{id}: a declared native dialog was not refused"
+            );
+            assert!(
+                text.starts_with("refused\n\n") && text.contains(id),
+                "{id}: the refused declaration is said beside the refusal: {text:?}"
+            );
+        }
+    }
+
+    /// The control: the same call for a build the developer sees outside a
+    /// test process shows the native dialog, so the test above reads the
+    /// identifier and is not passing on an empty default.
+    #[test]
+    fn a_refusal_in_the_shown_app_gets_the_native_dialog_unless_driven() {
+        let want = if cfg!(feature = "wdio") {
+            DialogMode::Record(PathBuf::from("/d").join(UNSEEN_RECORD_FILE))
+        } else {
+            DialogMode::Native
+        };
+        for shown in ["app.hylla", "app.hylla.dev"] {
+            assert_eq!(
+                presentation_in("refused", shown, Some(Path::new("/d")), &env(&[]), None),
+                ("refused".to_owned(), want.clone()),
+                "{shown}"
             );
         }
     }

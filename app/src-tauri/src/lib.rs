@@ -1367,17 +1367,12 @@ fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode)
         Err(why) => eprintln!("{rendered}\nno durable copy written: {why}"),
     }
     let identifier = focus::launch_identity(&app_context().config().identifier);
-    let unseen = refusal::unseen(&identifier, root.as_deref().ok());
-    match refusal::dialog_mode(&locating_cascade(), unseen.as_ref()) {
-        Ok(mode) => (rendered.to_owned(), mode),
-        Err(why) => {
-            eprintln!("{why}");
-            (
-                format!("{rendered}\n\n{why}"),
-                refusal::fallback_mode(unseen.as_ref()),
-            )
-        }
-    }
+    refusal::presentation(
+        rendered,
+        &identifier,
+        root.as_deref().ok(),
+        &locating_cascade(),
+    )
 }
 
 /// One expansion: the macro embeds the frontend assets, and a second copy would
