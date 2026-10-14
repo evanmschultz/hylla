@@ -29,7 +29,7 @@ import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhoneDesktop } from "./PhoneDesktop";
 import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
-import { ALIVE_KEY, RETRY_KEYS, type RetryPolicy } from "./reconnect";
+import { ALIVE_KEY, PATH_KEY, RETRY_KEYS, type RetryPolicy } from "./reconnect";
 
 const PINNED = { host: "127.0.0.1:4953", fingerprint: "ab12-cd34" };
 
@@ -41,16 +41,30 @@ const REFUSED = {
   reason: "rejected",
 };
 
+/**
+ * `link_open` as the native side reports a paused desktop: it held the proven
+ * dial, then said it is still paused (`park` in
+ * `src-tauri/src/modules/remote/server.rs`).
+ */
+const PAUSED = {
+  kind: "refused",
+  message: 'desktop refused the link: 4006 "desktop_paused"',
+  code: CLOSE.PAUSED,
+  reason: "desktop_paused",
+};
+
 /** Small, so a whole backoff runs in real time inside one spec. */
 const POLICY: RetryPolicy = { firstMs: 20, maxMs: 40, attempts: 3 };
 const ALIVE_MS = 150;
+const PATH_MS = 25;
 
-/** The phone's own store holding both halves of the link declaration. */
+/** The phone's own store holding every part of the link declaration. */
 const WHOLE_STORE: Record<string, unknown> = {
   [RETRY_KEYS.firstMs]: POLICY.firstMs,
   [RETRY_KEYS.maxMs]: POLICY.maxMs,
   [RETRY_KEYS.attempts]: POLICY.attempts,
   [ALIVE_KEY]: ALIVE_MS,
+  [PATH_KEY]: PATH_MS,
 };
 
 /** `WHOLE_STORE` with `changes` laid over it; a key set to undefined is not held. */
@@ -461,9 +475,10 @@ describe("the phone reconnects by itself", () => {
     expect(screen.queryByRole("alert")).toBe(null);
   });
 
-  it("a desktop that paused the link is not redialled until someone asks", async () => {
+  it("a desktop that paused the link is waited on, and its Resume brings the link back with nothing tapped", async () => {
     boot();
     await live();
+    desktop.link.refusing = PAUSED;
 
     act(() =>
       desktop.link.end({
@@ -473,10 +488,33 @@ describe("the phone reconnects by itself", () => {
       }),
     );
 
+    await waitFor(() => expect(dot()).toContain("Paused on computer"));
+    expect(screen.queryByRole("alert")).toBe(null);
+    expect(button(/try again/i)).toBe(null);
+    // A dial goes back to wait on the paused computer.
+    await waitFor(() => expect(desktop.dials).toBeGreaterThanOrEqual(3));
+
+    desktop.link.refusing = null;
+    await live();
+    expect(screen.queryByRole("alert")).toBe(null);
+  });
+
+  it("with no redial budget declared, a desktop pause stops and waits for a person", async () => {
+    boot(stored(NO_RETRY));
+    await live();
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.PAUSED,
+        reason: "desktop_paused",
+      }),
+    );
     await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain(
-        "The desktop paused this link",
-      ),
+      expect(
+        screen
+          .getAllByRole("alert")
+          .some((b) => b.textContent?.includes("The desktop paused this link")),
+      ).toBe(true),
     );
     await sleep(POLICY.maxMs * 4);
     expect(desktop.dials).toBe(1);
@@ -648,9 +686,10 @@ describe("the phone reconnects by itself", () => {
     expect(detail()).not.toMatch(/refused this device/);
   });
 
-  it("PROBE the network coming back does not redial a desktop that paused", async () => {
+  it("PROBE a computer that answers paused at once is asked at most once per declared first wait, whatever hints fire", async () => {
     boot();
     await live();
+    desktop.link.refusing = PAUSED;
     act(() =>
       desktop.link.end({
         kind: "close",
@@ -658,14 +697,20 @@ describe("the phone reconnects by itself", () => {
         reason: "desktop_paused",
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain("paused"),
+    await waitFor(() => expect(dot()).toContain("Paused on computer"));
+    const before = desktop.dials;
+    const started = Date.now();
+    for (let i = 0; i < 10; i++) {
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+        setVisibility("visible");
+      });
+      await sleep(POLICY.firstMs);
+    }
+    const window_ = Date.now() - started;
+    expect(desktop.dials - before).toBeLessThanOrEqual(
+      Math.ceil(window_ / POLICY.firstMs) + 1,
     );
-    act(() => {
-      window.dispatchEvent(new Event("online"));
-    });
-    await sleep(POLICY.maxMs * 4);
-    expect(desktop.dials).toBe(1);
   });
 
   it("coming back to the front redials a link that looks up but no longer answers", async () => {
@@ -980,6 +1025,7 @@ describe("the phone reconnects by itself", () => {
   it("says the desktop paused every phone rather than that it lost the network", async () => {
     boot();
     await live();
+    desktop.link.refusing = PAUSED;
     act(() =>
       desktop.link.end({
         kind: "close",
@@ -987,8 +1033,12 @@ describe("the phone reconnects by itself", () => {
         reason: "desktop_paused",
       }),
     );
-    await waitFor(expectStopped);
-    expect(detail()).toContain("holding every device off");
+    await waitFor(() => expect(dot()).toContain("Paused on computer"));
+    expect(dotTone()).toBe("off");
+    const said = detail();
+    expect(said).toContain("holding every device off");
+    expect(said).toContain("comes back by itself when you resume it there");
+    expect(said).not.toMatch(/network/i);
   });
 
   it("says the desktop refused this device, and points at the screen that knows why", async () => {
@@ -1923,5 +1973,91 @@ describe("nothing over the screen while connected (B3)", () => {
     expect(linkBandShown()).toBe(false);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.querySelector("[data-link-row]")).toBeNull();
+  });
+});
+
+describe("the fastest network wins, and a change of network switches", () => {
+  it("the dot says which network the link runs over, in plain words", async () => {
+    desktop.link.route = "lan";
+    boot();
+    await waitFor(() => expect(dot()).toContain("Connected · Wi-Fi"));
+    expect(detail()).toContain("On your home Wi-Fi.");
+
+    desktop.link.route = "tailscale";
+    act(() => desktop.link.end({ kind: "error", message: "left home" }));
+    await waitFor(() => expect(dot()).toContain("Connected · Tailscale"));
+  });
+
+  it("each link pins where the desktop now lists this device, and a desktop that lists nothing changes nothing", async () => {
+    desktop.routes = ["192.168.1.20:4953", "100.64.0.9:4953"];
+    boot();
+    await live();
+    await waitFor(() =>
+      expect(desktop.link.repins).toEqual([
+        ["192.168.1.20:4953", "100.64.0.9:4953"],
+      ]),
+    );
+    expect(desktop.linkCalls.map((c) => c.cmd)).toContain("rpc_routes");
+
+    desktop.routes = [];
+    act(() => desktop.link.end({ kind: "error", message: "drop" }));
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+    await sleep(20);
+    expect(desktop.link.repins).toHaveLength(1);
+  });
+
+  it("leaving Wi-Fi redials at once, with no tap and no band", async () => {
+    boot();
+    await live();
+    await sleep(PATH_MS * 3);
+    expect(desktop.dials).toBe(1);
+
+    desktop.link.path = "192.168.1.20:4953 from 10.20.30.40";
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+    expect(screen.queryByRole("alert")).toBe(null);
+    // Settled on the new network: no further redial while it stays.
+    await sleep(PATH_MS * 4);
+    expect(desktop.dials).toBe(2);
+  });
+
+  it("a network change while redialling dials at once, without waiting out the backoff", async () => {
+    boot(stored({ [RETRY_KEYS.firstMs]: 5_000, [RETRY_KEYS.maxMs]: 5_000 }));
+    await live();
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "wifi dropped" }));
+    await waitFor(() => expect(dot()).toContain("Reconnecting"));
+    const waiting = desktop.dials;
+
+    desktop.link.unreachable = false;
+    desktop.link.path = "100.64.0.9:4953 from 100.101.102.103";
+    await live();
+    expect(desktop.dials).toBe(waiting + 1);
+  });
+
+  it("a phone that cannot read its networks says switching is off, in words", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    desktop.link.refusePath = {
+      kind: "not-paired",
+      message: "no desktop is paired",
+    };
+    boot();
+    await live();
+    await waitFor(() =>
+      expect(bandTexts().join(" ")).toContain(
+        "Switching between Wi-Fi and Tailscale is off: no desktop is paired.",
+      ),
+    );
+  });
+
+  it("an undeclared network check says so in words, never by its key", async () => {
+    boot(stored({ [PATH_KEY]: undefined }));
+    await live();
+    const said = bandTexts().join(" ");
+    expect(said).toContain(
+      "Switching between Wi-Fi and Tailscale is off: the time between network checks is not set.",
+    );
+    expect(RAW_KEY.test(said)).toBe(false);
   });
 });

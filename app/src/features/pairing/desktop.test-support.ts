@@ -6,6 +6,7 @@ import type {
   PhoneLinkSettings,
   PhoneLinkSettingsView,
 } from "./PhoneLinkSettings";
+import type { PhoneLinkRoutes, RoutesView } from "./RouteChoice";
 
 /** One desktop command's answer: what the Rust side returns, or throws. */
 export type Answer = (args: Record<string, unknown>) => unknown;
@@ -131,9 +132,49 @@ export const NEVER_PAIRED: Record<string, Answer> = {
   remote_pairing_show: () => ({ state: "off" }),
   remote_link_settings_show: () => LINK_OFF,
   remote_link_addresses: () => [],
+  remote_link_routes_show: () => ROUTES_SHIPPED,
   remote_pair_requests: () => [],
   remote_link_fault: () => null,
 };
+
+/** The shipped routes row (`seed/phone_link_routes.json`), on a computer on both networks. */
+export const ROUTES_SHIPPED: RoutesView = {
+  routes: { next: ["lan", "tailscale"], devices: {} },
+  shipped: { next: ["lan", "tailscale"], devices: {} },
+  onThisComputer: ["lan", "tailscale"],
+};
+
+/**
+ * The routes row as `remote_link_routes_show` and `_save` answer it: the save
+ * refuses an empty list as the backend does (`InvalidRoutes::Empty`) and every
+ * read answers from what was saved.
+ */
+export function routesRow(start: RoutesView = ROUTES_SHIPPED): {
+  answers: Record<string, Answer>;
+  row: () => PhoneLinkRoutes;
+} {
+  let view = start;
+  return {
+    answers: {
+      remote_link_routes_show: () => view,
+      remote_link_routes_save: ({ routes }) => {
+        const r = routes as PhoneLinkRoutes;
+        const empty = [
+          ["next pairing", r.next] as const,
+          ...Object.entries(r.devices).map(
+            ([id, list]) => [`device ${id}`, list] as const,
+          ),
+        ].find(([, list]) => list.length === 0);
+        if (empty !== undefined) {
+          throw { errors: [`${empty[0]}: pick at least one network`] };
+        }
+        view = { ...view, routes: r };
+        return view;
+      },
+    },
+    row: () => view.routes,
+  };
+}
 
 /**
  * The phone link row as `remote_link_settings_show` and `_save` answer it:

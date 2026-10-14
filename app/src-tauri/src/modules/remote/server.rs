@@ -258,6 +258,26 @@ impl RemoteServer {
         self.shared.pairing(self.addr, &self.also(), now)
     }
 
+    /// The same offer, its link naming `listed` in that order: the networks the
+    /// next phone may use, its preferred one first.
+    ///
+    /// # Errors
+    /// [`PairingError::NotServed`] for an address this server is not bound on,
+    /// since a phone told to dial it would reach nothing; [`PairingError::NoAddress`]
+    /// for an empty list.
+    pub fn pairing_listing(
+        &self,
+        listed: &[SocketAddr],
+        now: SystemTime,
+    ) -> Result<Pairing, PairingError> {
+        let bound: Vec<SocketAddr> = std::iter::once(self.addr).chain(self.also()).collect();
+        if let Some(stray) = listed.iter().find(|a| !bound.contains(a)) {
+            return Err(PairingError::NotServed(*stray));
+        }
+        let (first, rest) = listed.split_first().ok_or(PairingError::NoAddress)?;
+        self.shared.pairing(*first, rest, now)
+    }
+
     /// A new desktop identity: every enrolled phone, the open offer and every
     /// admitted connection end.
     pub fn rotate(&self) -> Result<(), LinkStoreError> {
@@ -636,7 +656,10 @@ impl Shared {
     /// the desktop that did the holding is the one place that can say which of
     /// its own checks refused. An expiry is not, because it takes the row with
     /// it and leaves the reason nowhere to sit.
-    fn resume(&self, public: &[u8; KEY_LEN], now: SystemTime) -> Option<watch::Receiver<u64>> {
+    ///
+    /// A paused desktop still lets an enrolled phone finish proving itself, then
+    /// parks it unadmitted ([`park`]), so a Resume here reaches it at once.
+    fn resume(&self, public: &[u8; KEY_LEN], now: SystemTime) -> Option<Resumed> {
         let store = self.store();
         if !Self::device_live(&store, public, now) {
             // A phone holding a key this desktop never enrolled can only be fixed by pairing
@@ -647,11 +670,19 @@ impl Shared {
             log::warn!("remote: phone key {short} is not paired here, or expired; pair it again");
             return None;
         }
-        let epoch = self.admit_epoch(&store);
-        if epoch.is_none() && self.paused.load(Ordering::SeqCst) {
-            self.faulted(public, FaultKind::DesktopPaused, now);
+        if let Some(epoch) = self.admit_epoch(&store) {
+            return Some(Resumed {
+                epoch,
+                parked: false,
+            });
         }
-        epoch
+        if self.stopped.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(Resumed {
+            epoch: self.epoch.subscribe(),
+            parked: true,
+        })
     }
 
     /// The offer the hello was keyed with is still the open, unexpired one, so
@@ -1217,6 +1248,7 @@ async fn admission<S, F>(
     F: Future<Output = ()>,
 {
     let gated = permit.is_none();
+    let started = Instant::now();
     let admitted = if permit.is_some() && origin_allowed {
         tokio::time::timeout(AUTH_TIMEOUT, handshake(&mut socket, &shared, path))
             .await
@@ -1230,8 +1262,9 @@ async fn admission<S, F>(
     drop(permit);
     let Some(Handshaken {
         session,
-        epoch,
+        mut epoch,
         pair,
+        parked,
     }) = admitted
     else {
         // The wire refusal is uniform by design; only this desktop-local line
@@ -1283,6 +1316,32 @@ async fn admission<S, F>(
         }
         return;
     }
+    if parked {
+        let public = *session.remote_static();
+        match park(&shared, epoch, &public, started + park_bound()).await {
+            Unparked::Admit(fresh) => {
+                log::info!("remote: {path} a parked phone is let in on resume");
+                shared.authenticated(&public);
+                epoch = fresh;
+            }
+            outcome => {
+                // Only a phone that proved its key reaches here, so it may be told the desktop
+                // is paused: the post-admission close tells it the same.
+                let (code, reason) = match outcome {
+                    Unparked::StillPaused => CLOSE_PAUSED,
+                    _ => (CLOSE_REJECTED, REJECTED_REASON),
+                };
+                let close = Message::Close(Some(CloseFrame {
+                    code,
+                    reason: reason.into(),
+                }));
+                // A peer that already hung up has nothing left to be told.
+                let _ = socket.send(close).await;
+                link::settle(&mut socket).await;
+                return;
+            }
+        }
+    }
     let revocation = Revocation {
         shared: shared.clone(),
         device: *session.remote_static(),
@@ -1314,6 +1373,8 @@ struct Handshaken {
     session: Session,
     epoch: watch::Receiver<u64>,
     pair: Option<[u8; PSK_LEN]>,
+    /// A RESUME to a paused desktop: proven, held unadmitted by [`park`].
+    parked: bool,
 }
 
 /// Message 1, the enrollment or offer check, message 2, then CONFIRM. Nothing
@@ -1337,6 +1398,8 @@ async fn handshake(socket: &mut WebSocket, shared: &Shared, path: &str) -> Optio
         Mode::Resume => Some(shared.resume(&claimed, now)?),
         Mode::Pair => None,
     };
+    let parked = resumed.as_ref().is_some_and(|r| r.parked);
+    let resumed = resumed.map(|r| r.epoch);
     // Only a RESUME reaching here named a phone that is enrolled now.
     let enrolled = resumed.is_some();
     let (awaiting, reply) = responder.respond().ok()?;
@@ -1353,10 +1416,15 @@ async fn handshake(socket: &mut WebSocket, shared: &Shared, path: &str) -> Optio
     };
     if let Some(epoch) = resumed {
         shared.authenticated(&claimed);
+        if parked {
+            // Proven, so its failure count clears; but it is held, and the row says why.
+            shared.faulted(&claimed, FaultKind::DesktopPaused, now);
+        }
         return Some(Handshaken {
             session,
             epoch,
             pair: None,
+            parked,
         });
     }
     let psk = offer?;
@@ -1369,7 +1437,68 @@ async fn handshake(socket: &mut WebSocket, shared: &Shared, path: &str) -> Optio
         session,
         epoch,
         pair: Some(psk),
+        parked: false,
     })
+}
+
+/// A RESUME that named an enrolled phone: what it waits on, and whether the
+/// desktop was paused when it arrived.
+struct Resumed {
+    epoch: watch::Receiver<u64>,
+    parked: bool,
+}
+
+/// How a parked phone's wait ended.
+enum Unparked {
+    /// The desktop resumed; serve it under this fresh subscription.
+    Admit(watch::Receiver<u64>),
+    /// Still paused at the bound; the phone is told so and dials again.
+    StillPaused,
+    /// Stopped, revoked or expired meanwhile.
+    Ended,
+}
+
+/// Holds a phone that proved its key to a paused desktop, unadmitted and served
+/// nothing, until the desktop resumes or `until` passes. The phone redials as
+/// soon as it is told it is still paused, so one dial is always waiting here
+/// and a Resume admits it with no tap on the phone. The bound sits inside the
+/// phone's own handshake bound, which counts the same wait.
+async fn park(
+    shared: &Shared,
+    mut epoch: watch::Receiver<u64>,
+    public: &[u8; KEY_LEN],
+    until: Instant,
+) -> Unparked {
+    loop {
+        if shared.stopped.load(Ordering::SeqCst) {
+            return Unparked::Ended;
+        }
+        if !shared.paused.load(Ordering::SeqCst) {
+            let store = shared.store();
+            if !Shared::device_live(&store, public, SystemTime::now()) {
+                return Unparked::Ended;
+            }
+            return shared
+                .admit_epoch(&store)
+                .map_or(Unparked::Ended, Unparked::Admit);
+        }
+        tokio::select! {
+            changed = epoch.changed() => {
+                if changed.is_err() {
+                    return Unparked::Ended;
+                }
+            }
+            () = tokio::time::sleep_until(until.into()) => return Unparked::StillPaused,
+        }
+    }
+}
+
+/// How long a paused desktop holds a proven phone before telling it it is still
+/// paused: two thirds of the admission bound the phone was handed, so the
+/// phone's own count of the same handshake, which began a round trip earlier,
+/// has room left to read the answer.
+fn park_bound() -> Duration {
+    AUTH_TIMEOUT * 2 / 3
 }
 
 /// Pre-admission, only a binary message carries a handshake; anything else
@@ -2186,10 +2315,12 @@ mod tests {
             .await;
         let resumed = faults(&server);
 
+        // A proven phone is held, then told the desktop is paused rather than given the
+        // uniform refusal: it dials again into the same wait, so the desktop's Resume reaches it.
         assert_eq!(
             (refused, held, resumed),
             (
-                rejected(),
+                Err((CLOSE_PAUSED.0, CLOSE_PAUSED.1.to_owned())),
                 vec![(print.clone(), Some("desktopPaused"))],
                 vec![(print, None)],
             )

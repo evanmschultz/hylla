@@ -22,6 +22,16 @@ import {
   tauriPhoneLinkSettingsClient,
 } from "./PhoneLinkSettings";
 import { PhoneScopeAsk, startsNothing } from "./PhoneScope";
+import {
+  CHOICES,
+  choiceOf,
+  type PhoneLinkRoutes,
+  type Route,
+  RouteChoice,
+  type RoutesClient,
+  type RoutesView,
+  tauriRoutesClient,
+} from "./RouteChoice";
 
 /** `FaultKind::name` in `src-tauri/src/modules/remote/pairing.rs`. */
 export type FaultKind = "wrongKey" | "desktopPaused";
@@ -49,7 +59,7 @@ const FAULT: Record<FaultKind, Reason> = {
   },
   desktopPaused: {
     what: "You had devices held off.",
-    fix: "Open Hylla on the device to reconnect.",
+    fix: "It reconnects by itself once Hylla is open on it.",
   },
 };
 
@@ -73,6 +83,8 @@ export interface PairedDevice {
   fingerprint: string;
   /** Why its last attempt did not land; absent once it connects. */
   lastFault?: LastFault | null;
+  /** The networks it reaches this computer on, preferred first. */
+  routes?: Route[];
 }
 
 /** `AutoRevokedView` in `src-tauri/src/lib.rs`. */
@@ -166,6 +178,18 @@ type State =
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** A refused save arrives as `{ errors: string[] }` (`SaveRefused`). */
+function refusalText(e: unknown): string {
+  if (
+    typeof e === "object" &&
+    e !== null &&
+    Array.isArray((e as { errors?: unknown }).errors)
+  ) {
+    return (e as { errors: unknown[] }).errors.map(String).join("\n");
+  }
+  return message(e);
 }
 
 function when(unix: number): string {
@@ -330,16 +354,28 @@ function Ask({
   );
 }
 
+/** A device's networks in a few words, for its row. */
+function routesSaid(routes: Route[]): string {
+  const choice = CHOICES.find((c) => c.id === choiceOf(routes));
+  return choice?.label ?? "Networks set in settings";
+}
+
 export function PairingPanel({
   client = tauriPairingClient,
   settingsClient = tauriPhoneLinkSettingsClient,
+  routesClient = tauriRoutesClient,
   copy = copyToClipboard,
 }: {
   client?: PairingClient;
   settingsClient?: PhoneLinkSettingsClient;
+  routesClient?: RoutesClient;
   copy?: CopyText;
 }): JSX.Element {
   const [state, setState] = useState<State>({ kind: "loading" });
+  /** Which networks pairing offers and each device uses; `null` until read. */
+  const [routes, setRoutes] = useState<RoutesView | null>(null);
+  const [routesError, setRoutesError] = useState<string | null>(null);
+  const [routesBusy, setRoutesBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   /** Kept apart from `state` so a failed action leaves the list to retry from. */
@@ -441,6 +477,47 @@ export function PairingPanel({
       (view) => adoptRef.current(view),
       (e) => setState({ kind: "error", message: message(e) }),
     );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh is the re-read trigger, as for the settings form.
+  useEffect(() => {
+    let live = true;
+    routesClient.show().then(
+      (view) => {
+        if (!live) return;
+        setRoutes(view);
+        setRoutesError(null);
+      },
+      (e) => live && setRoutesError(refusalText(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [routesClient, refresh]);
+
+  /** Saves the whole row; the code then names the networks it now offers. */
+  const saveRoutes = async (next: PhoneLinkRoutes) => {
+    setRoutesBusy(true);
+    setRoutesError(null);
+    try {
+      setRoutes(await routesClient.save(next));
+      void reshow();
+    } catch (e) {
+      setRoutesError(refusalText(e));
+    } finally {
+      setRoutesBusy(false);
+    }
+  };
+  const pickNext = (next: Route[]) => {
+    if (routes === null) return;
+    void saveRoutes({ ...routes.routes, next });
+  };
+  const pickFor = (id: string, picked: Route[]) => {
+    if (routes === null) return;
+    void saveRoutes({
+      ...routes.routes,
+      devices: { ...routes.routes.devices, [id]: picked },
+    });
+  };
 
   // A phone that just scanned joins the link before this panel knows it
   // enrolled; its arrival is the cue to read the list and a fresh code.
@@ -607,6 +684,9 @@ export function PairingPanel({
         {actionError !== null && actionError !== switchProblem && (
           <Problem text={actionError} />
         )}
+        {pairing === "on" && routesError !== null && (
+          <Problem text={routesError} />
+        )}
         {on?.autoRevoked.map((gone) => (
           <div
             key={gone.fingerprint}
@@ -690,6 +770,16 @@ export function PairingPanel({
                     Denied. New code shown.
                   </p>
                 )}
+                {routes !== null ? (
+                  <RouteChoice
+                    legend="The device you pair next connects on"
+                    testId="pairing-next-routes"
+                    routes={routes.routes.next}
+                    onThisComputer={routes.onThisComputer}
+                    disabled={routesBusy}
+                    onPick={pickNext}
+                  />
+                ) : null}
                 <ScanCode
                   qrSvg={on.qrSvg}
                   copied={copiedLink === on.link}
@@ -753,6 +843,29 @@ export function PairingPanel({
                     {device.lastFault ? (
                       <DeviceFault fault={device.lastFault} paused={paused} />
                     ) : null}
+                    {(() => {
+                      const its =
+                        routes?.routes.devices[device.id] ?? device.routes;
+                      if (its === undefined || its.length === 0) return null;
+                      return (
+                        <Fold
+                          title={`Connects on: ${routesSaid(its)}`}
+                          testId="pairing-device-routes"
+                          className="text-body"
+                        >
+                          {routes !== null ? (
+                            <RouteChoice
+                              legend={`Networks for ${device.label}`}
+                              testId="pairing-device-route-choice"
+                              routes={its}
+                              onThisComputer={routes.onThisComputer}
+                              disabled={routesBusy}
+                              onPick={(picked) => pickFor(device.id, picked)}
+                            />
+                          ) : null}
+                        </Fold>
+                      );
+                    })()}
                     <Fold
                       title="Details"
                       className="text-small text-muted-foreground"

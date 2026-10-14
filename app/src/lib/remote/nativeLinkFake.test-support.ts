@@ -61,6 +61,14 @@ export class FakeNativeLink {
   onSend: ((frame: Uint8Array) => void) | null = null;
   /** The frame bound `link_open` reports, as the desktop's ADMIT declares it. */
   maxFrame: number = SHIPPED_MAX_FRAME;
+  /** Which network `link_open` says it reached; unset says none. */
+  route: "lan" | "tailscale" | "other" | null = null;
+  /** What `link_path` answers: where the phone would leave from, per pinned address. */
+  path = "192.168.1.20:4953 from 192.168.1.33";
+  /** Set to make `link_path` reject with this. */
+  refusePath: FakeLinkError | null = null;
+  /** Every `link_repin` address list, in order. */
+  readonly repins: string[][] = [];
   /**
    * `LockState` in `mobile/src-tauri/src/phone_lock.rs`. Defaults to a lock the
    * user declared off, which never gates the link.
@@ -109,7 +117,21 @@ export class FakeNativeLink {
         this.channel = a.channel.id;
         this.index = 0;
         // `LinkOpened` in `mobile/src-tauri/src/link_commands.rs`.
-        return { max_frame: this.maxFrame };
+        return this.route === null
+          ? { max_frame: this.maxFrame }
+          : {
+              max_frame: this.maxFrame,
+              via: (this.paired ?? this.pairAnswer).host,
+              route: this.route,
+            };
+      }
+      case "link_path":
+        if (this.refusePath !== null) throw this.refusePath;
+        return this.path;
+      case "link_repin": {
+        const { addrs } = args as { addrs: string[] };
+        this.repins.push(addrs);
+        return this.paired ?? this.pairAnswer;
       }
       case "link_send": {
         if (!(args instanceof Uint8Array)) {

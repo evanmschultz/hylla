@@ -18,6 +18,8 @@ import {
   NEVER,
   type PairingDesktop,
   pairingDesktop,
+  ROUTES_SHIPPED,
+  routesRow,
 } from "./desktop.test-support";
 import {
   type AutoRevoked,
@@ -121,6 +123,7 @@ const QUIET_SETTINGS: Record<string, Answer> = {
   remote_link_settings_show: () => settingsView(),
   remote_link_settings_save: NEVER,
   remote_link_addresses: NEVER,
+  remote_link_routes_show: () => ROUTES_SHIPPED,
 };
 
 /**
@@ -660,7 +663,7 @@ describe("PairingPanel: paired phones", () => {
       [
         [
           "You had devices held off.",
-          "Open Hylla on the device to reconnect.",
+          "It reconnects by itself once Hylla is open on it.",
           LAST_TRIED,
         ],
         [],
@@ -697,7 +700,7 @@ describe("PairingPanel: paired phones", () => {
       [
         [
           "You had devices held off.",
-          "Open Hylla on the device to reconnect.",
+          "It reconnects by itself once Hylla is open on it.",
           LAST_TRIED,
         ],
       ],
@@ -1040,5 +1043,138 @@ describe("PairingPanel: allowing a phone that may start nothing", () => {
       asked: true,
       alerts: ["Couldn't read what the device may start."],
     });
+  });
+});
+
+describe("PairingPanel: the networks a device connects on", () => {
+  /** The desktop with `rows` answering routes, and nothing paired yet. */
+  function withRoutes(
+    view: PairingView,
+    rows = routesRow(),
+  ): { d: PairingDesktop; rows: ReturnType<typeof routesRow> } {
+    const d = desktop(view, [], { ...QUIET_SETTINGS, ...rows.answers });
+    return { d, rows };
+  }
+
+  const radio = (scope: HTMLElement, name: RegExp) =>
+    within(scope).getByRole("radio", { name });
+
+  it("offers Wi-Fi and Tailscale by default, home Wi-Fi first, and says what that does", async () => {
+    withRoutes(on([]));
+    await mount();
+
+    const choice = await screen.findByTestId("pairing-next-routes");
+    expect(
+      within(choice)
+        .getAllByRole("radio")
+        .map((r) => [r.getAttribute("aria-checked"), r.id.split("-").pop()]),
+    ).toEqual([
+      ["true", "both"],
+      ["false", "lan"],
+      ["false", "tailscale"],
+    ]);
+    expect(choice.textContent).toContain(
+      "Connects on your Wi-Fi at home, through Tailscale when you're away.",
+    );
+    // The choice sits above the code it decides.
+    const qr = screen.getByTestId("pairing-qr");
+    expect(
+      choice.compareDocumentPosition(qr) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("picking one network saves it for the next device and shows the code again", async () => {
+    const { d, rows } = withRoutes(on([]));
+    await mount();
+    const choice = await screen.findByTestId("pairing-next-routes");
+    const shownBefore = d.calls("remote_pairing_show").length;
+
+    await act(async () => {
+      fireEvent.click(radio(choice, /tailscale only/i));
+    });
+
+    expect(rows.row()).toEqual({ next: ["tailscale"], devices: {} });
+    expect(d.calls("remote_pairing_show").length).toBeGreaterThan(shownBefore);
+    expect(screen.getByTestId("pairing-next-routes").textContent).toContain(
+      "Connects through Tailscale, at home and away.",
+    );
+    expect(d.refused()).toEqual([]);
+  });
+
+  it("a picked network this computer is not on says so, in words", async () => {
+    withRoutes(
+      on([]),
+      routesRow({ ...ROUTES_SHIPPED, onThisComputer: ["lan"] }),
+    );
+    await mount();
+    const choice = await screen.findByTestId("pairing-next-routes");
+    expect(choice.textContent).toContain(
+      "Tailscale isn't running on this computer right now.",
+    );
+  });
+
+  it("each paired device keeps its own networks, and changing one changes only it", async () => {
+    const { rows } = withRoutes(
+      on([
+        { ...IPAD, routes: ["lan", "tailscale"] },
+        { ...IPHONE, routes: ["tailscale"] },
+      ]),
+      routesRow({
+        ...ROUTES_SHIPPED,
+        routes: {
+          next: ["lan", "tailscale"],
+          devices: {
+            [IPAD.id]: ["lan", "tailscale"],
+            [IPHONE.id]: ["tailscale"],
+          },
+        },
+      }),
+    );
+    await mount();
+    const folds = await screen.findAllByTestId("pairing-device-routes");
+    expect(folds.map((f) => f.textContent?.split("Networks for")[0])).toEqual([
+      expect.stringContaining("Connects on: Wi-Fi and Tailscale"),
+      expect.stringContaining("Connects on: Tailscale only"),
+    ]);
+
+    const iphoneRow = screen.getAllByTestId("pairing-device")[1];
+    await act(async () => {
+      fireEvent.click(within(iphoneRow).getByText(/^Connects on:/));
+    });
+    expect(
+      foldOpen(within(iphoneRow).getByTestId("pairing-device-routes")),
+    ).toBe(true);
+    const iphone = within(iphoneRow).getByTestId("pairing-device-route-choice");
+    await act(async () => {
+      fireEvent.click(radio(iphone, /home wi-fi only/i));
+    });
+
+    expect(rows.row().devices).toEqual({
+      [IPAD.id]: ["lan", "tailscale"],
+      [IPHONE.id]: ["lan"],
+    });
+  });
+
+  it("a refused save says why and keeps what was there", async () => {
+    const rows = routesRow();
+    const { d } = withRoutes(on([]), rows);
+    d.answer("remote_link_routes_save", () => {
+      throw { errors: ["The network choices for pairing can't be read."] };
+    });
+    await mount();
+    const choice = await screen.findByTestId("pairing-next-routes");
+    await act(async () => {
+      fireEvent.click(radio(choice, /home wi-fi only/i));
+    });
+    expect(
+      screen
+        .getAllByRole("alert")
+        .some((a) =>
+          a.textContent?.includes(
+            "The network choices for pairing can't be read.",
+          ),
+        ),
+    ).toBe(true);
+    expect(rows.row().next).toEqual(["lan", "tailscale"]);
   });
 });

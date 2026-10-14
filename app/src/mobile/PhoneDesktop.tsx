@@ -2,7 +2,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { hasSavedBoard } from "@/lib/boardReader";
 import { initLaunchDir } from "@/lib/launchDir";
-import { ConnectionError } from "@/lib/remote/connection";
+import { ConnectionError, type LinkRoute } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
 import { LinkDot, type LinkTone } from "@/lib/remote/LinkDot";
 import {
@@ -19,10 +19,13 @@ import type { RpcClient } from "@/lib/remote/rpcClient";
 import { getName } from "@tauri-apps/api/app";
 import * as React from "react";
 import {
+  type DesktopClient,
   type DialOptions,
   dialDesktop,
   LocalNetworkDialError,
+  linkPath,
   PhoneDialError,
+  refreshRoutes,
 } from "./desktopLink";
 import { installRpcLink } from "./ipc/link";
 import {
@@ -58,8 +61,13 @@ type Stopped =
 type Link =
   | { kind: "held" }
   | { kind: "paused" }
+  /**
+   * The computer paused this link. A dial is always waiting on it, so its
+   * Resume reaches this phone at once with nothing tapped here.
+   */
+  | { kind: "awaiting" }
   | { kind: "connecting" }
-  | { kind: "live" }
+  | { kind: "live"; route: LinkRoute | null }
   /** Down, with a redial already scheduled inside the declared bounds. */
   | { kind: "retrying"; reason: string }
   /**
@@ -86,8 +94,18 @@ type Props = {
   savedBoard?: () => Promise<boolean>;
 };
 
+/** Also reads a native `{kind, message}` rejection, as every `link_*` command sends. */
 function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  if (e instanceof Error) return e.message;
+  if (
+    typeof e === "object" &&
+    e !== null &&
+    "message" in e &&
+    typeof e.message === "string"
+  ) {
+    return e.message;
+  }
+  return String(e);
 }
 
 /** Seeded before the first paint, as the desktop entry does, so the first tab opens in the desktop's launch directory. */
@@ -139,6 +157,24 @@ const STOPPED_TITLE: Record<Stopped, string> = {
  */
 const UNLOCK = "Unlock this device to connect.";
 
+/** Said while the computer holds this link paused; nothing here needs doing. */
+const AWAITING =
+  "Your computer paused this link. It comes back by itself when you resume it there.";
+
+/** The network a live link runs over, as the dot names it. */
+const ROUTE_WORD: Record<LinkRoute, string | null> = {
+  lan: "Wi-Fi",
+  tailscale: "Tailscale",
+  other: null,
+};
+
+/** The same, as a line in the link's detail. */
+const ROUTE_LINE: Record<LinkRoute, string | null> = {
+  lan: "On your home Wi-Fi.",
+  tailscale: "Through Tailscale.",
+  other: null,
+};
+
 /**
  * What the dot says and how it reads. A first dial is "Connecting"; every later
  * one is a link coming back, including one running behind a banner the phone
@@ -154,10 +190,13 @@ function dotOf(
   canCheck: boolean,
 ): [string, LinkTone] {
   if (state.kind === "live") {
-    return canCheck ? ["Connected", "live"] : ["Unverified", "waiting"];
+    const via = state.route === null ? null : ROUTE_WORD[state.route];
+    if (!canCheck) return ["Unverified", "waiting"];
+    return [via === null ? "Connected" : `Connected · ${via}`, "live"];
   }
   if (state.kind === "held") return ["Locked", "off"];
   if (state.kind === "paused") return ["Paused", "off"];
+  if (state.kind === "awaiting") return ["Paused on computer", "off"];
   if (state.kind === "lost" && state.trying !== true) {
     return ["Disconnected", "off"];
   }
@@ -175,6 +214,8 @@ function bodyOf(state: Link): string | null {
       return null;
     case "held":
       return UNLOCK;
+    case "awaiting":
+      return AWAITING;
     case "paused":
       return "The link is on hold. Resume it from the dot above.";
     default:
@@ -296,8 +337,9 @@ export function PhoneDesktop({
       return;
     }
     let live = true;
-    let dialled: RpcClient | null = null;
+    let dialled: DesktopClient | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const dialStarted = Date.now();
     // A dial that starts on a link the phone already gave up on keeps that
     // state on screen. Replacing it with "connecting" unmounts the title, the
     // button and the way to pair elsewhere for the whole length of a dial,
@@ -322,6 +364,32 @@ export function PhoneDesktop({
       // run with any other failure in it stops as out of reach.
       const refused = refusedBy(close) && close?.kind !== "desktop-paused";
       if (!refused) noteFault(cause);
+      // The computer's owner paused it. Its Resume must reach this phone with
+      // nothing tapped here, so a dial goes back to wait on it: the desktop
+      // holds a proven dial until it resumes, or tells it again it is paused.
+      // Never sooner than the declared first wait from the last dial's start,
+      // so a desktop that answers at once is not asked in a tight loop, and
+      // never counted against the attempts: the desktop is answering.
+      if (phone === undefined && close?.kind === "desktop-paused") {
+        void decl.then(({ retry }) => {
+          if (!live) return;
+          if (!retry.ok) {
+            setState({ kind: "lost", reason, stopped: "paused" });
+            return;
+          }
+          run.current = FRESH_RUN;
+          setState({ kind: "awaiting" });
+          const wait = Math.max(
+            0,
+            retry.policy.firstMs - (Date.now() - dialStarted),
+          );
+          timer = setTimeout(() => {
+            timer = null;
+            if (live) reconnect();
+          }, wait);
+        });
+        return;
+      }
       // A phone that cannot start a link, and a desktop whose owner paused it,
       // have settled the question: redialling asks it again. Unlocking, pairing
       // or a person's tap is what changes the answer. A cause the native side
@@ -398,7 +466,15 @@ export function PhoneDesktop({
         run.current = FRESH_RUN;
         noteFault(null);
         setBlocked(false);
-        setState({ kind: "live" });
+        setState({ kind: "live", route: link.route });
+        // Where to dial next time, as the desktop lists it for this phone now:
+        // a network added on the computer reaches the phone with no re-pairing.
+        void refreshRoutes(link).catch((e: unknown) => {
+          console.warn(
+            "hylla: the desktop's addresses for this device were not updated:",
+            message(e),
+          );
+        });
       }
     })().catch((e: unknown) => {
       // The dial itself failed, so there is no link: what reads through one
@@ -509,6 +585,8 @@ export function PhoneDesktop({
         checkAlive();
         return;
       }
+      // A dial already waits on the paused computer, or is about to.
+      if (now.kind === "awaiting") return;
       // A desktop that answered no, and a phone that cannot dial at all, have
       // settled the question: letting a hint decide would redial a revoked
       // phone on every app switch, which is exactly the asking a revocation
@@ -557,6 +635,47 @@ export function PhoneDesktop({
     };
   }, [paused, locked, checkAlive, reconnect]);
 
+  // Leaving Wi-Fi, coming home, Tailscale going up or down: each changes where
+  // this phone would leave from to reach the desktop, and a fresh dial then
+  // takes the fastest network that is there now, home Wi-Fi first. Watched
+  // while a link is up or being redialled; a look reads the routing table only.
+  const [pathOff, setPathOff] = React.useState<string | null>(null);
+  const watching =
+    (state.kind === "live" || state.kind === "retrying") && !paused && !locked;
+  React.useEffect(() => {
+    if (!watching) return;
+    let on = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let baseline: string | null = null;
+    void decl.then(({ path }) => {
+      if (!on || !path.ok) return;
+      const look = async (): Promise<void> => {
+        if (!on) return;
+        if (document.visibilityState !== "hidden") {
+          let now: string;
+          try {
+            now = await linkPath();
+          } catch (e) {
+            if (on) setPathOff(message(e));
+            return;
+          }
+          if (!on) return;
+          if (baseline !== null && now !== baseline) {
+            reconnect();
+            return;
+          }
+          baseline = now;
+        }
+        timer = setTimeout(() => void look(), path.ms);
+      };
+      void look();
+    });
+    return () => {
+      on = false;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [watching, decl, reconnect]);
+
   const everLive = React.useRef(false);
   if (state.kind === "live") everLive.current = true;
   // The dot and the band read this one value, so neither can say a thing the
@@ -598,13 +717,22 @@ export function PhoneDesktop({
   // which key names it first — except where an unreadable store hands both
   // halves the same cause, and printing it twice is the wall of text a phone
   // banner can least afford.
-  const off =
-    retryOff !== null && retryOff === aliveOff
+  // Network switching is read where a switch would happen: on a link that is
+  // up or being redialled.
+  const switchOff = watching
+    ? (pathOff ?? (declared?.path.ok === false ? declared.path.problem : null))
+    : null;
+  const off = [
+    ...(retryOff !== null && retryOff === aliveOff
       ? ["Auto-reconnect and link checks are both off.", `Why: ${retryOff}.`]
       : [
           retryOff === null ? null : `Auto-reconnect is off: ${retryOff}.`,
           aliveOff === null ? null : `Link checks are off: ${aliveOff}.`,
-        ].filter((line): line is string => line !== null);
+        ]),
+    switchOff === null || switchOff === retryOff
+      ? null
+      : `Switching between Wi-Fi and Tailscale is off: ${switchOff}.`,
+  ].filter((line): line is string => line !== null);
 
   // The line and its way out are one thing: naming a link the phone cannot
   // verify without offering the redial that escapes it leaves the user red they
@@ -613,10 +741,16 @@ export function PhoneDesktop({
   const body = bodyOf(state);
   const lost = React.useSyncExternalStore(onLinkNotices, linkNotices);
 
+  const routeLine =
+    state.kind === "live" && state.route !== null
+      ? ROUTE_LINE[state.route]
+      : null;
   const detail = [
     `Encrypted link to ${desktop.host}`,
+    ...(routeLine ? [routeLine] : []),
     desktop.fingerprint,
     ...(state.kind === "held" ? [UNLOCK] : []),
+    ...(state.kind === "awaiting" ? [AWAITING] : []),
     ...(why ? [why] : []),
     ...(blockedLine ? [blockedLine] : []),
     ...(reason ? [`The link said: ${reason}`] : []),

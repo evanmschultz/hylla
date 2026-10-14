@@ -17,6 +17,13 @@ export const RETRY_KEYS = {
 export const ALIVE_KEY = "link.alive_check_ms";
 
 /**
+ * How often the phone looks at which of its networks reaches the desktop, so
+ * leaving Wi-Fi or coming home redials at once. Seeded from
+ * `mobile/src-tauri/defaults/phone-route.json`.
+ */
+export const PATH_KEY = "link.path_check_ms";
+
+/**
  * Each key as the phone's copy names it. A key name is not something a reader
  * can act on, and the phone has no screen that sets these, so the words say
  * what the setting is rather than where it is stored.
@@ -26,6 +33,7 @@ export const SETTING_WORDS: Record<string, string> = {
   [RETRY_KEYS.maxMs]: "the longest wait between retries",
   [RETRY_KEYS.attempts]: "the number of retries",
   [ALIVE_KEY]: "the time a link check may take",
+  [PATH_KEY]: "the time between network checks",
 };
 
 export type RetryPolicy = {
@@ -53,6 +61,8 @@ export type AliveDeclaration =
 export type LinkDeclaration = {
   retry: RetryDeclaration;
   alive: AliveDeclaration;
+  /** How often the phone checks which network reaches the desktop. */
+  path: AliveDeclaration;
 };
 
 type Bound = { ok: true; value: number } | { ok: false; problem: string };
@@ -73,6 +83,11 @@ export function readAliveCheck(
   get: (key: string) => unknown,
 ): AliveDeclaration {
   const read = positiveWhole(get, ALIVE_KEY);
+  return read.ok ? { ok: true, ms: read.value } : read;
+}
+
+export function readPathCheck(get: (key: string) => unknown): AliveDeclaration {
+  const read = positiveWhole(get, PATH_KEY);
   return read.ok ? { ok: true, ms: read.value } : read;
 }
 

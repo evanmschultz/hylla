@@ -7,7 +7,8 @@ use camino::Utf8Path;
 use hylla_config::{Cascade, Layer, PinnedLeaf};
 pub use hylla_settings::VIEW_AND_TYPE;
 use hylla_settings::{
-    AddressOrder, AddressPreference, InvalidPhoneLink, PhoneLink, TailscaleLookup,
+    AddressOrder, AddressPreference, InvalidPhoneLink, PhoneLink, PhoneLinkRoutes, Route,
+    TailscaleLookup,
 };
 
 /// What is known about an offered address, which is what the panel names it.
@@ -159,32 +160,147 @@ fn choices_from(
     choices
 }
 
-/// The addresses served beside `listen`, at its port: this machine's Tailscale addresses, and
-/// only when the declared order ranks Tailscale strictly before `listen`'s own kind. The tailnet
-/// reaches only the owner's own devices; any other network — a second LAN, a work VPN — is one
-/// the owner never picked, so it is never opened unasked. A tailnet listen gains nothing, and a
-/// `listen` that is not one of the choices — loopback, or an address this machine does not hold
-/// now — gains nothing.
+/// The route a kind of address is, if a phone may be offered it as one. Shared space Tailscale
+/// does not claim is no route: an ISP's carrier NAT uses the same range.
+#[must_use]
+pub fn route_of(kind: AddressKind) -> Option<Route> {
+    match kind {
+        AddressKind::Lan => Some(Route::Lan),
+        AddressKind::Tailscale => Some(Route::Tailscale),
+        AddressKind::Other => None,
+    }
+}
+
+/// The addresses served beside `listen`, at its port: this machine's addresses on every route in
+/// `wanted` — the routes some paired device, or the next pairing, may use — and on nothing else.
+/// The LAN is the network the default route leaves by and the tailnet only the owner's own
+/// devices; shared space Tailscale does not claim is never opened. A `listen` that is not one of
+/// the choices — loopback, or an address this machine does not hold now — gains nothing.
 #[must_use]
 pub fn also_listen(
     listen: std::net::SocketAddr,
     choices: &[AddressChoice],
-    order: &AddressOrder,
+    wanted: &[Route],
 ) -> Vec<std::net::SocketAddr> {
-    let rank = |kind: AddressKind| order.iter().position(|p| *p == kind.declared());
-    let Some(own) = choices
+    if !choices
         .iter()
-        .find(|c| std::net::IpAddr::V4(c.ip) == listen.ip())
-        .and_then(|c| rank(c.kind))
-    else {
+        .any(|c| std::net::IpAddr::V4(c.ip) == listen.ip())
+    {
         return Vec::new();
-    };
+    }
     choices
         .iter()
-        .filter(|c| c.kind == AddressKind::Tailscale)
-        .filter(|c| rank(c.kind).is_some_and(|r| r < own))
+        .filter(|c| route_of(c.kind).is_some_and(|r| wanted.contains(&r)))
         .map(|c| std::net::SocketAddr::from((c.ip, listen.port())))
+        .filter(|addr| *addr != listen)
         .collect()
+}
+
+/// The served addresses a device with `routes` dials, in its order of preference: each route's
+/// addresses in turn. An address served for no route this device has is left out.
+#[must_use]
+pub fn listing(
+    served: &[(std::net::SocketAddr, Route)],
+    routes: &[Route],
+) -> Vec<std::net::SocketAddr> {
+    routes
+        .iter()
+        .flat_map(|route| {
+            served
+                .iter()
+                .filter(move |(_, r)| r == route)
+                .map(|(addr, _)| *addr)
+        })
+        .collect()
+}
+
+/// Every served address with the route it is, from what this machine holds now.
+#[must_use]
+pub fn served_routes(
+    served: impl IntoIterator<Item = std::net::SocketAddr>,
+    choices: &[AddressChoice],
+) -> Vec<(std::net::SocketAddr, Route)> {
+    served
+        .into_iter()
+        .filter_map(|addr| {
+            let kind = choices
+                .iter()
+                .find(|c| std::net::IpAddr::V4(c.ip) == addr.ip())?
+                .kind;
+            Some((addr, route_of(kind)?))
+        })
+        .collect()
+}
+
+/// What the link serves on now, and each device's routes, for the link's own command that tells
+/// a phone where to dial. Written by the host on every serve and every routes save.
+#[derive(Default)]
+pub struct RouteBook(std::sync::RwLock<Book>);
+
+#[derive(Default, Clone)]
+struct Book {
+    served: Vec<(std::net::SocketAddr, Route)>,
+    routes: Option<PhoneLinkRoutes>,
+}
+
+impl RouteBook {
+    pub fn set(&self, served: Vec<(std::net::SocketAddr, Route)>, routes: Option<PhoneLinkRoutes>) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Book { served, routes };
+    }
+
+    pub fn set_routes(&self, routes: Option<PhoneLinkRoutes>) {
+        self.0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .routes = routes;
+    }
+
+    /// The served addresses on `routes`, in their order.
+    #[must_use]
+    pub fn listing_for(&self, routes: &[Route]) -> Vec<std::net::SocketAddr> {
+        listing(
+            &self
+                .0
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .served,
+            routes,
+        )
+    }
+
+    /// Which routes something is served on now.
+    #[must_use]
+    pub fn served(&self) -> Vec<Route> {
+        let mut routes: Vec<Route> = Vec::new();
+        for (_, route) in &self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .served
+        {
+            if !routes.contains(route) {
+                routes.push(*route);
+            }
+        }
+        routes
+    }
+
+    /// Where device `id` should dial, preferred first. Empty when nothing is served on any of
+    /// its routes now, or no routes row is readable: the phone then keeps what it has.
+    #[must_use]
+    pub fn for_device(&self, id: &str) -> Vec<std::net::SocketAddr> {
+        let book = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        book.routes
+            .map(|routes| listing(&book.served, routes.of(id)))
+            .unwrap_or_default()
+    }
 }
 
 /// Declares `also` as the addresses served beside the bind; none declares nothing.
@@ -433,6 +549,8 @@ mod tests {
             "remote_link_settings_show",
             "remote_link_settings_save",
             "remote_link_addresses",
+            "remote_link_routes_show",
+            "remote_link_routes_save",
             "remote_set_paused",
             "remote_paused",
             "remote_connections",
@@ -576,50 +694,86 @@ mod tests {
         );
     }
 
-    /// A LAN listen gains the tailnet, which only reaches the owner's own devices, and nothing
-    /// else: not a second LAN, not a work VPN's 10.x, not shared space Tailscale does not claim,
-    /// whatever the order ranks first. A tailnet listen gains nothing, so an owner who moved the
-    /// port off the LAN keeps it off. An order that puts LAN before Tailscale keeps a LAN listen
-    /// off the tailnet.
+    /// The cause of a pairing that offered Tailscale alone: the listen was the tailnet address and
+    /// nothing was served beside it. With both routes wanted, a tailnet listen now gains the LAN
+    /// and a LAN listen the tailnet; a route nobody wants is never opened, shared space Tailscale
+    /// does not claim never is, and a listen this machine does not hold gains nothing.
     #[test]
-    fn a_listen_gains_only_the_tailnet_and_only_when_the_order_ranks_it_first() {
-        let (tailnet, lan, wired, shared) = (
-            ip("100.72.3.4"),
-            ip("192.168.1.20"),
-            ip("10.0.0.7"),
-            ip("100.99.0.1"),
-        );
-        let choices = choices_from([tailnet, lan, wired, shared], &[tailnet], &shipped_order());
+    fn a_listen_gains_every_wanted_route_and_nothing_else() {
+        let (tailnet, lan, shared) = (ip("100.72.3.4"), ip("192.168.1.20"), ip("100.99.0.1"));
+        let choices = choices_from([tailnet, lan, shared], &[tailnet], &shipped_order());
         let at = |ip: std::net::Ipv4Addr| std::net::SocketAddr::from((ip, 4960));
-        let gained = |listen: std::net::SocketAddr, order: &[AddressPreference]| {
-            also_listen(listen, &choices, &order.to_vec())
-        };
-        use AddressPreference::{Lan, Other, Tailscale};
+        let gained =
+            |listen: std::net::SocketAddr, wanted: &[Route]| also_listen(listen, &choices, wanted);
+        let both = [Route::Lan, Route::Tailscale];
         assert_eq!(
             [
-                gained(at(lan), &shipped_order()),
-                gained(at(wired), &shipped_order()),
-                gained(at(lan), &[Other, Tailscale, Lan]),
-                gained(at(shared), &[Tailscale, Other]),
-                gained(at(tailnet), &shipped_order()),
-                gained(at(tailnet), &[Lan, Other, Tailscale]),
-                gained(at(lan), &[Lan, Tailscale]),
-                gained(at(ip("192.168.9.9")), &shipped_order()),
-                gained(at(ip("127.0.0.1")), &shipped_order()),
+                gained(at(tailnet), &both),
+                gained(at(lan), &both),
+                gained(at(lan), &[Route::Lan]),
+                gained(at(tailnet), &[Route::Lan]),
+                gained(at(shared), &both),
+                gained(at(ip("192.168.9.9")), &both),
+                gained(at(ip("127.0.0.1")), &both),
                 gained(at(lan), &[]),
             ],
             [
-                vec![at(tailnet)],
-                vec![at(tailnet)],
-                vec![at(tailnet)],
+                vec![at(lan)],
                 vec![at(tailnet)],
                 vec![],
-                vec![],
-                vec![],
+                vec![at(lan)],
+                vec![at(tailnet), at(lan)],
                 vec![],
                 vec![],
                 vec![],
             ]
+        );
+    }
+
+    /// A device lists the served addresses on its own routes, preferred first, and nothing
+    /// served for a route it does not have.
+    #[test]
+    fn a_device_dials_its_own_routes_in_its_own_order() {
+        let (tailnet, lan) = (ip("100.72.3.4"), ip("192.168.1.20"));
+        let choices = choices_from([tailnet, lan], &[tailnet], &shipped_order());
+        let at = |ip: std::net::Ipv4Addr| std::net::SocketAddr::from((ip, 4960));
+        let served = served_routes([at(tailnet), at(lan), at(ip("127.0.0.1"))], &choices);
+        assert_eq!(
+            (
+                served.clone(),
+                listing(&served, &[Route::Lan, Route::Tailscale]),
+                listing(&served, &[Route::Tailscale, Route::Lan]),
+                listing(&served, &[Route::Tailscale]),
+            ),
+            (
+                vec![(at(tailnet), Route::Tailscale), (at(lan), Route::Lan)],
+                vec![at(lan), at(tailnet)],
+                vec![at(tailnet), at(lan)],
+                vec![at(tailnet)],
+            )
+        );
+    }
+
+    /// The book answers each device from its own row, falls back to the next pairing's routes
+    /// for a device paired before rows existed, and answers nothing while no row is readable.
+    #[test]
+    fn the_route_book_answers_each_device_from_its_own_row() {
+        let (tailnet, lan) = (
+            "100.72.3.4:4960".parse().expect("addr"),
+            "192.168.1.20:4960".parse().expect("addr"),
+        );
+        let book = RouteBook::default();
+        let unread = book.for_device("d1");
+        book.set(
+            vec![(tailnet, Route::Tailscale), (lan, Route::Lan)],
+            Some(PhoneLinkRoutes {
+                next: vec![Route::Lan, Route::Tailscale],
+                devices: [("d1".to_owned(), vec![Route::Tailscale])].into(),
+            }),
+        );
+        assert_eq!(
+            (unread, book.for_device("d1"), book.for_device("older")),
+            (vec![], vec![tailnet], vec![lan, tailnet])
         );
     }
 

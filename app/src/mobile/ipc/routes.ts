@@ -35,6 +35,8 @@ const LOCAL_COMMANDS = new Set([
   "link_pair",
   "link_pair_cancel",
   "link_open",
+  "link_path",
+  "link_repin",
   "link_send",
   "link_close",
   "link_forget",

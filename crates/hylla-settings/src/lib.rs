@@ -59,6 +59,7 @@ mod node_type;
 mod notices;
 mod phone_link;
 mod phone_link_addresses;
+mod phone_link_routes;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -154,6 +155,10 @@ pub use phone_link::{
 };
 pub use phone_link_addresses::{
     AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,
+};
+pub use phone_link_routes::{
+    InvalidRoutes, PHONE_LINK_ROUTES_KEY, PhoneLinkRoutes, Route, RoutesError,
+    shipped_phone_link_routes,
 };
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;

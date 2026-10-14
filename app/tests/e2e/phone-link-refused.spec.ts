@@ -21,15 +21,22 @@ import { installTauriStub } from "./tauri-stub";
  * the page in a real engine keeps dialling and what it shows meanwhile.
  */
 
-const SHIPPED = JSON.parse(
-  readFileSync(
-    path.resolve(
-      import.meta.dirname,
-      "../../../mobile/src-tauri/defaults/phone-link.json",
+const shippedFile = (name: string): Record<string, number> =>
+  JSON.parse(
+    readFileSync(
+      path.resolve(
+        import.meta.dirname,
+        `../../../mobile/src-tauri/defaults/${name}`,
+      ),
+      "utf8",
     ),
-    "utf8",
-  ),
-) as Record<string, number>;
+  );
+
+/** Every declaration the phone's boot seeds that the link reads. */
+const SHIPPED: Record<string, number> = {
+  ...shippedFile("phone-link.json"),
+  ...shippedFile("phone-route.json"),
+};
 
 /**
  * The shipped schedule with each wait cut to 100 ms. Long enough that the
@@ -56,6 +63,14 @@ const REFUSED = {
   reason: "rejected",
 };
 
+/** A paused desktop, as `link_open` reports it once it has held the dial. */
+const PAUSED = {
+  kind: "refused",
+  message: 'desktop refused the link: 4006 "desktop_paused"',
+  code: 4006,
+  reason: "desktop_paused",
+};
+
 /** A desktop nobody can reach, as `link_open` reports it. */
 const UNREACHABLE = {
   kind: "unreachable",
@@ -71,7 +86,7 @@ test.afterAll(stopPhoneVite);
  */
 async function openPhone(
   page: Page,
-  refusedAt: "every" | "last",
+  refusedAt: "every" | "last" | "paused",
 ): Promise<{ dot: Locator; dials: () => Promise<number> }> {
   const origin = await phoneOrigin();
   await installTauriStub(page);
@@ -87,7 +102,7 @@ async function openPhone(
   // The phone's own store holds the shipped count on short waits, and every
   // dial fails.
   await page.addInitScript(
-    ({ shipped, refused, unreachable, mode, last }) => {
+    ({ shipped, refused, unreachable, paused, mode, last }) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__: {
           invoke: (cmd: string, args?: unknown) => Promise<unknown>;
@@ -105,9 +120,11 @@ async function openPhone(
         }
         if (cmd === "link_open") {
           w.__dials += 1;
+          if (mode === "paused") throw structuredClone(paused);
           const no = mode === "every" || w.__dials === last;
           throw structuredClone(no ? refused : unreachable);
         }
+        if (cmd === "link_path") return "100.101.102.103:47823 from 10.1.2.3";
         return inner(cmd, args);
       };
     },
@@ -115,6 +132,7 @@ async function openPhone(
       shipped: SCHEDULE,
       refused: REFUSED,
       unreachable: UNREACHABLE,
+      paused: PAUSED,
       mode: refusedAt,
       last: DIALS,
     },
@@ -182,3 +200,29 @@ test("a run of drops whose last redial is refused stops as out of reach, never a
     path: testInfo.outputPath("mixed-unreachable-375x667.png"),
   });
 });
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`a computer that paused the link is waited on with nothing to tap, ${scheme}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    await page.emulateMedia({ colorScheme: scheme });
+    const { dot, dials } = await openPhone(page, "paused");
+
+    await expect(dot).toContainText("Paused on computer");
+    // A dial keeps waiting on the computer, paced by the declared first wait.
+    await expect.poll(dials, { timeout: 30_000 }).toBeGreaterThanOrEqual(3);
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(
+      0,
+    );
+    await expect(
+      page.getByText(
+        "Your computer paused this link. It comes back by itself when you resume it there.",
+      ),
+    ).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath(`paused-on-computer-${scheme}-375x667.png`),
+    });
+  });
+}

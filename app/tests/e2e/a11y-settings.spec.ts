@@ -149,6 +149,7 @@ const PAIRING_BUSY: PairingOn = {
       expiresAt: NOW + 30 * 86_400,
       fingerprint: FINGERPRINT,
       lastFault: { kind: "wrongKey", atUnix: NOW - 60 },
+      routes: ["tailscale"],
     },
   ],
   autoRevoked: [{ label: "Old iPad", fingerprint: FINGERPRINT, failures: 5 }],
@@ -177,6 +178,16 @@ function nativeAnswers(
       { kind: "tailscale", ip: "100.101.102.103", take: true },
       { kind: "lan", ip: "192.168.1.20", take: true },
     ],
+    // `RoutesView` in `src-tauri/src/lib.rs`: the shipped row, a paired device's
+    // own, on a computer on both networks.
+    remote_link_routes_show: {
+      routes: {
+        next: ["lan", "tailscale"],
+        devices: { "dev-1": ["tailscale"] },
+      },
+      shipped: { next: ["lan", "tailscale"], devices: {} },
+      onThisComputer: ["lan", "tailscale"],
+    },
     remote_pairing_show: pairing ?? { __reject: link.problem },
     remote_pairing_panel: null,
     remote_connections: [],
