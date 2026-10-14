@@ -1155,28 +1155,31 @@ describe("TerminalKeyBar", () => {
    * Delete clears the line, Option Delete the word behind, and Shift or
    * Option Return is a new line in an agent's prompt.
    */
-  it("sends Command and Option Delete, and Shift and Option Return, as the Mac does", async () => {
+  it.each([
+    ["Command", "Backspace", "\x1bOF\x15"],
+    ["Option", "Backspace", "\x17"],
+    ["Shift", "Enter", "\x1b\r"],
+    ["Option", "Enter", "\x1b\r"],
+  ])("sends %s %s as the Mac does", async (hold, key, bytes) => {
     desktopOs = "macos";
     const leafId = await liveLeaf();
     await barFor(leafId);
-    for (const [hold, key] of [
-      ["Command", "Backspace"],
-      ["Option", "Backspace"],
-      ["Shift", "Enter"],
-      ["Option", "Enter"],
-    ]) {
-      openKeys();
-      await waitFor(() => expect(inSheet("Command")).toBeTruthy());
-      fireEvent.click(inSheet(hold));
-      fireEvent.click(inSheet(key));
-      fireEvent.click(inSheet("Send"));
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    }
-    expect(writes).toEqual(["\x1bOF\x15", "\x17", "\x1b\r", "\x1b\r"]);
-    // And Control C, one tap, nothing held.
+    openKeys();
+    await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+    fireEvent.click(inSheet(hold));
+    fireEvent.click(inSheet(key));
+    fireEvent.click(inSheet("Send"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(writes).toEqual([bytes]);
+  });
+
+  it("sends Control C on one tap, nothing held", async () => {
+    desktopOs = "macos";
+    const leafId = await liveLeaf();
+    await barFor(leafId);
     openKeys();
     fireEvent.click(inSheet("Control C"));
-    expect(writes[writes.length - 1]).toBe("\x03");
+    expect(writes).toEqual(["\x03"]);
   });
 
   it("holds Control for the next key typed on the soft keyboard", async () => {
@@ -1320,8 +1323,9 @@ describe("TerminalKeyBar", () => {
           .getAllByRole("button")
           .map((b) => b.getAttribute("aria-label")),
       ).toEqual(
+        // "Ctrl" is what a voice command says to press it (WCAG 2.5.3).
         answer === "linux"
-          ? ["Control", "Alt", "Shift"]
+          ? ["Ctrl, control", "Alt", "Shift"]
           : ["Control", "Option", "Shift", "Command"].slice(0, labels.length),
       );
       if (answer !== "linux") {
@@ -1329,6 +1333,67 @@ describe("TerminalKeyBar", () => {
       }
       view.unmount();
     }
+  });
+
+  /**
+   * WCAG 2.5.3 Label in Name: a voice command names a control by the words it
+   * shows, so every button's name holds them, the shortened ones ("Chars",
+   * "Fn", "Ctrl") first. Marks such as ⌃ and ← are symbols and need not.
+   */
+  it.each([
+    ["macos", "a Mac"],
+    ["linux", "another desktop"],
+  ] as const)("names every button by the words it shows, on %s (%s)", async (answer, _desktop) => {
+    desktopOs = answer;
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    const { nameHoldsLabel } = await import("@/lib/labelInName");
+    const checked: string[] = [];
+    const check = (buttons: HTMLElement[]) => {
+      for (const b of buttons) {
+        const shown = b.textContent ?? "";
+        const name = b.getAttribute("aria-label") ?? shown;
+        expect(nameHoldsLabel(shown, name), `"${name}" lacks "${shown}"`).toBe(
+          true,
+        );
+        checked.push(name);
+      }
+    };
+    // Something held, so the Keys button shows its marks.
+    openKeys();
+    await waitFor(() =>
+      expect(
+        inSheet(answer === "linux" ? "Ctrl, control" : "Control"),
+      ).toBeTruthy(),
+    );
+    fireEvent.click(inSheet(answer === "linux" ? "Ctrl, control" : "Control"));
+    fireEvent.click(inSheet("Type the key"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    check(
+      within(
+        screen.getByRole("toolbar", { name: "Terminal keys" }),
+      ).getAllByRole("button"),
+    );
+    // Its name now says what is held, so it is found by its id.
+    fireEvent.click(screen.getByTestId("terminal-keys-open"));
+    for (const title of GROUPS) {
+      showGroup(title);
+      check(within(sheet()).getAllByRole("button"));
+    }
+    expect(checked).toEqual(
+      expect.arrayContaining(
+        answer === "linux"
+          ? [
+              "Ctrl, keys. Control held for the next key.",
+              "Ctrl, control",
+              "Ctrl C, control C",
+              "Ctrl, control Home",
+              "Chars, hide Characters keys",
+              "Fn, hide Function keys",
+            ]
+          : ["Chars, hide Characters keys", "Fn, hide Function keys", "Insert"],
+      ),
+    );
   });
 
   it("labels every key with a mark, and keeps the word as its name", async () => {

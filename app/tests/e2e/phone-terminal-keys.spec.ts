@@ -82,12 +82,12 @@ async function mount(
   page: Page,
   zoom: number,
   sideways = false,
+  mac = true,
 ): Promise<void> {
   await phonePage(page, zoom, sideways);
   await page.addScriptTag({
     type: "module",
-    content:
-      'import { mountTerminalKeys } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeys();',
+    content: `import { mountTerminalKeys } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeys(${mac});`,
   });
   await expect(page.getByRole("button", { name: "Keys" })).toBeVisible({
     timeout: 30_000,
@@ -1016,6 +1016,54 @@ test("held chords with Enter, Backspace and a symbol send the Mac's bytes; Contr
   expect(all[all.length - 1]).toEqual({ kind: "bytes", data: "\x03" });
   await expect(sheet).toBeVisible();
 });
+
+/** Letters and digits only, lower case: how speech matches a spoken name. */
+const spoken = (text: string) =>
+  text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/**
+ * WCAG 2.5.3 Label in Name: a voice command names a button by the words it
+ * shows, so every button on the sheet has a name, as the browser computes it,
+ * holding its rendered text. Marks (⌃ ← ⎋) are symbols and match nothing, so
+ * they pass by themselves; the words beside them ("Ctrl", "Chars", "Fn",
+ * "Ins") are what this holds. On a Mac's keys and on another desktop's.
+ */
+for (const mac of [true, false]) {
+  test(`every button's name holds the words it shows, ${mac ? "a Mac" : "another desktop"}`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    test.setTimeout(90_000);
+    await mount(page, 1, false, mac);
+    await page.getByRole("button", { name: "Keys" }).click();
+    const sheet = page.getByRole("dialog", { name: "Keys" });
+    await expect(sheet).toBeVisible();
+    const seen = new Set<string>();
+    for (const title of GROUPS) {
+      await showGroup(page, title);
+      for (const button of await sheet.getByRole("button").all()) {
+        const shown = await button.innerText();
+        // The name as the browser's accessibility tree has it.
+        const tree = await button.ariaSnapshot();
+        const name = /^- button "((?:[^"\\]|\\.)*)"/.exec(tree)?.[1];
+        expect(name, `no name read from ${tree}`).toBeDefined();
+        expect(
+          spoken(name ?? "").includes(spoken(shown)),
+          `"${name}" lacks "${shown}"`,
+        ).toBe(true);
+        seen.add(name ?? "");
+      }
+    }
+    // Control: the shortened words were met, so the check above saw them.
+    expect([...seen]).toEqual(
+      expect.arrayContaining(
+        mac
+          ? ["Chars, hide Characters keys", "Fn, hide Function keys", "Insert"]
+          : ["Ctrl, control", "Ctrl C, control C", "Ctrl, control Home"],
+      ),
+    );
+  });
+}
 
 /** Each element's text, and whether it is drawn in the keys' own font. */
 function inKeysFont(page: Page, selector: string) {

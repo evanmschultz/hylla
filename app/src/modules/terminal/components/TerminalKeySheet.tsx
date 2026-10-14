@@ -8,6 +8,7 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { labelInName } from "@/lib/labelInName";
 import { cn } from "@/lib/utils";
 import {
   ArrowDown01Icon,
@@ -38,7 +39,10 @@ const REPEAT_DELAY_MS = 500;
 const REPEAT_EVERY_MS = 100;
 
 type KeyDef = {
-  /** What a screen reader says, and what tells two keys apart. */
+  /**
+   * What a screen reader says, and what tells two keys apart. Where the label
+   * shows words the name lacks ("Ctrl"), they lead the name (`labelInName`).
+   */
   name: string;
   label: string;
   key: ChordKey;
@@ -434,7 +438,7 @@ function KeyButton({
       size="touch"
       className={keyFace(def.label)}
       data-testid={`terminal-key-${def.name}`}
-      aria-label={def.name}
+      aria-label={labelInName(def.label, def.name)}
       aria-pressed={picking ? picked : undefined}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
@@ -750,7 +754,7 @@ export function TerminalKeySheet({
                       size="touch"
                       className={keyFace(m.label)}
                       data-testid={`terminal-key-${m.name}`}
-                      aria-label={m.name}
+                      aria-label={labelInName(m.label, m.name)}
                       aria-pressed={mods[m.mod]}
                       onTap={() =>
                         setMods((now) => ({ ...now, [m.mod]: !now[m.mod] }))

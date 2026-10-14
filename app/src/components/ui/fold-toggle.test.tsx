@@ -58,6 +58,24 @@ describe("the one fold arrow (DL-546 item 1)", () => {
   });
 
   it.each([
+    [false, "Fn, hide Function keys"],
+    [true, "Fn, show Function keys"],
+  ] as const)("with a shortened word, folded %s, is named %j, the word first", (folded, name) => {
+    render(
+      <FoldToggle
+        folded={folded}
+        onToggle={vi.fn()}
+        what="Function keys"
+        label="Fn"
+      />,
+    );
+    // WCAG 2.5.3: "Fn" said aloud must reach the button showing it.
+    const toggle = screen.getByRole("button", { name });
+    expect(toggle.textContent).toBe("Fn");
+    expect(toggle.getAttribute("title")).toBe(name);
+  });
+
+  it.each([
     [false, "true"],
     [true, "false"],
   ] as const)("folded %s, says the part is expanded %s", (folded, expanded) => {

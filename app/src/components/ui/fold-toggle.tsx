@@ -11,6 +11,7 @@
  */
 
 import { Button } from "@/components/ui/button";
+import { labelInName } from "@/lib/labelInName";
 import { cn } from "@/lib/utils";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import { ArrowDown01Icon, ArrowUp01Icon } from "@hugeicons/core-free-icons";
@@ -74,7 +75,9 @@ export function FoldToggle({
   className,
   ...rest
 }: FoldToggleProps): ReactElement {
-  const name = folded ? `Show ${what}` : `Hide ${what}`;
+  const action = folded ? `Show ${what}` : `Hide ${what}`;
+  // A shortened word ("Fn") is still what a voice command says to press it.
+  const name = label ? labelInName(label, action) : action;
   // On a finger's lift: iOS WebKit can hold the click back, and the lift's
   // own default, a press that moves focus, is stopped.
   const tap = useTap(onToggle);

@@ -24,7 +24,8 @@ declare global {
   }
 }
 
-function Keys() {
+/** `mac` false stands for a desktop that is not a Mac: Ctrl and Alt, no Command. */
+function Keys({ mac = true }: { mac?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -43,10 +44,10 @@ function Keys() {
         context={() => ({
           applicationCursor: false,
           altScreen: false,
-          desktopIsMac: true,
+          desktopIsMac: mac,
         })}
-        desktopIsMac
-        macKeyNames
+        desktopIsMac={mac}
+        macKeyNames={mac}
         onAction={(action) => window.__terminalKeys.push(action)}
         onArm={() => {}}
         onPaste={() => {}}
@@ -57,7 +58,7 @@ function Keys() {
   );
 }
 
-export function mountTerminalKeys(): void {
+export function mountTerminalKeys(mac = true): void {
   window.__terminalKeys = [];
   const host = document.createElement("div");
   host.setAttribute("data-testid", "terminal-keys-host");
@@ -71,7 +72,7 @@ export function mountTerminalKeys(): void {
     background: "var(--background)",
   });
   document.body.append(host);
-  createRoot(host).render(<Keys />);
+  createRoot(host).render(<Keys mac={mac} />);
 }
 
 /**
