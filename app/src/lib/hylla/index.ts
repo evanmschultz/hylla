@@ -6,6 +6,7 @@
 
 export {
   attachmentTrustOf,
+  changedElsewhere,
   createHyllaClient,
   type HyllaClient,
 } from "./client";

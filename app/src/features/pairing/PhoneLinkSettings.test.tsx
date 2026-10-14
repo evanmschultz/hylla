@@ -455,6 +455,43 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
     });
   });
 
+  // A busy control stays focusable, so only its look says it cannot act: the
+  // address buttons dim with Save and the switch, and none dims after.
+  it("dims every control that waits on a save, the address buttons included, and none after", async () => {
+    const save = held();
+    desktop({ ...SHIPPED, listen: "100.64.0.1:4960" }, FOUND, {
+      remote_link_settings_save: save.answer,
+    });
+    await mount();
+    await openMore();
+    const chip = screen.getByRole("button", {
+      name: "Use Home network address 192.168.1.20:4960",
+    });
+    await act(async () => {
+      fireEvent.click(chip);
+    });
+    const form = screen.getByTestId("phone-link-settings");
+    const waiting = () =>
+      Array.from(form.querySelectorAll('[aria-disabled="true"]'), (el) => ({
+        name: el.getAttribute("aria-label") ?? el.textContent ?? "",
+        dims: el.classList.contains("aria-disabled:opacity-50"),
+      }));
+    const during = waiting();
+    await act(async () => {
+      save.finish(view({ ...SHIPPED, listen: "192.168.1.20:4960" }));
+    });
+
+    expect({ during, after: waiting() }).toEqual({
+      during: [
+        { name: "", dims: true },
+        { name: "Use Tailscale address 100.101.102.103:4960", dims: true },
+        { name: "Use Home network address 192.168.1.20:4960", dims: true },
+        { name: "Save", dims: true },
+      ],
+      after: [],
+    });
+  });
+
   it("an address that cannot listen: switch reads not on, the reason sits under it, Turn off stops it", async () => {
     let row: PhoneLinkSettings | null = {
       ...SHIPPED,

@@ -29,6 +29,7 @@ import {
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
+import { FormField as Field } from "../components/FormField";
 
 /**
  * Effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset.
@@ -396,7 +397,7 @@ export function AlgoModelsPanel() {
             <Field
               label="Reasoning effort"
               id="algo-field-reasoning_effort"
-              hint="Saved on the algorithm. No request reads it yet."
+              hint="Sent when this algo judges concept links"
             >
               <TokenSelect
                 id="algo-field-reasoning_effort"
@@ -478,32 +479,6 @@ export function AlgoModelsPanel() {
             </Button>
           </div>
         </form>
-      ) : null}
-    </div>
-  );
-}
-
-/** Labelled field wrapper — keeps the grid rows uniform + wires the accessible name. */
-function Field({
-  label,
-  id,
-  hint,
-  children,
-}: {
-  label: string;
-  id: string;
-  /** One short line under the control, announced with it via `aria-describedby`. */
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-      {hint ? (
-        <p id={`${id}-hint`} className="text-small text-muted-foreground">
-          {hint}
-        </p>
       ) : null}
     </div>
   );

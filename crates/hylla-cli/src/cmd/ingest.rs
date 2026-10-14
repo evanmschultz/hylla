@@ -1249,6 +1249,7 @@ mod tests {
                     key: "doc.pdf_gate".into(),
                     value: Some(r#"{"max_file_bytes": 64}"#.into()),
                     file: None,
+                    expected: None,
                 },
             },
         )

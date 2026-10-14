@@ -922,6 +922,51 @@ pub async fn hylla_model_settings_delete(
     model_settings_delete_impl(state.settings(), &algo_id).await
 }
 
+// --- concept link thresholds ------------------------------------------------
+
+/// The Tauri leg of the devserver's `GET /concept_analogy_policy`: the
+/// per-model concept-link thresholds and budget, or `null` when none is
+/// declared (Hylla ships none).
+#[tauri::command]
+pub async fn hylla_concept_analogy_policy_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<hylla_config::ConceptAnalogyPolicy>, String> {
+    state
+        .settings()
+        .concept_analogy_policy()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /concept_analogy_policy_set`: the
+/// whole row, checked by the one reader every host uses, stored only while
+/// the row is still `expected`, the one the writer read (`null` for none).
+/// A refusal writes nothing and crosses as the devserver's body, so a row
+/// changed since it was read carries `"changed_elsewhere": true`. The answer
+/// is the policy as stored.
+#[tauri::command]
+pub async fn hylla_concept_analogy_policy_set(
+    state: State<'_, HyllaState>,
+    policy: serde_json::Value,
+    expected: serde_json::Value,
+) -> Result<hylla_config::ConceptAnalogyPolicy, serde_json::Value> {
+    state
+        .settings()
+        .concept_analogy_policy_set(policy, expected)
+        .await
+        .map_err(|e| {
+            let changed = matches!(
+                e,
+                hylla_settings::SettingsError::ConceptAnalogyPolicyChanged { .. }
+            );
+            let mut body = serde_json::json!({ "error": e.to_string() });
+            if changed {
+                body["changed_elsewhere"] = serde_json::Value::Bool(true);
+            }
+            body
+        })
+}
+
 // --- provider endpoints -----------------------------------------------------
 
 /// One provider endpoint on the wire: routing `provider_id` + its validated

@@ -44,13 +44,9 @@ mod tests {
         // ever hardcoded a threshold instead of reading the table, this
         // assertion would fail the moment the fixture used a different
         // number.
-        let table = ThresholdTable::from_toml(
-            r#"
-            ["qwen3-embedding:8b"]
-            embed = 0.77
-            judge = 0.88
-            "#,
-        )
+        let table: ThresholdTable = serde_json::from_value(serde_json::json!({
+            "qwen3-embedding:8b": {"embed": 0.77, "judge": 0.88},
+        }))
         .unwrap();
 
         let thresholds = thresholds_for(&table, "qwen3-embedding:8b").unwrap();
@@ -60,13 +56,9 @@ mod tests {
 
     #[test]
     fn unconfigured_model_is_a_loud_error_not_a_fallback() {
-        let table = ThresholdTable::from_toml(
-            r#"
-            ["model-a"]
-            embed = 0.5
-            judge = 0.5
-            "#,
-        )
+        let table: ThresholdTable = serde_json::from_value(serde_json::json!({
+            "model-a": {"embed": 0.5, "judge": 0.5},
+        }))
         .unwrap();
 
         assert!(matches!(

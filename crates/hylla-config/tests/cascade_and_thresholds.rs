@@ -61,17 +61,10 @@ fn missing_required_key_across_the_whole_cascade_fails_loud() {
 
 #[test]
 fn thresholds_are_looked_up_per_model_never_a_shared_constant() {
-    let table = ThresholdTable::from_toml(
-        r#"
-        ["qwen3-embedding:8b"]
-        embed = 0.82
-        judge = 0.90
-
-        ["z-ai/glm-5.3-flash"]
-        embed = 0.75
-        judge = 0.88
-        "#,
-    )
+    let table: ThresholdTable = serde_json::from_value(json!({
+        "qwen3-embedding:8b": {"embed": 0.82, "judge": 0.90},
+        "z-ai/glm-5.3-flash": {"embed": 0.75, "judge": 0.88},
+    }))
     .unwrap();
 
     let qwen = table.get("qwen3-embedding:8b").unwrap();

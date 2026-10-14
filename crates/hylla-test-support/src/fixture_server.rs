@@ -453,6 +453,121 @@ where
     (format!("http://{addr}"), seen)
 }
 
+/// One request to a [`spawn_chat_server`] endpoint, decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatCall {
+    /// 1-based count of requests on the route, this one included.
+    pub call: usize,
+    /// The `model` the request named.
+    pub model: String,
+    /// Every message's `content`, joined by newlines, in order.
+    pub prompt: String,
+}
+
+/// How a [`spawn_chat_server`] endpoint answers one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatReply {
+    /// A 200 whose first choice's message carries this text.
+    Content(String),
+    /// A non-2xx status with this JSON body, as a provider refuses.
+    Status(u16, String),
+}
+
+/// A MULTI-connection `POST /v1/chat/completions` endpoint that answers each
+/// request with `answer`, recording every decoded request. Returns its
+/// `http://addr` base URL and the log, newest last.
+///
+/// A PROVIDER DOUBLE at the wire, the chat sibling of
+/// [`spawn_embeddings_server`]: the caller's own client builds the request and
+/// parses the reply, so everything Hylla does is exercised; only the model is
+/// stood in for. What `answer` says is never evidence of a real model's
+/// judgement.
+///
+/// Off-route requests get 404 and undecodable bodies 400, uncounted.
+///
+/// `std::net` only — deliberately no mock-HTTP crate anywhere in the tree.
+pub fn spawn_chat_server<F>(answer: F) -> (String, Arc<Mutex<Vec<ChatCall>>>)
+where
+    F: Fn(&ChatCall) -> ChatReply + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+
+    std::thread::spawn(move || {
+        let mut calls = 0_usize;
+        while let Ok((mut stream, _)) = listener.accept() {
+            let (request_line, _headers, request) = read_request(&stream);
+            let mut target = request_line.split_whitespace();
+            let on_route =
+                target.next() == Some("POST") && target.next() == Some("/v1/chat/completions");
+            let decoded = serde_json::from_slice::<serde_json::Value>(&request)
+                .ok()
+                .and_then(|v| {
+                    let parts: Option<Vec<&str>> = v["messages"]
+                        .as_array()?
+                        .iter()
+                        .map(|m| m["content"].as_str())
+                        .collect();
+                    Some((
+                        v["model"].as_str().unwrap_or_default().to_owned(),
+                        parts?.join("\n"),
+                    ))
+                });
+            let (status, body) = match (on_route, decoded) {
+                (false, _) => (
+                    404,
+                    r#"{"error":{"message":"fixture serves POST /v1/chat/completions only"}}"#
+                        .to_owned(),
+                ),
+                (true, None) => (
+                    400,
+                    r#"{"error":{"message":"request carried no decodable `messages`"}}"#.to_owned(),
+                ),
+                (true, Some((model, prompt))) => {
+                    calls += 1;
+                    let call = ChatCall {
+                        call: calls,
+                        model,
+                        prompt,
+                    };
+                    let reply = answer(&call);
+                    // Logged BEFORE the reply, so a caller whose call returned
+                    // can read its own entry without racing this thread.
+                    if let Ok(mut entries) = log.lock() {
+                        entries.push(call);
+                    }
+                    match reply {
+                        ChatReply::Content(text) => (
+                            200,
+                            serde_json::json!({
+                                "choices": [{
+                                    "message": {"role": "assistant", "content": text},
+                                    "finish_reason": "stop",
+                                }],
+                            })
+                            .to_string(),
+                        ),
+                        ChatReply::Status(status, body) => (status, body),
+                    }
+                }
+            };
+            let header = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                reason = reason_phrase(status),
+                len = body.len(),
+            );
+            // Best-effort write on a detached background thread — a client that
+            // already hung up leaves nowhere to surface a write failure.
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    });
+
+    (format!("http://{addr}"), seen)
+}
+
 /// A running [`spawn_bag_of_words_embeddings_server`]: its base URL and what it
 /// has served so far.
 #[derive(Debug)]
@@ -642,9 +757,9 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::{
-        EmbeddingsReply, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
-        spawn_echo_embeddings_server, spawn_embeddings_server, spawn_fixture_server,
-        spawn_recording_fixture_server, spawn_repeating_fixture_server,
+        ChatReply, EmbeddingsReply, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
+        spawn_chat_server, spawn_echo_embeddings_server, spawn_embeddings_server,
+        spawn_fixture_server, spawn_recording_fixture_server, spawn_repeating_fixture_server,
     };
 
     /// Real captured Ollama `/v1/embeddings` body — the SAME artifact
@@ -762,6 +877,46 @@ mod tests {
             .collect();
         assert!(arities[0] > 0, "vectors must be non-empty");
         assert_eq!(arities[0], arities[1], "one model => one dimension");
+    }
+
+    /// The chat endpoint answers each request from what it was sent, records
+    /// it, and refuses a route it does not serve without counting it.
+    #[test]
+    fn the_chat_server_answers_records_and_refuses_off_route() {
+        let (base_url, seen) = spawn_chat_server(|call| {
+            if call.prompt.contains("refuse") {
+                ChatReply::Status(429, r#"{"error":{"message":"slow down"}}"#.into())
+            } else {
+                ChatReply::Content(format!("{} said {}", call.model, call.prompt))
+            }
+        });
+        let ask = |prompt: &str| {
+            let body = serde_json::json!({
+                "model": "m",
+                "messages": [{"role": "user", "content": prompt}],
+            });
+            split_response(&request(
+                &base_url,
+                "POST",
+                "/v1/chat/completions",
+                body.to_string().as_bytes(),
+            ))
+        };
+        let (status, _, body) = ask("hi");
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+        assert_eq!(parsed["choices"][0]["message"]["content"], "m said hi");
+        let (status, _, _) = ask("refuse this");
+        assert_eq!(status, "HTTP/1.1 429 ERROR");
+        let (status, _, _) = split_response(&request(&base_url, "POST", "/v1/embeddings", b"{}"));
+        assert_eq!(status, "HTTP/1.1 404 ERROR");
+        let log = seen.lock().expect("log").clone();
+        assert_eq!(
+            log.iter()
+                .map(|c| (c.call, c.prompt.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "hi"), (2, "refuse this")]
+        );
     }
 
     /// Locks the reason phrase for a non-2xx status at `ERROR`.

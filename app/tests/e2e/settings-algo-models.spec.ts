@@ -301,21 +301,19 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 /**
  * The effort field's hint, verbatim. It is shipped COPY telling an operator the
- * one thing the screen cannot show — no request reads THIS row — so it is
- * asserted where it is announced rather than trusted to a reading
- * (`docs/DEFERRED.md` AF59). It goes red when the reach changes and the copy
- * does not, which is the pairing that makes the claim maintainable.
+ * one thing the screen cannot show — which request reads THIS row — so it is
+ * asserted where it is announced rather than trusted to a reading. It goes red
+ * when the copy changes without this claim, which is the pairing that keeps it
+ * maintainable.
  *
- * Two words are load-bearing. READS, not sends: a Hylla request already carries
- * `reasoning_effort` (`crates/hylla-mcp/src/tools/concepts.rs`, resolved from
- * the caller's own `models_toml`), so "no request sends it" was false copy. And
- * REQUEST, not nothing: this panel renders the row, and
- * `hylla_settings_model_get` / `_list` return it, so "nothing reads this row"
- * is contradicted by the screen the sentence sits on. `README.md`'s "no chat
- * request reads them out of this file yet" is the same claim about the same
- * reach, and the two must not drift.
+ * The reach it names is proven at the HTTP boundary by
+ * `the_saved_judge_reasoning_effort_reaches_the_posted_chat_body`
+ * (`crates/hylla-mcp/src/tools/concepts.rs`): `hylla_link_corpus` reads the
+ * judge's `models.<algo>` row and sends its effort on every judge request.
+ * `README.md` makes the same claim about the same reach, and the two must not
+ * drift.
  */
-const EFFORT_HINT = "Saved on the algorithm. No request reads it yet.";
+const EFFORT_HINT = "Sent when this algo judges concept links";
 
 /** The operator's replace gesture — select what is there, type over it. */
 async function retype(page: Page, label: string, raw: string): Promise<void> {

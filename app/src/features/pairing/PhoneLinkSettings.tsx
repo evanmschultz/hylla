@@ -720,7 +720,10 @@ export function PhoneLinkSettingsForm({
                     }
                     aria-pressed={listen.trim() === c.value}
                     disabled={current === null}
+                    // Dimmed while a save runs, like every other control
+                    // here that cannot act until it lands.
                     aria-disabled={switching || undefined}
+                    className="aria-disabled:cursor-progress"
                     onClick={() => {
                       if (switching) return;
                       setListen(c.value);

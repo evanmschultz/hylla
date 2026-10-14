@@ -39,6 +39,7 @@ import type {
 } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
+import { FormField as Field } from "../components/FormField";
 
 /** The algo id ingest and vector query read (`models.embed_content`). */
 const ALGO_ID = "embed_content";
@@ -836,59 +837,6 @@ export function EmbeddingRoutePanel() {
             </Button>
           </div>
         </form>
-      ) : null}
-    </div>
-  );
-}
-
-/** Labelled field; the hint is wired as the control's description. */
-function Field({
-  label,
-  id,
-  hint,
-  note,
-  children,
-}: {
-  label: string;
-  id: string;
-  hint?: string;
-  /**
-   * A spoken slot for something that HAPPENED to this field, mounted for as
-   * long as the field is — empty text included.
-   *
-   * `role="status"` carries an implicit `aria-live="polite"`, so the words are
-   * announced at the next quiet moment rather than cutting across the typing
-   * that caused them. The region is kept MOUNTED and only its contents change,
-   * because one that arrives together with its words is announced unevenly
-   * across screen readers (ARIA APG, live-region practice: the region is the
-   * container, the change is its content). `aria-describedby` is the wrong
-   * instrument here — a description is spoken when the control takes focus,
-   * and focus is already in the field that triggered this.
-   */
-  note?: { testId: string; text: string };
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-      {hint ? (
-        <p id={`${id}-hint`} className="text-small text-muted-foreground">
-          {hint}
-        </p>
-      ) : null}
-      {/* UNDER the hint: how to fill the field is what a first read needs, and
-          an event that has not happened yet must not come first. `empty:` keeps
-          the silent region out of the layout without taking it out of the
-          accessibility tree, which `hidden` would. */}
-      {note ? (
-        <p
-          role="status"
-          data-testid={note.testId}
-          className="text-small text-foreground empty:sr-only"
-        >
-          {note.text}
-        </p>
       ) : null}
     </div>
   );
