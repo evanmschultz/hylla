@@ -9,8 +9,8 @@
 //! Approve. The setting changes once, `settings.db` records one decision, the
 //! board holds one answer, and a second Approve over the real IPC is refused.
 //! Each decided card says the outcome in place of the ask, and of eight
-//! Approves and Denies racing over the real IPC at most one lands and every
-//! other is told it was already answered.
+//! Approves and Denies racing over the real IPC one or two are told they
+//! were decided, never none, and every other is told it was already answered.
 //!
 //! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
 //! it SKIPPED; asked for, a missing `HYLLA_REALAPP_BIN` fails it as NOT RUN.
@@ -35,6 +35,30 @@ const KEY: &str = "board.sessions";
 const LIMIT_KEY: &str = "board.attachment_limits";
 
 const MB: u64 = 1024 * 1024;
+
+/// How long another process holds `work.db`'s write lock: past the whole wait
+/// the shipped lock policy gives a write.
+const HELD: Duration = Duration::from_secs(60);
+
+/// Another process's write lock on a database file, held until released.
+struct HeldLock(rusqlite::Connection);
+
+impl HeldLock {
+    fn take(path: &Path) -> Self {
+        let conn = rusqlite::Connection::open(path).expect("open the file to lock");
+        conn.busy_timeout(Duration::from_secs(10))
+            .expect("busy timeout");
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .expect("take the write lock");
+        Self(conn)
+    }
+
+    fn release(self) {
+        self.0
+            .execute_batch("ROLLBACK")
+            .expect("nothing was written under the lock");
+    }
+}
 
 /// The column the board declares for completed work, where a decided request
 /// goes (DL-561), read beside the app.
@@ -520,11 +544,11 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         app.screenshot(&path).await;
     }
 
-    // Eight Approves and Denies race on one request over the real IPC: at
-    // most one lands, the one that wrote the answer asking what settings.db
-    // recorded, and every other is told, in plain words, that it was already
-    // answered. None lands where a call asking otherwise wrote the recorded
-    // answer first.
+    // Eight Approves and Denies race on one request over the real IPC.
+    // settings.db records exactly one decision. The call it recorded is told
+    // it was decided, so at least one is; a second call asking the same that
+    // wrote the board's answer is told so too, so at most two are. Every
+    // other is told, in plain words, that it was already answered.
     let raced = ask(
         &bin,
         data.path(),
@@ -547,7 +571,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         ))
         .await;
     let landed = race["landed"].as_u64().expect("a count");
-    assert!(landed <= 1, "{race}");
+    assert!((1..=2).contains(&landed), "{race}");
     let refused = race["refused"].as_array().expect("refusals");
     assert_eq!(refused.len() as u64 + landed, 8, "{race}");
     for why in refused {
@@ -561,6 +585,98 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
     }
     let race_decisions = decisions(data.path(), &raced.question);
     assert_eq!(race_decisions.len(), 1, "one decision: {race_decisions:?}");
+
+    // Another process holds work.db's write lock for a minute, past the whole
+    // wait the shipped policy gives a write, and the person approves. The
+    // screen gives up waiting on the app, reads the card, and says it was
+    // approved; no alert says otherwise; every board read in the window shows
+    // the card decided, at once.
+    let held_request = ask(
+        &bin,
+        data.path(),
+        "hylla_settings_board_sync_set",
+        json!({"mark_poll_ms": 1_500, "archived_page_bytes": 65_536}),
+    );
+    card_on_board(&app, &held_request.card).await;
+    let words = app
+        .until_ok(
+            "the held request's change in the card",
+            Duration::from_secs(20),
+            &page(
+                &held_request.card,
+                "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
+                 const lines = panel ? [...panel.querySelectorAll('[data-setting-change]')] : [];
+                 if (!panel || !panel.textContent.includes('checks for changes')) {
+                   document.querySelector(sel).click(); done({ ok: false }); return;
+                 }
+                 done({ ok: true, to: lines.map((l) => l.querySelector('[data-setting-to]')?.textContent) });",
+            ),
+        )
+        .await;
+    assert!(
+        words["to"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|t| t == "1.5 seconds")),
+        "a time reads in seconds: {words}"
+    );
+    let lock = HeldLock::take(&data.path().join("work.db"));
+    let held_at = Instant::now();
+    let shown = app
+        .until_ok(
+            "the approval under the held lock, shown as approved",
+            Duration::from_secs(40),
+            &page(
+                &held_request.card,
+                "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
+                 const status = panel.querySelector('[role=\"status\"]')?.textContent ?? '';
+                 const alert = panel.querySelector('[role=\"alert\"]')?.textContent ?? null;
+                 if (alert !== null) { done({ ok: true, alert, status }); return; }
+                 if (status.includes('Approved:')) { done({ ok: true, status }); return; }
+                 const form = panel.querySelector('[data-testid=\"kanban-answer-form\"]');
+                 if (!form) {
+                   const fold = panel.querySelector('[data-testid=\"composer-fold\"]');
+                   if (fold && fold.getAttribute('aria-expanded') === 'false') fold.click();
+                   else panel.querySelector('[data-reply-button]')?.click();
+                   done({ ok: false, step: 'open the box' });
+                   return;
+                 }
+                 const approve = byText(form, 'Approve');
+                 if (approve && !approve.disabled && !window.__heldApproved) {
+                   window.__heldApproved = true;
+                   approve.click();
+                 }
+                 done({ ok: false, step: 'approve pressed', status });",
+            ),
+        )
+        .await;
+    let took = held_at.elapsed();
+    assert!(shown["alert"].is_null(), "no alert while held: {shown}");
+    // The race may have set the page size already, so the count is read, not
+    // assumed; the words are the card's own.
+    let status = shown["status"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        status.contains("Approved: ") && status.contains(" applied."),
+        "{shown}"
+    );
+    assert!(took < HELD, "shown while the lock still held: {took:?}");
+    if let Some(path) = shot("held-approved") {
+        app.screenshot(&path).await;
+    }
+    // A board read in the window answers at once, with the card decided.
+    let timed = Instant::now();
+    let (held_column, held_body) = card_read(&app, &held_request.card).await;
+    assert!(
+        timed.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        timed.elapsed()
+    );
+    assert_eq!(held_column, done);
+    assert!(status.contains(&held_body), "{held_body} / {status}");
+    let held_decisions = decisions(data.path(), &held_request.question);
+    assert_eq!(held_decisions.len(), 1, "{held_decisions:?}");
+    assert_eq!(held_decisions[0].0, "approved", "settings.db holds it");
+    tokio::time::sleep(HELD.saturating_sub(held_at.elapsed())).await;
+    lock.release();
 
     let second = quit(app).await;
     drop(second);

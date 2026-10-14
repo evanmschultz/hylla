@@ -6,8 +6,9 @@
 //! developer resume, so the engine records the answer event and the next step's `caused_by`
 //! names it.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tokio::task::JoinHandle;
 
 use hylla_audit::AuditDb;
 use hylla_config::{Cascade, ConfigError, DataDirs};
@@ -134,38 +135,6 @@ pub enum CardAnswerError {
         /// Why, in the refusal's own words.
         reason: String,
     },
-    /// The decision is recorded, and applied when approved, but the card
-    /// could not be updated yet. This host finishes it at its next answer or
-    /// board read, with no restart.
-    #[error("{}", board_behind_words(*.approved, *.yours))]
-    BoardBehind {
-        /// What was recorded: `true` for approved.
-        approved: bool,
-        /// Whether what was recorded is what this call asked for.
-        yours: bool,
-        /// Why the card could not be updated.
-        why: String,
-    },
-}
-
-/// What a board read says when a decided request's card could not be caught
-/// up, so the board is not shown with that card still asking.
-#[must_use]
-pub fn catch_up_refusal(e: &WorkError) -> String {
-    format!(
-        "A decision was saved, but its card could not be updated yet, so the board was not shown. It will try again on the next refresh. ({e})"
-    )
-}
-
-/// What the person reads when their decision stands but the card is behind.
-fn board_behind_words(approved: bool, yours: bool) -> String {
-    let what = match (yours, approved) {
-        (true, true) => "Approved, and the change was applied.",
-        (true, false) => "Denied, so nothing was changed.",
-        (false, true) => "This was already approved, and the change was applied.",
-        (false, false) => "This was already denied, so nothing was changed.",
-    };
-    format!("{what} The card has not caught up yet; it will catch up on its own.")
 }
 
 impl From<AttachmentSaveError> for CardAnswerError {
@@ -179,7 +148,8 @@ impl From<AttachmentSaveError> for CardAnswerError {
 pub struct CardAnswerRunner {
     host: DeclaredRunHost,
     settings: SettingsDb,
-    work: WorkGraph,
+    /// Shared with the catch-ups this host leaves running.
+    work: Arc<WorkGraph>,
     developer: Author,
     /// The host's governing cascade: an approved setting is made ready under
     /// the same declarations the host then uses it by.
@@ -188,9 +158,9 @@ pub struct CardAnswerRunner {
     /// because a cascade's layers are fixed when it is built, so the answer-time value is the same;
     /// shared because every refused answer returns it.
     undeclared: Option<Arc<ConfigError>>,
-    /// A decision this host recorded whose answer could not reach the board:
-    /// set then, cleared once [`catch_up`](Self::catch_up) finishes it.
-    owed: AtomicBool,
+    /// The catch-ups this host started and that may still run, which nothing
+    /// waits on but [`caught_up`](Self::caught_up).
+    catching_up: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl CardAnswerRunner {
@@ -199,14 +169,12 @@ impl CardAnswerRunner {
     /// rows the resumed run projects; `gate` is the host's own binary, which every spawned agent's
     /// MCP entry launches.
     ///
-    /// A settings request `settings.db` holds a decision on whose answer never reached the board
-    /// (the process stopped between the two writes) is finished here, before anything is served,
-    /// so it never sits waiting on the person.
+    /// A settings request `settings.db` holds a decision on whose answer is not on the board
+    /// (the process stopped between the two writes) starts catching up here, without holding the
+    /// start: until it lands, every board read shows the decision from `settings.db`.
     ///
     /// # Errors
-    /// `work.db` cannot be opened, or its write-contention declaration is absent or invalid; a
-    /// decided request could not be finished
-    /// ([`finish_decided`](hylla_work::settings_request::finish_decided)).
+    /// `work.db` cannot be opened, or its write-contention declaration is absent or invalid.
     pub async fn open(
         settings: SettingsDb,
         audit: AuditDb,
@@ -218,7 +186,6 @@ impl CardAnswerRunner {
         let work = WorkGraph::open(&dirs, &cascade)
             .await?
             .with_author_ids(settings.clone());
-        hylla_work::settings_request::finish_decided(&work, &settings, &developer).await?;
         // Not a refusal to open: a host that is never answered needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
             .err()
@@ -231,40 +198,63 @@ impl CardAnswerRunner {
             developer.clone(),
             gate,
         );
-        Ok(Self {
+        let runner = Self {
             host,
             settings,
-            work,
+            work: Arc::new(work),
             developer,
             cascade,
             undeclared,
-            owed: AtomicBool::new(false),
-        })
+            catching_up: Mutex::new(Vec::new()),
+        };
+        runner.catch_up();
+        Ok(runner)
     }
 
-    /// Writes the board answer of every decision this host recorded whose
-    /// answer could not reach the board, so the card stops showing the ask.
-    /// Free when nothing is owed. Every host runs it before an answer and
-    /// before a board read.
-    ///
-    /// # Errors
-    /// As [`finish_decided`](hylla_work::settings_request::finish_decided);
-    /// what is owed stays owed for the next call.
-    pub async fn catch_up(&self) -> Result<(), WorkError> {
-        if !self.owed.swap(false, Ordering::SeqCst) {
-            return Ok(());
-        }
-        match hylla_work::settings_request::finish_decided(
-            &self.work,
-            &self.settings,
-            &self.developer,
-        )
-        .await
-        {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                self.owed.store(true, Ordering::SeqCst);
-                Err(e)
+    /// Starts writing the answer of every decision `settings.db` holds that
+    /// the board's rows do not yet, once, and returns at once: nobody waits on
+    /// it, since every board read already shows the decision. A failure, such
+    /// as `work.db` held by another writer past the declared wait, is logged;
+    /// the next decision or answer, or the next start, tries again.
+    fn catch_up(&self) {
+        let work = Arc::clone(&self.work);
+        let settings = self.settings.clone();
+        let developer = self.developer.clone();
+        let task = tokio::spawn(async move {
+            match hylla_work::settings_request::finish_decided(&work, &settings, &developer).await {
+                Ok(done) if done.is_empty() => {}
+                Ok(done) => tracing::info!(
+                    answered = done.len(),
+                    "settings decisions caught up on the board"
+                ),
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "a settings decision is recorded but its card's row could not be updated yet; \
+                     board reads show the decision, and the next decision or answer tries again"
+                ),
+            }
+        });
+        let mut running = self
+            .catching_up
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        running.retain(|t| !t.is_finished());
+        running.push(task);
+    }
+
+    /// Waits for every catch-up this host started to end, landed or logged.
+    /// Nothing a person does waits on this; a test or a host closing down
+    /// does.
+    pub async fn caught_up(&self) {
+        let running: Vec<JoinHandle<()>> = std::mem::take(
+            &mut *self
+                .catching_up
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for task in running {
+            if let Err(e) = task.await {
+                tracing::warn!(error = %e, "a settings catch-up ended without finishing");
             }
         }
     }
@@ -372,7 +362,23 @@ impl CardAnswerRunner {
         text: &str,
         to: Option<Vec<String>>,
     ) -> Result<CardAnswerOutcome, CardAnswerError> {
-        self.catch_up().await?;
+        let decided = self
+            .decide_once(card_id, question_id, decision, text, to)
+            .await;
+        // Whatever this call did, a decision's row still behind gets its try.
+        self.catch_up();
+        decided
+    }
+
+    /// [`decide`](Self::decide), with no catch-up after it.
+    async fn decide_once(
+        &self,
+        card_id: &str,
+        question_id: &str,
+        decision: CardDecision,
+        text: &str,
+        to: Option<Vec<String>>,
+    ) -> Result<CardAnswerOutcome, CardAnswerError> {
         let (_card, question) = self.question_on(card_id, question_id).await?;
         if question.settings_approval.is_none() {
             return Err(CardAnswerError::NotASettingsRequest);
@@ -413,25 +419,12 @@ impl CardAnswerRunner {
             decision,
             to,
         )
-        .await
-        .map_err(|e| match e {
+        .await;
+        let refused = |e: WorkError| match e {
             WorkError::AlreadyAnswered { .. } => CardAnswerError::AlreadyAnswered {
                 question_id: question_id.to_owned(),
             },
             WorkError::NotASettingsRequest { .. } => CardAnswerError::NotASettingsRequest,
-            WorkError::DecidedBoardBehind {
-                approved,
-                yours,
-                source,
-                ..
-            } => {
-                self.owed.store(true, Ordering::SeqCst);
-                CardAnswerError::BoardBehind {
-                    approved,
-                    yours,
-                    why: source.to_string(),
-                }
-            }
             WorkError::SettingsDecision(inner) => match *inner {
                 SettingsError::ChangeStale { setting } => {
                     CardAnswerError::SettingsChanged { setting }
@@ -442,9 +435,34 @@ impl CardAnswerRunner {
                 other => CardAnswerError::Decision(other.to_string()),
             },
             other => other.into(),
-        })?;
+        };
+        let answer_id = match decided {
+            Ok(decided) => decided.answer.id,
+            // settings.db holds it, and settings.db is the truth about a
+            // decision: every board read shows it already, so a call whose
+            // decision it is was decided, and is told so. The row catches up.
+            Err(WorkError::DecidedBoardBehind {
+                question,
+                yours: true,
+                source,
+                ..
+            }) => {
+                tracing::warn!(
+                    error = %source,
+                    question = %question,
+                    "a settings decision is recorded but its card's row is behind"
+                );
+                self.work.answer_id_of(&question).await?
+            }
+            Err(WorkError::DecidedBoardBehind { yours: false, .. }) => {
+                return Err(CardAnswerError::AlreadyAnswered {
+                    question_id: question_id.to_owned(),
+                });
+            }
+            Err(other) => return Err(refused(other)),
+        };
         Ok(CardAnswerOutcome {
-            answer_id: decided.answer.id.as_str().to_owned(),
+            answer_id: answer_id.as_str().to_owned(),
             run_id: None,
             step_key: None,
             run_status: None,
@@ -532,10 +550,26 @@ impl CardAnswerRunner {
         attachments: Vec<String>,
         to: Option<Vec<String>>,
     ) -> Result<CardAnswerOutcome, CardAnswerError> {
+        let answered = self
+            .answer_once(card_id, question_id, text, attachments, to)
+            .await;
+        // Whatever this call did, a decision's row still behind gets its try.
+        self.catch_up();
+        answered
+    }
+
+    /// [`answer_to`](Self::answer_to), with no catch-up after it.
+    async fn answer_once(
+        &self,
+        card_id: &str,
+        question_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        to: Option<Vec<String>>,
+    ) -> Result<CardAnswerOutcome, CardAnswerError> {
         if text.trim().is_empty() {
             return Err(CardAnswerError::EmptyAnswer);
         }
-        self.catch_up().await?;
         let (card, question) = self.question_on(card_id, question_id).await?;
         // Refused before anything is checked or written: only Approve or
         // Deny answers a settings request.

@@ -384,12 +384,21 @@ pub fn days_words(days: u64) -> String {
     }
 }
 
-/// A time in milliseconds as a person reads it.
+/// A time in milliseconds as a person reads it: a second or more in seconds,
+/// so "1.5 seconds" never reads as a four-digit count.
 #[must_use]
 pub fn millis_words(ms: u64) -> String {
     match ms {
         1000 => "1 second".to_owned(),
-        ms if ms.is_multiple_of(1000) => format!("{} seconds", ms / 1000),
+        ms if ms >= 1000 => {
+            let fraction = format!("{:03}", ms % 1000);
+            let fraction = fraction.trim_end_matches('0');
+            if fraction.is_empty() {
+                format!("{} seconds", ms / 1000)
+            } else {
+                format!("{}.{fraction} seconds", ms / 1000)
+            }
+        }
         1 => "1 millisecond".to_owned(),
         ms => format!("{ms} milliseconds"),
     }
@@ -881,6 +890,19 @@ mod tests {
         assert_eq!(bytes_words(1_234_567), "1,234,567 bytes");
         assert_eq!(days_words(1), "1 day");
         assert_eq!(days_words(30), "30 days");
+    }
+
+    /// A second or more reads in seconds, a part of one with its decimals.
+    #[test]
+    fn times_of_a_second_or_more_read_in_seconds() {
+        assert_eq!(millis_words(1), "1 millisecond");
+        assert_eq!(millis_words(250), "250 milliseconds");
+        assert_eq!(millis_words(999), "999 milliseconds");
+        assert_eq!(millis_words(1000), "1 second");
+        assert_eq!(millis_words(1500), "1.5 seconds");
+        assert_eq!(millis_words(1250), "1.25 seconds");
+        assert_eq!(millis_words(1001), "1.001 seconds");
+        assert_eq!(millis_words(60_000), "60 seconds");
     }
 
     /// The app reads this table from the file [`app_json`] writes; the file

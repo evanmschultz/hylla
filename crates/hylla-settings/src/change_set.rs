@@ -937,6 +937,31 @@ impl SettingsDb {
             .collect())
     }
 
+    /// A mark that moves whenever a decision is recorded: how many there are
+    /// and the newest one's row. A board reader polls it beside `work.db`'s
+    /// own mark, because a decision changes what the board shows before
+    /// `work.db` holds its answer.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn settings_decisions_mark(&self) -> Result<(i64, i64), SettingsError> {
+        self.conn()
+            .with_conn(|conn| {
+                let row = conn
+                    .query(
+                        "SELECT count(request), coalesce(max(rowid), 0) FROM settings_decisions",
+                        (),
+                    )
+                    .seal()?
+                    .next()
+                    .ok_or_else(|| {
+                        SettingsError::CorruptRow("settings_decisions counted no row".to_owned())
+                    })?;
+                Ok((row.get(0).seal()?, row.get(1).seal()?))
+            })
+            .await
+    }
+
     /// The decision recorded on `request`, if any.
     ///
     /// # Errors
@@ -1463,6 +1488,41 @@ mod tests {
                 .await,
             Err(SettingsError::RequestDecided { .. })
         ));
+    }
+
+    /// A board reader polls this mark: it moves with each decision recorded,
+    /// and not with a refused one or any other write.
+    #[tokio::test]
+    async fn the_decisions_mark_moves_with_each_decision_and_only_then() {
+        let base = db().await;
+        let empty = base.settings_decisions_mark().await.unwrap();
+        assert_eq!(empty, (0, 0));
+        let set = change(&base, "probe.m", serde_json::json!(1)).await;
+        base.settings_request_decide("q1", SettingsDecision::Approve, &set)
+            .await
+            .unwrap();
+        let one = base.settings_decisions_mark().await.unwrap();
+        assert_eq!(one.0, 1);
+        assert_ne!(one, empty);
+        base.setting_set("probe.other", &serde_json::json!(2))
+            .await
+            .unwrap();
+        assert!(
+            base.settings_request_decide("q1", SettingsDecision::Approve, &set)
+                .await
+                .is_err()
+        );
+        assert_eq!(base.settings_decisions_mark().await.unwrap(), one);
+        base.settings_request_decide(
+            "q2",
+            SettingsDecision::Deny { comment: None },
+            &SettingsChangeSet::default(),
+        )
+        .await
+        .unwrap();
+        let two = base.settings_decisions_mark().await.unwrap();
+        assert_eq!(two.0, 2);
+        assert!(two.1 > one.1);
     }
 
     #[tokio::test]

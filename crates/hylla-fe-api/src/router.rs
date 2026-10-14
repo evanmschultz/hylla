@@ -544,25 +544,11 @@ async fn workflow_events(
     Ok(Json(page))
 }
 
-/// Finishes the board answer of any decision this host recorded whose answer
-/// could not reach the board, so a board read never shows a decided request
-/// as still asking.
-async fn catch_up(state: &RouterState) -> Result<(), SettingsHttpError> {
-    match &state.card_answer {
-        CardAnswerHost::Hosted(runner) => runner
-            .catch_up()
-            .await
-            .map_err(|e| SettingsHttpError::Internal(crate::card_answer::catch_up_refusal(&e))),
-        CardAnswerHost::NotHosted(_) => Ok(()),
-    }
-}
-
 /// `GET /kanban_board`: the board read from the work graph, columns from the
 /// declaration in declared order.
 async fn kanban_board_route(
     State(state): State<RouterState>,
 ) -> Result<Json<KanbanBoard>, SettingsHttpError> {
-    catch_up(&state).await?;
     Ok(Json(
         kanban_board(&state.work, &state.settings, state.board_person.as_ref()).await?,
     ))
@@ -573,7 +559,6 @@ async fn kanban_board_route(
 async fn kanban_board_mark_route(
     State(state): State<RouterState>,
 ) -> Result<Json<crate::dto::KanbanBoardMark>, SettingsHttpError> {
-    catch_up(&state).await?;
     Ok(Json(
         crate::work_board::kanban_board_mark(&state.work, &state.settings).await?,
     ))
@@ -593,7 +578,6 @@ async fn kanban_card_route(
     State(state): State<RouterState>,
     Query(q): Query<CardQuery>,
 ) -> Result<Json<crate::dto::KanbanCardRead>, SettingsHttpError> {
-    catch_up(&state).await?;
     Ok(Json(
         crate::work_board::kanban_card_now(&state.work, &state.settings, &q.id).await?,
     ))
@@ -605,7 +589,6 @@ async fn kanban_board_since_route(
     State(state): State<RouterState>,
     Json(request): Json<crate::dto::KanbanBoardSinceRequest>,
 ) -> Result<Json<crate::dto::KanbanBoardChanges>, SettingsHttpError> {
-    catch_up(&state).await?;
     Ok(Json(
         crate::board_sync::kanban_board_since(
             &state.work,
@@ -1695,9 +1678,6 @@ impl From<CardAnswerError> for SettingsHttpError {
             // same refusal the Settings window gives, before anything lands.
             CardAnswerError::NotReady { .. } => SettingsHttpError::Bad(e.to_string()),
             CardAnswerError::Decision(_) => SettingsHttpError::Internal(e.to_string()),
-            // The decision stands; only the card is behind, and this host
-            // finishes it at its next answer or board read.
-            CardAnswerError::BoardBehind { .. } => SettingsHttpError::Conflict(e.to_string()),
             // A question absent from the named card is, for that card, a question that does not
             // exist.
             CardAnswerError::UnknownCard { .. }

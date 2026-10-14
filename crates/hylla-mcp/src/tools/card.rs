@@ -57,6 +57,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use futures::TryStreamExt;
 use hylla_model::{NodeId, NodeQuery, Snapshot};
+use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
     Author, Board, BoardControlError, CorpusRef, CorpusTarget, EntryMeta, NewCard, NewQuestion,
     NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkLimits, WorkNode, WorkNodeKind,
@@ -2378,6 +2379,58 @@ fn resolve_key<'k>(
     }
 }
 
+/// `view`, card `id`, as it reads with the decisions in `ahead`: each decided
+/// request answered, and a board card's body the outcome, in the column and
+/// place the answer's write gives it. `settings.db` is the truth about a
+/// decision, so an agent reads it as the person's screens do. True when a
+/// decision was laid on it.
+fn lay_decisions(
+    view: &mut CardDto,
+    id: &NodeId,
+    ahead: &DecisionsAhead,
+    order: &hylla_work::BoardOrder,
+) -> bool {
+    let Some(latest) = ahead.on_card(id) else {
+        return false;
+    };
+    for decided in ahead.by_question.values().filter(|d| d.card == *id) {
+        let Some(question) = view
+            .questions
+            .iter_mut()
+            .find(|q| q.node_id == decided.question.as_str() && q.answers.is_empty())
+        else {
+            continue;
+        };
+        question.answers.push(WorkEntryDto {
+            node_id: decided.answer_id.to_string(),
+            kind: "answer".to_owned(),
+            label: None,
+            notify: Some(true),
+            change: None,
+            author: hylla_work::DEVELOPER.to_owned(),
+            body: decided.answer.clone(),
+            escalated: false,
+            to: vec![decided.asker.clone()],
+            sent_at: Some(decided.decision.decided_at.clone()),
+            attachments: Vec::new(),
+        });
+        question.open = false;
+    }
+    view.counts.open_questions = view.questions.iter().filter(|q| q.open).count();
+    if view.column.is_some() {
+        view.body.clone_from(&latest.outcome);
+        view.column = ahead
+            .column_of(id, view.column.as_deref())
+            .map(str::to_owned);
+        view.position = view
+            .column
+            .as_deref()
+            .and_then(|column| order.position(column, id))
+            .filter(|_| !view.archived);
+    }
+    true
+}
+
 /// Card `id` with its whole thread, as it stands in `head`: every part of it
 /// read at the one write `head` is pinned at, so a write landing meanwhile is
 /// either all there or not there.
@@ -2647,14 +2700,34 @@ impl HyllaServer {
                 reason: "card at HEAD has no first version".to_owned(),
             })
         })?;
-        let position = match &card.column {
-            Some(column) => head
-                .board_order(&created)
-                .map_err(work_err)?
-                .position(column, &card.id),
-            None => None,
+        let ahead = self.decisions_ahead(TOOL, work, &head).await?;
+        let mut order = head.board_order(&created).map_err(work_err)?;
+        ahead.reorder(&head, &mut order).map_err(work_err)?;
+        let position = card
+            .column
+            .as_deref()
+            .and_then(|column| order.position(column, &card.id));
+        let mut view = card_view(&head, &key, &card.id, first.window.version_start, position)
+            .map_err(work_err)?;
+        lay_decisions(&mut view, &card.id, &ahead, &order);
+        Ok(view)
+    }
+
+    /// The decisions `settings.db` holds whose answers `head` lacks, which
+    /// every board read shows in place of the ask. A serve with no
+    /// `settings.db` holds none.
+    async fn decisions_ahead(
+        &self,
+        tool: &'static str,
+        work: &WorkGraph,
+        head: &WorkHead,
+    ) -> Result<DecisionsAhead, CardToolError> {
+        let Ok(db) = self.settings_db() else {
+            return Ok(DecisionsAhead::default());
         };
-        card_view(&head, &key, &card.id, first.window.version_start, position).map_err(work_err)
+        DecisionsAhead::read(work, head, db)
+            .await
+            .map_err(|source| CardToolError::work(tool, source))
     }
 
     /// A comment or outcome on the card the caller reaches, never an
@@ -2840,14 +2913,19 @@ impl HyllaServer {
             .first_versions(WorkNodeKind::Card)
             .await
             .map_err(work_err)?;
-        let order = head.board_order(&created).map_err(work_err)?;
+        let ahead = self.decisions_ahead(TOOL, work, &head).await?;
+        let mut order = head.board_order(&created).map_err(work_err)?;
+        ahead.reorder(&head, &mut order).map_err(work_err)?;
         // The person's own columns are not an agent's to see: their cards are
         // neither listed nor counted.
         let private = self.private_columns(TOOL).await?;
         let mut visible = Vec::new();
         for id in head.ids_of(WorkNodeKind::Card) {
             let card = head.node(&id).map_err(work_err)?;
-            if card.column.as_ref().is_some_and(|c| private.contains(c)) {
+            if ahead
+                .column_of(&id, card.column.as_deref())
+                .is_some_and(|c| private.contains(c))
+            {
                 continue;
             }
             let key = head.key(&id).map_err(work_err)?.to_owned();
@@ -2873,10 +2951,12 @@ impl HyllaServer {
             } else if named.as_ref().is_some_and(|named| !named.contains(&key)) {
                 filtered.not_named += 1;
             } else if let Some(columns) = &params.columns
-                && !head
-                    .column_of(&card.id)
-                    .map_err(work_err)?
-                    .is_some_and(|column| columns.contains(&column))
+                && !ahead
+                    .column_of(
+                        &card.id,
+                        head.column_of(&card.id).map_err(work_err)?.as_deref(),
+                    )
+                    .is_some_and(|column| columns.iter().any(|c| c == column))
             {
                 filtered.not_in_columns += 1;
             } else {
@@ -2905,9 +2985,13 @@ impl HyllaServer {
                 .and_then(|column| order.position(column, &card.id));
             let mut view = card_view(&head, &key, &card.id, first.window.version_start, position)
                 .map_err(work_err)?;
+            // A decision ahead of the card's row changed what it reads, though
+            // its seq has not moved yet.
+            let decided = lay_decisions(&mut view, &card.id, &ahead, &order);
             if params
                 .changed_since
                 .is_some_and(|since| view.updated_seq <= since)
+                && !decided
             {
                 filtered.unchanged += 1;
             } else if full {

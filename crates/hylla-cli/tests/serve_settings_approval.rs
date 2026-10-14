@@ -420,15 +420,24 @@ async fn a_request_outlives_the_session_that_asked_it() {
     later.finish();
 }
 
-/// The person approves while another process holds `work.db`'s write lock
-/// past the declared wait. settings.db applies the change; the board cannot
-/// take the answer. What the person reads is true at every step: the call
-/// says the change was applied and the card will catch up; while the lock
-/// holds, this host's board read refuses rather than show the card still
-/// asking; once the lock is gone the same running host finishes the card at
-/// its next board read, with no restart.
+/// How long another process holds `work.db`'s write lock in the test below:
+/// past the whole wait the SHIPPED lock policy allows a write.
+const HELD: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What a board read may take while `work.db`'s write lock is held: well
+/// under one wait of the shipped lock policy, so a read that waited on the
+/// lock is caught.
+const READ_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The person approves while another process holds `work.db`'s write lock for
+/// a minute, under the shipped lock policy. `settings.db` applies the change
+/// at once; the card's row cannot take the answer until the lock goes.
+/// `settings.db` is the truth about a decision, so every board read on every
+/// surface shows the card decided from the first read after the decision is
+/// recorded, and no read waits on the lock. The Approve itself is told it was
+/// approved. Once the lock goes, the card's row catches up by itself, once.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approval_the_board_could_not_take_yet_is_finished_without_a_restart() {
+async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_waits() {
     let (sink, _pushes) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
     let fixture = Fixture::new(&sink);
@@ -438,64 +447,222 @@ async fn an_approval_the_board_could_not_take_yet_is_finished_without_a_restart(
         "hylla_settings_attachment_limits_set",
         json!({"max_bytes": 6_500_000}),
     ));
-    serve.finish();
-    let (_, waiting_column, asked_body) = on_board(&fixture, &request).await;
-
-    let short_wait = hylla_config::Layer::defaults(
-        "[storage.write]\nbusy_timeout_ms = 100\nmax_attempts = 2\nbase_backoff_ms = 10\nmax_backoff_ms = 10\n",
-    )
-    .expect("short wait");
-    let runner = settings_approval::runner_under(fixture.path(), Some(short_wait)).await;
-    let lock = hylla_test_support::lock::HeldWriteLock::take(&fixture.path().join("work.db"));
-    let behind = runner
-        .answer_request(hylla_fe_api::CardAnswerRequest {
-            card_id: request.card.clone(),
-            question_id: request.question.clone(),
-            text: String::new(),
-            to: None,
-            attachments: Vec::new(),
-            decision: Some(CardDecision::Approve),
-        })
-        .await;
-    let Err(e @ CardAnswerError::BoardBehind { .. }) = behind else {
-        panic!("applied, with the card behind: {behind:?}");
-    };
-    assert_eq!(
-        e.to_string(),
-        "Approved, and the change was applied. The card has not caught up yet; it will catch up on its own."
-    );
-    assert_eq!(limit(&settings).await, Some(6_500_000), "it was applied");
-
-    // Still locked: this host's board read refuses rather than show the card
-    // asking for what is already decided.
-    let refused = runner.catch_up().await;
-    let Err(refused) = refused else {
-        panic!("the lock still holds, so the card cannot be finished yet");
-    };
-    let said = hylla_fe_api::card_answer::catch_up_refusal(&refused);
-    assert!(
-        said.starts_with("A decision was saved, but its card could not be updated yet"),
-        "{said}"
-    );
-
-    lock.release();
-    // Released, and not yet read through this host: the card still asks.
-    let (answers, column, body) = on_board(&fixture, &request).await;
-    assert!(answers.is_empty(), "the board has no answer yet");
-    assert_eq!((column, body), (waiting_column.clone(), asked_body));
-    runner
-        .catch_up()
-        .await
-        .expect("the next board read finishes the card");
-    let (answers, column, body) = on_board(&fixture, &request).await;
-    assert_eq!(answers, vec!["Approved. 1 change applied.".to_owned()]);
+    let (_, waiting_column, _) = on_board(&fixture, &request).await;
     let done = hylla_work::settings_request::decided_column(&settings)
         .await
         .expect("declared");
-    assert_eq!(column, done, "moved out of {waiting_column}");
-    assert_eq!(body, "Approved: 1 change applied.");
+    assert_ne!(waiting_column, done);
+    let work = work_graph(fixture.path()).await;
+    let mark_before = hylla_fe_api::work_board::kanban_board_mark(&work, &settings)
+        .await
+        .expect("mark")
+        .mark;
+    // A reader's copy as of now, as the desktop's and the phone's boards keep.
+    let copy = hylla_fe_api::board_sync::kanban_board_since(
+        &work,
+        &settings,
+        None,
+        &hylla_fe_api::KanbanBoardSinceRequest {
+            since: 0,
+            store_id: None,
+            held: hylla_fe_api::KanbanBoardHeld::default(),
+        },
+    )
+    .await
+    .expect("the whole board");
+    let held_copy = hylla_fe_api::KanbanBoardSinceRequest {
+        since: copy.at,
+        store_id: Some(copy.store_id.clone()),
+        held: copy.held.clone(),
+    };
+
+    let runner = std::sync::Arc::new(settings_approval::runner(fixture.path()).await);
+    runner.caught_up().await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&fixture.path().join("work.db"));
+    let held_at = std::time::Instant::now();
+    let approving = {
+        let runner = std::sync::Arc::clone(&runner);
+        let request = request.clone();
+        tokio::spawn(async move {
+            runner
+                .answer_request(hylla_fe_api::CardAnswerRequest {
+                    card_id: request.card.clone(),
+                    question_id: request.question.clone(),
+                    text: String::new(),
+                    to: None,
+                    attachments: Vec::new(),
+                    decision: Some(CardDecision::Approve),
+                })
+                .await
+        })
+    };
+    // The decision lands in settings.db at once; the board's row cannot.
+    while settings
+        .settings_request_decision(&request.question)
+        .await
+        .expect("read")
+        .is_none()
+    {
+        assert!(held_at.elapsed() < READ_BOUND, "settings.db never decided");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(limit(&settings).await, Some(6_500_000), "applied at once");
+
+    // Every board read while the lock holds: the first after the decision
+    // and each one after, on the desktop's and phone's reads and the
+    // agent's, shows the card decided, and none waits on the lock.
+    let mut reads = 0;
+    while held_at.elapsed() < HELD {
+        let timed = std::time::Instant::now();
+        let (answers, column, body) = on_board_with(&work, &settings, &request).await;
+        assert_eq!(
+            (answers, column.as_str(), body.as_str()),
+            (
+                vec!["Approved. 1 change applied.".to_owned()],
+                done.as_str(),
+                "Approved: 1 change applied."
+            ),
+            "read {reads} after {:?}: the card",
+            held_at.elapsed()
+        );
+        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
+            .await
+            .expect("the board");
+        let card = board
+            .free_cards
+            .iter()
+            .find(|c| c.id == request.card)
+            .expect("on the board");
+        assert_eq!(
+            (card.column.as_str(), card.body.as_str()),
+            (done.as_str(), "Approved: 1 change applied.")
+        );
+        let column_order = board
+            .columns
+            .iter()
+            .find(|c| c.name == done)
+            .expect("the decided column");
+        assert!(
+            column_order.order.contains(&request.card),
+            "{column_order:?}"
+        );
+        assert!(
+            board
+                .columns
+                .iter()
+                .find(|c| c.name == waiting_column)
+                .is_none_or(|c| !c.order.contains(&request.card)),
+            "out of {waiting_column}'s order"
+        );
+        let since = hylla_fe_api::board_sync::kanban_board_since(
+            &work,
+            &settings,
+            None,
+            &hylla_fe_api::KanbanBoardSinceRequest {
+                since: 0,
+                store_id: None,
+                held: hylla_fe_api::KanbanBoardHeld::default(),
+            },
+        )
+        .await
+        .expect("changes");
+        let light = since
+            .free_cards
+            .iter()
+            .find(|c| c.id == request.card)
+            .expect("in the changes");
+        assert_eq!(light.column, done);
+        assert!(
+            light
+                .questions
+                .iter()
+                .any(|q| q.id == request.question && q.answers.len() == 1),
+            "the light list says it is answered"
+        );
+        // A reader holding the copy from before: nothing was written to
+        // work.db, and the card still comes, decided, in its new place.
+        let changes =
+            hylla_fe_api::board_sync::kanban_board_since(&work, &settings, None, &held_copy)
+                .await
+                .expect("changes since the copy");
+        assert_eq!(changes.since, copy.at, "answered from the copy, not whole");
+        let moved = changes
+            .free_cards
+            .iter()
+            .find(|c| c.id == request.card)
+            .expect("the decided card travels");
+        assert_eq!(moved.column, done);
+        assert!(
+            changes
+                .orders
+                .get(&done)
+                .is_some_and(|o| o.contains(&request.card)),
+            "{:?}",
+            changes.orders
+        );
+        let mark = hylla_fe_api::work_board::kanban_board_mark(&work, &settings)
+            .await
+            .expect("mark")
+            .mark;
+        assert_ne!(mark, mark_before, "a reader polling the mark reads again");
+        let agent = serve.call(
+            "hylla_card_get",
+            json!({"card_id": request.body["card_id"]}),
+        );
+        let agent = &agent["result"]["structuredContent"];
+        assert_eq!(agent["column"], json!(done), "{agent}");
+        assert_eq!(
+            agent["body"],
+            json!("Approved: 1 change applied."),
+            "{agent}"
+        );
+        assert_eq!(
+            agent["questions"][0]["answers"][0]["body"],
+            json!("Approved. 1 change applied."),
+            "{agent}"
+        );
+        assert_eq!(agent["counts"]["open_questions"], json!(0), "{agent}");
+        let took = timed.elapsed();
+        assert!(
+            took < READ_BOUND,
+            "read {reads} waited {took:?} on the lock"
+        );
+        reads += 1;
+        // The board's own poll, as `board.sync` declares it for a reader.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(reads > 50, "{reads} reads over the hold");
+
+    // The Approve gave up on the row inside the hold, and was still told it
+    // was approved: settings.db holds its decision.
+    assert!(
+        approving.is_finished(),
+        "the Approve waited past the policy"
+    );
+    let approved = approving.await.expect("joined");
+    assert!(approved.is_ok(), "{approved:?}");
+    // The card's own row is still behind while the lock holds.
+    let (answers, column, _) = stored_with(&work, &request).await;
+    assert!(answers.is_empty(), "nothing written under the lock");
+    assert_eq!(column, waiting_column);
+
+    lock.release();
+    runner.caught_up().await;
+    let (answers, column, body) = stored(&fixture, &request).await;
+    assert_eq!(
+        (answers, column, body),
+        (
+            vec!["Approved. 1 change applied.".to_owned()],
+            done.clone(),
+            "Approved: 1 change applied.".to_owned()
+        ),
+        "the row caught up by itself"
+    );
     assert_eq!(limit(&settings).await, Some(6_500_000), "applied once");
-    runner.catch_up().await.expect("nothing left owed");
+    // Read as before, and caught up once: one answer, as the overlay showed.
+    let (answers, _, _) = on_board(&fixture, &request).await;
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    serve.finish();
 }
 
 /// Another process holds `work.db`'s write lock for a moment as `hylla serve`
@@ -590,7 +757,45 @@ async fn cut_off_after_settings_db(fixture: &Fixture, settings: &SettingsDb) -> 
 /// What the board holds of `request` now: whether it is answered, the
 /// answer's words, the card's column and body.
 async fn on_board(fixture: &Fixture, request: &Waiting) -> (Vec<String>, String, String) {
-    let card = opened(fixture, &request.card).await;
+    shown(&opened(fixture, &request.card).await, request)
+}
+
+/// [`on_board`] through handles a host already holds open, as the app reads
+/// it: opening a handle writes, and a read never does.
+async fn on_board_with(
+    work: &hylla_work::WorkGraph,
+    settings: &SettingsDb,
+    request: &Waiting,
+) -> (Vec<String>, String, String) {
+    let card = hylla_fe_api::work_board::kanban_card_now(work, settings, &request.card)
+        .await
+        .expect("read the card")
+        .free_card
+        .expect("a board card");
+    shown(&card, request)
+}
+
+/// What `work.db`'s own rows hold of `request`, with no decision from
+/// `settings.db` laid over them: whether the card's row has caught up.
+async fn stored(fixture: &Fixture, request: &Waiting) -> (Vec<String>, String, String) {
+    stored_with(&work_graph(fixture.path()).await, request).await
+}
+
+/// [`stored`] through a handle already open.
+async fn stored_with(
+    work: &hylla_work::WorkGraph,
+    request: &Waiting,
+) -> (Vec<String>, String, String) {
+    let card = hylla_fe_api::work_board::kanban_card(work, &request.card)
+        .await
+        .expect("read the card's rows")
+        .free_card
+        .expect("a board card");
+    shown(&card, request)
+}
+
+/// `request`'s answers' words, and the card's column and body.
+fn shown(card: &hylla_fe_api::KanbanFreeCard, request: &Waiting) -> (Vec<String>, String, String) {
     let answers: Vec<String> = card
         .questions
         .iter()
@@ -611,8 +816,8 @@ async fn a_decision_cut_off_between_its_writes_is_finished_when_serve_starts() {
     let fixture = Fixture::new(&sink);
     let settings = fixture.settings().await;
     let request = cut_off_after_settings_db(&fixture, &settings).await;
-    let (answers, waiting_column, _) = on_board(&fixture, &request).await;
-    assert!(answers.is_empty(), "the board holds no answer yet");
+    let (answers, waiting_column, _) = stored(&fixture, &request).await;
+    assert!(answers.is_empty(), "the board's rows hold no answer yet");
 
     let mut later = Serve::spawn(fixture.path());
     let card = later.call(
@@ -624,7 +829,7 @@ async fn a_decision_cut_off_between_its_writes_is_finished_when_serve_starts() {
         "the agent reads the decision after the restart: {card}"
     );
     later.finish();
-    let (answers, column, body) = on_board(&fixture, &request).await;
+    let (answers, column, body) = stored(&fixture, &request).await;
     assert_eq!(answers, vec!["Approved. 1 change applied.".to_owned()]);
     let done = hylla_work::settings_request::decided_column(&settings)
         .await
@@ -635,7 +840,7 @@ async fn a_decision_cut_off_between_its_writes_is_finished_when_serve_starts() {
 
     // A second start finds nothing to finish, and a resent yes is told.
     Serve::spawn(fixture.path()).finish();
-    let (answers, _, _) = on_board(&fixture, &request).await;
+    let (answers, _, _) = stored(&fixture, &request).await;
     assert_eq!(answers.len(), 1, "{answers:?}");
     let resent = decide(fixture.path(), &request, CardDecision::Approve, "").await;
     assert!(
@@ -655,8 +860,11 @@ async fn a_decision_cut_off_between_its_writes_is_finished_when_the_desktop_star
     let settings = fixture.settings().await;
     let request = cut_off_after_settings_db(&fixture, &settings).await;
 
-    drop(settings_approval::runner(fixture.path()).await);
-    let (answers, column, body) = on_board(&fixture, &request).await;
+    // The start does not wait on it; this test does.
+    let started = settings_approval::runner(fixture.path()).await;
+    started.caught_up().await;
+    drop(started);
+    let (answers, column, body) = stored(&fixture, &request).await;
     assert_eq!(answers, vec!["Approved. 1 change applied.".to_owned()]);
     let done = hylla_work::settings_request::decided_column(&settings)
         .await
@@ -664,8 +872,10 @@ async fn a_decision_cut_off_between_its_writes_is_finished_when_the_desktop_star
     assert_eq!(column, done);
     assert_eq!(body, "Approved: 1 change applied.");
     assert_eq!(limit(&settings).await, Some(8_000_000), "applied once");
-    drop(settings_approval::runner(fixture.path()).await);
-    let (answers, _, _) = on_board(&fixture, &request).await;
+    let again = settings_approval::runner(fixture.path()).await;
+    again.caught_up().await;
+    drop(again);
+    let (answers, _, _) = stored(&fixture, &request).await;
     assert_eq!(answers.len(), 1, "finished once: {answers:?}");
 }
 

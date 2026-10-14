@@ -100,6 +100,25 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * Whether a light card reads differently from the one held before. Its seq
+ * moves with every write to it; a decision the desktop holds before the
+ * card's own row does changes its column, body and answers with no write, so
+ * those are compared too.
+ */
+function readsDifferently(was: WholeCard, now: WholeCard): boolean {
+  const answers = (c: WholeCard): string =>
+    c.questions.map((q) => `${q.id}:${q.answers.length}`).join(",");
+  // A run's card carries no body of its own.
+  const body = (c: WholeCard): string | null => ("body" in c ? c.body : null);
+  return (
+    was.touched_seq !== now.touched_seq ||
+    was.column !== now.column ||
+    body(was) !== body(now) ||
+    answers(was) !== answers(now)
+  );
+}
+
 /** The read every board view needs, which a desktop built before it lacks. */
 export const BOARD_SINCE_CMD = "hylla_kanban_board_since";
 
@@ -383,7 +402,11 @@ export class BoardReader {
         const was = before?.free[id] ?? before?.runCards[id];
         const now = next.free[id] ?? next.runCards[id];
         if (now === undefined) this.whole.delete(id);
-        else if (was?.touched_seq !== now.touched_seq || !this.whole.has(id))
+        else if (
+          was === undefined ||
+          readsDifferently(was, now) ||
+          !this.whole.has(id)
+        )
           void this.readWhole(id);
       }
       const savedAt = new Date().toISOString();

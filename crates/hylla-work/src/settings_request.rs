@@ -8,13 +8,18 @@
 //! the answer written, carrying the decision and, for a denial, the person's
 //! words back to the agent that asked.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use hylla_model::NodeId;
 use hylla_settings::{
     DecidedRequest, SettingsChangeSet, SettingsDb, SettingsDecision, SettingsError, ShownChange,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Author, NewQuestion, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind};
+use crate::{
+    Author, BoardOrder, NewQuestion, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkLimits,
+    WorkNode, WorkNodeKind,
+};
 
 /// One tool call an agent made that would change settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -364,14 +369,184 @@ async fn write_answer(
     .await
 }
 
+/// A decision `settings.db` holds on a settings request whose answer the
+/// board does not hold yet. `settings.db` is the truth about a decision, so
+/// every board read shows this in place of the ask: the answer, the outcome
+/// as the card's body, and the card in [`decided_column`], exactly as the
+/// answer's own write will leave them.
+#[derive(Debug, Clone)]
+pub struct DecidedAhead {
+    /// The request's question.
+    pub question: NodeId,
+    /// The card it is on.
+    pub card: NodeId,
+    /// Who asked, whom the answer goes to.
+    pub asker: String,
+    /// The id the answer will have: it is keyed by the question, so the board
+    /// shows now the id it will hold.
+    pub answer_id: NodeId,
+    /// What `settings.db` recorded.
+    pub decision: DecidedRequest,
+    /// The answer's words ([`decision_words`]).
+    pub answer: String,
+    /// The card's body once decided ([`outcome_words`]).
+    pub outcome: String,
+}
+
+/// Every [`DecidedAhead`] on one view of the board.
+#[derive(Debug, Clone, Default)]
+pub struct DecisionsAhead {
+    /// By question.
+    pub by_question: BTreeMap<NodeId, DecidedAhead>,
+    /// Where a decided request's card goes; `Some` whenever any is ahead.
+    pub column: Option<String>,
+}
+
+impl DecisionsAhead {
+    /// The decisions `settings.db` holds on the open settings requests in
+    /// `head`. One `settings.db` read per open request and nothing else: no
+    /// write, and no wait on `work.db`'s write lock.
+    ///
+    /// # Errors
+    /// A malformed row; a decision on a board that no longer declares
+    /// [`decided_column`]; a `settings.db` read failure.
+    pub async fn read(
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+    ) -> Result<Self, WorkError> {
+        let mut ahead = Self::default();
+        for id in head.ids_of(WorkNodeKind::Question) {
+            let question = head.node(&id)?;
+            let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
+                continue;
+            };
+            if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
+                continue;
+            }
+            let Some(decision) = settings
+                .settings_request_decision(id.as_str())
+                .await
+                .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?
+            else {
+                continue;
+            };
+            let Some(card) = head
+                .edges_from(&id)?
+                .into_iter()
+                .find(|e| e.kind == WorkEdgeKind::On)
+                .map(|e| e.to)
+            else {
+                continue;
+            };
+            if ahead.column.is_none() {
+                ahead.column = Some(decided_column(settings).await?);
+            }
+            ahead.by_question.insert(
+                id.clone(),
+                DecidedAhead {
+                    answer_id: work.id_for(WorkNodeKind::Answer, head.key(&id)?)?,
+                    answer: decision_words(&decision, shown),
+                    outcome: outcome_words(&decision, shown),
+                    asker: question.author.as_str().to_owned(),
+                    question: id,
+                    card,
+                    decision,
+                },
+            );
+        }
+        Ok(ahead)
+    }
+
+    /// Nothing is ahead of the board.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_question.is_empty()
+    }
+
+    /// The decision ahead on `question`, if any.
+    #[must_use]
+    pub fn on_question(&self, question: &NodeId) -> Option<&DecidedAhead> {
+        self.by_question.get(question)
+    }
+
+    /// The latest decision ahead on `card`, whose outcome its body shows.
+    #[must_use]
+    pub fn on_card(&self, card: &NodeId) -> Option<&DecidedAhead> {
+        self.by_question
+            .values()
+            .filter(|d| d.card == *card)
+            .max_by(|a, b| a.decision.decided_at.cmp(&b.decision.decided_at))
+    }
+
+    /// Every card a decision is ahead on.
+    #[must_use]
+    pub fn cards(&self) -> BTreeSet<NodeId> {
+        self.by_question.values().map(|d| d.card.clone()).collect()
+    }
+
+    /// The column board card `card` shows in, given the column it holds:
+    /// [`decided_column`] when a decision is ahead on it. A run's card has no
+    /// column of its own and none is given it.
+    #[must_use]
+    pub fn column_of<'a>(&'a self, card: &NodeId, holds: Option<&'a str>) -> Option<&'a str> {
+        match (holds, self.on_card(card), &self.column) {
+            (Some(_), Some(_), Some(done)) => Some(done.as_str()),
+            (holds, _, _) => holds,
+        }
+    }
+
+    /// `order` as the board reads once every answer ahead lands: a card that
+    /// moves leaves the column it is in and enters [`Self::column`] on top,
+    /// under its pinned cards (on top of them when pinned itself), where the
+    /// answer's write puts it.
+    ///
+    /// # Errors
+    /// A card the order names with no open row in `head`.
+    pub fn reorder(&self, head: &WorkHead, order: &mut BoardOrder) -> Result<(), WorkError> {
+        let Some(done) = &self.column else {
+            return Ok(());
+        };
+        for card in self.cards() {
+            let node = head.node(&card)?;
+            let Some(from) = &node.column else {
+                continue;
+            };
+            if node.archived || from == done {
+                continue;
+            }
+            for list in order.columns.values_mut() {
+                list.retain(|id| *id != card);
+            }
+            let list = order.columns.entry(done.clone()).or_default();
+            let at = if node.pinned {
+                0
+            } else {
+                let mut pinned = 0;
+                for id in list.iter() {
+                    if !head.node(id)?.pinned {
+                        break;
+                    }
+                    pinned += 1;
+                }
+                pinned
+            };
+            list.insert(at, card);
+        }
+        order.columns.retain(|_, list| !list.is_empty());
+        Ok(())
+    }
+}
+
 /// Finishes every settings request `settings.db` holds a decision on whose
-/// answer never reached the board, because the process stopped between the
-/// two writes: the recorded answer is written, as `developer`, to whoever
-/// asked, and the card leaves Waiting on you, exactly as the decision would
-/// have. Nothing is applied again; `settings.db` already holds it. Run at
-/// start, and again by a running host whose own answer could not reach the
-/// board ([`WorkError::DecidedBoardBehind`]), so a decided request never sits
-/// waiting on the person.
+/// answer is not on the board yet, because the process stopped between the
+/// two writes or `work.db` was held when the answer was written: the
+/// recorded answer is written, as `developer`, to whoever asked, and the card
+/// leaves Waiting on you, exactly as the decision would have. Nothing is
+/// applied again; `settings.db` already holds it. A host runs it at start and
+/// after each decision or answer, once, and never holds anyone waiting on it:
+/// until it lands, every board read shows the decision from `settings.db`
+/// ([`DecisionsAhead`]).
 ///
 /// Returns the questions it answered. Another process finishing the same
 /// request first is no failure: its answer is the one.
@@ -385,25 +560,14 @@ pub async fn finish_decided(
     settings: &SettingsDb,
     developer: &Author,
 ) -> Result<Vec<NodeId>, WorkError> {
-    let mut unfinished = Vec::new();
-    for question in work.nodes_of(WorkNodeKind::Question).await? {
-        if !matches!(
-            question.settings_approval,
-            Some(SettingsApproval::Request { .. })
-        ) || work.answer_of(&question.id).await?.is_some()
-        {
-            continue;
-        }
-        let decided = settings
-            .settings_request_decision(question.id.as_str())
-            .await
-            .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?;
-        if let Some(decided) = decided {
-            unfinished.push((question, decided));
-        }
-    }
-    if unfinished.is_empty() {
+    let head = work.head().await?;
+    let ahead = DecisionsAhead::read(work, &head, settings).await?;
+    if ahead.is_empty() {
         return Ok(Vec::new());
+    }
+    let mut unfinished = Vec::new();
+    for (id, decided) in ahead.by_question {
+        unfinished.push((head.node(&id)?, decided.decision));
     }
     let columns = crate::board_columns(settings)
         .await

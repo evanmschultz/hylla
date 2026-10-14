@@ -469,17 +469,25 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     let work = open_work_graph(&dirs, &cascade)
         .await?
         .with_author_ids(settings.clone());
-    // A request the person decided whose answer never reached the board
-    // (a process stopped between the two writes) is finished before any
-    // agent reads the board, so the agent that asked is answered.
-    hylla_work::settings_request::finish_decided(
+    // A request the person decided whose answer is not on the board yet (a
+    // process stopped between the two writes, or work.db was held) is
+    // finished before any agent reads the board, so the agent that asked is
+    // answered. It is tried once: a failure is logged and never stops the
+    // serve, because every board read shows the decision from settings.db.
+    if let Err(e) = hylla_work::settings_request::finish_decided(
         &work,
         &settings,
         &hylla_work::Author::new(hylla_work::DEVELOPER)
             .context("the person's name as the board writes it")?,
     )
     .await
-    .context("finish the settings requests decided before the last stop")?;
+    {
+        tracing::warn!(
+            error = %e,
+            "a settings decision is recorded but its card's row could not be updated yet; \
+             board reads show the decision"
+        );
+    }
     let work_limits =
         hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
     // The desktop's terminals: the service on this data root, under the reply

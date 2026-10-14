@@ -177,6 +177,7 @@ import {
   respondTo,
 } from "./recipients";
 import {
+  decidedAs,
   decidedMessage,
   decisionBody,
   SettingsRequestView,
@@ -576,6 +577,32 @@ function noReply(err: unknown): boolean {
   return err instanceof HyllaClientError && err.timeoutMs !== undefined;
 }
 
+/**
+ * The decision the card shows on settings request `questionId`, read now;
+ * `null` when it shows none yet or the card cannot be read, which settles
+ * nothing.
+ */
+async function decisionOn(
+  client: HyllaClient,
+  cardId: string,
+  questionId: string,
+): Promise<{ answer: KanbanEntry; approved: boolean } | null> {
+  try {
+    const read = await client.kanbanCard(cardId);
+    const card = read.free_card ?? read.card;
+    const answer = card?.questions
+      .find((q) => q.id === questionId)
+      ?.answers.find((a) => a.settings_decision !== undefined);
+    if (answer?.settings_decision === undefined) return null;
+    return { answer, approved: answer.settings_decision.approved };
+  } catch (err) {
+    console.warn(
+      `board: the card could not be read to check the decision: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
+}
+
 /** The link dropped with the answer already sent: it may have landed. */
 function droppedUnderway(err: unknown): boolean {
   return (
@@ -765,6 +792,33 @@ function AnswerForm({
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const dropped = droppedUnderway(err);
+      // A decision the desktop did not answer may still have been recorded,
+      // and the card says so from the moment it is: read it, and say what
+      // it holds rather than that nobody knows.
+      const decided =
+        decision !== undefined && (noReply(err) || dropped)
+          ? await decisionOn(client, cardId, question.id)
+          : null;
+      if (decision !== undefined && decided !== null) {
+        draftSent();
+        keepRecipients(toKey, null);
+        setText("");
+        setState({ kind: "answered" });
+        const shown = question.settings_request?.changes.length ?? 0;
+        onAnswered(
+          {
+            answer_id: decided.answer.id,
+            run_id: null,
+            step_key: null,
+            run_status: null,
+          },
+          decided.answer.body,
+          decided.answer.to ?? [],
+          decidedAs(decision, decided.approved, shown),
+        );
+        onStale?.();
+        return;
+      }
       setState(
         noReply(err) || dropped
           ? { kind: "checking", ...countsNow.current, message, dropped }
@@ -828,7 +882,9 @@ function AnswerForm({
                 : // No response settles nothing, and neither does one
                   // board read: the reply can land later, and a card off
                   // the board is not on it to be read.
-                  "The desktop did not respond, so Hylla cannot tell if your reply was saved. Your text is kept."
+                  asks
+                  ? "The desktop did not respond, and the card shows no decision yet. Hylla cannot tell if yours will land. Your text is kept."
+                  : "The desktop did not respond, so Hylla cannot tell if your reply was saved. Your text is kept."
               : refusalReason(state.message)}
         </AlertDescription>
         {!state.away && !state.unsure && (
@@ -926,7 +982,8 @@ function AnswerForm({
         )
       }
       withoutFiles={asks}
-      shortcutDoes={asks ? "denies" : "sends"}
+      // Said plainly: the keys press Deny, never Approve.
+      shortcutLine={asks ? "Ctrl+Enter or ⌘+Enter presses Deny." : undefined}
       closed={closed}
       previewOf="your reply"
       previewUnder={QUESTION_LEVEL}

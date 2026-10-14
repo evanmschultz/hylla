@@ -152,7 +152,11 @@ pub async fn kanban_board_since(
     request: &KanbanBoardSinceRequest,
 ) -> Result<KanbanBoardChanges, KanbanBoardError> {
     snapshot_of(request.since)?;
-    let view = BoardView::read(work).await?;
+    let view = BoardView::read_now(work, settings).await?;
+    // A card a decision is ahead on reads differently from the copy the
+    // reader holds, though `work.db` did not change it: it travels until its
+    // answer lands, which then moves its seq.
+    let ahead = view.ahead.cards();
     let at = view.head.at();
     let store = store_id(&view);
     let whole = request.since == 0
@@ -176,7 +180,7 @@ pub async fn kanban_board_since(
         if !view.head.node(&id)?.archived {
             on_board.push((id.clone(), write_number(touched)));
         }
-        if touched <= since {
+        if touched <= since && !ahead.contains(&id) {
             // Counted without being built: an unchanged card costs one
             // in-memory walk of its thread and nothing more.
             if view.head.node(&id)?.archived {
@@ -199,8 +203,9 @@ pub async fn kanban_board_since(
             }
             Some(BoardEntry::Archived(card)) => {
                 archived_count += 1;
-                // A reader answered whole holds nothing to take off.
-                if !whole {
+                // A reader answered whole holds nothing to take off; one sent
+                // it already because a decision is ahead on it holds it off.
+                if !whole && touched > since {
                     archived.push(card.id);
                 }
             }

@@ -561,6 +561,131 @@ async fn at_start_a_recorded_decision_without_its_answer_is_finished_once() {
     assert!(again.is_empty(), "{again:?}");
 }
 
+/// A decision `settings.db` holds whose answer the board's rows lack reads,
+/// with nothing written, as the answer's write will leave it: the answer's
+/// own id and words, the outcome, and the card on top of the decided column
+/// under its pinned cards. Once the answer lands, nothing is ahead.
+#[tokio::test]
+async fn a_decision_ahead_of_the_board_reads_as_its_answer_will_leave_it() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "ahead").await;
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let columns = hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let board = hylla_work::Board::new(&w.work, &w.settings);
+    let mut in_done = Vec::new();
+    for key in ["pinned", "plain"] {
+        let c = w
+            .work
+            .create_card(
+                NewCard {
+                    key: format!("done-{key}"),
+                    author: who("orch"),
+                    title: key.to_owned(),
+                    column: done.clone(),
+                    body: "done".to_owned(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        in_done.push(c);
+    }
+    board
+        .pin(&in_done[0], &who("developer"), true)
+        .await
+        .expect("pin");
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+
+    let before = w.work.high_water().await.expect("mark");
+    let head = w.work.head().await.expect("head");
+    let ahead = hylla_work::settings_request::DecisionsAhead::read(&w.work, &head, &w.settings)
+        .await
+        .expect("read");
+    assert_eq!(w.work.high_water().await.expect("mark"), before, "no write");
+    let decided = ahead.on_question(&question.id).expect("ahead");
+    assert_eq!(decided.card, card.id);
+    assert_eq!(decided.answer, "Approved. 1 change applied.");
+    assert_eq!(decided.outcome, "Approved: 1 change applied.");
+    assert_eq!(decided.asker, "orch");
+    assert_eq!(ahead.column.as_deref(), Some(done.as_str()));
+    assert_eq!(
+        ahead.column_of(&card.id, Some("anywhere")),
+        Some(done.as_str())
+    );
+    let created = w
+        .work
+        .first_versions(hylla_work::WorkNodeKind::Card)
+        .await
+        .expect("first versions");
+    let mut order = head.board_order(&created).expect("order");
+    ahead.reorder(&head, &mut order).expect("reorder");
+    assert_eq!(
+        order.columns.get(&done).cloned().unwrap_or_default(),
+        vec![
+            in_done[0].id.clone(),
+            card.id.clone(),
+            in_done[1].id.clone()
+        ],
+        "under the pinned card, over the rest"
+    );
+    assert!(
+        order
+            .columns
+            .iter()
+            .filter(|(c, _)| **c != done)
+            .all(|(_, list)| !list.contains(&card.id)),
+        "out of the column it leaves"
+    );
+
+    // The answer's write lands where the read said, with the id it said.
+    hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+        .await
+        .expect("finish");
+    let head = w.work.head().await.expect("head");
+    let landed = head
+        .sources_into(&question.id, hylla_work::WorkEdgeKind::Answers)
+        .pop()
+        .expect("answered");
+    assert_eq!(landed, decided.answer_id);
+    let created = w
+        .work
+        .first_versions(hylla_work::WorkNodeKind::Card)
+        .await
+        .expect("first versions");
+    assert_eq!(
+        head.board_order(&created)
+            .expect("order")
+            .columns
+            .get(&done)
+            .cloned()
+            .unwrap_or_default(),
+        vec![
+            in_done[0].id.clone(),
+            card.id.clone(),
+            in_done[1].id.clone()
+        ],
+        "the write put it where the read did"
+    );
+    let after = hylla_work::settings_request::DecisionsAhead::read(&w.work, &head, &w.settings)
+        .await
+        .expect("read");
+    assert!(after.is_empty(), "{after:?}");
+}
+
 /// A request's card as the MCP gate puts it: in the board's first column
 /// that asks the person, placed in that column's order.
 async fn ask_on_the_board(w: &World, key: &str) -> (WorkNode, WorkNode) {

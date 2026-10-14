@@ -179,3 +179,20 @@ export function decidedMessage(decision: CardDecision, shown: number): string {
     ? `Approved: ${changesCount(shown)} applied.`
     : "Denied: nothing changed.";
 }
+
+/**
+ * What the card says when the decision it holds was found by reading it,
+ * after the person's own `asked` got no response: the outcome, and whether
+ * it was theirs.
+ */
+export function decidedAs(
+  asked: CardDecision,
+  approved: boolean,
+  shown: number,
+): string {
+  const held: CardDecision = approved ? "approve" : "deny";
+  if (held === asked) return decidedMessage(held, shown);
+  return approved
+    ? `This was already approved: ${changesCount(shown)} applied.`
+    : "This was already denied: nothing changed.";
+}

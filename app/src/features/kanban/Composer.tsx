@@ -777,8 +777,8 @@ export interface ComposerProps {
   beforeSend?: ReactNode;
   /** The box carries no files: no "+", and nothing dropped joins it. */
   withoutFiles?: boolean;
-  /** What Ctrl+Enter does, in place of "sends". */
-  shortcutDoes?: string;
+  /** The line saying what Ctrl+Enter does, in place of "… sends." */
+  shortcutLine?: string;
   /**
    * The box holds text that can no longer be sent: no keys, no files, and
    * `footer` in place of Send.
@@ -844,7 +844,7 @@ export function Composer({
   sendVariant = "default",
   beforeSend,
   withoutFiles = false,
-  shortcutDoes = "sends",
+  shortcutLine = "Ctrl+Enter or ⌘+Enter sends.",
   closed = false,
   notices,
   refused,
@@ -1379,7 +1379,7 @@ export function Composer({
                 data-composer-hint=""
                 className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground"
               >
-                Ctrl+Enter or ⌘+Enter {shortcutDoes}.
+                {shortcutLine}
               </p>
             )}
           </div>

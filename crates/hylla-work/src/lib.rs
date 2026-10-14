@@ -3000,6 +3000,16 @@ impl WorkGraph {
         }
     }
 
+    /// The id an answer to `question` has, written or not: it is keyed by the
+    /// question's key, so it is known before the answer lands.
+    ///
+    /// # Errors
+    /// No open row for `question`; a key [`id_for`](Self::id_for) refuses.
+    pub async fn answer_id_of(&self, question: &NodeId) -> Result<NodeId, WorkError> {
+        let row = self.storage.get_node(&self.scope, question).await?;
+        self.id_for(WorkNodeKind::Answer, row.core.name.as_str())
+    }
+
     /// The answer pointing at `question` at HEAD, from any writer.
     async fn answer_of(&self, question: &NodeId) -> Result<Option<NodeId>, WorkError> {
         let rows: Vec<Edge> = self

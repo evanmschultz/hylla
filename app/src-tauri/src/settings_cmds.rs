@@ -470,22 +470,12 @@ pub async fn hylla_workflow_events(
     workflow_events_impl(state.settings(), after.as_deref(), run_id.as_deref(), limit).await
 }
 
-/// Finishes the board answer of any decision this app recorded whose answer
-/// could not reach the board, so a board read never shows a decided request
-/// as still asking. The phone reads the board through these same commands.
-async fn catch_up(state: &State<'_, HyllaState>) -> Result<(), String> {
-    state
-        .card_answer()
-        .catch_up()
-        .await
-        .map_err(|e| hylla_fe_api::card_answer::catch_up_refusal(&e))
-}
-
 /// The Tauri leg of the devserver's `GET /kanban_board`: the board read from
-/// `work.db`, columns from the declaration in declared order.
+/// `work.db`, columns from the declaration in declared order, each decision
+/// `settings.db` holds shown on its request. The phone reads the board
+/// through these same commands.
 #[tauri::command]
 pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBoard, String> {
-    catch_up(&state).await?;
     kanban_board(
         state.work(),
         state.settings(),
@@ -501,7 +491,6 @@ pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBo
 pub async fn hylla_kanban_board_mark(
     state: State<'_, HyllaState>,
 ) -> Result<KanbanBoardMark, String> {
-    catch_up(&state).await?;
     kanban_board_mark(state.work(), state.settings())
         .await
         .map_err(|e| e.to_string())
@@ -515,7 +504,6 @@ pub async fn hylla_kanban_board_since(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::KanbanBoardSinceRequest,
 ) -> Result<hylla_fe_api::KanbanBoardChanges, String> {
-    catch_up(&state).await?;
     hylla_fe_api::board_sync::kanban_board_since(
         state.work(),
         state.settings(),
@@ -605,7 +593,6 @@ pub async fn hylla_kanban_card(
     state: State<'_, HyllaState>,
     card_id: String,
 ) -> Result<KanbanCardRead, String> {
-    catch_up(&state).await?;
     kanban_card_now(state.work(), state.settings(), &card_id)
         .await
         .map_err(|e| e.to_string())

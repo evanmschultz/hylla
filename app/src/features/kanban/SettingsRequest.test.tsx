@@ -14,9 +14,11 @@ import type {
   KanbanFreeCard,
   KanbanSettingsRequest,
 } from "@/lib/hylla";
+import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -234,12 +236,14 @@ describe("a settings request on a card", () => {
     ).toBeTruthy();
   });
 
-  it("Ctrl+Enter denies, never approves", async () => {
+  it("Ctrl+Enter denies, never approves, and the line under the box says so", async () => {
     const d = desk();
     panel(d.client);
-    const box = within(screen.getByTestId("kanban-answer-form")).getByRole(
-      "textbox",
+    const form = screen.getByTestId("kanban-answer-form");
+    expect(form.querySelector("[data-composer-hint]")?.textContent).toBe(
+      "Ctrl+Enter or ⌘+Enter presses Deny.",
     );
+    const box = within(form).getByRole("textbox");
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     await waitFor(() =>
       expect(
@@ -339,6 +343,96 @@ describe("a settings request on a card", () => {
     // Decided, it no longer says what would happen.
     expect(screen.queryByText(/would change/)).toBeNull();
     expect(screen.getByText("Asked to change 2 settings.")).toBeTruthy();
+  });
+
+  describe("when the desktop does not respond in time", () => {
+    // The client's own deadline runs on these timers; real time still flows.
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** The card as the desktop reads it once `settings.db` holds `approved`. */
+    function decidedCard(approved: boolean): KanbanFreeCard {
+      const card = boardCard();
+      card.column = "done";
+      card.body = approved
+        ? "Approved: 2 changes applied."
+        : "Denied: nothing changed.";
+      card.questions[0].answers = [
+        {
+          id: ANSWERED.answer_id,
+          author: "developer",
+          body: approved
+            ? "Approved. 2 changes applied."
+            : "Denied. Nothing was changed.",
+          to: [ASKER],
+          settings_decision: { approved, comment: null, changed: 0 },
+        },
+      ];
+      return card;
+    }
+
+    /** Presses `button`, then waits out the client's deadline. */
+    async function pressUnanswered(button: string, reads: () => unknown) {
+      const d = desktop({
+        hylla_card_answer: () => new Promise(() => {}),
+        hylla_kanban_card: reads,
+      });
+      const onAnswered = panel(d.client);
+      fireEvent.click(
+        within(screen.getByTestId("kanban-answer-form")).getByRole("button", {
+          name: button,
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+      });
+      return { d, onAnswered };
+    }
+
+    it("reads the card and says the decision it holds, never that nothing is known", async () => {
+      const { d, onAnswered } = await pressUnanswered("Approve", () => ({
+        card: null,
+        free_card: decidedCard(true),
+      }));
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toContain(
+          "Approved: 2 changes applied.",
+        ),
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(d.calls("hylla_kanban_card")).toEqual([{ cardId: CARD }]);
+      expect(onAnswered).toHaveBeenCalled();
+    });
+
+    it("says it was decided otherwise when the card holds another decision", async () => {
+      await pressUnanswered("Approve", () => ({
+        card: null,
+        free_card: decidedCard(false),
+      }));
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toContain(
+          "This was already denied: nothing changed.",
+        ),
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("says no decision is shown yet when the card holds none, and keeps the words", async () => {
+      await pressUnanswered("Deny", () => ({
+        card: null,
+        free_card: boardCard(),
+      }));
+      // The board read the panel asked for has not landed; one that still
+      // shows no decision says only what is known.
+      expect(screen.queryByText(/Approved:|Denied:/)).toBeNull();
+      expect(
+        screen.getByTestId("kanban-answer-checking").textContent,
+      ).toContain("Checking");
+    });
   });
 
   it("names each setting by the desktop's words, the place left out where it has none", () => {
