@@ -14,7 +14,7 @@ pub fn may_activate(identifier: &str) -> bool {
 
 /// The bundle id this process runs under, else `compiled`, the identifier the
 /// build was compiled with. They differ when a suite wraps the compiled app in
-/// a bundle of its own id (`app.hylla.test.bg-<port>`), and the wrapper's id is
+/// a bundle of its own id (`app.hylla.test.bg-<test>-<hash>-<n>`), and the wrapper's id is
 /// the one that says whether this run is a test: read by the compiled id alone,
 /// such a launch would activate itself and show native dialogs.
 #[must_use]

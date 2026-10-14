@@ -2,7 +2,7 @@
 //! app, and never takes the developer's screen to the parking workspace. An
 //! accessory app (no Dock icon) is what the developer's window manager
 //! ignores, so its windows stayed on his screen instead of being moved to the
-//! parking workspace. The launch's own bundle id (`app.hylla.test.bg-<port>`)
+//! parking workspace. The launch's own bundle id (`app.hylla.test.bg-<test>-<hash>-<n>`)
 //! is a test build's, though the binary was compiled as the real app.
 
 #![cfg(target_os = "macos")]

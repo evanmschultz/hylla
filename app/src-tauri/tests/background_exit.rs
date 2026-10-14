@@ -53,6 +53,40 @@ fn a_killed_launch_reports_the_signal_and_who_sent_it() {
     );
 }
 
+/// A run killed mid-test (nextest's slow-timeout terminate) leaves its app
+/// running under the test's stable id, and the next run of that test must not
+/// refuse for it: the leftover is ended and the launch goes ahead.
+#[test]
+fn a_leftover_of_a_killed_run_is_ended_and_the_next_launch_starts() {
+    let bin = Path::new(env!("CARGO_BIN_EXE_hylla-app"));
+    let first_data = tempfile::tempdir().expect("a temp data root");
+    let path = |p: &Path| p.to_str().expect("a utf-8 temp dir").to_owned();
+    let first = background::launch(bin, &[("HYLLA_DATA_DIR", path(first_data.path()))], None);
+    let id = first
+        .bundle_id()
+        .expect("a background launch has an id")
+        .to_owned();
+    let old = first.pid.expect("the launch found its app");
+    // The killed run: nothing of it is dropped, so its app keeps running.
+    std::mem::forget(first);
+    assert!(alive(old), "the first app {old} ended by itself");
+
+    let data = tempfile::tempdir().expect("a temp data root");
+    let second = background::launch_as(bin, &[("HYLLA_DATA_DIR", path(data.path()))], None, &id);
+    let new = second.pid.expect("the second launch found its app");
+    assert_ne!(
+        new, old,
+        "the second launch found the leftover, not its own app"
+    );
+    assert!(!alive(old), "the leftover {old} still runs");
+}
+
+fn alive(pid: u32) -> bool {
+    let pid = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+    // SAFETY: kill(2) with signal 0 only checks the pid; it touches no memory.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
 /// The real-app tier's shape: nine suites launch the app at once and some
 /// finish early, removing their wrappers while the rest still wait to be
 /// assessed. macOS assesses each new bundle by the name the kernel gives its

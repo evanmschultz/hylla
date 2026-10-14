@@ -39,9 +39,9 @@ describe("the one fold arrow (DL-546 item 1)", () => {
   });
 
   it.each([
-    [false, "Hide Move keys", ArrowUp01Icon],
-    [true, "Show Move keys", ArrowDown01Icon],
-  ] as const)("with a word, folded %s, shows it and is named %j", (folded, name, icon) => {
+    [false, "Move, hide Move keys", ArrowUp01Icon],
+    [true, "Move, show Move keys", ArrowDown01Icon],
+  ] as const)("with a word, folded %s, shows it and is named %j, the word first", (folded, name, icon) => {
     render(
       <FoldToggle
         folded={folded}
@@ -55,6 +55,24 @@ describe("the one fold arrow (DL-546 item 1)", () => {
     expect(toggle.textContent).toBe("Move");
     expect(toggle.innerHTML).toContain(drawn(icon));
     expect(toggle.getAttribute("data-size")).toBe("touch");
+  });
+
+  it.each([
+    [false, "Fn, hide Function keys"],
+    [true, "Fn, show Function keys"],
+  ] as const)("with a shortened word, folded %s, is named %j, the word first", (folded, name) => {
+    render(
+      <FoldToggle
+        folded={folded}
+        onToggle={vi.fn()}
+        what="Function keys"
+        label="Fn"
+      />,
+    );
+    // WCAG 2.5.3: "Fn" said aloud must reach the button showing it.
+    const toggle = screen.getByRole("button", { name });
+    expect(toggle.textContent).toBe("Fn");
+    expect(toggle.getAttribute("title")).toBe(name);
   });
 
   it.each([
@@ -83,7 +101,7 @@ describe("the one fold arrow (DL-546 item 1)", () => {
     const arrow = screen.getByRole("button", { name: "Hide comment" });
     expect(arrow.className).toContain("aria-expanded:bg-transparent");
     expect(arrow.className).not.toContain("aria-expanded:bg-muted");
-    const word = screen.getByRole("button", { name: "Hide Move keys" });
+    const word = screen.getByRole("button", { name: "Move, hide Move keys" });
     expect(word.className).toContain("aria-expanded:bg-muted");
   });
 

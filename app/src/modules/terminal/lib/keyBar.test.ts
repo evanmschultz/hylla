@@ -185,6 +185,78 @@ describe("chordAction", () => {
     expect(sent(m, key, ctx)).toBe(want);
   });
 
+  /**
+   * The chords the sheet's own Enter, Backspace and Space are for, each with
+   * the bytes the Mac's own terminal sends for it: Command Delete clears the
+   * line (End, then Ctrl+U, `keymap.ts`) at a prompt and in a full-screen
+   * program alike; Option Delete takes the word behind at a prompt and is
+   * xterm's ESC DEL in a full-screen program, which reads it itself.
+   */
+  it.each<[string, ChordMods, string, ChordContext, string]>([
+    [
+      "Command+Backspace at a prompt",
+      mods("cmd"),
+      "backspace",
+      SHELL,
+      "\x1bOF\x15",
+    ],
+    [
+      "Command+Backspace in a full-screen program",
+      mods("cmd"),
+      "backspace",
+      TUI,
+      "\x1bOF\x15",
+    ],
+    ["Option+Backspace at a prompt", mods("alt"), "backspace", SHELL, "\x17"],
+    [
+      "Option+Backspace in a full-screen program",
+      mods("alt"),
+      "backspace",
+      TUI,
+      "\x1b\x7f",
+    ],
+    ["Backspace", NO_MODS, "backspace", SHELL, "\x7f"],
+    ["Control+Backspace", mods("ctrl"), "backspace", TUI, "\b"],
+    ["Enter", NO_MODS, "enter", SHELL, "\r"],
+    ["Shift+Enter", mods("shift"), "enter", SHELL, "\x1b\r"],
+    ["Option+Enter", mods("alt"), "enter", SHELL, "\x1b\r"],
+    ["Space", NO_MODS, "space", SHELL, " "],
+    ["Option+Space", mods("alt"), "space", TUI, "\x1b "],
+    ["Control+C", mods("ctrl"), "c", SHELL, "\x03"],
+    ["Insert", NO_MODS, "insert", TUI, "\x1b[2~"],
+    ["Option+Insert", mods("alt"), "insert", TUI, "\x1b[2~"],
+    ["|", NO_MODS, "|", SHELL, "|"],
+    ["/", NO_MODS, "/", SHELL, "/"],
+    ["-", NO_MODS, "-", SHELL, "-"],
+    ["~", NO_MODS, "~", SHELL, "~"],
+    ["`", NO_MODS, "`", SHELL, "`"],
+    ["\\", NO_MODS, "\\", SHELL, "\\"],
+    ["Option+|", mods("alt"), "|", TUI, "\x1b|"],
+    ["Shift+/", mods("shift"), "/", TUI, "/"],
+    ["Control+\\", mods("ctrl"), "\\", TUI, "\x1c"],
+  ])("%s sends what the desktop sends", (_, m, key, ctx, want) => {
+    expect(sent(m, key, ctx)).toBe(want);
+  });
+
+  it("Insert with Control or Shift is the desktop's copy and paste, so it sends nothing", () => {
+    for (const m of [mods("ctrl"), mods("shift")]) {
+      expect(chordAction(m, "insert", TUI)).toEqual({
+        kind: "none",
+        why: "The desktop keeps this for copy and paste.",
+      });
+    }
+    expect(sent(mods("cmd"), "insert")).toBe("none");
+  });
+
+  it("Control with a symbol that has no control code says so", () => {
+    for (const c of ["|", "/", "-", "~", "`"]) {
+      expect(chordAction(mods("ctrl"), c, TUI)).toEqual({
+        kind: "none",
+        why: `Control has no code for ${c}.`,
+      });
+    }
+  });
+
   it("Shift+Page Up only scrolls the desktop, so it sends nothing", () => {
     expect(chordAction(mods("shift"), "pageup", TUI)).toEqual({
       kind: "none",

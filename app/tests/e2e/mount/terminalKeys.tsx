@@ -21,10 +21,13 @@ type Sent = Exclude<ChordAction, { kind: "none" }>;
 declare global {
   interface Window {
     __terminalKeys: Sent[];
+    /** Each of the sheet's actions that is not a key, by name, as taken. */
+    __terminalKeyActions: string[];
   }
 }
 
-function Keys() {
+/** `mac` false stands for a desktop that is not a Mac: Ctrl and Alt, no Command. */
+function Keys({ mac = true }: { mac?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -43,22 +46,23 @@ function Keys() {
         context={() => ({
           applicationCursor: false,
           altScreen: false,
-          desktopIsMac: true,
+          desktopIsMac: mac,
         })}
-        desktopIsMac
-        macKeyNames
+        desktopIsMac={mac}
+        macKeyNames={mac}
         onAction={(action) => window.__terminalKeys.push(action)}
-        onArm={() => {}}
-        onPaste={() => {}}
-        onCompose={() => {}}
-        onRedraw={() => {}}
+        onArm={() => window.__terminalKeyActions.push("arm")}
+        onPaste={() => window.__terminalKeyActions.push("paste")}
+        onCompose={() => window.__terminalKeyActions.push("compose")}
+        onRedraw={() => window.__terminalKeyActions.push("redraw")}
       />
     </>
   );
 }
 
-export function mountTerminalKeys(): void {
+export function mountTerminalKeys(mac = true): void {
   window.__terminalKeys = [];
+  window.__terminalKeyActions = [];
   const host = document.createElement("div");
   host.setAttribute("data-testid", "terminal-keys-host");
   Object.assign(host.style, {
@@ -71,7 +75,7 @@ export function mountTerminalKeys(): void {
     background: "var(--background)",
   });
   document.body.append(host);
-  createRoot(host).render(<Keys />);
+  createRoot(host).render(<Keys mac={mac} />);
 }
 
 /**
@@ -81,6 +85,7 @@ export function mountTerminalKeys(): void {
  */
 export function mountTerminalKeysInShell(): void {
   window.__terminalKeys = [];
+  window.__terminalKeyActions = [];
   const host = document.createElement("div");
   host.setAttribute("data-testid", "terminal-keys-host");
   document.body.append(host);
