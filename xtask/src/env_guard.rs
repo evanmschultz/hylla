@@ -15,7 +15,8 @@
 //! 1. `crates/hylla-config/**` — the one legitimate reader.
 //! 2. Any file under a `tests/` directory (integration test binaries).
 //! 3. Any line nested inside a `#[cfg(test)]`-attributed item/module,
-//!    inline or out-of-line (a file its parent declares `#[cfg(test)] mod x;`).
+//!    inline or out-of-line: a file every declaration loading it (by name or
+//!    by `#[path]`) gates on `#[cfg(test)]`, directly or through its parent.
 //! 4. `env::args`/`env::args_os` (process argv, not an env var read) is
 //!    never flagged — only `var`/`var_os`/`vars`/`vars_os`.
 //! 5. `app/src-tauri/src/modules/**` — the vendored terminal shell's OWN
@@ -30,7 +31,7 @@
 //! `xtask` itself is exempt by construction: [`scan_roots`] only walks
 //! `crates/*/src` and the Tauri shells' `src`, never `xtask/`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -75,22 +76,44 @@ pub fn check(workspace_root: &Path) -> Result<()> {
 /// violation, assert it's caught, remove it) can assert on the returned
 /// list instead of parsing stdout.
 pub fn scan(workspace_root: &Path) -> Result<Vec<Violation>> {
-    let mut violations = Vec::new();
+    let report = scan_report(workspace_root)?;
+    for note in &report.notes {
+        eprintln!("{note}");
+    }
+    Ok(report.violations)
+}
+
+/// What one scan found: the violations, and one line per module declaration
+/// the guard could not resolve (each exempts nothing).
+struct ScanReport {
+    violations: Vec<Violation>,
+    notes: Vec<String>,
+}
+
+fn scan_report(workspace_root: &Path) -> Result<ScanReport> {
+    let mut report = ScanReport {
+        violations: Vec::new(),
+        notes: Vec::new(),
+    };
     for root in scan_roots(workspace_root) {
         if !root.is_dir() {
             continue;
         }
         let mut files = Vec::new();
         collect_rs_files(&root, &mut files)?;
-        let path_decls = path_declarations(&files)?;
-        for file in files {
-            if is_exempt_path(&file) || is_cfg_test_module_file(&file, &path_decls)? {
+        let graph = module_graph(&root, &files)?;
+        let mut memo = HashMap::new();
+        for file in &files {
+            if is_exempt_path(file)
+                || is_cfg_test_module_file(file, &graph, &mut memo, &mut HashSet::new())
+            {
                 continue;
             }
-            violations.extend(scan_file(&file)?);
+            report.violations.extend(scan_file(file)?);
         }
+        report.notes.extend(graph.notes);
     }
-    Ok(violations)
+    Ok(report)
 }
 
 /// The directories the gate scans: every crate's `src/` plus both Tauri
@@ -151,60 +174,168 @@ fn is_exempt_path(path: &Path) -> bool {
     matches!((tauri, modules), (Some(t), Some(m)) if m > t)
 }
 
-/// Exemption (3) for the out-of-line form: `path` is the body of a module
-/// that its parent declares as `#[cfg(test)] mod <name>;`, or of a module
-/// nested below one. Decided by the parent's declaration, never the file's
-/// name, so a plain `mod tests;` stays guarded. A file some parent loads
-/// through `#[path = "…"]` is decided by those declarations alone.
-fn is_cfg_test_module_file(path: &Path, path_decls: &PathDecls) -> Result<bool> {
-    if let Some(gated) = path_decls.get(&normalize(path)) {
-        return Ok(gated.iter().all(|&g| g));
+/// Exemption (3) for the out-of-line form: `path` is exempt only when EVERY
+/// declaration seen loading it is `#[cfg(test)]`-gated or sits in a file that
+/// is itself exempt. Decided by the declarations, never the file's name, so
+/// one ungated load anywhere keeps the file guarded. A file nothing is seen
+/// loading (a crate root, or one only an unresolved declaration loads) stays
+/// guarded.
+fn is_cfg_test_module_file(
+    path: &Path,
+    graph: &ModuleGraph,
+    memo: &mut HashMap<PathBuf, bool>,
+    visiting: &mut HashSet<PathBuf>,
+) -> bool {
+    let key = normalize(path);
+    if let Some(&known) = memo.get(&key) {
+        return known;
     }
-    let Some((name, dir)) = module_name_and_dir(path) else {
-        return Ok(false);
-    };
-    for parent in parent_module_files(dir) {
-        if !parent.is_file() {
-            continue;
-        }
-        if parent_gates_on_cfg_test(&parent, name)? {
-            return Ok(true);
-        }
-        // `mod.rs`/`lib.rs`/`main.rs` and `<dir>.rs` cannot both be the
-        // parent; the one that declares `name` decides.
-        if declares_module(&parent, name)? {
-            return is_cfg_test_module_file(&parent, path_decls);
-        }
+    // A load cycle cannot prove a test-only load, so it stays guarded.
+    if !visiting.insert(key.clone()) {
+        return false;
     }
-    Ok(false)
+    let exempt = graph.loads.get(&key).is_some_and(|loads| {
+        !loads.is_empty()
+            && loads
+                .iter()
+                .all(|l| l.gated || is_cfg_test_module_file(&l.from, graph, memo, visiting))
+    });
+    visiting.remove(&key);
+    memo.insert(key, exempt);
+    exempt
 }
 
-/// Every file a `#[path = "…"] mod x;` loads, with whether each such
-/// declaration is `#[cfg(test)]`-gated. A file can be loaded from several.
-type PathDecls = HashMap<PathBuf, Vec<bool>>;
+/// One declaration that loads a file.
+struct Load {
+    from: PathBuf,
+    gated: bool,
+}
 
-/// Resolves every top-level `#[path]` module declaration in `files`. The
-/// Rust Reference (Items › Modules › "The `path` attribute", via Context7
-/// `/rust-lang/reference`): on a module not inside an inline module block,
-/// the path is relative to the directory of the declaring source file, for
-/// mod-rs and non-mod-rs files alike. Inside an inline block the base
-/// differs, so an indented declaration is not resolved and its file stays
-/// guarded.
-fn path_declarations(files: &[PathBuf]) -> Result<PathDecls> {
-    let mut out = PathDecls::new();
+/// Every load of every file in one scan root, keyed by the normalized
+/// loaded path, plus one note per declaration the guard could not resolve.
+#[derive(Default)]
+struct ModuleGraph {
+    loads: HashMap<PathBuf, Vec<Load>>,
+    notes: Vec<String>,
+}
+
+impl ModuleGraph {
+    fn add(&mut self, target: &Path, from: &Path, gated: bool) {
+        self.loads.entry(normalize(target)).or_default().push(Load {
+            from: from.to_path_buf(),
+            gated,
+        });
+    }
+}
+
+/// Builds the load graph of one scan root. Resolution follows the Rust
+/// Reference (Items › Modules › "Module source filenames" and "The `path`
+/// attribute", via Context7 `/rust-lang/reference`):
+/// - a top-level `#[path]` is relative to the declaring file's directory,
+///   for mod-rs and non-mod-rs files alike;
+/// - a plain `mod x;` in a mod-rs file (`mod.rs`, `lib.rs`, `main.rs`, a
+///   `src/bin/*.rs` root) loads `<dir>/x.rs` or `<dir>/x/mod.rs`; in any other
+///   file `f.rs` it loads from `<dir>/f/`;
+/// - a file loaded through `#[path]` resolves its own children from its own
+///   directory, like a mod-rs file, and `mod r#x;` loads `x.rs` (both
+///   probed with rustc).
+///
+/// A declaration inside an inline module block, or a `#[path]` whose value
+/// is not a plain or raw string, is not resolved. An ungated one counts as an
+/// ungated load of every file it could name (every file in the root, when the
+/// value is unreadable), so it can only guard more; a gated one exempts
+/// nothing. Both get a note, except an ungated plain inline `mod x;`, which
+/// could never have exempted anything.
+fn module_graph(src_root: &Path, files: &[PathBuf]) -> Result<ModuleGraph> {
+    let mut parsed = Vec::with_capacity(files.len());
+    let mut path_loaded = HashSet::new();
     for file in files {
-        let Some(dir) = file.parent() else {
-            continue;
-        };
-        for decl in module_decls(file)? {
-            if let (Some(rel), true) = (decl.path, decl.top_level) {
-                out.entry(normalize(&dir.join(rel)))
-                    .or_default()
-                    .push(decl.gated);
+        let decls = module_decls(file)?;
+        let dir = file.parent().unwrap_or(Path::new(""));
+        for d in &decls {
+            if let (ModPath::Resolved(rel), true) = (&d.path, d.top_level) {
+                path_loaded.insert(normalize(&dir.join(rel)));
+            }
+        }
+        parsed.push((file, decls));
+    }
+
+    let mut graph = ModuleGraph::default();
+    for (file, decls) in parsed {
+        let dir = file.parent().unwrap_or(Path::new(""));
+        for d in decls {
+            match (&d.path, d.top_level) {
+                (ModPath::Resolved(rel), true) => graph.add(&dir.join(rel), file, d.gated),
+                (ModPath::None, true) => {
+                    for base in child_dirs(src_root, file, &path_loaded) {
+                        graph.add(&base.join(format!("{}.rs", d.name)), file, d.gated);
+                        graph.add(&base.join(&d.name).join("mod.rs"), file, d.gated);
+                    }
+                }
+                (path, _) => {
+                    if !d.gated {
+                        let file_name = match path {
+                            ModPath::Resolved(rel) => Path::new(rel)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(str::to_owned),
+                            ModPath::None => Some(format!("{}.rs", d.name)),
+                            ModPath::Unresolved(_) => None,
+                        };
+                        for f in files {
+                            if loadable_as(f, file_name.as_deref(), &d.name, path) {
+                                graph.add(f, file, false);
+                            }
+                        }
+                    }
+                    if d.gated || !matches!(path, ModPath::None) {
+                        graph.notes.push(format!(
+                            "env-guard: cannot resolve `{}` at {}:{}; it exempts nothing, \
+                             so the file it loads stays guarded",
+                            d.text,
+                            file.display(),
+                            d.line
+                        ));
+                    }
+                }
             }
         }
     }
-    Ok(out)
+    Ok(graph)
+}
+
+/// Whether an unresolved declaration could load `f`: by the file name a
+/// `#[path]` names, by module name for a plain `mod x;`, and, when the
+/// `#[path]` value cannot be read at all, any file.
+fn loadable_as(f: &Path, file_name: Option<&str>, name: &str, path: &ModPath) -> bool {
+    match path {
+        ModPath::None => {
+            f.file_name().and_then(|n| n.to_str()) == file_name
+                || (f.file_name().is_some_and(|n| n == "mod.rs")
+                    && f.parent()
+                        .and_then(|p| p.file_name())
+                        .is_some_and(|n| n == name))
+        }
+        _ => file_name.is_none_or(|want| f.file_name().is_some_and(|n| n == want)),
+    }
+}
+
+/// The directories a plain `mod x;` in `file` resolves from.
+fn child_dirs(src_root: &Path, file: &Path, path_loaded: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    let dir = file.parent().unwrap_or(Path::new(""));
+    let Some(stem) = file.file_stem() else {
+        return vec![dir.to_path_buf()];
+    };
+    let mod_rs = matches!(stem.to_str(), Some("mod" | "lib" | "main"))
+        || normalize(dir) == normalize(&src_root.join("bin"));
+    let mut out = Vec::new();
+    if mod_rs || path_loaded.contains(&normalize(file)) {
+        out.push(dir.to_path_buf());
+    }
+    if !mod_rs {
+        out.push(dir.join(stem));
+    }
+    out
 }
 
 /// Lexically folds `.` and `..`, so a declared `../x.rs` and the walked
@@ -225,84 +356,144 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// The module name a file defines and the directory its parent's
-/// `mod <name>;` resolves from: `d/x.rs` → (`x`, `d`); `d/x/mod.rs` → (`x`,
-/// `d`). Crate roots and non-UTF-8 names have no parent declaration.
-fn module_name_and_dir(path: &Path) -> Option<(&str, &Path)> {
-    let stem = path.file_stem()?.to_str()?;
-    let dir = path.parent()?;
-    match stem {
-        "lib" | "main" => None,
-        "mod" => Some((dir.file_name()?.to_str()?, dir.parent()?)),
-        _ => Some((stem, dir)),
-    }
-}
-
-/// The files that may hold `mod <name>;` for a module resolved from `dir`.
-fn parent_module_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = vec![dir.join("mod.rs"), dir.join("lib.rs"), dir.join("main.rs")];
-    if let (Some(up), Some(name)) = (dir.parent(), dir.file_name()) {
-        let mut sibling = name.to_os_string();
-        sibling.push(".rs");
-        out.push(up.join(sibling));
-    }
-    out
-}
-
 /// One out-of-line `mod <name>;` declaration line and its attribute run.
 struct ModDecl {
+    /// The name with any `r#` removed: the file-system name.
     name: String,
     /// `#[cfg(test)]` sits in the attribute run directly above it.
     gated: bool,
-    /// The `#[path = "…"]` value in that run, if any.
-    path: Option<String>,
+    /// The `#[path]` in that run, if any.
+    path: ModPath,
     /// The declaration line starts at column zero (not in an inline block).
     top_level: bool,
+    /// 1-based line and the declaration as written, for notes.
+    line: usize,
+    text: String,
+}
+
+/// A declaration's `#[path]` attribute.
+#[derive(Default)]
+enum ModPath {
+    #[default]
+    None,
+    Resolved(String),
+    /// Present, but its value is not a plain or raw string literal.
+    Unresolved(String),
+}
+
+/// The attribute run directly above a declaration.
+#[derive(Default)]
+struct AttrRun {
+    gated: bool,
+    path: ModPath,
+}
+
+impl AttrRun {
+    /// Records one whole attribute, `#[…]`, possibly joined from lines.
+    fn add(&mut self, attr: &str) {
+        let Some(inner) = attr_inner(attr) else {
+            if attr.contains("path") {
+                self.path = ModPath::Unresolved(attr.to_owned());
+            }
+            return;
+        };
+        if inner.split_whitespace().collect::<String>() == "cfg(test)" {
+            self.gated = true;
+        }
+        if let Some(rest) = inner.strip_prefix("path")
+            && !rest.starts_with(is_ident_char)
+        {
+            self.path = match path_value(rest) {
+                Some(v) => ModPath::Resolved(v.to_owned()),
+                None => ModPath::Unresolved(attr.to_owned()),
+            };
+        }
+    }
+}
+
+/// `# [ inner ]` → `inner`.
+fn attr_inner(attr: &str) -> Option<&str> {
+    let rest = attr.strip_prefix('#')?.trim_start().strip_prefix('[')?;
+    Some(rest.trim_end().strip_suffix(']')?.trim())
+}
+
+/// ` = "x.rs"` or ` = r#"x.rs"#` → `x.rs`; anything else (an escape, a
+/// macro, a trailing token) is `None`.
+fn path_value(rest: &str) -> Option<&str> {
+    let lit = rest.trim_start().strip_prefix('=')?.trim();
+    if let Some(body) = lit.strip_prefix('"') {
+        let (v, tail) = body.split_once('"')?;
+        return (!v.contains('\\') && tail.is_empty()).then_some(v);
+    }
+    let raw = lit.strip_prefix('r')?;
+    let hashes = raw.len() - raw.trim_start_matches('#').len();
+    let body = raw[hashes..].strip_prefix('"')?;
+    let close = format!("\"{}", "#".repeat(hashes));
+    let (v, tail) = body.split_once(close.as_str())?;
+    tail.is_empty().then_some(v)
+}
+
+/// Net `[` minus `]`: above zero, an attribute continues on the next line.
+fn bracket_balance(text: &str) -> i32 {
+    text.chars().fold(0, |n, c| match c {
+        '[' => n + 1,
+        ']' => n - 1,
+        _ => n,
+    })
 }
 
 /// Every out-of-line `mod <name>;` declaration line in `file`.
 fn module_decls(file: &Path) -> Result<Vec<ModDecl>> {
     let content =
         std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-    let mut gated = false;
-    let mut path = None;
+    let mut run = AttrRun::default();
+    let mut open_attr: Option<String> = None;
     let mut out = Vec::new();
-    for line in content.lines() {
+    for (idx, line) in content.lines().enumerate() {
         let t = line.trim();
-        if t.is_empty() || t.starts_with("//") {
-            continue;
-        }
-        if t.starts_with("#[") {
-            gated |= t == "#[cfg(test)]";
-            if let Some(p) = path_attr_value(t) {
-                path = Some(p.to_owned());
+        if let Some(mut text) = open_attr.take() {
+            text.push(' ');
+            text.push_str(t);
+            if bracket_balance(&text) > 0 {
+                open_attr = Some(text);
+            } else {
+                run.add(&text);
             }
             continue;
         }
-        if let Some(name) = declared_module_name(t) {
+        if t.is_empty() || t.starts_with("//") {
+            continue;
+        }
+        if t.starts_with('#') && !t.starts_with("#!") {
+            if bracket_balance(t) > 0 {
+                open_attr = Some(t.to_owned());
+            } else {
+                run.add(t);
+            }
+            continue;
+        }
+        let code = t.split_once("//").map_or(t, |(c, _)| c).trim_end();
+        if let Some(name) = declared_module_name(code) {
+            let run = std::mem::take(&mut run);
             out.push(ModDecl {
                 name: name.to_owned(),
-                gated,
-                path: path.take(),
+                gated: run.gated,
+                text: match &run.path {
+                    ModPath::None => code.to_owned(),
+                    ModPath::Resolved(v) => format!("#[path = \"{v}\"] {code}"),
+                    ModPath::Unresolved(attr) => format!("{attr} {code}"),
+                },
+                path: run.path,
                 top_level: !line.starts_with(char::is_whitespace),
+                line: idx + 1,
             });
         }
-        gated = false;
-        path = None;
+        run = AttrRun::default();
     }
     Ok(out)
 }
 
-/// `#[path = "x.rs"]` → `x.rs`.
-fn path_attr_value(attr: &str) -> Option<&str> {
-    let rest = attr.strip_prefix("#[path")?.trim_start();
-    let rest = rest.strip_prefix('=')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let (value, tail) = rest.split_once('"')?;
-    (tail.trim() == "]").then_some(value)
-}
-
-/// `[pub[(…)]] mod <name>;` → `name`.
+/// `[pub[(…)]] mod [r#]<name>;` → `name`.
 fn declared_module_name(line: &str) -> Option<&str> {
     let rest = match line.strip_prefix("pub") {
         Some(rest) => {
@@ -315,26 +506,8 @@ fn declared_module_name(line: &str) -> Option<&str> {
         None => line,
     };
     let name = rest.strip_prefix("mod ")?.strip_suffix(';')?.trim();
+    let name = name.strip_prefix("r#").unwrap_or(name);
     (!name.is_empty() && name.chars().all(is_ident_char)).then_some(name)
-}
-
-/// For each `mod <name>;` in `parent` that loads `<name>` by file name (no
-/// `#[path]`), whether it is `#[cfg(test)]`-gated.
-fn module_declarations(parent: &Path, name: &str) -> Result<Vec<bool>> {
-    Ok(module_decls(parent)?
-        .into_iter()
-        .filter(|d| d.name == name && d.path.is_none())
-        .map(|d| d.gated)
-        .collect())
-}
-
-fn declares_module(parent: &Path, name: &str) -> Result<bool> {
-    Ok(!module_declarations(parent, name)?.is_empty())
-}
-
-fn parent_gates_on_cfg_test(parent: &Path, name: &str) -> Result<bool> {
-    let decls = module_declarations(parent, name)?;
-    Ok(!decls.is_empty() && decls.iter().all(|&g| g))
 }
 
 /// Lexer carry-state for the brace-depth tracker: the token context the
@@ -952,6 +1125,127 @@ mod tests {
             .map(PathBuf::from)
             .collect();
         assert_eq!(flagged, want);
+    }
+
+    /// A file loaded both by a cfg(test) `#[path]` and by a plain ungated
+    /// `mod <name>;` is compiled into production, so it stays guarded.
+    #[test]
+    fn flags_a_file_a_cfg_test_path_and_an_ungated_mod_both_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(&src.join("lib.rs"), "pub mod a;\npub mod bar;\n");
+        write_file(
+            &src.join("a.rs"),
+            "#[cfg(test)]\n#[path = \"bar.rs\"]\nmod t;\n",
+        );
+        write_file(
+            &src.join("bar.rs"),
+            "pub fn t() { let _ = std::env::var(\"X\"); }\n",
+        );
+
+        let violations = scan(dir.path()).unwrap();
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].file.ends_with("bar.rs"));
+    }
+
+    /// A raw-string `#[path]`, a spaced `#[ path = … ]`, a multi-line
+    /// attribute and a raw-identifier module name all resolve, so their
+    /// cfg(test) files are exempt and nothing is noted.
+    #[test]
+    fn resolves_raw_string_spaced_multiline_and_raw_ident_spellings() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let read = "pub fn t() { let _ = std::env::var(\"X\"); }\n";
+        write_file(
+            &src.join("lib.rs"),
+            "#[cfg(test)]\n#[path = r\"raw.rs\"]\nmod a;\n\
+             #[cfg(test)]\n#[path = r#\"hashed.rs\"#]\nmod b;\n\
+             # [ cfg( test ) ]\n#[ path = \"spaced.rs\" ]\nmod c;\n\
+             #[cfg(test)]\n#[path =\n    \"multi.rs\"]\nmod d;\n\
+             #[cfg(test)]\nmod r#type;\n",
+        );
+        for f in ["raw.rs", "hashed.rs", "spaced.rs", "multi.rs", "type.rs"] {
+            write_file(&src.join(f), read);
+        }
+
+        let report = scan_report(dir.path()).unwrap();
+        assert_eq!(report.violations, vec![]);
+        assert_eq!(report.notes, Vec::<String>::new());
+    }
+
+    /// An ungated raw-identifier `mod r#type;` loads `type.rs` too, so a
+    /// cfg(test) `#[path]` to the same file does not exempt it.
+    #[test]
+    fn flags_a_file_an_ungated_raw_identifier_mod_also_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(
+            &src.join("lib.rs"),
+            "pub mod r#type;\n#[cfg(test)]\n#[path = \"type.rs\"]\nmod t;\n",
+        );
+        write_file(
+            &src.join("type.rs"),
+            "pub fn t() { let _ = std::env::var(\"X\"); }\n",
+        );
+
+        assert_eq!(scan(dir.path()).unwrap().len(), 1);
+    }
+
+    /// A `#[path]` inside an inline module block, and one whose value is a
+    /// macro, are not resolved: the file stays guarded and one note names
+    /// each declaration.
+    #[test]
+    fn notes_and_guards_path_spellings_it_cannot_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let read = "pub fn t() { let _ = std::env::var(\"X\"); }\n";
+        write_file(
+            &src.join("lib.rs"),
+            "mod inline {\n    #[cfg(test)]\n    #[path = \"inner.rs\"]\n    mod inner;\n}\n\
+             #[cfg(test)]\n#[path = concat!(\"mac\", \".rs\")]\nmod m;\n",
+        );
+        write_file(&src.join("inner.rs"), read);
+        write_file(&src.join("mac.rs"), read);
+
+        let report = scan_report(dir.path()).unwrap();
+        let mut flagged: Vec<_> = report
+            .violations
+            .iter()
+            .map(|v| v.file.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        flagged.sort();
+        assert_eq!(flagged, ["inner.rs", "mac.rs"]);
+        assert_eq!(report.notes.len(), 2, "{:?}", report.notes);
+        assert!(report.notes[0].contains("lib.rs:4"), "{}", report.notes[0]);
+        assert!(report.notes[0].contains("inner.rs"), "{}", report.notes[0]);
+        assert!(report.notes[1].contains("lib.rs:8"), "{}", report.notes[1]);
+        assert!(report.notes[1].contains("concat!"), "{}", report.notes[1]);
+    }
+
+    /// An ungated `#[path]` inside an inline block can only guard more: it
+    /// counts as a production load of every file with the name it gives.
+    #[test]
+    fn an_ungated_inline_path_guards_a_same_named_cfg_test_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(src.join("inline")).unwrap();
+        write_file(
+            &src.join("lib.rs"),
+            "mod inline {\n    #[path = \"x.rs\"]\n    mod inner;\n}\n#[cfg(test)]\nmod x;\n",
+        );
+        write_file(
+            &src.join("x.rs"),
+            "pub fn t() { let _ = std::env::var(\"X\"); }\n",
+        );
+        write_file(&src.join("inline").join("x.rs"), "");
+
+        let report = scan_report(dir.path()).unwrap();
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
     }
 
     fn write_file(path: &Path, content: &str) {
