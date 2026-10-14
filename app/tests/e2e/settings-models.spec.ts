@@ -472,7 +472,7 @@ const ALGO_FIELDS: readonly AlgoField[] = [
   { label: "Max batch tokens", kind: "number", key: "max_batch_tokens" },
   { label: "Margin", kind: "number", key: "margin" },
   { label: "Tokenizer", kind: "text", key: "tokenizer" },
-  { label: "Embedding dim", kind: "number", key: "embedding_dim" },
+  { label: "Embedding size", kind: "number", key: "embedding_dim" },
 ];
 
 /** Installs the minimum Tauri shell and proxies only model-setting IPC live. */
@@ -924,7 +924,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       {
         suffix: "zero_dim",
         algoId: undefined,
-        alter: async () => page.getByLabel("Embedding dim").fill("0"),
+        alter: async () => page.getByLabel("Embedding size").fill("0"),
       },
       {
         suffix: "invalid_id",
@@ -1061,7 +1061,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       page.getByLabel("Max batch tokens", { exact: true }),
       page.getByLabel("Margin", { exact: true }),
       page.getByLabel("Tokenizer", { exact: true }),
-      page.getByLabel("Embedding dim", { exact: true }),
+      page.getByLabel("Embedding size", { exact: true }),
       page.getByRole("button", { name: "Cancel" }),
       page.getByRole("button", { name: "Save" }),
     ];

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { modelSlotName, SETTING_LABELS, SETTING_TABS } from "./labels";
+import {
+  MODEL_FIELD_LABELS,
+  modelSlotName,
+  SETTING_LABELS,
+  SETTING_TABS,
+} from "./labels";
 import table from "./settingLabels.json";
 import { TAB_LABELS } from "./settingsIndex";
 
@@ -28,5 +33,13 @@ describe("the setting names the desktop writes", () => {
       expect(modelSlotName(id)).not.toMatch(/_/);
     }
     expect(modelSlotName("embed_content")).toBe("Content embedding model");
+  });
+
+  it("label each model slot field in plain words, from the one table", () => {
+    expect(MODEL_FIELD_LABELS.embedding_dim).toBe("Embedding size");
+    expect(MODEL_FIELD_LABELS.model).toBe("Model");
+    for (const name of Object.values(MODEL_FIELD_LABELS)) {
+      expect(name).not.toMatch(/[._]|\bdim\b|^\s|\s$/);
+    }
   });
 });

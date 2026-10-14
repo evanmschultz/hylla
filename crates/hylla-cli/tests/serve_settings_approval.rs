@@ -446,8 +446,9 @@ async fn asked_change(data_dir: &Path, question: &str) -> hylla_settings::Settin
 
 /// The deciding side stops between its two writes: `settings.db` has the
 /// approval and the change, the board has no answer yet. The next start of
-/// the desktop or the phone decides again, and the change lands once, the
-/// answer is written from what was recorded, and a third try is refused.
+/// the desktop or the phone decides again: the change lands once, the answer
+/// is written from what was recorded, and that try and a third are told the
+/// request was already answered.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_decision_cut_off_between_its_writes_finishes_once_after_a_restart() {
     let (sink, _pushes) =
@@ -476,10 +477,14 @@ async fn a_decision_cut_off_between_its_writes_finishes_once_after_a_restart() {
     assert_eq!(first.changed, 1);
     assert_eq!(limit(&settings).await, Some(6_000_000));
 
-    // The app starts again and the person's yes is sent again.
-    decide(fixture.path(), &request, CardDecision::Approve, "")
-        .await
-        .expect("the restarted side finishes the decision");
+    // The app starts again and the person's yes is sent again: it finishes
+    // the earlier decision's answer, and is told the request was already
+    // answered, since that earlier decision is the one that stands.
+    let resent = decide(fixture.path(), &request, CardDecision::Approve, "").await;
+    assert!(
+        matches!(resent, Err(CardAnswerError::AlreadyAnswered { .. })),
+        "{resent:?}"
+    );
     assert_eq!(limit(&settings).await, Some(6_000_000), "applied once");
     let recorded = settings
         .settings_request_decision(&request.question)

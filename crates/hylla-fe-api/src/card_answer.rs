@@ -49,8 +49,9 @@ pub enum CardAnswerError {
         /// The card named.
         card_id: String,
     },
-    /// A board card's question takes one answer, and it has one.
-    #[error("question {question_id:?} is already answered")]
+    /// A board card's question takes one answer, and it has one: an Approve
+    /// or Deny that lost to an earlier decision gets this too.
+    #[error("This was already answered, so nothing more was done. The card shows the answer.")]
     AlreadyAnswered {
         /// The question named.
         question_id: String,

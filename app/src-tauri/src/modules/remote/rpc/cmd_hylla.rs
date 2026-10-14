@@ -2163,10 +2163,13 @@ mod tests {
         let (deny_card, deny_question) =
             hylla::seed_settings_request(&work, &settings, "probe.denied", json!(1)).await;
 
-        let server = testing::serve(&declaration("hylla_card_answer"), &handle)
-            .await
-            .expect("a whole declaration starts")
-            .expect("a declared bind yields a server");
+        let server = testing::serve(
+            &declaration("hylla_card_answer,hylla_kanban_board"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
         let mut p = Phone {
             ws: phone(&server).await,
             next_id: 0,
@@ -2262,6 +2265,27 @@ mod tests {
             Some(done.as_str()),
             "the phone's no took the card out of Waiting on you"
         );
+
+        // Each decided card says what was decided, not the ask, read alike
+        // on the phone and the desktop.
+        let on_phone = p
+            .call("hylla_kanban_board", json!({}))
+            .await
+            .expect("the phone reads the board");
+        let on_desktop = seen(settings_cmds::hylla_kanban_board(st()).await)
+            .expect("the desktop reads the board");
+        assert_eq!(
+            on_phone, on_desktop,
+            "the phone reads what the desktop reads"
+        );
+        let body_of = |id: &str| {
+            on_phone["free_cards"]
+                .as_array()
+                .and_then(|cards| cards.iter().find(|c| c["id"] == json!(id)))
+                .map(|c| c["body"].clone())
+        };
+        assert_eq!(body_of(&card), Some(json!("Approved: 1 change applied.")));
+        assert_eq!(body_of(&deny_card), Some(json!("Denied: nothing changed.")));
     }
 
     /// The board the phone reads grows past the link's frame bound and goes

@@ -1819,6 +1819,9 @@ pub(crate) struct Settle<'a> {
     pub(crate) columns: &'a DeclaredColumns,
     /// The thread line's words for the move.
     pub(crate) line: String,
+    /// The card's body from now on: what was decided, never the ask, which
+    /// the question still holds.
+    pub(crate) body: String,
 }
 
 /// A new node created in the same write as a new node it goes with, with its
@@ -2864,9 +2867,7 @@ impl WorkGraph {
                 notify,
             },
         )?;
-        if let (Some(settle), Some(card)) = (settle, on_card)
-            && card.column.as_deref() != Some(settle.column)
-        {
+        if let (Some(settle), Some(card)) = (settle, on_card) {
             return self
                 .answer_and_move(question, fresh, key, card, settle)
                 .await;
@@ -2883,10 +2884,12 @@ impl WorkGraph {
         }
     }
 
-    /// Lands `answer` to `question` and `card` moved to `settle`'s column in
-    /// ONE write, with the thread line that records the move: the card leaves
-    /// its place in the column it leaves, and enters the new one on top. The
-    /// answer's id is claimed by the write, so of racing answers one lands.
+    /// Lands `answer` to `question`, `card`'s body set to the outcome, and
+    /// `card` moved to `settle`'s column in ONE write, with the thread line
+    /// that records the move: the card leaves its place in the column it
+    /// leaves, and enters the new one on top. A card already in that column
+    /// stays where it is. The answer's id is claimed by the write, so of
+    /// racing answers one lands.
     async fn answer_and_move(
         &self,
         question: &WorkNode,
@@ -2902,6 +2905,7 @@ impl WorkGraph {
             .ok_or_else(|| WorkError::NotABoardCard {
                 id: card.id.clone(),
             })?;
+        let moving = from != settle.column;
         check_recipients(&answer.to)?;
         let mut answer = answer;
         answer.sent_at = Some(now_rfc3339().map_err(|reason| WorkError::Clock { reason })?);
@@ -2910,10 +2914,12 @@ impl WorkGraph {
         let mut next = card.clone();
         next.author = author.clone();
         next.column = Some(settle.column.to_owned());
+        next.body = settle.body;
         next.uuid = Uuid::new_v4();
         revisions.push((card.clone(), next));
         let head = self.head().await?;
-        if let Some(list) = head.order_node(&from)?
+        if moving
+            && let Some(list) = head.order_node(&from)?
             && let Some(cards) = list.order.clone()
             && cards.contains(&card.id)
         {
@@ -2930,14 +2936,14 @@ impl WorkGraph {
             revisions.push((read, moved));
         }
         let answer_id = answer.id.clone();
-        let riders = vec![
-            // First, so the write's gate claims the answer's id.
-            Rider {
-                node: answer,
-                key,
-                links: vec![(WorkEdgeKind::Answers, question.id.clone())],
-            },
-            self.change_rider(
+        // First, so the write's gate claims the answer's id.
+        let mut riders = vec![Rider {
+            node: answer,
+            key,
+            links: vec![(WorkEdgeKind::Answers, question.id.clone())],
+        }];
+        if moving {
+            riders.push(self.change_rider(
                 &card.id,
                 ChangeLine {
                     author: author.clone(),
@@ -2952,13 +2958,13 @@ impl WorkGraph {
                     // The answer tells whoever asked; the line only records.
                     to: Vec::new(),
                 },
-            )?,
-        ];
+            )?);
+        }
         let landed = self
             .land_into(
                 revisions,
                 riders,
-                Some(settle.column),
+                moving.then_some(settle.column),
                 settle.columns,
                 &author,
                 None,

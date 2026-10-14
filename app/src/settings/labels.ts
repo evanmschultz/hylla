@@ -21,6 +21,14 @@ export const SETTING_TABS: Readonly<Record<string, string>> = table.tabs;
 const MODEL_SLOTS: Readonly<Record<string, string>> = table.models;
 
 /**
+ * Each field of a model slot's row, by its name in the row, as the Models tab
+ * labels it and every settings request names it.
+ */
+export const MODEL_FIELD_LABELS: {
+  readonly [K in keyof typeof table.model_fields]: string;
+} = table.model_fields;
+
+/**
  * A model slot's name, as `labels.rs` gives it: its own name, or its id in
  * words ("summaries" reads "Summaries model"). Never the id itself. A test
  * holds this to the crate's own answers in `model_name_examples`.

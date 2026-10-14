@@ -5,7 +5,7 @@ import { AxeBuilder, WCAG_TAGS } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
-import { workResults } from "./work-writes";
+import { workResults, workWrite, workWrites } from "./work-writes";
 
 /**
  * A settings change an agent asks for, decided on the board against the LIVE
@@ -37,16 +37,29 @@ interface Asked {
   cardNode: string;
 }
 
-/** The column the card `id` is in, as the desktop reads it. */
-async function columnOf(page: Page, id: string): Promise<string | null> {
+/** The card `id` as the desktop reads it. */
+async function cardOf(
+  page: Page,
+  id: string,
+): Promise<{ column: string; body: string } | null> {
   const res = await page.request.get(
     `${BACKEND_URL}/kanban_card?id=${encodeURIComponent(id)}`,
   );
   expect(res.ok()).toBe(true);
   const body = (await res.json()) as {
-    free_card: { column: string } | null;
+    free_card: { column: string; body: string } | null;
   };
-  return body.free_card?.column ?? null;
+  return body.free_card ?? null;
+}
+
+/** The column the card `id` is in, as the desktop reads it. */
+async function columnOf(page: Page, id: string): Promise<string | null> {
+  return (await cardOf(page, id))?.column ?? null;
+}
+
+/** The card `id`'s body, as the desktop reads it. */
+async function bodyOf(page: Page, id: string): Promise<string | null> {
+  return (await cardOf(page, id))?.body ?? null;
 }
 
 /** The name the serve's client gives, which the board knows it by. */
@@ -257,6 +270,10 @@ test.describe("a settings request on the board (live devserver)", () => {
     ).toBeAttached();
     // Decided, it waits on the person no more (DL-561).
     await expect.poll(() => columnOf(page, denied.cardNode)).not.toBe(waiting);
+    // The card says what was decided, not the ask.
+    expect(await bodyOf(page, denied.cardNode)).toBe(
+      "Denied: nothing changed.",
+    );
     await page.screenshot({
       path: testInfo.outputPath(`settings-request-denied-${project}.png`),
     });
@@ -276,10 +293,165 @@ test.describe("a settings request on the board (live devserver)", () => {
     await expect
       .poll(() => columnOf(page, approved.cardNode))
       .toBe(await columnOf(page, denied.cardNode));
+    expect(await bodyOf(page, approved.cardNode)).toBe(
+      "Approved: 1 change applied.",
+    );
     await page.screenshot({
       path: testInfo.outputPath(`settings-request-approved-${project}.png`),
     });
 
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+});
+
+test.describe("a delivery line in a narrow window (live devserver)", () => {
+  test("names a 40-character recipient readably at 320 px wide", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const s = `${Date.now().toString(36)}${testInfo.workerIndex}${testInfo.retry}`;
+    const key = `e2e-narrow-${s}`;
+    // Exactly 40 characters, as a long agent name is.
+    const long = `e2e-builder-with-a-long-name-${s}`
+      .padEnd(40, "x")
+      .slice(0, 40);
+    expect(long).toHaveLength(40);
+    const other = `e2e-r-${s}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      column: "backlog",
+      title: `Narrow delivery ${s}`,
+      body: "Minted by board-settings-request.spec.ts.",
+    }) as { node_id: string };
+    // Each writes once, so the board knows them by name.
+    for (const agentId of [long, other]) {
+      workWrites(
+        [
+          [
+            "hylla_card_comment",
+            { card_id: key, agent_id: agentId, body: `Hello from ${agentId}.` },
+          ],
+        ],
+        { cardKey: key, agentId },
+      );
+    }
+    const text = `To you both ${s}`;
+    const posted = await page.request.post(`${BACKEND_URL}/card_comment`, {
+      data: { card_id: card.node_id, key: `c-${s}`, text, to: [long, other] },
+    });
+    expect(posted.ok(), await posted.text()).toBe(true);
+
+    await page.setViewportSize({ width: 320, height: 720 });
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    const line = detail
+      .locator("[data-entry-id]")
+      .filter({ hasText: text })
+      .locator("[data-delivery-state]");
+    await expect(line).toHaveCount(1, { timeout: 30_000 });
+    await line.scrollIntoViewIfNeeded();
+    await expect(line).toContainText("Not delivered to");
+    await expect(line).toContainText("and 1 more");
+    const first = line.locator("[data-delivery-first]");
+    await expect(first).toHaveText(long);
+    await expect(first).toBeVisible();
+    const seen = await first.evaluate((el) => {
+      // Ten characters of the line's own type: the least of a name it shows.
+      const probe = document.createElement("span");
+      probe.textContent = "0".repeat(10);
+      probe.style.font = getComputedStyle(el).font;
+      probe.style.position = "absolute";
+      probe.style.whiteSpace = "pre";
+      document.body.append(probe);
+      const ten = probe.getBoundingClientRect().width;
+      probe.remove();
+      const box = el.getBoundingClientRect();
+      return {
+        width: box.width,
+        right: box.right,
+        ten,
+        viewport: document.documentElement.clientWidth,
+        pageScrolls:
+          document.documentElement.scrollWidth >
+          document.documentElement.clientWidth,
+      };
+    });
+    expect(
+      seen.width,
+      `the name keeps its first letters in view: ${JSON.stringify(seen)}`,
+    ).toBeGreaterThanOrEqual(seen.ten - 1);
+    expect(seen.right, JSON.stringify(seen)).toBeLessThanOrEqual(seen.viewport);
+    expect(seen.pageScrolls, "no sideways scroll at 320 px").toBe(false);
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `delivery-long-name-320-${testInfo.project.name}.png`,
+      ),
+    });
+    // The card pane narrower still, down to the Hylla sidebar's narrowest
+    // (230 px): at every width the name keeps its first ten letters, or the
+    // whole line where the line is narrower, and "and 1 more" stays inside
+    // the line, under the name where both do not fit.
+    const narrowed = await line.evaluate((li) => {
+      const panel = li.closest(
+        '[data-testid="kanban-card-detail"]',
+      ) as HTMLElement;
+      const name = li.querySelector("[data-delivery-first]") as HTMLElement;
+      const more = name.nextElementSibling as HTMLElement | null;
+      const probe = document.createElement("span");
+      probe.textContent = "0".repeat(10);
+      probe.style.font = getComputedStyle(name).font;
+      probe.style.position = "absolute";
+      probe.style.whiteSpace = "pre";
+      document.body.append(probe);
+      const ten = probe.getBoundingClientRect().width;
+      probe.remove();
+      const widths: {
+        pane: number;
+        name: number;
+        room: number;
+        nameInside: boolean;
+        moreInside: boolean;
+        moreText: string;
+      }[] = [];
+      for (let pane = 320; pane >= 220; pane -= 10) {
+        panel.style.width = `${pane}px`;
+        const line = li.getBoundingClientRect();
+        const box = name.getBoundingClientRect();
+        const rest = more?.getBoundingClientRect();
+        widths.push({
+          pane,
+          name: box.width,
+          // The line's room for names, past its icon.
+          room: line.right - box.left,
+          nameInside: box.right <= line.right + 0.5,
+          moreInside: rest !== undefined && rest.right <= line.right + 0.5,
+          moreText: more?.textContent ?? "",
+        });
+      }
+      panel.style.width = "230px";
+      return { ten, widths };
+    });
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `delivery-long-name-230-${testInfo.project.name}.png`,
+      ),
+    });
+    for (const at of narrowed.widths) {
+      const said = JSON.stringify({ ten: narrowed.ten, ...at });
+      expect(
+        at.name,
+        `the name keeps its first letters: ${said}`,
+      ).toBeGreaterThanOrEqual(Math.min(narrowed.ten, at.room) - 1);
+      expect(at.nameInside, said).toBe(true);
+      expect(at.moreInside, said).toBe(true);
+      expect(at.moreText.trim(), said).toBe("and 1 more");
+    }
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });

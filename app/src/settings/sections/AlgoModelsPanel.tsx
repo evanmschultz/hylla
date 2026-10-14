@@ -29,7 +29,7 @@ import {
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
-import { modelSlotName } from "../labels";
+import { MODEL_FIELD_LABELS, modelSlotName } from "../labels";
 
 /**
  * Effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset.
@@ -58,10 +58,10 @@ const NUMERIC_FIELDS: readonly (readonly [
   Exclude<keyof Draft, "carried">,
   string,
 ])[] = [
-  ["max_input_tokens", "Max input tokens"],
-  ["max_batch_tokens", "Max batch tokens"],
-  ["embedding_dim", "Embedding dim"],
-  ["margin", "Margin"],
+  ["max_input_tokens", MODEL_FIELD_LABELS.max_input_tokens],
+  ["max_batch_tokens", MODEL_FIELD_LABELS.max_batch_tokens],
+  ["embedding_dim", MODEL_FIELD_LABELS.embedding_dim],
+  ["margin", MODEL_FIELD_LABELS.margin],
 ];
 
 /**
@@ -387,7 +387,7 @@ export function AlgoModelsPanel() {
                 onChange={(e) => set("algo_id", e.target.value)}
               />
             </Field>
-            <Field label="Model" id="algo-field-model">
+            <Field label={MODEL_FIELD_LABELS.model} id="algo-field-model">
               <Input
                 id="algo-field-model"
                 value={draft.model}
@@ -395,7 +395,7 @@ export function AlgoModelsPanel() {
               />
             </Field>
             <Field
-              label="Reasoning effort"
+              label={MODEL_FIELD_LABELS.reasoning_effort}
               id="algo-field-reasoning_effort"
               hint="Saved on the algorithm. No request reads it yet."
             >
@@ -407,7 +407,10 @@ export function AlgoModelsPanel() {
                 describedBy="algo-field-reasoning_effort-hint"
               />
             </Field>
-            <Field label="Fallback policy" id="algo-field-fallback_policy">
+            <Field
+              label={MODEL_FIELD_LABELS.fallback_policy}
+              id="algo-field-fallback_policy"
+            >
               <TokenSelect
                 id="algo-field-fallback_policy"
                 value={draft.fallback_policy}
@@ -415,7 +418,10 @@ export function AlgoModelsPanel() {
                 onChange={(v) => set("fallback_policy", v)}
               />
             </Field>
-            <Field label="Max input tokens" id="algo-field-max_input_tokens">
+            <Field
+              label={MODEL_FIELD_LABELS.max_input_tokens}
+              id="algo-field-max_input_tokens"
+            >
               <Input
                 id="algo-field-max_input_tokens"
                 inputMode="numeric"
@@ -423,7 +429,10 @@ export function AlgoModelsPanel() {
                 onChange={(e) => set("max_input_tokens", e.target.value)}
               />
             </Field>
-            <Field label="Max batch tokens" id="algo-field-max_batch_tokens">
+            <Field
+              label={MODEL_FIELD_LABELS.max_batch_tokens}
+              id="algo-field-max_batch_tokens"
+            >
               <Input
                 id="algo-field-max_batch_tokens"
                 inputMode="numeric"
@@ -431,7 +440,7 @@ export function AlgoModelsPanel() {
                 onChange={(e) => set("max_batch_tokens", e.target.value)}
               />
             </Field>
-            <Field label="Margin" id="algo-field-margin">
+            <Field label={MODEL_FIELD_LABELS.margin} id="algo-field-margin">
               <Input
                 id="algo-field-margin"
                 inputMode="numeric"
@@ -439,14 +448,20 @@ export function AlgoModelsPanel() {
                 onChange={(e) => set("margin", e.target.value)}
               />
             </Field>
-            <Field label="Tokenizer" id="algo-field-tokenizer">
+            <Field
+              label={MODEL_FIELD_LABELS.tokenizer}
+              id="algo-field-tokenizer"
+            >
               <Input
                 id="algo-field-tokenizer"
                 value={draft.tokenizer}
                 onChange={(e) => set("tokenizer", e.target.value)}
               />
             </Field>
-            <Field label="Embedding dim" id="algo-field-embedding_dim">
+            <Field
+              label={MODEL_FIELD_LABELS.embedding_dim}
+              id="algo-field-embedding_dim"
+            >
               <Input
                 id="algo-field-embedding_dim"
                 inputMode="numeric"

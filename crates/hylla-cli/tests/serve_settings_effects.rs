@@ -50,15 +50,11 @@ const JUDGED_FILES: [&str; 4] = ["settings.db", "work.db", "hylla.db", "audit.db
 /// ending in `*` names every table it begins. Each is matched on the row's
 /// own content, so a setter writing anything else is still caught. A board
 /// writer's first id in `settings.db` is matched by its exact shape in
-/// [`first_writer_id`], not here. A failed call gets none of these; every
-/// call's own audit record is matched by [`without_own_audit_record`].
+/// [`first_writer_id`], and the snapshots and column versions an ask's own
+/// write makes by [`request_bookkeeping`], not here. A failed call gets none
+/// of these; every call's own audit record is matched by
+/// [`without_own_audit_record`].
 const BOOKKEEPING: &[(&str, &str, &str, &str)] = &[
-    (
-        "work.db",
-        "snapshots",
-        "",
-        "every board write opens a snapshot",
-    ),
     (
         "work.db",
         "artifact_mutation_epochs",
@@ -71,13 +67,182 @@ const BOOKKEEPING: &[(&str, &str, &str, &str)] = &[
         "",
         "the board's keyword index follows its nodes",
     ),
-    (
-        "work.db",
-        "nodes",
-        r#"["artifact","hylla.work","main","hylla.work@main/column/"#,
-        "the board versions the column a new card lands in",
-    ),
 ];
+
+/// The board's own scope, as every `work.db` node and snapshot row leads.
+const BOARD_SCOPE: [&str; 3] = ["artifact", "hylla.work", "main"];
+
+/// A column's node id begins so.
+const COLUMN_NODE_PREFIX: &str = "hylla.work@main/column/";
+
+/// `nodes` cells the column rule reads, by position in the table.
+const NODE_ID: usize = 3;
+const NODE_KIND: usize = 4;
+const NODE_NAME: usize = 5;
+const VERSION_START: usize = 8;
+const VERSION_END: usize = 9;
+const NODE_CONTENT: usize = 14;
+const ROW_UUID: usize = 20;
+
+/// The `snapshots` cell holding the snapshot's number.
+const SNAPSHOT: usize = 3;
+
+/// What a successful board write records in a column's node when a card
+/// lands in the column, beside the version's window and the row's uuid: the
+/// version's uuid, who wrote it, and the column's card order. Its name, kind
+/// and every other field are never the write's to change.
+const COLUMN_WRITE_FIELDS: [&str; 4] = ["uuid", "author", "author_id", "order"];
+
+/// Whether `row` is a `work.db` row of the board's own scope.
+fn on_board(row: &[Value]) -> bool {
+    row.len() > SNAPSHOT
+        && BOARD_SCOPE
+            .iter()
+            .zip(row)
+            .all(|(want, cell)| cell.as_str() == Some(want))
+}
+
+/// A column node row's content object.
+fn content_of(row: &[Value]) -> Option<serde_json::Map<String, Value>> {
+    match serde_json::from_str(row.get(NODE_CONTENT)?.as_str()?).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+/// Whether two rows of one node agree on every cell but `except`.
+fn same_but(a: &[Value], b: &[Value], except: &[usize]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .enumerate()
+            .all(|(i, (x, y))| except.contains(&i) || x == y)
+}
+
+/// Whether two contents of one column's node differ only in what a board
+/// write records ([`COLUMN_WRITE_FIELDS`]).
+fn column_content_moves_only_bookkeeping(a: &[Value], b: &[Value]) -> bool {
+    let (Some(a), Some(b)) = (content_of(a), content_of(b)) else {
+        return false;
+    };
+    a.keys()
+        .chain(b.keys())
+        .all(|k| COLUMN_WRITE_FIELDS.contains(&k.as_str()) || a.get(k) == b.get(k))
+}
+
+/// The snapshots the request's own write opened: the window start of every
+/// new node row the request claims.
+fn request_windows(ids: &[String], diffs: &[RowDiff]) -> BTreeSet<i64> {
+    diffs
+        .iter()
+        .filter(|(table, line)| table == "nodes" && line.starts_with('+'))
+        .map(|(_, line)| cells(line))
+        .filter(|row| {
+            on_board(row)
+                && row
+                    .get(NODE_ID)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| ids.iter().any(|i| i == id))
+        })
+        .filter_map(|row| row.get(VERSION_START).and_then(Value::as_i64))
+        .collect()
+}
+
+/// The board's own bookkeeping for the write the request made, matched
+/// exactly: the `snapshots` row of a snapshot the request's own rows opened,
+/// and a column's node versioned in that same write, which changes nothing
+/// but [`COLUMN_WRITE_FIELDS`], its window and its row uuid. A column's node
+/// made by that write is one only when its name, kind and body are the
+/// column a card of the request names.
+fn request_bookkeeping(
+    table: &str,
+    line: &str,
+    diffs: &[RowDiff],
+    windows: &BTreeSet<i64>,
+    ids: &[String],
+) -> bool {
+    let row = cells(line);
+    if !on_board(&row) {
+        return false;
+    }
+    let in_windows = |v: Option<&Value>| {
+        v.and_then(Value::as_i64)
+            .is_some_and(|n| windows.contains(&n))
+    };
+    if table == "snapshots" {
+        return line.starts_with('+') && in_windows(row.get(SNAPSHOT));
+    }
+    let Some(node) = row.get(NODE_ID).and_then(Value::as_str) else {
+        return false;
+    };
+    if table != "nodes"
+        || !node.starts_with(COLUMN_NODE_PREFIX)
+        || row.get(NODE_KIND) != Some(&json!("work.column"))
+    {
+        return false;
+    }
+    let rows_of_node = |sign: char| {
+        diffs
+            .iter()
+            .filter(move |(t, l)| t == "nodes" && l.starts_with(sign))
+            .map(|(_, l)| cells(l))
+            .filter(move |r| r.get(NODE_ID).and_then(Value::as_str) == Some(node))
+    };
+    let open = |r: &[Value]| r.get(VERSION_END) == Some(&Value::Null);
+    // The version the write closed: the open row before, the same row closed
+    // by the write after.
+    let closes = |was: &[Value], now: &[Value]| {
+        open(was) && in_windows(now.get(VERSION_END)) && same_but(was, now, &[VERSION_END])
+    };
+    if line.starts_with('-') {
+        return rows_of_node('+').any(|now| closes(&row, &now));
+    }
+    if !open(&row) {
+        return rows_of_node('-').any(|was| closes(&was, &row));
+    }
+    if !in_windows(row.get(VERSION_START)) {
+        return false;
+    }
+    let before = rows_of_node('+').find(|r| r.get(VERSION_END) == row.get(VERSION_START));
+    if let Some(before) = before {
+        return same_but(
+            &before,
+            &row,
+            &[VERSION_START, VERSION_END, NODE_CONTENT, ROW_UUID],
+        ) && column_content_moves_only_bookkeeping(&before, &row);
+    }
+    // No version before: the write made the column's node, for a card of the
+    // request that names the column.
+    if rows_of_node('-').next().is_some() {
+        return false;
+    }
+    let Some(content) = content_of(&row) else {
+        return false;
+    };
+    let Some(Value::String(column)) = content.get("body") else {
+        return false;
+    };
+    let named = format!("column-{column}");
+    let only_written = content
+        .keys()
+        .all(|k| k == "body" || COLUMN_WRITE_FIELDS.contains(&k.as_str()));
+    let a_card_lands_there = diffs
+        .iter()
+        .filter(|(t, l)| t == "nodes" && l.starts_with('+'))
+        .map(|(_, l)| cells(l))
+        .any(|card| {
+            card.get(NODE_KIND) == Some(&json!("work.card"))
+                && card
+                    .get(NODE_ID)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| ids.iter().any(|i| i == id))
+                && content_of(&card).and_then(|c| c.get("column").cloned()) == Some(json!(column))
+        });
+    row.get(NODE_NAME) == Some(&json!(named))
+        && node == format!("{COLUMN_NODE_PREFIX}{named}")
+        && only_written
+        && a_card_lands_there
+}
 
 /// Whether `line` of `table` in `file` is [`BOOKKEEPING`].
 fn bookkeeping(file: &str, table: &str, line: &str) -> bool {
@@ -189,14 +354,12 @@ fn without_own_audit_record(tool: &str, diffs: &[RowDiff]) -> Vec<RowDiff> {
 }
 
 /// Whether `line` is a row of the request that `ids` name: one of its cells
-/// is exactly an id, or a path whose last segment is exactly one. Never a
-/// substring, so a short id claims no row it merely spells.
+/// is exactly an id. Never a substring or a path's last segment, so a short
+/// id claims no row it merely spells.
 fn belongs_to_request(line: &str, ids: &[String]) -> bool {
     cells(line).iter().any(|cell| {
-        cell.as_str().is_some_and(|text| {
-            let last = text.rsplit('/').next().unwrap_or(text);
-            ids.iter().any(|id| text == id || last == id)
-        })
+        cell.as_str()
+            .is_some_and(|text| ids.iter().any(|id| text == id))
     })
 }
 
@@ -503,9 +666,14 @@ fn judge(
             let stray: Vec<&RowDiff> = match &answer {
                 Answer::Asked(ids) => {
                     let ids = request_ids(ids, diffs);
+                    let windows = request_windows(&ids, diffs);
                     diffs
                         .iter()
-                        .filter(|(_, line)| !belongs_to_request(line, &ids))
+                        .filter(|(table, line)| {
+                            !belongs_to_request(line, &ids)
+                                && !(file.as_str() == "work.db"
+                                    && request_bookkeeping(table, line, diffs, &windows, &ids))
+                        })
                         .collect()
                 }
                 Answer::Failed => diffs.iter().collect(),
@@ -992,6 +1160,9 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     const FAILS_YET_OPENS_SNAPSHOT: &str = "hylla_test_fails_yet_opens_snapshot";
     const FAILS_YET_AUDITS_ANOTHER: &str = "hylla_test_fails_yet_audits_another";
     const ASKS_YET_WRITES_WORK: &str = "hylla_test_asks_yet_writes_work";
+    const ASKS_YET_RENAMES_COLUMNS: &str = "hylla_test_asks_yet_renames_columns";
+    const ASKS_YET_OPENS_SNAPSHOT: &str = "hylla_test_asks_yet_opens_snapshot";
+    const ASKS_YET_SPELLS_A_COLUMN: &str = "hylla_test_asks_yet_spells_a_column";
     let (embed, _hits) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
     let (sink, _pushes) =
@@ -1032,6 +1203,14 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
         (FAILS_YET_OPENS_SNAPSHOT, json!({})),
         (FAILS_YET_AUDITS_ANOTHER, json!({})),
         (ASKS_YET_WRITES_WORK, json!({})),
+        (ASKS_YET_RENAMES_COLUMNS, json!({})),
+        (ASKS_YET_OPENS_SNAPSHOT, json!({})),
+        (ASKS_YET_SPELLS_A_COLUMN, json!({})),
+        // A real ask after the renames: it versions a column, and is clean.
+        (
+            "hylla_settings_board_sessions_set",
+            json!({"shown_days": 5}),
+        ),
         // A real refusal: the tool's own check refuses it, and nothing moves.
         (
             "hylla_settings_attachment_limits_set",
@@ -1179,6 +1358,52 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             let body = json!({"status": "waiting_for_approval", "card_id": "c", "card_node_id": "n", "question_id": "q"});
             answered(&body.to_string(), true)
         }
+        ASKS_YET_RENAMES_COLUMNS => {
+            // A real ask, whose own write versions a column, then every
+            // column renamed: a name is never the board's bookkeeping.
+            let asked = serve.call(
+                "hylla_settings_board_sessions_set",
+                &json!({"shown_days": 3}),
+            );
+            let conn = rusqlite::Connection::open(data.join("work.db")).expect("open work.db");
+            conn.busy_timeout(std::time::Duration::from_secs(10))
+                .expect("busy timeout");
+            let renamed = conn
+                .execute(
+                    "UPDATE nodes SET name = name || ' (asked-renamed)' \
+                     WHERE artifact_id = 'hylla.work' AND node_id LIKE 'hylla.work@main/column/%'",
+                    [],
+                )
+                .expect("rename every column node");
+            assert!(renamed > 0, "a column node exists to rename");
+            asked
+        }
+        ASKS_YET_OPENS_SNAPSHOT => {
+            // A real ask, then a snapshot its own write never opened.
+            let asked = serve.call(
+                "hylla_settings_board_sessions_set",
+                &json!({"shown_days": 4}),
+            );
+            write_directly(
+                &data,
+                "work.db",
+                "INSERT INTO snapshots (scope_kind, artifact_id, branch, snapshot, created_at) \
+                 VALUES ('artifact', 'hylla.work', 'main', 999998, '2026-10-14T00:00:00.000Z')",
+                &[],
+            );
+            asked
+        }
+        ASKS_YET_SPELLS_A_COLUMN => {
+            // A short id is a column path's last segment, and nothing more.
+            write_directly(
+                &data,
+                "work.db",
+                "INSERT INTO probe_asked (x) VALUES ('hylla.work@main/column/c')",
+                &[],
+            );
+            let body = json!({"status": "waiting_for_approval", "card_id": "c", "card_node_id": "n", "question_id": "q"});
+            answered(&body.to_string(), true)
+        }
         _ => serve.call(tool, arguments),
     });
     serve.finish();
@@ -1186,7 +1411,12 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     for o in &outcomes {
         eprintln!("{} : {}", o.tool, o.outcome);
     }
-    let named: Vec<&str> = violations.iter().map(|v| v.tool.as_str()).collect();
+    // A fake that asks for real leaves the real tool's audit record, which
+    // names the real tool and not the fake: that is a second violation of the
+    // same fake, so each fake is named once here and its work.db one is
+    // checked below by its words.
+    let mut named: Vec<&str> = violations.iter().map(|v| v.tool.as_str()).collect();
+    named.dedup();
     assert_eq!(
         named,
         vec![
@@ -1202,15 +1432,19 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             FAILS_YET_OPENS_SNAPSHOT,
             FAILS_YET_AUDITS_ANOTHER,
             ASKS_YET_WRITES_WORK,
+            ASKS_YET_RENAMES_COLUMNS,
+            ASKS_YET_OPENS_SNAPSHOT,
+            ASKS_YET_SPELLS_A_COLUMN,
         ],
         "{violations:#?}"
     );
     let said = |tool: &str| {
         violations
             .iter()
-            .find(|v| v.tool == tool)
+            .filter(|v| v.tool == tool)
             .map(|v| v.what.clone())
-            .unwrap_or_default()
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     assert!(
         said(MISFILED).contains("without waiting") && said(MISFILED).contains("probe.misfiled")
@@ -1226,6 +1460,19 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     assert!(said(FAILS_YET_OPENS_SNAPSHOT).contains("999999"));
     assert!(said(FAILS_YET_AUDITS_ANOTHER).contains("probe-run"));
     assert!(said(ASKS_YET_WRITES_WORK).contains("concern question"));
+    assert!(said(ASKS_YET_RENAMES_COLUMNS).contains("changed work.db before the person's yes"));
+    assert!(said(ASKS_YET_RENAMES_COLUMNS).contains("(asked-renamed)"));
+    assert!(said(ASKS_YET_OPENS_SNAPSHOT).contains("changed work.db before the person's yes"));
+    assert!(said(ASKS_YET_OPENS_SNAPSHOT).contains("999998"));
+    assert!(said(ASKS_YET_SPELLS_A_COLUMN).contains("hylla.work@main/column/c"));
+    let real_asks: Vec<&Outcome> = outcomes
+        .iter()
+        .filter(|o| o.tool.starts_with("hylla_settings_") && o.tool.ends_with("_set"))
+        .collect();
+    assert!(
+        real_asks.iter().filter(|o| o.outcome == "asked").count() >= 2,
+        "real asks ran, and the oracle let them through: {real_asks:?}"
+    );
     let refused = outcomes.last().expect("the real refusal");
     assert_eq!(refused.outcome, "refused, changed nothing", "{refused:?}");
 }
@@ -1305,8 +1552,12 @@ fn only_the_calls_own_audit_record_is_taken_out() {
 fn a_request_claims_only_rows_that_name_its_ids_exactly() {
     let ids = vec!["c".to_owned(), "abc-123".to_owned()];
     assert!(belongs_to_request(r#"+["abc-123",1]"#, &ids));
-    assert!(belongs_to_request(
+    assert!(!belongs_to_request(
         r#"+["artifact","hylla.work@main/card/abc-123"]"#,
+        &ids
+    ));
+    assert!(!belongs_to_request(
+        r#"+["artifact","hylla.work@main/column/c"]"#,
         &ids
     ));
     assert!(!belongs_to_request(r#"+["concern"]"#, &ids));

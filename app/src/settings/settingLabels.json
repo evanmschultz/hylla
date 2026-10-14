@@ -61,6 +61,19 @@
   "models": {
     "embed_content": "Content embedding model"
   },
+  "model_fields": {
+    "model": "Model",
+    "reasoning_effort": "Reasoning effort",
+    "fallback_policy": "Fallback policy",
+    "max_input_tokens": "Max input tokens",
+    "max_batch_tokens": "Max batch tokens",
+    "max_batch_items": "Max batch items",
+    "max_batch_bytes": "Max batch size",
+    "margin": "Margin",
+    "tokenizer": "Tokenizer",
+    "embedding_dim": "Embedding size",
+    "request_dimensions": "Ask the model for this size"
+  },
   "model_name_examples": {
     "embed_content": "Content embedding model",
     "summaries": "Summaries model",

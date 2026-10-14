@@ -234,7 +234,7 @@ const REFUSED_BUDGETS = ["0", "1.5"] as const;
 const NUMERIC_FIELDS = [
   { label: "Max input tokens", key: "max_input_tokens" },
   { label: "Max batch tokens", key: "max_batch_tokens" },
-  { label: "Embedding dim", key: "embedding_dim" },
+  { label: "Embedding size", key: "embedding_dim" },
   { label: "Margin", key: "margin" },
 ] as const satisfies readonly {
   label: string;

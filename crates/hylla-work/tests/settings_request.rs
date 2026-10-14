@@ -339,7 +339,8 @@ async fn a_stale_request_applies_nothing_and_stays_open_for_a_denial() {
 
 /// The process stopped after settings.db recorded the decision and before the
 /// answer reached the board: deciding again writes the answer from the record
-/// and applies nothing a second time.
+/// and applies nothing a second time, and that later call is told the
+/// question was already answered, since an earlier decision stands.
 #[tokio::test]
 async fn a_decision_recorded_without_its_answer_is_finished_not_reapplied() {
     let w = world().await;
@@ -355,7 +356,7 @@ async fn a_decision_recorded_without_its_answer_is_finished_not_reapplied() {
         .setting_set("probe.on", &serde_json::json!(false))
         .await
         .unwrap();
-    let decided = decide(
+    let later = decide(
         &w.work,
         &w.settings,
         &question.id,
@@ -363,10 +364,23 @@ async fn a_decision_recorded_without_its_answer_is_finished_not_reapplied() {
         SettingsDecision::Deny { comment: None },
         Vec::new(),
     )
-    .await
-    .expect("finish");
-    assert_eq!(decided.answer.body, decision_words(&recorded, &[]));
-    assert!(decided.decision.approved, "the recorded decision stands");
+    .await;
+    let Err(WorkError::AlreadyAnswered { answer, .. }) = later else {
+        panic!("the earlier decision stands: {later:?}");
+    };
+    let answer = w
+        .work
+        .node(&answer)
+        .await
+        .expect("the answer is on the board");
+    assert_eq!(answer.body, decision_words(&recorded, &[]));
+    assert!(
+        matches!(
+            answer.settings_approval,
+            Some(SettingsApproval::Decision { approved: true, .. })
+        ),
+        "the recorded decision stands: {answer:?}"
+    );
     assert_eq!(
         w.settings
             .setting_get("probe.on")
@@ -487,6 +501,15 @@ async fn a_decided_request_leaves_waiting_on_you_in_the_same_write() {
         .expect("decide");
         let moved = w.work.node(&card.id).await.expect("card");
         assert_eq!(moved.column.as_deref(), Some(done.as_str()), "{key}");
+        assert_eq!(
+            moved.body,
+            if key == "yes" {
+                "Approved: 1 change applied."
+            } else {
+                "Denied: nothing changed."
+            },
+            "{key}: the card says what was decided, not the ask"
+        );
         let card_now = w.work.history(&card.id).await.expect("history");
         let answer_at = w.work.history(&decided.answer.id).await.expect("history");
         assert_eq!(
@@ -511,6 +534,102 @@ async fn a_decided_request_leaves_waiting_on_you_in_the_same_write() {
             "{key}: it left its place in Waiting on you"
         );
     }
+}
+
+/// Eight Approves and Denies race on one request: the one settings.db records
+/// returns, every other gets the typed AlreadyAnswered, and the board holds
+/// one answer whose decision is the recorded one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn of_racing_decisions_one_lands_and_the_rest_are_already_answered() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "race").await;
+    let developer = who("developer");
+    let calls = (0..8).map(|i| {
+        let decision = if i % 2 == 0 {
+            SettingsDecision::Approve
+        } else {
+            SettingsDecision::Deny {
+                comment: Some(format!("no {i}")),
+            }
+        };
+        decide(
+            &w.work,
+            &w.settings,
+            &question.id,
+            &developer,
+            decision,
+            vec!["orch".to_owned()],
+        )
+    });
+    let results = futures::future::join_all(calls).await;
+    let landed: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+    let lost = results
+        .iter()
+        .filter(|r| matches!(r, Err(WorkError::AlreadyAnswered { .. })))
+        .count();
+    assert_eq!(landed.len(), 1, "{results:?}");
+    assert_eq!(lost, 7, "{results:?}");
+    let winner = landed[0];
+    let recorded = w
+        .settings
+        .settings_request_decision(question.id.as_str())
+        .await
+        .expect("read")
+        .expect("one decision");
+    assert_eq!(winner.decision.approved, recorded.approved);
+    let on_board = w.work.node(&winner.answer.id).await.expect("the answer");
+    assert!(
+        matches!(on_board.settings_approval, Some(SettingsApproval::Decision { approved, .. }) if approved == recorded.approved),
+        "{on_board:?}"
+    );
+    for r in &results {
+        if let Err(WorkError::AlreadyAnswered { answer, .. }) = r {
+            assert_eq!(
+                *answer, winner.answer.id,
+                "every loser names the one answer"
+            );
+        }
+    }
+    let moved = w.work.node(&card.id).await.expect("card");
+    assert_eq!(
+        moved.body,
+        hylla_work::settings_request::outcome_words(&recorded)
+    );
+}
+
+/// A request whose card someone already put in the decided column still
+/// takes the outcome as its body, in the answer's write.
+#[tokio::test]
+async fn a_card_already_in_the_decided_column_still_says_the_outcome() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "there").await;
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    hylla_work::Board::new(&w.work, &w.settings)
+        .place(&card, &who("developer"), &done, Some(0))
+        .await
+        .expect("moved by hand");
+    let decided = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Deny { comment: None },
+        Vec::new(),
+    )
+    .await
+    .expect("deny");
+    let now = w.work.node(&card.id).await.expect("card");
+    assert_eq!(now.column.as_deref(), Some(done.as_str()));
+    assert_eq!(now.body, "Denied: nothing changed.");
+    let card_now = w.work.history(&card.id).await.expect("history");
+    let answer_at = w.work.history(&decided.answer.id).await.expect("history");
+    assert_eq!(
+        card_now.last().expect("a version").window.version_start,
+        answer_at[0].window.version_start,
+        "the body and the answer are one write"
+    );
 }
 
 /// A board that declares nowhere for decided work refuses the decision

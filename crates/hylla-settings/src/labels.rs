@@ -162,6 +162,92 @@ const TABLE_TABS: &[(&str, SettingsTab)] = &[
 /// The `settings` keys every model slot's row begins with.
 const MODEL_SLOT_PREFIX: &str = "models.";
 
+/// Each field of a model slot's row as the Settings window's Models tab
+/// names it. The window reads its labels from here, so a request names a
+/// field as the window does. `id` is the field's own name in the row.
+pub const MODEL_SLOT_FIELDS: &[FieldLabel] = &[
+    FieldLabel {
+        id: "model",
+        field: "value.model",
+        name: "Model",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "reasoning_effort",
+        field: "value.reasoning_effort",
+        name: "Reasoning effort",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "fallback_policy",
+        field: "value.fallback_policy",
+        name: "Fallback policy",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "max_input_tokens",
+        field: "value.max_input_tokens",
+        name: "Max input tokens",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "max_batch_tokens",
+        field: "value.max_batch_tokens",
+        name: "Max batch tokens",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "max_batch_items",
+        field: "value.max_batch_items",
+        name: "Max batch items",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "max_batch_bytes",
+        field: "value.max_batch_bytes",
+        name: "Max batch size",
+        value: ValueWords::Bytes,
+    },
+    FieldLabel {
+        id: "margin",
+        field: "value.margin",
+        name: "Margin",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "tokenizer",
+        field: "value.tokenizer",
+        name: "Tokenizer",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "embedding_dim",
+        field: "value.embedding_dim",
+        name: "Embedding size",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "request_dimensions",
+        field: "value.request_dimensions",
+        name: "Ask the model for this size",
+        value: ValueWords::OnOff,
+    },
+];
+
+/// A model slot field's name inside a sentence that already names the slot:
+/// "Summaries model · max input tokens". Its model is the slot itself.
+fn model_slot_field_words(slot: &str, field: &FieldLabel) -> String {
+    if field.field == "value.model" {
+        return slot.to_owned();
+    }
+    let mut chars = field.name.chars();
+    let name: String = match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    };
+    format!("{slot} · {name}")
+}
+
 /// The model slots Hylla itself reads, by their names. Any other slot is
 /// named from its id by [`model_slot_words`].
 pub const MODEL_SLOTS: &[(&str, &str)] = &[("embed_content", "Content embedding model")];
@@ -346,6 +432,25 @@ impl ShownChange {
                 to: read(&self.to),
             };
         }
+        let slot_field = (table == "settings")
+            .then(|| key.strip_prefix(MODEL_SLOT_PREFIX))
+            .flatten()
+            .and_then(|slot| {
+                MODEL_SLOT_FIELDS
+                    .iter()
+                    .find(|f| f.field == self.field)
+                    .map(|f| (slot, f))
+            });
+        if let Some((slot, field)) = slot_field {
+            let read = |v: &Option<String>| v.as_deref().map(|v| value_words(field.value, v));
+            return ChangeWords {
+                name: model_slot_field_words(&model_slot_words(slot), field),
+                tab: Some(MODELS.id),
+                place: Some(place(MODELS)),
+                from: read(&self.from),
+                to: read(&self.to),
+            };
+        }
         let (setting, tab) = setting_words(&self.setting);
         let part = if self.field == "entry" {
             String::new()
@@ -412,11 +517,16 @@ pub fn app_json() -> String {
         .iter()
         .map(|id| ((*id).to_owned(), model_slot_words(id).into()))
         .collect();
+    let model_fields: serde_json::Map<String, serde_json::Value> = MODEL_SLOT_FIELDS
+        .iter()
+        .map(|f| (f.id.to_owned(), f.name.into()))
+        .collect();
     let mut out = serde_json::to_string_pretty(&serde_json::json!({
         "generated_by": "crates/hylla-settings/src/labels.rs; do not edit",
         "fields": fields,
         "tabs": tabs,
         "models": models,
+        "model_fields": model_fields,
         "model_name_examples": model_examples,
     }))
     .unwrap_or_else(|e| unreachable!("a map of strings serializes: {e}"));
@@ -505,6 +615,92 @@ mod tests {
             assert!(!set.name.contains(id), "{set:?}");
             assert!(!set.name.contains('_'), "{set:?}");
             assert_eq!(set.place.as_deref(), Some("Settings › Models"));
+        }
+    }
+
+    /// A model slot's fields read as the Models tab labels them: its model
+    /// is the slot itself, never "model · model", and no field reads by its
+    /// stored name.
+    #[test]
+    fn a_model_slot_field_reads_as_the_models_tab_names_it() {
+        let model = change(
+            "settings · models.summaries",
+            "value.model",
+            Some("a/old"),
+            Some("a/new"),
+        );
+        assert_eq!(model.name, "Summaries model");
+        assert_eq!(model.place.as_deref(), Some("Settings › Models"));
+        assert_eq!(model.to.as_deref(), Some("a/new"));
+        let width = change(
+            "settings · models.embed_content",
+            "value.embedding_dim",
+            None,
+            Some("1536"),
+        );
+        assert_eq!(width.name, "Content embedding model · embedding size");
+        let asks = change(
+            "settings · models.embed_content",
+            "value.request_dimensions",
+            None,
+            Some("true"),
+        );
+        assert_eq!(
+            (asks.name.as_str(), asks.to.as_deref()),
+            (
+                "Content embedding model · ask the model for this size",
+                Some("On")
+            )
+        );
+        let bytes = change(
+            "settings · models.embed_content",
+            "value.max_batch_bytes",
+            None,
+            Some("1048576"),
+        );
+        assert_eq!(bytes.to.as_deref(), Some("1 MB"));
+        // Every field a slot's row can hold has a label.
+        let whole = hylla_config::AlgoModelSetting {
+            model: "m".to_owned(),
+            reasoning_effort: Some("low".to_owned()),
+            max_input_tokens: Some(1),
+            max_batch_tokens: Some(1),
+            max_batch_items: Some(1),
+            max_batch_bytes: Some(1),
+            embedding_dim: Some(1),
+            request_dimensions: Some(true),
+            tokenizer: Some("t".to_owned()),
+            fallback_policy: Some("reject".to_owned()),
+            margin: Some(1),
+        };
+        let serde_json::Value::Object(row) = serde_json::to_value(&whole).expect("serializes")
+        else {
+            panic!("a row is an object");
+        };
+        let labelled: Vec<&str> = MODEL_SLOT_FIELDS.iter().map(|f| f.id).collect();
+        let held: Vec<&str> = row.keys().map(String::as_str).collect();
+        assert_eq!(
+            {
+                let mut l = labelled.clone();
+                l.sort_unstable();
+                l
+            },
+            {
+                let mut h = held.clone();
+                h.sort_unstable();
+                h
+            }
+        );
+        for field in MODEL_SLOT_FIELDS {
+            let id = field.field.strip_prefix("value.").expect("a value field");
+            assert_eq!(field.id, id, "the app keys a field by its name in the row");
+            let words = change("settings · models.summaries", field.field, None, Some("1"));
+            assert!(
+                !words.name.contains("model · model")
+                    && !words.name.contains('_')
+                    && !words.name.contains(" dim"),
+                "{words:?}"
+            );
         }
     }
 

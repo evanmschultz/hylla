@@ -163,6 +163,11 @@ pub fn decision_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String
 
 /// The workflow event whose declared column a decided request's card goes
 /// to: the request's work is complete, as a completed step's is.
+///
+/// Why an event and not a column name: the engine names only the events it
+/// emits, and the user declares which column each event moves a card to, so
+/// no column is compiled in. A board that declares no column for this event
+/// refuses the decision loudly with [`WorkError::NoDecidedColumn`].
 pub const DECIDED_EVENT: &str = "step_completed";
 
 /// The column [`DECIDED_EVENT`] declares.
@@ -187,13 +192,19 @@ pub async fn decided_column(settings: &SettingsDb) -> Result<String, WorkError> 
 /// card leaves Waiting on you for [`decided_column`] in the same write
 /// (DL-561), since it no longer waits on the person.
 ///
+/// The card's body becomes the outcome ([`outcome_words`]) in that write.
+///
+/// Of calls racing to decide one request, the one `settings.db` records
+/// returns the decision and every other gets [`WorkError::AlreadyAnswered`].
 /// A decision `settings.db` already holds whose answer never reached the
-/// board (the process stopped between the two writes) is written now from
-/// what was recorded, never applied twice.
+/// board (the process stopped between the two writes) is written by the
+/// next call from what was recorded, never applied twice, and that call too
+/// is told it was already answered.
 ///
 /// # Errors
 /// [`WorkError::DecisionOnly`] when `developer` is not the person;
-/// [`WorkError::NotASettingsRequest`]; [`WorkError::AlreadyAnswered`];
+/// [`WorkError::NotASettingsRequest`]; [`WorkError::AlreadyAnswered`] for a
+/// call that lost to an earlier decision;
 /// [`WorkError::SettingsDecision`] carrying
 /// [`SettingsError::ChangeStale`] when a setting changed since the request,
 /// with nothing applied and no answer written.
@@ -235,22 +246,29 @@ pub async fn decide(
     let declared = columns.declared()?;
     let done = decided_column(settings).await?;
     declared.admit(&done)?;
-    let recorded = match settings
+    // Exactly one call records the decision; every other one lost to it.
+    let (recorded, won) = match settings
         .settings_request_decide(question.as_str(), decision, changes)
         .await
     {
-        Ok(decided) => decided,
-        Err(SettingsError::RequestDecided { .. }) => settings
-            .settings_request_decision(question.as_str())
-            .await
-            .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?
-            .ok_or_else(|| WorkError::Corrupt {
-                id: question.clone(),
-                reason: "settings.db said decided, then held no decision".to_owned(),
-            })?,
+        Ok(decided) => (decided, true),
+        Err(SettingsError::RequestDecided { .. }) => (
+            settings
+                .settings_request_decision(question.as_str())
+                .await
+                .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?
+                .ok_or_else(|| WorkError::Corrupt {
+                    id: question.clone(),
+                    reason: "settings.db said decided, then held no decision".to_owned(),
+                })?,
+            false,
+        ),
         Err(e) => return Err(WorkError::SettingsDecision(Box::new(e))),
     };
-    let answer = work
+    // A loser still writes the recorded decision's answer, so one whose
+    // winner stopped before its answer reached the board is finished; the
+    // answer's id is the question's, so of all of them one lands.
+    let written = work
         .answer_settling(
             &asked,
             developer.clone(),
@@ -273,11 +291,39 @@ pub async fn decide(
                     },
                     columns.shown(&done)
                 ),
+                body: outcome_words(&recorded),
             }),
         )
-        .await?;
+        .await;
+    // Whatever the write said, an answer now on the board settles who won:
+    // the call settings.db took gets it, and every other call is told the
+    // question was already answered, card drift included.
+    let answer = match written {
+        Ok(answer) => answer.id,
+        Err(e) => work.answer_of(question).await?.ok_or(e)?,
+    };
+    if !won {
+        return Err(WorkError::AlreadyAnswered {
+            question: question.clone(),
+            answer,
+        });
+    }
     Ok(Decided {
-        answer,
+        answer: work.node(&answer).await?,
         decision: recorded,
     })
+}
+
+/// What a decided request's card says from then on, in place of the ask.
+#[must_use]
+pub fn outcome_words(decided: &DecidedRequest) -> String {
+    if decided.approved {
+        let n = decided.changed;
+        format!(
+            "Approved: {n} {} applied.",
+            if n == 1 { "change" } else { "changes" }
+        )
+    } else {
+        "Denied: nothing changed.".to_owned()
+    }
 }

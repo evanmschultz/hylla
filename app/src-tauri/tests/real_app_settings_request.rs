@@ -8,6 +8,9 @@
 //! background; the person opens the card, presses Approve or deny, then
 //! Approve. The setting changes once, `settings.db` records one decision, the
 //! board holds one answer, and a second Approve over the real IPC is refused.
+//! Each decided card says the outcome in place of the ask, and of eight
+//! Approves and Denies racing over the real IPC one lands and seven are told
+//! it was already answered.
 //!
 //! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
 //! it SKIPPED; asked for, a missing `HYLLA_REALAPP_BIN` fails it as NOT RUN.
@@ -49,8 +52,8 @@ fn decided_column(data: &Path) -> String {
     .expect("the board declares where completed work goes")
 }
 
-/// The column `card` is in, read over the real IPC.
-async fn column_of(app: &RealApp, card: &str) -> String {
+/// The column `card` is in and its body, read over the real IPC.
+async fn card_read(app: &RealApp, card: &str) -> (String, String) {
     let read = app
         .until_ok(
             "the card's column over IPC",
@@ -60,14 +63,17 @@ async fn column_of(app: &RealApp, card: &str) -> String {
                  window.__TAURI_INTERNALS__.invoke('hylla_kanban_board')
                    .then((b) => {{
                      const c = [...b.free_cards, ...(b.cards ?? [])].find((c) => c.id === {card});
-                     done({{ ok: !!c, column: c?.column }});
+                     done({{ ok: !!c, column: c?.column, body: c?.body }});
                    }})
                    .catch((e) => done({{ ok: false, error: String(e) }}));",
                 card = serde_json::to_string(card).expect("json"),
             ),
         )
         .await;
-    read["column"].as_str().expect("a column").to_owned()
+    (
+        read["column"].as_str().expect("a column").to_owned(),
+        read["body"].as_str().expect("a body").to_owned(),
+    )
 }
 
 /// The `settings` row `key` holds now, read beside the app.
@@ -429,9 +435,13 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         json!(["Approved. 1 change applied."]),
         "{board}"
     );
-    // Decided, it no longer waits on the person (DL-561).
+    // Decided, it no longer waits on the person (DL-561), and the card says
+    // what was decided rather than the ask.
     let done = decided_column(data.path());
-    assert_eq!(column_of(&app, &asked.card).await, done);
+    assert_eq!(
+        card_read(&app, &asked.card).await,
+        (done.clone(), "Approved: 1 change applied.".to_owned())
+    );
 
     // The stale request, read after the relaunch: what the setting holds now,
     // said before Approve.
@@ -502,10 +512,52 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
             .is_some_and(|s| s.contains("Denied. Nothing was changed.")),
         "{denied}"
     );
-    assert_eq!(column_of(&app, &stale.card).await, done);
+    assert_eq!(
+        card_read(&app, &stale.card).await,
+        (done.clone(), "Denied: nothing changed.".to_owned())
+    );
     if let Some(path) = shot("stale-denied") {
         app.screenshot(&path).await;
     }
+
+    // Eight Approves and Denies race on one request over the real IPC: one
+    // lands, and each of the other seven is told, in plain words, that it
+    // was already answered.
+    let raced = ask(
+        &bin,
+        data.path(),
+        "hylla_settings_board_sync_set",
+        json!({"mark_poll_ms": 1_234, "archived_page_bytes": 65_536}),
+    );
+    let race = app
+        .run_async(&format!(
+            "const done = arguments[arguments.length - 1];
+             const call = (i) => window.__TAURI_INTERNALS__.invoke('hylla_card_answer', {{ request: {{
+               card_id: {card}, question_id: {question}, text: i % 2 ? 'no ' + i : '',
+               decision: i % 2 ? 'deny' : 'approve' }} }});
+             Promise.allSettled([0, 1, 2, 3, 4, 5, 6, 7].map(call)).then((all) => done({{
+               ok: true,
+               landed: all.filter((r) => r.status === 'fulfilled').length,
+               refused: all.filter((r) => r.status === 'rejected').map((r) => String(r.reason)),
+             }}));",
+            card = serde_json::to_string(&raced.card).expect("json"),
+            question = serde_json::to_string(&raced.question).expect("json"),
+        ))
+        .await;
+    assert_eq!(race["landed"], json!(1), "{race}");
+    let refused = race["refused"].as_array().expect("refusals");
+    assert_eq!(refused.len(), 7, "{race}");
+    for why in refused {
+        assert_eq!(
+            why,
+            &json!(
+                "This was already answered, so nothing more was done. The card shows the answer."
+            ),
+            "{race}"
+        );
+    }
+    let race_decisions = decisions(data.path(), &raced.question);
+    assert_eq!(race_decisions.len(), 1, "one decision: {race_decisions:?}");
 
     let second = quit(app).await;
     drop(second);
