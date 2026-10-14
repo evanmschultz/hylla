@@ -712,6 +712,18 @@ SHELL_SYNTAX_DENIED = [
     "case $x in a) echo",
     "case $x foo a) cargo build;; esac",
     "case $x in a; cargo build",
+    # An operator where a pattern belongs is unreadable, even when an `esac` closes it.
+    "case x in a; cargo build; esac",
+    # After a redirect `case` is a command word, so bash runs the lines below it as commands.
+    ">/dev/null case x in\ncargo build\nesac",
+    "2>&1 case x in\ncargo build\nesac",
+    "</dev/null case x in\ncargo build\nesac",
+    "{ >/dev/null case x in\ncargo build\nesac\n}",
+    "X=1 case x in\ncargo build\nesac",
+    "bash -c $'>/dev/null case x in\\ncargo build\\nesac'",
+    "sh -c '2>&1 case x in\ncargo build\nesac'",
+    "bash -c '</dev/null case x in\ncargo build\nesac'",
+    "sh -c '{ >/dev/null case x in\ncargo build\nesac\n}'",
     # A function or an alias is the command it stands for.
     "function f { cargo build; }; f",
     "bash -O expand_aliases -c $'alias x=\"cargo build\"\\nx'",
@@ -897,6 +909,12 @@ def main():
     for command in SHELL_SYNTAX_DENIED:
         if decide(command)[0] != "deny":
             failures.append(f"should DENY, the body runs it: {command!r}")
+    # An in-root build, so only the case reader's own refusal can deny it.
+    for command in (f"case x in a; CARGO_TARGET_DIR={LANE} cargo build; esac",
+                    f"case x in a) echo;; b; CARGO_TARGET_DIR={LANE} cargo build;; esac"):
+        verdict, why = decide(command)
+        if verdict != "deny" or "a `case` statement this cannot read" not in why:
+            failures.append(f"should DENY as an unreadable case: {command!r} -> {verdict} {why}")
     for command in ALLOWED:
         verdict, why = decide(command)
         if verdict != "allow":

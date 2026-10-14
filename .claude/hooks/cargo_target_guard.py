@@ -849,7 +849,9 @@ def _analyze(command, assigned, out, depth):
         if redirect_next:
             redirect_next = False
             continue
-        if all(_keyword(w, *BEFORE_COMMAND) for w in simple):
+        # A redirect makes the next word a command word, never a reserved one: bash runs
+        # `>/dev/null case` as a program named `case`, and the lines after it as commands.
+        if not heredoc_ops and all(_keyword(w, *BEFORE_COMMAND) for w in simple):
             if _keyword(tok, "case"):
                 cases.append("subject")
                 continue

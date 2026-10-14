@@ -375,6 +375,14 @@ ALLOWED_PATTERN_TEXT = [
     "[ -f x ] && echo y",
     "if [ \"$a\" = b ]; then echo y; fi",
     "ls /Volumes/Scratch/x[",
+    "grep -E '/Users/tester/D*' f.txt",
+    "rg '/Users/tester/D*' src",
+    "rg -e '/Users/tester/D*' src",
+    "python3 x.py '/Users/tester/D*'",
+    "python3 -B drive.py click '//*[text()=\"Models\"]'",
+    "ugrep '/U*' f.txt",
+    "find . -path '/Users/tester/D*' -print",
+    "find . -iregex '/U.*'",
 ]
 
 # The same characters where the shell DOES expand them, or where a word's value is unknown.
@@ -407,6 +415,50 @@ DENIED_PATTERN_TEXT = [
     "[ -f x ] && sudo ls",
     "[ -f x ] && $UNSET_PROG ls",
     "[ /Users/tester/Downloads ] && echo y",
+    # The same word quoted and bare in ONE command: the bare one globs.
+    "cat \"/Users/tester/D*\" /Users/tester/D*",
+    "rg x \"/Users/tester/D*\" /Users/tester/D*",
+    # A quoted pattern handed to a shell or eval, which globs it once it is a value there.
+    "bash -c 'cat $0' \"/Users/tester/D*\"",
+    "sh -c 'cat $1' x \"/Users/tester/D*\"",
+    "bash -c 'cp -r $1 /tmp/x' _ '/Users/tester/D*'",
+    "eval cat \"/Users/tester/D*\"",
+    "eval 'cat' '/Users/tester/D*'",
+    # An assignment value, a `for` list or a substitution, expanded unquoted later.
+    "X=\"/Users/tester/D*\"; cat $X",
+    "X='/Users/tester/D*' && cat $X",
+    "for f in \"/Users/tester/D*\"; do cat $f; done",
+    "cat $(echo \"/Users/tester/D*\")",
+    "cat `echo '/Users/tester/D*'`",
+    # xargs and parallel, into a shell or not.
+    "echo \"/Users/tester/D*\" | xargs -I{} sh -c 'cat {}'",
+    "printf '%s\\n' '/Users/tester/D*' | xargs sh -c 'cat $0'",
+    "parallel cat ::: \"/Users/tester/D*\"",
+    "xargs python3 x.py \"/Users/tester/D*\" < /dev/null",
+    # Programs off the list, which may match the pattern against the disk themselves.
+    "zip -r o.zip \"/Users/tester/D*\"",
+    "tar -cf o.tar '/Users/tester/D*'",
+    "cp '/Users/tester/D*' /tmp/x",
+    "env rg \"/Users/tester/D*\" src",
+    "timeout 5 python3 x.py '/Users/tester/D*'",
+    # An interpreter's inline code, and a find operand that is a path, not a pattern.
+    "python3 -c 'import glob,sys; print(glob.glob(sys.argv[1]))' \"/Users/tester/D*\"",
+    "python3 -Bc 'import sys' '/Users/tester/D*'",
+    "python3 -m glob '/Users/tester/D*'",
+    "find . -newer '/Users/tester/D*'",
+    # zsh glob substitution anywhere on the line turns the exemption off.
+    "zsh -c 'X=\"/Users/tester/D*\"; cat ${~X}'",
+    "X=\"/Users/tester/D*\"; cat $~X",
+    "setopt GLOB_SUBST; rg \"/Users/tester/D*\" src",
+    "setopt glob_subst; python3 x.py '/Users/tester/D*'",
+    "emulate sh; rg '/Users/tester/D*' src",
+    "python3 x.py '/Users/tester/D*'; echo $~Y",
+    "python3 x.py '/Users/tester/D*'; echo ${~Y}",
+    # A function or alias on the line can rename an allowed program.
+    "rg() { cat $1; }; rg \"/Users/tester/D*\" src",
+    "\"rg\"() { cat $1; }; rg \"/Users/tester/D*\" src",
+    "function rg { cat $1; }; rg \"/Users/tester/D*\" src",
+    "alias rg=cat; rg \"/Users/tester/D*\" src",
 ]
 
 # A loop variable is bound only where nothing else can change it.

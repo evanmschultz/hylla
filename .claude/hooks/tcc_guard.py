@@ -33,9 +33,15 @@ variables are expanded from this process's environment, `..` is folded, `/var` i
 
 UNDECIDABLE IS REFUSED ONLY WHEN IT COULD LAND IN THE REFUSED SET. A word built from a value this
 cannot evaluate (`$(...)`, an unset variable, a glob, a brace list) is read as its known prefix plus
-anything. A pattern character the shell never acts on is text, not a glob: one inside quotes, when
-every spelling of that word on the line quotes it (an XPath or a regex handed to a program), and a
-`[` with no `]` after it (the `[` builtin). A walk root is still read as a glob either way. A walk whose root could be a refused folder is refused: `du -sh /Volumes/Scratch/*`
+anything. A pattern character is text, not a glob, in two places only. One is a `[` with no `]`
+after it (the `[` builtin). The other is a quoted pattern (an XPath, a regex) handed straight to
+`rg`, `grep`, `ugrep`, a `python3`/`python` script FILE, or find's `-name`/`-path`/`-regex`
+family, when every spelling of that word on the line quotes it: those programs neither glob it nor
+give it to a shell. Anywhere else a quoted pattern is still a glob, since a shell, `eval`, an
+assignment, a `for` list, xargs or an unknown program can glob it later; and a line that turns on
+zsh's glob substitution (`${~X}`, `$~X`, GLOB_SUBST, `emulate`) or defines a function or alias
+gets no exemption at all. A walk root is read as a glob either way. A walk whose root could be a
+refused folder is refused: `du -sh /Volumes/Scratch/*`
 passes, `du -sh "$(pwd)"` does not. A word whose unknown part could be a home folder and whose
 known tail names a privacy folder (`$X/Downloads`) is refused. A program name built at run time is
 refused, since it could be sudo. A top-level `for NAME in WORDS` variable is read as each of its
@@ -63,8 +69,7 @@ KNOWN OPEN — looked for, never a proof there are no others:
   and launch options beyond git's `-c`/`!`, rg's `--pre`, man's `-P`/`--pager` and cargo's
   `--config`;
 - a program in the argv-inert list that runs a bare argument after all;
-- a program that matches a QUOTED pattern against the disk itself (`zip -r o "/Users/me/D*"`,
-  a script calling `glob`): the shell hands it text, and this reads that text as text;
+- a python script FILE that globs a quoted pattern it is handed: this reads that text as text;
 - Claude Code's own Read, Glob, Grep and LS tools: this guard sees only Bash.
 """
 
@@ -1002,9 +1007,67 @@ def _quoted_patterns(segment: str) -> set[str]:
     return quoted - bare
 
 
+# Programs handed a quoted pattern as text that neither glob it nor give it to a shell. Every other
+# place a quoted pattern stands (a shell or eval argument, an assignment, a `for` list, a
+# substitution, xargs, any other program) can be globbed later, so there it is read as a glob.
+TEXT_PATTERN_PROGRAMS = frozenset({"rg", "grep", "ugrep"})
+# find's operands that are patterns find matches itself, never paths.
+FIND_PATTERN_OPTS = frozenset({"-name", "-iname", "-path", "-ipath", "-regex", "-iregex"})
+# zsh globs a value it substitutes under `${~X}`, `$~X` or the GLOB_SUBST option (which
+# `emulate sh`/`ksh` turn on); a function or alias defined on the line can rename an allowed program.
+_GLOB_SUBST = re.compile(r"\$\{[^}]*~|\$~|globsubst|emulate", re.IGNORECASE)
+_DEFINER_WORDS = re.compile(r"\balias\b|\bfunction\b")
+# zsh takes a quoted function name (`"rg"() {...}`), but never quoted parens.
+_DEFINER_PARENS = re.compile(r"\(\s*\)")
+_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+
+
+def _arg_indices(tokens: list[str], k: int) -> list[int]:
+    """Positions of the words `_args` hands the command at `k`."""
+    out, j = [], k + 1
+    while j < len(tokens) and tokens[j] not in CMD_POS_PUNCT:
+        span = _redirection_span(tokens, j)
+        if span is not None:
+            j = span
+            continue
+        out.append(j)
+        j += 1
+    return out
+
+
+def _text_positions(tokens: list[str], ctx: Context) -> set[int]:
+    """Positions of `tokens` where a program from the short list above receives the word as text.
+    Empty when anything on the line could glob a value or redefine a program."""
+    unquoted = re.sub(r"[\"'\\]", "", ctx.raw)
+    if (_GLOB_SUBST.search(unquoted.replace("_", "")) or _DEFINER_WORDS.search(unquoted)
+            or _DEFINER_PARENS.search(_QUOTED.sub("", ctx.raw))):
+        return set()
+    try:
+        words = list(_command_words(tokens))
+    except Refused:
+        return set()
+    out: set[int] = set()
+    for k, fed in words:
+        if fed or any(_program(t) in WRAPPER_GRAMMARS or _program(t) == "xargs"
+                      for t in tokens[:k]):
+            continue
+        name = _program(tokens[k])
+        at = _arg_indices(tokens, k)
+        if name in TEXT_PATTERN_PROGRAMS:
+            out.update(at)
+        elif name in ("python", "python3"):
+            args = [tokens[j] for j in at]
+            if args and not any(INTERPRETER_INLINE[name].match(a) for a in args):
+                out.update(at)
+        elif name == "find":
+            out.update(j for j in at if tokens[j - 1] in FIND_PATTERN_OPTS)
+    return out
+
+
 def _segment(tokens: list[str], ctx: Context, depth: int, literal: frozenset = frozenset()):
-    for t in tokens:
-        hit = _judge_token(t, ctx.cwds, walk=False, globs=t not in literal)
+    text_at = _text_positions(tokens, ctx) if literal else set()
+    for j, t in enumerate(tokens):
+        hit = _judge_token(t, ctx.cwds, walk=False, globs=not (t in literal and j in text_at))
         if hit:
             raise Refused(_PRIVACY.format(word=t, target=hit))
     for line in _env_split_strings(tokens):
