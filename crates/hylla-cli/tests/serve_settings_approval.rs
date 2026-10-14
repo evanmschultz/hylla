@@ -20,7 +20,7 @@ mod settings_approval;
 mod settings_rows;
 
 use common::{ServeIo, response_ceiling, send_line};
-use settings_approval::{decide, waiting};
+use settings_approval::{Waiting, decide, waiting};
 
 const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const TOPIC: &str = "hylla-settings-approval";
@@ -444,27 +444,19 @@ async fn asked_change(data_dir: &Path, question: &str) -> hylla_settings::Settin
     }
 }
 
-/// The deciding side stops between its two writes: `settings.db` has the
-/// approval and the change, the board has no answer yet. The next start of
-/// the desktop or the phone decides again: the change lands once, the answer
-/// is written from what was recorded, and that try and a third are told the
-/// request was already answered.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_decision_cut_off_between_its_writes_finishes_once_after_a_restart() {
-    let (sink, _pushes) =
-        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
-    let fixture = Fixture::new(&sink);
-    let settings = fixture.settings().await;
-    let before = limit(&settings).await;
+/// A request asked over a serve that then stopped, whose approval reached
+/// `settings.db` and not the board, as a desktop that lost power between the
+/// two writes left it; the person then changed the same setting again, so an
+/// approval applied twice would undo their change.
+async fn cut_off_after_settings_db(fixture: &Fixture, settings: &SettingsDb) -> Waiting {
+    let before = limit(settings).await;
     let mut serve = Serve::spawn(fixture.path());
     let request = waiting(&serve.call(
         "hylla_settings_attachment_limits_set",
         json!({"max_bytes": 6_000_000}),
     ));
     serve.finish();
-    assert_eq!(limit(&settings).await, before, "nothing before the yes");
-
-    // The first half of an approval, as a desktop that then lost power left it.
+    assert_eq!(limit(settings).await, before, "nothing before the yes");
     let changes = asked_change(fixture.path(), &request.question).await;
     let first = settings
         .settings_request_decide(
@@ -475,29 +467,42 @@ async fn a_decision_cut_off_between_its_writes_finishes_once_after_a_restart() {
         .await
         .expect("settings.db records the yes");
     assert_eq!(first.changed, 1);
-    assert_eq!(limit(&settings).await, Some(6_000_000));
-
-    // The app starts again and the person's yes is sent again: it finishes
-    // the earlier decision's answer, and is told the request was already
-    // answered, since that earlier decision is the one that stands.
-    let resent = decide(fixture.path(), &request, CardDecision::Approve, "").await;
-    assert!(
-        matches!(resent, Err(CardAnswerError::AlreadyAnswered { .. })),
-        "{resent:?}"
-    );
-    assert_eq!(limit(&settings).await, Some(6_000_000), "applied once");
-    let recorded = settings
-        .settings_request_decision(&request.question)
+    assert_eq!(limit(settings).await, Some(6_000_000));
+    settings
+        .attachment_limits_set(&hylla_settings::AttachmentLimits {
+            max_bytes: std::num::NonZeroU64::new(8_000_000).expect("non-zero"),
+        })
         .await
-        .expect("read the decision")
-        .expect("decided");
-    assert_eq!((recorded.approved, recorded.changed), (true, 1));
-    let again = decide(fixture.path(), &request, CardDecision::Deny, "no").await;
-    assert!(
-        matches!(again, Err(CardAnswerError::AlreadyAnswered { .. })),
-        "{again:?}"
-    );
-    assert_eq!(limit(&settings).await, Some(6_000_000));
+        .expect("the person's later change");
+    request
+}
+
+/// What the board holds of `request` now: whether it is answered, the
+/// answer's words, the card's column and body.
+async fn on_board(fixture: &Fixture, request: &Waiting) -> (Vec<String>, String, String) {
+    let card = opened(fixture, &request.card).await;
+    let answers: Vec<String> = card
+        .questions
+        .iter()
+        .filter(|q| q.id == request.question)
+        .flat_map(|q| q.answers.iter().map(|a| a.body.clone()))
+        .collect();
+    (answers, card.column.clone(), card.body.clone())
+}
+
+/// The deciding side stopped between its two writes. The next start of
+/// `hylla serve`, before any agent reads the board, writes the recorded
+/// answer and moves the card out of Waiting on you, once; nothing is applied
+/// again, and a resent decision is told it was already answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_cut_off_between_its_writes_is_finished_when_serve_starts() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let request = cut_off_after_settings_db(&fixture, &settings).await;
+    let (answers, waiting_column, _) = on_board(&fixture, &request).await;
+    assert!(answers.is_empty(), "the board holds no answer yet");
 
     let mut later = Serve::spawn(fixture.path());
     let card = later.call(
@@ -509,6 +514,49 @@ async fn a_decision_cut_off_between_its_writes_finishes_once_after_a_restart() {
         "the agent reads the decision after the restart: {card}"
     );
     later.finish();
+    let (answers, column, body) = on_board(&fixture, &request).await;
+    assert_eq!(answers, vec!["Approved. 1 change applied.".to_owned()]);
+    let done = hylla_work::settings_request::decided_column(&settings)
+        .await
+        .expect("declared");
+    assert_eq!(column, done, "moved out of {waiting_column}");
+    assert_eq!(body, "Approved: 1 change applied.");
+    assert_eq!(limit(&settings).await, Some(8_000_000), "applied once");
+
+    // A second start finds nothing to finish, and a resent yes is told.
+    Serve::spawn(fixture.path()).finish();
+    let (answers, _, _) = on_board(&fixture, &request).await;
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    let resent = decide(fixture.path(), &request, CardDecision::Approve, "").await;
+    assert!(
+        matches!(resent, Err(CardAnswerError::AlreadyAnswered { .. })),
+        "{resent:?}"
+    );
+    assert_eq!(limit(&settings).await, Some(8_000_000), "applied once");
+}
+
+/// As above, with the desktop's start finishing it: its answer runner opens
+/// before anything is served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_cut_off_between_its_writes_is_finished_when_the_desktop_starts() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let request = cut_off_after_settings_db(&fixture, &settings).await;
+
+    drop(settings_approval::runner(fixture.path()).await);
+    let (answers, column, body) = on_board(&fixture, &request).await;
+    assert_eq!(answers, vec!["Approved. 1 change applied.".to_owned()]);
+    let done = hylla_work::settings_request::decided_column(&settings)
+        .await
+        .expect("declared");
+    assert_eq!(column, done);
+    assert_eq!(body, "Approved: 1 change applied.");
+    assert_eq!(limit(&settings).await, Some(8_000_000), "applied once");
+    drop(settings_approval::runner(fixture.path()).await);
+    let (answers, _, _) = on_board(&fixture, &request).await;
+    assert_eq!(answers.len(), 1, "finished once: {answers:?}");
 }
 
 /// `work.db` holds a vector index only where `node_embeddings` exists.

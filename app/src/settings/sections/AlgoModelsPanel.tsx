@@ -42,6 +42,8 @@ import { MODEL_FIELD_LABELS, modelSlotName } from "../labels";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 /** Closed over-cap policy domain (mirrors `FallbackPolicy::from_normalized`); `""` = unset. */
 const POLICIES = ["resummarize", "split", "reject"] as const;
+/** A yes-or-no field's tokens; `""` = unset, which is neither. */
+const YES_NO = ["yes", "no"] as const;
 /** Radix `SelectItem` forbids an empty value → sentinel maps to the unset (`""`) state. */
 const UNSET = "__unset__";
 
@@ -54,48 +56,47 @@ const UNSET = "__unset__";
  * left to refuse on. Raw text keeps the operator's declaration intact until the
  * panel can store it or say no to it.
  */
-const NUMERIC_FIELDS: readonly (readonly [
-  Exclude<keyof Draft, "carried">,
-  string,
-])[] = [
+const NUMERIC_FIELDS: readonly (readonly [keyof Draft, string])[] = [
   ["max_input_tokens", MODEL_FIELD_LABELS.max_input_tokens],
   ["max_batch_tokens", MODEL_FIELD_LABELS.max_batch_tokens],
+  ["max_batch_items", MODEL_FIELD_LABELS.max_batch_items],
+  ["max_batch_bytes", MODEL_FIELD_LABELS.max_batch_bytes],
   ["embedding_dim", MODEL_FIELD_LABELS.embedding_dim],
   ["margin", MODEL_FIELD_LABELS.margin],
 ];
 
 /**
- * Row fields this panel has no editor for. Save rebuilds the row from the
- * draft, so they ride along untouched or an operator's MCP/TOML-declared
- * value would be erased by an unrelated edit here.
+ * Editable draft — all raw strings so "unset" (`""`) stays distinct from `0`
+ * and forwards verbatim. Every field of the row has an editor: save rebuilds
+ * the row from the draft, so a field without one would be erased by an
+ * unrelated edit.
  */
-type Carried = Pick<
-  AlgoModelSetting,
-  "max_batch_items" | "max_batch_bytes" | "request_dimensions"
->;
-
-/** Editable draft — all raw strings so "unset" (`""`) stays distinct from `0` and forwards verbatim. */
 export interface Draft {
-  carried: Carried;
   algo_id: string;
   model: string;
   reasoning_effort: string;
   max_input_tokens: string;
   max_batch_tokens: string;
+  max_batch_items: string;
+  max_batch_bytes: string;
   embedding_dim: string;
+  /** `"yes"`, `"no"`, or `""` for unset. */
+  request_dimensions: string;
   tokenizer: string;
   fallback_policy: string;
   margin: string;
 }
 
 const BLANK: Draft = {
-  carried: {},
   algo_id: "",
   model: "",
   reasoning_effort: "",
   max_input_tokens: "",
   max_batch_tokens: "",
+  max_batch_items: "",
+  max_batch_bytes: "",
   embedding_dim: "",
+  request_dimensions: "",
   tokenizer: "",
   fallback_policy: "",
   margin: "",
@@ -104,27 +105,27 @@ const BLANK: Draft = {
 /**
  * Row → draft (numbers back to text; absent stays `""`).
  *
- * Carries the write type's fields: save rebuilds the row from the draft, so a
- * field missing here is ERASED from a setting an operator declared elsewhere and
- * the resolver silently falls back to the shipped definition.
+ * Holds every field of the write type: save rebuilds the row from the draft,
+ * so a field missing here is ERASED from a setting an operator declared
+ * elsewhere and the resolver silently falls back to the shipped definition.
  */
 export function toDraft(w: ModelSettingWire): Draft {
   const s = w.setting;
-  const carried: Carried = {};
-  if (s.max_batch_items !== undefined)
-    carried.max_batch_items = s.max_batch_items;
-  if (s.max_batch_bytes !== undefined)
-    carried.max_batch_bytes = s.max_batch_bytes;
-  if (s.request_dimensions !== undefined)
-    carried.request_dimensions = s.request_dimensions;
   return {
-    carried,
     algo_id: w.algo_id,
     model: s.model,
     reasoning_effort: s.reasoning_effort ?? "",
     max_input_tokens: s.max_input_tokens?.toString() ?? "",
     max_batch_tokens: s.max_batch_tokens?.toString() ?? "",
+    max_batch_items: s.max_batch_items?.toString() ?? "",
+    max_batch_bytes: s.max_batch_bytes?.toString() ?? "",
     embedding_dim: s.embedding_dim?.toString() ?? "",
+    request_dimensions:
+      s.request_dimensions === undefined
+        ? ""
+        : s.request_dimensions
+          ? "yes"
+          : "no",
     tokenizer: s.tokenizer ?? "",
     fallback_policy: s.fallback_policy ?? "",
     margin: s.margin?.toString() ?? "",
@@ -133,13 +134,19 @@ export function toDraft(w: ModelSettingWire): Draft {
 
 /** Build the wire payload — omit `""` fields, forward numbers VERBATIM (backend owns the cap/margin domain). */
 export function toWire(d: Draft): ModelSettingWire {
-  const setting: AlgoModelSetting = { ...d.carried, model: d.model.trim() };
+  const setting: AlgoModelSetting = { model: d.model.trim() };
   if (d.reasoning_effort) setting.reasoning_effort = d.reasoning_effort;
   if (d.max_input_tokens.trim())
     setting.max_input_tokens = Number(d.max_input_tokens);
   if (d.max_batch_tokens.trim())
     setting.max_batch_tokens = Number(d.max_batch_tokens);
+  if (d.max_batch_items.trim())
+    setting.max_batch_items = Number(d.max_batch_items);
+  if (d.max_batch_bytes.trim())
+    setting.max_batch_bytes = Number(d.max_batch_bytes);
   if (d.embedding_dim.trim()) setting.embedding_dim = Number(d.embedding_dim);
+  if (d.request_dimensions !== "")
+    setting.request_dimensions = d.request_dimensions === "yes";
   if (d.tokenizer.trim()) setting.tokenizer = d.tokenizer.trim();
   if (d.fallback_policy) setting.fallback_policy = d.fallback_policy;
   if (d.margin.trim()) setting.margin = Number(d.margin);
@@ -147,7 +154,7 @@ export function toWire(d: Draft): ModelSettingWire {
   return { algo_id: d.algo_id.trim(), setting, updated_at: 0 };
 }
 
-/** Per-algo model-routing list + editor. */
+/** The models each job uses: list + editor. */
 export function AlgoModelsPanel() {
   const client = useMemo(() => createHyllaClient(), []);
   const [rows, setRows] = useState<ModelSettingWire[] | null>(null);
@@ -193,7 +200,7 @@ export function AlgoModelsPanel() {
   async function save(): Promise<void> {
     if (!draft) return;
     // Minimal client guard — backend owns the full domain (§1.1.22).
-    if (!draft.algo_id.trim()) return setFormError("Algo id is required.");
+    if (!draft.algo_id.trim()) return setFormError("Job is required.");
     if (!draft.model.trim()) return setFormError("Model is required.");
     // Read RAW: only an EMPTY field is the operator clearing one, and anything
     // else is content they can still see. Trimming first conflates the two, and
@@ -234,7 +241,7 @@ export function AlgoModelsPanel() {
     // NEW draft colliding with a stored algo_id would silently clobber — refuse loudly.
     if (isNew && rows?.some((r) => r.algo_id === draft.algo_id.trim())) {
       return setFormError(
-        `Algo “${draft.algo_id.trim()}” already exists — edit it instead.`,
+        `“${draft.algo_id.trim()}” already exists. Edit it instead.`,
       );
     }
     setBusy(true);
@@ -270,7 +277,7 @@ export function AlgoModelsPanel() {
   return (
     <div className="flex flex-col gap-3" data-testid="algo-models-panel">
       <div className="flex items-center justify-between">
-        <Label>Per-algo models (§7.7)</Label>
+        <Label>Models for each job</Label>
         <Button
           variant="outline"
           size="sm"
@@ -281,7 +288,7 @@ export function AlgoModelsPanel() {
             setFormError(null);
           }}
         >
-          Add algo
+          Add a model
         </Button>
       </div>
 
@@ -305,8 +312,7 @@ export function AlgoModelsPanel() {
             className="text-body text-muted-foreground"
             data-testid="algo-empty"
           >
-            No per-algo overrides — the enrichment/embedding tiers use their
-            defaults.
+            None set here. Each job uses its shipped model.
           </li>
         ) : null}
         {rows?.map((r) => (
@@ -365,7 +371,7 @@ export function AlgoModelsPanel() {
         >
           {/* The section's title is the page's h1, so the form's is an h2. */}
           <h2 className="text-section">
-            {isNew ? "New algo setting" : `Edit “${draft.algo_id}”`}
+            {isNew ? "New model" : `Edit ${modelSlotName(draft.algo_id)}`}
           </h2>
 
           {formError ? (
@@ -379,11 +385,16 @@ export function AlgoModelsPanel() {
           ) : null}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Algo id" id="algo-field-algo_id">
+            <Field
+              label="Job"
+              id="algo-field-algo_id"
+              hint="The name Hylla reads it by, such as summaries."
+            >
               <Input
                 id="algo-field-algo_id"
                 value={draft.algo_id}
                 disabled={!isNew}
+                aria-describedby="algo-field-algo_id-hint"
                 onChange={(e) => set("algo_id", e.target.value)}
               />
             </Field>
@@ -440,6 +451,30 @@ export function AlgoModelsPanel() {
                 onChange={(e) => set("max_batch_tokens", e.target.value)}
               />
             </Field>
+            <Field
+              label={MODEL_FIELD_LABELS.max_batch_items}
+              id="algo-field-max_batch_items"
+            >
+              <Input
+                id="algo-field-max_batch_items"
+                inputMode="numeric"
+                value={draft.max_batch_items}
+                onChange={(e) => set("max_batch_items", e.target.value)}
+              />
+            </Field>
+            <Field
+              label={MODEL_FIELD_LABELS.max_batch_bytes}
+              id="algo-field-max_batch_bytes"
+              hint="In bytes."
+            >
+              <Input
+                id="algo-field-max_batch_bytes"
+                inputMode="numeric"
+                value={draft.max_batch_bytes}
+                aria-describedby="algo-field-max_batch_bytes-hint"
+                onChange={(e) => set("max_batch_bytes", e.target.value)}
+              />
+            </Field>
             <Field label={MODEL_FIELD_LABELS.margin} id="algo-field-margin">
               <Input
                 id="algo-field-margin"
@@ -467,6 +502,19 @@ export function AlgoModelsPanel() {
                 inputMode="numeric"
                 value={draft.embedding_dim}
                 onChange={(e) => set("embedding_dim", e.target.value)}
+              />
+            </Field>
+            <Field
+              label={MODEL_FIELD_LABELS.request_dimensions}
+              id="algo-field-request_dimensions"
+              hint="Only some models take a size. Yes needs an embedding size."
+            >
+              <TokenSelect
+                id="algo-field-request_dimensions"
+                value={draft.request_dimensions}
+                options={YES_NO}
+                onChange={(v) => set("request_dimensions", v)}
+                describedBy="algo-field-request_dimensions-hint"
               />
             </Field>
           </div>

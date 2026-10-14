@@ -246,7 +246,7 @@ test.describe("a settings request on the board (live devserver)", () => {
     await deny.focus();
     await page.keyboard.press("Enter");
     await expect(detail.getByRole("status")).toContainText(
-      "Denied. Nothing was changed.",
+      "Denied: nothing changed.",
     );
     await expect(detail).toContainText("Keep the list short.");
     expect(await shownDays(page), "a denial applied nothing").toBe(before);
@@ -287,7 +287,7 @@ test.describe("a settings request on the board (live devserver)", () => {
     await yes.focus();
     await page.keyboard.press("Enter");
     await expect(again.getByRole("status")).toContainText(
-      "Approved. The change is applied.",
+      "Approved: 1 change applied.",
     );
     await expect.poll(() => shownDays(page)).toBe(days);
     await expect
@@ -299,6 +299,71 @@ test.describe("a settings request on the board (live devserver)", () => {
     await page.screenshot({
       path: testInfo.outputPath(`settings-request-approved-${project}.png`),
     });
+
+    // Nothing the status line draws, its focus ring included, covers the
+    // "Every change" heading, even scrolled to the very top of the thread:
+    // at this project's width and at 320 px.
+    const viewport = page.viewportSize();
+    for (const width of [viewport?.width ?? 1280, 320]) {
+      await page.setViewportSize({
+        width,
+        height: viewport?.height ?? 800,
+      });
+      const heading = again
+        .getByTestId("kanban-settings-changes")
+        .getByText(/^Every change \(\d+\)$/);
+      await expect(heading).toBeVisible();
+      const seen = await heading.evaluate((el) => {
+        const body = el.closest(
+          '[data-testid="kanban-card-body"]',
+        ) as HTMLElement;
+        const status = document.querySelector(
+          '[data-testid="kanban-answer-status"]',
+        ) as HTMLElement;
+        body.scrollTop +=
+          el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+        const s = getComputedStyle(status);
+        const ring =
+          s.outlineStyle === "none"
+            ? 0
+            : Math.max(
+                0,
+                Number.parseFloat(s.outlineWidth) +
+                  Number.parseFloat(s.outlineOffset),
+              );
+        const box = el.getBoundingClientRect();
+        // The heading itself, or the fold's own press area laid over its
+        // bar, and nothing drawn over either.
+        const hits = (x: number, y: number) => {
+          const at = document.elementFromPoint(x, y);
+          if (at === null) return false;
+          if (at === el || el.contains(at)) return true;
+          return (
+            at.tagName === "BUTTON" &&
+            at.getAttribute("aria-expanded") !== null &&
+            (at.parentElement?.contains(el) ?? false)
+          );
+        };
+        return {
+          statusFocused: document.activeElement === status,
+          statusDrawnBottom: status.getBoundingClientRect().bottom + ring,
+          bodyTop: body.getBoundingClientRect().top,
+          headingTop: box.top,
+          topLeft: hits(box.left + 2, box.top + 2),
+          centre: hits(box.left + box.width / 2, box.top + box.height / 2),
+        };
+      });
+      const said = JSON.stringify({ width, ...seen });
+      expect(seen.statusDrawnBottom, said).toBeLessThanOrEqual(seen.bodyTop);
+      expect(seen.headingTop, said).toBeGreaterThanOrEqual(seen.bodyTop - 1);
+      expect(seen.topLeft, said).toBe(true);
+      expect(seen.centre, said).toBe(true);
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `settings-request-heading-${width}-${project}.png`,
+        ),
+      });
+    }
 
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

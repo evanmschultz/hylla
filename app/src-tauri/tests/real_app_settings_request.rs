@@ -9,8 +9,8 @@
 //! Approve. The setting changes once, `settings.db` records one decision, the
 //! board holds one answer, and a second Approve over the real IPC is refused.
 //! Each decided card says the outcome in place of the ask, and of eight
-//! Approves and Denies racing over the real IPC one lands and seven are told
-//! it was already answered.
+//! Approves and Denies racing over the real IPC at most one lands and every
+//! other is told it was already answered.
 //!
 //! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
 //! it SKIPPED; asked for, a missing `HYLLA_REALAPP_BIN` fails it as NOT RUN.
@@ -341,7 +341,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
                 &asked.card,
                 "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
                  const status = panel.querySelector('[role=\"status\"]')?.textContent ?? '';
-                 if (status.includes('Approved.')) { done({ ok: true, status }); return; }
+                 if (status.includes('Approved:')) { done({ ok: true, status }); return; }
                  const form = panel.querySelector('[data-testid=\"kanban-answer-form\"]');
                  if (!form) {
                    const fold = panel.querySelector('[data-testid=\"composer-fold\"]');
@@ -362,7 +362,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
     assert!(
         decided["status"]
             .as_str()
-            .is_some_and(|s| s.contains("Approved. The change is applied.")),
+            .is_some_and(|s| s.contains("Approved: 1 change applied.")),
         "{decided}"
     );
     if let Some(path) = shot("approved") {
@@ -488,7 +488,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
                 &stale.card,
                 "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
                  const status = panel.querySelector('[role=\"status\"]')?.textContent ?? '';
-                 if (status.includes('Denied.')) { done({ ok: true, status }); return; }
+                 if (status.includes('Denied:')) { done({ ok: true, status }); return; }
                  const form = panel.querySelector('[data-testid=\"kanban-answer-form\"]');
                  if (!form) {
                    const fold = panel.querySelector('[data-testid=\"composer-fold\"]');
@@ -509,7 +509,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
     assert!(
         denied["status"]
             .as_str()
-            .is_some_and(|s| s.contains("Denied. Nothing was changed.")),
+            .is_some_and(|s| s.contains("Denied: nothing changed.")),
         "{denied}"
     );
     assert_eq!(
@@ -520,9 +520,11 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         app.screenshot(&path).await;
     }
 
-    // Eight Approves and Denies race on one request over the real IPC: one
-    // lands, and each of the other seven is told, in plain words, that it
-    // was already answered.
+    // Eight Approves and Denies race on one request over the real IPC: at
+    // most one lands, the one that wrote the answer asking what settings.db
+    // recorded, and every other is told, in plain words, that it was already
+    // answered. None lands where a call asking otherwise wrote the recorded
+    // answer first.
     let raced = ask(
         &bin,
         data.path(),
@@ -544,9 +546,10 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
             question = serde_json::to_string(&raced.question).expect("json"),
         ))
         .await;
-    assert_eq!(race["landed"], json!(1), "{race}");
+    let landed = race["landed"].as_u64().expect("a count");
+    assert!(landed <= 1, "{race}");
     let refused = race["refused"].as_array().expect("refusals");
-    assert_eq!(refused.len(), 7, "{race}");
+    assert_eq!(refused.len() as u64 + landed, 8, "{race}");
     for why in refused {
         assert_eq!(
             why,

@@ -127,11 +127,7 @@ const DENIAL_NAMES: usize = 5;
 #[must_use]
 pub fn decision_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String {
     if decided.approved {
-        let n = decided.changed;
-        return format!(
-            "Approved. {n} {} applied.",
-            if n == 1 { "change" } else { "changes" }
-        );
+        return format!("Approved. {} applied.", changes_count(shown));
     }
     // Each setting once, by the name the person and the agent both read.
     let mut named: Vec<String> = Vec::new();
@@ -194,12 +190,13 @@ pub async fn decided_column(settings: &SettingsDb) -> Result<String, WorkError> 
 ///
 /// The card's body becomes the outcome ([`outcome_words`]) in that write.
 ///
-/// Of calls racing to decide one request, the one `settings.db` records
-/// returns the decision and every other gets [`WorkError::AlreadyAnswered`].
-/// A decision `settings.db` already holds whose answer never reached the
-/// board (the process stopped between the two writes) is written by the
-/// next call from what was recorded, never applied twice, and that call too
-/// is told it was already answered.
+/// One decision gets one `Ok`: the call that wrote the board's answer, when
+/// what it asked is what `settings.db` recorded. Every other call gets
+/// [`WorkError::AlreadyAnswered`]. A decision `settings.db` already holds
+/// whose answer never reached the board (the process stopped between the
+/// two writes) is written by the next call from what was recorded, never
+/// applied twice: a resent Approve that finishes a recorded approval gets
+/// `Ok`, a Deny that finishes it does not.
 ///
 /// # Errors
 /// [`WorkError::DecisionOnly`] when `developer` is not the person;
@@ -246,63 +243,39 @@ pub async fn decide(
     let declared = columns.declared()?;
     let done = decided_column(settings).await?;
     declared.admit(&done)?;
-    // Exactly one call records the decision; every other one lost to it.
-    let (recorded, won) = match settings
+    // Exactly one decision is recorded; a call that lost reads it.
+    let asked_approval = matches!(decision, SettingsDecision::Approve);
+    let asked_comment = match &decision {
+        SettingsDecision::Approve => None,
+        SettingsDecision::Deny { comment } => comment.clone(),
+    };
+    let recorded = match settings
         .settings_request_decide(question.as_str(), decision, changes)
         .await
     {
-        Ok(decided) => (decided, true),
-        Err(SettingsError::RequestDecided { .. }) => (
-            settings
-                .settings_request_decision(question.as_str())
-                .await
-                .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?
-                .ok_or_else(|| WorkError::Corrupt {
-                    id: question.clone(),
-                    reason: "settings.db said decided, then held no decision".to_owned(),
-                })?,
-            false,
-        ),
+        Ok(decided) => decided,
+        Err(SettingsError::RequestDecided { .. }) => recorded_decision(settings, question).await?,
         Err(e) => return Err(WorkError::SettingsDecision(Box::new(e))),
     };
-    // A loser still writes the recorded decision's answer, so one whose
-    // winner stopped before its answer reached the board is finished; the
-    // answer's id is the question's, so of all of them one lands.
-    let written = work
-        .answer_settling(
-            &asked,
-            developer.clone(),
-            decision_words(&recorded, shown),
-            to,
-            Some(SettingsApproval::Decision {
-                approved: recorded.approved,
-                comment: recorded.comment.clone(),
-                changed: recorded.changed,
-            }),
-            Some(crate::Settle {
-                column: &done,
-                columns: &declared,
-                line: format!(
-                    "{} Moved to {}.",
-                    if recorded.approved {
-                        "Approved."
-                    } else {
-                        "Denied."
-                    },
-                    columns.shown(&done)
-                ),
-                body: outcome_words(&recorded),
-            }),
-        )
-        .await;
-    // Whatever the write said, an answer now on the board settles who won:
-    // the call settings.db took gets it, and every other call is told the
-    // question was already answered, card drift included.
-    let answer = match written {
-        Ok(answer) => answer.id,
-        Err(e) => work.answer_of(question).await?.ok_or(e)?,
+    let to_settle = Settling {
+        columns: &columns,
+        declared: &declared,
+        done: &done,
     };
-    if !won {
+    // Every call writes the recorded decision's answer, so one whose earlier
+    // call stopped before its answer reached the board is finished; the
+    // answer's id is the question's, so of all of them one lands.
+    let written = write_answer(work, &asked, shown, developer, &recorded, to, &to_settle).await;
+    // Whatever the write said, an answer now on the board settles who won:
+    // the call that wrote it, asking what was recorded, gets it; every other
+    // call is told the question was already answered, card drift included.
+    let (answer, wrote) = match written {
+        Ok(answer) => (answer.id, true),
+        Err(e) => (work.answer_of(question).await?.ok_or(e)?, false),
+    };
+    let same = recorded.approved == asked_approval
+        && (recorded.approved || recorded.comment == asked_comment);
+    if !(wrote && same) {
         return Err(WorkError::AlreadyAnswered {
             question: question.clone(),
             answer,
@@ -314,15 +287,147 @@ pub async fn decide(
     })
 }
 
-/// What a decided request's card says from then on, in place of the ask.
+/// Where a decided request's card goes, read once per decision.
+struct Settling<'a> {
+    columns: &'a crate::BoardColumns,
+    declared: &'a crate::DeclaredColumns,
+    done: &'a str,
+}
+
+/// The decision `settings.db` holds on `question`, which it says it holds.
+async fn recorded_decision(
+    settings: &SettingsDb,
+    question: &NodeId,
+) -> Result<DecidedRequest, WorkError> {
+    settings
+        .settings_request_decision(question.as_str())
+        .await
+        .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?
+        .ok_or_else(|| WorkError::Corrupt {
+            id: question.clone(),
+            reason: "settings.db said decided, then held no decision".to_owned(),
+        })
+}
+
+/// Writes `recorded` as the answer to `asked`, which showed `shown`, to
+/// `to`, moving the card where `settle` says in the same write.
+async fn write_answer(
+    work: &WorkGraph,
+    asked: &WorkNode,
+    shown: &[ShownChange],
+    developer: &Author,
+    recorded: &DecidedRequest,
+    to: Vec<String>,
+    settle: &Settling<'_>,
+) -> Result<WorkNode, WorkError> {
+    work.answer_settling(
+        asked,
+        developer.clone(),
+        decision_words(recorded, shown),
+        to,
+        Some(SettingsApproval::Decision {
+            approved: recorded.approved,
+            comment: recorded.comment.clone(),
+            changed: recorded.changed,
+        }),
+        Some(crate::Settle {
+            column: settle.done,
+            columns: settle.declared,
+            line: format!(
+                "{} Moved to {}.",
+                if recorded.approved {
+                    "Approved."
+                } else {
+                    "Denied."
+                },
+                settle.columns.shown(settle.done)
+            ),
+            body: outcome_words(recorded, shown),
+        }),
+    )
+    .await
+}
+
+/// Finishes every settings request `settings.db` holds a decision on whose
+/// answer never reached the board, because the process stopped between the
+/// two writes: the recorded answer is written, as `developer`, to whoever
+/// asked, and the card leaves Waiting on you, exactly as the decision would
+/// have. Nothing is applied again; `settings.db` already holds it. Run at
+/// start, so a decided request never sits waiting on the person.
+///
+/// Returns the questions it answered. Another process finishing the same
+/// request first is no failure: its answer is the one.
+///
+/// # Errors
+/// A board that declares no column for [`DECIDED_EVENT`]; storage or
+/// `settings.db` failures; a write refused for any reason but an answer
+/// already there.
+pub async fn finish_decided(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    developer: &Author,
+) -> Result<Vec<NodeId>, WorkError> {
+    let mut unfinished = Vec::new();
+    for question in work.nodes_of(WorkNodeKind::Question).await? {
+        if !matches!(
+            question.settings_approval,
+            Some(SettingsApproval::Request { .. })
+        ) || work.answer_of(&question.id).await?.is_some()
+        {
+            continue;
+        }
+        let decided = settings
+            .settings_request_decision(question.id.as_str())
+            .await
+            .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?;
+        if let Some(decided) = decided {
+            unfinished.push((question, decided));
+        }
+    }
+    if unfinished.is_empty() {
+        return Ok(Vec::new());
+    }
+    let columns = crate::board_columns(settings)
+        .await
+        .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?;
+    let declared = columns.declared()?;
+    let done = decided_column(settings).await?;
+    declared.admit(&done)?;
+    let settle = Settling {
+        columns: &columns,
+        declared: &declared,
+        done: &done,
+    };
+    let mut finished = Vec::new();
+    for (question, recorded) in unfinished {
+        let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
+            continue;
+        };
+        let to = vec![question.author.as_str().to_owned()];
+        match write_answer(work, &question, shown, developer, &recorded, to, &settle).await {
+            Ok(_) => finished.push(question.id.clone()),
+            Err(e) => {
+                if work.answer_of(&question.id).await?.is_none() {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    Ok(finished)
+}
+
+/// How many changes, as the person was shown them.
+fn changes_count(shown: &[ShownChange]) -> String {
+    let n = shown.len();
+    format!("{n} {}", if n == 1 { "change" } else { "changes" })
+}
+
+/// What a decided request's card says from then on, in place of the ask,
+/// counting the changes as the request showed them.
 #[must_use]
-pub fn outcome_words(decided: &DecidedRequest) -> String {
+pub fn outcome_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String {
     if decided.approved {
-        let n = decided.changed;
-        format!(
-            "Approved: {n} {} applied.",
-            if n == 1 { "change" } else { "changes" }
-        )
+        format!("Approved: {} applied.", changes_count(shown))
     } else {
         "Denied: nothing changed.".to_owned()
     }

@@ -753,14 +753,15 @@ function AnswerForm({
       setText("");
       setFiles([]);
       setState({ kind: "answered" });
-      if (decision !== undefined)
+      if (decision !== undefined) {
+        const shown = question.settings_request?.changes.length ?? 0;
         onAnswered(
           outcome,
-          decisionBody(decision, text),
+          decisionBody(decision, text, shown),
           to,
-          decidedMessage(decision),
+          decidedMessage(decision, shown),
         );
-      else onAnswered(outcome, text, to);
+      } else onAnswered(outcome, text, to);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const dropped = droppedUnderway(err);
@@ -3148,9 +3149,12 @@ export function KanbanCardDetail({
               role="status"
               tabIndex={-1}
               data-testid="kanban-answer-status"
-              // It can name an agent, whose id is often one long word.
-              className={`text-body wrap-break-word text-foreground focus-visible:outline-2 focus-visible:outline-ring ${
-                (actionUnderway ?? savedText) === null ? "" : "pb-2"
+              // It can name an agent, whose id is often one long word. Its
+              // focus ring is drawn inside its own box, padded off the text:
+              // drawn outside, it spilled past the header onto the top of the
+              // thread, over the heading scrolled there.
+              className={`-mx-1.5 rounded-sm px-1.5 text-body wrap-break-word text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
+                (actionUnderway ?? savedText) === null ? "" : "py-1 mb-1"
               }`}
             >
               {actionUnderway ?? savedText}

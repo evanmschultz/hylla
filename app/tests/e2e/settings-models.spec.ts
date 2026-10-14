@@ -452,28 +452,36 @@ interface AlgoField {
 }
 
 /**
- * Fields the form has no control for. The panel carries them through a save
- * untouched, so a round trip that never declares them must read them back absent.
+ * Every field the form can write, which is every field of the row;
+ * `Required` makes the fixtures range over it, so a field the row gains
+ * without an editor fails the type check here.
  */
-type UneditedField =
-  | "max_batch_items"
-  | "max_batch_bytes"
-  | "request_dimensions";
-
-/** Every field the form can write; `Required` makes the fixtures range over it. */
-type EditableSetting = Required<Omit<AlgoModelSetting, UneditedField>>;
+type EditableSetting = Required<AlgoModelSetting>;
 
 const ALGO_FIELDS: readonly AlgoField[] = [
-  { label: "Algo id", kind: "text", key: "algo_id" },
+  { label: "Job", kind: "text", key: "algo_id" },
   { label: "Model", kind: "text", key: "model" },
   { label: "Reasoning effort", kind: "token", key: "reasoning_effort" },
   { label: "Fallback policy", kind: "token", key: "fallback_policy" },
   { label: "Max input tokens", kind: "number", key: "max_input_tokens" },
   { label: "Max batch tokens", kind: "number", key: "max_batch_tokens" },
+  { label: "Max batch items", kind: "number", key: "max_batch_items" },
+  { label: "Max batch size", kind: "number", key: "max_batch_bytes" },
   { label: "Margin", kind: "number", key: "margin" },
   { label: "Tokenizer", kind: "text", key: "tokenizer" },
   { label: "Embedding size", kind: "number", key: "embedding_dim" },
+  {
+    label: "Ask the model for this size",
+    kind: "token",
+    key: "request_dimensions",
+  },
 ];
+
+/** A field's value as its control shows it: a yes-or-no as its word. */
+function shownValue(value: string | number | boolean): string {
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  return String(value);
+}
 
 /** Installs the minimum Tauri shell and proxies only model-setting IPC live. */
 async function installTauriBridge(page: Page): Promise<void> {
@@ -666,7 +674,7 @@ async function fillSetting(
       }
       continue;
     }
-    const value = String(setting[field.key]);
+    const value = shownValue(setting[field.key]);
     if (field.kind === "token") {
       await selectToken(page, field.label, value);
     } else {
@@ -778,7 +786,10 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       reasoning_effort: "high",
       max_input_tokens: 8192,
       max_batch_tokens: 65536,
+      max_batch_items: 64,
+      max_batch_bytes: 300_000,
       embedding_dim: 1536,
+      request_dimensions: true,
       tokenizer: "cl100k_base",
       fallback_policy: "split",
       margin: 256,
@@ -788,7 +799,10 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       reasoning_effort: "medium",
       max_input_tokens: 16384,
       max_batch_tokens: 131072,
+      max_batch_items: 128,
+      max_batch_bytes: 600_000,
       embedding_dim: 3072,
+      request_dimensions: false,
       tokenizer: "o200k_base",
       fallback_policy: "reject",
       margin: 512,
@@ -816,7 +830,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     });
 
     await page.getByTestId(`algo-edit-${algoId}`).click();
-    await expect(page.getByLabel("Algo id")).toBeDisabled();
+    await expect(page.getByLabel("Job", { exact: true })).toBeDisabled();
     await expect(page.getByLabel("Model", { exact: true })).toHaveValue(
       first.model,
     );
@@ -874,7 +888,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     });
 
     await page.getByTestId("algo-new").click();
-    await page.getByLabel("Algo id").fill(algoId);
+    await page.getByLabel("Job", { exact: true }).fill(algoId);
     await page.getByLabel("Model", { exact: true }).fill("openai/clobber");
     await page.getByTestId("algo-save").click();
 
@@ -936,7 +950,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     for (const invalid of cases) {
       const algoId = invalid.algoId ?? freshAlgoId(testInfo, invalid.suffix);
       await page.getByTestId("algo-new").click();
-      await page.getByLabel("Algo id").fill(algoId);
+      await page.getByLabel("Job", { exact: true }).fill(algoId);
       await page.getByLabel("Model", { exact: true }).fill("openai/invalid");
       await invalid.alter();
       await page.getByTestId("algo-save").click();
@@ -1051,17 +1065,25 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     expect(geometry.left).toBeGreaterThanOrEqual(0);
     expect(geometry.right).toBeLessThanOrEqual(geometry.viewport);
     expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
+    await page.getByTestId("algo-form").screenshot({
+      path: test
+        .info()
+        .outputPath(`models-form-${test.info().project.name}.png`),
+    });
 
-    await page.getByLabel("Algo id").focus();
+    await page.getByLabel("Job", { exact: true }).focus();
     const tabOrder = [
       page.getByLabel("Model", { exact: true }),
       page.getByLabel("Reasoning effort", { exact: true }),
       page.getByLabel("Fallback policy", { exact: true }),
       page.getByLabel("Max input tokens", { exact: true }),
       page.getByLabel("Max batch tokens", { exact: true }),
+      page.getByLabel("Max batch items", { exact: true }),
+      page.getByLabel("Max batch size", { exact: true }),
       page.getByLabel("Margin", { exact: true }),
       page.getByLabel("Tokenizer", { exact: true }),
       page.getByLabel("Embedding size", { exact: true }),
+      page.getByLabel("Ask the model for this size", { exact: true }),
       page.getByRole("button", { name: "Cancel" }),
       page.getByRole("button", { name: "Save" }),
     ];

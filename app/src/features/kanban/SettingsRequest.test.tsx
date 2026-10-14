@@ -172,9 +172,33 @@ describe("a settings request on a card", () => {
       ]),
     );
     await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    // The count the person was shown, in the card's status and the reply.
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain(
+        "Approved: 2 changes applied.",
+      ),
+    );
     expect(
-      await screen.findByText("Approved. The change is applied."),
+      screen.getByText("Approved. 2 changes applied.", {
+        selector: "p, div, span",
+      }),
     ).toBeTruthy();
+  });
+
+  it("counts one change as one, in the singular", async () => {
+    const one: KanbanSettingsRequest = {
+      ...REQUEST,
+      changes: [REQUEST.changes[0]],
+    };
+    const d = desk();
+    panel(d.client, boardCard(one));
+    const form = screen.getByTestId("kanban-answer-form");
+    fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain(
+        "Approved: 1 change applied.",
+      ),
+    );
   });
 
   it("denies with the person's words, which go back to the agent", async () => {
@@ -202,7 +226,7 @@ describe("a settings request on a card", () => {
     // under the question until the board holds it.
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toContain(
-        "Denied. Nothing was changed.",
+        "Denied: nothing changed.",
       ),
     );
     expect(

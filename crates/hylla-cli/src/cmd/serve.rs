@@ -469,6 +469,17 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     let work = open_work_graph(&dirs, &cascade)
         .await?
         .with_author_ids(settings.clone());
+    // A request the person decided whose answer never reached the board
+    // (a process stopped between the two writes) is finished before any
+    // agent reads the board, so the agent that asked is answered.
+    hylla_work::settings_request::finish_decided(
+        &work,
+        &settings,
+        &hylla_work::Author::new(hylla_work::DEVELOPER)
+            .context("the person's name as the board writes it")?,
+    )
+    .await
+    .context("finish the settings requests decided before the last stop")?;
     let work_limits =
         hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
     // The desktop's terminals: the service on this data root, under the reply

@@ -163,8 +163,14 @@ impl CardAnswerRunner {
     /// rows the resumed run projects; `gate` is the host's own binary, which every spawned agent's
     /// MCP entry launches.
     ///
+    /// A settings request `settings.db` holds a decision on whose answer never reached the board
+    /// (the process stopped between the two writes) is finished here, before anything is served,
+    /// so it never sits waiting on the person.
+    ///
     /// # Errors
-    /// `work.db` cannot be opened, or its write-contention declaration is absent or invalid.
+    /// `work.db` cannot be opened, or its write-contention declaration is absent or invalid; a
+    /// decided request could not be finished
+    /// ([`finish_decided`](hylla_work::settings_request::finish_decided)).
     pub async fn open(
         settings: SettingsDb,
         audit: AuditDb,
@@ -176,6 +182,7 @@ impl CardAnswerRunner {
         let work = WorkGraph::open(&dirs, &cascade)
             .await?
             .with_author_ids(settings.clone());
+        hylla_work::settings_request::finish_decided(&work, &settings, &developer).await?;
         // Not a refusal to open: a host that is never answered needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
             .err()

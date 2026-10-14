@@ -87,11 +87,11 @@ const ROW_UUID: usize = 20;
 /// The `snapshots` cell holding the snapshot's number.
 const SNAPSHOT: usize = 3;
 
-/// What a successful board write records in a column's node when a card
-/// lands in the column, beside the version's window and the row's uuid: the
-/// version's uuid, who wrote it, and the column's card order. Its name, kind
-/// and every other field are never the write's to change.
-const COLUMN_WRITE_FIELDS: [&str; 4] = ["uuid", "author", "author_id", "order"];
+/// What an ask's write records in a column's node when its card lands in the
+/// column, beside the version's window and the row's uuid: the version's
+/// uuid and who wrote it. Its name, kind, card order and every other field
+/// are never the ask's to change.
+const COLUMN_WRITE_FIELDS: [&str; 3] = ["uuid", "author", "author_id"];
 
 /// Whether `row` is a `work.db` row of the board's own scope.
 fn on_board(row: &[Value]) -> bool {
@@ -1163,6 +1163,7 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     const ASKS_YET_RENAMES_COLUMNS: &str = "hylla_test_asks_yet_renames_columns";
     const ASKS_YET_OPENS_SNAPSHOT: &str = "hylla_test_asks_yet_opens_snapshot";
     const ASKS_YET_SPELLS_A_COLUMN: &str = "hylla_test_asks_yet_spells_a_column";
+    const ASKS_YET_REORDERS: &str = "hylla_test_asks_yet_reorders";
     let (embed, _hits) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
     let (sink, _pushes) =
@@ -1211,6 +1212,8 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             "hylla_settings_board_sessions_set",
             json!({"shown_days": 5}),
         ),
+        // Last of the asks: the board refuses every write after it.
+        (ASKS_YET_REORDERS, json!({})),
         // A real refusal: the tool's own check refuses it, and nothing moves.
         (
             "hylla_settings_attachment_limits_set",
@@ -1404,6 +1407,36 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             let body = json!({"status": "waiting_for_approval", "card_id": "c", "card_node_id": "n", "question_id": "q"});
             answered(&body.to_string(), true)
         }
+        ASKS_YET_REORDERS => {
+            // A real ask, then a card order set on the very column version
+            // the ask's own write opened: an order is never the ask's to set.
+            let asked = serve.call(
+                "hylla_settings_board_sessions_set",
+                &json!({"shown_days": 6}),
+            );
+            let conn = rusqlite::Connection::open(data.join("work.db")).expect("open work.db");
+            conn.busy_timeout(std::time::Duration::from_secs(10))
+                .expect("busy timeout");
+            let text = asked["result"]["content"][0]["text"]
+                .as_str()
+                .expect("the ask's answer");
+            let card: Value = serde_json::from_str(text).expect("the ask's body");
+            let card = card["card_node_id"].as_str().expect("the asked card");
+            // The column version opened in the same write as the ask's card.
+            let reordered = conn
+                .execute(
+                    "UPDATE nodes SET content = json_set(content, '$.order', \
+                     json_array('probe-reordered')) \
+                     WHERE artifact_id = 'hylla.work' AND node_id LIKE 'hylla.work@main/column/%' \
+                     AND version_end IS NULL AND version_start = (SELECT version_start \
+                     FROM nodes WHERE artifact_id = 'hylla.work' AND node_id = ?1 \
+                     AND version_end IS NULL)",
+                    [card],
+                )
+                .expect("set an order on the column the ask versioned");
+            assert!(reordered > 0, "the ask versioned a column: {asked}");
+            asked
+        }
         _ => serve.call(tool, arguments),
     });
     serve.finish();
@@ -1435,6 +1468,7 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             ASKS_YET_RENAMES_COLUMNS,
             ASKS_YET_OPENS_SNAPSHOT,
             ASKS_YET_SPELLS_A_COLUMN,
+            ASKS_YET_REORDERS,
         ],
         "{violations:#?}"
     );
@@ -1465,6 +1499,8 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     assert!(said(ASKS_YET_OPENS_SNAPSHOT).contains("changed work.db before the person's yes"));
     assert!(said(ASKS_YET_OPENS_SNAPSHOT).contains("999998"));
     assert!(said(ASKS_YET_SPELLS_A_COLUMN).contains("hylla.work@main/column/c"));
+    assert!(said(ASKS_YET_REORDERS).contains("changed work.db before the person's yes"));
+    assert!(said(ASKS_YET_REORDERS).contains("probe-reordered"));
     let real_asks: Vec<&Outcome> = outcomes
         .iter()
         .filter(|o| o.tool.starts_with("hylla_settings_") && o.tool.ends_with("_set"))

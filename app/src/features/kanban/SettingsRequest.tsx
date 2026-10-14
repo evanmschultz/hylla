@@ -148,18 +148,34 @@ export function SettingsRequestView({
   );
 }
 
-/** The answer's words as the board will hold them, before it is read back. */
-export function decisionBody(decision: CardDecision, comment: string): string {
-  if (decision === "approve") return "Approved.";
+/** How many changes, in words: the count the request showed the person. */
+function changesCount(n: number): string {
+  return `${n} ${n === 1 ? "change" : "changes"}`;
+}
+
+/**
+ * The answer's words as the board will hold them, before it is read back.
+ * `shown` is how many changes the request showed.
+ */
+export function decisionBody(
+  decision: CardDecision,
+  comment: string,
+  shown: number,
+): string {
+  if (decision === "approve")
+    return `Approved. ${changesCount(shown)} applied.`;
   const said = comment.trim();
   return said === ""
     ? "Denied. Nothing was changed."
     : `Denied. Nothing was changed.\n\n${said}`;
 }
 
-/** What the card says once the decision is accepted. */
-export function decidedMessage(decision: CardDecision): string {
+/**
+ * What the card says once the decision is accepted, as the card's body will
+ * say it. `shown` is how many changes the request showed.
+ */
+export function decidedMessage(decision: CardDecision, shown: number): string {
   return decision === "approve"
-    ? "Approved. The change is applied."
-    : "Denied. Nothing was changed.";
+    ? `Approved: ${changesCount(shown)} applied.`
+    : "Denied: nothing changed.";
 }

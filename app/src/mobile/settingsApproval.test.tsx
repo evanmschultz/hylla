@@ -147,7 +147,7 @@ describe("a settings request answered from the phone", () => {
     );
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toContain(
-        "Approved. The change is applied.",
+        "Approved: 2 changes applied.",
       ),
     );
   });

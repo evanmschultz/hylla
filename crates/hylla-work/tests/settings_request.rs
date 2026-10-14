@@ -373,7 +373,7 @@ async fn a_decision_recorded_without_its_answer_is_finished_not_reapplied() {
         .node(&answer)
         .await
         .expect("the answer is on the board");
-    assert_eq!(answer.body, decision_words(&recorded, &[]));
+    assert_eq!(answer.body, decision_words(&recorded, &shown_of(&question)));
     assert!(
         matches!(
             answer.settings_approval,
@@ -393,9 +393,172 @@ async fn a_decision_recorded_without_its_answer_is_finished_not_reapplied() {
     );
 }
 
+/// What `question` showed the person.
+fn shown_of(question: &WorkNode) -> Vec<ShownChange> {
+    match &question.settings_approval {
+        Some(SettingsApproval::Request { shown, .. }) => shown.clone(),
+        other => panic!("not a request: {other:?}"),
+    }
+}
+
+/// A resent Approve after the process stopped between the two writes finishes
+/// the answer, and since it asks what was recorded, it is the one Ok.
+#[tokio::test]
+async fn a_resent_approve_that_finishes_its_own_recorded_decision_is_ok() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "resent").await;
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only, as a stopped process left it");
+    let resent = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        vec!["orch".to_owned()],
+    )
+    .await
+    .expect("the resent Approve finishes its own decision");
+    assert!(resent.decision.approved);
+    assert_eq!(resent.answer.body, "Approved. 1 change applied.");
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    assert_eq!(
+        w.work.node(&card.id).await.expect("card").column.as_deref(),
+        Some(done.as_str())
+    );
+    let again = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        Vec::new(),
+    )
+    .await;
+    assert!(
+        matches!(again, Err(WorkError::AlreadyAnswered { .. })),
+        "one Ok per decision: {again:?}"
+    );
+}
+
+/// The count the person reads after Approve is the count they were shown,
+/// whatever number of rows the approval wrote.
+#[tokio::test]
+async fn the_outcome_counts_the_changes_the_person_was_shown() {
+    let w = world().await;
+    let copy = w.settings.scratch_copy().await.expect("copy");
+    copy.db()
+        .setting_set(
+            "probe.many",
+            &serde_json::json!({"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6}),
+        )
+        .await
+        .expect("write the copy");
+    let changes = copy.changes().await.expect("compare");
+    assert_eq!(changes.rows.len(), 1, "one row");
+    let (card, question) = ask_on_the_board_with(&w, "many", changes).await;
+    assert_eq!(shown_of(&question).len(), 6, "six lines shown");
+    let decided = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        vec!["orch".to_owned()],
+    )
+    .await
+    .expect("approve");
+    assert_eq!(decided.decision.changed, 1, "one row written");
+    assert_eq!(decided.answer.body, "Approved. 6 changes applied.");
+    assert_eq!(
+        w.work.node(&card.id).await.expect("card").body,
+        "Approved: 6 changes applied."
+    );
+}
+
+/// The process stopped after settings.db recorded the decision and before the
+/// answer reached the board: at the next start the answer is written from
+/// the record, the card leaves Waiting on you, nothing is applied twice, and
+/// a second start finds nothing left to finish.
+#[tokio::test]
+async fn at_start_a_recorded_decision_without_its_answer_is_finished_once() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "stopped").await;
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+    // Changed again before the restart: an approval applied twice would undo it.
+    w.settings
+        .setting_set("probe.stopped", &serde_json::json!(false))
+        .await
+        .unwrap();
+    let finished =
+        hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+            .await
+            .expect("finish");
+    assert_eq!(finished, vec![question.id.clone()]);
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let now = w.work.node(&card.id).await.expect("card");
+    assert_eq!(now.column.as_deref(), Some(done.as_str()));
+    assert_eq!(now.body, "Approved: 1 change applied.");
+    let answers = w
+        .work
+        .nodes_of(hylla_work::WorkNodeKind::Answer)
+        .await
+        .expect("answers");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].body, "Approved. 1 change applied.");
+    assert_eq!(answers[0].to, vec!["orch".to_owned()], "to whoever asked");
+    assert_eq!(
+        w.settings
+            .setting_get("probe.stopped")
+            .await
+            .unwrap()
+            .unwrap()
+            .value,
+        false,
+        "nothing applied a second time"
+    );
+    let again =
+        hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+            .await
+            .expect("finish again");
+    assert!(again.is_empty(), "{again:?}");
+}
+
 /// A request's card as the MCP gate puts it: in the board's first column
 /// that asks the person, placed in that column's order.
 async fn ask_on_the_board(w: &World, key: &str) -> (WorkNode, WorkNode) {
+    let changes = asked_change(
+        &w.settings,
+        &format!("probe.{key}"),
+        serde_json::json!(true),
+    )
+    .await;
+    ask_on_the_board_with(w, key, changes).await
+}
+
+/// [`ask_on_the_board`], asking `changes`.
+async fn ask_on_the_board_with(
+    w: &World,
+    key: &str,
+    changes: SettingsChangeSet,
+) -> (WorkNode, WorkNode) {
     let columns = hylla_work::board_columns(&w.settings)
         .await
         .expect("columns");
@@ -425,12 +588,6 @@ async fn ask_on_the_board(w: &World, key: &str) -> (WorkNode, WorkNode) {
         .place(&card, &who("developer"), &waiting, Some(0))
         .await
         .expect("placed in its column's order");
-    let changes = asked_change(
-        &w.settings,
-        &format!("probe.{key}"),
-        serde_json::json!(true),
-    )
-    .await;
     let question = w
         .work
         .ask_settings(
@@ -536,9 +693,11 @@ async fn a_decided_request_leaves_waiting_on_you_in_the_same_write() {
     }
 }
 
-/// Eight Approves and Denies race on one request: the one settings.db records
-/// returns, every other gets the typed AlreadyAnswered, and the board holds
-/// one answer whose decision is the recorded one.
+/// Eight Approves and Denies race on one request: at most one returns, the
+/// one that wrote the answer asking what settings.db recorded; every other
+/// gets the typed AlreadyAnswered, and the board holds one answer whose
+/// decision is the recorded one. None returns when a call asking otherwise
+/// wrote the recorded answer first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn of_racing_decisions_one_lands_and_the_rest_are_already_answered() {
     let w = world().await;
@@ -567,33 +726,38 @@ async fn of_racing_decisions_one_lands_and_the_rest_are_already_answered() {
         .iter()
         .filter(|r| matches!(r, Err(WorkError::AlreadyAnswered { .. })))
         .count();
-    assert_eq!(landed.len(), 1, "{results:?}");
-    assert_eq!(lost, 7, "{results:?}");
-    let winner = landed[0];
+    assert!(landed.len() <= 1, "{results:?}");
+    assert_eq!(landed.len() + lost, 8, "{results:?}");
     let recorded = w
         .settings
         .settings_request_decision(question.id.as_str())
         .await
         .expect("read")
         .expect("one decision");
-    assert_eq!(winner.decision.approved, recorded.approved);
-    let on_board = w.work.node(&winner.answer.id).await.expect("the answer");
+    let answers = w
+        .work
+        .nodes_of(hylla_work::WorkNodeKind::Answer)
+        .await
+        .expect("answers");
+    assert_eq!(answers.len(), 1, "one answer on the board: {answers:?}");
+    let on_board = &answers[0];
     assert!(
         matches!(on_board.settings_approval, Some(SettingsApproval::Decision { approved, .. }) if approved == recorded.approved),
         "{on_board:?}"
     );
+    if let Some(winner) = landed.first() {
+        assert_eq!(winner.decision, recorded);
+        assert_eq!(winner.answer.id, on_board.id);
+    }
     for r in &results {
         if let Err(WorkError::AlreadyAnswered { answer, .. }) = r {
-            assert_eq!(
-                *answer, winner.answer.id,
-                "every loser names the one answer"
-            );
+            assert_eq!(*answer, on_board.id, "every loser names the one answer");
         }
     }
     let moved = w.work.node(&card.id).await.expect("card");
     assert_eq!(
         moved.body,
-        hylla_work::settings_request::outcome_words(&recorded)
+        hylla_work::settings_request::outcome_words(&recorded, &shown_of(&question))
     );
 }
 
