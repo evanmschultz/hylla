@@ -1,10 +1,14 @@
-//! `hylla_admin_phone_link_{get,set}` — orchestrator MCP surface for the phone
-//! link's settings.db row.
+//! `hylla_admin_phone_link_{get,set}` and
+//! `hylla_admin_phone_link_network_check_{get,set}` — orchestrator MCP surface
+//! for the phone link's settings.db rows.
 //!
 //! The write goes through [`hylla_settings::SettingsDb::phone_link_set`], the
 //! same validated write the desktop app uses, so an every-network listen
 //! address or a malformed command is refused here exactly as it is there. A
 //! running desktop re-reads the row and applies it without a relaunch.
+//!
+//! The network check is written only with the person's yes to that exact
+//! change (DL-631 item 2), claimed through the board as a column change is.
 
 use hylla_settings::{InvalidPhoneLink, PhoneLink, PhoneLinkError, PhoneLinkTuning};
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -13,6 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
+use crate::tools::card::{CardToolError, writer};
 use crate::tools::settings::SettingsModelToolError;
 
 /// Why a phone-link call failed, as the caller must branch on it.
@@ -27,6 +32,9 @@ pub(crate) enum PhoneLinkToolError {
     /// No `settings.db` is wired, or it refused the operation.
     #[error(transparent)]
     Settings(#[from] SettingsModelToolError),
+    /// The person's yes is missing, spent, or cannot be checked.
+    #[error(transparent)]
+    Approval(#[from] CardToolError),
 }
 
 impl From<PhoneLinkError> for PhoneLinkToolError {
@@ -58,6 +66,7 @@ impl From<PhoneLinkToolError> for rmcp::ErrorData {
                 })),
             ),
             PhoneLinkToolError::Settings(inner) => inner.into(),
+            PhoneLinkToolError::Approval(inner) => inner.into(),
         }
     }
 }
@@ -311,7 +320,76 @@ pub struct AdminPhoneLinkSetOutput {
     pub phone_link: PhoneLinkDto,
 }
 
+/// Reads how often the desktop looks whether its networks changed.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdminPhoneLinkNetworkCheckGetParams {}
+
+/// The stored network check, or its absence, never a fabricated default.
+#[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct AdminPhoneLinkNetworkCheckOutput {
+    /// `false` when no row exists: the desktop then sees a network change only
+    /// at its next expiry recheck, and its Settings › Pairing says so.
+    pub found: bool,
+    /// Milliseconds between looks, when `found`.
+    pub every_ms: Option<u64>,
+}
+
+/// Sets the network check, with the person's yes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdminPhoneLinkNetworkCheckSetParams {
+    /// Milliseconds between looks; 1 or more.
+    pub every_ms: u64,
+    /// The `node_id` of the person's answer approving exactly this change: an
+    /// answer written by the person, beginning with "yes", to a question
+    /// (hylla_question_ask) whose text says "set", then
+    /// `phone_link_network_check`, then the value, in that order. One answer
+    /// approves one change.
+    pub approved_by: String,
+    /// Who makes the change: the agent asking, never the person.
+    pub author: String,
+}
+
 impl HyllaServer {
+    pub(crate) async fn run_admin_phone_link_network_check_get(
+        &self,
+    ) -> Result<AdminPhoneLinkNetworkCheckOutput, PhoneLinkToolError> {
+        let stored = self.settings_db()?.network_check().await?;
+        Ok(AdminPhoneLinkNetworkCheckOutput {
+            found: stored.is_some(),
+            every_ms: stored.map(|c| c.every_ms.get()),
+        })
+    }
+
+    /// Refuses 0 before the approval is spent, then spends it, then writes.
+    pub(crate) async fn run_admin_phone_link_network_check_set(
+        &self,
+        params: AdminPhoneLinkNetworkCheckSetParams,
+    ) -> Result<AdminPhoneLinkNetworkCheckOutput, PhoneLinkToolError> {
+        const TOOL: &str = "hylla_admin_phone_link_network_check_set";
+        let every_ms = std::num::NonZeroU64::new(params.every_ms).ok_or_else(|| {
+            PhoneLinkToolError::Invalid {
+                refused: vec!["every_ms: 0 would never look; use 1 or more".to_owned()],
+            }
+        })?;
+        let author = writer(TOOL, params.author)?;
+        let approved_by = super::search::parse_node_id(params.approved_by);
+        let db = self.settings_db()?;
+        self.board_for(TOOL)?
+            .approve_setting_change(
+                hylla_settings::PHONE_LINK_NETWORK_CHECK_KEY,
+                &[every_ms.to_string()],
+                &approved_by,
+                &author,
+            )
+            .await
+            .map_err(|source| CardToolError::board(TOOL, source))?;
+        db.network_check_set(hylla_settings::NetworkCheck { every_ms })
+            .await?;
+        self.run_admin_phone_link_network_check_get().await
+    }
+
     async fn run_admin_phone_link_get(
         &self,
         _params: AdminPhoneLinkGetParams,
@@ -366,6 +444,43 @@ impl HyllaServer {
         Parameters(params): Parameters<AdminPhoneLinkSetParams>,
     ) -> Result<Json<AdminPhoneLinkSetOutput>, rmcp::ErrorData> {
         self.run_admin_phone_link_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads the network check.
+    #[tool(
+        name = "hylla_admin_phone_link_network_check_get",
+        description = "Orch-only: reads phone_link_network_check, how often the desktop looks \
+                       whether its Wi-Fi or Tailscale changed, in milliseconds. Absent means a \
+                       network change is seen only at the next expiry recheck."
+    )]
+    async fn hylla_admin_phone_link_network_check_get_tool(
+        &self,
+        Parameters(_params): Parameters<AdminPhoneLinkNetworkCheckGetParams>,
+    ) -> Result<Json<AdminPhoneLinkNetworkCheckOutput>, rmcp::ErrorData> {
+        self.run_admin_phone_link_network_check_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Sets the network check, only with the person's yes.
+    #[tool(
+        name = "hylla_admin_phone_link_network_check_set",
+        description = "Orch-only: sets phone_link_network_check (every_ms >= 1), only with the \
+                       person's yes: approved_by is the node_id of their answer, beginning \
+                       with \"yes\", to a question (hylla_question_ask) whose text says set, \
+                       then phone_link_network_check, then the value, in order. One answer \
+                       approves one change. Anything less is refused naming what is missing, \
+                       with the person's reason when they said no; nothing is written."
+    )]
+    async fn hylla_admin_phone_link_network_check_set_tool(
+        &self,
+        Parameters(params): Parameters<AdminPhoneLinkNetworkCheckSetParams>,
+    ) -> Result<Json<AdminPhoneLinkNetworkCheckOutput>, rmcp::ErrorData> {
+        self.run_admin_phone_link_network_check_set(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)

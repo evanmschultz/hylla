@@ -12,6 +12,7 @@ import {
   onRedialRequest,
   setLinkBandShown,
   setLinkPanel,
+  setLinkRemoved,
   setLinkStatus,
 } from "@/lib/remote/linkStatus";
 import type { PhoneLinkError } from "@/lib/remote/nativeLink";
@@ -796,6 +797,11 @@ export function PhoneDesktop({
     setLinkBandShown(band);
     return () => setLinkBandShown(false);
   }, [band]);
+  const removed = state.kind === "lost" && state.stopped === "removed";
+  React.useEffect(() => {
+    setLinkRemoved(removed);
+    return () => setLinkRemoved(false);
+  }, [removed]);
   // Nothing shows while the link is up (DL-578 item 2, B3): the app is the
   // proof. Every other state keeps its line until the app is up.
   const rowShown = !band && !(tone === "live" && App !== null);

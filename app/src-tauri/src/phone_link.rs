@@ -675,6 +675,8 @@ mod tests {
             "remote_link_addresses",
             "remote_link_routes_show",
             "remote_link_routes_save",
+            "remote_link_network_check_show",
+            "remote_link_network_check_save",
             "remote_set_paused",
             "remote_paused",
             "remote_connections",

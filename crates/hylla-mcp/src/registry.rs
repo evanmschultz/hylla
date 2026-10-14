@@ -646,6 +646,29 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    ToolSpec {
+        wire_name: "hylla_admin_phone_link_network_check_get",
+        summary: "Orch-only: reads phone_link_network_check, how often the desktop looks whether \
+                  its Wi-Fi or Tailscale changed, in milliseconds. Absent means a network change \
+                  is seen only at the next expiry recheck.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_phone_link_network_check_set",
+        summary: "Orch-only: sets phone_link_network_check (every_ms >= 1), only with the \
+                  person's yes: approved_by is the node_id of their answer, beginning with \
+                  \"yes\", to a question (hylla_question_ask) whose text says set, then \
+                  phone_link_network_check, then the value, in order. One answer approves one \
+                  change. Anything less is refused naming what is missing, with the person's \
+                  reason when they said no; nothing is written.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The desktop's terminals, as its Settings and the phone list and close
     // them (DL-429). `Sm`: a terminal runs anything its user can, so only the
     // orchestrator's unpinned serve sees or ends one.
@@ -1473,6 +1496,8 @@ mod tests {
             "hylla_admin_routes_list",
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
+            "hylla_admin_phone_link_network_check_get",
+            "hylla_admin_phone_link_network_check_set",
             "hylla_terminal_list",
             "hylla_terminal_close",
             "hylla_board_get",
@@ -1639,6 +1664,8 @@ mod tests {
             ("hylla_admin_routes_list", Sm),
             ("hylla_admin_phone_link_get", Sm),
             ("hylla_admin_phone_link_set", Sm),
+            ("hylla_admin_phone_link_network_check_get", Sm),
+            ("hylla_admin_phone_link_network_check_set", Sm),
             ("hylla_terminal_list", Sm),
             ("hylla_terminal_close", Sm),
             ("hylla_card_get", O),

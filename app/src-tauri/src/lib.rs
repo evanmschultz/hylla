@@ -1018,6 +1018,44 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         }
     }
 
+    /// The devices unpaired here, kept in settings.db so a device offline when
+    /// it was unpaired is told so after a relaunch. Read in once, then written
+    /// from the app's book whenever it differs: a pairing, a revoke, an expiry
+    /// and a new desktop key each change it. A record that cannot be read is
+    /// left as it is and read again next time, so nothing on disk is lost.
+    async fn sync_removed(&self, server: &remote::RemoteServer) {
+        let Some(declared) = &self.settings else {
+            return;
+        };
+        let Some(book) = self
+            .app
+            .try_state::<std::sync::Arc<remote::RemovedBook>>()
+            .map(|b| b.inner().clone())
+        else {
+            return;
+        };
+        let stored = match declared.db.removed_devices().await {
+            Ok(row) => row.unwrap_or_default(),
+            Err(e) => {
+                log::error!(
+                    "remote terminal: the unpaired devices could not be read, so one dialling after a relaunch may not be told it was removed: {e}"
+                );
+                return;
+            }
+        };
+        if !book.loaded() {
+            book.load(&stored.removed, &server.enrolled_keys());
+        }
+        let now = hylla_settings::RemovedDevices {
+            removed: book.record(),
+        };
+        if now != stored {
+            if let Err(e) = declared.db.removed_devices_set(&now).await {
+                log::error!("remote terminal: the unpaired devices were not saved: {e}");
+            }
+        }
+    }
+
     /// A state error leaves the server off with its fault shown, so key
     /// rotation stays reachable to repair it. With settings.db behind it
     /// nothing here refuses the launch: a bad or unreadable row leaves the
@@ -1068,6 +1106,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             .map_err(|e| HostError::Link(Box::new(e)))?;
         self.forget_unpaired_push_tokens(server).await;
         self.sync_device_routes(server).await;
+        self.sync_removed(server).await;
         // An Allow, a revoke and an expiry each change which networks are in use.
         self.relisten_locked(slot).await?;
         Ok(Some(Serving { next_expiry }))
@@ -1309,6 +1348,10 @@ async fn watch_expiry<R: tauri::Runtime>(
         tokio::pin!(due);
         let mut settings_tick = every_tick(settings_poll);
         let mut network_tick = every_tick(host.network_check().await);
+        // A device this desktop unpaired by itself is written down at once, so a
+        // relaunch right after still tells it.
+        let unpaired = removed_changed(&host.app);
+        tokio::pin!(unpaired);
         // The row and the networks are each looked at on their own, shorter
         // clock and the full pass runs only when one changed, so a standing
         // fault is not re-logged each tick.
@@ -1316,6 +1359,7 @@ async fn watch_expiry<R: tauri::Runtime>(
             tokio::select! {
                 () = &mut due => break,
                 () = &mut changed => break,
+                () = &mut unpaired => break,
                 () = tick(&mut settings_tick) => {
                     // A listener that died says nothing on its own.
                     let lost = host.server.lock().await.listening() != shown.2;
@@ -1331,6 +1375,15 @@ async fn watch_expiry<R: tauri::Runtime>(
                 }
             }
         }
+    }
+}
+
+/// Resolves when the app's book of unpaired devices changes; never in an app
+/// that keeps none.
+async fn removed_changed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    match app.try_state::<std::sync::Arc<remote::RemovedBook>>() {
+        Some(book) => book.inner().clone().changed().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1817,6 +1870,82 @@ async fn remote_link_routes_save<R: tauri::Runtime>(
     host.save_routes(routes).await
 }
 
+/// How often the desktop looks whether its networks changed, as Settings ›
+/// Pairing shows it.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkCheckView {
+    /// `null` when the row is missing or cannot be read; `problem` says which.
+    every_ms: Option<u64>,
+    /// What a fresh install holds.
+    shipped_ms: u64,
+    /// Why the row cannot be used. The link then sees a network gained or lost
+    /// only at its next expiry recheck.
+    problem: Option<String>,
+}
+
+impl<R: tauri::Runtime> RemoteHost<R> {
+    async fn network_check_view(&self) -> Result<NetworkCheckView, SaveRefused> {
+        let declared = self.declared_db()?;
+        let key = hylla_settings::PHONE_LINK_NETWORK_CHECK_KEY;
+        let (every_ms, problem) = match declared.db.network_check().await {
+            Ok(Some(check)) => (Some(check.every_ms.get()), None),
+            Ok(None) => (
+                None,
+                Some(format!(
+                    "The network check is missing, so a network change is seen late.\nsettings `{key}` has no row. Save a value to add it."
+                )),
+            ),
+            Err(e) => (
+                None,
+                Some(format!(
+                    "The network check can't be read, so a network change is seen late.\n{e}"
+                )),
+            ),
+        };
+        Ok(NetworkCheckView {
+            every_ms,
+            shipped_ms: hylla_settings::shipped_network_check()
+                .map_err(SaveRefused::one)?
+                .every_ms
+                .get(),
+            problem,
+        })
+    }
+
+    /// Writes the row; the watcher looks again at once, on the new clock.
+    async fn save_network_check(&self, every_ms: u64) -> Result<NetworkCheckView, SaveRefused> {
+        let declared = self.declared_db()?;
+        let every_ms = std::num::NonZeroU64::new(every_ms).ok_or_else(|| SaveRefused {
+            errors: vec!["Check every: 0 ms would never look. Use 1 or more.".to_owned()],
+        })?;
+        declared
+            .db
+            .network_check_set(hylla_settings::NetworkCheck { every_ms })
+            .await
+            .map_err(SaveRefused::one)?;
+        self.changed.notify_waiters();
+        self.network_check_view().await
+    }
+}
+
+#[tauri::command]
+async fn remote_link_network_check_show<R: tauri::Runtime>(
+    _app: tauri::AppHandle<R>,
+    host: State<'_, RemoteHost<R>>,
+) -> Result<NetworkCheckView, SaveRefused> {
+    host.network_check_view().await
+}
+
+#[tauri::command]
+async fn remote_link_network_check_save<R: tauri::Runtime>(
+    _app: tauri::AppHandle<R>,
+    host: State<'_, RemoteHost<R>>,
+    every_ms: u64,
+) -> Result<NetworkCheckView, SaveRefused> {
+    host.save_network_check(every_ms).await
+}
+
 /// Why the phone link is not working right now, or `null`. The launch's own
 /// fault is announced before any window listens, so a window reads it here.
 #[tauri::command]
@@ -2281,6 +2410,7 @@ pub fn run() {
         .manage(pty::PtyState::default())
         .manage(phone_link::FanoutBounds::default())
         .manage(phone_link::RouteBook::default())
+        .manage(std::sync::Arc::new(remote::RemovedBook::default()))
         .manage(pair_approval::PairingPanels::default())
         // A window closed, or a page reloaded or navigated away, runs no
         // unmount: it shows no code and no panel either, and the next
@@ -2485,6 +2615,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_link_addresses,
         remote_link_routes_show,
         remote_link_routes_save,
+        remote_link_network_check_show,
+        remote_link_network_check_save,
         remote_link_fault,
         remote_connections,
         terminal_owner,
@@ -3737,6 +3869,7 @@ mod phone_link_host_tests {
     fn routed_app() -> tauri::AppHandle<tauri::test::MockRuntime> {
         tauri::test::mock_builder()
             .manage(phone_link::RouteBook::default())
+            .manage(Arc::new(remote::RemovedBook::default()))
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("the mock app builds")
             .handle()
@@ -4161,6 +4294,67 @@ mod phone_link_host_tests {
         );
     }
 
+    /// The ruling: a device unpaired while it was offline is still told it was
+    /// removed after the desktop relaunches, from the record in settings.db
+    /// with the time of the unpair; pairing it again drops the record.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_unpaired_while_offline_is_told_so_after_a_relaunch_until_it_pairs_again() {
+        let r = routed_host().await;
+        let (id, key) = pair_one(&r).await;
+        let desktop = desktop_key(&r.host.view().await.expect("a view"));
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_secs();
+        r.host.revoke_device(&id).await.expect("unpaired");
+        let hex: String = key.public().iter().map(|b| format!("{b:02x}")).collect();
+        let at =
+            r.db.removed_devices()
+                .await
+                .expect("read")
+                .and_then(|row| row.removed.get(&hex).copied());
+        let Routed {
+            host,
+            db,
+            lan,
+            networks,
+            dir,
+            ..
+        } = r;
+        // The relaunch: a new app, so nothing unpaired is remembered but the record.
+        drop(host);
+        let again = Host::declared_on(db.clone(), utf8(dir.path()), routed_app(), networks);
+        again.start().await.expect("the host starts again");
+        let PairingView::On { link, .. } = again.view().await.expect("a view") else {
+            panic!("off");
+        };
+        again
+            .set_offering(PANEL, true)
+            .await
+            .expect("the code shows");
+        let told = resume_at(lan, &desktop, &key).await.map(drop);
+        let link = hylla_remote_link::link::PairingLink::parse(&link).expect("a v2 link");
+        let repaired = remote::testing::Phone::try_pair(&link, key.clone(), "/ws")
+            .await
+            .map(drop);
+        again.view().await.expect("a view");
+        let kept = db.removed_devices().await.expect("read");
+        again
+            .set_offering(PANEL, false)
+            .await
+            .expect("the code goes");
+
+        assert_eq!(
+            (
+                at.is_some_and(|at| at >= before),
+                told,
+                repaired,
+                kept.map(|row| row.removed),
+            ),
+            (true, Err(removed()), Ok(()), Some(Default::default()))
+        );
+    }
+
     /// The ruling: a minted code pairs only while some window shows it. With a
     /// device keeping the networks open, a scan of the very code the panel holds
     /// is refused uniformly before it is shown and after it goes.
@@ -4261,6 +4455,73 @@ mod phone_link_host_tests {
         assert_eq!(
             (both, dropped, back, unseen),
             ((true, true), true, true, true)
+        );
+    }
+
+    /// The ruling: the network check is changed in Settings › Pairing. A
+    /// missing row is named, never filled in; 0 is refused with nothing
+    /// written; a save reaches the running watcher at once, with no relaunch.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_network_check_is_shown_and_saved_from_settings_and_a_save_is_served_at_once() {
+        use hylla_settings::Route::Lan;
+        let r = routed_host().await;
+        let missing = r.host.network_check_view().await.map_err(|e| e.errors);
+        let zero = r
+            .host
+            .save_network_check(0)
+            .await
+            .map(|v| v.every_ms)
+            .map_err(|e| e.errors);
+        let still_missing = r.db.network_check().await.expect("read");
+        r.host
+            .save_network_check(60_000)
+            .await
+            .map_err(|e| e.errors)
+            .expect("saved");
+        let _device = pair_one(&r).await;
+        let both = bound(&r, (true, true)).await;
+        let watcher = watching(&r.host);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let saved = r
+            .host
+            .save_network_check(100)
+            .await
+            .map(|v| (v.every_ms, v.problem))
+            .map_err(|e| e.errors);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        r.networks
+            .lock()
+            .expect("networks")
+            .retain(|(_, route)| *route != Lan);
+        let dropped = settles_within(r.lan, false, Duration::from_millis(1500)).await;
+        watcher.abort();
+
+        let missing = missing.expect("a view");
+        assert_eq!(
+            (
+                missing.every_ms,
+                missing.shipped_ms,
+                missing.problem.as_deref().map(|p| p.lines().next()),
+                zero,
+                still_missing,
+                both,
+                saved,
+                dropped,
+            ),
+            (
+                None,
+                1000,
+                Some(Some(
+                    "The network check is missing, so a network change is seen late."
+                )),
+                Err(vec![
+                    "Check every: 0 ms would never look. Use 1 or more.".to_owned()
+                ]),
+                None,
+                (true, true),
+                Ok((Some(100), None)),
+                true,
+            )
         );
     }
 

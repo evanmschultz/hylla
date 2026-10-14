@@ -48,12 +48,14 @@ pub enum BoardControlError {
         /// The same cards, by id, in `cards`' order.
         ids: Vec<NodeId>,
     },
-    /// An agent's column change named no answer of the person's that says
-    /// yes to exactly this change (DL-574 item 6). Nothing was changed.
+    /// An agent's change named no answer of the person's that says yes to
+    /// exactly this change (DL-574 item 6, DL-631 item 2). Nothing was changed.
     #[error(
-        "the column change was not made: {missing}. Ask the person with hylla_question_ask, naming the change ({wanted}), and pass the id of their answer as approved_by"
+        "the {change} was not made: {missing}. Ask the person with hylla_question_ask, naming the change ({wanted}), and pass the id of their answer as approved_by"
     )]
     NotApproved {
+        /// What was asked for: a column change, a setting change.
+        change: &'static str,
         /// The id given as the approval.
         approved_by: NodeId,
         /// What the approval lacks, in words.
@@ -63,9 +65,11 @@ pub enum BoardControlError {
     },
     /// The answer named already approved a change; one answer approves one.
     #[error(
-        "the answer {answer} already approved a column change ({used_by}); ask the person again for this one. Nothing was changed"
+        "the answer {answer} already approved a change ({used_by}); ask the person again for this {change}. Nothing was changed"
     )]
     ApprovalUsed {
+        /// What was asked for: a column change, a setting change.
+        change: &'static str,
         /// The answer named.
         answer: NodeId,
         /// The thread line recording the change it approved.
@@ -763,7 +767,69 @@ impl<'a> Board<'a> {
     ) -> Result<Vec<BoardColumnDecl>, BoardControlError> {
         let columns = board_columns(self.settings).await?;
         let wanted = change.wanted(&columns);
+        self.claim_approval(
+            Claim {
+                change: "column change",
+                kind: COLUMN_APPROVAL,
+                done: "Changed the board's columns",
+            },
+            &wanted,
+            approved_by,
+            by,
+        )
+        .await?;
+        self.change_column(change, by).await
+    }
+
+    /// Claims the person's yes for one setting change through MCP (DL-631
+    /// item 2): `approved_by` names their answer to a question whose text says
+    /// "set", then names the setting by its `key`, then each of `values` in
+    /// order. One answer approves one change, a setting or a column, and using
+    /// it is a line in that question's card's thread, written before the
+    /// caller writes, so a second use is refused even mid-way. The caller
+    /// writes the setting only once this returns.
+    ///
+    /// # Errors
+    /// [`BoardControlError::NotApproved`] naming what the approval lacks,
+    /// [`BoardControlError::ApprovalUsed`], or a work-graph failure.
+    pub async fn approve_setting_change(
+        &self,
+        key: &str,
+        values: &[String],
+        approved_by: &NodeId,
+        by: &Author,
+    ) -> Result<(), BoardControlError> {
+        let wanted = Wanted {
+            kind: "set",
+            phrases: std::iter::once(vec![key.to_owned()])
+                .chain(values.iter().map(|v| vec![v.clone()]))
+                .collect(),
+        };
+        self.claim_approval(
+            Claim {
+                change: "setting change",
+                kind: SETTING_APPROVAL,
+                done: "Changed a setting",
+            },
+            &wanted,
+            approved_by,
+            by,
+        )
+        .await
+    }
+
+    /// Checks that `approved_by` is the person's yes to a question naming
+    /// `wanted`, and spends it: a line in the question's card's thread, keyed
+    /// by the answer, which a second claim of any kind finds and refuses.
+    async fn claim_approval(
+        &self,
+        claim: Claim,
+        wanted: &Wanted,
+        approved_by: &NodeId,
+        by: &Author,
+    ) -> Result<(), BoardControlError> {
         let refuse = |missing: String| BoardControlError::NotApproved {
+            change: claim.change,
             approved_by: approved_by.clone(),
             missing,
             wanted: wanted.describe(),
@@ -821,17 +887,25 @@ impl<'a> Board<'a> {
                 id: question.id.clone(),
                 reason: "a question hangs on no card".to_owned(),
             })?;
-        let key = format!("column-approval:{}", self.work.key_of(&answer.id).await?);
-        let used_by = self.work.id_for(WorkNodeKind::Comment, &key)?;
-        let used = BoardControlError::ApprovalUsed {
-            answer: answer.id.clone(),
-            used_by: used_by.clone(),
-        };
-        match self.work.node(&used_by).await {
-            Ok(_) => return Err(used),
-            Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {}
-            Err(e) => return Err(e.into()),
+        let answer_key = self.work.key_of(&answer.id).await?;
+        let key = format!("{}:{answer_key}", claim.kind);
+        for kind in [COLUMN_APPROVAL, SETTING_APPROVAL] {
+            let used_by = self
+                .work
+                .id_for(WorkNodeKind::Comment, &format!("{kind}:{answer_key}"))?;
+            match self.work.node(&used_by).await {
+                Ok(_) => {
+                    return Err(BoardControlError::ApprovalUsed {
+                        change: claim.change,
+                        answer: answer.id.clone(),
+                        used_by,
+                    });
+                }
+                Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {}
+                Err(e) => return Err(e.into()),
+            }
         }
+        let used_by = self.work.id_for(WorkNodeKind::Comment, &key)?;
         let claimed = self
             .work
             .create_entry(
@@ -840,7 +914,8 @@ impl<'a> Board<'a> {
                     key,
                     author: by.clone(),
                     body: format!(
-                        "Changed the board's columns, as the person approved in {}: {}.",
+                        "{}, as the person approved in {}: {}.",
+                        claim.done,
                         answer.id.as_str(),
                         wanted.describe()
                     ),
@@ -854,12 +929,30 @@ impl<'a> Board<'a> {
             )
             .await;
         match claimed {
-            Ok(_) => {}
-            Err(WorkError::AlreadyExists { .. }) => return Err(used),
-            Err(e) => return Err(e.into()),
+            Ok(_) => Ok(()),
+            Err(WorkError::AlreadyExists { .. }) => Err(BoardControlError::ApprovalUsed {
+                change: claim.change,
+                answer: answer.id.clone(),
+                used_by,
+            }),
+            Err(e) => Err(e.into()),
         }
-        self.change_column(change, by).await
     }
+}
+
+/// The key prefix of the thread line a spent column approval leaves.
+const COLUMN_APPROVAL: &str = "column-approval";
+/// The key prefix of the thread line a spent setting approval leaves.
+const SETTING_APPROVAL: &str = "setting-approval";
+
+/// One kind of approved change, as its refusal and its thread line say it.
+struct Claim {
+    /// What was asked for, in the refusal's words.
+    change: &'static str,
+    /// The key prefix of the thread line that spends the answer.
+    kind: &'static str,
+    /// The thread line's first words.
+    done: &'static str,
 }
 
 /// One change to the board's columns.

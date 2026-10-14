@@ -15,6 +15,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { type JSX, useEffect, useRef, useState } from "react";
 import {
+  type NetworkCheckClient,
+  NetworkCheckSetting,
+  tauriNetworkCheckClient,
+} from "./NetworkCheck";
+import {
   type PhoneLinkSettingsClient,
   PhoneLinkSettingsForm,
   ProblemDetails,
@@ -368,11 +373,13 @@ export function PairingPanel({
   client = tauriPairingClient,
   settingsClient = tauriPhoneLinkSettingsClient,
   routesClient = tauriRoutesClient,
+  networkCheckClient = tauriNetworkCheckClient,
   copy = copyToClipboard,
 }: {
   client?: PairingClient;
   settingsClient?: PhoneLinkSettingsClient;
   routesClient?: RoutesClient;
+  networkCheckClient?: NetworkCheckClient;
   copy?: CopyText;
 }): JSX.Element {
   const [state, setState] = useState<State>({ kind: "loading" });
@@ -620,6 +627,7 @@ export function PairingPanel({
 
   const more = (
     <div className="flex flex-col gap-4">
+      <NetworkCheckSetting client={networkCheckClient} />
       {on !== null && (
         <div className="flex flex-col gap-1 text-body">
           <span>This computer's fingerprint</span>

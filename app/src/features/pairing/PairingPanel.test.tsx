@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Answer,
   clearDesktop,
+  NETWORK_CHECK_SHIPPED,
   NEVER,
   type PairingDesktop,
   pairingDesktop,
@@ -125,6 +126,7 @@ const QUIET_SETTINGS: Record<string, Answer> = {
   remote_link_settings_save: NEVER,
   remote_link_addresses: NEVER,
   remote_link_routes_show: () => ROUTES_SHIPPED,
+  remote_link_network_check_show: () => NETWORK_CHECK_SHIPPED,
 };
 
 /**

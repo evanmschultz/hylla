@@ -158,6 +158,16 @@ const PAIRING_BUSY: PairingOn = {
   ],
 };
 
+const NETWORK_CHECK_SHIPPED = { everyMs: 1000, shippedMs: 1000, problem: null };
+
+/** The network check row missing, as Settings › Pairing names it. */
+const NETWORK_CHECK_MISSING = {
+  everyMs: null,
+  shippedMs: 1000,
+  problem:
+    "The network check is missing, so a network change is seen late.\nsettings `phone_link_network_check` has no row. Save a value to add it.",
+};
+
 /**
  * Native answers every settings tab may ask for on mount, each as its command
  * in `src-tauri/src/lib.rs` would give it for the same desktop: the waiting
@@ -188,6 +198,8 @@ function nativeAnswers(
       shipped: { next: ["lan", "tailscale"], devices: {} },
       onThisComputer: ["lan", "tailscale"],
     },
+    // `NetworkCheckView` in `src-tauri/src/lib.rs`: the shipped row.
+    remote_link_network_check_show: NETWORK_CHECK_SHIPPED,
     remote_pairing_show: pairing ?? { __reject: link.problem },
     remote_pairing_panel: null,
     remote_pairing_offering: null,
@@ -361,11 +373,19 @@ test.describe("settings and pairing accessibility floor", () => {
           pairing: null,
           hasError: true,
         },
+        {
+          name: "network-check-missing",
+          link: LINK_ON,
+          pairing: PAIRING_ON,
+          hasError: true,
+          over: { remote_link_network_check_show: NETWORK_CHECK_MISSING },
+        },
       ] satisfies {
         name: string;
         link: PhoneLinkView;
         pairing: Pairing;
         hasError: boolean;
+        over?: Record<string, unknown>;
       }[]) {
         test(`pairing ${state.name}: zero WCAG A/AA and target-size violations`, async ({
           page,
@@ -376,6 +396,7 @@ test.describe("settings and pairing accessibility floor", () => {
             "Pairing",
             state.link,
             state.pairing,
+            "over" in state ? state.over : {},
           );
           const more = page.getByTestId("pairing-more");
           await pressOn(page, more.getByText("More settings", { exact: true }));
@@ -385,6 +406,11 @@ test.describe("settings and pairing accessibility floor", () => {
           if (state.name === "asking") {
             await expect(page.getByTestId("pairing-request")).toBeVisible();
             await expect(page.getByTestId("pairing-device")).toBeVisible();
+          }
+          if (state.name === "network-check-missing") {
+            await expect(
+              page.getByTestId("network-check-problem"),
+            ).toBeVisible();
           }
           // An error surface exactly where this state is meant to draw one.
           await expect(page.locator(ERRORS).first()).toBeAttached({

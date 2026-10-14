@@ -33,6 +33,7 @@ use super::auth::{OriginAllowList, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON
 use super::link::{self, Incoming, SealedSocket};
 use super::link_store::{LinkStore, LinkStoreError, Offer};
 use super::pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
+use super::removed::RemovedBook;
 use super::share::{positive, SessionLimits};
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
@@ -362,6 +363,7 @@ impl RemoteServer {
     pub fn rotate(&self) -> Result<(), LinkStoreError> {
         let mut store = self.shared.store();
         store.rotate()?;
+        self.shared.removed.clear();
         self.shared.forget_unenrolled(&store);
         // Bumped under the store lock, which every admission checks and
         // subscribes under, so none can slip between the two.
@@ -392,6 +394,16 @@ impl RemoteServer {
         self.shared.revoke(device_id)
     }
 
+    /// The public key of every phone enrolled right now.
+    pub fn enrolled_keys(&self) -> Vec<[u8; KEY_LEN]> {
+        self.shared
+            .store()
+            .devices()
+            .iter()
+            .map(|d| d.public)
+            .collect()
+    }
+
     /// The id of every phone enrolled right now.
     pub fn enrolled_device_ids(&self) -> Vec<String> {
         self.shared
@@ -413,7 +425,7 @@ impl RemoteServer {
                 .iter()
                 .filter(|p| !store.devices().iter().any(|d| d.public == **p))
             {
-                super::removed::note(*public);
+                self.shared.removed.note(*public);
             }
             self.shared.forget_unenrolled(&store);
             self.shared.epoch.send_modify(|n| *n += 1);
@@ -504,6 +516,8 @@ pub(super) struct Shared {
     /// Whether a device may use the network a connection arrived on; `None`
     /// where nothing declares which networks a device chose.
     routes: Option<RouteGate>,
+    /// The devices unpaired here, kept across server restarts by the app.
+    removed: Arc<RemovedBook>,
 }
 
 /// Answers whether the device named (`None`: a phone pairing now) may use the
@@ -542,6 +556,14 @@ pub(super) struct Framing {
     pub(super) keystrokes: KeystrokePolicy,
 }
 
+/// What the app keeps about its devices that a server consults and outlives:
+/// which networks each chose, and which were unpaired.
+pub(super) struct Books {
+    /// `None` where nothing declares which networks a device chose.
+    pub(super) routes: Option<RouteGate>,
+    pub(super) removed: Arc<RemovedBook>,
+}
+
 impl Shared {
     pub(super) fn new(
         link: LinkStore,
@@ -550,15 +572,17 @@ impl Shared {
         admission: Admission,
         framing: Framing,
         rpc: Arc<rpc::Dispatcher>,
-        routes: Option<RouteGate>,
+        books: Books,
     ) -> Arc<Self> {
         let Framing {
             max_frame,
             buckets,
             keystrokes,
         } = framing;
+        let Books { routes, removed } = books;
         Arc::new(Self {
             routes,
+            removed,
             link: Mutex::new(link),
             epoch: watch::Sender::new(0),
             stopped: AtomicBool::new(false),
@@ -613,7 +637,7 @@ impl Shared {
                 .map(|d| d.public);
             store.revoke(device_id)?;
             if let Some(public) = public {
-                super::removed::note(public);
+                self.removed.note(public);
             }
             self.forget_unenrolled(&store);
         }
@@ -772,7 +796,7 @@ impl Shared {
     /// up: the phone proving it may be told it was removed.
     fn removed_here(&self, public: &[u8; KEY_LEN]) -> bool {
         !self.stopped.load(Ordering::SeqCst)
-            && super::removed::was(public)
+            && self.removed.was(public)
             && !self.store().devices().iter().any(|d| d.public == *public)
     }
 
@@ -848,7 +872,7 @@ impl Shared {
         let epoch = self.admit_epoch(&store)?;
         match store.consume_offer_and_enroll(&PairingSecret::from_bytes(*psk), public, label, now) {
             Ok(_) => {
-                super::removed::forget(public);
+                self.removed.forget(public);
                 // The code is spent: every other phone waiting on it is ended.
                 self.epoch.send_modify(|n| *n += 1);
                 Some(epoch)
@@ -1130,6 +1154,7 @@ struct Declaration {
     framing: Framing,
     rpc: Arc<rpc::Dispatcher>,
     routes: RouteGate,
+    removed: Arc<RemovedBook>,
 }
 
 impl Declaration {
@@ -1178,6 +1203,7 @@ impl Declaration {
             },
             rpc,
             routes: route_gate(app),
+            removed: super::removed::of(app),
         }))
     }
 
@@ -1203,7 +1229,10 @@ impl Declaration {
             self.admission,
             self.framing,
             self.rpc,
-            Some(self.routes),
+            Books {
+                routes: Some(self.routes),
+                removed: self.removed,
+            },
         );
         RemoteServer {
             addr,
@@ -1652,8 +1681,9 @@ struct Handshaken {
 /// Message 1, the enrollment or offer check, message 2, then CONFIRM. Nothing
 /// is admitted, and no offer consumed, until CONFIRM opens.
 ///
-/// A device on a network it did not choose is refused once it is named, before
-/// any reply, exactly where an unpaired key is: the phone learns nothing new.
+/// A RESUME naming an unknown key, a removed one, or a device on a network it
+/// did not choose is answered like any other until CONFIRM, then refused with
+/// the uniform close: a phone learns nothing it has not proved.
 async fn handshake(
     socket: &mut WebSocket,
     shared: &Shared,
@@ -1674,10 +1704,13 @@ async fn handshake(
         .map_err(|e| log::debug!("remote terminal: a hello was refused: {e}"))
         .ok()?;
     let claimed = *responder.initiator_static();
-    // A RESUME naming a key unpaired here is let finish its proof, so the phone
-    // holding that key, and nothing else, can be told it was removed. Any other
-    // unknown key is refused before any reply, as before.
+    // A hello alone proves nothing: a recording replays it. So every RESUME is
+    // answered the same way up to CONFIRM, whatever it names, and only the
+    // phone that then proves the key learns anything: that it was removed.
+    // Refusing an unknown or off-network key before the reply, and replying to a
+    // removed one, would tell a replayer which keys this desktop once knew.
     let mut removed = false;
+    let mut refused = false;
     let resumed = match responder.mode() {
         Mode::Resume => match shared.resume(&claimed, now) {
             Some(resumed) => Some(resumed),
@@ -1685,7 +1718,10 @@ async fn handshake(
                 removed = true;
                 None
             }
-            None => return None,
+            None => {
+                refused = true;
+                None
+            }
         },
         Mode::Pair => None,
     };
@@ -1694,15 +1730,17 @@ async fn handshake(
         None => None,
     };
     // A removed phone has no networks of its own, and is told only what its proof earns.
-    if !removed {
+    if !removed && !refused {
         if let Err(why) = shared.on_route(arrived, device.as_deref()) {
             log::warn!("remote: {path} admission refused: {why}");
-            return None;
+            // A pairing hello already proved the shown code, so it may be refused here.
+            resumed.as_ref()?;
+            refused = true;
         }
     }
     let parked = resumed.as_ref().is_some_and(|r| r.parked);
-    let resumed = resumed.map(|r| r.epoch);
-    // Only a RESUME reaching here named a phone that is enrolled now.
+    let resumed = resumed.map(|r| r.epoch).filter(|_| !refused);
+    // Only a RESUME reaching here named a phone that is enrolled now, on its own network.
     let enrolled = resumed.is_some();
     let (awaiting, reply) = responder.respond().ok()?;
     socket.send(Message::Binary(reply.into())).await.ok()?;
@@ -1716,6 +1754,9 @@ async fn handshake(
             return None;
         }
     };
+    if refused {
+        return None;
+    }
     if let Some(epoch) = resumed {
         shared.authenticated(&claimed);
         if parked {
@@ -2357,6 +2398,63 @@ mod tests {
                 Err((CLOSE_REMOVED.0, CLOSE_REMOVED.1.to_owned())),
                 Ok(()),
             )
+        );
+    }
+
+    /// "Removed" is told only to the phone that proves the removed key. A hello
+    /// alone, which a recording replays, and a hello with a CONFIRM that does not
+    /// open are each answered exactly as a key never paired here is, so nothing
+    /// before the proof says the key was ever known.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_key_is_told_so_only_after_its_proof_and_otherwise_looks_unknown() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let phone = testing::Phone::pair(&server, WS_PATH).await;
+        let (desktop, removed) = (phone.desktop(), phone.key.clone());
+        phone.close().await;
+        let id = server
+            .enrolled_device_ids()
+            .pop()
+            .expect("the phone is enrolled");
+        server.revoke(&id).expect("the revoke lands");
+        let stranger = StaticKeypair::generate().expect("a key");
+
+        let hello = |k: StaticKeypair| async move {
+            testing::resume_hello(addr, WS_PATH, &k, &desktop).await
+        };
+        let forged = |k: StaticKeypair| async move {
+            testing::resume_then_bad_confirm(addr, WS_PATH, &k, &desktop).await
+        };
+        let proven = |k: StaticKeypair| async move {
+            testing::Phone::try_resume(addr, &desktop, k, WS_PATH)
+                .await
+                .map(drop)
+        };
+        let unproven = (
+            (hello(removed.clone()).await, hello(stranger.clone()).await),
+            (
+                forged(removed.clone()).await,
+                forged(stranger.clone()).await,
+            ),
+        );
+        let told = (proven(removed).await, proven(stranger).await);
+
+        let refused = (CLOSE_REJECTED, REJECTED_REASON.to_owned());
+        assert_eq!(
+            (unproven.0 .0 == unproven.0 .1, unproven.1, told),
+            (
+                true,
+                (refused.clone(), refused.clone()),
+                (
+                    Err((CLOSE_REMOVED.0, CLOSE_REMOVED.1.to_owned())),
+                    Err(refused),
+                ),
+            ),
+            "hellos answered {:?}",
+            unproven.0
         );
     }
 

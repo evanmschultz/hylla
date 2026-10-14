@@ -84,6 +84,17 @@ impl SettingsDb {
             .map(|entry| parse(entry.value))
             .transpose()
     }
+
+    /// Replaces the row. The type holds no 0, so every value it carries is one
+    /// [`Self::network_check`] reads back.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn network_check_set(&self, check: NetworkCheck) -> Result<(), SettingsError> {
+        self.setting_set(PHONE_LINK_NETWORK_CHECK_KEY, &serde_json::to_value(check)?)
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -100,10 +111,9 @@ mod tests {
             .await
             .expect("read")
             .map(NetworkCheck::every);
-        db.setting_set(
-            PHONE_LINK_NETWORK_CHECK_KEY,
-            &serde_json::json!({"every_ms": 250}),
-        )
+        db.network_check_set(NetworkCheck {
+            every_ms: std::num::NonZeroU64::new(250).expect("not 0"),
+        })
         .await
         .expect("edit");
         let reseeded = db.seed_default_network_check().await.expect("reseed");

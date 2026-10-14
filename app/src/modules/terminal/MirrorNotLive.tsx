@@ -3,8 +3,10 @@ import type { RemoteConnection } from "@/lib/remote/connection";
 import {
   type LinkStatus,
   linkBandShown,
+  linkRemoved,
   linkStatus,
   onLinkBand,
+  onLinkRemoved,
   onLinkStatus,
   requestRedial,
 } from "@/lib/remote/linkStatus";
@@ -130,6 +132,29 @@ export function MirrorNotLive({
   // While the phone's band says the link stopped, it carries the one way
   // back; a second button here would be the same act under another name.
   const band = React.useSyncExternalStore(onLinkBand, linkBandShown);
+  const removed = React.useSyncExternalStore(onLinkRemoved, linkRemoved);
+  if (removed) {
+    // No dial brings it back, so nothing here says it will or offers one.
+    // Pair again is the band's, the one way back.
+    return (
+      <TerminalCover
+        testId="mirror-not-live"
+        layer="z-20"
+        wash="bg-background/60"
+        attrs={{ "data-removed": "true" }}
+      >
+        <span className="text-body font-bold text-foreground">
+          This computer removed this device.
+        </span>
+        <span className="text-small text-muted-foreground">
+          This is the last screen from {computer ?? "the computer"}.
+        </span>
+        <span className="text-small text-muted-foreground">
+          Pair again to use it.
+        </span>
+      </TerminalCover>
+    );
+  }
   return (
     // What is typed goes to the terminal beneath, held or refused by it.
     <TerminalCover

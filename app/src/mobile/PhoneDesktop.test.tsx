@@ -14,6 +14,10 @@ import {
   sayLinkNotice,
 } from "@/lib/remote/linkStatus";
 import { PhoneLinkSection } from "@/lib/remote/PhoneLinkSection";
+import {
+  LinkLiveCover,
+  NOT_LIVE_AFTER_MS,
+} from "@/modules/terminal/MirrorNotLive";
 import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -583,6 +587,50 @@ describe("the phone reconnects by itself", () => {
     expect(touchSized(again as HTMLElement)).toBe(true);
     fireEvent.click(again as HTMLElement);
     expect(forget).toHaveBeenCalledTimes(1);
+  });
+
+  // The ruling: once removed, nothing on the screen promises the link comes
+  // back. A terminal's cover says the device was removed, holds no Reconnect,
+  // and leaves the way back to the band's Pair again.
+  it("removed, a terminal's cover says so and promises nothing comes back", async () => {
+    const Terminal = () => (
+      <div data-testid="desktop-app">
+        <PhoneLinkSection />
+        <LinkLiveCover>
+          <span>terminal</span>
+        </LinkLiveCover>
+      </div>
+    );
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={() => {}}
+        loadApp={async () => Terminal}
+      />,
+    );
+    await live();
+    desktop.link.refusing = REMOVED;
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.REMOVED,
+        reason: "device_removed",
+      }),
+    );
+
+    const cover = await screen.findByTestId(
+      "mirror-not-live",
+      {},
+      { timeout: NOT_LIVE_AFTER_MS * 4 },
+    );
+    const said = cover.textContent ?? "";
+    expect({
+      removed: said.includes("This computer removed this device."),
+      promise: /once it is back|until it is back|reconnect/i.test(said),
+      buttons: within(cover).queryAllByRole("button").length,
+      pairAgain: button(/^pair again$/i) !== null,
+    }).toEqual({ removed: true, promise: false, buttons: 0, pairAgain: true });
   });
 
   // A paused computer answers each dial with "paused" (after holding it, on

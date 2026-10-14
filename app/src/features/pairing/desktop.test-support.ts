@@ -6,6 +6,7 @@ import type {
   PhoneLinkSettings,
   PhoneLinkSettingsView,
 } from "./PhoneLinkSettings";
+import type { NetworkCheckView } from "./NetworkCheck";
 import type { PhoneLinkRoutes, RoutesView } from "./RouteChoice";
 
 /** One desktop command's answer: what the Rust side returns, or throws. */
@@ -134,8 +135,16 @@ export const NEVER_PAIRED: Record<string, Answer> = {
   remote_link_settings_show: () => LINK_OFF,
   remote_link_addresses: () => [],
   remote_link_routes_show: () => ROUTES_SHIPPED,
+  remote_link_network_check_show: () => NETWORK_CHECK_SHIPPED,
   remote_pair_requests: () => [],
   remote_link_fault: () => null,
+};
+
+/** The shipped network check row (`seed/phone_link_network_check.json`). */
+export const NETWORK_CHECK_SHIPPED: NetworkCheckView = {
+  everyMs: 1000,
+  shippedMs: 1000,
+  problem: null,
 };
 
 /** The shipped routes row (`seed/phone_link_routes.json`), on a computer on both networks. */

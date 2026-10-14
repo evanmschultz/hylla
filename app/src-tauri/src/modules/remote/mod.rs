@@ -25,6 +25,7 @@ pub(crate) use auth::AUTH_TIMEOUT;
 pub use link_store::{Device, LinkStore, LinkStoreError, LinkTtls, Offer, DEVICE_TTL_KEY};
 pub use pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
 pub use presence::{live as live_connections, on_change as on_connections_change, LiveConnection};
+pub use removed::RemovedBook;
 pub use requests::{
     decide as decide_pair_request, on_change as on_pair_requests_change, waiting as pair_requests,
     Decided as PairDecided, NotWaiting, PairRequest,

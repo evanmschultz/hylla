@@ -58,6 +58,7 @@ export function PairScreen({
   const [label, setLabel] = React.useState(thisDevice);
   const [waiting, setWaiting] = React.useState(false);
   const [scanProblem, setScanProblem] = React.useState<ScanProblem>(null);
+  const [moreOpen, setMoreOpen] = React.useState(false);
   const trimmed = code.trim();
   const name = label.trim() || thisDevice();
 
@@ -94,6 +95,10 @@ export function PairScreen({
     e.preventDefault();
     if (!trimmed || waiting) return;
     await pair(trimmed);
+    // The link is spent whichever way it went. Left in the dotted field, the
+    // next link, inserted by a keyboard rather than pasted, would run on after
+    // it into one no computer made.
+    setCode("");
   }
 
   // The live region wraps the heading rather than replacing its role: a heading
@@ -168,7 +173,14 @@ export function PairScreen({
         </Alert>
       ) : null}
 
-      <Fold title="More" className="text-body" testId="pair-more">
+      {/* Kept open across a try, so a refused link is replaced where it was typed. */}
+      <Fold
+        title="More"
+        className="text-body"
+        testId="pair-more"
+        folded={!moreOpen}
+        onFoldedChange={(folded) => setMoreOpen(!folded)}
+      >
         <div className="flex flex-col gap-5 pt-2">
           {/* Prefilled, so it is a thing to change rather than a thing to do. */}
           <div className="flex flex-col gap-2">
