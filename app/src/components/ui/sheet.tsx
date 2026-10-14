@@ -66,6 +66,20 @@ function pressedOn(sheet: HTMLElement | null, event: PointerDownOutside) {
   return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 }
 
+/**
+ * Swallows a press or a click that lands in a sheet already closing. Radix
+ * keeps the sheet drawn through its exit animation, and marks it closed; a
+ * control on it is going away, so nothing on it may act. Stopped on the way
+ * down, so no control inside hears it, whatever event it acts on. Not CSS
+ * `pointer-events`: a control may turn its own back on (`FoldBar` does), and
+ * a click from a keyboard or a screen reader ignores it.
+ */
+function refuseWhileClosing(event: React.SyntheticEvent<HTMLElement>) {
+  if (event.currentTarget.dataset.state !== "closed") return;
+  event.stopPropagation();
+  event.preventDefault();
+}
+
 function SheetContent({
   className,
   children,
@@ -74,6 +88,9 @@ function SheetContent({
   overlayClassName,
   ref,
   onPointerDownOutside,
+  onPointerDownCapture,
+  onPointerUpCapture,
+  onClickCapture,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left";
@@ -110,6 +127,20 @@ function SheetContent({
         )}
         {...props}
         ref={setSheet}
+        // A keyboard's Enter or Space, and a screen reader's activation, come
+        // as a click; a finger's tap may come as the press and lift alone.
+        onPointerDownCapture={(e) => {
+          refuseWhileClosing(e);
+          if (!e.isPropagationStopped()) onPointerDownCapture?.(e);
+        }}
+        onPointerUpCapture={(e) => {
+          refuseWhileClosing(e);
+          if (!e.isPropagationStopped()) onPointerUpCapture?.(e);
+        }}
+        onClickCapture={(e) => {
+          refuseWhileClosing(e);
+          if (!e.isPropagationStopped()) onClickCapture?.(e);
+        }}
         onPointerDownOutside={(event) => {
           onPointerDownOutside?.(event);
           if (pressedOn(sheet.current, event)) event.preventDefault();

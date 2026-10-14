@@ -34,13 +34,14 @@ export const NO_MODS: ChordMods = {
 
 /**
  * A named key (`esc`, `tab`, `enter`, `backspace`, `space`, `up`, `down`,
- * `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `delete`, `f1` to
+ * `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `insert`, `delete`, `f1` to
  * `f12`), or the one character a key types.
  */
 export type ChordKey = string;
 
 /** Keys xterm sends as `CSI <n> ~`, or `CSI <n> ; <mod> ~` with a modifier. */
 const TILDE_CODE: Record<string, number> = {
+  insert: 2,
   pageup: 5,
   pagedown: 6,
   delete: 3,
@@ -84,6 +85,7 @@ export type ChordAction =
  */
 const MAC_KEEPS = "The Mac keeps this shortcut.";
 const SCROLLS_ONLY = "Shift with this key only scrolls the desktop.";
+const INSERT_KEPT = "The desktop keeps this for copy and paste.";
 
 const ARROW_KEY = {
   up: "ArrowUp",
@@ -170,6 +172,12 @@ export function chordAction(
     if (mods.shift) return { kind: "none", why: SCROLLS_ONLY };
     const code = TILDE_CODE[key];
     return bytes(mods.ctrl ? `\x1b[${code};${mod}~` : `\x1b[${code}~`);
+  }
+  if (key === "insert") {
+    // xterm leaves Control and Shift with Insert to the desktop, where they
+    // copy and paste, and sends Insert alike with Option or without.
+    if (mods.ctrl || mods.shift) return { kind: "none", why: INSERT_KEPT };
+    return bytes(`\x1b[${TILDE_CODE.insert}~`);
   }
   const ss3 = SS3_FINAL[key];
   if (ss3) return bytes(mod > 1 ? `\x1b[1;${mod}${ss3}` : `\x1bO${ss3}`);
@@ -301,8 +309,8 @@ const TYPED_KEY: Record<string, ChordKey> = {
 /**
  * Typed input (the soft keyboard's letters reach xterm, not the bar), so an
  * armed bar modifier must shape it here or Ctrl-then-c would send a plain c.
- * The sheet has no Return, Delete or space bar, so Shift+Return and the like
- * are made here: the modifier held on the sheet, the key from the keyboard.
+ * A modifier held on the sheet and Return, Delete or space typed on the
+ * keyboard must send what the sheet's own key sends with it.
  */
 export function applyTypedModifiers(data: string): string {
   if (mods.ctrl === "off" && mods.alt === "off" && mods.shift === "off") {

@@ -3,6 +3,7 @@ import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Textarea } from "@/components/ui/textarea";
 import { AddFiles, NotInserted } from "@/features/attachments/AddFiles";
 import { createHyllaClient, type SavedAttachment } from "@/lib/hylla";
+import { labelInName } from "@/lib/labelInName";
 import { appliedZoom } from "@/lib/useZoom";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { useKeyboardKeys, useStandingKeys } from "@/mobile/KeyboardKeysBar";
@@ -474,7 +475,12 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={
-          armed.words ? `Keys. ${armed.words} held for the next key.` : "Keys"
+          armed.words
+            ? labelInName(
+                armed.marks,
+                `Keys. ${armed.words} held for the next key.`,
+              )
+            : "Keys"
         }
         onMouseDown={keepFocus}
         // It announces itself as expandable, so a second press collapses.

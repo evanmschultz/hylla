@@ -12,7 +12,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { resetModifiers } from "../lib/keyBar";
 import { getLiveSlotForLeaf, getSlotForLeaf } from "../lib/rendererPool";
 
@@ -97,6 +105,21 @@ afterEach(async () => {
   for (const host of hosts.splice(0)) host.remove();
 });
 
+// The session module, xterm under it and the bar take seconds to import cold
+// on a busy machine: paid once here, never inside a case's own timeout, so a
+// case run alone by a filter is timed as one run with the file is.
+// The import listens for desktop events, so IPC is answered while it runs,
+// as each case's own `mockIPC` answers it.
+beforeAll(async () => {
+  mockIPC(() => null);
+  try {
+    await import("../lib/useTerminalSession");
+    await import("./TerminalKeyBar");
+  } finally {
+    clearMocks();
+  }
+}, 60_000);
+
 let nextLeaf = 5000;
 
 /** A container in the document, as a terminal pane is. */
@@ -108,8 +131,10 @@ function paneContainer(): { current: HTMLDivElement } {
 }
 
 /** A live local session, its pty attached, so writes reach `pty_write`. */
-async function liveLeaf(): Promise<number> {
+async function liveLeaf(signal?: AbortSignal): Promise<number> {
   const mod = await import("../lib/useTerminalSession");
+  // A timed-out case's late body starts no session in the next case's time.
+  signal?.throwIfAborted();
   const leafId = nextLeaf++;
   const container = paneContainer();
   renderHook(() =>
@@ -169,8 +194,14 @@ function tabsFor(leafId: number): Tab[] {
   ] as unknown as Tab[];
 }
 
-async function barFor(leafId: number) {
+/**
+ * The key bar for `leafId`. Given the case's `signal`, a case already timed
+ * out renders nothing: its body runs on after the timeout, and a bar it
+ * rendered then would sit beside the next case's own.
+ */
+async function barFor(leafId: number, signal?: AbortSignal) {
   const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
+  signal?.throwIfAborted();
   return render(
     <ActiveTerminalKeyBar tabs={tabsFor(leafId)} activeId={1} compact />,
   );
@@ -799,7 +830,9 @@ describe("long-press on the terminal", () => {
   });
 });
 
-describe("TerminalKeyBar", () => {
+// Each case starts a live session and walks the sheet; at a load of 37 on
+// this host a walk of every group took past the default 5 s.
+describe("TerminalKeyBar", { timeout: 60_000 }, () => {
   const openKeys = () =>
     fireEvent.click(screen.getByRole("button", { name: "Keys" }));
   const sheet = () => screen.getByRole("dialog", { name: "Keys" });
@@ -811,7 +844,7 @@ describe("TerminalKeyBar", () => {
     if (toggle.getAttribute("aria-expanded") !== "true")
       fireEvent.click(toggle);
   };
-  const GROUPS = ["Key", "Move", "Function", "More"];
+  const GROUPS = ["Key", "Characters", "Move", "Function", "More"];
 
   it("shown for an active terminal tab in compact only", async () => {
     const leafId = await liveLeaf();
@@ -875,6 +908,7 @@ describe("TerminalKeyBar", () => {
     openKeys();
     const ctrl = inSheet("Control");
     fireEvent.click(ctrl);
+    showGroup("Characters");
     fireEvent.click(inSheet("C"));
     expect(ctrl.getAttribute("aria-pressed")).toBe("true");
     expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
@@ -913,6 +947,7 @@ describe("TerminalKeyBar", () => {
       within(sheet())
         .getAllByRole("button")
         .map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    showGroup("Characters");
     const before = names();
     fireEvent.click(inSheet("Control"));
     fireEvent.click(inSheet("C"));
@@ -979,6 +1014,7 @@ describe("TerminalKeyBar", () => {
 
     expect(tapNoClick(inSheet("Control"))).toBe(false);
     expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    showGroup("Characters");
     tapNoClick(inSheet("C"));
     expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByTestId("chord-preview").textContent).toBe("⌃ + C");
@@ -995,6 +1031,7 @@ describe("TerminalKeyBar", () => {
     openKeys();
     tap(inSheet("Control"));
     expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    showGroup("Characters");
     tap(inSheet("C"));
     tap(inSheet("Send"));
     expect(writes).toEqual(["\x03"]);
@@ -1021,7 +1058,9 @@ describe("TerminalKeyBar", () => {
 
     openKeys();
     tap(inSheet("Control"));
+    showGroup("Characters");
     tap(inSheet("C"));
+    showGroup("Key");
     tap(inSheet("Close"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     openKeys();
@@ -1071,6 +1110,238 @@ describe("TerminalKeyBar", () => {
     });
     expect(writes).toHaveLength(4);
   });
+
+  /**
+   * Found by abuse in WebKit: one thumb held ⌫ repeating while the other took
+   * Control, and ⌫ went on sending plain deletes under a modifier that makes
+   * every key a pick. Holding a modifier stops a key's repeat.
+   */
+  it("a key held repeating stops once a modifier is held", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    vi.useFakeTimers();
+    const back = inSheet("Backspace");
+    fireEvent.pointerDown(back, { pointerType: "touch", pointerId: 21 });
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    // Precondition: it repeats.
+    expect(writes).toEqual(["\x7f", "\x7f", "\x7f", "\x7f"]);
+    const control = inSheet("Control");
+    fireEvent.pointerDown(control, { pointerType: "touch", pointerId: 22 });
+    fireEvent.pointerUp(control, { pointerType: "touch", pointerId: 22 });
+    fireEvent.click(control);
+    expect(control.getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(writes).toHaveLength(4);
+    fireEvent.pointerUp(back, { pointerType: "touch", pointerId: 21 });
+  });
+
+  /**
+   * ⌫ held repeating, then pressed into repeating for 0.7 s: four deletes.
+   * Returns the key, still held.
+   */
+  const holdBackspace = () => {
+    const back = inSheet("Backspace");
+    fireEvent.pointerDown(back, { pointerType: "touch", pointerId: 21 });
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    // Precondition: it repeats.
+    expect(writes).toEqual(["\x7f", "\x7f", "\x7f", "\x7f"]);
+    return back;
+  };
+
+  /**
+   * The sheet slides in and away, as on the phone, so it stays on the page
+   * after it is closed: Radix keeps content whose exit animation has begun,
+   * which it tells by the computed animation's name changing. jsdom computes
+   * none, so the sheet's is given as the stylesheet's `data-[state]` rules
+   * give it. Call before the sheet opens; returns the undo.
+   */
+  const slidesAway = () => {
+    const real = window.getComputedStyle.bind(window);
+    const spy = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((el, pseudo) => {
+        const style = real(el, pseudo);
+        if (
+          !(el instanceof HTMLElement) ||
+          !("terminalKeysSheet" in el.dataset)
+        )
+          return style;
+        return new Proxy(style, {
+          get(target, prop) {
+            if (prop === "animationName")
+              return el.dataset.state === "closed" ? "exit" : "enter";
+            const value = Reflect.get(target, prop, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      });
+    return () => spy.mockRestore();
+  };
+
+  /**
+   * Found by abuse in WebKit at 402 pt: ⌫ held while Escape or Close put the
+   * sheet away, and deletes went on reaching the terminal through the exit
+   * animation, from a key no finger could press any more.
+   */
+  for (const how of ["Close", "Escape"] as const) {
+    it(`a key held repeating sends nothing once the sheet starts closing, by ${how}`, async () => {
+      const leafId = await liveLeaf();
+      await barFor(leafId);
+      const undo = slidesAway();
+      try {
+        openKeys();
+        vi.useFakeTimers();
+        const back = holdBackspace();
+        const closing = sheet();
+        if (how === "Close") tap(inSheet("Close"));
+        else
+          fireEvent.keyDown(document.activeElement ?? document.body, {
+            key: "Escape",
+          });
+        // Precondition: the sheet is closing, and the held key still there.
+        expect(closing.getAttribute("data-state")).toBe("closed");
+        expect(back.isConnected).toBe(true);
+        act(() => {
+          vi.advanceTimersByTime(1_000);
+        });
+        expect(writes, "sent after the sheet began closing").toHaveLength(4);
+        // A press landing on the closing sheet sends nothing either.
+        fireEvent.pointerUp(back, { pointerType: "touch", pointerId: 21 });
+        fireEvent.pointerDown(back, { pointerType: "touch", pointerId: 23 });
+        fireEvent.pointerUp(back, { pointerType: "touch", pointerId: 23 });
+        fireEvent.click(back);
+        expect(writes, "sent by a press on the closing sheet").toHaveLength(4);
+      } finally {
+        undo();
+      }
+    });
+  }
+
+  /**
+   * Found reading the code: through the exit animation only the keys were
+   * guarded. A Hold key tapped then stayed held into the next open, and every
+   * key there was a pick; Paste still pasted from a sheet already going.
+   */
+  it("nothing on a closing sheet acts, and the next open holds no key", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    // The phone's own build, which reads the view's clipboard.
+    vi.stubEnv("MODE", "mobile");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText: async () => "ls", writeText: async () => {} },
+    });
+    let undo = () => {};
+    try {
+      // Positive control: Paste on the open sheet reaches the terminal, in
+      // less time than the closing one is given below.
+      openKeys();
+      showGroup("More");
+      const asked = performance.now();
+      tap(inSheet("Paste"));
+      await waitFor(() => expect(writes).toEqual(["ls"]));
+      expect(performance.now() - asked).toBeLessThan(1_000);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      writes.length = 0;
+
+      undo = slidesAway();
+      openKeys();
+      showGroup("More");
+      const closing = sheet();
+      const paste = within(closing).getByRole("button", { name: "Paste" });
+      const control = within(closing).getByRole("button", { name: "Control" });
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      // Precondition: the sheet is closing, and still on the page.
+      expect(closing.getAttribute("data-state")).toBe("closed");
+      expect(paste.isConnected).toBe(true);
+
+      tap(control);
+      tap(paste);
+      await act(() => new Promise((done) => setTimeout(done, 1_000)));
+      // Soft, so each way the closing sheet still acts is told apart.
+      expect
+        .soft(control.getAttribute("aria-pressed"), "held while closing")
+        .toBe("false");
+      expect.soft(writes, "pasted from a closing sheet").toEqual([]);
+      writes.length = 0;
+
+      openKeys();
+      expect
+        .soft(
+          inSheet("Control").getAttribute("aria-pressed"),
+          "held on the next open",
+        )
+        .toBe("false");
+      showGroup("Key");
+      tap(inSheet("Escape"));
+      expect(writes, "a key on the next open was a pick").toEqual(["\x1b"]);
+    } finally {
+      undo();
+      Reflect.deleteProperty(navigator, "clipboard");
+      vi.unstubAllEnvs();
+    }
+  });
+
+  /**
+   * Every other way a held key stops being pressable stops its repeat too:
+   * the finger taken by the system, the page put away, the app left, the
+   * keys folded out of sight, the terminal gone.
+   */
+  for (const how of [
+    "pointer cancel",
+    "page hidden",
+    "window blur",
+    "fold",
+    "unmount",
+  ] as const) {
+    it(`a key held repeating stops on ${how}`, async () => {
+      const leafId = await liveLeaf();
+      const view = await barFor(leafId);
+      openKeys();
+      vi.useFakeTimers();
+      const back = holdBackspace();
+      try {
+        if (how === "pointer cancel") {
+          fireEvent.pointerCancel(back, {
+            pointerType: "touch",
+            pointerId: 21,
+          });
+        } else if (how === "page hidden") {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            get: () => "hidden",
+          });
+          fireEvent(document, new Event("visibilitychange"));
+        } else if (how === "window blur") {
+          fireEvent(window, new FocusEvent("blur"));
+        } else if (how === "fold") {
+          fireEvent.click(within(sheet()).getByTestId("terminal-keys-fold"));
+          // Precondition: folded, the keys are out of sight.
+          expect(within(sheet()).queryByTestId("terminal-key-Backspace")).toBe(
+            null,
+          );
+        } else {
+          view.unmount();
+        }
+        act(() => {
+          vi.advanceTimersByTime(1_000);
+        });
+        expect(writes, `sent after ${how}`).toHaveLength(4);
+      } finally {
+        // The document's own answer again, from its prototype.
+        delete (document as { visibilityState?: unknown }).visibilityState;
+      }
+    });
+  }
 
   /**
    * Which keys a keyboard has is the desktop's fact. The phone's own platform
@@ -1131,14 +1402,55 @@ describe("TerminalKeyBar", () => {
     openKeys();
     await waitFor(() => expect(inSheet("Command")).toBeTruthy());
     fireEvent.click(inSheet("Command"));
+    showGroup("Characters");
     fireEvent.click(inSheet("D"));
     expect((inSheet("Send") as HTMLButtonElement).disabled).toBe(true);
     expect(within(sheet()).getByRole("alert").textContent).toMatch(/Mac keeps/);
 
     // Cmd+Left is the line's start, sent as the Mac's own terminal sends it.
+    showGroup("Key");
     fireEvent.click(inSheet("Left"));
     fireEvent.click(inSheet("Send"));
     expect(writes).toEqual(["\x1bOH"]);
+  });
+
+  /**
+   * The chords the sheet's Enter and Backspace are there for, held and sent
+   * from the sheet, as the Mac's own terminal sends them at a prompt: Command
+   * Delete clears the line, Option Delete the word behind, and Shift or
+   * Option Return is a new line in an agent's prompt.
+   */
+  it.for([
+    ["Command", "Backspace", "\x1bOF\x15"],
+    ["Option", "Backspace", "\x17"],
+    ["Shift", "Enter", "\x1b\r"],
+    ["Option", "Enter", "\x1b\r"],
+  ] as const)("sends %s %s as the Mac does", async ([hold, key, bytes], {
+    signal,
+  }) => {
+    desktopOs = "macos";
+    const leafId = await liveLeaf(signal);
+    const view = await barFor(leafId, signal);
+    fireEvent.click(
+      within(view.container).getByRole("button", { name: "Keys" }),
+    );
+    await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+    fireEvent.click(inSheet(hold));
+    fireEvent.click(inSheet(key));
+    fireEvent.click(inSheet("Send"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(writes).toEqual([bytes]);
+  });
+
+  it("sends Control C on one tap, nothing held", async ({ signal }) => {
+    desktopOs = "macos";
+    const leafId = await liveLeaf(signal);
+    const view = await barFor(leafId, signal);
+    fireEvent.click(
+      within(view.container).getByRole("button", { name: "Keys" }),
+    );
+    fireEvent.click(inSheet("Control C"));
+    expect(writes).toEqual(["\x03"]);
   });
 
   it("holds Control for the next key typed on the soft keyboard", async () => {
@@ -1183,27 +1495,41 @@ describe("TerminalKeyBar", () => {
   });
 
   /**
-   * The phone's keyboard has Return, Delete and a space bar; the sheet offers
-   * the keys it lacks instead, named as the desktop's own keys are.
+   * The keys a terminal is driven with, named as the desktop's own keys are:
+   * the ones a phone keyboard lacks, and Return, Delete and the space bar,
+   * which a chord such as Command Delete needs on the sheet where the
+   * modifier is held.
    */
-  it("offers the keys the phone lacks, and none the phone has", async () => {
+  it("offers the keys a terminal is driven with, each sending its own bytes", async () => {
     const leafId = await liveLeaf();
     await barFor(leafId);
     openKeys();
-    for (const title of GROUPS) {
-      showGroup(title);
-      for (const gone of ["Enter", "Backspace", "Space"]) {
-        expect(
-          within(sheet()).queryByRole("button", { name: gone }),
-          `${gone} in ${title}`,
-        ).toBeNull();
-      }
-    }
     const added: [string, string[]][] = [
-      ["Key", ["Forward Delete"]],
+      ["Key", ["Control C", "Forward Delete", "Enter", "Backspace", "Space"]],
+      [
+        "Characters",
+        [
+          "C",
+          "K",
+          "Vertical Bar",
+          "Slash",
+          "Hyphen",
+          "Tilde",
+          "Backtick",
+          "Backslash",
+        ],
+      ],
       [
         "Move",
-        ["Page Up", "Page Down", "Home", "End", "Control Home", "Control End"],
+        [
+          "Page Up",
+          "Page Down",
+          "Home",
+          "End",
+          "Control Home",
+          "Control End",
+          "Insert",
+        ],
       ],
       ["Function", Array.from({ length: 12 }, (_, i) => `F${i + 1}`)],
     ];
@@ -1214,11 +1540,29 @@ describe("TerminalKeyBar", () => {
     showGroup("Move");
     fireEvent.click(inSheet("Page Up"));
     fireEvent.click(inSheet("Control End"));
+    fireEvent.click(inSheet("Insert"));
     showGroup("Function");
     fireEvent.click(inSheet("F5"));
+    showGroup("Characters");
+    fireEvent.click(inSheet("Vertical Bar"));
+    fireEvent.click(inSheet("Backslash"));
     showGroup("Key");
     fireEvent.click(inSheet("Forward Delete"));
-    expect(writes).toEqual(["\x1b[5~", "\x1b[1;5F", "\x1b[15~", "\x1b[3~"]);
+    fireEvent.click(inSheet("Control C"));
+    fireEvent.click(inSheet("Enter"));
+    fireEvent.click(inSheet("Space"));
+    expect(writes).toEqual([
+      "\x1b[5~",
+      "\x1b[1;5F",
+      "\x1b[2~",
+      "\x1b[15~",
+      "|",
+      "\\",
+      "\x1b[3~",
+      "\x03",
+      "\r",
+      " ",
+    ]);
   });
 
   /**
@@ -1250,8 +1594,9 @@ describe("TerminalKeyBar", () => {
           .getAllByRole("button")
           .map((b) => b.getAttribute("aria-label")),
       ).toEqual(
+        // "Ctrl" is what a voice command says to press it (WCAG 2.5.3).
         answer === "linux"
-          ? ["Control", "Alt", "Shift"]
+          ? ["Ctrl, control", "Alt", "Shift"]
           : ["Control", "Option", "Shift", "Command"].slice(0, labels.length),
       );
       if (answer !== "linux") {
@@ -1259,6 +1604,67 @@ describe("TerminalKeyBar", () => {
       }
       view.unmount();
     }
+  });
+
+  /**
+   * WCAG 2.5.3 Label in Name: a voice command names a control by the words it
+   * shows, so every button's name holds them, the shortened ones ("Chars",
+   * "Fn", "Ctrl") first. Marks such as ⌃ and ← are symbols and need not.
+   */
+  it.each([
+    ["macos", "a Mac"],
+    ["linux", "another desktop"],
+  ] as const)("names every button by the words it shows, on %s (%s)", async (answer, _desktop) => {
+    desktopOs = answer;
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    const { nameHoldsLabel } = await import("@/lib/labelInName");
+    const checked: string[] = [];
+    const check = (buttons: HTMLElement[]) => {
+      for (const b of buttons) {
+        const shown = b.textContent ?? "";
+        const name = b.getAttribute("aria-label") ?? shown;
+        expect(nameHoldsLabel(shown, name), `"${name}" lacks "${shown}"`).toBe(
+          true,
+        );
+        checked.push(name);
+      }
+    };
+    // Something held, so the Keys button shows its marks.
+    openKeys();
+    await waitFor(() =>
+      expect(
+        inSheet(answer === "linux" ? "Ctrl, control" : "Control"),
+      ).toBeTruthy(),
+    );
+    fireEvent.click(inSheet(answer === "linux" ? "Ctrl, control" : "Control"));
+    fireEvent.click(inSheet("Type the key"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    check(
+      within(
+        screen.getByRole("toolbar", { name: "Terminal keys" }),
+      ).getAllByRole("button"),
+    );
+    // Its name now says what is held, so it is found by its id.
+    fireEvent.click(screen.getByTestId("terminal-keys-open"));
+    for (const title of GROUPS) {
+      showGroup(title);
+      check(within(sheet()).getAllByRole("button"));
+    }
+    expect(checked).toEqual(
+      expect.arrayContaining(
+        answer === "linux"
+          ? [
+              "Ctrl, keys. Control held for the next key.",
+              "Ctrl, control",
+              "Ctrl C, control C",
+              "Ctrl, control Home",
+              "Chars, hide Characters keys",
+              "Fn, hide Function keys",
+            ]
+          : ["Chars, hide Characters keys", "Fn, hide Function keys", "Insert"],
+      ),
+    );
   });
 
   it("labels every key with a mark, and keeps the word as its name", async () => {
@@ -1275,6 +1681,7 @@ describe("TerminalKeyBar", () => {
         .map((b) => [b.textContent, b.getAttribute("aria-label")]);
     expect(group("Key")).toEqual([
       ["⎋", "Escape"],
+      ["⌃C", "Control C"],
       // ⇥ is an icon, not a character (the test above).
       ["", "Tab"],
       ["⇧", "Shift Tab"],
@@ -1283,7 +1690,20 @@ describe("TerminalKeyBar", () => {
       ["↑", "Up"],
       ["→", "Right"],
       ["⌦", "Forward Delete"],
+      ["↩︎", "Enter"],
+      ["⌫", "Backspace"],
+      // ␣ is drawn too, as ⇥ is.
+      ["", "Space"],
+    ]);
+    showGroup("Characters");
+    expect(group("Characters")).toEqual([
       ...["C", "D", "Z", "L", "R", "A", "E", "U", "W", "K"].map((c) => [c, c]),
+      ["|", "Vertical Bar"],
+      ["/", "Slash"],
+      ["-", "Hyphen"],
+      ["~", "Tilde"],
+      ["`", "Backtick"],
+      ["\\", "Backslash"],
     ]);
     showGroup("Move");
     expect(group("Move")).toEqual([
@@ -1293,15 +1713,19 @@ describe("TerminalKeyBar", () => {
       ["⇟", "Page Down"],
       ["⌃↖︎", "Control Home"],
       ["⌃↘︎", "Control End"],
+      ["Ins", "Insert"],
     ]);
     // No key carries a word where its mark fits, in any group.
     const words = GROUPS.flatMap((title) => {
       showGroup(title);
-      return within(sheet())
-        .getAllByRole("button")
-        .filter((b) => b.closest("[data-keys-hold], section") !== null)
-        .map((b) => b.textContent ?? "")
-        .filter((t) => /[a-z]{2,}/i.test(t) && !/^F\d+$/.test(t));
+      return (
+        within(sheet())
+          .getAllByRole("button")
+          .filter((b) => b.closest("[data-keys-hold], section") !== null)
+          .map((b) => b.textContent ?? "")
+          // F-keys and Ins are the legends a keyboard prints.
+          .filter((t) => /[a-z]{2,}/i.test(t) && !/^(?:F\d+|Ins)$/.test(t))
+      );
     });
     // Control: the walk reached the group whose buttons are words.
     expect(words).toContain("Redraw");
@@ -1418,8 +1842,21 @@ describe("TerminalKeyBar", () => {
     expect(
       shown && document.getElementById(shown)?.contains(inSheet("Home")),
     ).toBe(true);
-    expect(move.getAttribute("aria-label")).toBe("Hide Move keys");
+    expect(move.getAttribute("aria-label")).toBe("Move, hide Move keys");
     expect(move.textContent).toBe("Move");
+    // WCAG 2.5.3, read alike: every group's name leads with the word it
+    // shows, then what a press does, whether the word is shortened or not.
+    const groupNames = GROUPS.map((t) => {
+      const b = within(sheet()).getByTestId(`terminal-keys-group-${t}`);
+      return [b.textContent, b.getAttribute("aria-label")];
+    });
+    expect(groupNames).toEqual([
+      ["Key", "Key, show Key keys"],
+      ["Chars", "Chars, show Characters keys"],
+      ["Move", "Move, hide Move keys"],
+      ["Fn", "Fn, show Function keys"],
+      ["More", "More, show More keys"],
+    ]);
 
     fireEvent.click(move);
     expect(open()).toEqual([]);
@@ -1453,6 +1890,7 @@ describe("TerminalKeyBar", () => {
 
     fireEvent.click(inSheet("Show keys"));
     expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    showGroup("Characters");
     tap(inSheet("C"));
     tap(inSheet("Send"));
     expect(writes).toEqual(["\x03"]);
