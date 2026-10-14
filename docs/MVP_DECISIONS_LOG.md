@@ -19360,3 +19360,54 @@ Broken if: a setting exists that the app cannot show and change; a setting MCP c
 MCP setting change takes effect before the user approves it; an agent lagom did not grant the
 settings tools can change a setting; `hylla_link_corpus` accepts model or threshold text from its
 caller.
+
+## DL-632 · A BROKEN SESSION LIST REFUSES ONLY THE NAME PICKER; ONE LIVE SESSION PER NAME BINDS AGENT SESSIONS, NOT THEIR HELPERS (dev-ruled 2026-10-14, card 77c60694; amends what landed in `5bcbd02c5`)
+
+Asked two calls on the board-names lane, after it had landed with both as option b, the developer
+answered "Your recs" (1a, 2a).
+
+1. **A missing or broken saved list of board sessions refuses only the @name picker, loudly.** The
+   board read still loads. A whole-board refusal for this is wrong.
+2. **"One live session per name" refuses a second real agent session under a name.** A
+   `claude mcp list` health check and an agent-team teammate, which share their parent's name, are
+   not refused.
+
+Broken if: a broken session list stops the board loading; the name picker silently shows nothing
+when the list is broken; a `claude mcp list` health check or a teammate is refused for its
+parent's name; two real agent sessions run under one name.
+
+## DL-633 · NOTIFICATION IS WHAT YOU WATCH: CARDS, COLUMNS AND THE BOARD ARE WATCHED BY CHOICE; "NEEDS YOU" IS A DEFAULT, NOT A RULE (dev-ruled 2026-10-14, card b5652118; research card fd6666c5; amends DL-546 item 5 and DL-574 item 4)
+
+Asked ten calls after a research and debate pass found no way to watch a card or column, a
+"needs you" switch only tests could set, and a desktop that alerts on quiet comments and agents'
+move lines.
+
+1. **You are told only about what you watch, plus anything addressed to you.** The shipped
+   default is one watch on the "Waiting on you" column. It is a default the person can change at
+   any time, like column names and behaviour. A mention or a "to" always arrives. The setup
+   tutorial walks a person through keeping or changing the defaults.
+2. **Kinds of change are a starting set the person can widen or narrow** (created, entered, left,
+   commented, question, answered, edited, archived), declared, never compiled.
+3. **Watch by hand, and auto-watch as an option.** Each card and column has a Watch toggle, usable
+   while working or after. "Watch what I create or comment on" is an option, off by default,
+   built in the same lane.
+4. **Agents may watch**: only their own watches, never Drafts or private columns; their watches
+   end with their session.
+5. **Each watch picks whose changes reach it**: anyone, people or agents. Default: anyone.
+6. **A watcher's watch always wins.** A comment an agent marks quiet still reaches a person who
+   watches that card or column. No agent can silence a person.
+7. **A "needs you" column asks a person set per column** (the developer, for now), and the switch
+   is settable from the app and MCP (DL-631).
+8. **Each device picks its own kinds**, and each can be snoozed for a set time or on a repeating
+   schedule.
+9. **An agent changes only its own watches without a prompt. Nothing changes a person's settings
+   or watches without a prompt that person approves.**
+10. **Pushes are grouped**: at most one per card per declared time window, with a count.
+
+One decider computes every recipient when an entry is written, and the phone, the desktop and agent
+sessions all read its result.
+
+Broken if: a person is told about something they neither watch nor are addressed by; the
+"Waiting on you" watch cannot be removed or changed; a quiet comment skips a person watching its
+card; an agent changes a person's watch or setting without their yes; the desktop and phone
+disagree on whether an entry notifies.
