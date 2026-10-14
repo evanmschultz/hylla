@@ -39,8 +39,8 @@ pub fn manifest_dir() -> PathBuf {
         .expect("cargo test and nextest set CARGO_MANIFEST_DIR when they run a test")
 }
 
-/// Kills the app however the test leaves, and removes its wrapper and the state
-/// macOS kept under the wrapper's bundle id.
+/// Kills the app however the test leaves, and removes the state macOS kept
+/// under the wrapper's bundle id. The wrapper itself is kept (see the drop).
 pub struct Reaped {
     /// None until the launched app is found; nothing is signalled before then.
     pub pid: Option<u32>,
@@ -228,7 +228,9 @@ impl Drop for Reaped {
             for pid in pids_running(&wrapper.join("Contents/MacOS/hylla-app")) {
                 signal("-TERM", pid);
             }
-            let _ = std::fs::remove_dir_all(wrapper);
+            // The wrapper stays: the Dock drops a quit app's tile by resolving
+            // its bundle, and with the bundle gone it now and then keeps the
+            // tile for good. The next launch of this id replaces it ([`wrap`]).
             forget_bundle_state(&self.home, id);
         }
         if let Some(home) = &self.made_home {
@@ -264,11 +266,71 @@ pub enum Forget {
     RemoveFile(PathBuf),
 }
 
+/// The prefix of every id [`launch`] mints.
+const LAUNCH_ID_PREFIX: &str = "app.hylla.test.bg-";
+
 /// Ids [`launch`] mints, and the only ones a cleanup acts on: `defaults
 /// delete` takes any domain, and a wrong one is another app's settings.
 pub fn is_launch_id(id: &str) -> bool {
-    id.strip_prefix("app.hylla.test.bg-")
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    id.strip_prefix(LAUNCH_ID_PREFIX).is_some_and(|n| {
+        !n.is_empty()
+            && n.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// The bundle id of a launch: the same on every run of the same test, so the
+/// Dock and LaunchServices see one app per launch site, never a new one per
+/// run. Named for the running test (nextest runs each test in a process of
+/// its own and names it in `NEXTEST_TEST_NAME`), with a hash of the test binary
+/// and the wrapper's folder so two suites or two build dirs never share an id,
+/// and this process's launch count so a test's several launches each have
+/// one. Outside nextest the thread names the test, else a free port does.
+fn launch_id(wrapper_dir: &Path) -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static LAUNCHES: AtomicU32 = AtomicU32::new(0);
+    let n = LAUNCHES.fetch_add(1, Ordering::Relaxed);
+    let test = std::env::var("NEXTEST_TEST_NAME")
+        .ok()
+        .or_else(|| {
+            std::thread::current()
+                .name()
+                .filter(|name| *name != "main")
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| format!("port-{}", free_port()));
+    // Never the executable's own name: cargo puts a hash of the build in it,
+    // and each rebuild would mint a new id.
+    let binary = std::env::var("NEXTEST_BINARY_ID").unwrap_or_else(|_| {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let stem = exe.file_stem().unwrap_or_default().to_string_lossy();
+        let name = stem.rsplit_once('-').map_or(&*stem, |(name, _)| name);
+        name.to_owned()
+    });
+    let hash = fnv1a(format!("{binary}\n{test}\n{}", wrapper_dir.display()).as_bytes());
+    launch_id_for(&test, hash, n)
+}
+
+/// [`launch_id`] from its parts: `test` folded to what [`is_launch_id`]
+/// accepts and kept short, since the id also names files.
+pub fn launch_id_for(test: &str, hash: u32, n: u32) -> String {
+    let mut name: String = test
+        .chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            c @ ('a'..='z' | '0'..='9') => c,
+            _ => '-',
+        })
+        .collect();
+    name.truncate(60);
+    let name = name.trim_matches('-');
+    format!("{LAUNCH_ID_PREFIX}{name}-{hash:08x}-{n}")
+}
+
+/// 32-bit FNV-1a: a stable hash, the same on every run and every build.
+fn fnv1a(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// What macOS kept under a launch's own bundle id, outside the data dir.
@@ -432,9 +494,10 @@ fn own_home(bin: &Path, tag: &str, env: &[(&str, String)]) -> OwnHome {
 #[cfg(target_os = "macos")]
 pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped {
     let launched = Instant::now();
-    // One bundle id per launch: nextest runs tests in parallel, and the pid is
-    // found by the id LaunchServices tracks the app under.
-    let id = format!("app.hylla.test.bg-{}", free_port());
+    // One bundle id per launch site ([`launch_id`]): nextest runs tests in
+    // parallel, and the pid is found by the id LaunchServices tracks the app
+    // under.
+    let id = launch_id(&beside(bin));
     // An app already running under this id would make the pid a guess, and its
     // wrapper must not be replaced under it.
     let running = app_pids(&id);
@@ -519,7 +582,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         ),
         None => Stdio::null(),
     };
-    let own = own_home(bin, &format!("bg-{}", free_port()), env);
+    let own = own_home(bin, &launch_id(&beside(bin)), env);
     let mut command = Command::new(bin);
     // What `open` never forwards on macOS, so both paths start the app alike.
     command.env_remove("RUST_LOG");

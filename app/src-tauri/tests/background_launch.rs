@@ -441,6 +441,25 @@ fn the_cleanup_refuses_an_id_no_launch_made() {
     }
 }
 
+/// A launch's id is the same on every run of its test, and the cleanup acts
+/// on it: an id the cleanup refused would leave its preferences behind.
+#[test]
+fn a_launch_id_is_stable_per_test_and_the_cleanup_takes_it() {
+    let id = background::launch_id_for("real_app::Board specs/opens_a_card", 0xbeef, 2);
+    assert_eq!(
+        id,
+        "app.hylla.test.bg-real-app--board-specs-opens-a-card-0000beef-2"
+    );
+    assert_eq!(
+        id,
+        background::launch_id_for("real_app::Board specs/opens_a_card", 0xbeef, 2)
+    );
+    assert!(background::is_launch_id(&id), "{id}");
+    let long = background::launch_id_for(&"x".repeat(500), 1, 0);
+    assert!(long.len() < 100, "{long}");
+    assert!(background::is_launch_id(&long), "{long}");
+}
+
 #[test]
 fn a_directory_the_suite_did_not_make_is_never_replaced() {
     let dir = tempfile::tempdir().expect("tempdir");
