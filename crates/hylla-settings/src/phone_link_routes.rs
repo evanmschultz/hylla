@@ -84,11 +84,20 @@ impl PhoneLinkRoutes {
         self.devices.get(id).map_or(&self.next, Vec::as_slice)
     }
 
-    /// Every route some device, or the next pairing, may use: the only
-    /// routes the desktop listens on.
+    /// Every route the next pairing offers while `pairing` (its code is on
+    /// screen), and every route a paired device uses: the only routes the
+    /// desktop listens on.
     #[must_use]
-    pub fn wanted<'a>(&self, enrolled: impl IntoIterator<Item = &'a str>) -> Vec<Route> {
-        let mut all: Vec<Route> = self.next.clone();
+    pub fn wanted<'a>(
+        &self,
+        enrolled: impl IntoIterator<Item = &'a str>,
+        pairing: bool,
+    ) -> Vec<Route> {
+        let mut all: Vec<Route> = if pairing {
+            self.next.clone()
+        } else {
+            Vec::new()
+        };
         for id in enrolled {
             for route in self.of(id) {
                 if !all.contains(route) {
@@ -250,6 +259,8 @@ mod tests {
         }
     }
 
+    /// The next pairing's routes count only while its code is on screen: with no device and no
+    /// code shown, nothing is wanted at all.
     #[test]
     fn a_device_without_a_row_takes_the_next_pairings_routes_and_wanted_is_their_union() {
         let routes = PhoneLinkRoutes {
@@ -260,14 +271,20 @@ mod tests {
             (
                 routes.of("old"),
                 routes.of("unlisted"),
-                routes.wanted(["old", "unlisted"]),
-                routes.wanted([]),
+                routes.wanted(["old", "unlisted"], false),
+                routes.wanted(["old"], true),
+                routes.wanted(["old"], false),
+                routes.wanted([], true),
+                routes.wanted([], false),
             ),
             (
                 &[Route::Tailscale][..],
                 &[Route::Lan][..],
+                vec![Route::Tailscale, Route::Lan],
                 vec![Route::Lan, Route::Tailscale],
+                vec![Route::Tailscale],
                 vec![Route::Lan],
+                vec![],
             )
         );
     }

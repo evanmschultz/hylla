@@ -219,37 +219,116 @@ impl std::error::Error for RemoteError {
     }
 }
 
-/// The running listener. Dropping it stops serving and ends every connection
+/// The running server. Dropping it stops serving and ends every connection
 /// it admitted, so the owner decides the server's lifetime.
 #[derive(Debug)]
 pub struct RemoteServer {
+    /// The declared bind, as bound when [`start_if_declared`] bound it.
     addr: SocketAddr,
-    task: JoinHandle<()>,
-    /// Further listeners, as bound; each serves the same router.
-    also: Vec<(SocketAddr, JoinHandle<()>)>,
+    /// Every address this server may listen on: the bind, then the further ones.
+    candidates: Vec<SocketAddr>,
+    /// The listeners up now, in the order they came up; each serves the same
+    /// router. Never held across an await.
+    listeners: Mutex<Vec<(SocketAddr, JoinHandle<()>)>>,
+    router: Router,
     shared: Arc<Shared>,
 }
+
+/// How long a bind waits for a listener this process just let go of: an
+/// aborted accept task drops its socket asynchronously.
+const REBIND_WAIT: Duration = Duration::from_secs(2);
+const REBIND_RETRY: Duration = Duration::from_millis(25);
 
 impl RemoteServer {
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
 
-    /// The further addresses actually bound, in declared order.
+    fn held(&self) -> MutexGuard<'_, Vec<(SocketAddr, JoinHandle<()>)>> {
+        self.listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every address listened on now.
+    pub fn bound(&self) -> Vec<SocketAddr> {
+        self.held().iter().map(|(addr, _)| *addr).collect()
+    }
+
+    /// The further addresses listened on now, beside the bind.
     pub fn also(&self) -> Vec<SocketAddr> {
-        self.also.iter().map(|(addr, _)| *addr).collect()
+        self.bound()
+            .into_iter()
+            .filter(|a| *a != self.addr)
+            .collect()
     }
 
-    /// The serve task is still running. One that ended — its accept loop
-    /// failed, or it panicked — leaves this value alive but nothing answering.
+    /// No listener this server holds has ended. One that ended — its accept
+    /// loop failed, or it panicked — leaves this value alive but nothing
+    /// answering on that address. Holding none is not a fault: nothing asked
+    /// for one.
     pub fn is_listening(&self) -> bool {
-        !self.task.is_finished()
+        self.held().iter().all(|(_, task)| !task.is_finished())
     }
 
-    /// Ends the serve task as a fault would, leaving this value in place.
+    /// Ends every serve task as a fault would, leaving this value in place.
     #[cfg(test)]
     pub(crate) fn kill_listener(&self) {
-        self.task.abort();
+        for (_, task) in self.held().iter() {
+            task.abort();
+        }
+    }
+
+    /// Listens on exactly `wanted`, of this server's candidates: a listener no
+    /// longer wanted stops taking connections (the links it admitted run on),
+    /// and a wanted one not up yet is bound. Returns each bind that failed;
+    /// the rest stand.
+    pub async fn listen_only(&self, wanted: &[SocketAddr]) -> Vec<RemoteError> {
+        let missing: Vec<SocketAddr> = {
+            let mut held = self.held();
+            held.retain(|(at, task)| {
+                let keep = wanted.contains(at);
+                if !keep {
+                    task.abort();
+                    log::info!("remote terminal stopped listening on {at}: nothing uses it now");
+                }
+                keep
+            });
+            wanted
+                .iter()
+                .filter(|a| !held.iter().any(|(at, _)| at == *a))
+                .copied()
+                .collect()
+        };
+        let mut failed = Vec::new();
+        for at in missing {
+            if !self.candidates.contains(&at) {
+                log::error!("remote terminal: {at} was never declared, so it is not listened on");
+                continue;
+            }
+            match bind_settled(at).await {
+                Ok(listener) => {
+                    let router = self.router.clone();
+                    let task = tokio::spawn(async move {
+                        if let Err(e) = serve(listener, router).await {
+                            log::error!("remote terminal server on {at} stopped: {e}");
+                        }
+                    });
+                    log::info!("remote terminal listening on http://{at}/ (Noise-sealed ws)");
+                    self.held().push((at, task));
+                }
+                Err(source) => failed.push(RemoteError::Bind { addr: at, source }),
+            }
+        }
+        failed
+    }
+
+    /// Every admitted link checks its network again: the routes a device may
+    /// use changed.
+    pub fn routes_changed(&self) {
+        // Under the store lock for the same reason as a pause.
+        let _store = self.shared.store();
+        self.shared.epoch.send_modify(|n| *n += 1);
     }
 
     /// The open offer's v2 link, minting a fresh offer when none is open or
@@ -259,19 +338,19 @@ impl RemoteServer {
     }
 
     /// The same offer, its link naming `listed` in that order: the networks the
-    /// next phone may use, its preferred one first.
+    /// next phone may use, its preferred one first. They need not be listened
+    /// on yet: showing the code is what opens them.
     ///
     /// # Errors
-    /// [`PairingError::NotServed`] for an address this server is not bound on,
-    /// since a phone told to dial it would reach nothing; [`PairingError::NoAddress`]
-    /// for an empty list.
+    /// [`PairingError::NotServed`] for an address this server may never listen
+    /// on, since a phone told to dial it would reach nothing;
+    /// [`PairingError::NoAddress`] for an empty list.
     pub fn pairing_listing(
         &self,
         listed: &[SocketAddr],
         now: SystemTime,
     ) -> Result<Pairing, PairingError> {
-        let bound: Vec<SocketAddr> = std::iter::once(self.addr).chain(self.also()).collect();
-        if let Some(stray) = listed.iter().find(|a| !bound.contains(a)) {
+        if let Some(stray) = listed.iter().find(|a| !self.candidates.contains(a)) {
             return Err(PairingError::NotServed(*stray));
         }
         let (first, rest) = listed.split_first().ok_or(PairingError::NoAddress)?;
@@ -354,8 +433,7 @@ impl RemoteServer {
 
 impl Drop for RemoteServer {
     fn drop(&mut self) {
-        self.task.abort();
-        for (_, task) in &self.also {
+        for (_, task) in self.held().iter() {
             task.abort();
         }
         // Under the store lock for the same reason as a pause.
@@ -417,6 +495,25 @@ pub(super) struct Shared {
     buckets: RecordBuckets,
     keystrokes: KeystrokePolicy,
     pub(super) rpc: Arc<rpc::Dispatcher>,
+    /// Whether a device may use the network a connection arrived on; `None`
+    /// where nothing declares which networks a device chose.
+    routes: Option<RouteGate>,
+}
+
+/// Answers whether the device named (`None`: a phone pairing now) may use the
+/// listener at the address given. A refusal is typed for the desktop's log;
+/// the phone is told only the uniform refusal.
+pub(super) type RouteGate =
+    Arc<dyn Fn(SocketAddr, Option<&str>) -> Result<(), crate::phone_link::OffRoute> + Send + Sync>;
+
+/// The app's own record of which networks each device chose. An app with no
+/// such record (a bare test app) declares no choice, so nothing is refused.
+fn route_gate<R: Runtime>(app: &AppHandle<R>) -> RouteGate {
+    let app = app.clone();
+    Arc::new(move |arrived, device| {
+        tauri::Manager::try_state::<crate::phone_link::RouteBook>(&app)
+            .map_or(Ok(()), |book| book.admits(arrived, device))
+    })
 }
 
 impl fmt::Debug for Shared {
@@ -447,6 +544,7 @@ impl Shared {
         admission: Admission,
         framing: Framing,
         rpc: Arc<rpc::Dispatcher>,
+        routes: Option<RouteGate>,
     ) -> Arc<Self> {
         let Framing {
             max_frame,
@@ -454,6 +552,7 @@ impl Shared {
             keystrokes,
         } = framing;
         Arc::new(Self {
+            routes,
             link: Mutex::new(link),
             epoch: watch::Sender::new(0),
             stopped: AtomicBool::new(false),
@@ -474,6 +573,26 @@ impl Shared {
 
     fn store(&self) -> MutexGuard<'_, LinkStore> {
         self.link.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `device` (`None`: a phone pairing) may use the listener at
+    /// `arrived`.
+    fn on_route(
+        &self,
+        arrived: SocketAddr,
+        device: Option<&str>,
+    ) -> Result<(), crate::phone_link::OffRoute> {
+        self.routes
+            .as_ref()
+            .map_or(Ok(()), |gate| gate(arrived, device))
+    }
+
+    fn device_id(&self, public: &[u8; KEY_LEN]) -> Option<String> {
+        self.store()
+            .devices()
+            .iter()
+            .find(|d| d.public == *public)
+            .map(|d| d.id.clone())
     }
 
     /// The ONE way a phone loses its enrolment: the panel's Revoke button and
@@ -807,6 +926,9 @@ pub(super) struct Revocation {
     shared: Arc<Shared>,
     device: [u8; KEY_LEN],
     epoch: watch::Receiver<u64>,
+    /// The listener this connection arrived on: its network must stay one
+    /// the device chose.
+    arrived: SocketAddr,
 }
 
 impl Revocation {
@@ -843,7 +965,14 @@ impl Revocation {
             if !Shared::device_live(&self.shared.store(), &self.device, SystemTime::now()) {
                 return Ended::Revoked;
             }
-            // After the two above, so a device revoked during a pause is told
+            // A network this device no longer uses: it dials again, and lands on one it does.
+            if let Some(id) = self.shared.device_id(&self.device) {
+                if let Err(why) = self.shared.on_route(self.arrived, Some(&id)) {
+                    log::warn!("remote: closing a link: {why}");
+                    return Ended::Restarting;
+                }
+            }
+            // After the checks above, so a device revoked during a pause is told
             // the thing it must act on.
             if self.shared.paused.load(Ordering::SeqCst) {
                 // A phone dropped by a pause may never dial again, so the row
@@ -863,7 +992,8 @@ pub(super) enum Ended {
     Paused,
     Revoked,
     /// The listener is restarting with the phone still enrolled, as saving
-    /// the phone settings does; the phone dials again by itself.
+    /// the phone settings does, or the phone's link runs on a network it no
+    /// longer uses; either way the phone dials again by itself.
     Restarting,
 }
 
@@ -892,107 +1022,182 @@ pub async fn start_if_declared<R: Runtime>(
     link: LinkStore,
     app: &AppHandle<R>,
 ) -> Result<Option<RemoteServer>, RemoteError> {
-    let Some(bind) = cascade
-        .resolve_optional::<String>(BIND_KEY)
-        .map_err(RemoteError::Config)?
-    else {
+    let Some(declared) = Declaration::read(cascade, app)? else {
         return Ok(None);
     };
-    let requested: SocketAddr =
-        bind.value
-            .parse()
-            .map_err(|e: std::net::AddrParseError| RemoteError::InvalidBind {
-                key: BIND_KEY,
-                value: bind.value.clone(),
-                reason: e.to_string(),
-            })?;
-    let also_requested = declared_also_bind(cascade)?;
-    let mut origins = declared_origins(cascade)?;
-    // A session opened without a fanout has nothing a viewer can attach to.
-    FanoutLimits::declared(cascade)
-        .map_err(RemoteError::Fanout)?
-        .ok_or(RemoteError::Undeclared {
-            key: fanout::RING_BYTES_KEY,
-        })?;
-    let limits = SessionLimits::declared(cascade)?;
-    let admission = Admission::declared(cascade)?;
-    let max_frame = declared_max_frame(cascade)?;
-    let buckets = declared_buckets(cascade)?;
-    let keystrokes = declared_keystrokes(cascade, &buckets)?;
-    let rpc = Arc::new(rpc::Dispatcher::declared(cascade, app)?);
-
-    let listener = tokio::net::TcpListener::bind(requested)
+    let listener = tokio::net::TcpListener::bind(declared.requested)
         .await
         .map_err(|source| RemoteError::Bind {
-            addr: requested,
+            addr: declared.requested,
             source,
         })?;
     let addr = listener.local_addr().map_err(|source| RemoteError::Bind {
-        addr: requested,
+        addr: declared.requested,
         source,
     })?;
-
     if unspecified(addr) {
         log::warn!(
             "{BIND_KEY} is unspecified ({addr}); no pairing link can be shown until an explicit address is declared"
         );
-    } else {
-        origins.push(format!("http://{addr}"));
     }
     let mut also_listeners = Vec::new();
-    for requested in also_requested {
+    for requested in &declared.also {
         let bound = match tokio::net::TcpListener::bind(requested).await {
             Ok(listener) => listener.local_addr().map(|at| (at, listener)),
             Err(e) => Err(e),
         };
         match bound {
-            Ok((at, listener)) if !unspecified(at) => {
-                origins.push(format!("http://{at}"));
-                also_listeners.push((at, listener));
-            }
+            Ok((at, listener)) if !unspecified(at) => also_listeners.push((at, listener)),
             Ok((at, _)) => log::warn!("{ALSO_BIND_KEY}: {at} is unspecified; left out"),
             Err(e) => log::warn!("{ALSO_BIND_KEY}: can't listen on {requested}; left out: {e}"),
         }
     }
-
-    let shared = Shared::new(
-        link,
-        OriginAllowList::new(origins),
-        limits,
-        admission,
-        Framing {
-            max_frame,
-            buckets,
-            keystrokes,
-        },
-        rpc,
-    );
-    let router = router(shared.clone());
-    let also = also_listeners
-        .into_iter()
-        .map(|(at, listener)| {
-            let router = router.clone();
-            let task = tokio::spawn(async move {
-                if let Err(e) = serve(listener, router).await {
-                    log::error!("remote terminal server on {at} stopped: {e}");
-                }
-            });
-            log::info!("remote terminal also listening on http://{at}/ (Noise-sealed ws)");
-            (at, task)
-        })
+    let candidates: Vec<SocketAddr> = std::iter::once(addr)
+        .chain(also_listeners.iter().map(|(at, _)| *at))
         .collect();
-    let task = tokio::spawn(async move {
-        if let Err(e) = serve(listener, router).await {
-            log::error!("remote terminal server stopped: {e}");
+    let server = declared.into_server(addr, candidates, link);
+    for (at, listener) in std::iter::once((addr, listener)).chain(also_listeners) {
+        let router = server.router.clone();
+        let task = tokio::spawn(async move {
+            if let Err(e) = serve(listener, router).await {
+                log::error!("remote terminal server on {at} stopped: {e}");
+            }
+        });
+        log::info!("remote terminal listening on http://{at}/ (Noise-sealed ws)");
+        server.held().push((at, task));
+    }
+    Ok(Some(server))
+}
+
+/// The declared server with no listener up: [`RemoteServer::listen_only`]
+/// opens each address once something uses it. The bind and every further
+/// address are its candidates, as declared.
+pub async fn start_unbound_if_declared<R: Runtime>(
+    cascade: &Cascade,
+    link: LinkStore,
+    app: &AppHandle<R>,
+) -> Result<Option<RemoteServer>, RemoteError> {
+    let Some(declared) = Declaration::read(cascade, app)? else {
+        return Ok(None);
+    };
+    let addr = declared.requested;
+    let candidates: Vec<SocketAddr> = std::iter::once(addr)
+        .chain(declared.also.iter().copied())
+        .filter(|at| !unspecified(*at))
+        .collect();
+    Ok(Some(declared.into_server(addr, candidates, link)))
+}
+
+/// Everything a declared server is built from, read before any socket is
+/// bound.
+struct Declaration {
+    requested: SocketAddr,
+    also: Vec<SocketAddr>,
+    origins: Vec<String>,
+    limits: SessionLimits,
+    admission: Admission,
+    framing: Framing,
+    rpc: Arc<rpc::Dispatcher>,
+    routes: RouteGate,
+}
+
+impl Declaration {
+    fn read<R: Runtime>(
+        cascade: &Cascade,
+        app: &AppHandle<R>,
+    ) -> Result<Option<Self>, RemoteError> {
+        let Some(bind) = cascade
+            .resolve_optional::<String>(BIND_KEY)
+            .map_err(RemoteError::Config)?
+        else {
+            return Ok(None);
+        };
+        let requested: SocketAddr =
+            bind.value
+                .parse()
+                .map_err(|e: std::net::AddrParseError| RemoteError::InvalidBind {
+                    key: BIND_KEY,
+                    value: bind.value.clone(),
+                    reason: e.to_string(),
+                })?;
+        let also = declared_also_bind(cascade)?;
+        let origins = declared_origins(cascade)?;
+        // A session opened without a fanout has nothing a viewer can attach to.
+        FanoutLimits::declared(cascade)
+            .map_err(RemoteError::Fanout)?
+            .ok_or(RemoteError::Undeclared {
+                key: fanout::RING_BYTES_KEY,
+            })?;
+        let limits = SessionLimits::declared(cascade)?;
+        let admission = Admission::declared(cascade)?;
+        let max_frame = declared_max_frame(cascade)?;
+        let buckets = declared_buckets(cascade)?;
+        let keystrokes = declared_keystrokes(cascade, &buckets)?;
+        let rpc = Arc::new(rpc::Dispatcher::declared(cascade, app)?);
+        Ok(Some(Self {
+            requested,
+            also,
+            origins,
+            limits,
+            admission,
+            framing: Framing {
+                max_frame,
+                buckets,
+                keystrokes,
+            },
+            rpc,
+            routes: route_gate(app),
+        }))
+    }
+
+    /// `candidates` are admitted as same-origin pages too, as each is its own
+    /// origin.
+    fn into_server(
+        self,
+        addr: SocketAddr,
+        candidates: Vec<SocketAddr>,
+        link: LinkStore,
+    ) -> RemoteServer {
+        let mut origins = self.origins;
+        origins.extend(
+            candidates
+                .iter()
+                .filter(|at| !unspecified(**at))
+                .map(|at| format!("http://{at}")),
+        );
+        let shared = Shared::new(
+            link,
+            OriginAllowList::new(origins),
+            self.limits,
+            self.admission,
+            self.framing,
+            self.rpc,
+            Some(self.routes),
+        );
+        RemoteServer {
+            addr,
+            candidates,
+            listeners: Mutex::new(Vec::new()),
+            router: router(shared.clone()),
+            shared,
         }
-    });
-    log::info!("remote terminal listening on http://{addr}/ (Noise-sealed ws)");
-    Ok(Some(RemoteServer {
-        addr,
-        task,
-        also,
-        shared,
-    }))
+    }
+}
+
+/// Binds `at`, waiting out a listener this process is still letting go of.
+async fn bind_settled(at: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    let deadline = tokio::time::Instant::now() + REBIND_WAIT;
+    loop {
+        match tokio::net::TcpListener::bind(at).await {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(REBIND_RETRY).await;
+            }
+            other => return other,
+        }
+    }
 }
 
 /// Blank or absent is none. An entry that is not a socket address is a wrong declaration and
@@ -1021,15 +1226,24 @@ fn declared_also_bind(cascade: &Cascade) -> Result<Vec<SocketAddr>, RemoteError>
         .collect()
 }
 
+/// The listener a connection arrived on: which of this desktop's networks it
+/// came over.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Arrived(pub(super) SocketAddr);
+
 /// Serves with each connection's peer address, which the handshake gate
-/// charges per source.
+/// charges per source, and the address it arrived on, which the device's
+/// chosen networks are checked against.
 pub(super) async fn serve(
     listener: tokio::net::TcpListener,
     router: Router,
 ) -> std::io::Result<()> {
+    let arrived = listener.local_addr()?;
     axum::serve(
         listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
+        router
+            .layer(axum::Extension(Arrived(arrived)))
+            .into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await
 }
@@ -1184,12 +1398,13 @@ fn declared_origins(cascade: &Cascade) -> Result<Vec<String>, RemoteError> {
 async fn ws_upgrade(
     State(shared): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    axum::Extension(Arrived(arrived)): axum::Extension<Arrived>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     upgrade(
         shared,
-        peer,
+        (peer, arrived),
         &headers,
         ws,
         WS_PATH,
@@ -1201,10 +1416,10 @@ async fn ws_upgrade(
 
 /// The one admission path every endpoint takes: the handshake gate, Origin,
 /// the Noise handshake and the uniform refusal, then `serve` over the sealed
-/// link.
+/// link. `peer` is who dialled; `arrived` is the listener it reached.
 pub(super) fn upgrade<S, F>(
     shared: Arc<Shared>,
-    peer: SocketAddr,
+    (peer, arrived): (SocketAddr, SocketAddr),
     headers: &HeaderMap,
     ws: WebSocketUpgrade,
     path: &'static str,
@@ -1214,7 +1429,7 @@ where
     S: FnOnce(SealedSocket, Arc<Shared>, Revocation) -> F + Send + 'static,
     F: Future<Output = ()> + Send + 'static,
 {
-    log::info!("remote: {path} connect from {peer}");
+    log::info!("remote: {path} connect from {peer} on {arrived}");
     // Taken before the upgrade completes, so a connection counts from the
     // moment it can hold a socket.
     let permit = shared
@@ -1233,14 +1448,23 @@ where
     ws.max_write_buffer_size(shared.max_frame)
         .max_message_size(MAX_NOISE_MESSAGE)
         .max_frame_size(MAX_NOISE_MESSAGE)
-        .on_upgrade(move |socket| admission(socket, shared, permit, origin_allowed, path, serve))
+        .on_upgrade(move |socket| {
+            admission(
+                socket,
+                shared,
+                (permit, origin_allowed),
+                arrived,
+                path,
+                serve,
+            )
+        })
 }
 
 async fn admission<S, F>(
     mut socket: WebSocket,
     shared: Arc<Shared>,
-    permit: Option<HandshakePermit>,
-    origin_allowed: bool,
+    (permit, origin_allowed): (Option<HandshakePermit>, bool),
+    arrived: SocketAddr,
     path: &'static str,
     serve: S,
 ) where
@@ -1250,7 +1474,7 @@ async fn admission<S, F>(
     let gated = permit.is_none();
     let started = Instant::now();
     let admitted = if permit.is_some() && origin_allowed {
-        tokio::time::timeout(AUTH_TIMEOUT, handshake(&mut socket, &shared, path))
+        tokio::time::timeout(AUTH_TIMEOUT, handshake(&mut socket, &shared, path, arrived))
             .await
             .ok()
             .flatten()
@@ -1318,7 +1542,7 @@ async fn admission<S, F>(
     }
     if parked {
         let public = *session.remote_static();
-        match park(&shared, epoch, &public, started + park_bound()).await {
+        match park(&shared, epoch, &public, (started + park_bound(), arrived)).await {
             Unparked::Admit(fresh) => {
                 log::info!("remote: {path} a parked phone is let in on resume");
                 shared.authenticated(&public);
@@ -1346,6 +1570,7 @@ async fn admission<S, F>(
         shared: shared.clone(),
         device: *session.remote_static(),
         epoch,
+        arrived,
     };
     let device = revocation.device().map_or_else(
         || "unenrolled".to_owned(),
@@ -1379,7 +1604,15 @@ struct Handshaken {
 
 /// Message 1, the enrollment or offer check, message 2, then CONFIRM. Nothing
 /// is admitted, and no offer consumed, until CONFIRM opens.
-async fn handshake(socket: &mut WebSocket, shared: &Shared, path: &str) -> Option<Handshaken> {
+///
+/// A device on a network it did not choose is refused once it is named, before
+/// any reply, exactly where an unpaired key is: the phone learns nothing new.
+async fn handshake(
+    socket: &mut WebSocket,
+    shared: &Shared,
+    path: &str,
+    arrived: SocketAddr,
+) -> Option<Handshaken> {
     let hello = next_binary(socket).await?;
     let now = SystemTime::now();
     let (keys, offer) = {
@@ -1398,6 +1631,14 @@ async fn handshake(socket: &mut WebSocket, shared: &Shared, path: &str) -> Optio
         Mode::Resume => Some(shared.resume(&claimed, now)?),
         Mode::Pair => None,
     };
+    let device = match &resumed {
+        Some(_) => Some(shared.device_id(&claimed)?),
+        None => None,
+    };
+    if let Err(why) = shared.on_route(arrived, device.as_deref()) {
+        log::warn!("remote: {path} admission refused: {why}");
+        return None;
+    }
     let parked = resumed.as_ref().is_some_and(|r| r.parked);
     let resumed = resumed.map(|r| r.epoch);
     // Only a RESUME reaching here named a phone that is enrolled now.
@@ -1462,25 +1703,36 @@ enum Unparked {
 /// nothing, until the desktop resumes or `until` passes. The phone redials as
 /// soon as it is told it is still paused, so one dial is always waiting here
 /// and a Resume admits it with no tap on the phone. The bound sits inside the
-/// phone's own handshake bound, which counts the same wait.
+/// phone's own handshake bound, which counts the same wait. Unpairing the
+/// phone, or taking away the network it waits on, ends the wait at once with
+/// the uniform refusal, so its paused redials stop there.
 async fn park(
     shared: &Shared,
     mut epoch: watch::Receiver<u64>,
     public: &[u8; KEY_LEN],
-    until: Instant,
+    (until, arrived): (Instant, SocketAddr),
 ) -> Unparked {
     loop {
         if shared.stopped.load(Ordering::SeqCst) {
             return Unparked::Ended;
         }
-        if !shared.paused.load(Ordering::SeqCst) {
+        let Some(id) = shared.device_id(public) else {
+            return Unparked::Ended;
+        };
+        if let Err(why) = shared.on_route(arrived, Some(&id)) {
+            log::warn!("remote: a held phone is let go: {why}");
+            return Unparked::Ended;
+        }
+        {
             let store = shared.store();
             if !Shared::device_live(&store, public, SystemTime::now()) {
                 return Unparked::Ended;
             }
-            return shared
-                .admit_epoch(&store)
-                .map_or(Unparked::Ended, Unparked::Admit);
+            if !shared.paused.load(Ordering::SeqCst) {
+                return shared
+                    .admit_epoch(&store)
+                    .map_or(Unparked::Ended, Unparked::Admit);
+            }
         }
         tokio::select! {
             changed = epoch.changed() => {

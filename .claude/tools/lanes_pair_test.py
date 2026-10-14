@@ -136,6 +136,10 @@ class PairDesktop(dt.FakeDesktop):
                 if self.shows == 2 and not self.devices:
                     self.requests = [{"id": "req-1", "label": "iPhone"}]
                 return {"view": self.pairing()}
+            if cmd == "remote_pairing_offering":
+                if not isinstance(args.get("shown"), bool):
+                    return {"error": f"bad offering {args}"}
+                return {"view": None}
             if cmd == "remote_pairing_decide":
                 if args != {"id": "req-1", "allow": True} or not self.requests:
                     return {"error": f"bad decide {args}"}
@@ -415,6 +419,7 @@ PAIR_STEPS = [
     ("desktop", "remote_link_settings_show"),
     ("desktop", "remote_link_settings_save"),
     ("desktop", "remote_pairing_show"),
+    ("desktop", "remote_pairing_offering"),
     ("tap", "Show more"),
     ("tap", "No camera? Paste the pairing link"),
     ("text", True),
@@ -422,6 +427,7 @@ PAIR_STEPS = [
     ("desktop", "remote_pairing_show"),
     ("desktop", "remote_pairing_decide"),
     ("desktop", "remote_pairing_show"),
+    ("desktop", "remote_pairing_offering"),
     ("notify", "-s com.apple.BiometricKit.enrollmentChanged 1"),
     ("notify", "-p com.apple.BiometricKit.enrollmentChanged"),
     ("tap", "Unlock"),

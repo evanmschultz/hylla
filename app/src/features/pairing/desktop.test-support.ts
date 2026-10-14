@@ -65,6 +65,7 @@ export function pairingDesktop(
     },
     remote_connections: () => [],
     remote_pairing_panel: () => null,
+    remote_pairing_offering: () => null,
   };
   const find = (cmd: string): Answer | undefined =>
     replaced.get(cmd) ??

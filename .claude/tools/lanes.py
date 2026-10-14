@@ -2571,6 +2571,10 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
             raise LaneError(f"the desktop minted no pairing link (state {shown.get('state')!r})")
         before = _device_ids(shown)
         out(f"ok pairing link minted (fingerprint {shown.get('fingerprint')})")
+        # The desktop listens on the next pairing's networks only while a code is on screen, as
+        # the Pairing panel says once it draws one; nothing else opens them.
+        wd.invoke("remote_pairing_offering", {"shown": True})
+        out("ok the code counts as shown: the desktop listens for the phone")
 
         for label in PAIR_LABELS:
             phone.wait_tap(label)
@@ -2596,6 +2600,8 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
                        lambda: wd.invoke("remote_pairing_show"),
                        lambda v: isinstance(v, dict) and bool(_device_ids(v) - before), sleep)
         out(f"ok paired: {len(_device_ids(paired) - before)} new device(s) on the desktop")
+        # Paired, the panel stops showing the code; the phone keeps its own networks.
+        wd.invoke("remote_pairing_offering", {"shown": False})
 
         phone.notify("-s", FACEID_ENROLLED, "1")
         phone.notify("-p", FACEID_ENROLLED)

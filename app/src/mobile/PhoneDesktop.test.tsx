@@ -499,6 +499,43 @@ describe("the phone reconnects by itself", () => {
     expect(screen.queryByRole("alert")).toBe(null);
   });
 
+  // A paused computer answers each dial with "paused" (after holding it, on
+  // the real desktop), and the phone dials again no sooner than its declared
+  // first wait. Unpaired meanwhile, the computer's answer becomes its uniform
+  // no, which the paused loop does not redial: the redials stop within the
+  // declared attempts and the phone says it was refused.
+  it("paused, the phone redials once per first wait; unpaired meanwhile, the redials stop", async () => {
+    boot();
+    await live();
+    desktop.link.refusing = PAUSED;
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.PAUSED,
+        reason: "desktop_paused",
+      }),
+    );
+    const started = Date.now();
+    await waitFor(() => expect(desktop.dials).toBeGreaterThanOrEqual(6));
+    const waited = (Date.now() - started) / (desktop.dials - 2);
+    console.info(
+      `MEASURED phone paused redial interval: ${waited.toFixed(1)} ms (first wait ${POLICY.firstMs} ms, instant desktop)`,
+    );
+
+    desktop.link.refusing = REFUSED;
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "The desktop refused this device",
+      ),
+    );
+    const stopped = desktop.dials;
+    await sleep(POLICY.maxMs * 4);
+    expect({
+      notSooner: waited >= POLICY.firstMs,
+      after: desktop.dials,
+    }).toEqual({ notSooner: true, after: stopped });
+  });
+
   it("with no redial budget declared, a desktop pause stops and waits for a person", async () => {
     boot(stored(NO_RETRY));
     await live();

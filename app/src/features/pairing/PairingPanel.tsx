@@ -148,6 +148,9 @@ export interface PairingClient extends PhoneLinkClient {
   /** This panel is mounted, or gone: while it is on screen a scan is asked
    * about here and nowhere else. */
   showing(shown: boolean): Promise<void>;
+  /** The code is on screen here, or not: the computer listens on the next
+   * pairing's networks only while some window shows it. */
+  offering(shown: boolean): Promise<void>;
 }
 
 const tauriPairingClient: PairingClient = {
@@ -164,6 +167,7 @@ const tauriPairingClient: PairingClient = {
   onRequests: (listener) =>
     listen<PairRequest[]>(REMOTE_PAIR_REQUESTS_EVENT, () => listener()),
   showing: (shown) => invoke("remote_pairing_panel", { shown }),
+  offering: (shown) => invoke("remote_pairing_offering", { shown }),
 };
 
 /** Puts the link on the clipboard without ever drawing it on screen. */
@@ -585,6 +589,23 @@ export function PairingPanel({
   // Once a phone is paired or on the link, the next phone is the exception.
   const showCode =
     on !== null && (another || (justPaired === null && !phoneOnLink));
+
+  // The computer opens the next pairing's networks only while the code is on
+  // screen; a question about a scan keeps them open until it is answered.
+  const offering = showCode || asking.length > 0;
+  useEffect(() => {
+    if (!offering) return;
+    let live = true;
+    client.offering(true).catch((e: unknown) => {
+      if (live) setActionError(message(e));
+    });
+    return () => {
+      live = false;
+      client.offering(false).catch((e: unknown) => {
+        console.error(`Pairing code could not say it went: ${message(e)}`);
+      });
+    };
+  }, [client, offering]);
 
   const onCopy = async () => {
     if (on === null) return;

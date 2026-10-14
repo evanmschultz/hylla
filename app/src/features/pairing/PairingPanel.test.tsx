@@ -353,6 +353,59 @@ describe("PairingPanel: a phone that scanned", () => {
     });
   });
 
+  // The computer listens on the next pairing's networks only while a code is
+  // on screen: the panel says when it draws one and when it stops.
+  it("says the code is shown while it is drawn, and gone once unmounted", async () => {
+    const d = desktop(on([]));
+    await mount();
+    const drawn = {
+      qr: screen.queryByTestId("pairing-qr") !== null,
+      calls: d.calls("remote_pairing_offering"),
+    };
+    cleanup();
+    expect({ drawn, after: d.calls("remote_pairing_offering") }).toEqual({
+      drawn: { qr: true, calls: [{ shown: true }] },
+      after: [{ shown: true }, { shown: false }],
+    });
+  });
+
+  it("with a phone on the link says no code is shown until Pair another device draws one", async () => {
+    const d = desktop(on([IPHONE]), [
+      { connection: 1, deviceId: IPHONE.id, label: "iphone" },
+    ]);
+    await mount();
+    const hidden = {
+      qr: screen.queryByTestId("pairing-qr"),
+      calls: d.calls("remote_pairing_offering"),
+    };
+    await click("Pair another device");
+    expect({
+      hidden,
+      shown: d.calls("remote_pairing_offering"),
+      qr: screen.queryByTestId("pairing-qr") !== null,
+    }).toEqual({
+      hidden: { qr: null, calls: [] },
+      shown: [{ shown: true }],
+      qr: true,
+    });
+  });
+
+  it("names why the computer cannot listen for the code it shows", async () => {
+    const d = desktop(on([]));
+    const why =
+      "Can't listen on 192.0.2.1:4960. It isn't this computer's home network or Tailscale address now. Choose Change address.";
+    d.answer("remote_pairing_offering", () => {
+      throw why;
+    });
+    await mount();
+    expect(
+      screen
+        .getAllByRole("alert")
+        .map((a) => a.textContent)
+        .some((t) => t?.includes("Can't listen on 192.0.2.1:4960")),
+    ).toBe(true);
+  });
+
   // Names are whatever a phone sends: two cards named alike differ only by
   // the code, so each shows its own and the owner allows by the code.
   it("with two phones waiting, says how many and gives each its own code and answer", async () => {

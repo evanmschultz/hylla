@@ -190,6 +190,7 @@ function nativeAnswers(
     },
     remote_pairing_show: pairing ?? { __reject: link.problem },
     remote_pairing_panel: null,
+    remote_pairing_offering: null,
     remote_connections: [],
     remote_paused: false,
     remote_link_fault: link.listening ? null : link.problem,
