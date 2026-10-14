@@ -576,6 +576,25 @@ fn module_decls(file: &Path) -> Result<Vec<ModDecl>> {
             text,
         });
     }
+    // `include!(…)` and a macro-built `mod $x;` load files the guard cannot
+    // name, so each is an ungated load of any file.
+    for (i, (line, tok)) in toks.iter().enumerate() {
+        let next = |k: usize| toks.get(i + k).map(|t| t.1.as_str());
+        let any_file = (tok == "include" && next(1) == Some("!") && next(2) == Some("("))
+            || (tok == "mod" && next(1) == Some("$"));
+        if any_file {
+            let text = lines[line - 1].trim().to_owned();
+            out.push(ModDecl {
+                name: String::new(),
+                gated: false,
+                path: ModPath::Unresolved(text.clone()),
+                top_level: false,
+                parsed: false,
+                line: *line,
+                text,
+            });
+        }
+    }
     Ok(out)
 }
 
@@ -1459,6 +1478,28 @@ mod tests {
         }
     }
 
+    /// `include!(…)` and a macro-built `mod $x;` load a file the guard cannot
+    /// name: every file stays guarded, with one note naming the site.
+    #[test]
+    fn include_and_macro_built_mod_guard_any_file() {
+        for (lib, at) in [
+            (
+                "pub mod a;\ninclude!(concat!(\"bar\", \".rs\"));\n",
+                "lib.rs:2",
+            ),
+            (
+                "pub mod a;\nmacro_rules! m { ($n:ident) => { mod $n; } }\nm!(bar);\n",
+                "lib.rs:2",
+            ),
+        ] {
+            let dir = probe_tree(&[("lib.rs", lib), GATED_PATH_TO_BAR, ("bar.rs", READ)]);
+            let report = scan_report(dir.path()).unwrap();
+            assert_eq!(flagged_names(&report), ["bar.rs"], "{lib}");
+            assert_eq!(report.notes.len(), 1, "{lib}: {:?}", report.notes);
+            assert!(report.notes[0].contains(at), "{}", report.notes[0]);
+        }
+    }
+
     /// The new guard flags every line `main`'s guard flags, on every probe
     /// where it cannot be sure a load is test-only.
     #[test]
@@ -1497,6 +1538,20 @@ mod tests {
                 ("lib.rs", "#[cfg(test)]\nmod bar;\nmod a;\n"),
                 ("a.rs", "#[cfg(test)]\nmod tests;\nmod bar;\n"),
                 ("a/tests.rs", READ),
+            ],
+            &[
+                (
+                    "lib.rs",
+                    "pub mod a;\ninclude!(concat!(\"bar\", \".rs\"));\n",
+                ),
+                GATED_PATH_TO_BAR,
+            ],
+            &[
+                (
+                    "lib.rs",
+                    "pub mod a;\nmacro_rules! m { ($n:ident) => { mod $n; } }\nm!(bar);\n",
+                ),
+                GATED_PATH_TO_BAR,
             ],
         ];
         for files in probes {
