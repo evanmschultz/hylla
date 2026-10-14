@@ -459,6 +459,8 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       await expect(staleRow).toContainText(
         "Not saved: these thresholds changed elsewhere. Reload, then save again.",
       );
+      // A delete carries nothing typed, so it promises nothing kept.
+      await expect(staleRow).not.toContainText("What you typed is kept");
       const after = await stored(page);
       const gone = [model, third].filter(
         (m) => !(m in (after?.thresholds ?? {})),
@@ -468,7 +470,8 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       await axe("burst delete");
       await staleRow.getByRole("button", { name: "Reload" }).click();
       await expect(staleRow).toHaveCount(0);
-      await expect(status).toHaveText("Reloaded. What you typed is kept.");
+      // No form open and the budget untouched: nothing typed to keep.
+      await expect(status).toHaveText("Reloaded.");
       await expect(panel.getByTestId(`thresholds-row-${gone[0]}`)).toHaveCount(
         0,
       );
@@ -512,6 +515,7 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       await axe("changed elsewhere");
       await refusal.getByRole("button", { name: "Reload" }).click();
       await expect(refusal).toHaveCount(0);
+      await expect(status).toHaveText("Reloaded. What you typed is kept.");
       await expect(row).toHaveCount(0);
       await expect(judge).toHaveValue("0.95");
       await panel.getByRole("button", { name: "Save thresholds" }).click();

@@ -159,11 +159,18 @@ mod tests {
         let table = table(json!({"model-a": {"embed": 0.8, "judge": 0.9}})).unwrap();
         let err = table.get("model-b").unwrap_err();
         assert!(matches!(&err, ConfigError::MissingModelThresholds(id) if id == "model-b"));
-        assert!(
-            err.to_string()
-                .contains("hylla settings set concepts.analogy_policy"),
-            "the refusal says how to declare one: {err}"
-        );
+        // The command it names is one that runs: a write names the row it
+        // read, and `get` prints that row.
+        let text = err.to_string();
+        for part in [
+            "hylla settings set concepts.analogy_policy '<row>' --expected '<row as read>'",
+            "hylla settings get concepts.analogy_policy",
+        ] {
+            assert!(
+                text.contains(part),
+                "the refusal says how to declare one: {err}"
+            );
+        }
     }
 
     #[test]

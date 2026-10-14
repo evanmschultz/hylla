@@ -598,15 +598,29 @@ async fn the_concept_link_thresholds_are_read_set_and_reset() {
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
 
-    let got = json_out(data, &["get", KEY]);
-    for name in ["thresholds", "budget"] {
-        let f = field(&got, &format!("{KEY}.{name}"));
-        assert_eq!(
-            (&f["value"], &f["source"]),
-            (&Value::Null, &Value::Null),
-            "{got}"
+    // `get` prints the row exactly as --expected takes it: `null` while unset.
+    let printed = |data: &Path| {
+        let out = hylla(data)
+            .args(["settings", "get", KEY])
+            .output()
+            .expect("run hylla settings get");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
         );
-    }
+        String::from_utf8(out.stdout)
+            .expect("utf8")
+            .trim_end()
+            .to_owned()
+    };
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(
+        (&got["action"], &got["row"], &got["source"]),
+        (&json!("get"), &Value::Null, &Value::Null),
+        "{got}"
+    );
+    assert_eq!(printed(data), "null");
     let listed = json_out(data, &["list"]);
     assert!(
         listed["rows"]
@@ -661,10 +675,15 @@ async fn the_concept_link_thresholds_are_read_set_and_reset() {
     ));
     assert!(stderr.contains("--expected is taken only by"), "{stderr}");
     let got = json_out(data, &["get", KEY]);
-    let thresholds = field(&got, &format!("{KEY}.thresholds"));
-    assert_eq!(thresholds["value"], declared["thresholds"]);
-    assert_eq!(thresholds["source"], format!("settings:{KEY}"));
-    assert_eq!(field(&got, &format!("{KEY}.budget"))["value"], json!(25));
+    assert_eq!(got["row"], declared, "{got}");
+    assert_eq!(got["source"], format!("settings:{KEY}"));
+    // One line, the whole row and nothing else, so it can be copied as is.
+    let copied = printed(data);
+    assert!(!copied.contains('\n'), "{copied}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&copied).expect("get prints JSON"),
+        declared
+    );
 
     for bad in [
         r#"{"thresholds": {"m": {"embed": 1.5, "judge": 0.5}}, "budget": 5}"#,
@@ -712,8 +731,42 @@ async fn the_concept_link_thresholds_are_read_set_and_reset() {
     ));
     assert!(stderr.contains("control character"), "{stderr}");
 
-    ok(thresholds_cli(data, &["reset", KEY], &declared.to_string()));
+    // What `get` printed is what --expected takes: a change written against
+    // it lands, and the next `get` is what the reset names.
+    let changed = json!({"thresholds": {"m": {"embed": 0.25, "judge": 0.5}}, "budget": 4});
+    ok(thresholds_cli(
+        data,
+        &["set", KEY, &changed.to_string()],
+        &copied,
+    ));
+    assert_eq!(stored(data, KEY).await, Some(changed.clone()));
+
+    // A reset on a stale read, and one with no read: each one sentence that
+    // says nothing was removed and what to run, Hylla's own wording not
+    // trailing after it.
+    let stale = refusal(thresholds_cli(data, &["reset", KEY], &copied));
+    assert_eq!(
+        stale.trim_end(),
+        "error: Nothing was removed because `concepts.analogy_policy` changed since you \
+         read it; run `hylla settings get concepts.analogy_policy` and pass what it \
+         prints as --expected."
+    );
+    let out = hylla(data)
+        .args(["settings", "reset", KEY])
+        .output()
+        .expect("run hylla settings reset");
+    let bare = refusal(out);
+    assert_eq!(
+        bare.trim_end(),
+        "error: Nothing was removed: `concepts.analogy_policy` needs --expected, the row \
+         exactly as `hylla settings get concepts.analogy_policy` prints it (null when \
+         none is set)."
+    );
+    assert_eq!(stored(data, KEY).await, Some(changed));
+
+    ok(thresholds_cli(data, &["reset", KEY], &printed(data)));
     assert_eq!(stored(data, KEY).await, None);
+    assert_eq!(printed(data), "null");
 }
 
 /// The default board recipients are a whole row the CLI reads, sets and

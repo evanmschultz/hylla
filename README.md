@@ -519,8 +519,17 @@ same key when you retry. `hylla_link_corpus` is the analogy-linking tool on the 
 you supply the concept cards and the ids of the `models.<algo>` and `providers.<id>` settings rows
 to use. The models, providers, per-model thresholds and candidate budget themselves come from your
 settings, never from the call: the thresholds and budget are the `concepts.analogy_policy` row
-(Settings > Models > Concept link thresholds, or `hylla settings set concepts.analogy_policy`). A
-row the call needs and you never set is refused by name. Each provider row declares its `base_url`,
+(Settings > Models > Concept link thresholds, or the command line). On the command line, every
+write names the row it read, so it never overwrites a change made elsewhere:
+
+```
+hylla settings get concepts.analogy_policy     # prints the row, or null when none is set
+hylla settings set concepts.analogy_policy '<row>' --expected '<what get printed>'
+hylla settings reset concepts.analogy_policy --expected '<what get printed>'
+```
+
+If the row changed since you read it, nothing is written; read it again. A row the call needs and
+you never set is refused by name. Each provider row declares its `base_url`,
 `auth_mode`, optional `key_env_var`, and a required `timeout_ms` and `connect_timeout_ms` — a missing
 timeout is refused, and a provider that exceeds it fails the call with an `llm-timeout` error. Each
 card names its sense: an exact `sense_id`, or a slug that only one live sense carries. A slug that

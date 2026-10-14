@@ -5,6 +5,7 @@
 import type { ConceptAnalogyPolicy } from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import {
+  changedElsewhereText,
   count,
   edited,
   LABELS,
@@ -12,6 +13,7 @@ import {
   readBudget,
   readModelId,
   readScore,
+  reloadedText,
   withModel,
   withoutModel,
 } from "./ConceptThresholdsPanel";
@@ -117,6 +119,17 @@ describe("what the panel says", () => {
   it("groups the digits of a count", () => {
     expect(count(MAX_BUDGET)).toBe("4,294,967,295");
     expect(count(25)).toBe("25");
+  });
+
+  it("promises typed text is kept only when something was typed", () => {
+    expect(changedElsewhereText(true)).toBe(
+      "Not saved: these thresholds changed elsewhere. Reload, then save again. What you typed is kept.",
+    );
+    expect(changedElsewhereText(false)).toBe(
+      "Not saved: these thresholds changed elsewhere. Reload, then save again.",
+    );
+    expect(reloadedText(true)).toBe("Reloaded. What you typed is kept.");
+    expect(reloadedText(false)).toBe("Reloaded.");
   });
 
   it("tells a form someone typed in from one only opened", () => {

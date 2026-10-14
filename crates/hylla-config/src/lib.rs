@@ -169,7 +169,9 @@ pub enum ConfigError {
     #[error(
         "no thresholds are set for model `{0}`, and no other model's are used. Add them \
          in Settings > Models > Concept link thresholds, or with \
-         `hylla settings set concepts.analogy_policy`"
+         `hylla settings set concepts.analogy_policy '<row>' --expected '<row as read>'`, \
+         where the row as read is what `hylla settings get concepts.analogy_policy` \
+         prints (null when none is set)"
     )]
     MissingModelThresholds(String),
 

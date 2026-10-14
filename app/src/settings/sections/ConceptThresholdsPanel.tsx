@@ -134,6 +134,19 @@ export function edited(draft: ThresholdDraft, opened: ThresholdDraft): boolean {
   );
 }
 
+/** Said only where the person typed something, so the promise is true. */
+const KEPT = " What you typed is kept.";
+
+/** The refusal of a save built on a row that changed elsewhere. */
+export function changedElsewhereText(typed: boolean): string {
+  return `Not saved: these thresholds changed elsewhere. Reload, then save again.${typed ? KEPT : ""}`;
+}
+
+/** The status after a reload. */
+export function reloadedText(typed: boolean): string {
+  return `Reloaded.${typed ? KEPT : ""}`;
+}
+
 /**
  * A refusal in plain words, with what Hylla itself said when it said it.
  * `stale` marks one caused by a change made elsewhere, which a reload clears.
@@ -289,14 +302,27 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
     setBudget((typed) => (typed === was ? budgetText(next) : typed));
   }
 
+  /** Whether the budget field holds text other than the stored budget. */
+  function budgetTyped(): boolean {
+    return budget !== budgetText(policy);
+  }
+
+  /** Whether the open form holds text typed since it opened. */
+  function formTyped(): boolean {
+    return draft !== null && edited(draft, opened.current);
+  }
+
   /**
    * Builds the next row from the one on screen and stores it in that one's
-   * place. Answers the row as stored, or why nothing was written.
+   * place. Answers the row as stored, or why nothing was written. `typed`
+   * says whether the change carries text the person typed, which a refusal
+   * then promises to keep.
    */
   async function write(
     build: (
       current: ConceptAnalogyPolicy | null,
     ) => ConceptAnalogyPolicy | Refused,
+    typed: boolean,
   ): Promise<ConceptAnalogyPolicy | Refused> {
     const read = policy;
     const next = build(read);
@@ -310,7 +336,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       return {
         refused: changedElsewhere(e)
           ? {
-              text: "Not saved: these thresholds changed elsewhere. Reload, then save again. What you typed is kept.",
+              text: changedElsewhereText(typed),
               detail: detail(e),
               stale: true,
             }
@@ -327,6 +353,8 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   /** Reads the stored row again, keeping every typed text. */
   async function reload(): Promise<void> {
     if (busy) return;
+    // Read before the row on screen changes, which moves what counts as typed.
+    const typed = formTyped() || budgetTyped();
     setBusy(true);
     try {
       let fresh: ConceptAnalogyPolicy | null;
@@ -349,7 +377,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       setFormErrors(({ save, ...rest }) =>
         kept(save) ? { ...rest, save } : rest,
       );
-      setStatus("Reloaded. What you typed is kept.");
+      setStatus(reloadedText(typed));
       setFocusId(IDS.status);
     } finally {
       setBusy(false);
@@ -434,7 +462,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
         embed,
         judge,
       });
-    });
+    }, formTyped());
     if ("refused" in result) {
       const at = result.field ?? "save";
       setFormErrors({ [at]: result.refused });
@@ -450,10 +478,13 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   async function removeModel(model: string): Promise<void> {
     if (busy) return;
     setStatus("");
-    const result = await write((current) =>
-      current && model in current.thresholds
-        ? withoutModel(current, model)
-        : { refused: { text: `“${model}” was already removed.` } },
+    // A delete carries nothing typed, so its refusal promises nothing kept.
+    const result = await write(
+      (current) =>
+        current && model in current.thresholds
+          ? withoutModel(current, model)
+          : { refused: { text: `“${model}” was already removed.` } },
+      false,
     );
     if ("refused" in result) {
       setRowErrors((errors) => ({ ...errors, [model]: result.refused }));
@@ -474,14 +505,16 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       setFocusId(IDS.budget);
       return;
     }
-    const result = await write((current) =>
-      current
-        ? { ...current, budget: pairs }
-        : {
-            refused: {
-              text: "Not saved: the thresholds were cleared. Add a model first.",
+    const result = await write(
+      (current) =>
+        current
+          ? { ...current, budget: pairs }
+          : {
+              refused: {
+                text: "Not saved: the thresholds were cleared. Add a model first.",
+              },
             },
-          },
+      budgetTyped(),
     );
     if ("refused" in result) {
       setBudgetError(result.refused);
