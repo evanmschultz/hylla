@@ -13,6 +13,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BoardColumns, columnId } from "./BoardColumns";
 import { desktop } from "./desktop.test-support";
+import { WRITES_OFF } from "./WritesOff";
 
 afterEach(() => {
   cleanup();
@@ -25,7 +26,11 @@ const COLUMNS: KanbanColumn[] = [
   { name: "done", label: null, position: 2, hidden: true },
 ];
 
-function open(answers: Parameters<typeof desktop>[0] = {}, columns = COLUMNS) {
+function open(
+  answers: Parameters<typeof desktop>[0] = {},
+  columns = COLUMNS,
+  writesOff: string | null = null,
+) {
   const desk = desktop({
     hylla_board_column: (args) => {
       const request = (args as { request: Record<string, unknown> }).request;
@@ -45,6 +50,7 @@ function open(answers: Parameters<typeof desktop>[0] = {}, columns = COLUMNS) {
       columns={columns}
       archivedShown={false}
       archivedCount={2}
+      writesOff={writesOff}
       open
       onOpenChange={() => {}}
       returnFocus={() => null}
@@ -203,6 +209,80 @@ describe("BoardColumns", () => {
     expect(desk.calls("hylla_board_archived_lane")).toEqual([
       { request: { shown: true } },
     ]);
+  });
+
+  // Showing the lane is saved on the desktop: with no way to reach it, the
+  // box is off and names the line that says why, as Restore does.
+  it("with changes off, the Archived box says why and sends nothing", async () => {
+    const { desk, dialog } = open({}, COLUMNS, WRITES_OFF);
+    const lane = within(dialog).getByRole("checkbox", {
+      name: "Show Archived (2 cards)",
+    });
+    expect(lane.hasAttribute("disabled")).toBe(true);
+    expect(lane.getAttribute("aria-describedby")).toBe(
+      within(dialog).getByText(WRITES_OFF).id,
+    );
+    fireEvent.click(lane);
+    fireEvent.click(
+      within(dialog).getByText("Archived", {
+        exact: false,
+        selector: "[data-archived-label]",
+      }),
+    );
+    // Long enough for a send to reach the desktop, were one made.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(desk.calls("hylla_board_archived_lane")).toEqual([]);
+  });
+
+  // Every column change is saved on the desktop too: offline, each control is
+  // off and names the line that says why, so nothing is pressed only to fail.
+  // The modal hides the board behind it, so the line is said inside it, first.
+  it("with changes off, the dialog says why at its top, every control points there, and nothing is sent", async () => {
+    const { desk, dialog } = open({}, COLUMNS, WRITES_OFF);
+    const said = within(dialog).getByText(WRITES_OFF);
+    expect(said.id).not.toBe("");
+    expect(said.hidden).toBe(false);
+    // Before the list and the new-column box: read first, seen first.
+    const list = within(dialog).getByRole("list", { name: "Board columns" });
+    expect(
+      said.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const running = row(dialog, "Running");
+    const controls = [
+      within(running).getByRole("checkbox", { name: "Show Running" }),
+      within(running).getByRole("button", { name: "Move Running up" }),
+      within(running).getByRole("button", { name: "Move Running down" }),
+      within(running).getByRole("button", { name: "Rename Running" }),
+      within(dialog).getByRole("checkbox", { name: /^Show Archived/ }),
+      within(dialog).getByRole("textbox", { name: "New column" }),
+      within(dialog).getByRole("button", { name: "Add column" }),
+    ];
+    for (const c of controls) {
+      expect(c.hasAttribute("disabled"), c.outerHTML).toBe(true);
+      expect(c.getAttribute("aria-describedby"), c.outerHTML).toBe(said.id);
+      fireEvent.click(c);
+    }
+    fireEvent.click(
+      within(dialog).getByText("Running", {
+        selector: "[data-column-row-label]",
+      }),
+    );
+    expect(within(dialog).queryByRole("textbox", { name: "New name" })).toBe(
+      null,
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    expect(desk.calls("hylla_board_column")).toEqual([]);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("with changes on, says nothing about the connection and points nowhere", () => {
+    const { dialog } = open();
+    expect(within(dialog).queryByText(WRITES_OFF)).toBeNull();
+    for (const c of within(dialog).getAllByRole("button", {
+      name: /^(Move|Rename|Add)/,
+    })) {
+      expect(c.hasAttribute("aria-describedby"), c.outerHTML).toBe(false);
+    }
   });
 
   it("says when no column is shown, and each can still be ticked back", () => {

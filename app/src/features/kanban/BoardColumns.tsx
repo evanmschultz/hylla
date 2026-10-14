@@ -33,6 +33,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useId, useState } from "react";
 import { columnLabel } from "./board";
 import { refusalReason } from "./KanbanCardDetail";
+import { WritesOffNote } from "./WritesOff";
 
 /**
  * The id a new column is stored by, made from the words the person typed:
@@ -64,6 +65,7 @@ function ColumnRow({
   first,
   last,
   busy,
+  off,
   onChange,
   onMove,
   renaming,
@@ -74,6 +76,8 @@ function ColumnRow({
   first: boolean;
   last: boolean;
   busy: boolean;
+  /** The id of what says why changes are off, while they are. */
+  off: string | null;
   onChange: (request: BoardColumnRequest) => void;
   onMove: (by: -1 | 1) => void;
   renaming: boolean;
@@ -83,18 +87,21 @@ function ColumnRow({
   const boxId = useId();
   const showId = useId();
   const shown = column.hidden !== true;
+  const stopped = busy || off !== null;
+  const why = off ?? undefined;
   return (
     <li data-column-row={column.name} className="flex flex-col gap-1">
       <div className="flex min-h-(--touch-target) items-center gap-2">
         {/* The name is part of the box's target: a finger aims at the words. */}
         <label
           htmlFor={showId}
-          className="flex min-h-(--touch-target) min-w-0 flex-1 cursor-pointer items-center gap-2 pl-1"
+          className={`flex min-h-(--touch-target) min-w-0 flex-1 items-center gap-2 pl-1 ${off === null ? "cursor-pointer" : "cursor-not-allowed"}`}
         >
           <Checkbox
             id={showId}
             checked={shown}
-            disabled={busy}
+            disabled={stopped}
+            aria-describedby={why}
             aria-label={`Show ${label}`}
             onCheckedChange={(on) =>
               onChange({ op: "hide", name: column.name, hidden: on !== true })
@@ -114,7 +121,8 @@ function ColumnRow({
           type="button"
           variant="ghost"
           size="icon-touch"
-          disabled={busy || first}
+          disabled={stopped || first}
+          aria-describedby={why}
           aria-label={`Move ${label} up`}
           onClick={() => onMove(-1)}
         >
@@ -124,7 +132,8 @@ function ColumnRow({
           type="button"
           variant="ghost"
           size="icon-touch"
-          disabled={busy || last}
+          disabled={stopped || last}
+          aria-describedby={why}
           aria-label={`Move ${label} down`}
           onClick={() => onMove(1)}
         >
@@ -134,7 +143,8 @@ function ColumnRow({
           type="button"
           variant="ghost"
           size="icon-touch"
-          disabled={busy}
+          disabled={stopped}
+          aria-describedby={why}
           aria-label={`Rename ${label}`}
           aria-expanded={renaming}
           onClick={() => {
@@ -169,7 +179,12 @@ function ColumnRow({
             onChange={(e) => setWords(e.target.value)}
             className="min-w-0 flex-1"
           />
-          <Button type="submit" size="touch" disabled={busy}>
+          <Button
+            type="submit"
+            size="touch"
+            disabled={stopped}
+            aria-describedby={why}
+          >
             Save name
           </Button>
         </form>
@@ -187,6 +202,7 @@ export function BoardColumns({
   columns,
   archivedShown,
   archivedCount,
+  writesOff = null,
   open,
   onOpenChange,
   returnFocus,
@@ -196,6 +212,12 @@ export function BoardColumns({
   columns: readonly KanbanColumn[];
   archivedShown: boolean;
   archivedCount: number;
+  /**
+   * Why changes are off, while they are. Every change here is saved on the
+   * desktop, so with no way to reach it each control is off and points at
+   * this line, said inside the dialog since the modal hides the board's.
+   */
+  writesOff?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
@@ -214,6 +236,8 @@ export function BoardColumns({
   const [newWords, setNewWords] = useState("");
   const newId = useId();
   const laneId = useId();
+  const offId = useId();
+  const off = writesOff === null ? null : offId;
   const list = inOrder(answered ?? columns);
   const lane = laneShown ?? archivedShown;
   const label = (c: KanbanColumn) => columnLabel(list, c.name);
@@ -289,6 +313,7 @@ export function BoardColumns({
           </DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+          {writesOff !== null && <WritesOffNote id={offId} text={writesOff} />}
           {failure !== null && (
             <Alert variant="destructive" data-tone="error">
               <AlertTitle>Column not changed</AlertTitle>
@@ -311,6 +336,7 @@ export function BoardColumns({
                 first={i === 0}
                 last={i === list.length - 1}
                 busy={busy}
+                off={off}
                 onChange={change}
                 onMove={(by) => move(i, by)}
                 renaming={renaming === c.name}
@@ -320,12 +346,13 @@ export function BoardColumns({
             <li className="flex min-h-(--touch-target) items-center gap-2 border-t pt-1">
               <label
                 htmlFor={laneId}
-                className="flex min-h-(--touch-target) min-w-0 flex-1 cursor-pointer items-center gap-2 pl-1"
+                className={`flex min-h-(--touch-target) min-w-0 flex-1 items-center gap-2 pl-1 ${off === null ? "cursor-pointer" : "cursor-not-allowed"}`}
               >
                 <Checkbox
                   id={laneId}
                   checked={lane}
-                  disabled={busy}
+                  disabled={busy || off !== null}
+                  aria-describedby={off ?? undefined}
                   aria-label={`Show Archived (${archivedCount} card${archivedCount === 1 ? "" : "s"})`}
                   onCheckedChange={(on) =>
                     void send(async () => {
@@ -363,10 +390,17 @@ export function BoardColumns({
               id={newId}
               value={newWords}
               placeholder="New column"
+              disabled={off !== null}
+              aria-describedby={off ?? undefined}
               onChange={(e) => setNewWords(e.target.value)}
               className="min-w-0 flex-[1_1_10rem]"
             />
-            <Button type="submit" size="touch" disabled={busy}>
+            <Button
+              type="submit"
+              size="touch"
+              disabled={busy || off !== null}
+              aria-describedby={off ?? undefined}
+            >
               Add column
             </Button>
           </form>

@@ -55,6 +55,11 @@ pub enum SnapshotPredicate {
     After(Snapshot),
     /// `>=` rows whose `version_start` is at or after this snapshot.
     AtOrAfter(Snapshot),
+    /// Rows whose window CLOSED strictly after this snapshot: `version_end`
+    /// set and greater than it, whenever the row opened. What a reader that
+    /// last looked at this snapshot needs to learn what was replaced or
+    /// deleted since, without reading the whole history.
+    ClosedAfter(Snapshot),
 }
 
 impl SnapshotPredicate {
@@ -202,6 +207,7 @@ mod tests {
             SnapshotPredicate::AtOrBefore(Snapshot::new(3)),
             SnapshotPredicate::After(Snapshot::new(4)),
             SnapshotPredicate::AtOrAfter(Snapshot::new(5)),
+            SnapshotPredicate::ClosedAfter(Snapshot::new(6)),
         ] {
             let json = serde_json::to_string(&pred).unwrap();
             let back: SnapshotPredicate = serde_json::from_str(&json).unwrap();

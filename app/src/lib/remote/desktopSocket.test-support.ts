@@ -7,6 +7,7 @@
  */
 
 import type { SocketEventMap, WebSocketLike } from "./connection";
+import { SHIPPED_MAX_FRAME } from "./frameBound.test-support";
 import {
   type DesktopFrame,
   decodePhoneFrame,
@@ -33,16 +34,19 @@ export function desktopSocket(): DesktopSocket {
   const socket: WebSocketLike = {
     url: "ws://desktop.test/rpc",
     binaryType: "blob",
+    maxFrame: SHIPPED_MAX_FRAME,
     addEventListener(type, fn) {
       on[type] = fn as (ev: never) => void;
     },
-    send: (data) => sent.push(decodePhoneFrame(data)),
+    send: (data) => sent.push(decodePhoneFrame(data, SHIPPED_MAX_FRAME)),
     close() {},
   };
   const fire = <K extends keyof SocketEventMap>(k: K, ev: SocketEventMap[K]) =>
     (on[k] as ((e: SocketEventMap[K]) => void) | undefined)?.(ev);
   const deliver = (frame: DesktopFrame) =>
-    fire("message", { data: encodeDesktopFrame(frame).buffer });
+    fire("message", {
+      data: encodeDesktopFrame(frame, SHIPPED_MAX_FRAME).buffer,
+    });
   const latest = () => {
     const call = sent[sent.length - 1];
     if (call === undefined) throw new Error("the phone has sent no call");

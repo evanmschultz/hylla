@@ -1,4 +1,9 @@
-import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
+import { wholeChanges } from "@/lib/boardSync.test-support";
+import {
+  createHyllaClient,
+  type HyllaClient,
+  type KanbanBoard,
+} from "@/lib/hylla";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { answering } from "./boardSearch.test-support";
 
@@ -32,8 +37,30 @@ export function desktop(
     hylla_kanban_board_mark: () => ({ mark: String(++mark) }),
     hylla_workflow_events: () => ({ items: [], truncated: false }),
     hylla_board_search: answering(),
+    hylla_board_sync_settings: () => ({
+      mark_poll_ms: 1000,
+      archived_page_bytes: 262144,
+    }),
     ...answers,
   };
+  // The board a test answers whole is the board its reader keeps up with:
+  // every ask answered whole, so the reader holds exactly that board.
+  const whole = all.hylla_kanban_board;
+  if (all.hylla_kanban_board_since === undefined && whole !== undefined) {
+    all.hylla_kanban_board_since = async (args) =>
+      wholeChanges((await whole(args)) as KanbanBoard);
+  }
+  // A card opened reads whole from the board the test answers.
+  if (all.hylla_kanban_card === undefined && whole !== undefined) {
+    all.hylla_kanban_card = async (args) => {
+      const board = (await whole(args)) as KanbanBoard;
+      const id = args.cardId;
+      return {
+        card: board.cards.find((c) => c.id === id) ?? null,
+        free_card: board.free_cards.find((c) => c.id === id) ?? null,
+      };
+    };
+  }
   mockWindows("main");
   mockIPC(
     (cmd, raw) => {

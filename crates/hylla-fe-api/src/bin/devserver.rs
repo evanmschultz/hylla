@@ -659,6 +659,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_aliases().await?;
     // Insert-if-absent: what the person writes starts addressed to these.
     settings.seed_default_board_recipients().await?;
+    // Insert-if-absent: a board view refuses to keep up without it.
+    settings.seed_default_board_sync().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
     Ok(())

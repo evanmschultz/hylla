@@ -232,6 +232,65 @@ impl WorkHead {
         Ok(active)
     }
 
+    /// The latest write that changed card `id` or its thread: the card's own
+    /// current version, and every comment, question, outcome and answer on
+    /// it. What every board reader reports as a card's `updated_seq`, so the
+    /// desktop, the phone and MCP agree on what "changed since" means.
+    ///
+    /// # Errors
+    /// A missing or malformed row.
+    pub fn thread_latest(&self, id: &NodeId) -> Result<Snapshot, WorkError> {
+        let mut latest = self.row(id)?.version.version_start;
+        for from in self.sources_into(id, WorkEdgeKind::On) {
+            latest = latest.max(self.row(&from)?.version.version_start);
+            for answer in self.sources_into(&from, WorkEdgeKind::Answers) {
+                latest = latest.max(self.row(&answer)?.version.version_start);
+            }
+        }
+        Ok(latest)
+    }
+
+    /// The latest write that changed anything a board shows for card `id`:
+    /// [`thread_latest`](Self::thread_latest), and also every file attached to
+    /// the card or to an entry of its thread, and every receipt on them. A
+    /// reader that holds what it saw at `s` has missed a change to this card
+    /// exactly when this is after `s`.
+    ///
+    /// # Errors
+    /// A missing or malformed row.
+    pub fn card_touched(&self, id: &NodeId) -> Result<Snapshot, WorkError> {
+        let mut latest = self.own_touched(id)?;
+        for from in self.sources_into(id, WorkEdgeKind::On) {
+            latest = latest.max(self.item_touched(&from)?);
+        }
+        Ok(latest)
+    }
+
+    /// The latest write that changed thread entry `item` as a board shows
+    /// it: the entry itself, its files and receipts, and for a question each
+    /// answer with its own files and receipts.
+    ///
+    /// # Errors
+    /// A missing or malformed row.
+    pub fn item_touched(&self, item: &NodeId) -> Result<Snapshot, WorkError> {
+        let mut latest = self.own_touched(item)?;
+        for answer in self.sources_into(item, WorkEdgeKind::Answers) {
+            latest = latest.max(self.own_touched(&answer)?);
+        }
+        Ok(latest)
+    }
+
+    /// `id`'s own version, and the files and receipts hung on it.
+    fn own_touched(&self, id: &NodeId) -> Result<Snapshot, WorkError> {
+        let mut latest = self.row(id)?.version.version_start;
+        for kind in [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf] {
+            for source in self.sources_into(id, kind) {
+                latest = latest.max(self.row(&source)?.version.version_start);
+            }
+        }
+        Ok(latest)
+    }
+
     /// "Your order" (DL-574 item 2) for every column, and the archived cards
     /// newest-archived first.
     ///
@@ -358,6 +417,39 @@ impl WorkGraph {
     /// Storage failure.
     pub async fn high_water(&self) -> Result<Snapshot, WorkError> {
         Ok(self.storage.high_water(&self.scope).await?)
+    }
+
+    /// The ids of every `kind` node a write closed strictly after `since`, and
+    /// at or before `upto`, each once, in id order. A node edited since is here
+    /// as well as open at HEAD; one deleted is here and not open. Reads only
+    /// the closed windows, never the whole history.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn closed_since(
+        &self,
+        kind: WorkNodeKind,
+        since: Snapshot,
+        upto: Snapshot,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![kind.as_str().into()],
+                snapshot: Some(SnapshotPredicate::ClosedAfter(since)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let mut ids: Vec<NodeId> = rows
+            .into_iter()
+            .filter(|row| row.version.version_end.is_some_and(|end| end <= upto))
+            .map(|row| row.core.id)
+            .collect();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        ids.dedup();
+        Ok(ids)
     }
 
     /// Every node and edge open at the latest write, read at that write's

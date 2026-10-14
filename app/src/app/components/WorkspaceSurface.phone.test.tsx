@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { goBack } from "@/lib/back";
+import { answerBoardRead } from "@/lib/boardSync.test-support";
 import type {
   AttachmentTrust,
   KanbanAttachment,
@@ -112,8 +113,10 @@ beforeEach(() => {
     (cmd, raw) => {
       const args = (raw ?? {}) as Record<string, unknown>;
       switch (cmd) {
-        case "hylla_kanban_board":
-          return board();
+        case "hylla_kanban_board_since":
+        case "hylla_board_sync_settings":
+        case "hylla_kanban_card":
+          return answerBoardRead(cmd, args, board());
         case "hylla_kanban_board_mark":
           mark += 1;
           return { mark: String(mark) };

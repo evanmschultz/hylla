@@ -26,6 +26,11 @@ export interface WebSocketLike {
   ): void;
   send(data: Uint8Array<ArrayBuffer>): void;
   close(code?: number, reason?: string): void;
+  /**
+   * Once open, the largest frame the desktop declared in its sealed ADMIT;
+   * null before then. Absent on a socket that is not the sealed link.
+   */
+  readonly maxFrame?: number | null;
 }
 
 /** The desktop's terminal endpoint; the sealed handshake binds it. */

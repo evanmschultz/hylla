@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 
+import {
+  answerBoardRead,
+  NOT_A_BOARD_READ,
+  wholeChanges,
+} from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
   createHyllaClient,
+  type KanbanArchivedPage,
   type KanbanBoard,
   type KanbanFreeCard,
 } from "@/lib/hylla";
@@ -31,8 +37,27 @@ await vi.hoisted(async () => {
 const ID = (key: string) => `hylla.work@main/card/${key}`;
 
 let board: KanbanBoard;
+/** The Archived lane, which the board read only counts. */
+let archivedCards: KanbanFreeCard[];
 let sent: { cmd: string; args: Record<string, unknown> }[];
 let refuse: string | null;
+
+/** The lane's one page, as the desktop reads it. */
+function archivedPage(): KanbanArchivedPage {
+  return {
+    at: 1,
+    cards: archivedCards,
+    next: null,
+    total: archivedCards.length,
+  };
+}
+
+/** The board's lazy reads answered from `board`, else a refusal. */
+function boardRead(cmd: string, args: Record<string, unknown>): unknown {
+  const read = answerBoardRead(cmd, args, board);
+  if (read === NOT_A_BOARD_READ) throw `the test's desktop has no ${cmd}`;
+  return read;
+}
 
 function card(
   key: string,
@@ -81,9 +106,10 @@ beforeEach(() => {
       card("e", "backlog", 50, 3),
       card("c", "done", 30, 0),
     ],
-    archived_cards: [{ ...card("z", "done", 5, null), archived: true }],
+    archived_count: 1,
     archived_lane_shown: true,
   };
+  archivedCards = [{ ...card("z", "done", 5, null), archived: true }];
   let mark = 0;
   mockWindows("main");
   mockIPC((cmd, raw) => {
@@ -92,6 +118,8 @@ beforeEach(() => {
     switch (cmd) {
       case "hylla_kanban_board":
         return board;
+      case "hylla_kanban_archived":
+        return archivedPage();
       case "hylla_kanban_board_mark":
         mark += 1;
         return { mark: String(mark) };
@@ -118,7 +146,7 @@ beforeEach(() => {
         };
       }
       default:
-        throw `the test's desktop has no ${cmd}`;
+        return boardRead(cmd, args);
     }
   });
 });
@@ -227,9 +255,9 @@ describe("moving cards on the board", () => {
         const args = (raw ?? {}) as Record<string, unknown>;
         sent.push({ cmd, args });
         switch (cmd) {
-          case "hylla_kanban_board":
+          case "hylla_kanban_board_since":
             if (down) throw "the desktop did not answer";
-            return board;
+            return wholeChanges(board);
           case "hylla_kanban_board_mark":
             if (down) throw "the desktop did not answer";
             mark += 1;
@@ -276,8 +304,10 @@ describe("moving cards on the board", () => {
               archived: false,
             };
           }
+          case "hylla_kanban_archived":
+            return archivedPage();
           default:
-            throw `the test's desktop has no ${cmd}`;
+            return boardRead(cmd, args);
         }
       });
       return {
@@ -548,7 +578,8 @@ describe("moving cards on the board", () => {
   it("with every column hidden on an empty board, the board still says so", async () => {
     board.columns = board.columns.map((c) => ({ ...c, hidden: true }));
     board.free_cards = [];
-    board.archived_cards = [];
+    archivedCards = [];
+    board.archived_count = 0;
     page();
     const empty = await screen.findByTestId("kanban-all-hidden");
     expect(empty.textContent).toContain("Every column is hidden");
@@ -597,7 +628,8 @@ describe("moving cards on the board", () => {
   // An empty board says what to do, not that no workflow has run.
   it("an empty board says it has no cards and how to make one", async () => {
     board.free_cards = [];
-    board.archived_cards = [];
+    archivedCards = [];
+    board.archived_count = 0;
     board.archived_lane_shown = false;
     page();
     const empty = await screen.findByTestId("kanban-empty");
@@ -649,8 +681,10 @@ describe("moving cards on the board", () => {
         case "hylla_board_column":
           board = { ...board, columns: shown };
           return shown;
+        case "hylla_kanban_archived":
+          return archivedPage();
         default:
-          throw `the test's desktop has no ${cmd}`;
+          return boardRead(cmd, (raw ?? {}) as Record<string, unknown>);
       }
     });
     page();

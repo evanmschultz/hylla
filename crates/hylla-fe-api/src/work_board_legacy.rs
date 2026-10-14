@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use futures::TryStreamExt;
-use hylla_model::{ArtifactRef, EdgeQuery, Node, NodeId, NodeQuery, Scope};
+use hylla_model::{ArtifactRef, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot};
 use hylla_settings::SettingsDb;
 use hylla_storage::StorageError;
 use hylla_work::{
@@ -88,21 +88,43 @@ async fn receipts(work: &WorkGraph, item: &NodeId) -> Result<Vec<KanbanReceipt>,
         .collect())
 }
 
+/// `item`'s own version and every file and receipt hung on it, node by node.
+async fn own_touched(
+    work: &WorkGraph,
+    scope: &Scope,
+    item: &NodeId,
+    at: Snapshot,
+) -> Result<Snapshot, KanbanBoardError> {
+    let mut latest = at;
+    for kind in [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf] {
+        for source in incoming(work, scope, item, kind).await? {
+            latest = latest.max(work.node_version(&source).await?.window.version_start);
+        }
+    }
+    Ok(latest)
+}
+
+/// The thread on `card`, the latest write to any entry of it, and the latest
+/// write to any entry or anything hung on one.
 async fn card_thread(
     work: &WorkGraph,
     scope: &Scope,
     card: &NodeId,
-) -> Result<CardThread, KanbanBoardError> {
+) -> Result<(CardThread, Option<Snapshot>, Option<Snapshot>), KanbanBoardError> {
     let mut thread = CardThread {
         comments: Vec::new(),
         questions: Vec::new(),
         outcomes: Vec::new(),
-        latest: None,
         escalated: None,
     };
+    let mut latest: Option<Snapshot> = None;
+    let mut touched: Option<Snapshot> = None;
     for from in incoming(work, scope, card, WorkEdgeKind::On).await? {
         let read = work.node_version(&from).await?;
-        thread.latest = thread.latest.max(Some(read.window.version_start));
+        latest = latest.max(Some(read.window.version_start));
+        touched = touched.max(Some(
+            own_touched(work, scope, &from, read.window.version_start).await?,
+        ));
         let node = read.node;
         match node.kind {
             WorkNodeKind::Comment => {
@@ -114,7 +136,10 @@ async fn card_thread(
                 let mut answers = Vec::new();
                 for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
                     let read = work.node_version(&answer).await?;
-                    thread.latest = thread.latest.max(Some(read.window.version_start));
+                    latest = latest.max(Some(read.window.version_start));
+                    touched = touched.max(Some(
+                        own_touched(work, scope, &answer, read.window.version_start).await?,
+                    ));
                     answers.push(entry(work, read.node).await?);
                 }
                 let caused_by = followed_up(work, &node.id).await?;
@@ -136,7 +161,7 @@ async fn card_thread(
             other => return Err(corrupt(&node.id, format!("{other:?} node is `on` a card"))),
         }
     }
-    Ok(thread)
+    Ok((thread, latest, touched))
 }
 
 async fn followed_up(
@@ -225,8 +250,13 @@ async fn read_board_entry(
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
     let author = origin.node.author.as_str().to_owned();
     let created_at = origin.window.version_start;
-    let updated_seq =
-        |thread: &CardThread| write_number(thread.latest.map_or(card_at, |t| t.max(card_at)));
+    let card_touched = own_touched(work, scope, &id, card_at).await?;
+    let seqs = |latest: Option<Snapshot>, touched: Option<Snapshot>| {
+        (
+            write_number(latest.map_or(card_at, |t| t.max(card_at))),
+            write_number(touched.map_or(card_touched, |t| t.max(card_touched))),
+        )
+    };
     let step_of = work
         .edges_from(&id)
         .await?
@@ -239,9 +269,12 @@ async fn read_board_entry(
             let title = card
                 .title
                 .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
-            let thread = card_thread(work, scope, &id).await?;
+            let (thread, latest, touched) = card_thread(work, scope, &id).await?;
+            let (updated_seq, touched_seq) = seqs(latest, touched);
             let archived = card.archived;
             let free = KanbanFreeCard {
+                touched_seq,
+                thread_held: true,
                 position: if archived {
                     None
                 } else {
@@ -270,7 +303,7 @@ async fn read_board_entry(
                 author,
                 created_seq: write_number(created_at),
                 topped_seq: thread.topped(created_at),
-                updated_seq: updated_seq(&thread),
+                updated_seq,
                 comments: thread.comments,
                 questions: thread.questions,
                 outcomes: thread.outcomes,
@@ -299,8 +332,11 @@ async fn read_board_entry(
         .get(&run_node)
         .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
     let step_key = step_of_card(&id, row.core.name.as_str(), run_key)?;
-    let thread = card_thread(work, scope, &id).await?;
+    let (thread, latest, touched) = card_thread(work, scope, &id).await?;
+    let (updated_seq, touched_seq) = seqs(latest, touched);
     Ok(Some(BoardEntry::Run(KanbanCard {
+        touched_seq,
+        thread_held: true,
         writers: card_writers(
             &author,
             &thread.comments,
@@ -316,7 +352,7 @@ async fn read_board_entry(
         author,
         created_seq: write_number(created_at),
         topped_seq: thread.topped(created_at),
-        updated_seq: updated_seq(&thread),
+        updated_seq,
         comments: thread.comments,
         questions: thread.questions,
         outcomes: thread.outcomes,
@@ -367,6 +403,7 @@ pub(super) async fn kanban_board(
     let mut cards = Vec::new();
     let mut free_cards = Vec::new();
     let mut archived_cards = Vec::new();
+    let looks = board_looks(settings).await?;
     let listed = head_rows(work, &scope, WorkNodeKind::Card).await?;
     let created = work.first_versions(WorkNodeKind::Card).await?;
     for row in listed {
@@ -377,6 +414,10 @@ pub(super) async fn kanban_board(
             None => {}
         }
     }
+    let archived_count = archived_cards.len();
+    if !looks.archived_lane_shown {
+        archived_cards.clear();
+    }
     cards.sort_by(|a, b| (&a.run_id, &a.step_key).cmp(&(&b.run_id, &b.step_key)));
     archived_cards.sort_by_key(|card: &KanbanFreeCard| {
         order.archived.iter().position(|id| id.as_str() == card.id)
@@ -385,7 +426,6 @@ pub(super) async fn kanban_board(
     let mut runs: Vec<KanbanRun> = runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
     free_cards.sort_by(|a, b| a.id.cmp(&b.id));
-    let looks = board_looks(settings).await?;
     let people = super::board_people(settings).await?;
     Ok(KanbanBoard {
         columns,
@@ -398,6 +438,7 @@ pub(super) async fn kanban_board(
         sessions: people.sessions,
         aliases: people.aliases,
         archived_cards,
+        archived_count,
         archived_lane_shown: looks.archived_lane_shown,
         card_kinds: looks.card_kinds,
         entry_labels: looks.entry_labels,

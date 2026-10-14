@@ -62,7 +62,11 @@ test.describe("board control client against the real backend", () => {
         };
         const read = async () => {
           const board = await client.kanbanBoard();
-          const all: Card[] = [...board.free_cards, ...board.archived_cards];
+          // Archived cards ride the board only while the Archived lane shows.
+          const all: Card[] = [
+            ...board.free_cards,
+            ...(board.archived_cards ?? []),
+          ];
           const card = all.find((c) => c.id === id);
           if (!card) throw new Error(`no card ${id} on the board`);
           return { board, card };
@@ -90,13 +94,24 @@ test.describe("board control client against the real backend", () => {
         });
         steps.history = await client.kanbanCardHistory(id);
         ({ card } = await read());
-        steps.archived = await client.kanbanCardArchive(id, card.version);
-        ({ card } = await read());
-        steps.restored = await client.kanbanCardRestore(id, card.version);
-
-        const { board } = await read();
-        const lane = board.archived_lane_shown;
-        steps.lane = await client.boardArchivedLaneSet(lane);
+        const archived = await client.kanbanCardArchive(id, card.version);
+        steps.archived = archived;
+        // The Archived lane is one setting the parallel projects share, so
+        // this spec reads it and never flips it. Hidden, the lane ships no
+        // cards and says how many it holds; shown, it carries this one.
+        const off = await client.kanbanBoard();
+        const offCards: Card[] = off.archived_cards ?? [];
+        steps.offBoard = {
+          shown: off.archived_lane_shown ?? false,
+          count: off.archived_count,
+          cards: offCards.length,
+          carried: offCards.some((c) => c.id === id),
+          listed: off.free_cards.some((c: Card) => c.id === id),
+        };
+        steps.restored = await client.kanbanCardRestore(id, archived.version);
+        steps.lane = await client.boardArchivedLaneSet(
+          off.archived_lane_shown ?? false,
+        );
         steps.renamed = await client.boardColumnChange({
           op: "rename",
           name: column,
@@ -167,6 +182,20 @@ test.describe("board control client against the real backend", () => {
     );
     expect(history.at(-1)?.title).toBe(`${title} (sharper)`);
     expect((result.archived as Outcome).archived).toBe(true);
+    const offBoard = result.offBoard as {
+      shown: boolean;
+      count: number;
+      cards: number;
+      carried: boolean;
+      listed: boolean;
+    };
+    expect(offBoard.listed, "an archived card leaves the board").toBe(false);
+    expect(offBoard.count, "the lane counts the card").toBeGreaterThan(0);
+    if (offBoard.shown) {
+      expect(offBoard.carried, "a shown lane carries the card").toBe(true);
+    } else {
+      expect(offBoard.cards, "a hidden lane ships no cards").toBe(0);
+    }
     expect(result.restored as Outcome).toMatchObject({
       archived: false,
       column,
@@ -190,6 +219,126 @@ test.describe("board control client against the real backend", () => {
       (result.homeRemoved as Column[]).some((c) => c.name === home),
       "the card's own column is gone again",
     ).toBe(false);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  /**
+   * The lazy board on the real devserver: the light list carries no thread
+   * texts, opening the card reads them, after that only what changed crosses,
+   * a delete arrives by id, and the Archived lane is read in pages when it is
+   * opened. The digest the reader checks is the desktop's own.
+   */
+  test("the board loads light, then only changes, and the thread on opening", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const stamp = `${testInfo.project.name}-${Date.now().toString(36)}`;
+    const home = `e2e-lazy-${stamp}`.toLowerCase();
+    const opened = await page.request.post(`${BACKEND_URL}/board_column`, {
+      data: { op: "add", name: home },
+    });
+    expect(opened.ok(), `add ${home}: ${opened.status()}`).toBe(true);
+
+    await page.goto("/kanban.html");
+    const result = await page.evaluate(
+      async ({ backend, home, stamp }) => {
+        const clientModule = "/src/lib/hylla/client.ts";
+        const syncModule = "/src/lib/boardSync.ts";
+        const { createHyllaClient } = await import(clientModule);
+        const { applyChanges, digestOf } = await import(syncModule);
+        const client = createHyllaClient({
+          transport: { kind: "http", baseUrl: backend },
+        });
+        const made = await client.kanbanCardCreate({
+          key: `lazy-${stamp}`,
+          title: `Lazy ${stamp}`,
+          body: "",
+          column: home,
+          to: ["orchestrator"],
+          attachments: [],
+        });
+        await client.kanbanCardComment(
+          made.node_id,
+          `lazy-note-${stamp}`,
+          "Words only an open card shows.",
+          ["orchestrator"],
+          [],
+        );
+        const first = await client.kanbanBoardSince({ since: 0 });
+        let copy = applyChanges(null, first);
+        const listed = copy.free[made.node_id];
+        const whole = (await client.kanbanCard(made.node_id)).free_card;
+        // Nothing written to this card since: it does not come again. The
+        // board is shared with specs running beside this one, so their
+        // cards may.
+        const quiet = await client.kanbanBoardSince({
+          since: copy.at,
+          store_id: copy.storeId,
+          held: copy.held,
+        });
+        copy = applyChanges(copy, quiet);
+        await client.kanbanCardDelete(
+          made.node_id,
+          whole.version,
+          whole.comments.map((c: { id: string }) => c.id),
+        );
+        const gone = await client.kanbanBoardSince({
+          since: copy.at,
+          store_id: copy.storeId,
+          held: copy.held,
+        });
+        copy = applyChanges(copy, gone);
+        const decl = await client.boardSyncSettings();
+        const archived = await client.kanbanArchived(null);
+        return {
+          firstWhole: first.since === 0,
+          listedHeld: listed?.thread_held,
+          listedBody: listed?.comments[0]?.body,
+          openedHeld: whole.thread_held,
+          openedBody: whole.comments[0]?.body,
+          quietOurs: quiet.free_cards.some(
+            (c: { id: string }) => c.id === made.node_id,
+          ),
+          quietWhole: quiet.since === 0,
+          // Specs beside this one may delete their own cards meanwhile.
+          removedOurs: gone.removed.includes(made.node_id),
+          stillHeld: made.node_id in copy.free,
+          digestsAgree: [
+            digestOf(applyChanges(null, first)) === first.ids_digest,
+            digestOf(copy) === gone.ids_digest,
+          ],
+          pollMs: decl.mark_poll_ms,
+          archivedPage: {
+            withinTotal: archived.cards.length <= archived.total,
+            light: archived.cards.every(
+              (c: { thread_held?: boolean; archived?: boolean }) =>
+                c.thread_held === false && c.archived === true,
+            ),
+          },
+          id: made.node_id,
+        };
+      },
+      { backend: BACKEND_URL, home, stamp },
+    );
+    await page.request.post(`${BACKEND_URL}/board_column`, {
+      data: { op: "remove", name: home },
+    });
+
+    expect(result).toMatchObject({
+      firstWhole: true,
+      listedHeld: false,
+      listedBody: "",
+      openedHeld: true,
+      openedBody: "Words only an open card shows.",
+      quietOurs: false,
+      quietWhole: false,
+      removedOurs: true,
+      stillHeld: false,
+      digestsAgree: [true, true],
+      archivedPage: { withinTotal: true, light: true },
+    });
+    expect(result.pollMs).toBeGreaterThan(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });

@@ -313,6 +313,9 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board", get(kanban_board_route))
         .route("/kanban_board_mark", get(kanban_board_mark_route))
         .route("/kanban_card", get(kanban_card_route))
+        .route("/kanban_board_since", post(kanban_board_since_route))
+        .route("/kanban_archived", post(kanban_archived_route))
+        .route("/board_sync_settings", get(board_sync_settings_route))
         .route("/board_search", post(board_search_route))
         .route(
             "/board_search_settings",
@@ -558,6 +561,9 @@ async fn kanban_board_mark_route(
 
 #[derive(Deserialize)]
 struct CardQuery {
+    /// `card_id` is the name the Tauri command's argument takes, so one
+    /// client call reaches the card on either leg.
+    #[serde(alias = "card_id")]
     id: String,
 }
 
@@ -569,6 +575,44 @@ async fn kanban_card_route(
 ) -> Result<Json<crate::dto::KanbanCardRead>, SettingsHttpError> {
     Ok(Json(
         crate::work_board::kanban_card(&state.work, &q.id).await?,
+    ))
+}
+
+/// `POST /kanban_board_since`: what changed on the board after the reader's
+/// `since`, thread texts left for `/kanban_card`.
+async fn kanban_board_since_route(
+    State(state): State<RouterState>,
+    Json(request): Json<crate::dto::KanbanBoardSinceRequest>,
+) -> Result<Json<crate::dto::KanbanBoardChanges>, SettingsHttpError> {
+    Ok(Json(
+        crate::board_sync::kanban_board_since(
+            &state.work,
+            &state.settings,
+            state.board_person.as_ref(),
+            &request,
+        )
+        .await?,
+    ))
+}
+
+/// `POST /kanban_archived`: one page of the Archived lane, read only when the
+/// lane is opened.
+async fn kanban_archived_route(
+    State(state): State<RouterState>,
+    Json(request): Json<crate::dto::KanbanArchivedRequest>,
+) -> Result<Json<crate::dto::KanbanArchivedPage>, SettingsHttpError> {
+    Ok(Json(
+        crate::board_sync::kanban_archived(&state.work, &state.settings, request.cursor.as_deref())
+            .await?,
+    ))
+}
+
+/// `GET /board_sync_settings`: how a board view keeps up, as declared.
+async fn board_sync_settings_route(
+    State(state): State<RouterState>,
+) -> Result<Json<crate::dto::BoardSyncDecl>, SettingsHttpError> {
+    Ok(Json(
+        crate::board_sync::board_sync_decl(&state.settings).await?,
     ))
 }
 
@@ -1534,9 +1578,12 @@ impl From<KanbanBoardError> for SettingsHttpError {
     fn from(e: KanbanBoardError) -> Self {
         match e {
             KanbanBoardError::Settings(e) => SettingsHttpError::Settings(e),
-            KanbanBoardError::NotACard { .. } => SettingsHttpError::Bad(e.to_string()),
+            KanbanBoardError::NotACard { .. }
+            | KanbanBoardError::BadCursor { .. }
+            | KanbanBoardError::BadSince { .. } => SettingsHttpError::Bad(e.to_string()),
             other @ (KanbanBoardError::Corrupt { .. }
             | KanbanBoardError::AttachmentLimitsUndeclared
+            | KanbanBoardError::BoardSyncUndeclared
             | KanbanBoardError::AttachmentUntrusted(_)
             | KanbanBoardError::Work(_)
             | KanbanBoardError::Storage(_)
@@ -4096,6 +4143,109 @@ mod tests {
         ))
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// The lazy board's routes: the light list then only changes, the Archived
+    /// lane paged by the declared size, and the declaration itself.
+    #[tokio::test]
+    async fn since_archived_and_sync_routes_serve_the_lazy_board() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .vocab_column_declare("todo", 1000)
+            .await
+            .expect("col");
+        let dir = tempfile::tempdir().expect("dir");
+        let open = || async {
+            WorkGraph::from_storage(Arc::new(
+                SqliteStorage::open_local(dir.path().join("work.db"))
+                    .await
+                    .expect("work"),
+            ))
+            .await
+            .expect("work schema")
+        };
+        let work = open().await;
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), open().await)
+                .await
+                .expect("state"),
+        );
+        let call = |uri: &'static str, body: Option<serde_json::Value>| {
+            let app = app.clone();
+            async move {
+                let request = match body {
+                    Some(body) => axum::http::Request::post(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string())),
+                    None => axum::http::Request::get(uri).body(Body::empty()),
+                }
+                .expect("request");
+                let response = oneshot(app, request).await.expect("infallible");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .expect("body");
+                (
+                    status,
+                    serde_json::from_slice::<serde_json::Value>(&bytes).ok(),
+                )
+            }
+        };
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("cols");
+        let new = |key: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: hylla_work::Author::new("dev").expect("author"),
+            title: key.into(),
+            column: "todo".into(),
+            body: "b".into(),
+            to: Vec::new(),
+        };
+        work.create_card(new("one"), &cols).await.expect("card");
+
+        let (status, first) =
+            call("/kanban_board_since", Some(serde_json::json!({"since": 0}))).await;
+        assert_eq!(status, StatusCode::OK);
+        let first = first.expect("json");
+        assert_eq!(first["free_cards"].as_array().map(Vec::len), Some(1));
+        work.create_card(new("two"), &cols).await.expect("card");
+        let (_, next) = call(
+            "/kanban_board_since",
+            Some(serde_json::json!({
+                "since": first["at"],
+                "store_id": first["store_id"],
+                "held": first["held"],
+            })),
+        )
+        .await;
+        let next = next.expect("json");
+        let titles: Vec<&str> = next["free_cards"]
+            .as_array()
+            .expect("cards")
+            .iter()
+            .filter_map(|c| c["title"].as_str())
+            .collect();
+        assert_eq!((titles, next["columns"].is_null()), (vec!["two"], true));
+
+        let (status, _) = call("/board_sync_settings", None).await;
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "undeclared refuses"
+        );
+        settings.seed_default_board_sync().await.expect("seed");
+        let (status, decl) = call("/board_sync_settings", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(decl.expect("json")["mark_poll_ms"].as_u64().is_some());
+        let (status, page) = call("/kanban_archived", Some(serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page.expect("json")["total"], 0);
     }
 
     fn urlencode(s: &str) -> String {

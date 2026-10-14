@@ -163,9 +163,15 @@ describe.each([
       .querySelector<HTMLElement>("[data-card-dock]");
     if (dock === null) throw new Error("no pinned box");
     const form = screen.getByTestId("kanban-answer-form");
-    // A sibling after the thread, never inside it and never over it.
-    expect(dock.parentElement).toBe(body.parentElement);
-    expect(body.nextElementSibling).toBe(dock);
+    // A sibling after the thread, never inside it and never over it. Between
+    // them only the box-less switch that turns changes off while the computer
+    // cannot be reached (`display: contents`), which lays out nothing.
+    const wrapper = dock.parentElement as HTMLElement;
+    expect(wrapper.tagName).toBe("FIELDSET");
+    expect(wrapper.className.split(/\s+/)).toEqual(["contents"]);
+    expect(wrapper.children.length).toBe(1);
+    expect(wrapper.parentElement).toBe(body.parentElement);
+    expect(body.nextElementSibling).toBe(wrapper);
     expect(body.contains(form)).toBe(false);
     expect(dock.contains(form)).toBe(true);
     expect(`${dock.className} ${form.className}`).not.toMatch(

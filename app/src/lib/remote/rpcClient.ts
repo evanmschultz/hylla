@@ -17,7 +17,30 @@ import {
   decodeDesktopFrame,
   encodePhoneFrame,
   type PhoneFrame,
+  type RpcSplit,
 } from "./rpcFrames";
+
+/** The desktop's call that hands over one part of an answer it holds. */
+const PART_CMD = "rpc_part";
+/**
+ * The call that tells the desktop this client reads split answers. Until it,
+ * the desktop answers whole, as to a phone built before splits.
+ */
+const SPLIT_ACCEPT_CMD = "rpc_split_accept";
+
+const utf8Strict = new TextDecoder("utf-8", { fatal: true });
+
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle === undefined) {
+    throw new RemoteError(
+      "unsupported",
+      "this webview has no crypto.subtle, so a split answer cannot be checked",
+    );
+  }
+  const digest = new Uint8Array(await subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 export type RemoteErrorKind = "disconnected" | "protocol" | "unsupported";
 
@@ -44,6 +67,16 @@ export type RunCallback = (id: number, data: unknown) => void;
 
 export interface RpcClientOptions {
   runCallback?: RunCallback;
+  /**
+   * The largest frame either end sends: the bound the desktop declared in its
+   * sealed ADMIT, as `link_open` reports it.
+   */
+  maxFrame: number;
+  /**
+   * Say first on the link that this client reads split answers, so a reply
+   * larger than one part arrives in parts rather than refused.
+   */
+  acceptSplits?: boolean;
 }
 
 export interface RpcClient {
@@ -65,6 +98,8 @@ const CHANNEL_PREFIX = "__CHANNEL__:";
 interface Pending {
   resolve(value: unknown): void;
   reject(reason: unknown): void;
+  /** What was called, so an answer read in parts can name it. */
+  cmd: string;
 }
 
 function runtimeRunCallback(): RunCallback {
@@ -119,9 +154,16 @@ function rawBody(args: ArrayBuffer | ArrayBufferView): Uint8Array {
 
 export function createRpcClient(
   socket: WebSocketLike,
-  options: RpcClientOptions = {},
+  options: RpcClientOptions,
 ): RpcClient {
   const runCallback = options.runCallback ?? runtimeRunCallback();
+  const { maxFrame } = options;
+  if (!Number.isSafeInteger(maxFrame) || maxFrame <= 0) {
+    throw new RemoteError(
+      "protocol",
+      `the link's frame bound ${String(maxFrame)} is not a byte count; the desktop declares it in ADMIT`,
+    );
+  }
   const pending = new Map<number, Pending>();
   /** Live channel to the index its next message takes, so a link that drops can end it in order. */
   const channels = new Map<number, number>();
@@ -170,11 +212,62 @@ export function createRpcClient(
     return false;
   };
 
+  /**
+   * An answer the desktop held because it is larger than one part: every
+   * part asked for in turn, so the desktop never queues more than one and a
+   * terminal's output passes between them. Taken as the answer only when its
+   * length and SHA-256 match; anything else fails the call loudly.
+   */
+  const readSplit = async (cmd: string, split: RpcSplit): Promise<unknown> => {
+    const body = new Uint8Array(split.total_bytes);
+    let at = 0;
+    while (at < split.total_bytes) {
+      const part = new Uint8Array(
+        await invoke<ArrayBuffer>(PART_CMD, {
+          token: split.token,
+          offset: at,
+        }),
+      );
+      if (
+        part.length === 0 ||
+        part.length > split.part_bytes ||
+        at + part.length > split.total_bytes
+      ) {
+        throw new RemoteError(
+          "protocol",
+          `\`${cmd}\`: part at ${at} is ${part.length} bytes, outside a ${split.total_bytes}-byte answer in parts of ${split.part_bytes}`,
+        );
+      }
+      body.set(part, at);
+      at += part.length;
+    }
+    if ((await sha256Hex(body)) !== split.sha256) {
+      throw new RemoteError(
+        "protocol",
+        `\`${cmd}\`: the ${split.total_bytes} bytes read in parts do not match the answer the desktop held`,
+      );
+    }
+    if (split.kind === "raw") return body.buffer;
+    try {
+      return JSON.parse(utf8Strict.decode(body));
+    } catch (e) {
+      throw new RemoteError(
+        "protocol",
+        `\`${cmd}\`: the answer read in parts is not JSON: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  };
+
   const receive = (f: DesktopFrame) => {
     switch (f.kind) {
       case "OK_JSON":
         settle(f.id, f.kind)?.resolve(f.value);
         return;
+      case "OK_SPLIT": {
+        const p = settle(f.id, f.kind);
+        if (p) readSplit(p.cmd, f.split).then(p.resolve, p.reject);
+        return;
+      }
       case "OK_RAW":
         settle(f.id, f.kind)?.resolve(f.bytes.slice().buffer);
         return;
@@ -221,7 +314,7 @@ export function createRpcClient(
     }
     let frame: DesktopFrame;
     try {
-      frame = decodeDesktopFrame(new Uint8Array(ev.data));
+      frame = decodeDesktopFrame(new Uint8Array(ev.data), maxFrame);
     } catch (e) {
       violate(e instanceof Error ? e.message : String(e));
       return;
@@ -286,54 +379,70 @@ export function createRpcClient(
     };
   };
 
-  return {
-    invoke<T>(
-      cmd: string,
-      args?: InvokeArgs,
-      invokeOptions?: InvokeOptions,
-    ): Promise<T> {
-      if (ended) {
-        return Promise.reject(
+  function invoke<T>(
+    cmd: string,
+    args?: InvokeArgs,
+    invokeOptions?: InvokeOptions,
+  ): Promise<T> {
+    if (ended) {
+      return Promise.reject(
+        new RemoteError(
+          "disconnected",
+          `${ended.message}: cannot run \`${cmd}\``,
+          undefined,
+          true,
+        ),
+      );
+    }
+    const id = nextId++;
+    const carried: number[] = [];
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = encodePhoneFrame(
+        frameFor(id, cmd, args, invokeOptions, carried),
+        maxFrame,
+      );
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return new Promise<T>((resolve, reject) => {
+      pending.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        cmd,
+      });
+      // Registered before sending: a stream's first message may overtake the reply.
+      for (const c of carried) channels.set(c, 0);
+      try {
+        socket.send(bytes);
+      } catch (e) {
+        pending.delete(id);
+        reject(
           new RemoteError(
             "disconnected",
-            `${ended.message}: cannot run \`${cmd}\``,
+            `\`${cmd}\` could not be sent: ${e instanceof Error ? e.message : String(e)}`,
             undefined,
             true,
           ),
         );
       }
-      const id = nextId++;
-      const carried: number[] = [];
-      let bytes: Uint8Array<ArrayBuffer>;
-      try {
-        bytes = encodePhoneFrame(
-          frameFor(id, cmd, args, invokeOptions, carried),
-        );
-      } catch (e) {
-        return Promise.reject(e);
-      }
-      return new Promise<T>((resolve, reject) => {
-        pending.set(id, {
-          resolve: resolve as (value: unknown) => void,
-          reject,
-        });
-        // Registered before sending: a stream's first message may overtake the reply.
-        for (const c of carried) channels.set(c, 0);
-        try {
-          socket.send(bytes);
-        } catch (e) {
-          pending.delete(id);
-          reject(
-            new RemoteError(
-              "disconnected",
-              `\`${cmd}\` could not be sent: ${e instanceof Error ? e.message : String(e)}`,
-              undefined,
-              true,
-            ),
-          );
-        }
-      });
-    },
+    });
+  }
+
+  if (options.acceptSplits === true) {
+    // First on the link, so the desktop takes it before any later call: an
+    // answer to a call sent right after may already come split. A desktop
+    // built before splits refuses it by name and answers whole, as before.
+    invoke(SPLIT_ACCEPT_CMD, {}).catch((e: unknown) => {
+      if (e instanceof RemoteError && e.kind === "disconnected") return;
+      console.warn(
+        `link: the desktop does not read split answers, so an answer larger than one frame is refused: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    });
+  }
+
+  return {
+    invoke,
     close() {
       if (ended) return;
       end(

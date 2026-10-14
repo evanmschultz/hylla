@@ -1,7 +1,6 @@
-import { describe, expect, it } from "vitest";
 import {
-  type ClientFrame,
   CLOSE,
+  type ClientFrame,
   decodeClientFrame,
   decodeClose,
   decodeClosePayload,
@@ -12,6 +11,7 @@ import {
   FrameError,
   type ServerFrame,
 } from "@/lib/remote/frames";
+import { describe, expect, it } from "vitest";
 
 const ascii = (s: string): number[] => [...s].map((c) => c.charCodeAt(0));
 const bytes = (xs: number[]): Uint8Array => Uint8Array.from(xs);

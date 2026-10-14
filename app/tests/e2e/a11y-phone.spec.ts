@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { boardDigest } from "../../src/lib/boardSync";
 import {
   answerCommands,
   BACKEND,
@@ -255,7 +258,15 @@ async function openPhoneSettings(page: Page): Promise<void> {
     // The phone's own store, fresh, answered as its store plugin shapes
     // replies: a flat null breaks the reads that destructure them.
     "plugin:store|load": 1,
-    "plugin:store|get": [null, false],
+    // What the phone shell seeds before the webview loads: what the phone
+    // keeps while away (`mobile/src-tauri/src/offline.rs`).
+    "plugin:store|get": {
+      __byArg: "key",
+      values: Object.fromEntries(
+        Object.entries(SHIPPED_OFFLINE).map(([k, v]) => [k, [v, true]]),
+      ),
+      otherwise: [null, false],
+    },
     "plugin:store|entries": [],
     "plugin:store|keys": [],
     "plugin:store|values": [],
@@ -283,6 +294,17 @@ async function openPhoneSettings(page: Page): Promise<void> {
 }
 
 const SHEET = '[data-slot="sheet-content"]';
+
+/** The declaration the phone shell seeds into its own store. */
+const SHIPPED_OFFLINE = JSON.parse(
+  readFileSync(
+    path.resolve(
+      import.meta.dirname,
+      "../../../mobile/src-tauri/defaults/phone-offline.json",
+    ),
+    "utf8",
+  ),
+) as Record<string, unknown>;
 
 /** The sheet's tab strip, which scrolls sideways on a phone. */
 const STRIP = `${SHEET} [role="tablist"]`;
@@ -468,7 +490,7 @@ async function openPhoneMarkup(
 ): Promise<() => Promise<string[]>> {
   const origin = await phoneOrigin();
   await page.addInitScript(
-    ([folder, refused]) => {
+    ([folder, refused, digest]) => {
       // A 1x1 PNG, so the sheet draws the copy as the phone does.
       const png = new Uint8Array(
         (
@@ -560,6 +582,40 @@ async function openPhoneMarkup(
                 free_cards: [card],
                 recipients_default: ["lead"],
               };
+            case "hylla_kanban_board_since":
+              // The light list, whole: the board above, as the desktop's
+              // changes carry it, with the digest the desktop computes.
+              return {
+                at: 1,
+                since: 0,
+                store_id: "phone-a11y",
+                ids_digest: digest,
+                open_count: 1,
+                person: null,
+                cards: [],
+                free_cards: [card],
+                removed: [],
+                archived: [],
+                archived_count: 0,
+                columns: [
+                  { name: "backlog", position: 0 },
+                  { name: "ready", position: 1 },
+                ],
+                orders: {},
+                runs: [],
+                recipients_default: ["lead"],
+                looks: {
+                  archived_lane_shown: false,
+                  card_kinds: [],
+                  entry_labels: [],
+                  colours: [],
+                },
+                held: {},
+              };
+            case "hylla_board_sync_settings":
+              return { mark_poll_ms: 1000, archived_page_bytes: 262144 };
+            case "hylla_kanban_card":
+              return { card: null, free_card: card };
             case "hylla_kanban_board_mark":
               return { mark: "1" };
             case "hylla_workflow_events":
@@ -614,7 +670,12 @@ async function openPhoneMarkup(
         },
       };
     },
-    [MARKUP_FOLDER, refusal] as const,
+    [
+      MARKUP_FOLDER,
+      refusal,
+      // The one card above, as the desktop's digest counts it.
+      boardDigest([["hylla.work@main/card/shots", 0]]),
+    ] as const,
   );
   const linked = await linkToBridge(page);
   await page.goto(`${origin}/kanban.html`, { waitUntil: "load" });

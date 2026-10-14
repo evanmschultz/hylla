@@ -61,6 +61,22 @@
       "frame": { "kind": "ERR", "id": 5, "message": "no such command: é" }
     },
     {
+      "name": "ok_split",
+      "direction": "desktop",
+      "hex": "13000000077b22746f6b656e223a332c226b696e64223a226a736f6e222c22746f74616c5f6279746573223a353030303030302c22706172745f6279746573223a3236323134342c22736861323536223a2265336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535227d",
+      "frame": {
+        "kind": "OK_SPLIT",
+        "id": 7,
+        "split": {
+          "token": 3,
+          "kind": "json",
+          "total_bytes": 5000000,
+          "part_bytes": 262144,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    },
+    {
       "name": "ch_json",
       "direction": "desktop",
       "hex": "2000000009000000007b2264617461223a5b312c325d7d",
@@ -95,7 +111,8 @@
     { "name": "empty_phone", "direction": "phone", "hex": "", "kind": null, "reason": "empty" },
     { "name": "empty_desktop", "direction": "desktop", "hex": "", "kind": null, "reason": "empty" },
     { "name": "unknown_phone_kind", "direction": "phone", "hex": "1200000001", "kind": null, "reason": "unknown_kind" },
-    { "name": "unknown_desktop_kind", "direction": "desktop", "hex": "1300000001", "kind": null, "reason": "unknown_kind" },
+    { "name": "unknown_desktop_kind", "direction": "desktop", "hex": "1f00000001", "kind": null, "reason": "unknown_kind" },
+    { "name": "ok_split_missing_field", "direction": "desktop", "hex": "13000000077b22746f6b656e223a337d", "kind": "OK_SPLIT", "reason": "json" },
     { "name": "call_short_id", "direction": "phone", "hex": "100000", "kind": "CALL", "reason": "truncated" },
     { "name": "call_no_json", "direction": "phone", "hex": "1000000001", "kind": "CALL", "reason": "truncated" },
     {

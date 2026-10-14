@@ -330,6 +330,15 @@ pub const RULES: &[Rule] = &[
         why: "app source the desktop app compiles in as its RPC test vectors",
     },
     Rule {
+        pat: Pat::File("app/src/lib/board-sync-vectors.json"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            PackageAt("crates/hylla-fe-api/"),
+        ],
+        why: "the fe-api board-sync tests hold the app's test desktop to these vectors",
+    },
+    Rule {
         pat: Pat::File("app/src/modules/notices/private-words.json"),
         effects: &[
             T(Tier::FrontendStatic),

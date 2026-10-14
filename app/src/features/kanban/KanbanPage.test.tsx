@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { TEST_BOARD_SYNC } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard } from "@/lib/hylla";
 import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
@@ -26,7 +27,9 @@ import { pickCardAction } from "./cardActions.test-support";
 import { desktop, type TestDesktop } from "./desktop.test-support";
 import KanbanPage from "./KanbanPage";
 import { openPinnedBox } from "./pinnedBox.test-support";
-import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
+
+/** The cadence the test desktop declares. */
+const POLL_INTERVAL_MS = TEST_BOARD_SYNC.mark_poll_ms;
 
 // The page and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
@@ -115,7 +118,7 @@ describe("KanbanPage answer whose link dropped", () => {
         throw new RemoteError("disconnected", "link to the desktop closed");
       },
     });
-    const boardReads = () => d.calls("hylla_kanban_board").length;
+    const boardReads = () => d.calls("hylla_kanban_board_since").length;
 
     render(<KanbanPage client={d.client} />);
     fireEvent.click(
@@ -163,7 +166,7 @@ describe("KanbanPage answer whose link dropped", () => {
         throw new RemoteError("disconnected", "link to the desktop closed");
       },
     });
-    const boardReads = () => d.calls("hylla_kanban_board").length;
+    const boardReads = () => d.calls("hylla_kanban_board_since").length;
 
     render(<KanbanPage client={d.client} />);
     fireEvent.click(
@@ -264,7 +267,7 @@ describe("KanbanPage card detail", () => {
         };
       },
     });
-    const boardReads = () => d.calls("hylla_kanban_board").length;
+    const boardReads = () => d.calls("hylla_kanban_board_since").length;
 
     render(<KanbanPage client={d.client} />);
     const cardButton = await screen.findByRole("button", {
@@ -434,7 +437,7 @@ describe("KanbanPage board card", () => {
         return { card_id: BOARD_CARD, nodes_closed: 2 };
       },
     });
-    const boardReads = () => d.calls("hylla_kanban_board").length;
+    const boardReads = () => d.calls("hylla_kanban_board_since").length;
 
     render(<KanbanPage client={d.client} />);
     fireEvent.click(
@@ -634,7 +637,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     };
     let read = withComments(["c-old", "orchestrator"]);
     const d = readOnly(() => read);
-    const reads = () => d.calls("hylla_kanban_board").length;
+    const reads = () => d.calls("hylla_kanban_board_since").length;
     render(<KanbanPage client={d.client} />);
     // What was on the board the first time this device read it is not news.
     const quiet = await screen.findByRole("button", {

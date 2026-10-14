@@ -7,6 +7,11 @@
  */
 
 import { settleToasts } from "@/components/ui/sonner.test-support";
+import {
+  answerBoardRead,
+  TEST_BOARD_SYNC,
+  wholeChanges,
+} from "@/lib/boardSync.test-support";
 import type { KanbanBoard, KanbanQuestion } from "@/lib/hylla/types";
 import type { Tab } from "@/modules/tabs";
 import {
@@ -66,12 +71,16 @@ const desktop: IpcAnswer = (cmd, raw) => {
       return { desktop: "in_app", phone: "by_board", phoneError: null };
     case "hylla_kanban_board_mark":
       return { mark: String(held.mark) };
-    case "hylla_kanban_board":
+    case "hylla_kanban_board_since":
       if (held.boardFailures > 0) {
         held.boardFailures -= 1;
         throw new Error("the board is not ready");
       }
-      return held.board;
+      return wholeChanges(held.board);
+    case "hylla_board_sync_settings":
+      return TEST_BOARD_SYNC;
+    case "hylla_kanban_card":
+      return answerBoardRead(cmd, args, held.board);
     case "remote_sessions":
       if (held.sessions instanceof Error) throw held.sessions;
       return held.sessions;

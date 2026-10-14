@@ -683,8 +683,9 @@ async fn the_mark_moves_on_every_change_and_only_then() {
 }
 
 /// One card reads as the board shows it, for a free card and a run's card;
-/// an archived, deleted or never-made card reads as not on the board; the id
-/// of another kind of node is refused by name.
+/// an archived card reads flagged `archived`; a deleted or never-made card
+/// reads as not on the board; the id of another kind of node is refused by
+/// name.
 #[tokio::test]
 async fn one_card_reads_as_the_board_shows_it() {
     use crate::work_board::{KanbanBoardError, kanban_board, kanban_card};
@@ -713,7 +714,14 @@ async fn one_card_reads_as_the_board_shows_it() {
         .id_for(WorkNodeKind::Card, "card-49")
         .expect("seeded archived card");
     let read = kanban_card(&work, archived.as_str()).await.unwrap();
-    assert_eq!((read.card, read.free_card), (None, None), "archived");
+    assert_eq!(
+        (
+            read.card,
+            read.free_card.map(|c| (c.archived, c.thread_held))
+        ),
+        (None, Some((true, true))),
+        "an archived card reads whole, flagged, for the Archived lane to open"
+    );
     // Seeded with a comment and no file, so nothing outside it holds it.
     let gone = work.id_for(WorkNodeKind::Card, "card-1").unwrap();
     assert!(

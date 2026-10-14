@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 
+import { keepBoardCopiesIn } from "@/lib/boardReader";
+import { applyChanges } from "@/lib/boardSync";
+import { TEST_BOARD_SYNC, wholeChanges } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard } from "@/lib/hylla";
 import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -16,7 +20,9 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desktop } from "./desktop.test-support";
 import KanbanPage from "./KanbanPage";
-import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
+
+/** The cadence the test desktop declares. */
+const POLL_INTERVAL_MS = TEST_BOARD_SYNC.mark_poll_ms;
 
 // The page and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`).
@@ -179,5 +185,151 @@ describe("KanbanPage with a card open when the board cannot be read", () => {
 
     act(() => setLinkStatus("live"));
     expect(screen.getByTestId("kanban-card-load-error")).toBeTruthy();
+  });
+});
+
+/**
+ * Nothing is queued while the computer cannot be reached (the desktop is the
+ * only truth): every change is switched off and says why, rather than taking
+ * a press and failing after it. What was typed stays in the box.
+ */
+describe("KanbanPage while the phone's link to the computer is down", () => {
+  it("says the board shown may be out of date once the link is lost, until it matches again", async () => {
+    const d = goingDown();
+    act(() => setLinkStatus("live"));
+    render(<KanbanPage client={d.client} />);
+    await screen.findByTestId("kanban-new-card-open");
+    expect(screen.queryByTestId("kanban-stale")).toBeNull();
+
+    act(() => setLinkStatus("lost"));
+    const stale = screen.getByTestId("kanban-stale");
+    expect(stale.getAttribute("role")).toBe("status");
+    expect(stale.textContent).toContain("may be out of date");
+
+    act(() => setLinkStatus("live"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-stale")).toBeNull(),
+    );
+  });
+
+  // The phone started with the computer away: the saved board, said to be
+  // the saved one, with changes off; then the link comes up by itself.
+  it("started with no link, shows the saved board with changes off, and catches up when the link comes", async () => {
+    let up = false;
+    const away = (cmd: string) => () => {
+      throw new RemoteNotConnected(cmd);
+    };
+    desktop({
+      hylla_kanban_board: () => {
+        if (!up) away("hylla_kanban_board")();
+        return {
+          ...BOARD,
+          free_cards: [
+            {
+              ...BOARD.free_cards[0],
+              title: "Release name, renamed",
+              touched_seq: 9,
+            },
+          ],
+        };
+      },
+      hylla_kanban_board_mark: () => {
+        if (!up) away("hylla_kanban_board_mark")();
+        return { mark: "2" };
+      },
+      hylla_board_sync_settings: () => {
+        if (!up) away("hylla_board_sync_settings")();
+        return TEST_BOARD_SYNC;
+      },
+      hylla_workflow_events: () => {
+        if (!up) away("hylla_workflow_events")();
+        return { items: [], truncated: false };
+      },
+    });
+    const saved = applyChanges(null, wholeChanges(BOARD));
+    keepBoardCopiesIn({
+      load: async () => ({ copy: saved, savedAt: "2026-10-12T08:00:00Z" }),
+      save: async () => {},
+    });
+    try {
+      act(() => setLinkStatus("lost"));
+      render(<KanbanPage />);
+
+      await screen.findByRole("button", { name: /^Open Release name/ });
+      const stale = await screen.findByTestId("kanban-stale");
+      expect(stale.textContent).toMatch(/^Saved .+\. Not connected/);
+      expect(
+        (screen.getByTestId("kanban-new-card-open") as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+      expect(screen.getByTestId("kanban-writes-off")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      up = true;
+      act(() => setLinkStatus("live"));
+      await screen.findByRole("button", {
+        name: /^Open Release name, renamed/,
+      });
+      await waitFor(() =>
+        expect(screen.queryByTestId("kanban-stale")).toBeNull(),
+      );
+      expect(screen.queryByTestId("kanban-writes-off")).toBeNull();
+    } finally {
+      keepBoardCopiesIn(null);
+    }
+  });
+
+  it("switches every change off, says why, and switches them back on with the link", async () => {
+    const d = goingDown();
+    render(<KanbanPage client={d.client} />);
+    const newCard = await screen.findByTestId("kanban-new-card-open");
+    expect((newCard as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId("kanban-writes-off")).toBeNull();
+
+    act(() => setLinkStatus("lost"));
+    expect((newCard as HTMLButtonElement).disabled).toBe(true);
+    const why = screen.getByTestId("kanban-writes-off");
+    expect(why.textContent).toContain("Changes need the connection");
+    expect(newCard.getAttribute("aria-describedby")).toBe(why.id);
+
+    await openCard();
+    const detail = screen.getByTestId("kanban-card-detail");
+    const said = within(detail).getByTestId("kanban-card-writes-off");
+    expect(said.textContent).toContain("Changes need the connection");
+    const dock = detail.querySelector("[data-card-dock]") as HTMLElement;
+    // Every control that changes the card: the reply box's, and the card's
+    // own actions. Reading stays: back, folds and the details shown.
+    const changes = () => [
+      ...dock.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(
+        "button, textarea",
+      ),
+      within(detail).getByRole("button", { name: "Card actions" }),
+    ];
+    expect(changes().length).toBeGreaterThan(1);
+    for (const control of changes())
+      expect(
+        (control as HTMLButtonElement).matches(":disabled"),
+        control.textContent ?? "",
+      ).toBe(true);
+    expect(
+      (
+        within(detail).getByRole("button", {
+          name: "Back",
+        }) as HTMLButtonElement
+      ).matches(":disabled"),
+    ).toBe(false);
+
+    act(() => setLinkStatus("live"));
+    expect(within(detail).queryByTestId("kanban-card-writes-off")).toBeNull();
+    // Back on: nothing is switched off by the link any more (Send still waits
+    // for words, as it always does).
+    expect((dock.closest("fieldset") as HTMLFieldSetElement).disabled).toBe(
+      false,
+    );
+    expect(
+      within(detail)
+        .getByRole("button", { name: "Card actions" })
+        .matches(":disabled"),
+    ).toBe(false);
   });
 });

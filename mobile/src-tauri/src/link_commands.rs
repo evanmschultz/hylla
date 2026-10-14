@@ -214,6 +214,13 @@ pub struct Paired {
     pub fingerprint: String,
 }
 
+/// What an opened link tells the webview: the bounds the desktop declared in its sealed ADMIT,
+/// so the webview's frame codec holds to the same number the link does.
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
+pub struct LinkOpened {
+    pub max_frame: usize,
+}
+
 /// The last message on a `link_open` channel; every earlier message is a raw app frame.
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -379,7 +386,7 @@ pub async fn link_open(
     session: State<'_, LinkSession>,
     path: String,
     channel: Channel<InvokeResponseBody>,
-) -> Result<(), LinkCommandError> {
+) -> Result<LinkOpened, LinkCommandError> {
     // Checked under the session lock, so a lock landing mid-open still ends this link: its
     // CLOSE waits on the same mutex.
     let mut live = session.live.lock().await;
@@ -400,12 +407,15 @@ pub async fn link_open(
     let client = SealedClient::resume(&pin, &device, &path)
         .await
         .map_err(LinkCommandError::Client)?;
+    let opened = LinkOpened {
+        max_frame: client.bounds().max_frame,
+    };
     // Depth 1: a send waits for the previous one to reach the socket, so the webview feels
     // backpressure instead of queueing unboundedly in this process.
     let (tx, commands) = async_runtime::channel(1);
     async_runtime::spawn(pump(client, commands, channel));
     *live = Some(tx);
-    Ok(())
+    Ok(opened)
 }
 
 /// Sends one app frame; the request body is the frame's raw bytes.
@@ -643,7 +653,14 @@ mod tests {
         assert_ne!(first, second, "the second pair reused the forgotten key");
 
         let reads = store.ops().len();
-        invoke(&webview, "link_open", open_body()).expect("link_open after the second pair");
+        let opened =
+            invoke(&webview, "link_open", open_body()).expect("link_open after the second pair");
+        // The webview's frame codec is bounded by what the desktop sealed in ADMIT, not by a
+        // number of its own.
+        assert_eq!(
+            opened.deserialize::<Value>().expect("a JSON answer"),
+            json!({"max_frame": declared_bounds().max_frame}),
+        );
         let live = block_on(desktop.next_admitted());
         assert_eq!((live.mode, live.phone), (Mode::Resume, second));
         assert!(

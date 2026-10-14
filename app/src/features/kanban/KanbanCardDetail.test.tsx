@@ -2309,6 +2309,37 @@ describe("an answer box opened on a kept answer", () => {
   });
 });
 
+describe("a card opened on a named question from the light board list", () => {
+  it("puts focus in the reply box once the card's own read brings the question", async () => {
+    // As the board list holds it: the thread's texts not read yet.
+    const light = {
+      ...card(),
+      thread_held: false,
+      questions: card().questions.map((q) => ({ ...q, body: "" })),
+    };
+    const props = {
+      client: clientWith(vi.fn()),
+      focusQuestionId: OPEN_Q,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const { rerender } = render(<KanbanCardDetail card={light} {...props} />);
+    expect(screen.getByTestId("kanban-thread-loading")).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId("kanban-card-detail"),
+      ),
+    );
+    // The card's own read lands with the thread.
+    rerender(<KanbanCardDetail card={card()} {...props} />);
+    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+    await waitFor(() => expect(document.activeElement).toBe(box));
+  });
+});
+
 describe("card text as Markdown (DL-464)", () => {
   /** A board card whose every piece of text is written in Markdown. */
   function markdownCard(): KanbanFreeCard {

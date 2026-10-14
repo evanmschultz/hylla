@@ -10,9 +10,9 @@
  * many bytes a shell printed) is held to its type, never its value.
  */
 
+import { dialDesktop } from "@/mobile/desktopLink";
 import { Channel } from "@tauri-apps/api/core";
-import { openNativeLink } from "./nativeLink";
-import { createRpcClient, type RpcClient } from "./rpcClient";
+import type { RpcClient } from "./rpcClient";
 
 /** A terminal id neither desktop has. */
 export const GONE_PTY = 4242;
@@ -51,20 +51,13 @@ function integers(o: Outcome, keys: string[]): Outcome {
   return { ok: typed(o.ok, keys) };
 }
 
-/** The phone's rpc client over its native link to `/rpc`, once the link is up. */
-export async function openRpc(): Promise<RpcClient> {
-  const socket = openNativeLink("/rpc");
-  // Before the link opens, so no frame the desktop sends first is missed.
-  const rpc = createRpcClient(socket);
-  await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve());
-    socket.addEventListener("close", (ev) =>
-      reject(
-        new Error(`the link closed before it opened: ${ev.code} ${ev.reason}`),
-      ),
-    );
-  });
-  return rpc;
+/**
+ * The phone's rpc client over its native link to `/rpc`, once the link is up,
+ * dialled as the phone dials: bounded by the frame size the desktop declared,
+ * and reading split answers.
+ */
+export function openRpc(): Promise<RpcClient> {
+  return dialDesktop();
 }
 
 export async function runContract(

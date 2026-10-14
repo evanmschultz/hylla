@@ -176,6 +176,7 @@ where
         .await;
     retire_refuses_drift_and_malformed_batches_through_the_port(&mk_fresh_store).await;
     high_water_counts_closed_history_through_the_port(&mk_fresh_store).await;
+    closed_after_selects_windows_closed_since_through_the_port(&mk_fresh_store).await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
     vector_facets_are_independent_and_retire_with_the_node(&mk_fresh_store).await;
 }
@@ -1188,6 +1189,111 @@ where
         Snapshot::new(0),
         "another scope's rows do not count"
     );
+}
+
+/// `ClosedAfter(s)` selects exactly the rows, nodes and edges alike, whose
+/// window a committed write closed strictly after `s`, whenever they opened:
+/// what a reader holding `s` needs to learn what went away since, and nothing
+/// still open, nothing closed at or before `s`, nothing of another scope.
+async fn closed_after_selects_windows_closed_since_through_the_port<S, F, Fut>(mk_fresh_store: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk_fresh_store().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let c = |n| Snapshot::committed(n).expect("committed");
+    let open = make_node(&artifact, "ca-open", c(1).value());
+    let closed_at_since = closed_at(&make_node(&artifact, "ca-at", c(1).value()), c(2));
+    let closed_later = closed_at(&make_node(&artifact, "ca-later", c(1).value()), c(4));
+    let born_and_closed_later = closed_at(&make_node(&artifact, "ca-young", c(3).value()), c(5));
+    let mut set = make_changeset(
+        scope.clone(),
+        vec![
+            open.clone(),
+            closed_at_since.clone(),
+            closed_later.clone(),
+            born_and_closed_later.clone(),
+        ],
+    );
+    let kept_edge = contract_contains(
+        scope.clone(),
+        open.core.id.clone(),
+        closed_later.core.id.clone(),
+        c(1),
+    );
+    let gone_edge = edge_closed_at(
+        &contract_contains(
+            scope.clone(),
+            closed_later.core.id.clone(),
+            open.core.id.clone(),
+            c(1),
+        ),
+        c(4),
+    );
+    set.edges = vec![kept_edge, gone_edge.clone()];
+    store.apply(set).await.expect("seed");
+    let elsewhere = ArtifactRef::new("github.com/other/repo", "main").expect("ref");
+    let other = Scope::Artifact(elsewhere.clone());
+    let stranger = closed_at(&make_node(&elsewhere, "ca-other", c(1).value()), c(6));
+    store
+        .apply(make_changeset(other.clone(), vec![stranger]))
+        .await
+        .expect("other scope");
+
+    let nodes = |since: Snapshot| {
+        let store = &store;
+        let scope = scope.clone();
+        async move {
+            let mut ids: Vec<NodeId> = store
+                .nodes(NodeQuery {
+                    scope: Some(scope),
+                    snapshot: Some(SnapshotPredicate::ClosedAfter(since)),
+                    ..Default::default()
+                })
+                .map(|row| row.expect("node").core.id)
+                .collect()
+                .await;
+            ids.sort();
+            ids
+        }
+    };
+    let mut want = vec![
+        closed_later.core.id.clone(),
+        born_and_closed_later.core.id.clone(),
+    ];
+    want.sort();
+    assert_eq!(nodes(c(2)).await, want, "closed strictly after c2 only");
+    assert_eq!(
+        nodes(c(4)).await,
+        vec![born_and_closed_later.core.id.clone()],
+        "a close AT the point is not after it"
+    );
+    assert!(nodes(c(5)).await.is_empty(), "nothing closed after c5 here");
+    let mut all = vec![
+        closed_at_since.core.id.clone(),
+        closed_later.core.id.clone(),
+        born_and_closed_later.core.id.clone(),
+    ];
+    all.sort();
+    assert_eq!(nodes(Snapshot::new(0)).await, all, "never an open row");
+
+    let edges: Vec<(NodeId, NodeId)> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::ClosedAfter(c(2))),
+            ..Default::default()
+        })
+        .map(|row| {
+            let e = row.expect("edge");
+            (e.from, e.to)
+        })
+        .collect()
+        .await;
+    assert_eq!(edges, vec![(gone_edge.from, gone_edge.to)], "edges alike");
 }
 
 /// A well-formed submitted enrichment at `pass`.

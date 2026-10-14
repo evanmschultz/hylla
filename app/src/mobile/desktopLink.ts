@@ -59,7 +59,14 @@ export function dialDesktop(options: DialOptions = {}): Promise<RpcClient> {
     socket.addEventListener("open", () => {
       opened = true;
       try {
-        resolve(createRpcClient(socket));
+        const maxFrame = socket.maxFrame;
+        if (typeof maxFrame !== "number") {
+          throw new ConnectionError(
+            "closed-before-auth",
+            "the link opened without the desktop's frame bound, so nothing can be framed to it",
+          );
+        }
+        resolve(createRpcClient(socket, { maxFrame, acceptSplits: true }));
       } catch (e) {
         socket.close(1000);
         reject(e);

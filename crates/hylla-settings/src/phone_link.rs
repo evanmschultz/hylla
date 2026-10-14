@@ -103,6 +103,18 @@ pub struct PhoneLinkTuning {
     pub repaint_hold_ms: u64,
     pub outbound_frames: u64,
     pub concurrent_calls: u64,
+    /// The largest app frame either end sends or accepts, in bytes. ADMIT
+    /// carries it to the phone, so both ends bound one frame by one number.
+    pub max_frame_bytes: u64,
+    /// The most bytes one answer frame carries; a larger answer is held on
+    /// the desktop and the phone reads it in parts of this size, so terminal
+    /// output passes between them.
+    pub reply_part_bytes: u64,
+    /// The most answer bytes one phone connection may have held at once; an
+    /// answer past it is refused by name, never cut short.
+    pub held_reply_bytes: u64,
+    /// How long a held answer nobody reads is kept, in milliseconds.
+    pub held_reply_idle_ms: u64,
     pub pending_handshakes: u64,
     pub handshakes_per_source: u64,
     pub handshake_window_secs: u64,
@@ -141,7 +153,16 @@ pub enum InvalidPhoneLink {
     /// A desktop told to never re-read the row would never see an edit made
     /// outside it, including turning the link off.
     SettingsRecheckZero,
+    /// One part of a large answer travels as one frame beside its 5-byte
+    /// head, so a part larger than that never reaches the phone.
+    PartOverFrame {
+        reply_part_bytes: u64,
+        max_frame_bytes: u64,
+    },
 }
+
+/// The tag and call id an answer frame carries before its body.
+pub const ANSWER_HEAD_BYTES: u64 = 5;
 
 impl fmt::Display for InvalidPhoneLink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -170,6 +191,14 @@ impl fmt::Display for InvalidPhoneLink {
             Self::SettingsRecheckZero => write!(
                 f,
                 "tuning.settings_recheck_ms: 0 means an edit made outside the app is never seen; use a number of milliseconds such as 1000"
+            ),
+            Self::PartOverFrame {
+                reply_part_bytes,
+                max_frame_bytes,
+            } => write!(
+                f,
+                "tuning.reply_part_bytes: {reply_part_bytes} does not fit one frame of tuning.max_frame_bytes {max_frame_bytes} beside its {ANSWER_HEAD_BYTES}-byte head; use at most {}",
+                max_frame_bytes.saturating_sub(ANSWER_HEAD_BYTES)
             ),
         }
     }
@@ -251,6 +280,13 @@ impl PhoneLink {
         }
         if self.tuning.settings_recheck_ms == 0 {
             refused.push(InvalidPhoneLink::SettingsRecheckZero);
+        }
+        let t = &self.tuning;
+        if t.reply_part_bytes.saturating_add(ANSWER_HEAD_BYTES) > t.max_frame_bytes {
+            refused.push(InvalidPhoneLink::PartOverFrame {
+                reply_part_bytes: t.reply_part_bytes,
+                max_frame_bytes: t.max_frame_bytes,
+            });
         }
         if refused.is_empty() {
             Ok(())
@@ -822,6 +858,75 @@ mod tests {
         );
     }
 
+    /// A row saved before the answer-part bounds existed, opened by this
+    /// build, gains the shipped values; one that holds its own keeps them.
+    #[tokio::test]
+    async fn a_pre_step_row_without_the_part_bounds_gains_the_shipped_values() {
+        let saved = on("100.64.0.1:4960");
+        let mut old_shape = serde_json::to_value(&saved).expect("json");
+        let tuning = old_shape["tuning"].as_object_mut().expect("an object");
+        for key in [
+            "max_frame_bytes",
+            "reply_part_bytes",
+            "held_reply_bytes",
+            "held_reply_idle_ms",
+        ] {
+            tuning.remove(key);
+        }
+        let (_dir, path) = before_step(&old_shape, crate::migrate::PHONE_LINK_PARTS_STEP).await;
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        let shipped = shipped_phone_link().expect("seed parses").tuning;
+        assert_eq!(
+            db.phone_link().await.expect("reads cleanly"),
+            Some(PhoneLink {
+                tuning: PhoneLinkTuning {
+                    max_frame_bytes: shipped.max_frame_bytes,
+                    reply_part_bytes: shipped.reply_part_bytes,
+                    held_reply_bytes: shipped.held_reply_bytes,
+                    held_reply_idle_ms: shipped.held_reply_idle_ms,
+                    ..saved.tuning.clone()
+                },
+                ..saved.clone()
+            })
+        );
+
+        let mut own = saved.clone();
+        own.tuning.reply_part_bytes = 4096;
+        let mut kept_shape = serde_json::to_value(&own).expect("json");
+        kept_shape["tuning"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("held_reply_idle_ms");
+        let (_dir, path) = before_step(&kept_shape, crate::migrate::PHONE_LINK_PARTS_STEP).await;
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        let read = db.phone_link().await.expect("reads").expect("row");
+        assert_eq!(
+            (read.tuning.reply_part_bytes, read.tuning.held_reply_idle_ms),
+            (4096, shipped.held_reply_idle_ms),
+            "an edited bound is kept; only the missing one is filled"
+        );
+    }
+
+    /// A part that cannot ride one frame beside its head is refused by name,
+    /// and the largest that can is accepted.
+    #[test]
+    fn a_reply_part_larger_than_one_frame_is_refused() {
+        let mut link = on("100.64.0.1:4960");
+        link.tuning.max_frame_bytes = 1000;
+        link.tuning.reply_part_bytes = 995;
+        assert_eq!(link.validate(), Ok(()));
+        link.tuning.reply_part_bytes = 996;
+        let refused = link.validate().expect_err("refused");
+        assert_eq!(
+            refused,
+            vec![InvalidPhoneLink::PartOverFrame {
+                reply_part_bytes: 996,
+                max_frame_bytes: 1000
+            }]
+        );
+        assert!(refused[0].to_string().contains("use at most 995"));
+    }
+
     /// The replay size every release before the raise shipped.
     const OLD_SHIPPED_REPLAY: u64 = 262_144;
     const TWO_MIB: u64 = 2 * 1024 * 1024;
@@ -975,7 +1080,13 @@ mod tests {
             .collect();
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
-        let added = ["hylla_board_session_remove"].map(|c| before_this.remove(c));
+        let added = [
+            "hylla_kanban_board_since",
+            "hylla_kanban_archived",
+            "hylla_board_sync_settings",
+            "hylla_board_session_remove",
+        ]
+        .map(|c| before_this.remove(c));
         assert_eq!(
             (
                 sets.len(),
@@ -984,7 +1095,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (15, 15, true, [true; 1], true)
+            (15, 15, true, [true; 4], true)
         );
     }
 

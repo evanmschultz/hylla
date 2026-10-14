@@ -7,6 +7,7 @@
  * records every notice the desktop is handed.
  */
 
+import { answerBoardRead, wholeChanges } from "@/lib/boardSync.test-support";
 import type { KanbanBoard, KanbanEntry } from "@/lib/hylla/types";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -81,9 +82,12 @@ function installDesktop(): void {
           return { notices: { question_poll_ms: 5 }, shipped: null };
         case "hylla_kanban_board_mark":
           return { mark: String(mark) };
-        case "hylla_kanban_board":
+        case "hylla_kanban_board_since":
           reads += 1;
-          return shown;
+          return wholeChanges(shown);
+        case "hylla_board_sync_settings":
+        case "hylla_kanban_card":
+          return answerBoardRead(cmd, args, shown);
         case "hylla_notice_post":
           posted.push(args.request as NoticeRequest);
           return { desktop: "in_app", phone: "by_board", phoneError: null };

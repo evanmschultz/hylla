@@ -920,6 +920,10 @@ export interface KanbanCard {
   writers?: string[];
   /** As {@link KanbanFreeCard.position}. */
   position?: number | null;
+  /** As {@link KanbanFreeCard.touched_seq}. */
+  touched_seq?: number;
+  /** As {@link KanbanFreeCard.thread_held}. */
+  thread_held?: boolean;
 }
 
 /** What a thread entry is — `hylla_fe_api::KanbanEntry::kind`. */
@@ -1243,8 +1247,13 @@ export interface KanbanBoard {
    * desktop that sends none.
    */
   aliases?: Record<string, string>;
-  /** Cards off the board, the most recently archived first: the Archived lane. */
+  /**
+   * Cards off the board, the most recently archived first: the Archived lane.
+   * Empty while the lane is hidden; `archived_count` says how many it holds.
+   */
   archived_cards?: KanbanFreeCard[];
+  /** How many cards the Archived lane holds, shown or hidden. */
+  archived_count?: number;
   /** Whether the person shows the Archived lane; it ships hidden. */
   archived_lane_shown?: boolean;
   /** The kinds a card may be, each with its colour. */
@@ -1408,6 +1417,105 @@ export interface KanbanFreeCard {
   position?: number | null;
   /** Off the board, in the Archived lane. */
   archived?: boolean;
+  /**
+   * The latest `work.db` write to anything the card shows, files and receipts
+   * included. A reader holding the card as of a write has missed a change to
+   * it exactly when this is later.
+   */
+  touched_seq?: number;
+  /**
+   * `false` when the read left the thread's texts out (the board list): every
+   * entry keeps its id, kind, author, files and receipts, and its body is
+   * empty until the card is read whole with `kanbanCard`. Absent means held.
+   */
+  thread_held?: boolean;
+}
+
+/** The fingerprints of the board's declarations a reader holds. */
+export interface KanbanBoardHeld {
+  columns?: string | null;
+  /** Each column's "Your order", by column name. */
+  orders?: Record<string, string>;
+  runs?: string | null;
+  recipients?: string | null;
+  looks?: string | null;
+  people?: string | null;
+}
+
+/**
+ * What a reader holding the board as of one write asks for — mirror of
+ * `hylla_fe_api::KanbanBoardSinceRequest`.
+ */
+export interface KanbanBoardSinceRequest {
+  /** The `at` of the last answer held; 0 for the whole board. */
+  since: number;
+  /** The store the held copy came from; `null` when nothing is held. */
+  store_id?: string | null;
+  held?: KanbanBoardHeld;
+}
+
+/** The board's kinds, labels, colours and Archived lane switch. */
+export interface KanbanBoardLooks {
+  archived_lane_shown: boolean;
+  card_kinds: KanbanTag[];
+  entry_labels: KanbanTag[];
+  colours: string[];
+}
+
+/** Who the board's pickers offer, as `KanbanBoard` carries it. */
+export interface KanbanBoardPeople {
+  participants: string[];
+  sessions: string[];
+  aliases: Record<string, string>;
+}
+
+/**
+ * Everything on the board that changed after a reader's `since` — mirror of
+ * `hylla_fe_api::KanbanBoardChanges`. Cards carry `thread_held: false`.
+ */
+export interface KanbanBoardChanges {
+  /** The write this answer is pinned at: the reader's next `since`. */
+  at: number;
+  /** 0 when this is the whole board, and the reader drops what it held. */
+  since: number;
+  store_id: string;
+  /** The desktop's fingerprint of the board; see `boardDigest`. */
+  ids_digest: string;
+  open_count: number;
+  person: string | null;
+  cards: KanbanCard[];
+  free_cards: KanbanFreeCard[];
+  /** Cards deleted since. */
+  removed: string[];
+  /** Cards that went to the Archived lane since. */
+  archived: string[];
+  archived_count: number;
+  columns: KanbanColumn[] | null;
+  orders: Record<string, string[]>;
+  runs: KanbanRun[] | null;
+  recipients_default: string[] | null;
+  looks: KanbanBoardLooks | null;
+  /** Absent from a desktop that sends none. */
+  people?: KanbanBoardPeople | null;
+  held: KanbanBoardHeld;
+}
+
+/** One page of the Archived lane — mirror of `hylla_fe_api::KanbanArchivedPage`. */
+export interface KanbanArchivedPage {
+  at: number;
+  /** Most recently archived first, thread texts left out. */
+  cards: KanbanFreeCard[];
+  /** Where the next page starts; `null` when this page ends the lane. */
+  next: string | null;
+  /** How many cards the lane holds. */
+  total: number;
+}
+
+/** How a board view keeps up — mirror of `hylla_fe_api::BoardSyncDecl`. */
+export interface BoardSyncDecl {
+  /** How often an open board asks whether anything moved, in ms. */
+  mark_poll_ms: number;
+  archived_page_bytes: number;
 }
 
 /** One declared card kind or entry label — mirror of `hylla_fe_api::KanbanTag`. */

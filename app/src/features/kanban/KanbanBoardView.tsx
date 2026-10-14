@@ -9,14 +9,14 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import { cn } from "@/lib/utils";
-import { PinIcon, Undo02Icon } from "@hugeicons/core-free-icons";
+import { PinIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Fragment,
   type ReactElement,
+  type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useId,
@@ -26,7 +26,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { LinkMark } from "./Attachments";
-import { ARCHIVED_EMPTY_TEXT, ARCHIVED_LANE_FILL } from "./archivedLane";
 import { attachmentCount, layoutBoard } from "./board";
 import {
   DEFAULT_SORT,
@@ -266,34 +265,22 @@ function BoardCard({
   );
 }
 
-/** A card off the board, in the Archived lane, with its way back. */
-function ArchivedCard({
-  card,
-  onRestore,
+/** A lane's count beside its name: round, one digit a circle (DL-551). */
+export function ColumnCount({
+  name,
+  count,
 }: {
-  card: KanbanFreeCard;
-  onRestore?: (card: KanbanFreeCard) => void;
+  name: string;
+  count: number;
 }): ReactElement {
   return (
-    <div
-      data-archived-card-id={card.id}
-      className="flex flex-col items-start gap-1 rounded-md border border-dashed bg-background px-2 py-1.5 text-body text-muted-foreground"
+    <Badge
+      variant="outline"
+      data-testid={`kanban-count-${name}`}
+      className="h-5 min-w-5 rounded-full px-1.5"
     >
-      <span className="max-w-full wrap-anywhere">{card.title}</span>
-      <span className="max-w-full truncate text-small">by {card.author}</span>
-      {onRestore && (
-        <Button
-          type="button"
-          variant="outline"
-          size="touch"
-          aria-label={`Restore ${card.title}`}
-          onClick={() => onRestore(card)}
-        >
-          <HugeiconsIcon icon={Undo02Icon} aria-hidden="true" />
-          Restore
-        </Button>
-      )}
-    </div>
+      {count}
+    </Badge>
   );
 }
 
@@ -383,7 +370,7 @@ export function KanbanBoardView({
   onOpenCard,
   onMoveCard,
   onNotMoved,
-  onRestoreCard,
+  archivedLane,
 }: {
   /**
    * The person put a card somewhere, by drag or by key. Absent, cards do
@@ -392,8 +379,11 @@ export function KanbanBoardView({
   onMoveCard?: MoveCard;
   /** What a key press did when no move says it, in words to say. */
   onNotMoved?: (words: string) => void;
-  /** Brings an archived card back. Absent, the lane offers no Restore. */
-  onRestoreCard?: (card: KanbanFreeCard) => void;
+  /**
+   * The Archived lane (`ArchivedLane.tsx`), drawn last in the strip while
+   * the person shows it and every column is.
+   */
+  archivedLane?: ReactNode;
   /** The questions this reader has seen; a card asking others wears a bubble.
    * Absent, no card does. */
   seen?: ReadonlySet<string>;
@@ -426,7 +416,7 @@ export function KanbanBoardView({
   const landing = dragging?.landing ?? moving.planned;
   const archived =
     board.archived_lane_shown === true && onlyColumn === null
-      ? (board.archived_cards ?? [])
+      ? archivedLane
       : null;
   return (
     <>
@@ -492,14 +482,10 @@ export function KanbanBoardView({
               <span data-column-label="" className="text-section">
                 {label}
               </span>
-              {/* A count: round, one digit a circle (DL-551). */}
-              <Badge
-                variant="outline"
-                data-testid={`kanban-count-${name}`}
-                className="h-5 min-w-5 rounded-full px-1.5"
-              >
-                {cards.length + boardCards.length}
-              </Badge>
+              <ColumnCount
+                name={name}
+                count={cards.length + boardCards.length}
+              />
             </div>
             {/* The padding holds a bubble that sits out over a card's
                 corner, which the scroller would otherwise cut off. */}
@@ -533,41 +519,7 @@ export function KanbanBoardView({
             </div>
           </section>
         ))}
-        {archived !== null && (
-          <section
-            data-archived-lane=""
-            aria-label="Archived"
-            className={cn(
-              "flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border border-dashed p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56",
-              ARCHIVED_LANE_FILL,
-            )}
-          >
-            <div className="flex items-center justify-between px-1">
-              <span className="text-section">Archived</span>
-              <Badge
-                variant="outline"
-                data-testid="kanban-count-archived"
-                className="h-5 min-w-5 rounded-full px-1.5"
-              >
-                {archived.length}
-              </Badge>
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
-              {archived.length === 0 && (
-                <p className={cn("px-1 text-small", ARCHIVED_EMPTY_TEXT)}>
-                  Nothing archived.
-                </p>
-              )}
-              {archived.map((card) => (
-                <ArchivedCard
-                  key={card.id}
-                  card={card}
-                  onRestore={onRestoreCard}
-                />
-              ))}
-            </div>
-          </section>
-        )}
+        {archived}
       </div>
       {dragging !== null && (
         <DragGhost

@@ -65,6 +65,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { ArchivedLane } from "./ArchivedLane";
 import { BoardColumns } from "./BoardColumns";
 import { BoardFinder } from "./BoardFinder";
 import {
@@ -84,7 +85,6 @@ import {
   viewBoard,
 } from "./boardView";
 import { type Landing, orderPosition } from "./cardDrag";
-import type { MoveOutcome } from "./useCardMover";
 import { KanbanBoardView } from "./KanbanBoardView";
 import {
   type DetailCard,
@@ -94,8 +94,7 @@ import {
 } from "./KanbanCardDetail";
 import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
-// The extension tells this module from `phoneMarkup.ts` on a case-blind disk.
-import { UnsentMarkup } from "./markup/PhoneMarkup.tsx";
+import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
 import {
   countCommentsOnce,
@@ -106,9 +105,11 @@ import {
 } from "./seen";
 import { useBoardSearch } from "./useBoardSearch";
 import { useBoardSort } from "./useBoardSort";
+import type { MoveOutcome } from "./useCardMover";
 import { useFitsSticky } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
+import { WRITES_OFF, WritesOffNote } from "./WritesOff";
 
 /** Short, stable run-id suffix (last 6 chars) — disambiguates duplicate
  * workflow names in the run selector without dumping the full ULID. */
@@ -166,6 +167,17 @@ function cardOnBoard(root: HTMLElement, cardId: string): HTMLElement | null {
     if ((el.dataset.boardCardId ?? el.dataset.cardId) === cardId) return el;
   }
   return null;
+}
+
+const WRITES_OFF_ID = "kanban-writes-off";
+
+/** When a saved board last matched the computer, in the reader's own words. */
+function savedLabel(savedAt: string | null): string {
+  if (savedAt === null) return "earlier";
+  const at = new Date(savedAt);
+  return Number.isNaN(at.getTime())
+    ? "earlier"
+    : at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 /** A selector entry: `status` is `null` when the event log holds no row for the
@@ -231,6 +243,10 @@ export default function KanbanPage({
     reads,
     misses,
     refresh,
+    hold,
+    stale,
+    savedAt,
+    keepProblem,
   } = useKanbanBoard(client);
   const loading = board === null && boardError === null;
   // Every picker on the board lists these sessions and may take one off the
@@ -258,9 +274,19 @@ export default function KanbanPage({
   );
   const boardDown = linkDown ? null : boardError;
   const feedDown = linkDown ? null : feedError;
+  // The desktop is the only truth and nothing is queued: with no way to reach
+  // it, every change is off, and says why, rather than failing on a press.
+  const writesOff =
+    linkDown || (stale && boardError !== null) ? WRITES_OFF : null;
 
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
+  // The board list is light; the open card's whole thread is read while it
+  // is open, and again whenever it changes.
+  useEffect(
+    () => (openCardId === null ? undefined : hold(openCardId)),
+    [openCardId, hold],
+  );
   const opener = useRef<HTMLButtonElement | null>(null);
   // The question a tapped push named: its card opens on it.
   const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
@@ -428,9 +454,9 @@ export default function KanbanPage({
   }, [board]);
   const boardCards = board?.free_cards.length ?? 0;
   // A shown Archived lane holding cards is the only way back to them.
+  const archivedCount = board?.archived_count ?? 0;
   const archivedShown =
-    board?.archived_lane_shown === true &&
-    (board.archived_cards?.length ?? 0) > 0;
+    board?.archived_lane_shown === true && archivedCount > 0;
   const [sort, setSort] = useBoardSort();
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
   const [searchMode, setSearchMode] = useState<BoardSearchMode>("keyword");
@@ -494,9 +520,6 @@ export default function KanbanPage({
     if (past !== undefined && reads > past) setMoveError(null);
   }, [reads, moveError]);
   const moving = useRef(false);
-  // Cards being restored now: a second press while one is on its way would
-  // be refused as someone else's change, when it was the person's own.
-  const restoring = useRef(new Set<string>());
   // A card moved by key keeps focus, even where it changed column.
   const keepFocus = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -588,28 +611,23 @@ export default function KanbanPage({
         });
       });
   };
-  const restoreCard = (card: KanbanFreeCard): void => {
-    if (restoring.current.has(card.id)) return;
-    restoring.current.add(card.id);
-    setMoveError(null);
-    seam
-      .kanbanCardRestore(card.id, card.version)
-      .then(
-        () => {
+  // The lane restores; the board says what came of it, where moves are said.
+  const archivedLane =
+    board === null ? null : (
+      <ArchivedLane
+        client={seam}
+        count={archivedCount}
+        off={writesOff === null ? null : WRITES_OFF_ID}
+        onRestored={(card) => {
+          setMoveError(null);
           setNotice(`Restored “${card.title}”.`);
-        },
-        (e: unknown) => {
-          setMoveError({
-            title: "Card not restored",
-            reason: refusalReason(e instanceof Error ? e.message : String(e)),
-          });
-        },
-      )
-      .finally(() => {
-        restoring.current.delete(card.id);
-        refresh();
-      });
-  };
+        }}
+        onRefused={(_card, reason) =>
+          setMoveError({ title: "Card not restored", reason })
+        }
+        onChanged={() => void refresh()}
+      />
+    );
   const hiddenColumns = board?.columns.filter((c) => c.hidden === true) ?? [];
   const allHidden =
     board !== null &&
@@ -768,6 +786,8 @@ export default function KanbanPage({
         variant="outline"
         size={isPhoneBuild() ? "touch" : "sm"}
         data-testid="kanban-new-card-open"
+        disabled={writesOff !== null}
+        aria-describedby={writesOff === null ? undefined : WRITES_OFF_ID}
         onClick={() => {
           setNotice(null);
           setCreating(true);
@@ -1010,6 +1030,42 @@ export default function KanbanPage({
           />
         )}
 
+        {/* A board saved on this device is shown at once, said to be the saved
+          one until it matches the computer's again. */}
+        {stale && board !== null && (
+          <p
+            role="status"
+            data-testid="kanban-stale"
+            className="text-small text-muted-foreground"
+          >
+            {boardError === null && !linkDown
+              ? "Updating from your computer…"
+              : `Saved ${savedLabel(savedAt)}. Not connected to your computer, so this may be out of date.`}
+          </p>
+        )}
+        {/* The owner's keeping could not be honoured: said, so a board missing
+          when away later is never a surprise. */}
+        {keepProblem !== null && (
+          <Alert
+            variant="destructive"
+            data-tone="error"
+            data-testid="kanban-keep-problem"
+          >
+            <AlertTitle>The board is not saved on this device</AlertTitle>
+            <AlertDescription>{keepProblem}</AlertDescription>
+          </Alert>
+        )}
+        {/* What every switched-off change on the board names as its reason. */}
+        {writesOff !== null && (
+          <WritesOffNote
+            id={WRITES_OFF_ID}
+            text={writesOff}
+            data-testid="kanban-writes-off"
+            // A card shown says it in its own reply box's place.
+            hidden={cardShown}
+          />
+        )}
+
         {linkMissed && (
           <Alert
             variant="destructive"
@@ -1152,7 +1208,7 @@ export default function KanbanPage({
                 seen={seen}
                 onMoveCard={moveCard}
                 onNotMoved={setNotice}
-                onRestoreCard={restoreCard}
+                archivedLane={archivedLane}
                 onOpenCard={(cardId, button) => {
                   // The notice reports the last thing done; opening a card moves on.
                   setNotice(null);
@@ -1178,29 +1234,36 @@ export default function KanbanPage({
             client={seam}
             columns={board.columns}
             archivedShown={board.archived_lane_shown === true}
-            archivedCount={board.archived_cards?.length ?? 0}
+            archivedCount={archivedCount}
+            writesOff={writesOff}
             open={columnsOpen}
             onOpenChange={setColumnsOpen}
             returnFocus={columnsReturn}
-            onChanged={refresh}
+            onChanged={() => void refresh()}
           />
         )}
 
         {creating && board !== null && (
-          <NewCardPanel
-            client={seam}
-            columns={board.columns}
-            person={board.person ?? null}
-            recipientsDefault={board.recipients_default}
-            participants={board.participants}
-            aliases={board.aliases}
-            onClose={() => closeNew("button")}
-            onCreated={(title) => {
-              setNotice(`Created “${title}”.`);
-              closeNew("notice");
-              refresh();
-            }}
-          />
+          <fieldset
+            disabled={writesOff !== null}
+            aria-describedby={writesOff === null ? undefined : WRITES_OFF_ID}
+            className="contents"
+          >
+            <NewCardPanel
+              client={seam}
+              columns={board.columns}
+              person={board.person ?? null}
+              recipientsDefault={board.recipients_default}
+              participants={board.participants}
+              aliases={board.aliases}
+              onClose={() => closeNew("button")}
+              onCreated={(title) => {
+                setNotice(`Created “${title}”.`);
+                closeNew("notice");
+                refresh();
+              }}
+            />
+          </fieldset>
         )}
 
         {/* Always mounted, as the board is: what was said on a card stays said
@@ -1241,6 +1304,7 @@ export default function KanbanPage({
           boardError={boardError}
           loadFailed={boardDown}
           feedFailed={feedDown}
+          writesOff={writesOff}
         />
       </div>
     </BoardSessionsContext.Provider>

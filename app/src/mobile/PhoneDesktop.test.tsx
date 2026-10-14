@@ -25,6 +25,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhoneDesktop } from "./PhoneDesktop";
 import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
@@ -1076,6 +1077,54 @@ describe("the phone reconnects by itself", () => {
     expect(desktop.dials).toBe(1 + POLICY.attempts);
   });
 
+  // Found on the phone: started with the desktop away, it sat on "Connecting
+  // to desktop..." with a saved board it could have shown.
+  it("started with the desktop away and a board saved, mounts the app at once and comes up to date when the link does", async () => {
+    desktop.link.unreachable = true;
+    declare(stored(NO_RETRY));
+    let mounts = 0;
+    function Counted() {
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return <Stub />;
+    }
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Counted}
+        savedBoard={async () => true}
+      />,
+    );
+    expect(await screen.findByTestId("desktop-app")).toBeTruthy();
+    expect(linkStatus()).toBe("lost");
+    expect(screen.queryByText("Connecting to desktop...")).toBeNull();
+
+    const seen: string[] = [];
+    const off = onLinkStatus((s) => seen.push(s));
+    desktop.link.unreachable = false;
+    fireEvent.click(await screen.findByRole("button", { name: /try again/i }));
+    await waitFor(() => expect(linkStatus()).toBe("live"));
+    off();
+    expect(seen).toEqual(["live"]);
+    expect(mounts).toBe(1);
+  });
+
+  it("started with the desktop away and no board saved, waits for the desktop", async () => {
+    desktop.link.unreachable = true;
+    const asked = vi.fn(async () => false);
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Stub}
+        savedBoard={asked}
+      />,
+    );
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await sleep(POLICY.maxMs * 2);
+    expect(screen.queryByTestId("desktop-app")).toBeNull();
+  });
+
   // The suspend this check exists to catch is the case where no answer ever
   // comes, so an unbounded ask would never settle: the phone would read
   // "Connected" forever with a check hung behind it. With no bound it asks
@@ -1216,7 +1265,10 @@ describe("the phone reconnects by itself", () => {
 
     act(() =>
       desktop.link.deliver(
-        encodeDesktopFrame({ kind: "OK_JSON", id: 999, value: null }),
+        encodeDesktopFrame(
+          { kind: "OK_JSON", id: 999, value: null },
+          desktop.link.maxFrame,
+        ),
       ),
     );
 

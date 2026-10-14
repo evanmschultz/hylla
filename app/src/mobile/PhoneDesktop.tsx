@@ -1,5 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { hasSavedBoard } from "@/lib/boardReader";
 import { initLaunchDir } from "@/lib/launchDir";
 import { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
@@ -11,6 +12,7 @@ import {
   onRedialRequest,
   setLinkBandShown,
   setLinkPanel,
+  setLinkStatus,
 } from "@/lib/remote/linkStatus";
 import type { PhoneLinkError } from "@/lib/remote/nativeLink";
 import type { RpcClient } from "@/lib/remote/rpcClient";
@@ -76,6 +78,12 @@ type Props = {
   locked?: boolean;
   /** Test seam: the App mounted on the first live link, in place of the desktop's own. */
   loadApp?: () => Promise<React.ComponentType>;
+  /**
+   * Whether a board is saved on this device. With one, a first dial that
+   * fails mounts the App anyway, so the saved board shows, said to be the
+   * saved one, instead of a wait for a desktop that is not there.
+   */
+  savedBoard?: () => Promise<boolean>;
 };
 
 function message(e: unknown): string {
@@ -195,6 +203,7 @@ export function PhoneDesktop({
   dialOptions,
   locked = false,
   loadApp = loadDesktopApp,
+  savedBoard = hasSavedBoard,
 }: Props): React.ReactElement {
   const [state, setState] = React.useState<Link>({ kind: "connecting" });
   const stateRef = React.useRef(state);
@@ -392,6 +401,9 @@ export function PhoneDesktop({
         setState({ kind: "live" });
       }
     })().catch((e: unknown) => {
+      // The dial itself failed, so there is no link: what reads through one
+      // says so, as it does after a link drops.
+      if (live && dialled === null) setLinkStatus("lost");
       if (live) setBlocked(e instanceof LocalNetworkDialError);
       return e instanceof PhoneDialError
         ? down(message(e), e.close, e.phoneFault)
@@ -404,6 +416,32 @@ export function PhoneDesktop({
       dialled?.close();
     };
   }, [desktop.host, desktop.fingerprint, generation, paused, noteFault]);
+
+  // A cold start with the desktop away: once a dial has failed, the App
+  // mounts over the board saved on this device, which says it is the saved
+  // one and turns changes off. It stays mounted, and the next live link
+  // brings it up to date, as after any drop.
+  const savedLoader = React.useRef(savedBoard);
+  savedLoader.current = savedBoard;
+  const offlineAsked = React.useRef(false);
+  const dialFailed = state.kind === "retrying" || state.kind === "lost";
+  React.useEffect(() => {
+    if (!dialFailed || mounted || offlineAsked.current) return;
+    // Asked once per run of failed dials, and not called off when the next
+    // redial starts: that is exactly while the saved board is wanted.
+    offlineAsked.current = true;
+    void (async () => {
+      if (!(await savedLoader.current())) {
+        offlineAsked.current = false;
+        return;
+      }
+      const DesktopApp = await appLoader.current();
+      if (!mountedRef.current) setApp(() => DesktopApp);
+    })().catch((e: unknown) => {
+      offlineAsked.current = false;
+      console.error("hylla: the saved board could not be shown:", e);
+    });
+  }, [dialFailed, mounted]);
 
   // A terminal that says it is not live offers Reconnect: a person's word, as
   // the band's own button is. Never while locked: a dial does not get a phone

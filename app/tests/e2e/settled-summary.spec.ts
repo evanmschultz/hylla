@@ -170,7 +170,9 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "backend.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "bell-place.spec.ts": "not-readiness",
+  "board-activity-order.spec.ts": "not-readiness",
   "board-answer-header.spec.ts": "not-readiness",
+  "board-archived-lane.spec.ts": "not-readiness",
   "board-attachments.spec.ts": "not-readiness",
   "board-card.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
@@ -180,6 +182,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card-in-place.spec.ts": "not-readiness",
   "board-card-load-error.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
+  "board-columns-focus.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "board-finder-narrow.spec.ts": "not-readiness",
@@ -191,6 +194,10 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-markup.spec.ts": "not-readiness",
   "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
+  // A card helper; it writes one card and reads no renderer state.
+  "board-own-card.ts": "not-readiness",
+  // A column helper; it filters the board and reads no renderer state.
+  "board-own-column.ts": "not-readiness",
   // Its `Ready` is a comment's own words, never the graph renderer.
   "board-phone-compose.spec.ts": "not-readiness",
   "board-poll.spec.ts": "not-readiness",
@@ -201,6 +208,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-send-sidebar.spec.ts": "not-readiness",
   "board-sort-filter.spec.ts": "not-readiness",
+  "board-touch-drag.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-typed-line.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
@@ -264,6 +272,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "palette-focus.spec.ts": "not-readiness",
   "palette.ts": "not-readiness",
   "panel-sizes.spec.ts": "not-readiness",
+  "phone-board-hold.spec.ts": "not-readiness",
   "phone-compose.spec.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "phone-files.spec.ts": "not-readiness",

@@ -2,7 +2,7 @@
 
 use super::link::{Incoming, LinkDown, SealedSocket};
 use super::presence;
-use super::server::{Revocation, MAX_WRITE_BUFFER};
+use super::server::Revocation;
 use super::share::{self, Holder, Live, SessionLimits};
 use crate::modules::pty::fanout::{Delivery, Replay};
 use crate::modules::pty::{remote_attach, remote_sessions};
@@ -76,7 +76,8 @@ fn tagged(tag: u8, payload: &[u8]) -> Vec<u8> {
 /// Output split so no frame passes the link's reassembly bound; the phone
 /// concatenates Output frames, so the split is invisible to it.
 async fn send_output(socket: &mut SealedSocket, bytes: &[u8]) -> Result<(), LinkDown> {
-    for chunk in bytes.chunks(MAX_WRITE_BUFFER - 1) {
+    let room = socket.max_frame() - 1;
+    for chunk in bytes.chunks(room) {
         socket.send(&tagged(TAG_OUTPUT, chunk)).await?;
     }
     Ok(())
@@ -246,7 +247,7 @@ async fn stream(
     // the declared wait limit bounds how long one keystroke is held, and the
     // declared queue bounds how much is held — `typing_queue_max` entries of
     // at most one reassembled frame each, which `RecordCodec::new`'s
-    // `max_frame` fixes at `MAX_WRITE_BUFFER` (hylla-remote-link
+    // `max_frame` fixes at the declared `max_frame_bytes` (hylla-remote-link
     // `src/record.rs`). A time bound alone bounds no bytes, since one held-off
     // second of paste is as large as the sender cares to make it.
     let queue_max = limits.typing_queue_max();
@@ -411,6 +412,10 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "256"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", "4194304"),
+                ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", "262144"),
+                ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", "67108864"),
+                ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "60000"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
                 ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
                 ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),

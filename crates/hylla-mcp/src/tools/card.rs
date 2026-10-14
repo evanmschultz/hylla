@@ -2391,14 +2391,14 @@ fn card_view(
     let mut comments = Vec::new();
     let mut questions = Vec::new();
     let mut outcomes = Vec::new();
-    let current = head.version(id)?;
-    let card = current.node;
-    let mut latest = current.window.version_start;
+    let card = head.node(id)?;
+    // Shared with every other board reader, so `changed_since` means what
+    // the desktop's and the phone's "changed since" mean.
+    let latest = head.thread_latest(id)?;
     // An escalation puts the card back on top.
     let mut topped = created;
     for id in head.sources_into(&card.id, WorkEdgeKind::On) {
         let read = head.version(&id)?;
-        latest = latest.max(read.window.version_start);
         let node = read.node;
         match node.kind {
             WorkNodeKind::Comment => {
@@ -2411,9 +2411,7 @@ fn card_view(
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
                 for answer in head.sources_into(&node.id, WorkEdgeKind::Answers) {
-                    let read = head.version(&answer)?;
-                    latest = latest.max(read.window.version_start);
-                    answers.push(entry(head, read.node)?);
+                    answers.push(entry(head, head.node(&answer)?)?);
                 }
                 let mut follow_ups = Vec::new();
                 for source in head.sources_into(&node.id, WorkEdgeKind::CausedBy) {

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
+import { createHash } from "node:crypto";
 import { Channel, transformCallback } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SocketEventMap, WebSocketLike } from "./connection";
+import { SHIPPED_MAX_FRAME } from "./frameBound.test-support";
 import { CLOSE } from "./frames";
 import { createRpcClient, RemoteError } from "./rpcClient";
 import {
@@ -37,7 +39,7 @@ class FakeSocket implements WebSocketLike {
   }
 
   send(data: Uint8Array<ArrayBuffer>): void {
-    this.sent.push(decodePhoneFrame(data));
+    this.sent.push(decodePhoneFrame(data, SHIPPED_MAX_FRAME));
   }
 
   close(code?: number): void {
@@ -45,7 +47,7 @@ class FakeSocket implements WebSocketLike {
   }
 
   deliver(frame: DesktopFrame): void {
-    const data = encodeDesktopFrame(frame).buffer;
+    const data = encodeDesktopFrame(frame, SHIPPED_MAX_FRAME).buffer;
     for (const fn of this.handlers.message) fn({ data });
   }
 
@@ -59,6 +61,9 @@ class FakeSocket implements WebSocketLike {
 }
 
 let socket: FakeSocket;
+
+/** The bound a real link's ADMIT declares, as the desktop ships it. */
+const BOUND = { maxFrame: SHIPPED_MAX_FRAME };
 
 beforeEach(() => {
   mockIPC(() => {
@@ -80,7 +85,7 @@ function channelIdOf(v: unknown): number {
 
 describe("rpc client", () => {
   it("pty_open with two Channels delivers CH frames in index order via runCallback; raw pty_write sends CALL_RAW with x-pty-id; close rejects in-flight calls typed", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     expect(socket.binaryType).toBe("arraybuffer");
 
     const data: string[] = [];
@@ -174,7 +179,7 @@ describe("rpc client", () => {
   // Pause is never unpairing. A phone told it was rejected reads that as
   // "this desktop dropped me", and the user's next move is to pair again.
   it("says the desktop paused the link rather than that it rejected the phone", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     const why: string[] = [];
     client.onClose((e) => why.push(e.message));
 
@@ -184,7 +189,7 @@ describe("rpc client", () => {
   });
 
   it("answers an OK_RAW reply with an ArrayBuffer, as Tauri's raw response does", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     const read = client.invoke<ArrayBuffer>("fs_read_bytes", { path: "/x" });
     socket.deliver({
       kind: "OK_RAW",
@@ -197,7 +202,7 @@ describe("rpc client", () => {
   });
 
   it("delivers an EVENT frame to its listen handler through runCallback", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     const seen: unknown[] = [];
     const handler = transformCallback((e: unknown) => seen.push(e));
     const listening = client.invoke("plugin:event|listen", {
@@ -220,7 +225,7 @@ describe("rpc client", () => {
   });
 
   it("refuses headers on a JSON call rather than dropping them", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     const err = await client
       .invoke("pty_resize", { id: 1 }, { headers: { "x-pty-id": "1" } })
       .catch((e: unknown) => e);
@@ -229,7 +234,7 @@ describe("rpc client", () => {
   });
 
   it("fails the link typed on a reply for no in-flight call, closing the socket", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     const pending = client.invoke("get_launch_dir");
     socket.deliver({ kind: "OK_JSON", id: 4242, value: 1 });
     const err = await pending.catch((e: unknown) => e);
@@ -239,7 +244,7 @@ describe("rpc client", () => {
   });
 
   it("fails the link typed on a channel frame for a channel it never sent", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     const pending = client.invoke("get_launch_dir");
     socket.deliver({ kind: "CH_END", channel: 5, index: 0 });
     expect(((await pending.catch((e: unknown) => e)) as RemoteError).kind).toBe(
@@ -248,7 +253,7 @@ describe("rpc client", () => {
   });
 
   it("fails the link typed on a text frame", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     const pending = client.invoke("get_launch_dir");
     socket.deliverRaw("hello");
     expect(((await pending.catch((e: unknown) => e)) as RemoteError).kind).toBe(
@@ -260,6 +265,7 @@ describe("rpc client", () => {
     const delivered: [number, unknown][] = [];
     const order: string[] = [];
     const client = createRpcClient(socket, {
+      ...BOUND,
       runCallback: (id, data) => {
         order.push("channel");
         delivered.push([id, data]);
@@ -285,7 +291,7 @@ describe("rpc client", () => {
   // work; one refused before it left certainly did not. A caller showing
   // "not sent" needs the difference, or it invites doing the work twice.
   it("tells a call that never left from one the link dropped under", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     const inFlight = client
       .invoke("hylla_card_answer")
       .catch((e: unknown) => e);
@@ -296,7 +302,7 @@ describe("rpc client", () => {
     throwing.send = () => {
       throw new Error("socket is closing");
     };
-    const refused = createRpcClient(throwing)
+    const refused = createRpcClient(throwing, BOUND)
       .invoke("hylla_card_answer")
       .catch((e: unknown) => e);
 
@@ -313,10 +319,152 @@ describe("rpc client", () => {
   });
 
   it("close() rejects in-flight calls typed and closes the socket", async () => {
-    const client = createRpcClient(socket);
+    const client = createRpcClient(socket, BOUND);
     const pending = client.invoke("get_launch_dir").catch((e: unknown) => e);
     client.close();
     expect(((await pending) as RemoteError).kind).toBe("disconnected");
     expect(socket.closedWith).toBe(1000);
+  });
+
+  /**
+   * Plays the desktop for one held answer: announces it, then answers each
+   * `rpc_part` the client asks for with the bytes at that offset. `tamper`
+   * changes the body the parts are cut from, as a misplaced part would.
+   */
+  async function splitAnswer(
+    cmd: string,
+    body: Uint8Array,
+    kind: "json" | "raw",
+    partBytes: number,
+    tamper?: (b: Uint8Array) => Uint8Array,
+  ): Promise<{ result: unknown; parts: number[] }> {
+    const client = createRpcClient(socket, BOUND);
+    const result = client.invoke(cmd, {}).catch((e: unknown) => e);
+    const call = socket.sent[0];
+    const sha = createHash("sha256").update(body).digest("hex");
+    socket.deliver({
+      kind: "OK_SPLIT",
+      id: call.id,
+      split: {
+        token: 4,
+        kind,
+        total_bytes: body.length,
+        part_bytes: partBytes,
+        sha256: sha,
+      },
+    });
+    const served = tamper ? tamper(body) : body;
+    const parts: number[] = [];
+    let at = 0;
+    while (at < body.length) {
+      await vi.waitFor(() => expect(socket.sent.length).toBe(parts.length + 2));
+      const ask = socket.sent[parts.length + 1];
+      if (ask.kind !== "CALL") throw new Error(`sent ${ask.kind}`);
+      expect([ask.cmd, ask.args]).toEqual([
+        "rpc_part",
+        { token: 4, offset: at },
+      ]);
+      const part = served.slice(at, at + partBytes);
+      socket.deliver({ kind: "OK_RAW", id: ask.id, bytes: part });
+      parts.push(part.length);
+      at += part.length;
+    }
+    return { result: await result, parts };
+  }
+
+  it("an answer held on the desktop is read part by part, checked, and resolves as the call's own answer", async () => {
+    const value = { cards: Array.from({ length: 300 }, (_, i) => `card ${i}`) };
+    const text = new TextEncoder().encode(JSON.stringify(value));
+    const json = await splitAnswer(
+      "hylla_kanban_board_since",
+      text,
+      "json",
+      1000,
+    );
+    expect(json.result).toEqual(value);
+    expect(json.parts).toEqual(
+      Array.from({ length: Math.ceil(text.length / 1000) }, (_, i) =>
+        Math.min(1000, text.length - i * 1000),
+      ),
+    );
+
+    socket = new FakeSocket();
+    const bytes = Uint8Array.from({ length: 2501 }, (_, i) => (i * 7) % 251);
+    const raw = await splitAnswer("hylla_attachment_read", bytes, "raw", 1000);
+    expect(new Uint8Array(raw.result as ArrayBuffer)).toEqual(bytes);
+  });
+
+  it("parts that do not make the held answer fail the call loudly, naming it", async () => {
+    // Period 251, so the two halves differ and swapping them changes the body.
+    const bytes = Uint8Array.from({ length: 2048 }, (_, i) => (i * 7) % 251);
+    const swapped = await splitAnswer(
+      "hylla_kanban_board_since",
+      bytes,
+      "raw",
+      1024,
+      (b) => Uint8Array.from([...b.slice(1024), ...b.slice(0, 1024)]),
+    );
+    expect(swapped.result).toBeInstanceOf(RemoteError);
+    expect((swapped.result as RemoteError).kind).toBe("protocol");
+    expect((swapped.result as RemoteError).message).toContain(
+      "hylla_kanban_board_since",
+    );
+  });
+
+  it("says it reads split answers first on the link only when asked to, and a desktop that refuses it is warned of, not fatal", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    createRpcClient(socket, BOUND);
+    expect(socket.sent).toEqual([]);
+
+    const accepting = new FakeSocket();
+    const client = createRpcClient(accepting, { ...BOUND, acceptSplits: true });
+    const asked = client.invoke("get_launch_dir");
+    expect(accepting.sent.map((f) => f.cmd)).toEqual([
+      "rpc_split_accept",
+      "get_launch_dir",
+    ]);
+    // A desktop built before splits refuses the call by name.
+    accepting.deliver({
+      kind: "ERR",
+      id: accepting.sent[0].id,
+      message: '"rpc_split_accept" is not declared',
+    });
+    accepting.deliver({
+      kind: "OK_JSON",
+      id: accepting.sent[1].id,
+      value: "/w",
+    });
+    expect(await asked).toBe("/w");
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("does not read split answers"),
+      ),
+    );
+    warn.mockRestore();
+  });
+
+  it("holds every frame to the bound the link declared, not to one of its own", async () => {
+    const declared = 4096;
+    const client = createRpcClient(socket, { maxFrame: declared });
+    const big = client
+      .invoke("fs_write_file", { path: "/x", text: "a".repeat(declared) })
+      .catch((e: unknown) => e);
+    expect(String(await big)).toContain(`the limit is ${declared}`);
+    expect(socket.sent).toEqual([]);
+
+    const pending = client.invoke("get_launch_dir").catch((e: unknown) => e);
+    socket.deliver({
+      kind: "OK_JSON",
+      id: socket.sent[0].id,
+      value: "b".repeat(declared),
+    });
+    const err = (await pending) as RemoteError;
+    expect([err.kind, err.message.includes(`${declared}`)]).toEqual([
+      "protocol",
+      true,
+    ]);
+    expect(() => createRpcClient(new FakeSocket(), { maxFrame: 0 })).toThrow(
+      RemoteError,
+    );
   });
 });

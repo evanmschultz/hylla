@@ -1,13 +1,13 @@
-import { describe, expect, it } from "vitest";
 import {
-  connect,
   ConnectionError,
   type ConnectionEvents,
+  connect,
   type SocketEventMap,
   TERMINAL_PATH,
   type WebSocketLike,
 } from "@/lib/remote/connection";
 import { encodeServerFrame } from "@/lib/remote/frames";
+import { describe, expect, it } from "vitest";
 
 class FakeSocket implements WebSocketLike {
   binaryType: BinaryType = "blob";

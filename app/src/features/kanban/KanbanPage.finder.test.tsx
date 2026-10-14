@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 
+import {
+  answerBoardRead,
+  NOT_A_BOARD_READ,
+} from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
   type BoardSearchAnswer,
@@ -69,8 +73,11 @@ beforeEach(() => {
         asked.push(request);
         return answer(request);
       }
-      default:
+      default: {
+        const read = answerBoardRead(cmd, args, board);
+        if (read !== NOT_A_BOARD_READ) return read;
         throw `the test's desktop has no ${cmd}`;
+      }
     }
   });
 });

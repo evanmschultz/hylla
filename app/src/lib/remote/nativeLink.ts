@@ -206,9 +206,24 @@ export function openNativeLink(path: string): WebSocketLike {
   };
 
   let requested = { code: PHONE_CLOSE, reason: "" };
+  let maxFrame: number | null = null;
 
-  queued(() => invoke("link_open", { path, channel })).then(
-    () => {
+  queued(() => invoke<unknown>("link_open", { path, channel })).then(
+    (opened) => {
+      const declared =
+        typeof opened === "object" && opened !== null
+          ? (opened as Record<string, unknown>).max_frame
+          : undefined;
+      if (typeof declared !== "number" || !Number.isSafeInteger(declared)) {
+        // The native side and this webview ship together; a link that does
+        // not say its frame bound cannot be framed to, so it is not used.
+        fail(
+          `the native link opened without the desktop's frame bound (got ${JSON.stringify(opened)})`,
+        );
+        void queued(() => invoke("link_close")).catch(() => undefined);
+        return;
+      }
+      maxFrame = declared;
       if (phase === "closing") {
         closeNative(requested.code, requested.reason);
         return;
@@ -234,6 +249,9 @@ export function openNativeLink(path: string): WebSocketLike {
 
   return {
     url: path,
+    get maxFrame() {
+      return maxFrame;
+    },
     // Frames always arrive as ArrayBuffer; kept for the WebSocket shape.
     binaryType: "arraybuffer",
     addEventListener(type, fn) {

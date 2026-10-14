@@ -845,6 +845,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_terminal_sessions().await?;
     // Insert-if-absent: board embeddings ship off; a person's choice survives.
     settings.seed_default_board_search().await?;
+    // Insert-if-absent: a board view refuses to keep up without it.
+    settings.seed_default_board_sync().await?;
     let donor = settings
         .harness_list(Some(1))
         .await?

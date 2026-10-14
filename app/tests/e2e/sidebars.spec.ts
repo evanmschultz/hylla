@@ -197,10 +197,14 @@ test.describe("two sidebars", () => {
           };
         });
 
+      // The boot's layout passes can still move the handle after the shell
+      // shows: a box read before them puts the press beside the handle, the
+      // drag never takes, and the sweep reads one width throughout. `hover`
+      // waits for the handle to hold still, and presses where it is then.
+      await handle.hover();
       const box = await handle.boundingBox();
       if (!box) throw new Error("the Workspace sidebar has no handle");
       const y = box.y + box.height / 2;
-      await page.mouse.move(box.x + box.width / 2, y);
       await page.mouse.down();
       const sweep: Awaited<ReturnType<typeof read>>[] = [];
       const xs = [
@@ -219,6 +223,12 @@ test.describe("two sidebars", () => {
         sweep.push(await read());
       }
       await page.mouse.up();
+      // A drag that never took the handle proves nothing about the rail.
+      expect(
+        Math.max(...sweep.map((s) => s.width)) -
+          Math.min(...sweep.map((s) => s.width)),
+        "the drag never moved the sidebar",
+      ).toBeGreaterThan(100);
 
       const dropAt = sweep.find((s, i) => i > 0 && s.labels === "hidden");
       const back = sweep.findLast((s) => s.labels === "hidden");

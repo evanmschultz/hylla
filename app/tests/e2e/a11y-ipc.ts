@@ -25,7 +25,9 @@ export const SETTINGS_ROUTES: Record<string, string> = {
  *
  * An answer of `{ __reject: value }` rejects with that value, the way a Tauri
  * command's `Err` crosses the IPC boundary; `{ __pending: true }` never
- * answers, holding a screen on its waiting state.
+ * answers, holding a screen on its waiting state;
+ * `{ __byArg: field, values, otherwise }` answers `values[args[field]]`, or
+ * `otherwise` for a value it does not name, as a store read by key does.
  *
  * Must be installed AFTER the bridge: init scripts run in the order added.
  */
@@ -52,6 +54,19 @@ export async function answerCommands(
           throw structuredClone((answer as { __reject: unknown }).__reject);
         }
         if ("__pending" in answer) return new Promise(() => {});
+        if ("__byArg" in answer) {
+          const by = answer as {
+            __byArg: string;
+            values: Record<string, unknown>;
+            otherwise: unknown;
+          };
+          const at = String(
+            (args as Record<string, unknown> | undefined)?.[by.__byArg],
+          );
+          return structuredClone(
+            Object.hasOwn(by.values, at) ? by.values[at] : by.otherwise,
+          );
+        }
       }
       // A copy per call, so a surface mutating its answer cannot change the next.
       return structuredClone(answer);

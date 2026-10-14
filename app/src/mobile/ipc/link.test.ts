@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { desktopSocket as socketPair } from "@/lib/remote/desktopSocket.test-support";
+import { SHIPPED_MAX_FRAME } from "@/lib/remote/frameBound.test-support";
 import { createRpcClient } from "@/lib/remote/rpcClient";
 import type { PhoneFrame } from "@/lib/remote/rpcFrames";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
@@ -12,6 +13,9 @@ import {
   RemoteNotConnected,
   setRemoteInvoker,
 } from "./routes";
+
+/** The bound a real link's ADMIT declares, as the desktop ships it. */
+const BOUND = { maxFrame: SHIPPED_MAX_FRAME };
 
 afterEach(() => {
   setRemoteInvoker(null);
@@ -27,7 +31,7 @@ describe("mobile rpc link", () => {
       throw new Error(`the phone's IPC was asked for ${cmd}`);
     });
     const { socket, sent, fire, answer } = socketPair();
-    installRpcLink(createRpcClient(socket));
+    installRpcLink(createRpcClient(socket, BOUND));
 
     const dir = shim.invoke<string>("get_launch_dir");
     expect(await shim.invoke("plugin:os|platform")).toBe("ios");
@@ -48,6 +52,7 @@ describe("mobile rpc link", () => {
       const heard: [number, unknown][] = [];
       installRpcLink(
         createRpcClient(pair.socket, {
+          ...BOUND,
           runCallback: (id, data) => heard.push([id, data]),
         }),
       );
@@ -266,8 +271,8 @@ describe("mobile rpc link", () => {
     });
     const old = socketPair();
     const fresh = socketPair();
-    installRpcLink(createRpcClient(old.socket));
-    installRpcLink(createRpcClient(fresh.socket));
+    installRpcLink(createRpcClient(old.socket, BOUND));
+    installRpcLink(createRpcClient(fresh.socket, BOUND));
 
     old.fire("close", { code: 1006, reason: "" });
     void shim.invoke("get_launch_dir").catch(() => {});

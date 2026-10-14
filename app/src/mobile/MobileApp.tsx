@@ -1,5 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { keepBoardCopiesIn } from "@/lib/boardReader";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -7,9 +8,10 @@ import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
+import { forgetSavedBoard, phoneBoardCopyStore } from "./boardCache";
 import { RPC_PATH } from "./desktopLink";
-import { localNetworkFix } from "./localNetwork";
 import { LockScreen, PrivacyCover } from "./LockScreen";
+import { localNetworkFix } from "./localNetwork";
 import { PairScreen } from "./PairScreen";
 import { PhoneDesktop } from "./PhoneDesktop";
 import { phoneStore } from "./phoneStore";
@@ -281,6 +283,20 @@ function usePhoneZoom(): void {
   useApplyFonts();
 }
 
+/**
+ * Points the app's board reader at where this phone keeps `desktop`'s board,
+ * as its owner declares. A store that cannot be opened keeps nothing, and
+ * says so: the board is still read from the desktop.
+ */
+function keepBoardOf(desktop: Paired | null): void {
+  try {
+    keepBoardCopiesIn(phoneBoardCopyStore(desktop));
+  } catch (e) {
+    console.error("hylla: the saved board could not be opened:", e);
+    keepBoardCopiesIn(null);
+  }
+}
+
 export function MobileApp(): React.ReactElement {
   usePhoneZoom();
   const [state, setState] = React.useState<State>({ kind: "loading" });
@@ -290,7 +306,11 @@ export function MobileApp(): React.ReactElement {
   React.useEffect(() => {
     let live = true;
     Promise.all([linkStatus(), dropLegacyPairing()]).then(
-      ([desktop]) => {
+      async ([desktop]) => {
+        // Before the board is first read: what the owner declared this phone
+        // keeps of that desktop's board, so a saved one shows at once,
+        // labelled as saved.
+        keepBoardOf(desktop);
         if (!live) return;
         setState(
           desktop
@@ -331,6 +351,7 @@ export function MobileApp(): React.ReactElement {
       // app opens straight away. What the old link lost was lost on another
       // pairing, and would read as this one's.
       endPairing();
+      keepBoardOf(desktop);
       setState({ kind: "paired", desktop });
     } catch (e) {
       setState({ kind: "unpaired", error: pairFailure(e, await appName()) });
@@ -351,6 +372,13 @@ export function MobileApp(): React.ReactElement {
       // After, never before: a forget that failed leaves the pairing, and the
       // typing it lost is still the reader's to see.
       endPairing();
+      // The saved board was that desktop's; it goes with the pairing.
+      keepBoardOf(null);
+      if (state.kind === "paired") {
+        await forgetSavedBoard(state.desktop).catch((e: unknown) => {
+          console.error("hylla: the saved board could not be deleted:", e);
+        });
+      }
       setState({ kind: "unpaired", error: null });
     } catch (e) {
       setState(failed(e, true));

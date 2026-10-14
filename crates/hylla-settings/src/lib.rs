@@ -39,6 +39,7 @@ mod board_names;
 mod board_recipients;
 mod board_search;
 mod board_sessions;
+mod board_sync;
 mod composite;
 mod db;
 mod enrich_claim;
@@ -107,6 +108,7 @@ pub use board_names::{
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
 pub use board_sessions::{BOARD_SESSIONS_KEY, BoardSessions, shipped_board_sessions};
+pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -362,7 +364,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 56);
+        assert_eq!(v, 57);
 
         for table in [
             "settings",

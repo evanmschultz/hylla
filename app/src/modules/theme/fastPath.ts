@@ -15,20 +15,23 @@
  * autofill — ignores CSS variables and follows this property alone, so a dark
  * page that leaves it `normal` gets light chrome punched through it.
  *
- * Only built-in ids resolve without the authority; a custom theme lands when
- * `ThemeProvider` mounts, and windows without one keep the default.
+ * A custom theme resolves without the authority only from the copy the
+ * authority last kept here; with none kept, a window keeps the default until
+ * `ThemeProvider` reaches the authority.
  */
 
-import { LOCAL_KEYS, readLocal } from "@/lib/storageNames";
+import { LOCAL_KEYS, readLocal, removeLocal } from "@/lib/storageNames";
 import { applyTheme } from "./applyTheme";
 import { getBuiltinTheme, getDefaultTheme } from "./themes";
-import type { ThemeMode } from "./types";
+import type { Theme, ThemeMode } from "./types";
+import { validateTheme } from "./validateTheme";
 
 export type FastThemeMode = "system" | "light" | "dark";
 
 /** The HTML entry points read this key inline, before any module loads. */
 const FAST_PATH_MODE_KEY = LOCAL_KEYS.themeMode;
 const FAST_PATH_THEME_ID_KEY = LOCAL_KEYS.themeId;
+const FAST_PATH_THEME_RECORD_KEY = LOCAL_KEYS.themeRecord;
 
 /**
  * The one answer for a webview that has stored no mode yet. The pre-React
@@ -102,6 +105,39 @@ export function writeFastThemeId(id: string): void {
   }
 }
 
+/**
+ * The custom theme the authority last selected, kept so a window that cannot
+ * reach the authority (a phone with the desktop away) still draws it. Checked
+ * as any theme file is, since what storage gives back is not trusted to be
+ * what was written. Null for a built-in, which every window has already.
+ */
+export function readFastThemeRecord(id: string): Theme | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = readLocal(FAST_PATH_THEME_RECORD_KEY);
+    if (raw === null) return null;
+    const checked = validateTheme(JSON.parse(raw));
+    return checked.ok && checked.theme.id === id ? checked.theme : null;
+  } catch {
+    /* see writeFastMode; a torn value reads as none */
+    return null;
+  }
+}
+
+/** Keeps `theme` as the last selected custom theme, or forgets it on null. */
+export function writeFastThemeRecord(theme: Theme | null): void {
+  try {
+    if (theme === null) removeLocal(FAST_PATH_THEME_RECORD_KEY);
+    else
+      window.localStorage.setItem(
+        FAST_PATH_THEME_RECORD_KEY,
+        JSON.stringify(theme),
+      );
+  } catch {
+    /* see writeFastMode */
+  }
+}
+
 export function resolveFastMode(
   stored: FastThemeMode,
   systemDark: boolean,
@@ -125,6 +161,9 @@ export function paintStoredTheme(
   root.classList.add(mode);
   root.style.colorScheme = mode;
   const id = readFastThemeId(getDefaultTheme().id);
-  applyTheme(getBuiltinTheme(id) ?? getDefaultTheme(), mode);
+  applyTheme(
+    getBuiltinTheme(id) ?? readFastThemeRecord(id) ?? getDefaultTheme(),
+    mode,
+  );
   return mode;
 }

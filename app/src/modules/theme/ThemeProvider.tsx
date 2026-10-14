@@ -1,4 +1,7 @@
 import { isTauriRuntime } from "@/lib/hylla";
+import { onLinkStatus } from "@/lib/remote/linkStatus";
+import { isLinkFailure } from "@/mobile/ipc/routes";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   DEFAULT_THEME_ID,
   loadPreferences,
@@ -29,9 +32,11 @@ import {
   FIRST_RUN_MODE,
   readFastMode as readStoredMode,
   readFastThemeId as readStoredThemeId,
+  readFastThemeRecord as readStoredThemeRecord,
   readSystemDark,
   writeFastMode,
   writeFastThemeId,
+  writeFastThemeRecord,
 } from "./fastPath";
 import { SurfaceLayer } from "./SurfaceLayer";
 import type { Theme } from "./types";
@@ -159,11 +164,21 @@ export async function loadAndAdoptThemeAuthority(
 type ThemeAuthorityFeedOps = {
   load: typeof loadThemeAuthoritySnapshot;
   subscribe: typeof onCustomThemesChange;
+  /**
+   * Calls back each time a link to the desktop comes up. On the phone the
+   * authority sits across that link, and a link coming back changes no theme,
+   * so no change event would ever ask for the snapshot the phone missed.
+   */
+  onLinkLive?: (fn: () => void) => () => void;
 };
 
 const themeAuthorityFeedOps: ThemeAuthorityFeedOps = {
   load: loadThemeAuthoritySnapshot,
   subscribe: onCustomThemesChange,
+  onLinkLive: (fn) =>
+    onLinkStatus((status) => {
+      if (status === "live") fn();
+    }),
 };
 
 /**
@@ -194,9 +209,17 @@ export class ThemeAuthorityFeed {
         // built-in themes stand and no error surfaces.
         if (snapshot !== null) publish(projectThemeAuthoritySnapshot(snapshot));
       } catch (error) {
+        // A phone with no link has no authority to ask yet. The saved theme
+        // stands, the link's own notice already says why, and the link coming
+        // back reloads; a red line over the board would say it twice and
+        // outlive the cause.
+        if (isLinkFailure(error)) return;
         if (current(sequence)) publishError(errorMessage(error));
       }
     };
+    const stopLink = this.ops.onLinkLive?.(() => {
+      if (current()) void reload();
+    });
 
     void this.ops
       .subscribe(() => {
@@ -216,6 +239,7 @@ export class ThemeAuthorityFeed {
 
     return () => {
       if (generation === this.generation) this.generation += 1;
+      stopLink?.();
       unlisten?.();
     };
   }
@@ -232,7 +256,12 @@ export function ThemeProvider({
     readStoredThemeId(DEFAULT_THEME_ID),
   );
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const [customThemes, setCustomThemes] = useState<Theme[]>([]);
+  // The custom theme last selected, so a start with no authority to reach (a
+  // phone with the desktop away) draws it until the authority answers.
+  const [customThemes, setCustomThemes] = useState<Theme[]>(() => {
+    const kept = readStoredThemeRecord(themeId);
+    return kept === null ? [] : [kept];
+  });
   const [customThemeConflicts, setCustomThemeConflicts] = useState<
     CustomThemeConflict[]
   >([]);
@@ -252,12 +281,17 @@ export function ThemeProvider({
 
   useEffect(() => {
     let alive = true;
+    // The phone's settings file never holds the desktop's theme, so its
+    // `themeId` row is the shipped default or a stale pick. Taking it would
+    // replace the kept desktop theme offline, and overwrite the copy the next
+    // cold start paints. On the phone only the desktop's authority sets it.
+    const themeIdIsLocal = !isPhoneBuild();
     loadPreferences().then(
       (p) => {
         if (!alive) return;
         setModeState(p.theme);
         writeFastMode(p.theme);
-        if (!authorityReadyRef.current) {
+        if (themeIdIsLocal && !authorityReadyRef.current) {
           setThemeIdState(p.themeId);
           writeFastThemeId(p.themeId);
         }
@@ -285,7 +319,7 @@ export function ThemeProvider({
         setModeState(value);
         writeFastMode(value);
       } else if (key === "themeId" && typeof value === "string") {
-        if (!authorityReadyRef.current) {
+        if (themeIdIsLocal && !authorityReadyRef.current) {
           setThemeIdState(value);
           writeFastThemeId(value);
         }
@@ -313,6 +347,9 @@ export function ThemeProvider({
     authorityReadyRef.current = true;
     setThemeIdState(view.selectedThemeId);
     writeFastThemeId(view.selectedThemeId);
+    writeFastThemeRecord(
+      view.customThemes.find((t) => t.id === view.selectedThemeId) ?? null,
+    );
     setCustomThemes(view.customThemes);
     setCustomThemeConflicts(view.customThemeConflicts);
     setThemeAuthorityError(null);

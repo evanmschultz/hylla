@@ -4,6 +4,7 @@ import {
   type DesktopSocket,
   desktopSocket,
 } from "@/lib/remote/desktopSocket.test-support";
+import { SHIPPED_MAX_FRAME } from "@/lib/remote/frameBound.test-support";
 import { createRpcClient } from "@/lib/remote/rpcClient";
 import * as real from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
@@ -27,7 +28,9 @@ afterEach(() => {
 /** The phone's real link to a desktop, installed as the phone installs it. */
 function linked(): DesktopSocket {
   const desktop = desktopSocket();
-  installRpcLink(createRpcClient(desktop.socket));
+  installRpcLink(
+    createRpcClient(desktop.socket, { maxFrame: SHIPPED_MAX_FRAME }),
+  );
   return desktop;
 }
 

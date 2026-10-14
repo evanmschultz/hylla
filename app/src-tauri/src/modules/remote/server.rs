@@ -80,9 +80,26 @@ pub const KEYSTROKE_CHAFF_MAX_KEY: &str = "remote_terminal.keystroke_chaff_max_m
 /// declared.
 pub const KEYSTROKE_RECORD_KEY: &str = "remote_terminal.keystroke_record_bytes";
 
-/// Backpressure for a phone that stops reading; axum's default is unbounded.
-/// Also the largest RPC frame, so no single frame can overrun it.
-pub(super) const MAX_WRITE_BUFFER: usize = 4 * 1024 * 1024;
+/// The largest app frame either end sends or accepts, in bytes. Carried to the phone in ADMIT,
+/// so both ends bound one reassembled frame by one declared number; also the WebSocket's write
+/// buffer, so a phone that stops reading holds at most one frame here. Required once a bind is
+/// declared.
+pub const MAX_FRAME_BYTES_KEY: &str = "remote_terminal.max_frame_bytes";
+
+/// The declared frame bound. It must leave room for a frame's own head, so a frame can carry a
+/// body at all.
+pub(super) fn declared_max_frame(cascade: &Cascade) -> Result<usize, RemoteError> {
+    let max_frame: usize = positive(cascade, MAX_FRAME_BYTES_KEY)?;
+    // The largest head any frame carries: a channel frame's tag, channel and index.
+    if max_frame <= 9 {
+        return Err(RemoteError::InvalidLimit {
+            key: MAX_FRAME_BYTES_KEY,
+            value: max_frame.to_string(),
+            reason: "leaves no room for a frame's body",
+        });
+    }
+    Ok(max_frame)
+}
 
 #[derive(Debug)]
 pub enum RemoteError {
@@ -375,6 +392,8 @@ pub(super) struct Shared {
     /// a machine that has since changed. Bounded by the enrolled devices,
     /// through `forget_unenrolled`.
     faults: Mutex<HashMap<[u8; KEY_LEN], DeviceFault>>,
+    /// The declared frame bound, [`MAX_FRAME_BYTES_KEY`].
+    max_frame: usize,
     buckets: RecordBuckets,
     keystrokes: KeystrokePolicy,
     pub(super) rpc: Arc<rpc::Dispatcher>,
@@ -392,16 +411,28 @@ impl fmt::Debug for Shared {
     }
 }
 
+/// How every admitted link frames its records: the frame bound, the padding
+/// buckets and the keystroke pacing, as declared. ADMIT carries all three.
+pub(super) struct Framing {
+    pub(super) max_frame: usize,
+    pub(super) buckets: RecordBuckets,
+    pub(super) keystrokes: KeystrokePolicy,
+}
+
 impl Shared {
     pub(super) fn new(
         link: LinkStore,
         origins: OriginAllowList,
         limits: SessionLimits,
         admission: Admission,
-        buckets: RecordBuckets,
-        keystrokes: KeystrokePolicy,
+        framing: Framing,
         rpc: Arc<rpc::Dispatcher>,
     ) -> Arc<Self> {
+        let Framing {
+            max_frame,
+            buckets,
+            keystrokes,
+        } = framing;
         Arc::new(Self {
             link: Mutex::new(link),
             epoch: watch::Sender::new(0),
@@ -414,6 +445,7 @@ impl Shared {
             failures: Mutex::default(),
             auto_revoked: Mutex::default(),
             faults: Mutex::default(),
+            max_frame,
             buckets,
             keystrokes,
             rpc,
@@ -853,6 +885,7 @@ pub async fn start_if_declared<R: Runtime>(
         })?;
     let limits = SessionLimits::declared(cascade)?;
     let admission = Admission::declared(cascade)?;
+    let max_frame = declared_max_frame(cascade)?;
     let buckets = declared_buckets(cascade)?;
     let keystrokes = declared_keystrokes(cascade, &buckets)?;
     let rpc = Arc::new(rpc::Dispatcher::declared(cascade, app)?);
@@ -896,8 +929,11 @@ pub async fn start_if_declared<R: Runtime>(
         OriginAllowList::new(origins),
         limits,
         admission,
-        buckets,
-        keystrokes,
+        Framing {
+            max_frame,
+            buckets,
+            keystrokes,
+        },
         rpc,
     );
     let router = router(shared.clone());
@@ -1163,7 +1199,7 @@ where
     let origin_allowed = shared.origins.allows(headers.get(ORIGIN));
     // One WebSocket message is one Noise message, so nothing larger is ever
     // legitimate, before admission or after.
-    ws.max_write_buffer_size(MAX_WRITE_BUFFER)
+    ws.max_write_buffer_size(shared.max_frame)
         .max_message_size(MAX_NOISE_MESSAGE)
         .max_frame_size(MAX_NOISE_MESSAGE)
         .on_upgrade(move |socket| admission(socket, shared, permit, origin_allowed, path, serve))
@@ -1230,8 +1266,13 @@ async fn admission<S, F>(
         // Listed before ADMIT, so the panel can ask the moment the phone waits.
         let asked = super::requests::ask(label.clone(), print, code);
         log::info!("remote: {label} scanned the code and waits for the owner");
-        let mut link =
-            SealedSocket::new(socket, session, shared.buckets.clone(), shared.keystrokes);
+        let mut link = SealedSocket::new(
+            socket,
+            session,
+            shared.max_frame,
+            shared.buckets.clone(),
+            shared.keystrokes,
+        );
         if link.admit().await.is_err() {
             return;
         }
@@ -1252,7 +1293,13 @@ async fn admission<S, F>(
         |(id, label)| format!("{id} {label}"),
     );
     log::info!("remote: {path} admitted: {device}");
-    let mut link = SealedSocket::new(socket, session, shared.buckets.clone(), shared.keystrokes);
+    let mut link = SealedSocket::new(
+        socket,
+        session,
+        shared.max_frame,
+        shared.buckets.clone(),
+        shared.keystrokes,
+    );
     // ADMIT is the phone's only proof it was admitted; a phone that cannot take it is gone.
     if link.admit().await.is_err() {
         log::debug!("remote terminal: an admitted phone could not be told so");
@@ -1383,6 +1430,10 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", "4194304"),
+                ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", "262144"),
+                ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", "67108864"),
+                ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "60000"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
             ]
             .iter()

@@ -10,6 +10,7 @@ pub mod link_retry;
 pub mod markup;
 #[cfg(test)]
 mod markup_contract;
+pub mod offline;
 pub mod phone_lock;
 pub mod push;
 pub mod question_link;
@@ -30,6 +31,7 @@ fn boot<R: tauri::Runtime>(
     let mut writes = phone_lock::seed(|key| store.get(key))?;
     writes.extend(link_retry::seed(|key| store.get(key))?);
     writes.extend(link_retry::lift(|key| store.get(key))?);
+    writes.extend(offline::seed(|key| store.get(key))?);
     for (key, value) in &writes {
         store.set(*key, value.clone());
     }
@@ -228,6 +230,7 @@ mod tests {
         for (keys, default) in [
             (phone_lock::KEYS.as_slice(), phone_lock::SHIPPED_DEFAULT),
             (link_retry::KEYS.as_slice(), link_retry::SHIPPED_DEFAULT),
+            (offline::KEYS.as_slice(), offline::SHIPPED_DEFAULT),
         ] {
             let want = defaults(default);
             for key in keys {
@@ -385,6 +388,7 @@ mod tests {
         for (keys, default) in [
             (phone_lock::KEYS.as_slice(), phone_lock::SHIPPED_DEFAULT),
             (link_retry::KEYS.as_slice(), link_retry::SHIPPED_DEFAULT),
+            (offline::KEYS.as_slice(), offline::SHIPPED_DEFAULT),
         ] {
             let want = defaults(default);
             for key in keys {

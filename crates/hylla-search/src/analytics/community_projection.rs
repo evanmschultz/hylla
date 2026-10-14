@@ -361,7 +361,8 @@ pub async fn community_projection(
             predicate @ (SnapshotPredicate::Before(_)
             | SnapshotPredicate::AtOrBefore(_)
             | SnapshotPredicate::After(_)
-            | SnapshotPredicate::AtOrAfter(_)),
+            | SnapshotPredicate::AtOrAfter(_)
+            | SnapshotPredicate::ClosedAfter(_)),
         ) => {
             return Err(CommunityError::RangePin {
                 parameter: "at",
@@ -886,6 +887,7 @@ mod tests {
             SnapshotPredicate::AtOrBefore(committed(5)),
             SnapshotPredicate::After(committed(1)),
             SnapshotPredicate::AtOrAfter(committed(1)),
+            SnapshotPredicate::ClosedAfter(committed(1)),
         ] {
             let err = community_projection(
                 &f.storage,

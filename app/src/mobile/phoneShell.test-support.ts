@@ -23,7 +23,8 @@ export type ShellCall = { cmd: string; args: unknown };
 export type PhoneShellOptions = {
   /** Each store file's saved contents, by file name, read and written in place. */
   files?: Record<string, Record<string, unknown>>;
-  link?: FakeNativeLink;
+  /** The native link: a `FakeNativeLink`, or one bridged to the real desktop. */
+  link?: Pick<FakeNativeLink, "handle">;
   /** Answers a command before the store and the link; `undefined` passes it on. */
   answer?: (cmd: string, args: unknown) => unknown;
   /**
@@ -106,6 +107,9 @@ export function mockPhoneShell(opts: PhoneShellOptions = {}): ShellCall[] {
         return Object.values(memory);
       case "plugin:store|length":
         return Object.keys(memory).length;
+      case "plugin:store|clear":
+        for (const k of Object.keys(memory)) delete memory[k];
+        return null;
       case "plugin:store|save": {
         const disk = files[held.path] ?? {};
         for (const k of Object.keys(disk)) delete disk[k];

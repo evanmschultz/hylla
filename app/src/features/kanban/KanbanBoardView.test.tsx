@@ -316,29 +316,36 @@ describe("pin, archive and hidden columns", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("the Archived lane shows last when the person shows it, each card with Restore", () => {
+  // What the lane holds and how it restores is `ArchivedLane.test.tsx`'s;
+  // the strip owes only where it goes, and when.
+  it("the Archived lane shows last when the person shows it, and not under one column", () => {
     const b = board([]);
-    b.archived_cards = [
-      { ...freeCard("old", "triage"), archived: true, position: null },
-    ];
-    const onRestoreCard = vi.fn();
+    const lane = (
+      <section aria-label="Archived" data-archived-lane="">
+        lane
+      </section>
+    );
     const { rerender } = render(
-      <KanbanBoardView board={b} runId={null} onRestoreCard={onRestoreCard} />,
+      <KanbanBoardView board={b} runId={null} archivedLane={lane} />,
     );
     expect(screen.queryByRole("region", { name: "Archived" })).toBeNull();
 
     b.archived_lane_shown = true;
-    rerender(
-      <KanbanBoardView board={b} runId={null} onRestoreCard={onRestoreCard} />,
-    );
+    rerender(<KanbanBoardView board={b} runId={null} archivedLane={lane} />);
     const sections = [...document.querySelectorAll("section")];
-    const lane = screen.getByRole("region", { name: "Archived" });
-    expect(sections.slice(-1)[0]).toBe(lane);
-    expect(within(lane).getByText("Title old")).toBeTruthy();
-    fireEvent.click(
-      within(lane).getByRole("button", { name: "Restore Title old" }),
+    const shown = screen.getByRole("region", { name: "Archived" });
+    expect(sections.slice(-1)[0]).toBe(shown);
+    expect(shown.closest("[data-column-strip]")).not.toBeNull();
+
+    rerender(
+      <KanbanBoardView
+        board={b}
+        runId={null}
+        onlyColumn="triage"
+        archivedLane={lane}
+      />,
     );
-    expect(onRestoreCard).toHaveBeenCalledWith(b.archived_cards[0]);
+    expect(screen.queryByRole("region", { name: "Archived" })).toBeNull();
   });
 });
 

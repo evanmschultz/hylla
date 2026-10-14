@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { TEST_BOARD_SYNC } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
@@ -25,7 +26,9 @@ import {
 import { answerDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
 import { openPinnedBox } from "./pinnedBox.test-support";
-import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
+
+/** The cadence the test desktop declares. */
+const POLL_INTERVAL_MS = TEST_BOARD_SYNC.mark_poll_ms;
 
 /**
  * AN OPEN CARD NEVER DISAPPEARS, AND ITS TYPED TEXT IS NEVER LOST, whoever

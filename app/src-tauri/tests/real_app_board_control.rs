@@ -209,6 +209,10 @@ let step = 'start';
 const run = async (name, args) => { step = name; return call(name, args); };
 (async () => {
   out.mark = await run('hylla_kanban_board_mark', undefined);
+  // The lazy board: how often to ask, the light list whole, then only what
+  // changed since it.
+  out.sync = await run('hylla_board_sync_settings', undefined);
+  out.whole = await run('hylla_kanban_board_since', { request: { since: 0, store_id: null } });
   out.read = await run('hylla_kanban_card', { cardId: card });
   const answer = { card_id: card, question_id: question, to: ['orchestrator'] };
   out.answer = await run('hylla_card_answer', { request: { ...answer, text: 'Yes, go ahead.' } });
@@ -229,6 +233,9 @@ const run = async (name, args) => { step = name; return call(name, args); };
   out.deleted = await run('hylla_card_delete', { request:
     { card_id: out.made.node_id, card_version: out.moved.version, thread: now.comments.map((c) => c.id) } });
   out.gone = await run('hylla_kanban_card', { cardId: out.made.node_id });
+  out.since = await run('hylla_kanban_board_since', { request:
+    { since: out.whole.at, store_id: out.whole.store_id, held: out.whole.held } });
+  out.archivedPage = await run('hylla_kanban_archived', { request: {} });
 
   const setting = { algo_id: algo, setting: { model: 'openai/realapp', reasoning_effort: 'low',
     max_input_tokens: 32768, embedding_dim: 1024, tokenizer: 'http_exact',
@@ -356,6 +363,36 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
     let out = &answer["out"];
 
     assert!(out["mark"]["mark"].is_string(), "{out}");
+    assert!(out["sync"]["mark_poll_ms"].as_u64() > Some(0), "{out}");
+    // The light list carries the card, its thread's texts left for the read
+    // of the card itself.
+    let listed = &out["whole"]["free_cards"][0];
+    assert_eq!(
+        (
+            out["whole"]["since"].clone(),
+            listed["title"].clone(),
+            listed["thread_held"].clone(),
+            listed["questions"][0]["body"].clone(),
+        ),
+        (json!(0), json!("Client commands"), json!(false), json!("")),
+        "{out}"
+    );
+    // Since the whole list: the answered card changed, the made card came
+    // and went, and only the changes crossed.
+    let changed: Vec<&str> = out["since"]["free_cards"]
+        .as_array()
+        .expect("changed cards")
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert_eq!(changed, vec![seeded.id.as_str()], "{out}");
+    assert_eq!(
+        out["since"]["removed"],
+        json!([out["made"]["node_id"]]),
+        "{out}"
+    );
+    assert_eq!(out["since"]["since"], out["whole"]["at"], "{out}");
+    assert_eq!(out["archivedPage"]["total"], json!(0), "{out}");
     assert_eq!(out["read"]["free_card"]["title"], json!("Client commands"));
     assert!(out["answer"]["answer_id"].is_string(), "{out}");
     assert!(
