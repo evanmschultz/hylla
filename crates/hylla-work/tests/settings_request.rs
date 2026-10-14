@@ -23,7 +23,7 @@ fn cascade() -> Cascade {
 struct World {
     _dir: tempfile::TempDir,
     work_db: std::path::PathBuf,
-    work: WorkGraph,
+    work: std::sync::Arc<WorkGraph>,
     settings: SettingsDb,
     limits: WorkLimits,
 }
@@ -61,7 +61,7 @@ async fn world_under(cascade: &Cascade) -> World {
     World {
         _dir: dir,
         work_db,
-        work,
+        work: std::sync::Arc::new(work),
         settings,
         limits,
     }
@@ -686,6 +686,90 @@ async fn a_decision_ahead_of_the_board_reads_as_its_answer_will_leave_it() {
     assert!(after.is_empty(), "{after:?}");
 }
 
+/// Board search, on every surface, finds a decision `settings.db` holds
+/// whose answer the board's rows lack as every board read shows it: the card
+/// in the decided column and no longer waiting. A search with no settings.db
+/// reads the stored rows alone, which still ask; the card's history is the
+/// raw record and is not changed.
+#[tokio::test]
+async fn board_search_finds_a_decision_ahead_of_the_board_as_decided() {
+    use hylla_work::{BoardSearchRequest, CardState, search_board_as_declared};
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "found").await;
+    let asked_in = card.column.clone().expect("on the board");
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let search = |states: Option<Vec<CardState>>, columns: Option<Vec<String>>| {
+        let settings = &w.settings;
+        let work = &w.work;
+        async move {
+            search_board_as_declared(
+                work,
+                Some(settings),
+                None,
+                BoardSearchRequest {
+                    states,
+                    columns,
+                    ..BoardSearchRequest::default()
+                },
+            )
+            .await
+            .expect("search")
+        }
+    };
+    let ids = |answer: &hylla_work::BoardSearchAnswer| {
+        answer
+            .cards
+            .iter()
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let waiting = search(Some(vec![CardState::Waiting]), None).await;
+    assert_eq!(ids(&waiting), vec![card.id.clone()], "asks before deciding");
+
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+    let history_before = w.work.history(&card.id).await.expect("history");
+
+    let waiting = search(Some(vec![CardState::Waiting]), None).await;
+    assert!(ids(&waiting).is_empty(), "decided, so waiting on no one");
+    assert_eq!(waiting.filtered.not_in_states, 1);
+    let in_done = search(None, Some(vec![done.clone()])).await;
+    assert_eq!(ids(&in_done), vec![card.id.clone()]);
+    let hit = &in_done.cards[0];
+    assert_eq!(hit.column.as_deref(), Some(done.as_str()));
+    assert_eq!(hit.states, vec![CardState::Active]);
+    assert!(
+        ids(&search(None, Some(vec![asked_in.clone()])).await).is_empty(),
+        "no longer in the column it asked from"
+    );
+
+    let raw = w
+        .work
+        .search_board(&hylla_work::BoardSearch::default(), None)
+        .await
+        .expect("rows alone");
+    let raw_hit = raw
+        .cards
+        .iter()
+        .find(|c| c.id == card.id)
+        .expect("the card");
+    assert_eq!(raw_hit.column.as_deref(), Some(asked_in.as_str()));
+    assert!(raw_hit.states.contains(&CardState::Waiting));
+    assert_eq!(
+        w.work.history(&card.id).await.expect("history"),
+        history_before,
+        "a search writes nothing and the record is the rows"
+    );
+}
+
 /// A request's card as the MCP gate puts it: in the board's first column
 /// that asks the person, placed in that column's order.
 async fn ask_on_the_board(w: &World, key: &str) -> (WorkNode, WorkNode) {
@@ -1149,6 +1233,218 @@ async fn a_board_write_that_fails_after_the_decision_says_so_and_is_finished_lat
     let now = w.work.node(&card.id).await.expect("card");
     assert_eq!(now.column.as_deref(), Some(done.as_str()));
     assert_eq!(now.body, "Approved: 1 change applied.");
+}
+
+/// A board read answers at once even while another process holds `work.db`'s
+/// write lock and a write on the same handle waits it out.
+const READ_AT_ONCE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Starts a card write on `w`'s own handle that must wait on a held lock, and
+/// returns once it is waiting.
+async fn queue_a_write(w: &World, key: &str) -> tokio::task::JoinHandle<()> {
+    let work = std::sync::Arc::clone(&w.work);
+    let key = key.to_owned();
+    let write = tokio::spawn(async move {
+        work.create_card(
+            NewCard {
+                key,
+                author: who("orch"),
+                title: "Queued".to_owned(),
+                column: "waiting".to_owned(),
+                body: "waits on the lock".to_owned(),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(["waiting"]).expect("columns"),
+        )
+        .await
+        .expect("the queued write lands once the lock goes");
+    });
+    // Inside the declared wait by now: it is seconds long, this is not.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(
+        !write.is_finished(),
+        "the write must be waiting on the lock"
+    );
+    write
+}
+
+/// While another process holds `work.db`'s write lock and a write on the
+/// same handle waits on it, every board read answers at once: reads have a
+/// connection of their own, which the rival's write lock does not stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_board_read_answers_at_once_while_a_write_on_the_same_handle_waits_on_a_held_lock() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "reads").await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&w.work_db);
+    let write = queue_a_write(&w, "queued").await;
+
+    for _ in 0..3 {
+        let asked = std::time::Instant::now();
+        let head = w.work.head().await.expect("head");
+        let node = w.work.node(&card.id).await.expect("card");
+        let edges = w.work.edges_from(&question.id).await.expect("edges");
+        let took = asked.elapsed();
+        assert!(
+            took < READ_AT_ONCE,
+            "board reads took {took:?} behind a write waiting on the lock"
+        );
+        assert!(head.node(&card.id).is_ok());
+        assert_eq!(node.id, card.id);
+        assert!(!edges.is_empty());
+        eprintln!("board reads under the held lock: {took:?}");
+    }
+    assert!(!write.is_finished(), "the reads did not wait the write out");
+    lock.release();
+    write.await.expect("the queued write");
+}
+
+/// The person's Approve is recorded in settings.db promptly while another
+/// process holds `work.db` and a write on the same handle waits on it: the
+/// board reads a decision makes first do not wait behind that write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approve_reaches_settings_db_promptly_while_work_db_is_held() {
+    const PROMPTLY: std::time::Duration = std::time::Duration::from_secs(2);
+    let w = world().await;
+    let (_card, question) = ask_on_the_board(&w, "prompt").await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&w.work_db);
+    let write = queue_a_write(&w, "queued-before").await;
+
+    let asked = std::time::Instant::now();
+    let decision = {
+        let (work, settings, id) = (
+            std::sync::Arc::clone(&w.work),
+            w.settings.clone(),
+            question.id.clone(),
+        );
+        tokio::spawn(async move {
+            decide(
+                &work,
+                &settings,
+                &id,
+                &who("developer"),
+                SettingsDecision::Approve,
+                vec!["orch".to_owned()],
+            )
+            .await
+        })
+    };
+    while w
+        .settings
+        .settings_request_decision(question.id.as_str())
+        .await
+        .expect("read")
+        .is_none()
+    {
+        assert!(
+            asked.elapsed() < PROMPTLY,
+            "the Approve was not recorded in {PROMPTLY:?} while work.db was held"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    eprintln!(
+        "Approve recorded in settings.db {:?} after it was sent, under the held lock",
+        asked.elapsed()
+    );
+    assert!(
+        !decision.is_finished(),
+        "its answer still waits on the lock"
+    );
+    lock.release();
+    write.await.expect("the queued write");
+    let decided = decision
+        .await
+        .expect("join")
+        .expect("the Approve gets its Ok");
+    assert!(decided.decision.approved);
+}
+
+/// Eight Approves race on one request while `work.db` is held, so every one
+/// finds the decision recorded before any answer can land. `Ok` goes to the
+/// call settings.db recorded and to the call that wrote the answer, which
+/// may be the same call: one or two. Every other call decided the same and
+/// wrote nothing, so it is told the request was already answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn under_a_held_lock_eight_same_approves_get_one_or_two_ok() {
+    let w = world().await;
+    let (_card, question) = ask_on_the_board(&w, "same").await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&w.work_db);
+    let developer = who("developer");
+    let calls = futures::future::join_all((0..8).map(|_| {
+        decide(
+            &w.work,
+            &w.settings,
+            &question.id,
+            &developer,
+            SettingsDecision::Approve,
+            vec!["orch".to_owned()],
+        )
+    }));
+    let release = async {
+        // Every call has recorded or read the decision and waits on the lock.
+        while w
+            .settings
+            .settings_request_decision(question.id.as_str())
+            .await
+            .expect("read")
+            .is_none()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        lock.release();
+    };
+    let (results, ()) = futures::join!(calls, release);
+    let ok = results.iter().filter(|r| r.is_ok()).count();
+    let lost = results
+        .iter()
+        .filter(|r| matches!(r, Err(WorkError::AlreadyAnswered { .. })))
+        .count();
+    assert!((1..=2).contains(&ok), "one or two Ok: {results:?}");
+    assert_eq!(ok + lost, 8, "{results:?}");
+    let answers = w
+        .work
+        .nodes_of(hylla_work::WorkNodeKind::Answer)
+        .await
+        .expect("answers");
+    assert_eq!(answers.len(), 1, "one answer: {answers:?}");
+}
+
+/// Eight Approves on one request while `work.db` stays held past the
+/// declared wait: none can write the answer, so the decision is the only
+/// thing that makes a call's own, and exactly one call, the one settings.db
+/// recorded, is told the decision is its own. The rest decided the same but
+/// wrote nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn when_the_board_stays_held_only_the_recorded_call_is_told_the_decision_is_its_own() {
+    let w = world_under(&short_wait()).await;
+    let (_card, question) = ask_on_the_board(&w, "held-same").await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&w.work_db);
+    let developer = who("developer");
+    let results = futures::future::join_all((0..8).map(|_| {
+        decide(
+            &w.work,
+            &w.settings,
+            &question.id,
+            &developer,
+            SettingsDecision::Approve,
+            vec!["orch".to_owned()],
+        )
+    }))
+    .await;
+    lock.release();
+    let mut yours = 0;
+    for r in &results {
+        match r {
+            Err(WorkError::DecidedBoardBehind {
+                approved: true,
+                yours: mine,
+                ..
+            }) => yours += usize::from(*mine),
+            Err(WorkError::AlreadyAnswered { .. }) => {}
+            other => panic!("the board was held throughout: {other:?}"),
+        }
+    }
+    assert_eq!(yours, 1, "only the recorded call: {results:?}");
 }
 
 #[tokio::test]

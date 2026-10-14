@@ -78,7 +78,7 @@ impl SqliteStorage {
     ) -> Result<Option<IngestCheckpoint>, SqliteError> {
         let artifact = artifact.clone();
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let artifact = &artifact;
                 let mut stmt = conn.prepare(SELECT_CHECKPOINT)?;
                 let mut rows =

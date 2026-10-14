@@ -212,7 +212,10 @@ fn mixed_weights(
     })
 }
 
-/// Runs one board search under the declared setting.
+/// Runs one board search under the declared setting, on the board every read
+/// shows: each settings decision `settings` holds laid over its request, so a
+/// decided request's card is found in the column and state its answer will
+/// leave it in ([`WorkGraph::search_board_deciding`]).
 ///
 /// # Errors
 /// [`BoardSearchRefusal`] naming what refused.
@@ -294,7 +297,9 @@ pub async fn search_board_withholding(
         after: req.cursor,
         withheld,
     };
-    let page = work.search_board(&search, vectors.as_ref()).await?;
+    let page = work
+        .search_board_deciding(&search, vectors.as_ref(), settings)
+        .await?;
     Ok(BoardSearchAnswer {
         at_seq: page.at.value() / hylla_model::Snapshot::SCALE,
         cards: page.cards,

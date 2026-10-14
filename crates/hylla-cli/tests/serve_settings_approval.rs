@@ -452,7 +452,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         .await
         .expect("declared");
     assert_ne!(waiting_column, done);
-    let work = work_graph(fixture.path()).await;
+    let work = std::sync::Arc::new(work_graph(fixture.path()).await);
     let mark_before = hylla_fe_api::work_board::kanban_board_mark(&work, &settings)
         .await
         .expect("mark")
@@ -508,10 +508,48 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
     }
     assert_eq!(limit(&settings).await, Some(6_500_000), "applied at once");
 
+    // Writes on the very handle the reads below use, one always waiting on
+    // the lock, as the app's own writes wait while its board is read. The
+    // last may land once the lock goes; none lands while it holds.
+    let stop_writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (work, stop, released) = (
+            std::sync::Arc::clone(&work),
+            std::sync::Arc::clone(&stop_writing),
+            std::sync::Arc::clone(&released),
+        );
+        let card = hylla_fe_api::parse_node_id(&request.card).expect("card id");
+        tokio::spawn(async move {
+            let mut refused = 0_u32;
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let wrote = work
+                    .create(
+                        hylla_work::NewWorkNode {
+                            kind: hylla_work::WorkNodeKind::Comment,
+                            key: format!("queued-{refused}"),
+                            author: hylla_work::Author::new("orch").expect("author"),
+                            body: "waits on the lock".to_owned(),
+                            to: Vec::new(),
+                        },
+                        &[(hylla_work::WorkEdgeKind::On, card.clone())],
+                    )
+                    .await;
+                match wrote {
+                    Err(hylla_work::WorkError::Storage(_)) => refused += 1,
+                    Ok(_) if released.load(std::sync::atomic::Ordering::SeqCst) => {}
+                    other => panic!("a write landed or failed otherwise under the lock: {other:?}"),
+                }
+            }
+            refused
+        })
+    };
+
     // Every board read while the lock holds: the first after the decision
     // and each one after, on the desktop's and phone's reads and the
     // agent's, shows the card decided, and none waits on the lock.
     let mut reads = 0;
+    let mut slowest_own = std::time::Duration::ZERO;
     while held_at.elapsed() < HELD {
         let timed = std::time::Instant::now();
         let (answers, column, body) = on_board_with(&work, &settings, &request).await;
@@ -605,6 +643,48 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
             .expect("mark")
             .mark;
         assert_ne!(mark, mark_before, "a reader polling the mark reads again");
+        // The app's search, on the board as every read shows it.
+        let found = hylla_fe_api::board_search::board_search(
+            &work,
+            &settings,
+            None,
+            hylla_work::BoardSearchRequest {
+                columns: Some(vec![done.clone()]),
+                ..hylla_work::BoardSearchRequest::default()
+            },
+        )
+        .await
+        .expect("search");
+        let hit = found
+            .cards
+            .iter()
+            .find(|c| c.id.as_str() == request.card)
+            .expect("found in the decided column");
+        assert!(
+            !hit.states.contains(&hylla_work::CardState::Waiting),
+            "{hit:?}"
+        );
+        slowest_own = slowest_own.max(timed.elapsed());
+        // The agent's search too: decided, so waiting on no one.
+        let agent_search = serve.call("hylla_board_search", json!({"states": ["waiting"]}));
+        let agent_cards = agent_search["result"]["structuredContent"]["cards"]
+            .as_array()
+            .unwrap_or_else(|| panic!("cards: {agent_search}"));
+        assert!(
+            agent_cards
+                .iter()
+                .all(|c| c["card_id"] != request.body["card_id"]),
+            "the agent's search finds it still waiting: {agent_search}"
+        );
+        let agent_done = serve.call("hylla_board_search", json!({"columns": [done.clone()]}));
+        assert!(
+            agent_done["result"]["structuredContent"]["cards"]
+                .as_array()
+                .is_some_and(|cards| cards
+                    .iter()
+                    .any(|c| c["card_id"] == request.body["card_id"])),
+            "the agent's search finds it in the decided column: {agent_done}"
+        );
         let agent = serve.call(
             "hylla_card_get",
             json!({"card_id": request.body["card_id"]}),
@@ -632,6 +712,8 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     assert!(reads > 50, "{reads} reads over the hold");
+    stop_writing.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(!writer.is_finished(), "a write still waits on the lock");
 
     // The Approve gave up on the row inside the hold, and was still told it
     // was approved: settings.db holds its decision.
@@ -646,7 +728,14 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
     assert!(answers.is_empty(), "nothing written under the lock");
     assert_eq!(column, waiting_column);
 
+    released.store(true, std::sync::atomic::Ordering::SeqCst);
     lock.release();
+    let refused = writer.await.expect("the queued writes");
+    assert!(refused >= 1, "a write waited out the policy under the lock");
+    eprintln!(
+        "{reads} reads over the hold; the slowest read on the handle whose writes waited: \
+         {slowest_own:?}; {refused} writes there waited out the policy and were refused"
+    );
     runner.caught_up().await;
     let (answers, column, body) = stored(&fixture, &request).await;
     assert_eq!(

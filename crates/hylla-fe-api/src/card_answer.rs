@@ -6,9 +6,10 @@
 //! developer resume, so the engine records the answer event and the next step's `caused_by`
 //! names it.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 
-use tokio::task::JoinHandle;
+use futures::FutureExt;
 
 use hylla_audit::AuditDb;
 use hylla_config::{Cascade, ConfigError, DataDirs};
@@ -158,9 +159,96 @@ pub struct CardAnswerRunner {
     /// because a cascade's layers are fixed when it is built, so the answer-time value is the same;
     /// shared because every refused answer returns it.
     undeclared: Option<Arc<ConfigError>>,
-    /// The catch-ups this host started and that may still run, which nothing
-    /// waits on but [`caught_up`](Self::caught_up).
-    catching_up: Mutex<Vec<JoinHandle<()>>>,
+    /// The one catch-up this host may have running, which nothing waits on
+    /// but [`caught_up`](Self::caught_up).
+    catching_up: SingleFlight,
+}
+
+/// A job that runs at most once at a time. Asked for while it runs, it runs
+/// once more after, however many times it was asked meanwhile: every ask is
+/// covered by a run that starts after it, and asks never pile up runs that
+/// each wait on the same lock.
+#[derive(Default)]
+struct SingleFlight {
+    state: Arc<Mutex<Flight>>,
+    /// Told whenever the runs stop, for [`SingleFlight::idle`].
+    ended: Arc<tokio::sync::Notify>,
+}
+
+#[derive(Default)]
+struct Flight {
+    /// A run is under way, or about to check for another.
+    running: bool,
+    /// Asked for while running: one more run follows.
+    again: bool,
+}
+
+impl SingleFlight {
+    fn flight(state: &Mutex<Flight>) -> std::sync::MutexGuard<'_, Flight> {
+        state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Runs `job` now, or once more after the run under way.
+    fn request<F, Fut>(&self, job: F)
+    where
+        F: Fn() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        {
+            let mut flight = Self::flight(&self.state);
+            if flight.running {
+                flight.again = true;
+                return;
+            }
+            flight.running = true;
+        }
+        let (state, ended) = (Arc::clone(&self.state), Arc::clone(&self.ended));
+        // Detached: `idle` waits on `ended`, and a run that panics is caught
+        // so `running` is always cleared.
+        drop(tokio::spawn(async move {
+            loop {
+                if let Err(panic) = AssertUnwindSafe(job()).catch_unwind().await {
+                    tracing::warn!(
+                        panic = panic_words(panic.as_ref()),
+                        "a settings catch-up ended without finishing"
+                    );
+                }
+                let mut flight = Self::flight(&state);
+                if flight.again {
+                    flight.again = false;
+                    continue;
+                }
+                flight.running = false;
+                break;
+            }
+            ended.notify_waiters();
+        }));
+    }
+
+    /// Waits until no run is under way or owed.
+    async fn idle(&self) {
+        loop {
+            let ended = self.ended.notified();
+            tokio::pin!(ended);
+            // Registered before the check, so an end between the two is seen.
+            ended.as_mut().enable();
+            if !Self::flight(&self.state).running {
+                return;
+            }
+            ended.await;
+        }
+    }
+}
+
+/// What a caught panic said, when it said it as text.
+fn panic_words(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a panic with no message")
 }
 
 impl CardAnswerRunner {
@@ -205,58 +293,51 @@ impl CardAnswerRunner {
             developer,
             cascade,
             undeclared,
-            catching_up: Mutex::new(Vec::new()),
+            catching_up: SingleFlight::default(),
         };
         runner.catch_up();
         Ok(runner)
     }
 
-    /// Starts writing the answer of every decision `settings.db` holds that
-    /// the board's rows do not yet, once, and returns at once: nobody waits on
-    /// it, since every board read already shows the decision. A failure, such
-    /// as `work.db` held by another writer past the declared wait, is logged;
-    /// the next decision or answer, or the next start, tries again.
+    /// Asks for the answer of every decision `settings.db` holds that the
+    /// board's rows do not yet, and returns at once: nobody waits on it, since
+    /// every board read already shows the decision. At most one catch-up runs
+    /// at a time; asked for while one runs, it runs once more after. A
+    /// failure, such as `work.db` held by another writer past the declared
+    /// wait, is logged; the next decision or answer, or the next start, tries
+    /// again.
     fn catch_up(&self) {
         let work = Arc::clone(&self.work);
         let settings = self.settings.clone();
         let developer = self.developer.clone();
-        let task = tokio::spawn(async move {
-            match hylla_work::settings_request::finish_decided(&work, &settings, &developer).await {
-                Ok(done) if done.is_empty() => {}
-                Ok(done) => tracing::info!(
-                    answered = done.len(),
-                    "settings decisions caught up on the board"
-                ),
-                Err(e) => tracing::warn!(
-                    error = %e,
-                    "a settings decision is recorded but its card's row could not be updated yet; \
-                     board reads show the decision, and the next decision or answer tries again"
-                ),
+        self.catching_up.request(move || {
+            let (work, settings, developer) =
+                (Arc::clone(&work), settings.clone(), developer.clone());
+            async move {
+                match hylla_work::settings_request::finish_decided(&work, &settings, &developer)
+                    .await
+                {
+                    Ok(done) if done.is_empty() => {}
+                    Ok(done) => tracing::info!(
+                        answered = done.len(),
+                        "settings decisions caught up on the board"
+                    ),
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        "a settings decision is recorded but its card's row could not be updated \
+                         yet; board reads show the decision, and the next decision or answer \
+                         tries again"
+                    ),
+                }
             }
         });
-        let mut running = self
-            .catching_up
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        running.retain(|t| !t.is_finished());
-        running.push(task);
     }
 
-    /// Waits for every catch-up this host started to end, landed or logged.
+    /// Waits until no catch-up is running or owed, each landed or logged.
     /// Nothing a person does waits on this; a test or a host closing down
     /// does.
     pub async fn caught_up(&self) {
-        let running: Vec<JoinHandle<()>> = std::mem::take(
-            &mut *self
-                .catching_up
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for task in running {
-            if let Err(e) = task.await {
-                tracing::warn!(error = %e, "a settings catch-up ended without finishing");
-            }
-        }
+        self.catching_up.idle().await;
     }
 
     /// Records the developer's `text` as the answer to `question_id` on `card_id`, addressed to
@@ -740,4 +821,96 @@ fn now_unix_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Long enough that only a broken flight reaches it, so a hang fails loud.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// How many runs overlap, the most that ever did, and how many ran.
+    #[derive(Default)]
+    struct Runs {
+        active: AtomicUsize,
+        most: AtomicUsize,
+        done: AtomicUsize,
+    }
+
+    /// A run that takes a while, as a catch-up waiting on a held lock does.
+    fn slow_job(
+        runs: &Arc<Runs>,
+    ) -> impl Fn() -> futures::future::BoxFuture<'static, ()> + Send + use<> {
+        let runs = Arc::clone(runs);
+        move || {
+            let runs = Arc::clone(&runs);
+            async move {
+                let now = runs.active.fetch_add(1, Ordering::SeqCst) + 1;
+                runs.most.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                runs.active.fetch_sub(1, Ordering::SeqCst);
+                runs.done.fetch_add(1, Ordering::SeqCst);
+            }
+            .boxed()
+        }
+    }
+
+    async fn idle(flight: &SingleFlight) {
+        tokio::time::timeout(PATIENCE, flight.idle())
+            .await
+            .expect("the flight ends");
+    }
+
+    /// Many asks while a run is under way, from many tasks at once, make one
+    /// more run after it, never a second run beside it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn asks_during_a_run_make_one_more_run_and_never_two_at_once() {
+        let flight = Arc::new(SingleFlight::default());
+        let runs = Arc::new(Runs::default());
+        flight.request(slow_job(&runs));
+        let asks = (0..16).map(|_| {
+            let (flight, runs) = (Arc::clone(&flight), Arc::clone(&runs));
+            tokio::spawn(async move {
+                for _ in 0..8 {
+                    flight.request(slow_job(&runs));
+                    tokio::task::yield_now().await;
+                }
+            })
+        });
+        for ask in futures::future::join_all(asks).await {
+            ask.expect("asked");
+        }
+        idle(&flight).await;
+        assert_eq!(runs.most.load(Ordering::SeqCst), 1, "never two at once");
+        assert_eq!(
+            runs.done.load(Ordering::SeqCst),
+            2,
+            "the run under way, then one more for every ask during it"
+        );
+
+        flight.request(slow_job(&runs));
+        idle(&flight).await;
+        assert_eq!(
+            runs.done.load(Ordering::SeqCst),
+            3,
+            "an ask after the runs end starts one"
+        );
+        assert_eq!(runs.most.load(Ordering::SeqCst), 1);
+    }
+
+    /// A run that panics still ends the flight, so the next ask runs.
+    #[tokio::test]
+    async fn a_run_that_panics_leaves_the_flight_free_for_the_next_ask() {
+        let flight = SingleFlight::default();
+        flight.request(|| async { panic!("the run failed") });
+        idle(&flight).await;
+        let runs = Arc::new(Runs::default());
+        flight.request(slow_job(&runs));
+        idle(&flight).await;
+        assert_eq!(runs.done.load(Ordering::SeqCst), 1);
+    }
 }

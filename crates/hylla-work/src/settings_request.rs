@@ -195,10 +195,12 @@ pub async fn decided_column(settings: &SettingsDb) -> Result<String, WorkError> 
 ///
 /// The card's body becomes the outcome ([`outcome_words`]) in that write.
 ///
-/// A call gets `Ok` when `settings.db` recorded its own decision, whoever
-/// wrote the board's answer, or when it wrote the answer and asked what was
-/// recorded. Every other call gets [`WorkError::AlreadyAnswered`], so every
-/// race has at least one `Ok`. A decision `settings.db` already holds whose
+/// A call gets `Ok` exactly when `settings.db` recorded its own decision,
+/// whoever wrote the board's answer, or when it wrote the answer and its
+/// decision equals the recorded one. Every other call gets
+/// [`WorkError::AlreadyAnswered`], so every race has one or two `Ok`; a call
+/// whose answer could not reach the board is told the decision is its own
+/// ([`WorkError::DecidedBoardBehind`]'s `yours`) only when it was recorded. A decision `settings.db` already holds whose
 /// answer never reached the board is written by the next call from what was
 /// recorded, never applied twice: a resent Approve that finishes a recorded
 /// approval gets `Ok`, a Deny that finishes it does not.
@@ -282,12 +284,14 @@ pub async fn decide(
         Err(e) => match work.answer_of(question).await {
             Ok(Some(answer)) => (answer, false),
             // Decided in settings.db, yet the board still shows the ask:
-            // said plainly, so no one reads the card as still waiting.
+            // said plainly, so no one reads the card as still waiting. This
+            // call wrote no answer, so the decision is its own only when
+            // settings.db recorded this call's.
             Ok(None) | Err(_) => {
                 return Err(WorkError::DecidedBoardBehind {
                     question: question.clone(),
                     approved: recorded.approved,
-                    yours: own || same,
+                    yours: own,
                     source: Box::new(e),
                 });
             }

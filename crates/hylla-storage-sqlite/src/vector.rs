@@ -1217,7 +1217,7 @@ impl SqliteStorage {
         let embedding = embedding.to_vec();
         let scope = scope.cloned();
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let (query, where_clause, scope_params) =
                     this.vector_query_parts(conn, &embedding, scope.as_ref())?;
 

@@ -36,8 +36,11 @@ use hylla_model::{
     SearchQuery, Snapshot, SnapshotPredicate, UnitWeight, VectorSearchMode,
 };
 use hylla_search::Normalized;
+use hylla_settings::SettingsDb;
 use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use serde::{Deserialize, Serialize};
+
+use crate::settings_request::DecisionsAhead;
 
 use crate::embed::BoardVectors;
 use crate::head::WorkHead;
@@ -482,9 +485,13 @@ fn joined(title: Option<&str>, body: &str) -> String {
 }
 
 impl Board {
+    /// The cards at `head` with every decision in `ahead` laid over them, as
+    /// every board read shows them: a decided request no longer waits, and
+    /// its card is in the column the answer's write will put it in.
     fn read(
         head: &WorkHead,
         req: &BoardSearch,
+        ahead: &DecisionsAhead,
         report: &mut BoardSearchReport,
     ) -> Result<Self, WorkError> {
         let mut board = Self {
@@ -498,7 +505,10 @@ impl Board {
                 .iter()
                 .any(|e| e.kind == WorkEdgeKind::StepOf);
             let (kind, column) = match (&node.column, step) {
-                (Some(column), _) => (CardKind::Board, Some(column.clone())),
+                (Some(column), _) => (
+                    CardKind::Board,
+                    ahead.column_of(&id, Some(column)).map(str::to_owned),
+                ),
                 (None, true) => (CardKind::RunStep, Some(node.body.clone())),
                 (None, false) => (CardKind::RunStep, None),
             };
@@ -541,7 +551,7 @@ impl Board {
                 };
                 if on.kind == WorkNodeKind::Question {
                     let answers = head.sources_into(&from, WorkEdgeKind::Answers);
-                    waiting |= answers.is_empty();
+                    waiting |= answers.is_empty() && ahead.on_question(&from).is_none();
                     for answer in answers {
                         let node = head.node(&answer)?;
                         thread.push((answer, text_piece(idx, MatchField::Answer, &node)));
@@ -663,6 +673,22 @@ impl WorkGraph {
         req: &BoardSearch,
         vectors: Option<&BoardVectors>,
     ) -> Result<BoardSearchPage, WorkError> {
+        self.search_board_deciding(req, vectors, None).await
+    }
+
+    /// [`search_board`](Self::search_board) with every decision `settings`
+    /// holds laid over the board first ([`DecisionsAhead`]), so a decided
+    /// request's card is filtered and returned in the column and state every
+    /// board read shows it in. `None` searches `work.db` alone.
+    ///
+    /// # Errors
+    /// As [`search_board`](Self::search_board); a `settings.db` read failure.
+    pub async fn search_board_deciding(
+        &self,
+        req: &BoardSearch,
+        vectors: Option<&BoardVectors>,
+        settings: Option<&SettingsDb>,
+    ) -> Result<BoardSearchPage, WorkError> {
         let offset = match &req.after {
             Some(raw) => Some(parse_cursor(raw)?),
             None => None,
@@ -690,7 +716,11 @@ impl WorkGraph {
             board_rows_read: head.row_count() + head.edge_count(),
             ..BoardSearchReport::default()
         };
-        let board = Board::read(&head, req, &mut report)?;
+        let ahead = match settings {
+            Some(settings) => DecisionsAhead::read(self, &head, settings).await?,
+            None => DecisionsAhead::default(),
+        };
+        let board = Board::read(&head, req, &ahead, &mut report)?;
 
         let ranked: Option<Ranked> = match (&req.query, vectors) {
             (None, _) => None,

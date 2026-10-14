@@ -1214,7 +1214,8 @@ pub enum WorkError {
         question: NodeId,
         /// What `settings.db` recorded: `true` for approved.
         approved: bool,
-        /// Whether the recorded decision is the one this call asked for.
+        /// Whether `settings.db` recorded this call's own decision; a call
+        /// that only asked the same is not told it is its own.
         yours: bool,
         /// Why the board write failed.
         source: Box<WorkError>,

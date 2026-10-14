@@ -1,5 +1,5 @@
-//! The corpus store's connection: the shared seam ([`hylla_sqlite::Conn`])
-//! plus the two things only a corpus owes.
+//! The corpus store's connections: the shared seam ([`hylla_sqlite::Conn`])
+//! plus what only a corpus owes.
 //!
 //! 1. One operation at a time on one connection, a transaction that cannot
 //!    span a yield, and cancellation that leaves no half operation: the
@@ -10,6 +10,14 @@
 //!    says: every operation runs through [`crate::contention`]'s retry, which
 //!    turns a lock that outlives the declaration into the typed contention
 //!    errors naming the database.
+//! 4. A file store that declared its contention reads on a second,
+//!    query-only connection. A write waiting out a rival's lock holds the
+//!    write connection for the whole declared wait, and under the rollback
+//!    journal a reader may proceed while another connection holds the write
+//!    lock, so a read must never queue behind that wait. The two connections
+//!    meet each other only through the file lock, which is why an undeclared
+//!    store, which may not wait on a lock at all, keeps every read on its one
+//!    connection: there its own read and write could refuse each other.
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -60,16 +68,24 @@ impl From<Fault> for SqliteError {
     }
 }
 
-/// One store's connection. Clones share the connection, its turn order and its
-/// declared contention policy.
+/// One store's connections. Clones share the connections, their turn orders
+/// and the declared contention policy.
 #[derive(Clone)]
 pub(crate) struct Conn {
+    /// The only connection that writes.
     seam: hylla_sqlite::Conn,
+    /// A query-only connection to the same file, which reads take once the
+    /// store declared its contention. `None` for an in-memory store, whose
+    /// database a second connection could not see.
+    reader: Option<hylla_sqlite::Conn>,
     /// The file this store opened, or [`IN_MEMORY`], for contention errors.
     database: Arc<str>,
     /// The DECLARED policy, shared by every clone because the busy timeout it
-    /// sets lives on the one shared connection. Unset = no wait and no retry.
+    /// sets lives on the shared connections. Unset = no wait and no retry.
     contention: Arc<OnceLock<WriteContention>>,
+    /// Set once the reader waits as declared; until then reads stay on the
+    /// write connection.
+    reads_apart: Arc<OnceLock<()>>,
 }
 
 impl Conn {
@@ -78,7 +94,8 @@ impl Conn {
     /// # Errors
     /// [`SqliteError::Backend`] if SQLite refuses the open.
     pub(crate) async fn open_in_memory() -> Result<Self, SqliteError> {
-        Self::open(IN_MEMORY.into(), Connection::open_in_memory).await
+        let seam = open_seam(Connection::open_in_memory).await?;
+        Ok(Self::over(IN_MEMORY.into(), seam, None))
     }
 
     /// Opens (creating if absent) a database file. Nothing in the file is
@@ -89,27 +106,40 @@ impl Conn {
     pub(crate) async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
         let path = path.as_ref().to_path_buf();
         let database = path.display().to_string().into();
-        Self::open(database, move || Connection::open(path)).await
-    }
-
-    async fn open<F>(database: Arc<str>, open: F) -> Result<Self, SqliteError>
-    where
-        F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
-    {
-        let seam = hylla_sqlite::Conn::open(move || {
-            let conn = open()?;
-            // A function belongs to the connection, not the file, so every
-            // connection that may run a vector search registers it.
-            crate::distance::register(&conn)?;
-            conn.set_prepared_statement_cache_capacity(crate::apply::APPLY_STATEMENTS);
+        let write_path = path.clone();
+        let seam = open_seam(move || Connection::open(write_path)).await?;
+        let reader = open_seam(move || {
+            let conn = Connection::open(path)?;
+            // Refused by SQLite itself, so no read routed here can write.
+            conn.pragma_update(None, "query_only", true)?;
             Ok(conn)
         })
         .await?;
-        Ok(Self {
+        Ok(Self::over(database, seam, Some(reader)))
+    }
+
+    fn over(
+        database: Arc<str>,
+        seam: hylla_sqlite::Conn,
+        reader: Option<hylla_sqlite::Conn>,
+    ) -> Self {
+        Self {
             seam,
+            reader,
             database,
             contention: Arc::new(OnceLock::new()),
-        })
+            reads_apart: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// The connection reads take: the query-only one once a wait is
+    /// declared, so its own reads and writes can meet on the file lock only
+    /// when they may wait for each other; otherwise the write connection.
+    fn read_seam(&self) -> &hylla_sqlite::Conn {
+        match (&self.reader, self.reads_apart.get()) {
+            (Some(reader), Some(())) => reader,
+            _ => &self.seam,
+        }
     }
 
     /// Runs `operation` on the connection once every earlier caller is done,
@@ -136,10 +166,42 @@ impl Conn {
         F: Fn(&mut Connection) -> Result<T, SqliteError> + Send + Sync + 'static,
         T: Send + 'static,
     {
+        Self::run_on(&self.seam, self.contention.get(), &self.database, operation).await
+    }
+
+    /// [`with_conn`](Self::with_conn) for an operation that only reads: it
+    /// never waits behind this store's writes, only behind its other reads,
+    /// and under the declared [`WriteContention`] like any operation. The
+    /// connection refuses a write.
+    ///
+    /// # Errors
+    /// As [`with_conn`](Self::with_conn).
+    ///
+    /// # Panics
+    /// Resumes a panic raised inside `operation`.
+    pub(crate) async fn with_read<T, F>(&self, operation: F) -> Result<T, SqliteError>
+    where
+        F: Fn(&mut Connection) -> Result<T, SqliteError> + Send + Sync + 'static,
+        T: Send + 'static,
+    {
+        let policy = self.contention.get();
+        Self::run_on(self.read_seam(), policy, &self.database, operation).await
+    }
+
+    async fn run_on<T, F>(
+        seam: &hylla_sqlite::Conn,
+        policy: Option<&WriteContention>,
+        database: &str,
+        operation: F,
+    ) -> Result<T, SqliteError>
+    where
+        F: Fn(&mut Connection) -> Result<T, SqliteError> + Send + Sync + 'static,
+        T: Send + 'static,
+    {
         let operation = Arc::new(operation);
-        with_lock_retry(self.contention.get(), &self.database, || {
+        with_lock_retry(policy, database, || {
             let operation = Arc::clone(&operation);
-            self.seam.with_conn(move |conn| operation(conn))
+            seam.with_conn(move |conn| operation(conn))
         })
         .await
     }
@@ -169,9 +231,34 @@ impl Conn {
         let wait = policy.busy_timeout();
         // Setting the wait takes no lock, so it needs no retry.
         self.seam
-            .with_conn(move |conn| Ok(conn.busy_timeout(wait)?))
-            .await
+            .with_conn(move |conn| Ok::<_, SqliteError>(conn.busy_timeout(wait)?))
+            .await?;
+        if let Some(reader) = &self.reader {
+            reader
+                .with_conn(move |conn| Ok::<_, SqliteError>(conn.busy_timeout(wait)?))
+                .await?;
+            // Reads move only once the reader waits as declared.
+            let _already = self.reads_apart.set(());
+        }
+        Ok(())
     }
+}
+
+/// Opens one connection `open` builds, with what every corpus connection
+/// registers.
+async fn open_seam<F>(open: F) -> Result<hylla_sqlite::Conn, SqliteError>
+where
+    F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
+{
+    Ok(hylla_sqlite::Conn::open(move || {
+        let conn = open()?;
+        // A function belongs to the connection, not the file, so every
+        // connection that may run a vector search registers it.
+        crate::distance::register(&conn)?;
+        conn.set_prepared_statement_cache_capacity(crate::apply::APPLY_STATEMENTS);
+        Ok(conn)
+    })
+    .await?)
 }
 
 /// Runs a write whose statement ends in `RETURNING` and counts the rows it
@@ -784,6 +871,137 @@ mod tests {
         writer.await.unwrap().unwrap();
         let stored = store.with_conn(keys).await.unwrap();
         assert_eq!(stored, vec!["ours".to_string(), "seed".to_string()]);
+    }
+
+    /// Within this budget a read answers at once; a read queued behind the
+    /// write's declared wait takes the whole wait.
+    const READ_AT_ONCE: Duration = Duration::from_millis(200);
+
+    /// The wait the write in the queued-write test sits in, far above
+    /// [`READ_AT_ONCE`], so a read queued behind it cannot pass by luck.
+    const HELD_WAIT_MS: u32 = 5_000;
+
+    /// A read never queues behind its own store's write waiting out a rival's
+    /// lock: under the rollback journal a reader proceeds while another
+    /// connection holds the write lock, and the read has a connection of its
+    /// own, so it answers at once and sees only committed rows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_read_answers_at_once_while_the_stores_own_write_waits_on_a_rivals_lock() {
+        let (_dir, store, rival) = store_and_rival_holding_the_write_lock().await;
+        store
+            .declare_contention(WriteContention::from_millis(HELD_WAIT_MS, 2, 0, 0).unwrap())
+            .await
+            .unwrap();
+        let tries = Arc::new(AtomicU32::new(0));
+        let writer = {
+            let store = store.clone();
+            let insert = counted_insert(&tries);
+            tokio::spawn(async move { store.with_conn(insert).await })
+        };
+        let started = std::time::Instant::now();
+        while tries.load(Ordering::SeqCst) < 1 {
+            assert!(started.elapsed() < TEST_PATIENCE, "the write never ran");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        // The write is inside SQLite's declared wait by now.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!writer.is_finished(), "the write must still be waiting");
+
+        let asked = std::time::Instant::now();
+        let stored = tokio::time::timeout(TEST_PATIENCE, store.with_read(keys))
+            .await
+            .expect("the read returned")
+            .unwrap();
+        let took = asked.elapsed();
+        assert!(
+            took < READ_AT_ONCE,
+            "a read waited {took:?} behind the store's own queued write"
+        );
+        assert_eq!(
+            stored,
+            Vec::<String>::new(),
+            "the rival's row is uncommitted"
+        );
+        assert!(!writer.is_finished(), "the read did not wait the write out");
+
+        rival.execute_batch("COMMIT").unwrap();
+        writer.await.unwrap().unwrap();
+        let stored = store.with_read(keys).await.unwrap();
+        assert_eq!(stored, vec!["ours".to_string(), "rival".to_string()]);
+    }
+
+    /// The read connection is query-only once reads take it, and only then:
+    /// an undeclared or in-memory store reads on its one connection.
+    #[tokio::test]
+    async fn reads_take_the_query_only_connection_only_once_a_wait_is_declared() {
+        let query_only = |conn: &mut Connection| integer(conn, "PRAGMA query_only");
+        let dir = TempDir::new().unwrap();
+        let file = Conn::open_local(dir.path().join("store.db")).await.unwrap();
+        file.with_conn(create_table).await.unwrap();
+        assert_eq!(file.with_read(query_only).await.unwrap(), 0);
+        let policy = WriteContention::from_millis(10, 2, 0, 0).unwrap();
+        file.declare_contention(policy).await.unwrap();
+        assert_eq!(file.with_read(query_only).await.unwrap(), 1);
+        assert_eq!(file.with_conn(query_only).await.unwrap(), 0);
+        let wait = file
+            .with_read(|conn| integer(conn, "PRAGMA busy_timeout"))
+            .await
+            .unwrap();
+        assert_eq!(wait, 10, "the reader waits as declared");
+
+        let err = file
+            .with_read(|conn| insert(conn, "refused"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            code(&err),
+            Some(SqliteCode {
+                primary: 8,
+                extended: 8
+            }),
+            "{err:?}"
+        );
+        assert_eq!(file.with_read(keys).await.unwrap(), Vec::<String>::new());
+
+        let memory = Conn::open_in_memory().await.unwrap();
+        memory.declare_contention(policy).await.unwrap();
+        assert_eq!(memory.with_read(query_only).await.unwrap(), 0);
+    }
+
+    /// A read meets a lock too: a rival holding the file exclusively stops a
+    /// reader, which spends the declared attempts and then fails with the
+    /// typed contention error naming the file.
+    #[tokio::test]
+    async fn a_read_held_off_past_the_declared_attempts_fails_loud_naming_the_file() {
+        let (dir, store, rival) = store_and_rival_holding_the_write_lock().await;
+        rival.execute_batch("ROLLBACK; BEGIN EXCLUSIVE").unwrap();
+        store
+            .declare_contention(WriteContention::from_millis(0, 3, 1, 4).unwrap())
+            .await
+            .unwrap();
+        let tries = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&tries);
+        let err = store
+            .with_read(move |conn| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                keys(conn)
+            })
+            .await
+            .unwrap_err();
+        let SqliteError::WriteContention {
+            ref database,
+            attempts,
+            ..
+        } = err
+        else {
+            panic!("expected declared contention exhaustion, got {err:?}");
+        };
+        assert_eq!(attempts, 3);
+        assert_eq!(tries.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            database.as_str(),
+            dir.path().join("shared.db").display().to_string()
+        );
     }
 
     /// `SQLITE_LOCKED` needs no rival: a statement still reading a table

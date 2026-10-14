@@ -27,7 +27,7 @@ impl SqliteStorage {
     ) -> Result<Option<SnapshotTime>, SqliteError> {
         let scope = scope.clone();
         self.conn
-            .with_conn(move |conn| snapshot_time_in(conn, &scope, snapshot.value()))
+            .with_read(move |conn| snapshot_time_in(conn, &scope, snapshot.value()))
             .await
     }
 
@@ -44,7 +44,7 @@ impl SqliteStorage {
     ) -> Result<Vec<RowWindowTimes>, SqliteError> {
         let (scope, id) = (scope.clone(), id.clone());
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(
                     "SELECT uuid, version_start, version_end FROM nodes
@@ -82,7 +82,7 @@ impl SqliteStorage {
     ) -> Result<Option<RowWindowTimes>, SqliteError> {
         let uuid = uuid.to_owned();
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 for (kind, table) in [
                     (VersionedRowKind::Node, "nodes"),
                     (VersionedRowKind::Edge, "edges"),

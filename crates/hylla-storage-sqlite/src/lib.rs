@@ -1183,11 +1183,13 @@ impl From<SqliteError> for hylla_storage::StorageError {
 
 /// The embedded SQLite-backed storage adapter.
 ///
-/// Every clone shares ONE connection and its turn order, so a whole operation
-/// — a write's full transaction, or a read — runs alone on it and none runs
-/// inside another task's open transaction. Independently opened stores take
-/// independent turns; SQLite's file lock is the concurrency authority between
-/// those distinct connections.
+/// Every clone shares ONE write connection and its turn order, so a write's
+/// full transaction runs alone on it and nothing runs inside another task's
+/// open transaction. A file store that declared its write contention reads on
+/// a second, query-only connection, so no read queues behind a write waiting
+/// out another process's lock. Independently opened stores take independent
+/// turns; SQLite's file lock is the concurrency authority between distinct
+/// connections, these two included.
 #[derive(Clone)]
 pub struct SqliteStorage {
     pub(crate) conn: Conn,
