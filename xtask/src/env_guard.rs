@@ -30,7 +30,8 @@
 //! `xtask` itself is exempt by construction: [`scan_roots`] only walks
 //! `crates/*/src` and the Tauri shells' `src`, never `xtask/`.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -81,8 +82,9 @@ pub fn scan(workspace_root: &Path) -> Result<Vec<Violation>> {
         }
         let mut files = Vec::new();
         collect_rs_files(&root, &mut files)?;
+        let path_decls = path_declarations(&files)?;
         for file in files {
-            if is_exempt_path(&file) || is_cfg_test_module_file(&file)? {
+            if is_exempt_path(&file) || is_cfg_test_module_file(&file, &path_decls)? {
                 continue;
             }
             violations.extend(scan_file(&file)?);
@@ -152,8 +154,12 @@ fn is_exempt_path(path: &Path) -> bool {
 /// Exemption (3) for the out-of-line form: `path` is the body of a module
 /// that its parent declares as `#[cfg(test)] mod <name>;`, or of a module
 /// nested below one. Decided by the parent's declaration, never the file's
-/// name, so a plain `mod tests;` stays guarded.
-fn is_cfg_test_module_file(path: &Path) -> Result<bool> {
+/// name, so a plain `mod tests;` stays guarded. A file some parent loads
+/// through `#[path = "…"]` is decided by those declarations alone.
+fn is_cfg_test_module_file(path: &Path, path_decls: &PathDecls) -> Result<bool> {
+    if let Some(gated) = path_decls.get(&normalize(path)) {
+        return Ok(gated.iter().all(|&g| g));
+    }
     let Some((name, dir)) = module_name_and_dir(path) else {
         return Ok(false);
     };
@@ -167,10 +173,56 @@ fn is_cfg_test_module_file(path: &Path) -> Result<bool> {
         // `mod.rs`/`lib.rs`/`main.rs` and `<dir>.rs` cannot both be the
         // parent; the one that declares `name` decides.
         if declares_module(&parent, name)? {
-            return is_cfg_test_module_file(&parent);
+            return is_cfg_test_module_file(&parent, path_decls);
         }
     }
     Ok(false)
+}
+
+/// Every file a `#[path = "…"] mod x;` loads, with whether each such
+/// declaration is `#[cfg(test)]`-gated. A file can be loaded from several.
+type PathDecls = HashMap<PathBuf, Vec<bool>>;
+
+/// Resolves every top-level `#[path]` module declaration in `files`. The
+/// Rust Reference (Items › Modules › "The `path` attribute", via Context7
+/// `/rust-lang/reference`): on a module not inside an inline module block,
+/// the path is relative to the directory of the declaring source file, for
+/// mod-rs and non-mod-rs files alike. Inside an inline block the base
+/// differs, so an indented declaration is not resolved and its file stays
+/// guarded.
+fn path_declarations(files: &[PathBuf]) -> Result<PathDecls> {
+    let mut out = PathDecls::new();
+    for file in files {
+        let Some(dir) = file.parent() else {
+            continue;
+        };
+        for decl in module_decls(file)? {
+            if let (Some(rel), true) = (decl.path, decl.top_level) {
+                out.entry(normalize(&dir.join(rel)))
+                    .or_default()
+                    .push(decl.gated);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Lexically folds `.` and `..`, so a declared `../x.rs` and the walked
+/// path compare equal without touching the filesystem.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// The module name a file defines and the directory its parent's
@@ -197,13 +249,23 @@ fn parent_module_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The `mod <name>;` declaration lines in `parent`, each with whether a
-/// `#[cfg(test)]` sits in the attribute run directly above it.
-fn module_declarations(parent: &Path, name: &str) -> Result<Vec<bool>> {
+/// One out-of-line `mod <name>;` declaration line and its attribute run.
+struct ModDecl {
+    name: String,
+    /// `#[cfg(test)]` sits in the attribute run directly above it.
+    gated: bool,
+    /// The `#[path = "…"]` value in that run, if any.
+    path: Option<String>,
+    /// The declaration line starts at column zero (not in an inline block).
+    top_level: bool,
+}
+
+/// Every out-of-line `mod <name>;` declaration line in `file`.
+fn module_decls(file: &Path) -> Result<Vec<ModDecl>> {
     let content =
-        std::fs::read_to_string(parent).with_context(|| format!("read {}", parent.display()))?;
-    let decl = format!("mod {name};");
+        std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
     let mut gated = false;
+    let mut path = None;
     let mut out = Vec::new();
     for line in content.lines() {
         let t = line.trim();
@@ -212,23 +274,58 @@ fn module_declarations(parent: &Path, name: &str) -> Result<Vec<bool>> {
         }
         if t.starts_with("#[") {
             gated |= t == "#[cfg(test)]";
+            if let Some(p) = path_attr_value(t) {
+                path = Some(p.to_owned());
+            }
             continue;
         }
-        let is_decl = t == decl
-            || t.strip_prefix("pub").is_some_and(|rest| {
-                let rest = rest.trim_start();
-                let rest = match rest.strip_prefix('(') {
-                    Some(vis) => vis.split_once(')').map_or("", |(_, r)| r).trim_start(),
-                    None => rest,
-                };
-                rest == decl
+        if let Some(name) = declared_module_name(t) {
+            out.push(ModDecl {
+                name: name.to_owned(),
+                gated,
+                path: path.take(),
+                top_level: !line.starts_with(char::is_whitespace),
             });
-        if is_decl {
-            out.push(gated);
         }
         gated = false;
+        path = None;
     }
     Ok(out)
+}
+
+/// `#[path = "x.rs"]` → `x.rs`.
+fn path_attr_value(attr: &str) -> Option<&str> {
+    let rest = attr.strip_prefix("#[path")?.trim_start();
+    let rest = rest.strip_prefix('=')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let (value, tail) = rest.split_once('"')?;
+    (tail.trim() == "]").then_some(value)
+}
+
+/// `[pub[(…)]] mod <name>;` → `name`.
+fn declared_module_name(line: &str) -> Option<&str> {
+    let rest = match line.strip_prefix("pub") {
+        Some(rest) => {
+            let rest = rest.trim_start();
+            match rest.strip_prefix('(') {
+                Some(vis) => vis.split_once(')')?.1.trim_start(),
+                None => rest,
+            }
+        }
+        None => line,
+    };
+    let name = rest.strip_prefix("mod ")?.strip_suffix(';')?.trim();
+    (!name.is_empty() && name.chars().all(is_ident_char)).then_some(name)
+}
+
+/// For each `mod <name>;` in `parent` that loads `<name>` by file name (no
+/// `#[path]`), whether it is `#[cfg(test)]`-gated.
+fn module_declarations(parent: &Path, name: &str) -> Result<Vec<bool>> {
+    Ok(module_decls(parent)?
+        .into_iter()
+        .filter(|d| d.name == name && d.path.is_none())
+        .map(|d| d.gated)
+        .collect())
 }
 
 fn declares_module(parent: &Path, name: &str) -> Result<bool> {
@@ -791,6 +888,66 @@ mod tests {
             .collect();
         flagged.sort();
         let want: Vec<PathBuf> = ["a/tests.rs", "b/prod.rs", "c/tests.rs"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(flagged, want);
+    }
+
+    /// A `#[cfg(test)] #[path = "…"] mod tests;` exempts the file the path
+    /// names, resolved from the declaring file's directory — including from
+    /// a non-mod-rs parent and through `..`.
+    #[test]
+    fn does_not_flag_a_cfg_test_module_loaded_through_a_path_attribute() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(src.join("deep")).unwrap();
+        std::fs::create_dir_all(src.join("shared")).unwrap();
+        let read = "pub fn t() { let _ = std::env::var_os(\"X\"); }\n";
+        write_file(&src.join("lib.rs"), "pub mod board_sync;\npub mod deep;\n");
+        write_file(
+            &src.join("board_sync.rs"),
+            "pub fn real() {}\n\n#[cfg(test)]\n#[path = \"board_sync_tests.rs\"]\nmod tests;\n",
+        );
+        write_file(&src.join("board_sync_tests.rs"), read);
+        write_file(
+            &src.join("deep").join("mod.rs"),
+            "#[cfg(test)]\n#[path = \"../shared/fixture.rs\"]\npub(crate) mod fixture;\n",
+        );
+        write_file(&src.join("shared").join("fixture.rs"), read);
+
+        assert_eq!(scan(dir.path()).unwrap(), vec![]);
+    }
+
+    /// The `#[path]` mapping never widens the exemption: the same file loaded
+    /// without `#[cfg(test)]` is guarded, and a cfg(test) `#[path]` naming
+    /// another file leaves the same-named `<dir>/tests.rs` guarded.
+    #[test]
+    fn flags_a_path_attribute_module_that_is_not_cfg_test_or_points_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(src.join("other")).unwrap();
+        let read = "pub fn t() { let _ = std::env::var(\"X\"); }\n";
+        write_file(&src.join("lib.rs"), "pub mod board_sync;\npub mod other;\n");
+        write_file(
+            &src.join("board_sync.rs"),
+            "#[path = \"board_sync_tests.rs\"]\nmod tests;\n",
+        );
+        write_file(&src.join("board_sync_tests.rs"), read);
+        write_file(
+            &src.join("other.rs"),
+            "#[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod tests;\n",
+        );
+        write_file(&src.join("other").join("tests.rs"), read);
+        write_file(&src.join("elsewhere.rs"), "");
+
+        let mut flagged: Vec<_> = scan(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|v| v.file.strip_prefix(&src).unwrap().to_path_buf())
+            .collect();
+        flagged.sort();
+        let want: Vec<PathBuf> = ["board_sync_tests.rs", "other/tests.rs"]
             .iter()
             .map(PathBuf::from)
             .collect();
