@@ -5,6 +5,7 @@
 import type { ConceptAnalogyPolicy } from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import {
+  budgetNoteAfterReload,
   changedElsewhereText,
   count,
   edited,
@@ -202,6 +203,35 @@ describe("a reload under an open edit", () => {
   it("leaves the form alone when the model it edits is gone", () => {
     const typed = form({ judge: "0.9" });
     expect(reconcile(typed, undefined)).toBe(typed);
+  });
+});
+
+describe("the budget note after a reload", () => {
+  const at = (budget: number): ConceptAnalogyPolicy => ({ ...TWO, budget });
+
+  it("names the stored budget when it moved under a typed one", () => {
+    expect(budgetNoteAfterReload("", true, at(25), at(1779))).toBe(
+      "Stored value is now 1,779.",
+    );
+  });
+
+  it("follows the store on every reload, so an earlier value never shows", () => {
+    // Set back to the stored budget, then moved elsewhere: the field was
+    // untyped, so it follows and the old note is gone.
+    const old = "Stored value is now 1,779.";
+    expect(budgetNoteAfterReload(old, false, at(1779), at(2000))).toBe("");
+    // Still typed and moved again: the note names the newest value.
+    expect(budgetNoteAfterReload(old, true, at(1779), at(2000))).toBe(
+      "Stored value is now 2,000.",
+    );
+    // Still typed, nothing new: the note stays as true as it was.
+    expect(budgetNoteAfterReload(old, true, at(1779), at(1779))).toBe(old);
+    // The row cleared elsewhere: there is no stored budget to name.
+    expect(budgetNoteAfterReload(old, true, at(1779), null)).toBe("");
+  });
+
+  it("says nothing when the typed budget's stored value did not move", () => {
+    expect(budgetNoteAfterReload("", true, at(25), at(25))).toBe("");
   });
 });
 

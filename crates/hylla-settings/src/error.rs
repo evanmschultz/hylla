@@ -354,10 +354,11 @@ pub enum SettingsError {
     },
 
     /// The concept-link thresholds row is no longer the one the writer read,
-    /// so writing would replace a change the writer never saw.
+    /// so writing would replace a change the writer never saw. Its words fit a
+    /// set, a clear and a model deleted alike, since all three reach it.
     #[error(
         "concept link thresholds changed since they were read; nothing was written. \
-         Read them again, then save"
+         Read them again, then make the change again"
     )]
     ConceptAnalogyPolicyChanged {
         /// No row is stored now, so a read naming one never matches: one that

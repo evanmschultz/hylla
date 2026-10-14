@@ -462,6 +462,13 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       await expect(staleRow).not.toContainText("Not saved");
       // A delete carries nothing typed, so it promises nothing kept.
       await expect(staleRow).not.toContainText("What you typed is kept");
+      // Hylla's own words, folded under the refusal, never ask for a save
+      // either: what was refused was a delete.
+      await staleRow.getByText("What Hylla said").click();
+      const said = staleRow.locator("details p");
+      await expect(said).toBeVisible();
+      await expect(said).toContainText("nothing was written");
+      await expect(said).not.toContainText(/sav/i);
       const after = await stored(page);
       const gone = [model, third].filter(
         (m) => !(m in (after?.thresholds ?? {})),
@@ -607,12 +614,79 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       await expect(budgetNote).toHaveText("Stored value is now 1,779.");
       await shoot("budget-kept");
       await axe("budget kept");
+
+      // The note is never stale: set back to the stored budget, then moved
+      // elsewhere and reloaded, a newly typed budget names nothing older
+      // than what is stored now.
+      await budget.fill("1779");
+      await writeElsewhere(page, (read) => ({ ...read, budget: 2_000 }));
+      await budgetSave.click();
+      await expect(budgetRefusal.locator("p").first()).toHaveText(
+        "Not saved: these thresholds changed elsewhere. Reload, then save again.",
+      );
+      await budgetRefusal.getByRole("button", { name: "Reload" }).click();
+      await expect(status).toHaveText("Reloaded.");
+      await expect(budget).toHaveValue("2000");
+      await budget.fill("900");
+      await expect(budgetNote).not.toContainText("1,779");
+      await expect(budgetNote).toHaveText(/^(?:|Stored value is now 2,000\.)$/);
       await budget.fill(String(kept));
       await budgetSave.click();
       await expect(status).toHaveText(
         `Pair budget saved: ${kept.toLocaleString("en-US")}.`,
       );
       await expect(budgetNote).toHaveText("");
+      await setModel({ embed: 0.35, judge: 0.9 });
+
+      // A new model under an id the screen still lists but the store no
+      // longer holds: Save is not refused from the stale row. It says the
+      // row changed elsewhere, keeps the typed text, and after a reload the
+      // same Save stores it.
+      await fresh();
+      await panel.getByRole("button", { name: "Add model" }).click();
+      const newId = form.getByLabel("Model id", { exact: true });
+      await newId.fill(model);
+      await embed.fill("0.4");
+      await judge.fill("0.4");
+      await writeElsewhere(page, (read) => {
+        delete read.thresholds[model];
+        return read;
+      });
+      await saveButton.click();
+      await expect(saveRefusal).toContainText(
+        "Not saved: these thresholds changed elsewhere. Reload, then save again. What you typed is kept.",
+      );
+      await expect(form.getByTestId("thresholds-error-model")).toHaveCount(0);
+      await expect(saveButton).toBeFocused();
+      expect((await stored(page))?.thresholds[model]).toBeUndefined();
+      await shoot("new-id-deleted-elsewhere");
+      await axe("new id deleted elsewhere");
+      await saveRefusal.getByRole("button", { name: "Reload" }).click();
+      await expect(status).toHaveText("Reloaded. What you typed is kept.");
+      await expect(row).toHaveCount(0);
+      await expect(newId).toHaveValue(model);
+      await saveButton.click();
+      await expect(form).toHaveCount(0);
+      await expect
+        .poll(async () => (await stored(page))?.thresholds[model])
+        .toEqual({ embed: 0.4, judge: 0.4 });
+      // While the store still holds that id, the same Save is refused by
+      // name beside the id, and nothing is written.
+      await panel.getByRole("button", { name: "Add model" }).click();
+      await newId.fill(model);
+      await embed.fill("0.5");
+      await judge.fill("0.5");
+      await saveButton.click();
+      await expect(form.getByTestId("thresholds-error-model")).toHaveText(
+        `“${model}” already has thresholds. Edit that one instead.`,
+      );
+      await expect(newId).toBeFocused();
+      expect((await stored(page))?.thresholds[model]).toEqual({
+        embed: 0.4,
+        judge: 0.4,
+      });
+      await panel.getByRole("button", { name: "Cancel" }).click();
+      await expect(form).toHaveCount(0);
       await setModel({ embed: 0.35, judge: 0.9 });
 
       // Deleted elsewhere while its edit is open: Save is refused as changed
@@ -658,7 +732,7 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       await expect(form).toHaveCount(0);
       expect(await focusedOnBody()).toBe(false);
 
-      // The only requests refused at the backend are the seven writes built
+      // The only requests refused at the backend are the eight writes built
       // on an older read, each a 409 the panel showed; nothing else logged.
       const conflicts = errors.filter(
         (e) =>
@@ -667,7 +741,7 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       );
       const others = errors.filter((e) => !conflicts.includes(e));
       expect(others, others.join("\n")).toHaveLength(0);
-      expect(conflicts, conflicts.join("\n")).toHaveLength(7);
+      expect(conflicts, conflicts.join("\n")).toHaveLength(8);
     } finally {
       if ((await stored(page)) !== null) {
         await writeElsewhere(page, (read) => {

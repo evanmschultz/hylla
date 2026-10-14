@@ -205,6 +205,18 @@ mod tests {
         assert!(matches!(err, SettingsError::CorruptRow(_)), "{err:?}");
     }
 
+    /// The refusal reaches people whose change was a set, a clear, or a model
+    /// deleted from the row, so its words fit every one of them: they say
+    /// nothing was written and never ask for a save.
+    #[test]
+    fn the_changed_refusal_fits_every_kind_of_change() {
+        for none_stored in [false, true] {
+            let words = SettingsError::ConceptAnalogyPolicyChanged { none_stored }.to_string();
+            assert!(words.contains("nothing was written"), "{words}");
+            assert!(!words.to_lowercase().contains("sav"), "{words}");
+        }
+    }
+
     /// A write naming a row that is not the stored one is refused with nothing
     /// written: a first write that thought a row existed, a write over a row
     /// someone replaced, and a clear of a row someone replaced. The same row

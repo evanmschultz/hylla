@@ -209,6 +209,24 @@ export function reconcile(
   return { draft, opened, notes };
 }
 
+/**
+ * The budget note after a reload that read `fresh` in place of `shown`, the
+ * row on screen. `kept` says the budget field held typed text. Whenever the
+ * note says anything it names the budget stored now, so it is never stale;
+ * an untyped field shows the stored budget itself and needs none.
+ */
+export function budgetNoteAfterReload(
+  note: string,
+  kept: boolean,
+  shown: ConceptAnalogyPolicy | null,
+  fresh: ConceptAnalogyPolicy | null,
+): string {
+  if (!kept || fresh === null) return "";
+  return note !== "" || shown?.budget !== fresh.budget
+    ? storedNowText(count(fresh.budget))
+    : "";
+}
+
 /** The status after a reload. */
 export function reloadedText(typed: boolean): string {
   return `Reloaded.${typed ? KEPT : ""}`;
@@ -432,7 +450,8 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
     if (busy) return;
     // Read before the row on screen changes, which moves what counts as typed.
     const typed = formTyped() || budgetTyped();
-    const budgetWas = budgetTyped() ? policy : null;
+    const shown = policy;
+    const budgetKept = budgetTyped();
     const model = editing;
     setBusy(true);
     try {
@@ -452,9 +471,9 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
           open ? reconcile(open, fresh?.thresholds[model]) : open,
         );
       }
-      if (budgetWas && fresh && budgetWas.budget !== fresh.budget) {
-        setBudgetNote(storedNowText(count(fresh.budget)));
-      }
+      setBudgetNote((note) =>
+        budgetNoteAfterReload(note, budgetKept, shown, fresh),
+      );
       setReloadError(null);
       const kept = (r: Refusal | null | undefined) => r && !r.stale;
       setRowErrors((errors) =>
@@ -466,6 +485,36 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       );
       setStatus(reloadedText(typed));
       setFocusId(IDS.status);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
+   * Why a save under `model`, an id the row on screen already holds, is not
+   * made. The screen may be stale, so the store decides: an id still stored
+   * is refused by name, and one deleted meanwhile is a change made elsewhere,
+   * which a reload clears so the same save can go through.
+   */
+  async function stillTaken(model: string, typed: boolean): Promise<Refused> {
+    setBusy(true);
+    try {
+      const now = await client.conceptAnalogyPolicyGet();
+      return now && model in now.thresholds
+        ? {
+            refused: {
+              text: `“${model}” already has thresholds. Edit that one instead.`,
+            },
+            field: "model",
+          }
+        : { refused: { text: changedElsewhereText(typed), stale: true } };
+    } catch (e) {
+      return {
+        refused: {
+          text: "Not saved: Hylla could not read the thresholds. Try again.",
+          detail: detail(e),
+        },
+      };
     } finally {
       setBusy(false);
     }
@@ -521,34 +570,30 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
     }
     const model = id;
     const was = editing;
-    const result = await write((current) => {
-      if (was !== undefined && !(current && was in current.thresholds)) {
-        return {
-          refused: {
-            text: `“${was}” was deleted, so this edit was not saved.`,
-          },
-        };
-      }
-      if (was !== model && current && model in current.thresholds) {
-        return {
-          refused: {
-            text: `“${model}” already has thresholds. Edit that one instead.`,
-          },
-          field: "model",
-        };
-      }
-      if (current) return withModel(current, model, { embed, judge }, was);
-      if (typeof pairs !== "number") {
-        return {
-          refused: { text: `${LABELS.budget} is required.` },
-          field: "budget",
-        };
-      }
-      return withModel({ thresholds: {}, budget: pairs }, model, {
-        embed,
-        judge,
-      });
-    }, formTyped());
+    const taken =
+      was !== model && policy !== null && model in policy.thresholds;
+    const result = taken
+      ? await stillTaken(model, formTyped())
+      : await write((current) => {
+          if (was !== undefined && !(current && was in current.thresholds)) {
+            return {
+              refused: {
+                text: `“${was}” was deleted, so this edit was not saved.`,
+              },
+            };
+          }
+          if (current) return withModel(current, model, { embed, judge }, was);
+          if (typeof pairs !== "number") {
+            return {
+              refused: { text: `${LABELS.budget} is required.` },
+              field: "budget",
+            };
+          }
+          return withModel({ thresholds: {}, budget: pairs }, model, {
+            embed,
+            judge,
+          });
+        }, formTyped());
     if ("refused" in result) {
       const at = result.field ?? "save";
       setFormErrors({ [at]: result.refused });
