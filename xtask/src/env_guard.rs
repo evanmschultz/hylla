@@ -576,12 +576,12 @@ fn module_decls(file: &Path) -> Result<Vec<ModDecl>> {
             text,
         });
     }
-    // `include!(…)` and a macro-built `mod $x;` load files the guard cannot
-    // name, so each is an ungated load of any file.
+    // `include!` (any delimiter) and a macro-built `mod $x;` load files the
+    // guard cannot name, so each is an ungated load of any file.
     for (i, (line, tok)) in toks.iter().enumerate() {
         let next = |k: usize| toks.get(i + k).map(|t| t.1.as_str());
-        let any_file = (tok == "include" && next(1) == Some("!") && next(2) == Some("("))
-            || (tok == "mod" && next(1) == Some("$"));
+        let any_file =
+            (tok == "include" && next(1) == Some("!")) || (tok == "mod" && next(1) == Some("$"));
         if any_file {
             let text = lines[line - 1].trim().to_owned();
             out.push(ModDecl {
@@ -1488,6 +1488,14 @@ mod tests {
                 "lib.rs:2",
             ),
             (
+                "pub mod a;\ninclude!{concat!(\"bar\", \".rs\")}\n",
+                "lib.rs:2",
+            ),
+            (
+                "pub mod a;\ninclude![concat!(\"bar\", \".rs\")];\n",
+                "lib.rs:2",
+            ),
+            (
                 "pub mod a;\nmacro_rules! m { ($n:ident) => { mod $n; } }\nm!(bar);\n",
                 "lib.rs:2",
             ),
@@ -1543,6 +1551,20 @@ mod tests {
                 (
                     "lib.rs",
                     "pub mod a;\ninclude!(concat!(\"bar\", \".rs\"));\n",
+                ),
+                GATED_PATH_TO_BAR,
+            ],
+            &[
+                (
+                    "lib.rs",
+                    "pub mod a;\ninclude!{concat!(\"bar\", \".rs\")}\n",
+                ),
+                GATED_PATH_TO_BAR,
+            ],
+            &[
+                (
+                    "lib.rs",
+                    "pub mod a;\ninclude![concat!(\"bar\", \".rs\")];\n",
                 ),
                 GATED_PATH_TO_BAR,
             ],
