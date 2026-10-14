@@ -81,14 +81,7 @@ impl Reaped {
             let _ = child.kill();
             let _ = child.wait();
         } else if let Some(pid) = self.pid {
-            signal("-TERM", pid);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while self.alive() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            if self.alive() {
-                signal("-KILL", pid);
-            }
+            end_pid(pid);
             // A second stop, from the drop, must not signal a pid the system
             // may since have given to another process.
             self.pid = None;
@@ -228,9 +221,10 @@ impl Drop for Reaped {
             for pid in pids_running(&wrapper.join("Contents/MacOS/hylla-app")) {
                 signal("-TERM", pid);
             }
-            // The wrapper stays: the Dock drops a quit app's tile by resolving
-            // its bundle, and with the bundle gone it now and then keeps the
-            // tile for good. The next launch of this id replaces it ([`wrap`]).
+            // The wrapper stays, so the next launch of this id replaces it
+            // ([`wrap`]) at the same path. Measured: with the id stable per
+            // test the Dock reuses the tile it keeps for that id, so the tile
+            // count stays flat across runs.
             forget_bundle_state(&self.home, id);
         }
         if let Some(home) = &self.made_home {
@@ -493,18 +487,19 @@ fn own_home(bin: &Path, tag: &str, env: &[(&str, String)]) -> OwnHome {
 /// binary, kept until the drop ([`Reaped::output`]).
 #[cfg(target_os = "macos")]
 pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped {
-    let launched = Instant::now();
     // One bundle id per launch site ([`launch_id`]): nextest runs tests in
     // parallel, and the pid is found by the id LaunchServices tracks the app
     // under.
-    let id = launch_id(&beside(bin));
-    // An app already running under this id would make the pid a guess, and its
-    // wrapper must not be replaced under it.
-    let running = app_pids(&id);
-    assert!(
-        running.is_empty(),
-        "{id} already runs as {running:?}; refusing"
-    );
+    launch_as(bin, env, log, &launch_id(&beside(bin)))
+}
+
+/// [`launch`] under the bundle id `id`, which must be one [`launch`] mints.
+#[cfg(target_os = "macos")]
+pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &str) -> Reaped {
+    let launched = Instant::now();
+    assert!(is_launch_id(id), "{id:?} is not a launch's own bundle id");
+    let id = id.to_owned();
+    end_leftover(bin, &id);
     let wrapper = wrap(bin, &id);
     let own = own_home(bin, &id, env);
     let (out, made_log) = match log {
@@ -566,6 +561,73 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
             many => panic!("one launch started {} apps as {id}: {many:?}", many.len()),
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Ends an app already running as `id` before a launch of it. The id names the
+/// test, its binary and this build dir ([`launch_id`]), so such an app is a
+/// leftover of a run of this same test that was killed before its drop ran
+/// (nextest's slow-timeout terminate); refusing for it would fail every later
+/// run. Said loudly, since it should be rare. An app under `id` running any
+/// other executable than this build dir's wrapper is refused, never ended:
+/// the pid would be a guess, and its wrapper must not be replaced under it.
+#[cfg(target_os = "macos")]
+fn end_leftover(bin: &Path, id: &str) {
+    let running = app_pids(id);
+    if running.is_empty() {
+        return;
+    }
+    let exe = beside(bin)
+        .join(format!("{id}.app"))
+        .join("Contents/MacOS/hylla-app");
+    let ours = pids_running(&exe);
+    let foreign: Vec<u32> = running
+        .iter()
+        .copied()
+        .filter(|pid| !ours.contains(pid))
+        .collect();
+    assert!(
+        foreign.is_empty(),
+        "{id} already runs as {foreign:?}, not from {}; refusing",
+        exe.display()
+    );
+    eprintln!(
+        "LEFTOVER: {id} already runs as {running:?} from {}, left by a killed run of this \
+         test; ending it before this launch",
+        exe.display()
+    );
+    for pid in &running {
+        end_pid(*pid);
+    }
+    // Its terminal-session daemon runs the same wrapper, which is about to be
+    // replaced; the app's own pids are already gone.
+    for pid in pids_running(&exe) {
+        signal("-TERM", pid);
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = app_pids(id);
+        if left.is_empty() {
+            eprintln!("LEFTOVER: {running:?} ended; launching {id}");
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{id} still runs as {left:?} 30s after its leftover was ended"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// TERM, then KILL after 10s, and wait for `pid` to go.
+fn end_pid(pid: u32) {
+    signal("-TERM", pid);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while signal("-0", pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if signal("-0", pid) {
+        signal("-KILL", pid);
     }
 }
 
@@ -712,10 +774,31 @@ pub fn app_pids(id: &str) -> Vec<u32> {
             .output()
             .expect("run lsappinfo info");
         let info = String::from_utf8_lossy(&info.stdout).into_owned();
-        let pid = pid_from_info(&info);
-        pids.push(pid.unwrap_or_else(|| panic!("lsappinfo gave no pid for {asn}: {info}")));
+        if let Some(pid) = listed_pid(&info).unwrap_or_else(|e| panic!("{asn}: {e}")) {
+            pids.push(pid);
+        }
     }
     pids
+}
+
+/// The pid in one ASN's `lsappinfo info -only pid` output; `None` while the
+/// app listed under it is not running: `lsappinfo find` lists an app before it
+/// has a pid and for a moment after it quit, and its pid then reads
+/// `[ NULL ]`, or the output is empty. The caller's polling decides what that
+/// means.
+///
+/// # Errors
+/// The output carries no pid field at all, or one that is neither a number nor
+/// `[ NULL ]`: a layout this reader does not know.
+pub fn listed_pid(info: &str) -> Result<Option<u32>, String> {
+    if let Some(pid) = pid_from_info(info) {
+        return Ok(Some(pid));
+    }
+    let null = pid_field(info).is_some_and(|value| value.starts_with("[ NULL ]"));
+    if null || info.trim().is_empty() {
+        return Ok(None);
+    }
+    Err(format!("lsappinfo gave no pid: {info:?}"))
 }
 
 /// The ASNs (`ASN:0x0-0x1a2b3c:`) of the apps LaunchServices runs as `id`.
@@ -1148,12 +1231,16 @@ pub fn front_requests_since(pid: u32, since: Duration) -> Result<FrontRequests, 
 /// `"pid"=N` and as `pid = N` inside a record of NULL fields. Read only where a
 /// line starts with the key: the full record also carries `token=[… pid=…]`.
 pub fn pid_from_info(info: &str) -> Option<u32> {
+    pid_field(info)?.split_whitespace().next()?.parse().ok()
+}
+
+/// What follows `pid =` (or `"pid"=`) on the first line that starts with that key.
+fn pid_field(info: &str) -> Option<&str> {
     info.lines().find_map(|line| {
         let line = line.trim_start();
         let rest = line
             .strip_prefix("\"pid\"")
             .or_else(|| line.strip_prefix("pid"))?;
-        let value = rest.trim_start().strip_prefix('=')?;
-        value.split_whitespace().next()?.parse().ok()
+        Some(rest.trim_start().strip_prefix('=')?.trim_start())
     })
 }
