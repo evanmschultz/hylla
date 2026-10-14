@@ -168,9 +168,12 @@ async fn workflow_run_projects_one_run_node_and_its_cards_into_work_db() {
     let dirs = resolve_data_dirs(&cascade, None).expect("data dirs resolve");
     declare(tmp.path(), &dirs).await;
 
-    let audit = AuditDb::open(&dirs.audit_db().path)
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        &dirs.audit_db().path,
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let minted = mint_and_record_root(&audit, WF_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
         .await
         .expect("mint the grant");

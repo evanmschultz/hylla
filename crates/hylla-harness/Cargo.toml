@@ -59,3 +59,5 @@ toml = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 insta = { workspace = true }
+# The shipped `storage.write.*` policy a live test opens audit.db under, as every host does.
+hylla-test-support = { path = "../hylla-test-support" }

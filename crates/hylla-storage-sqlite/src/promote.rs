@@ -157,7 +157,7 @@ impl SqliteStorage {
                 )?;
                 if next_band <= head_band {
                     return Err(SqliteError::SnapshotVersionConflict {
-                        artifact: req.artifact,
+                        artifact: req.artifact.clone(),
                         snapshot: committed_snapshot.value(),
                     });
                 }
@@ -209,7 +209,7 @@ impl SqliteStorage {
                     if let Some(row) = existing.next()? {
                         let existing_snapshot: i64 = row.get(0)?;
                         return Err(SqliteError::DuplicateGitHash {
-                            artifact: req.artifact,
+                            artifact: req.artifact.clone(),
                             git_hash: hash.to_string(),
                             existing_snapshot,
                         });
@@ -246,7 +246,7 @@ impl SqliteStorage {
                 )?;
                 if recorded == 0 {
                     return Err(SqliteError::SnapshotVersionConflict {
-                        artifact: req.artifact,
+                        artifact: req.artifact.clone(),
                         snapshot: committed_snapshot.value(),
                     });
                 }

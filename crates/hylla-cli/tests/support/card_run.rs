@@ -271,9 +271,12 @@ impl Fixture {
     }
 
     pub async fn audit(&self) -> AuditDb {
-        AuditDb::open(&self.dirs.audit_db().path)
-            .await
-            .expect("open audit.db")
+        AuditDb::open(
+            &self.dirs.audit_db().path,
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("open audit.db")
     }
 
     pub async fn work(&self) -> WorkGraph {

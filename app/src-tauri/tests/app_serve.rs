@@ -326,9 +326,12 @@ fn an_agent_the_app_spawns_reaches_hylla_tools_through_the_app_binary_alone() {
 
         let cascade = s.cascade();
         let dirs = resolve_data_dirs(&cascade, None).expect("resolve the sandbox root");
-        let audit = AuditDb::open(s.at("audit.db").as_str())
-            .await
-            .expect("open audit.db");
+        let audit = AuditDb::open(
+            s.at("audit.db").as_str(),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("open audit.db");
         let starter = WorkflowStarter::new(
             settings.clone(),
             audit.clone(),
@@ -447,9 +450,12 @@ fn a_host_route_not_starting_with_serve_is_refused_before_anything_starts() {
         s.declare(&settings).await;
         let cascade = s.cascade();
         let dirs = resolve_data_dirs(&cascade, None).expect("resolve the sandbox root");
-        let audit = AuditDb::open(s.at("audit.db").as_str())
-            .await
-            .expect("open audit.db");
+        let audit = AuditDb::open(
+            s.at("audit.db").as_str(),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("open audit.db");
         let starter = WorkflowStarter::new(
             settings.clone(),
             audit.clone(),

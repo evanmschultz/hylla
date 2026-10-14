@@ -128,6 +128,7 @@ pub use harness::{
     ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, PROFILE_SEED_SET,
     SEED_HARNESS_PROFILES, shipped_harness_profiles,
 };
+pub use hylla_sqlite::LockPolicy;
 pub use lagom_assets::{
     AssetListing, AssetOrigin, CorruptAsset, DENY_SET_PREFIX, DenySetDocument, DenySetEntry,
     FLOOR_ENV_SWITCH_ON, FLOOR_ENV_SWITCHES, LAGOM_POLICY_PREFIX, LagomAsset, LagomPolicyEntry,
@@ -168,7 +169,7 @@ pub use prompt_seed::{
 };
 pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
 pub use repair::{BrokenRow, import_toml_command, sh_quote};
-pub use retry::OpenLockBudget;
+pub use retry::{OpenLockBudget, declared_lock_policy};
 pub use routes::{AgentRouteRow, HYLLA_PLACEHOLDER, shipped_agent_routes};
 pub use seed::{ShippedDifference, ShippedSeedReport, kept_edit_warning, shipped_row_id};
 pub use session::SessionBind;

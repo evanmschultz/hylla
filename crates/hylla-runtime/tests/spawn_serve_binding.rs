@@ -221,9 +221,12 @@ async fn the_agent_server_gets_the_run_root_profile_and_effort() {
     .expect("resolve the run's serve binding");
     assert_eq!(serve.data_dir(), scratch_root);
 
-    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        format!("{base}/audit.db").as_str(),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
         .await
         .expect("mint the root capability");

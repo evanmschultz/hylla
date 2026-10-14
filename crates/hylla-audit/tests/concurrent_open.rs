@@ -20,7 +20,11 @@ async fn concurrent_opens_of_one_fresh_file_all_succeed_at_the_current_schema() 
     let openers: Vec<_> = (0..OPENERS)
         .map(|_| {
             let path = path.clone();
-            tokio::spawn(async move { AuditDb::open(&path).await.map(|_| ()) })
+            tokio::spawn(async move {
+                AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+                    .await
+                    .map(|_| ())
+            })
         })
         .collect();
     let mut failures = Vec::new();

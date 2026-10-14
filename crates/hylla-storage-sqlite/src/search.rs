@@ -284,7 +284,7 @@ impl SqliteStorage {
         self.conn
             .with_conn(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
-                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut items = Vec::new();
                 while let Some(row) = rows.next()? {
                     items.push(row_to_hit(row)?);

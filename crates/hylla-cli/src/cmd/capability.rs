@@ -12,7 +12,6 @@
 use anyhow::Context;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
-use hylla_audit::AuditDb;
 use hylla_runtime::admission::mint_and_record_root;
 
 use crate::cmd::common;
@@ -60,16 +59,18 @@ pub struct MintArgs {
 /// Data-dir resolution, audit-db open, a system clock before the Unix epoch, or an
 /// already-admitted workflow id. No context on any arm carries the token.
 pub async fn run(env: &common::HostEnv, args: MintArgs) -> anyhow::Result<String> {
-    let path = common::resolve_dirs(env).await?.audit_db().path;
+    let cascade = common::build_cascade_with_settings(env).await?;
+    let path = hylla_config::resolve_data_dirs(&cascade, None)
+        .context("resolve hylla data directories")?
+        .audit_db()
+        .path;
     if let Some(parent) = path.parent()
         && !parent.as_str().is_empty()
     {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create parent directory for audit db {path}"))?;
     }
-    let audit = AuditDb::open(&path)
-        .await
-        .with_context(|| format!("open audit db at {path}"))?;
+    let audit = common::open_audit_at(&cascade, &path).await?;
     let created_ms = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -261,9 +262,12 @@ mod tests {
         .await
         .expect("mint");
 
-        let audit = AuditDb::open(dir.path().join("state").join("audit.db").to_str().unwrap())
-            .await
-            .expect("reopen the audit db the mint wrote");
+        let audit = hylla_audit::AuditDb::open(
+            dir.path().join("state").join("audit.db").to_str().unwrap(),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("reopen the audit db the mint wrote");
         match audit
             .admission_by_capability_hash(&capability_hash(token.as_bytes()))
             .await
@@ -380,9 +384,12 @@ mod tests {
         let second = run(&config, args(Some("wf-rerun-2"), 1_000_000))
             .await
             .expect("a second run under its own id");
-        let audit = AuditDb::open(dir.path().join("state").join("audit.db").to_str().unwrap())
-            .await
-            .expect("reopen");
+        let audit = hylla_audit::AuditDb::open(
+            dir.path().join("state").join("audit.db").to_str().unwrap(),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("reopen");
         match audit
             .admission_by_capability_hash(&capability_hash(second.as_bytes()))
             .await

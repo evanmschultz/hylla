@@ -203,9 +203,12 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
     let tmp = tempfile::tempdir().expect("tempdir");
     let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
     let settings = declared_settings(&base).await;
-    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        format!("{base}/audit.db").as_str(),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
 
     let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
@@ -353,9 +356,12 @@ async fn padded_run_id_is_refused_before_the_run_is_admitted() {
     const PADDED: &str = " work-projection-run ";
     let tmp = tempfile::tempdir().expect("tempdir");
     let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
-    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        format!("{base}/audit.db").as_str(),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
 
     let Err(err) =
         mint_and_record_root(&audit, PADDED, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1).await
@@ -390,9 +396,12 @@ async fn padded_step_id_is_refused_before_the_run_writes_a_card() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
     let settings = declared_settings(&base).await;
-    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        format!("{base}/audit.db").as_str(),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
 
     let definition = definition_over(&[PADDED]);

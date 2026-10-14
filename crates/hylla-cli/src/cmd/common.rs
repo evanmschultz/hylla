@@ -119,15 +119,9 @@ pub(crate) fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()>
 pub fn resolve_write_contention(
     cascade: &Cascade,
 ) -> anyhow::Result<hylla_storage_sqlite::WriteContention> {
-    let declared = resolve_storage_write_contention(cascade)
+    let policy = hylla_settings::declared_lock_policy(cascade)
         .context("resolve the storage.write contention declaration")?;
-    hylla_storage_sqlite::WriteContention::from_millis(
-        declared.busy_timeout_ms.value,
-        declared.max_attempts.value,
-        declared.base_backoff_ms.value,
-        declared.max_backoff_ms.value,
-    )
-    .context("build the declared storage.write contention policy")
+    Ok(hylla_storage_sqlite::WriteContention::from(policy))
 }
 
 /// The ANN index `cascade`'s `search.vector` declaration calls for: none for
@@ -169,6 +163,26 @@ pub async fn open_settings_at(cascade: &Cascade, path: &Utf8Path) -> anyhow::Res
     SettingsDb::open_with_lock_budget(path, budget)
         .await
         .with_context(|| format!("open settings db at {path}"))
+}
+
+/// Opens the `audit.db` at `path` under the `storage.write.*` policy `cascade`
+/// declares: agents starting together, the desktop app and `hylla serve` open
+/// and write the same file, and meeting a rival's lock is contention to wait
+/// out, not a fault.
+///
+/// # Errors
+/// The typed `hylla-config` refusal naming the key, or the open's failure —
+/// [`hylla_audit::AuditError::LockContended`] when the lock outlasts the
+/// declared policy.
+pub async fn open_audit_at(
+    cascade: &Cascade,
+    path: &Utf8Path,
+) -> anyhow::Result<hylla_audit::AuditDb> {
+    let policy = hylla_settings::declared_lock_policy(cascade)
+        .context("resolve the storage.write contention declaration")?;
+    hylla_audit::AuditDb::open(path, policy)
+        .await
+        .with_context(|| format!("open audit db at {path}"))
 }
 
 /// Every declaration the CLI resolves: shipped definitions < `settings.db`

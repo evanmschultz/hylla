@@ -106,9 +106,12 @@ async fn workflow_run_names_a_kept_route_edit_and_a_kept_composite_edit() {
         .await
         .expect("edit judge");
     drop(db);
-    let audit = AuditDb::open(data.join("audit.db").to_str().expect("utf8 tempdir"))
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        data.join("audit.db").to_str().expect("utf8 tempdir"),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let minted = mint_and_record_root(&audit, WF_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
         .await
         .expect("mint the grant the run is admitted under");

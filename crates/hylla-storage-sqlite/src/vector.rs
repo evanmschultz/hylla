@@ -5028,17 +5028,32 @@ mod tests {
         assert!(!rejected_flag(&storage, &scope, &node.core.id).await);
     }
 
-    /// Two independently opened handles (distinct database connections) may
-    /// race terminal outcomes. SQLite either serializes both or fails one loud
-    /// on lock contention; every committed terminal state remains XOR coherent.
-    /// This does not exercise or close AF17's unsupported cloned-single-
-    /// connection concurrent-multiwriter shape.
+    /// Two handles on one file, each opened as every host opens the corpus:
+    /// with a declared contention policy.
+    async fn racing_pair(path: &std::path::Path, declared: bool) -> (SqliteStorage, SqliteStorage) {
+        let open = |path: std::path::PathBuf| async move {
+            if declared {
+                SqliteStorage::open_local_waiting(path).await
+            } else {
+                SqliteStorage::open_local(path).await.expect("open")
+            }
+        };
+        (
+            open(path.to_path_buf()).await,
+            open(path.to_path_buf()).await,
+        )
+    }
+
+    /// Two independently opened handles (distinct database connections) race
+    /// terminal outcomes. Under the declared contention policy SQLite
+    /// serializes them, so BOTH commit, in either order, and the durable state
+    /// is XOR coherent. This does not exercise or close AF17's unsupported
+    /// cloned-single-connection concurrent-multiwriter shape.
     #[tokio::test]
     async fn two_handle_vector_reject_race_never_leaves_vector_and_reject() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("embed-outcome-race.db");
-        let a = SqliteStorage::open_local(&path).await.expect("open a");
-        let b = SqliteStorage::open_local(&path).await.expect("open b");
+        let (a, b) = racing_pair(&path, true).await;
         for storage in [&a, &b] {
             storage
                 .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
@@ -5056,8 +5071,9 @@ mod tests {
             b.apply_embedding_outcomes(&scope, vec![rejected_write(&node)])
         );
         assert!(
-            vector_result.is_ok() || reject_result.is_ok(),
-            "at least one complete outcome must commit"
+            vector_result.is_ok() && reject_result.is_ok(),
+            "both outcomes must commit under the declared policy: vector {vector_result:?}, \
+             reject {reject_result:?}"
         );
         let rejected = rejected_flag(&a, &scope, &node.core.id).await;
         let has_vector = !scoped_hits(&a, &scope).await.is_empty();
@@ -5065,6 +5081,54 @@ mod tests {
             rejected, has_vector,
             "durable state is exactly vector XOR rejected"
         );
+    }
+
+    /// The same race with NO declared policy: neither handle waits, so either
+    /// may be refused, both included, but every refusal is the typed
+    /// undeclared-contention error naming the file, never a raw driver error,
+    /// and the durable state stays XOR coherent.
+    #[tokio::test]
+    async fn an_undeclared_two_handle_race_refuses_only_with_typed_contention() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("embed-outcome-race.db");
+        let (a, b) = racing_pair(&path, false).await;
+        for storage in [&a, &b] {
+            storage
+                .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
+                .expect("configure");
+        }
+        a.ensure_schema().await.expect("schema a");
+        b.ensure_schema().await.expect("schema b");
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-batch-race", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let node = eligible_node(&artifact, "target", s1());
+        apply_nodes(&a, scope.clone(), vec![node.clone()]).await;
+
+        let (vector_result, reject_result) = tokio::join!(
+            a.apply_embedding_outcomes(&scope, vec![embedded_write(&node, 0)]),
+            b.apply_embedding_outcomes(&scope, vec![rejected_write(&node)])
+        );
+        for result in [&vector_result, &reject_result] {
+            if let Err(err) = result {
+                assert!(
+                    matches!(
+                        err,
+                        SqliteError::WriteContentionUndeclared { database, .. }
+                            if database.ends_with("embed-outcome-race.db")
+                    ),
+                    "a refusal must be the typed undeclared contention: {err:?}"
+                );
+            }
+        }
+        let rejected = rejected_flag(&a, &scope, &node.core.id).await;
+        let has_vector = !scoped_hits(&a, &scope).await.is_empty();
+        match (vector_result.is_ok(), reject_result.is_ok()) {
+            (false, false) => assert!(!rejected && !has_vector, "nothing landed"),
+            _ => assert_ne!(
+                rejected, has_vector,
+                "durable state is exactly vector XOR rejected"
+            ),
+        }
     }
 
     /// Committed structural eviction closes vector history at the exact node
@@ -5326,7 +5390,7 @@ mod tests {
     ) -> T {
         storage
             .conn
-            .with_conn(move |conn| {
+            .with_conn_once(move |conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let out = body(&tx);
                 match staged {
