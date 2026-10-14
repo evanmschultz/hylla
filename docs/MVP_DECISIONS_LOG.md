@@ -19375,3 +19375,39 @@ answered "Your recs" (1a, 2a).
 Broken if: a broken session list stops the board loading; the name picker silently shows nothing
 when the list is broken; a `claude mcp list` health check or a teammate is refused for its
 parent's name; two real agent sessions run under one name.
+
+## DL-633 · NOTIFICATION IS WHAT YOU WATCH: CARDS, COLUMNS AND THE BOARD ARE WATCHED BY CHOICE; "NEEDS YOU" IS A DEFAULT, NOT A RULE (dev-ruled 2026-10-14, card b5652118; research card fd6666c5; amends DL-546 item 5 and DL-574 item 4)
+
+Asked ten calls after a research and debate pass found no way to watch a card or column, a
+"needs you" switch only tests could set, and a desktop that alerts on quiet comments and agents'
+move lines.
+
+1. **You are told only about what you watch, plus anything addressed to you.** The shipped
+   default is one watch on the "Waiting on you" column. It is a default the person can change at
+   any time, like column names and behaviour. A mention or a "to" always arrives. The setup
+   tutorial walks a person through keeping or changing the defaults.
+2. **Kinds of change are a starting set the person can widen or narrow** (created, entered, left,
+   commented, question, answered, edited, archived), declared, never compiled.
+3. **Watch by hand, and auto-watch as an option.** Each card and column has a Watch toggle, usable
+   while working or after. "Watch what I create or comment on" is an option, off by default,
+   built in the same lane.
+4. **Agents may watch**: only their own watches, never Drafts or private columns; their watches
+   end with their session.
+5. **Each watch picks whose changes reach it**: anyone, people or agents. Default: anyone.
+6. **A watcher's watch always wins.** A comment an agent marks quiet still reaches a person who
+   watches that card or column. No agent can silence a person.
+7. **A "needs you" column asks a person set per column** (the developer, for now), and the switch
+   is settable from the app and MCP (DL-631).
+8. **Each device picks its own kinds**, and each can be snoozed for a set time or on a repeating
+   schedule.
+9. **An agent changes only its own watches without a prompt. Nothing changes a person's settings
+   or watches without a prompt that person approves.**
+10. **Pushes are grouped**: at most one per card per declared time window, with a count.
+
+One decider computes every recipient when an entry is written, and the phone, the desktop and agent
+sessions all read its result.
+
+Broken if: a person is told about something they neither watch nor are addressed by; the
+"Waiting on you" watch cannot be removed or changed; a quiet comment skips a person watching its
+card; an agent changes a person's watch or setting without their yes; the desktop and phone
+disagree on whether an entry notifies.
