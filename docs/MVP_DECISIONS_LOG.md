@@ -19360,3 +19360,18 @@ Broken if: a setting exists that the app cannot show and change; a setting MCP c
 MCP setting change takes effect before the user approves it; an agent lagom did not grant the
 settings tools can change a setting; `hylla_link_corpus` accepts model or threshold text from its
 caller.
+
+## DL-632 · A BROKEN SESSION LIST REFUSES ONLY THE NAME PICKER; ONE LIVE SESSION PER NAME BINDS AGENT SESSIONS, NOT THEIR HELPERS (dev-ruled 2026-10-14, card 77c60694; amends what landed in `5bcbd02c5`)
+
+Asked two calls on the board-names lane, after it had landed with both as option b, the developer
+answered "Your recs" (1a, 2a).
+
+1. **A missing or broken saved list of board sessions refuses only the @name picker, loudly.** The
+   board read still loads. A whole-board refusal for this is wrong.
+2. **"One live session per name" refuses a second real agent session under a name.** A
+   `claude mcp list` health check and an agent-team teammate, which share their parent's name, are
+   not refused.
+
+Broken if: a broken session list stops the board loading; the name picker silently shows nothing
+when the list is broken; a `claude mcp list` health check or a teammate is refused for its
+parent's name; two real agent sessions run under one name.
