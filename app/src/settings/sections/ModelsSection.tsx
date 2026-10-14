@@ -78,6 +78,7 @@ import {
 } from "@/modules/settings/store";
 import { getBindingTokens, SHORTCUTS } from "@/modules/shortcuts/shortcuts";
 import { AlgoModelsPanel } from "@/settings/sections/AlgoModelsPanel";
+import { ConceptThresholdsPanel } from "@/settings/sections/ConceptThresholdsPanel";
 import { EmbeddingRoutePanel } from "@/settings/sections/EmbeddingRoutePanel";
 import {
   Add01Icon,
@@ -167,6 +168,7 @@ function HyllaModelsSection() {
       />
       <EmbeddingRoutePanel />
       <AlgoModelsPanel />
+      <ConceptThresholdsPanel />
     </div>
   );
 }
@@ -499,6 +501,8 @@ function ChatModelsSection() {
       <EmbeddingRoutePanel />
 
       <AlgoModelsPanel />
+
+      <ConceptThresholdsPanel />
     </div>
   );
 }

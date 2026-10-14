@@ -10,6 +10,7 @@ export const SETTINGS_ROUTES: Record<string, string> = {
   hylla_harness_list: "GET /harness",
   hylla_prompt_list: "GET /prompt",
   hylla_model_settings_list: "GET /model_settings",
+  hylla_concept_analogy_policy_get: "GET /concept_analogy_policy",
   hylla_provider_settings_list: "GET /provider_settings",
 };
 

@@ -275,9 +275,12 @@ async fn declared_databases(base: &str, settings_path: &str) -> (SettingsDb, Aud
         .routes_set(&declared_route())
         .await
         .expect("persist the declared route row");
-    let audit = AuditDb::open(audit_path(base).as_str())
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        audit_path(base).as_str(),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     (settings, audit)
 }
 
@@ -287,13 +290,16 @@ async fn declared_databases(base: &str, settings_path: &str) -> (SettingsDb, Aud
 /// fabricated-id miss shows only that the READER honours its argument; asking the workflow what it
 /// owns is what can show the WRITER never ran.
 async fn promoted_runs_for_workflow(base: &str, workflow_id: &str) -> Vec<RunMeta> {
-    AuditDb::open(audit_path(base).as_str())
-        .await
-        .expect("reopen audit.db")
-        .runs_by_workflow(workflow_id, None)
-        .await
-        .expect("list the workflow's promoted runs")
-        .items
+    AuditDb::open(
+        audit_path(base).as_str(),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("reopen audit.db")
+    .runs_by_workflow(workflow_id, None)
+    .await
+    .expect("list the workflow's promoted runs")
+    .items
 }
 
 /// Run ids only — assertion context, never the subject.
@@ -409,9 +415,12 @@ fn promoted_audit_run_id(rows: &[EventRow]) -> String {
 async fn assert_the_declared_agent_was_promoted(rows: &[EventRow], run_id: &str, base: &str) {
     let audit_run_id = promoted_audit_run_id(rows);
 
-    let db = AuditDb::open(audit_path(base).as_str())
-        .await
-        .expect("reopen audit.db");
+    let db = AuditDb::open(
+        audit_path(base).as_str(),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("reopen audit.db");
     let meta = db
         .run(&audit_run_id)
         .await
@@ -796,9 +805,12 @@ async fn a_foreign_scope_yields_no_proof_and_therefore_no_run() {
         .await
         .expect("open settings.db");
     drop(settings);
-    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        format!("{base}/audit.db").as_str(),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
 
     let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
         .await

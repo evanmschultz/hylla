@@ -8288,7 +8288,7 @@ while True:
     /// server's own "Finished loading packages.": what gopls does when it has
     /// anything else to say after its load.
     const SAYS_MORE_AFTER_LOAD: &str = r#"
-import json, subprocess, sys, threading
+import json, os, subprocess, sys, threading
 
 server = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
@@ -8310,7 +8310,9 @@ while True:
     while True:
         line = server.stdout.readline()
         if not line:
-            sys.exit(server.wait())
+            # A normal exit finalises stdin while pump_in still reads it,
+            # which Python 3.14 aborts on; nothing is left to flush here.
+            os._exit(server.wait())
         if line in (b"\r\n", b"\n"):
             break
         if line.lower().startswith(b"content-length:"):

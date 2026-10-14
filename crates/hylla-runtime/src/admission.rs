@@ -373,9 +373,12 @@ mod tests {
     async fn on_disk() -> (TempDir, AuditDb) {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("audit.db");
-        let db = AuditDb::open(path.to_str().expect("utf8 tempdir path"))
-            .await
-            .expect("open on-disk audit db");
+        let db = AuditDb::open(
+            path.to_str().expect("utf8 tempdir path"),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("open on-disk audit db");
         (dir, db)
     }
 
@@ -385,6 +388,7 @@ mod tests {
                 .join("audit.db")
                 .to_str()
                 .expect("utf8 tempdir path"),
+            hylla_test_support::shipped_lock_policy(),
         )
         .await
         .expect("reopen the audit db")
@@ -1671,9 +1675,12 @@ mod tests {
         .expect("mint and record");
         drop(db);
 
-        let reopened = AuditDb::open(dir.path().join("audit.db").to_str().expect("utf8"))
-            .await
-            .expect("reopen");
+        let reopened = AuditDb::open(
+            dir.path().join("audit.db").to_str().expect("utf8"),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("reopen");
         let stored = read_back(&reopened, &minted).await;
         assert_eq!(stored.workflow_run_id, "wf-run-disk-1");
         assert_eq!(stored.artifact_id, "art-1");

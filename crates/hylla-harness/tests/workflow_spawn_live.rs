@@ -298,9 +298,12 @@ async fn harness(
 ) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let base = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
-    let audit = AuditDb::open(base.join("audit.db"))
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        base.join("audit.db"),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let engine = SpawnEngine::new(max_concurrency);
     let spawner = WorkflowAgentSpawner::new(
         routes,

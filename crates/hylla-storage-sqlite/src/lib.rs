@@ -130,7 +130,7 @@ pub enum VectorIndexDeclaration {
 /// fn leak(err: SqliteError) -> Option<rusqlite::Error> {
 ///     match err {
 ///         SqliteError::WriteContention { source, .. }
-///         | SqliteError::WriteContentionUndeclared { source } => Some(source),
+///         | SqliteError::WriteContentionUndeclared { source, .. } => Some(source),
 ///         _ => None,
 ///     }
 /// }
@@ -753,8 +753,10 @@ pub enum SqliteError {
     /// write's outcome relative to its rivals is UNKNOWN, which is why this is
     /// not a `CasDrift`: drift is only reported once the gate has actually read
     /// the rival's committed state.
-    #[error("write lock still contended after {attempts} attempt(s): {source}")]
+    #[error("{database} stayed locked by another connection after {attempts} attempt(s): {source}")]
     WriteContention {
+        /// The database file the lock was on, or `:memory:`.
+        database: String,
         /// Attempts made, equal to the declared `max_attempts`.
         attempts: u32,
         /// The last lock failure SQLite reported.
@@ -762,13 +764,16 @@ pub enum SqliteError {
         source: BackendError,
     },
 
-    /// A rival held the write lock and this store has NO declared
+    /// A rival held the lock and this store has NO declared
     /// [`WriteContention`], so it neither waited nor retried: the store has no
     /// bound of its own to choose.
     #[error(
-        "write lock contended and no write contention policy is declared (configure_write_contention was never called): {source}"
+        "{database} is locked by another connection and no write contention policy is declared \
+         (configure_write_contention was never called): {source}"
     )]
     WriteContentionUndeclared {
+        /// The database file the lock was on, or `:memory:`.
+        database: String,
         /// The lock failure SQLite reported.
         #[source]
         source: BackendError,
@@ -1200,11 +1205,6 @@ pub struct SqliteStorage {
     /// `configure` on any handle is seen by every clone) and set exactly once
     /// (a re-configure to a DIFFERENT width fails loud — see the setter).
     pub(crate) embedding_dim: Arc<OnceLock<NonZeroU32>>,
-    /// The DECLARED lock-contention policy, shared by every clone because the
-    /// busy timeout it sets lives on the one shared `Connection`. Unset = no
-    /// wait and no retry, and contention is reported as
-    /// [`SqliteError::WriteContentionUndeclared`].
-    pub(crate) write_contention: Arc<OnceLock<WriteContention>>,
 }
 
 impl SqliteStorage {
@@ -1223,7 +1223,6 @@ impl SqliteStorage {
         Ok(Self {
             conn: Conn::open_in_memory().await?,
             embedding_dim: Arc::new(OnceLock::new()),
-            write_contention: Arc::new(OnceLock::new()),
         })
     }
 
@@ -1242,7 +1241,6 @@ impl SqliteStorage {
         Ok(Self {
             conn: Conn::open_local(path).await?,
             embedding_dim: Arc::new(OnceLock::new()),
-            write_contention: Arc::new(OnceLock::new()),
         })
     }
 
@@ -1268,7 +1266,11 @@ impl SqliteStorage {
     }
 
     /// Latches the DECLARED contention policy and sets the connection's busy
-    /// timeout from it. Same policy again is idempotent.
+    /// timeout from it. Same policy again is idempotent. Every operation on
+    /// this store and its clones spends it: SQLite's wait inside a statement,
+    /// then fresh attempts, then [`SqliteError::WriteContention`] naming the
+    /// file. Unset, a rival's lock is refused at once as
+    /// [`SqliteError::WriteContentionUndeclared`].
     ///
     /// # Errors
     /// [`SqliteError::WriteContentionReconfigured`] for a different policy;
@@ -1277,21 +1279,14 @@ impl SqliteStorage {
         &self,
         policy: WriteContention,
     ) -> Result<(), SqliteError> {
-        let latched = *self.write_contention.get_or_init(|| policy);
-        if latched != policy {
-            return Err(SqliteError::WriteContentionReconfigured {
-                existing: latched,
-                requested: policy,
-            });
-        }
-        self.conn.declare_lock_wait(&policy).await
+        self.conn.declare_contention(policy).await
     }
 
     /// The declared contention policy, or `None` when undeclared — so a host
     /// can prove it wired its declaration rather than assume it.
     #[must_use]
     pub fn write_contention(&self) -> Option<WriteContention> {
-        self.write_contention.get().copied()
+        self.conn.contention()
     }
 
     /// Activates this adapter's vector capability at a CONFIGURED width `dim`,
@@ -1828,7 +1823,7 @@ mod tests {
         let first_task = tokio::spawn(async move {
             first
                 .conn
-                .with_conn(move |conn| {
+                .with_conn_once(move |conn| {
                     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     tx.execute(
                         "INSERT INTO artifacts
@@ -1901,7 +1896,7 @@ mod tests {
         let holder = tokio::spawn(async move {
             first
                 .conn
-                .with_conn(move |_| {
+                .with_conn_once(move |_| {
                     held_tx.send(()).expect("announce the held connection");
                     release_rx
                         .recv_timeout(Duration::from_secs(60))

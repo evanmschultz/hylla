@@ -26,7 +26,6 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
-use hylla_audit::AuditDb;
 use hylla_config::resolve_workflow_run_bounds;
 use hylla_model::ArtifactRef;
 use hylla_runtime::admission::admit;
@@ -189,9 +188,7 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
     // First, so a split corpus spends no grant and mints no state.
     hylla_runtime::serve_binding::refuse_corpus_override(&dirs)?;
     let audit_path = dirs.audit_db().path;
-    let audit = AuditDb::open(&audit_path)
-        .await
-        .with_context(|| format!("open audit db at {audit_path}"))?;
+    let audit = common::open_audit_at(&cascade, &audit_path).await?;
     // The context names the REQUESTED tuple and nothing read out of the grant:
     // every value here came from this caller's own argv, so echoing it tells
     // the caller only what it already said.

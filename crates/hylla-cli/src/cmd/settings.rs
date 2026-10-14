@@ -13,7 +13,8 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
 use hylla_config::{
-    AlgoModelSetting, Cascade, Component, Provenance, ProviderSetting, ResolvedField,
+    AlgoModelSetting, CONCEPT_ANALOGY_POLICY_KEY, Cascade, Component, Provenance, ProviderSetting,
+    ResolvedField,
 };
 use hylla_settings::{
     ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY, BOARD_RECIPIENTS_KEY,
@@ -50,14 +51,15 @@ pub enum SettingsAction {
     /// `notify`, …), `lsp.session_bounds` and `lsp.session_pool` merge the
     /// given fields over the stored row; `board.attachment_limits`,
     /// `board.recipients`, `board.aliases`, `board.sessions`, `phone_link`,
-    /// `models.<algo>`,
+    /// `concepts.analogy_policy`, `models.<algo>`,
     /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
     /// it whole.
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
         /// `board.aliases`, `board.sessions`, `lsp.session_bounds`,
-        /// `lsp.session_pool`, `phone_link`, `models.<algo>`, `providers.<id>`,
-        /// `lagom.policy.<name>` or `deny_set.<name>`.
+        /// `lsp.session_pool`, `phone_link`, `concepts.analogy_policy`,
+        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
+        /// `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         #[arg(required_unless_present = "file")]
@@ -66,8 +68,14 @@ pub enum SettingsAction {
         /// to type; it is checked exactly as a typed one.
         #[arg(long, conflicts_with = "value")]
         file: Option<camino::Utf8PathBuf>,
+        /// `concepts.analogy_policy` only, and required there: the row exactly
+        /// as `hylla settings get concepts.analogy_policy` prints it (`null`
+        /// when none is set). If the row has changed since, nothing is written.
+        #[arg(long)]
+        expected: Option<String>,
     },
-    /// Shows each field's resolved value and where it came from.
+    /// Shows each field's resolved value and where it came from;
+    /// `concepts.analogy_policy` shows its whole row, as --expected takes it.
     Get {
         /// The row key.
         key: String,
@@ -82,6 +90,11 @@ pub enum SettingsAction {
         key: String,
         /// One field to remove; omit to delete the whole row.
         field: Option<String>,
+        /// `concepts.analogy_policy` only, and required there: the row exactly
+        /// as `hylla settings get concepts.analogy_policy` prints it (`null`
+        /// when none is set). If the row has changed since, nothing is removed.
+        #[arg(long)]
+        expected: Option<String>,
     },
     /// Lists every row Hylla ships a default for that holds something else:
     /// your edit, then the new default.
@@ -137,6 +150,17 @@ pub enum SettingsReport {
     },
     /// `get`.
     Get(RowEntry),
+    /// `get` of a row written whole against the row its writer read: the row
+    /// exactly as `--expected` takes it, so it can be copied there.
+    #[serde(rename = "get")]
+    GetWhole {
+        /// Row key.
+        key: String,
+        /// The stored row; `null` when none is set.
+        row: Json,
+        /// `settings:<row>`; `null` when none is set.
+        source: Option<String>,
+    },
     /// `list`.
     List {
         /// Every component, then every model and provider row.
@@ -240,6 +264,9 @@ impl SettingsReport {
                 out
             }
             Self::Get(r) => row(r),
+            // The row alone, on one line, so it pastes straight into
+            // --expected, or into it through `$(…)`.
+            Self::GetWhole { row, .. } => row.to_string(),
             Self::List { rows } => rows.iter().map(row).collect::<Vec<_>>().join("\n"),
             Self::Reset {
                 key,
@@ -409,7 +436,8 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
          {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
-         models.<algo>, providers.<id>, lagom.policy.<name> or deny_set.<name>",
+         {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
+         lagom.policy.<name> or deny_set.<name>",
         components.join(", ")
     )
 }
@@ -563,13 +591,19 @@ impl SessionRow {
 /// Runs a `settings` action.
 pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<SettingsReport> {
     match args.action {
-        SettingsAction::Set { key, value, file } => {
+        SettingsAction::Set {
+            key,
+            value,
+            file,
+            expected,
+        } => {
             let value = match (value, file) {
                 (Some(value), None) => value,
                 (None, Some(file)) => std::fs::read_to_string(&file)
                     .with_context(|| format!("read {file} for `{key}`; nothing was written"))?,
                 _ => bail!("give `{key}` a JSON value or --file, one of them; nothing was written"),
             };
+            let expected = analogy_expected(&key, expected, "written")?;
             if let Some(row) = SessionRow::of(&key) {
                 let patch: Json = serde_json::from_str(&value)
                     .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
@@ -620,6 +654,20 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if let Some(expected) = expected {
+                let row: Json = serde_json::from_str(&value)
+                    .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                let db = common::open_settings_db(env).await?;
+                let stored = db
+                    .concept_analogy_policy_set(row, expected)
+                    .await
+                    .map_err(|e| analogy_refusal(e, &key, "written"))?;
+                return Ok(SettingsReport::Set {
+                    key,
+                    stored: serde_json::to_value(stored)?,
+                });
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 // The raw text goes to the document reader, never through a generic JSON
                 // parse first, so what is checked is exactly what the user wrote.
@@ -656,6 +704,9 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             if key == PHONE_LINK_KEY {
                 return Ok(SettingsReport::Get(get_phone_link(env).await?));
             }
+            if key == CONCEPT_ANALOGY_POLICY_KEY {
+                return get_concept_analogy_policy_row(env).await;
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 let db = common::settings_for_read(env).await?;
                 return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
@@ -670,6 +721,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             rows.push(get_board_recipients(env).await?);
             rows.push(get_board_aliases(env).await?);
             rows.push(get_board_sessions(env).await?);
+            rows.push(get_concept_analogy_policy(env).await?);
             for row in [SessionRow::Bounds, SessionRow::Pool] {
                 rows.push(row.get(env).await?);
             }
@@ -685,7 +737,12 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 .context("compare settings.db with the shipped defaults")?;
             Ok(SettingsReport::Review { rows })
         }
-        SettingsAction::Reset { key, field } => {
+        SettingsAction::Reset {
+            key,
+            field,
+            expected,
+        } => {
+            let expected = analogy_expected(&key, expected, "removed")?;
             // No cascade row, lagom document or model/provider key holds a `/`; every seeded
             // row's id does.
             if key.contains('/') {
@@ -755,6 +812,26 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if let Some(expected) = expected {
+                if let Some(field) = field {
+                    bail!(
+                        "Nothing was removed: `{key}` is reset whole, so reset takes no \
+                         field, not `{field}`."
+                    );
+                }
+                // Hylla ships no thresholds, so a reset removes the row and
+                // every reader that needs one refuses until it is set again.
+                let db = common::open_settings_db(env).await?;
+                let removed = db
+                    .concept_analogy_policy_clear(expected)
+                    .await
+                    .map_err(|e| analogy_refusal(e, &key, "removed"))?;
+                return Ok(SettingsReport::Reset {
+                    key,
+                    field: None,
+                    removed,
+                });
             }
             if let Some((kind, name)) = lagom_key(&key) {
                 if let Some(field) = field {
@@ -996,6 +1073,107 @@ fn deny_set_view(entry: hylla_settings::DenySetEntry) -> anyhow::Result<AssetVie
         origin: entry.origin,
         document: entry.document()?,
         note: entry.note,
+    })
+}
+
+/// What a `concepts.analogy_policy` row holds, said once for every refusal.
+const ANALOGY_POLICY_SHAPE: &str = "It takes {\"thresholds\": {\"<model id>\": \
+     {\"embed\": <0 to 1>, \"judge\": <0 to 1>}}, \"budget\": <pairs, 1 or more>}";
+
+/// The row a `concepts.analogy_policy` write names as read: `Some` for that
+/// key, where `--expected` is required, and `None` for any other key, where
+/// it is refused. `done` is what the refused verb would have done to the row:
+/// `written` or `removed`.
+fn analogy_expected(
+    key: &str,
+    expected: Option<String>,
+    done: &str,
+) -> anyhow::Result<Option<Json>> {
+    match (key == CONCEPT_ANALOGY_POLICY_KEY, expected) {
+        (true, Some(text)) => serde_json::from_str(&text).map(Some).map_err(|e| {
+            anyhow::anyhow!(
+                "Nothing was {done}: --expected is not JSON ({e}); pass the row exactly as \
+                 `hylla settings get {key}` prints it."
+            )
+        }),
+        (true, None) => bail!(
+            "Nothing was {done}: `{key}` needs --expected, the row exactly as \
+             `hylla settings get {key}` prints it (null when none is set)."
+        ),
+        (false, Some(_)) => {
+            bail!("Nothing was {done}: --expected is taken only by `{CONCEPT_ANALOGY_POLICY_KEY}`.")
+        }
+        (false, None) => Ok(None),
+    }
+}
+
+/// A refused `concepts.analogy_policy` write, in words that say what to do.
+fn analogy_refusal(e: hylla_settings::SettingsError, key: &str, done: &str) -> anyhow::Error {
+    // The refusal carries nothing beyond the fact itself, so the sentence
+    // replaces it rather than trailing its own wording after this one.
+    if let hylla_settings::SettingsError::ConceptAnalogyPolicyChanged { none_stored } = e {
+        // With no row stored, the --expected given was never a read of this
+        // row, so "changed since you read it" would not be true.
+        if none_stored {
+            return anyhow::anyhow!(
+                "Nothing was {done}: the --expected value does not match what is stored, \
+                 and no `{key}` row is stored; pass --expected null."
+            );
+        }
+        return anyhow::anyhow!(
+            "Nothing was {done} because `{key}` changed since you read it; run \
+             `hylla settings get {key}` and pass what it prints as --expected."
+        );
+    }
+    anyhow::Error::new(e).context(format!(
+        "refused `{key}`; nothing was {done}. {ANALOGY_POLICY_SHAPE}"
+    ))
+}
+
+/// The concept-link row whole, as `--expected` takes it: `null` when none is
+/// set, which Hylla ships none of.
+async fn get_concept_analogy_policy_row(env: &common::HostEnv) -> anyhow::Result<SettingsReport> {
+    let db = common::settings_for_read(env).await?;
+    let policy = db.concept_analogy_policy().await?;
+    let source = policy
+        .as_ref()
+        .map(|_| format!("settings:{CONCEPT_ANALOGY_POLICY_KEY}"));
+    Ok(SettingsReport::GetWhole {
+        key: CONCEPT_ANALOGY_POLICY_KEY.to_owned(),
+        row: serde_json::to_value(policy)?,
+        source,
+    })
+}
+
+/// The concept-link thresholds and budget, each with where it comes from.
+/// Hylla ships none, so an absent row reads as unset on every root.
+async fn get_concept_analogy_policy(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
+    let policy = db.concept_analogy_policy().await?;
+    let source = policy
+        .as_ref()
+        .map(|_| format!("settings:{CONCEPT_ANALOGY_POLICY_KEY}"));
+    let (thresholds, budget) = match policy {
+        Some(p) => (
+            Some(serde_json::to_value(&p.thresholds)?),
+            Some(Json::from(p.budget.get())),
+        ),
+        None => (None, None),
+    };
+    Ok(RowEntry {
+        key: CONCEPT_ANALOGY_POLICY_KEY.to_owned(),
+        fields: vec![
+            FieldEntry {
+                key: format!("{CONCEPT_ANALOGY_POLICY_KEY}.thresholds"),
+                value: thresholds,
+                source: source.clone(),
+            },
+            FieldEntry {
+                key: format!("{CONCEPT_ANALOGY_POLICY_KEY}.budget"),
+                value: budget,
+                source,
+            },
+        ],
     })
 }
 

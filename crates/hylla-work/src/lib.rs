@@ -40,7 +40,7 @@ pub use search::{
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
-use hylla_config::{Cascade, ConfigError, DataDirs, resolve_storage_write_contention};
+use hylla_config::{Cascade, ConfigError, DataDirs};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, ModelError,
     Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate,
@@ -1984,14 +1984,7 @@ pub async fn open_sqlite_at(
     path: &Utf8Path,
     cascade: &Cascade,
 ) -> Result<SqliteStorage, WorkError> {
-    let declared = resolve_storage_write_contention(cascade)?;
-    let policy = WriteContention::from_millis(
-        declared.busy_timeout_ms.value,
-        declared.max_attempts.value,
-        declared.base_backoff_ms.value,
-        declared.max_backoff_ms.value,
-    )
-    .map_err(StorageError::from)?;
+    let policy = WriteContention::from(hylla_settings::declared_lock_policy(cascade)?);
     let storage = SqliteStorage::open_local(path.as_std_path())
         .await
         .map_err(StorageError::from)?;

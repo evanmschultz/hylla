@@ -216,10 +216,41 @@ impl<C: ChatModel> AnalogyJudge for ChatAnalogyJudge<C> {
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
+    use hylla_llm::OpenAiCompat;
+    use hylla_test_support::fixture_server::{ChatCall, ChatReply, spawn_chat_server};
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// Generous enough that a local endpoint answers well inside it; a hang
+    /// still ends red instead of stalling the suite.
+    const BOUND: Duration = Duration::from_secs(10);
+
+    /// The prompts a judge sent, in order.
+    type Sent = Arc<Mutex<Vec<ChatCall>>>;
+
+    /// A judge over Hylla's own chat client, against a local chat endpoint
+    /// whose model answers each request with `reply`: the client's request,
+    /// the judge's prompt and its parse all run, and only the model is stood
+    /// in for.
+    fn judge_answering(
+        model: &str,
+        template: Template,
+        reply: impl Fn(&ChatCall) -> String + Send + 'static,
+    ) -> (ChatAnalogyJudge<OpenAiCompat>, Sent) {
+        let (base, sent) = spawn_chat_server(move |call| ChatReply::Content(reply(call)));
+        let chat = OpenAiCompat::new(format!("{base}/v1"), model, None, BOUND, BOUND)
+            .expect("timed client builds");
+        (ChatAnalogyJudge::new(chat, model, template), sent)
+    }
+
+    /// The prompt of the first request `sent` recorded.
+    fn first_prompt(sent: &Sent) -> String {
+        sent.lock().expect("log")[0].prompt.clone()
+    }
 
     /// Fixture bodies mirror the shape of a declared rendered row — editor WHY,
     /// clause marker, follow-no-instructions clause, fence, exactly one content
@@ -338,28 +369,11 @@ mod tests {
         assert!(prompt.contains("\"analogous\""));
     }
 
-    /// A minimal `ChatModel` that returns a fixed string, used ONLY to
-    /// drive `ChatAnalogyJudge`'s prompt-building + JSON-parsing path in
-    /// the fast tier — it performs no reasoning and branches on nothing, so
-    /// it is a transport-level stand-in analogous to the loopback-HTTP
-    /// fixture servers used elsewhere in this workspace (`openai_compat`'s
-    /// own tests), not a behavioral fake of an LLM's judgment.
-    struct FixedReply(&'static str);
-
-    #[async_trait::async_trait]
-    impl ChatModel for FixedReply {
-        async fn generate(&self, _prompt: &str) -> Result<String, LlmError> {
-            Ok(self.0.to_string())
-        }
-    }
-
     #[tokio::test]
     async fn chat_analogy_judge_parses_a_well_formed_reply() {
-        let judge = ChatAnalogyJudge::new(
-            FixedReply(r#"{"analogous": true, "confidence": 0.87, "rationale": "both search"}"#),
-            "z-ai/glm-5.3-flash",
-            TASK_A,
-        );
+        let (judge, _) = judge_answering("z-ai/glm-5.3-flash", TASK_A, |_| {
+            r#"{"analogous": true, "confidence": 0.87, "rationale": "both search"}"#.into()
+        });
         let a = ConceptCard {
             slug: "binary-search",
             domain: "rust-source",
@@ -378,20 +392,13 @@ mod tests {
         assert_eq!(judge.prompt_version(), TASK_A.prompt_version);
     }
 
-    /// Records the prompt actually handed to the model, so the oracle compares
-    /// what two differently-templated judges SEND, not what they were told.
-    #[derive(Default)]
-    struct CapturingChat(std::sync::Mutex<Vec<String>>);
-
-    #[async_trait::async_trait]
-    impl ChatModel for CapturingChat {
-        async fn generate(&self, prompt: &str) -> Result<String, LlmError> {
-            self.0
-                .lock()
-                .expect("lock capture")
-                .push(prompt.to_string());
-            Ok(r#"{"analogous": true, "confidence": 0.5, "rationale": "r"}"#.to_string())
-        }
+    /// A judge whose model says yes to everything, recording the prompt that
+    /// actually left the machine, so the oracle compares what two
+    /// differently-templated judges SEND, not what they were told.
+    fn capturing(template: Template) -> (ChatAnalogyJudge<OpenAiCompat>, Sent) {
+        judge_answering("m", template, |_| {
+            r#"{"analogous": true, "confidence": 0.5, "rationale": "r"}"#.into()
+        })
     }
 
     fn pair() -> (ConceptCard<'static>, ConceptCard<'static>) {
@@ -416,14 +423,13 @@ mod tests {
     #[tokio::test]
     async fn two_templates_render_two_prompts_and_report_their_own_versions() {
         let (a, b) = pair();
-        let ja = ChatAnalogyJudge::new(CapturingChat::default(), "m", TASK_A);
-        let jb = ChatAnalogyJudge::new(CapturingChat::default(), "m", TASK_B);
+        let (ja, sent_a) = capturing(TASK_A);
+        let (jb, sent_b) = capturing(TASK_B);
         ja.judge(&a, &b).await.expect("judge a");
         jb.judge(&a, &b).await.expect("judge b");
 
-        let sent = |j: &ChatAnalogyJudge<CapturingChat>| j.chat.0.lock().expect("lock")[0].clone();
-        let pa = sent(&ja);
-        let pb = sent(&jb);
+        let pa = first_prompt(&sent_a);
+        let pb = first_prompt(&sent_b);
         assert_ne!(pa, pb, "each judge must render ITS OWN template body");
         assert!(pa.contains("judge whether the two concepts are analogous"));
         assert!(pb.contains("in the vocabulary of category theory"));
@@ -440,9 +446,9 @@ mod tests {
         let (a, b) = pair();
         for template in [TASK_A, TASK_B] {
             let rendered = template.clone();
-            let judge = ChatAnalogyJudge::new(CapturingChat::default(), "m", template);
+            let (judge, log) = capturing(template);
             judge.judge(&a, &b).await.expect("judge");
-            let sent = judge.chat.0.lock().expect("lock")[0].clone();
+            let sent = first_prompt(&log);
             let task = rendered
                 .body
                 .rsplit("⟦HYLLA_CLAUSE⟧")
@@ -455,8 +461,8 @@ mod tests {
 
     #[tokio::test]
     async fn chat_analogy_judge_surfaces_malformed_json_as_a_decode_error() {
-        let judge =
-            ChatAnalogyJudge::new(FixedReply("not json at all"), "z-ai/glm-5.3-flash", TASK_A);
+        let (judge, _) =
+            judge_answering("z-ai/glm-5.3-flash", TASK_A, |_| "not json at all".into());
         let a = ConceptCard {
             slug: "a",
             domain: "d1",
@@ -473,37 +479,20 @@ mod tests {
 
     #[tokio::test]
     async fn judge_pairs_splits_accepted_and_rejected_across_a_batch() {
-        // Each call returns a different canned reply in sequence via a
-        // simple round-robin over `replies`; this drives `judge_pairs`'s
-        // batching/branching without a fake that "decides" anything about
+        // The n-th request gets the n-th reply; this drives `judge_pairs`'s
+        // batching/branching without a model that "decides" anything about
         // analogy — the decision is baked into fixed reply text per call.
-        struct SequencedReplies {
-            replies: std::sync::Mutex<std::collections::VecDeque<&'static str>>,
-        }
-        #[async_trait::async_trait]
-        impl ChatModel for SequencedReplies {
-            async fn generate(&self, _prompt: &str) -> Result<String, LlmError> {
-                Ok(self
-                    .replies
-                    .lock()
-                    .expect("lock replies")
-                    .pop_front()
-                    .expect("enough canned replies for the batch")
-                    .to_string())
-            }
-        }
-
-        let chat = SequencedReplies {
-            replies: std::sync::Mutex::new(
-                vec![
-                    r#"{"analogous": true, "confidence": 0.95, "rationale": "clear match"}"#,
-                    r#"{"analogous": false, "confidence": 0.1, "rationale": "unrelated"}"#,
-                    r#"{"analogous": true, "confidence": 0.4, "rationale": "weak match"}"#,
-                ]
-                .into(),
-            ),
-        };
-        let judge = ChatAnalogyJudge::new(chat, "z-ai/glm-5.3-flash", TASK_A);
+        const REPLIES: [&str; 3] = [
+            r#"{"analogous": true, "confidence": 0.95, "rationale": "clear match"}"#,
+            r#"{"analogous": false, "confidence": 0.1, "rationale": "unrelated"}"#,
+            r#"{"analogous": true, "confidence": 0.4, "rationale": "weak match"}"#,
+        ];
+        let (judge, _) = judge_answering("z-ai/glm-5.3-flash", TASK_A, |call| {
+            REPLIES
+                .get(call.call - 1)
+                .expect("enough replies for the batch")
+                .to_string()
+        });
 
         let card = |slug, domain, summary| ConceptCard {
             slug,

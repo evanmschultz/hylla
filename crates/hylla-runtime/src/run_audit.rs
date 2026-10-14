@@ -302,7 +302,7 @@ mod tests {
     }
 
     async fn recorded(path: &str) -> Option<AuditReport> {
-        AuditDb::open(path)
+        AuditDb::open(path, hylla_test_support::shipped_lock_policy())
             .await
             .expect("reopen")
             .workflow_audit(WF_RUN)
@@ -317,7 +317,9 @@ mod tests {
     #[tokio::test]
     async fn an_agent_spawned_twice_is_recorded_as_one_share() {
         let (_dir, path) = store().await;
-        let audit = AuditDb::open(&path).await.expect("open");
+        let audit = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open");
         for meta in [
             agent_run("r-1", "summarizer-agent", 10, 1),
             agent_run("r-2", "summarizer-agent", 30, 2),
@@ -361,7 +363,9 @@ mod tests {
             RunStatus::Cancelled,
         ] {
             let (_dir, path) = store().await;
-            let audit = AuditDb::open(&path).await.expect("open");
+            let audit = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+                .await
+                .expect("open");
             audit
                 .promote(&agent_run("r-1", "summarizer-agent", 7, 1), &[], &[])
                 .await
@@ -378,7 +382,9 @@ mod tests {
         }
 
         let (_dir, path) = store().await;
-        let audit = AuditDb::open(&path).await.expect("open");
+        let audit = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open");
         audit
             .promote(&agent_run("r-1", "summarizer-agent", 7, 1), &[], &[])
             .await
@@ -400,7 +406,9 @@ mod tests {
         let started = RunStart::Started(hylla_workflow::EventId("started".to_owned()));
         for (start, audited) in [(RunStart::NotStarted, false), (started, true)] {
             let (_dir, path) = store().await;
-            let audit = AuditDb::open(&path).await.expect("open");
+            let audit = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+                .await
+                .expect("open");
             audit
                 .promote(&agent_run("r-1", "summarizer-agent", 7, 1), &[], &[])
                 .await
@@ -417,7 +425,9 @@ mod tests {
         }
 
         let (_dir, path) = store().await;
-        let audit = AuditDb::open(&path).await.expect("open");
+        let audit = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open");
         audit
             .promote(&agent_run("r-1", "summarizer-agent", 7, 1), &[], &[])
             .await

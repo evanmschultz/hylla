@@ -1,6 +1,5 @@
-//! Declared write-lock contention policy: how long one statement waits on a
-//! rival connection's lock, and how many fresh-transaction attempts a guarded
-//! write makes before reporting the contention.
+//! Declared lock contention policy for the corpus and `work.db`: the shared
+//! [`hylla_sqlite::LockPolicy`], under this store's error type.
 //!
 //! Storage compiles NO number here. The caller resolves the policy from its
 //! own declaration (`hylla_config`'s `storage.write.*` keys) and hands it in;
@@ -13,56 +12,30 @@ use std::future::Future;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use hylla_sqlite::LockPolicy;
+use hylla_sqlite::contention::{Refusal, Stopped, retry_on_lock};
+
 use crate::SqliteError;
 
 /// A validated contention declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WriteContention {
-    busy_timeout: Duration,
-    max_attempts: NonZeroU32,
-    base_backoff: Duration,
-    max_backoff: Duration,
-}
+pub struct WriteContention(LockPolicy);
 
 impl WriteContention {
-    /// Builds a policy.
-    ///
-    /// `busy_timeout` bounds SQLite's own in-statement wait on a rival lock;
-    /// `max_attempts` counts fresh transactions including the first; the sleep
-    /// before attempt `n + 1` is `base_backoff * 2^(n - 1)`, never above
-    /// `max_backoff`.
+    /// Builds a policy; see [`LockPolicy::new`].
     ///
     /// # Errors
-    /// [`SqliteError::InvalidWriteContention`] when `base_backoff` exceeds
-    /// `max_backoff` (no sleep could honour both), or when `busy_timeout` does
-    /// not fit SQLite's `int` millisecond parameter, which would otherwise be
-    /// silently truncated.
+    /// [`SqliteError::InvalidWriteContention`] for anything
+    /// [`LockPolicy::new`] refuses.
     pub fn new(
         busy_timeout: Duration,
         max_attempts: NonZeroU32,
         base_backoff: Duration,
         max_backoff: Duration,
     ) -> Result<Self, SqliteError> {
-        if base_backoff > max_backoff {
-            return Err(SqliteError::InvalidWriteContention {
-                detail: format!(
-                    "base_backoff {base_backoff:?} exceeds max_backoff {max_backoff:?}"
-                ),
-            });
-        }
-        if i32::try_from(busy_timeout.as_millis()).is_err() {
-            return Err(SqliteError::InvalidWriteContention {
-                detail: format!(
-                    "busy_timeout {busy_timeout:?} exceeds SQLite's i32 millisecond range"
-                ),
-            });
-        }
-        Ok(Self {
-            busy_timeout,
-            max_attempts,
-            base_backoff,
-            max_backoff,
-        })
+        LockPolicy::new(busy_timeout, max_attempts, base_backoff, max_backoff)
+            .map(Self)
+            .map_err(invalid)
     }
 
     /// [`new`](Self::new) over the millisecond integers a host's declaration
@@ -77,127 +50,109 @@ impl WriteContention {
         base_backoff_ms: u64,
         max_backoff_ms: u64,
     ) -> Result<Self, SqliteError> {
-        let max_attempts =
-            NonZeroU32::new(max_attempts).ok_or_else(|| SqliteError::InvalidWriteContention {
-                detail: "max_attempts must be at least 1".to_string(),
-            })?;
-        Self::new(
-            Duration::from_millis(u64::from(busy_timeout_ms)),
+        LockPolicy::from_millis(
+            busy_timeout_ms,
             max_attempts,
-            Duration::from_millis(base_backoff_ms),
-            Duration::from_millis(max_backoff_ms),
+            base_backoff_ms,
+            max_backoff_ms,
         )
+        .map(Self)
+        .map_err(invalid)
     }
 
     /// SQLite in-statement lock wait.
     #[must_use]
     pub fn busy_timeout(&self) -> Duration {
-        self.busy_timeout
+        self.0.busy_timeout()
     }
 
     /// Fresh-transaction attempts, the first included.
     #[must_use]
     pub fn max_attempts(&self) -> NonZeroU32 {
-        self.max_attempts
+        self.0.max_attempts()
     }
 
     /// Sleep before the second attempt.
     #[must_use]
     pub fn base_backoff(&self) -> Duration {
-        self.base_backoff
+        self.0.base_backoff()
     }
 
     /// Ceiling on any single sleep.
     #[must_use]
     pub fn max_backoff(&self) -> Duration {
-        self.max_backoff
+        self.0.max_backoff()
     }
 
-    /// Sleep after failed attempt `attempt` (1-based).
-    fn backoff_after(&self, attempt: u32) -> Duration {
-        let doublings = attempt.saturating_sub(1).min(31);
-        self.base_backoff
-            .checked_mul(1_u32 << doublings)
-            .map_or(self.max_backoff, |d| d.min(self.max_backoff))
+    /// The shared policy this declaration is.
+    #[must_use]
+    pub fn policy(&self) -> LockPolicy {
+        self.0
     }
 }
 
-/// What a failed attempt says about whether a fresh transaction can clear it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
-    /// `SQLITE_BUSY` / `SQLITE_LOCKED` family: a rival holds the lock.
-    Lock,
-    /// A non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) standing in
-    /// for a failed step's real one.
-    ///
-    /// A failure reported with such a code names no failure at all: the real
-    /// one is unknown, so a fresh attempt is the only way to learn it.
-    LostCode,
-    /// Deterministic: a retry repeats it.
-    Other,
+impl From<LockPolicy> for WriteContention {
+    fn from(policy: LockPolicy) -> Self {
+        Self(policy)
+    }
+}
+
+fn invalid(refused: hylla_sqlite::InvalidLockPolicy) -> SqliteError {
+    SqliteError::InvalidWriteContention {
+        detail: refused.detail,
+    }
 }
 
 /// Reads the PRIMARY result code so extended forms (`SQLITE_BUSY_SNAPSHOT`,
 /// `SQLITE_BUSY_TIMEOUT`, `SQLITE_LOCKED_SHAREDCACHE`, …) classify with their
-/// family.
-fn classify(err: &SqliteError) -> Failure {
+/// family. A non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) standing
+/// in for a failed step's real one names no failure at all, so only a fresh
+/// attempt can learn it.
+fn classify(err: &SqliteError) -> Refusal {
     match err {
         SqliteError::Backend(source) => match source.code().map(|code| code.primary) {
-            Some(5 | 6) => Failure::Lock,
-            Some(0 | 100 | 101) => Failure::LostCode,
-            _ => Failure::Other,
+            Some(5 | 6) => Refusal::Lock,
+            Some(0 | 100 | 101) => Refusal::Unknown,
+            _ => Refusal::Final,
         },
-        _ => Failure::Other,
+        _ => Refusal::Final,
     }
 }
 
 /// Runs `attempt` on fresh state until it succeeds, fails deterministically,
 /// or lock contention outlives `policy`.
 ///
-/// Exhaustion on a lock is [`SqliteError::WriteContention`], never the raw
-/// backend error, so a caller can tell "a rival held the lock" from "the write
-/// is wrong". A lost code is retried like a lock, but one that is still lost
-/// when the attempts run out, or that meets no declared policy, returns as the
-/// raw backend error: calling an unknown failure contention would hide a real
-/// fault behind a lock the store cannot show was there.
+/// Exhaustion on a lock is [`SqliteError::WriteContention`] naming `database`,
+/// never the raw backend error, so a caller can tell "a rival held the lock"
+/// from "the write is wrong". A lost code is retried like a lock, but one that
+/// is still lost when the attempts run out, or that meets no declared policy,
+/// returns as the raw backend error: calling an unknown failure contention
+/// would hide a real fault behind a lock the store cannot show was there.
 pub(crate) async fn with_lock_retry<T, F, Fut>(
     policy: Option<&WriteContention>,
-    mut attempt: F,
+    database: &str,
+    attempt: F,
 ) -> Result<T, SqliteError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, SqliteError>>,
 {
-    let mut made: u32 = 0;
-    loop {
-        made += 1;
-        let err = match attempt().await {
-            Ok(value) => return Ok(value),
-            Err(err) => err,
-        };
-        let failure = classify(&err);
-        if failure == Failure::Other {
-            return Err(err);
-        }
-        if let Some(policy) = policy
-            && made < policy.max_attempts.get()
-        {
-            tokio::time::sleep(policy.backoff_after(made)).await;
-            continue;
-        }
-        if failure == Failure::LostCode {
-            return Err(err);
-        }
-        let SqliteError::Backend(source) = err else {
-            unreachable!("classify reports Lock for Backend only")
-        };
-        return Err(match policy {
-            None => SqliteError::WriteContentionUndeclared { source },
-            Some(_) => SqliteError::WriteContention {
-                attempts: made,
-                source,
-            },
-        });
+    let lock_backend = |err: SqliteError| match err {
+        SqliteError::Backend(source) => source,
+        other => unreachable!("only a backend failure classifies as a lock: {other:?}"),
+    };
+    match retry_on_lock(policy.map(|p| &p.0), classify, attempt).await {
+        Ok(value) => Ok(value),
+        Err(Stopped::Final(err)) => Err(err),
+        Err(Stopped::Exhausted { attempts, last }) => Err(SqliteError::WriteContention {
+            database: database.to_owned(),
+            attempts,
+            source: lock_backend(last),
+        }),
+        Err(Stopped::Undeclared(last)) => Err(SqliteError::WriteContentionUndeclared {
+            database: database.to_owned(),
+            source: lock_backend(last),
+        }),
     }
 }
 
@@ -223,15 +178,6 @@ mod tests {
         SqliteError::from(driver_failure(code))
     }
 
-    #[test]
-    fn backoff_doubles_from_base_and_stops_at_the_ceiling() {
-        let p = policy(10, 35);
-        assert_eq!(p.backoff_after(1), Duration::from_millis(10));
-        assert_eq!(p.backoff_after(2), Duration::from_millis(20));
-        assert_eq!(p.backoff_after(3), Duration::from_millis(35));
-        assert_eq!(p.backoff_after(40), Duration::from_millis(35));
-    }
-
     fn drift() -> SqliteError {
         SqliteError::CasDrift {
             id: hylla_model::NodeIdBuilder::new(&hylla_model::corpus_concept_namespace())
@@ -245,17 +191,17 @@ mod tests {
     #[test]
     fn lock_families_lost_codes_and_deterministic_failures_classify_apart() {
         for code in [5, 6, 261, 517, 773, 262] {
-            assert_eq!(classify(&failure(code)), Failure::Lock, "code {code}");
+            assert_eq!(classify(&failure(code)), Refusal::Lock, "code {code}");
         }
         for code in [0, 100, 101] {
-            assert_eq!(classify(&failure(code)), Failure::LostCode, "code {code}");
+            assert_eq!(classify(&failure(code)), Refusal::Unknown, "code {code}");
         }
         // -251 masks to primary 5 and -256 to 0: only the sign keeps a
         // driver-internal marker from reading as a lock or a lost code.
         for code in [1, 11, 19, 787, 2067, -1, -251, -256] {
-            assert_eq!(classify(&failure(code)), Failure::Other, "code {code}");
+            assert_eq!(classify(&failure(code)), Refusal::Final, "code {code}");
         }
-        assert_eq!(classify(&drift()), Failure::Other);
+        assert_eq!(classify(&drift()), Refusal::Final);
     }
 
     /// The classifiers read the pair, so the split is the contract the driver
@@ -284,7 +230,7 @@ mod tests {
         for lost in [0, 100, 101] {
             let p = policy(0, 0);
             let mut calls = 0_u32;
-            let err = with_lock_retry::<(), _, _>(Some(&p), || {
+            let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", || {
                 calls += 1;
                 let first = calls == 1;
                 async move { Err(if first { failure(lost) } else { drift() }) }
@@ -303,7 +249,7 @@ mod tests {
     async fn a_code_still_lost_at_exhaustion_is_returned_raw_never_called_contention() {
         let p = policy(0, 0);
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(Some(&p), || {
+        let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", || {
             calls += 1;
             async { Err(failure(100)) }
         })
@@ -319,7 +265,7 @@ mod tests {
     #[tokio::test]
     async fn a_lost_code_on_an_undeclared_store_is_returned_raw_after_one_attempt() {
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(None, || {
+        let err = with_lock_retry::<(), _, _>(None, "x.db", || {
             calls += 1;
             async { Err(failure(101)) }
         })
@@ -337,7 +283,7 @@ mod tests {
     async fn a_genuine_failure_behind_a_lost_code_surfaces_on_the_retry() {
         let p = policy(0, 0);
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(Some(&p), || {
+        let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", || {
             calls += 1;
             let first = calls == 1;
             async move { Err(failure(if first { 100 } else { 19 })) }
@@ -364,40 +310,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exhaustion_reports_the_declared_attempt_count() {
+    async fn exhaustion_reports_the_declared_attempt_count_and_the_database() {
         let p = policy(0, 0);
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(Some(&p), || {
+        let err = with_lock_retry::<(), _, _>(Some(&p), "/data/hylla.db", || {
             calls += 1;
             async { Err(failure(5)) }
         })
         .await
         .unwrap_err();
         assert_eq!(calls, 4);
-        assert!(matches!(
-            err,
-            SqliteError::WriteContention { attempts: 4, .. }
-        ));
+        assert!(
+            matches!(
+                err,
+                SqliteError::WriteContention { attempts: 4, ref database, .. }
+                    if database == "/data/hylla.db"
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("/data/hylla.db"), "{err}");
     }
 
     #[tokio::test]
     async fn an_undeclared_policy_makes_one_attempt_and_names_the_missing_declaration() {
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(None, || {
+        let err = with_lock_retry::<(), _, _>(None, "/data/work.db", || {
             calls += 1;
             async { Err(failure(5)) }
         })
         .await
         .unwrap_err();
         assert_eq!(calls, 1);
-        assert!(matches!(err, SqliteError::WriteContentionUndeclared { .. }));
+        assert!(
+            matches!(
+                err,
+                SqliteError::WriteContentionUndeclared { ref database, .. }
+                    if database == "/data/work.db"
+            ),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
     async fn a_deterministic_failure_returns_at_once() {
         let p = policy(0, 0);
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(Some(&p), || {
+        let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", || {
             calls += 1;
             async { Err(failure(19)) }
         })

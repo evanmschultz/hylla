@@ -213,9 +213,12 @@ impl Sandbox {
         artifact: &str,
         snapshot: i64,
     ) -> String {
-        let audit = AuditDb::open(self.state().join("audit.db").to_str().expect("utf8"))
-            .await
-            .expect("open audit.db");
+        let audit = AuditDb::open(
+            self.state().join("audit.db").to_str().expect("utf8"),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("open audit.db");
         mint_and_record_root(&audit, run_id, workflow_id, artifact, BRANCH, snapshot, 7)
             .await
             .expect("mint")
@@ -270,9 +273,12 @@ impl Sandbox {
     /// The arguments of every `tool` call an agent's server under `workflow_id` recorded in
     /// `audit.db`, as the server received them.
     async fn server_calls(&self, workflow_id: &str, tool: &str) -> Vec<Value> {
-        let audit = AuditDb::open(self.state().join("audit.db").to_str().expect("utf8"))
-            .await
-            .expect("open audit.db");
+        let audit = AuditDb::open(
+            self.state().join("audit.db").to_str().expect("utf8"),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("open audit.db");
         // A card-pinned server records its run under the spawn's agent id, which only the
         // agent's own promoted run names.
         let mut agents: Vec<String> = audit
@@ -1365,7 +1371,7 @@ async fn declare_shipped_concepts(s: &Sandbox) {
         .expect("declare the header");
     }
     db.setting_set(
-        hylla_concept::policy::CONCEPT_ANALOGY_POLICY_KEY,
+        hylla_config::CONCEPT_ANALOGY_POLICY_KEY,
         &json!({
             "thresholds": {
                 // The declared embedding model, as the serve's embedder names it.

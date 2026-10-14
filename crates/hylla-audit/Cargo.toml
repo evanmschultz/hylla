@@ -22,5 +22,7 @@ camino = { workspace = true }
 [dev-dependencies]
 # WHY the feature: this crate's unit tests arrange and inspect a store with raw statements.
 hylla-sqlite = { path = "../hylla-sqlite", features = ["raw"] }
+# The shipped `storage.write.*` policy a test opens a file under, as every host opens it.
+hylla-test-support = { path = "../hylla-test-support" }
 tokio = { workspace = true }
 tempfile = { workspace = true }

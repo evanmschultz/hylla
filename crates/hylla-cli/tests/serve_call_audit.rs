@@ -128,6 +128,7 @@ async fn every_served_tool_call_is_recorded_including_refusals() {
 
     let audit = hylla_audit::AuditDb::open(
         camino::Utf8PathBuf::from_path_buf(data_dir.join("audit.db")).expect("utf8 audit path"),
+        hylla_test_support::shipped_lock_policy(),
     )
     .await
     .expect("open audit.db");
@@ -248,6 +249,7 @@ async fn a_killed_pinned_serve_is_closed_by_whoever_killed_it() {
 
     let audit = hylla_audit::AuditDb::open(
         camino::Utf8PathBuf::from_path_buf(data_dir.join("audit.db")).expect("utf8 audit path"),
+        hylla_test_support::shipped_lock_policy(),
     )
     .await
     .expect("open audit.db");
@@ -351,6 +353,7 @@ async fn a_dropped_drive_session_leaves_its_server_run_closed() {
 
     let audit = hylla_audit::AuditDb::open(
         camino::Utf8PathBuf::from_path_buf(data_dir.join("audit.db")).expect("utf8 audit path"),
+        hylla_test_support::shipped_lock_policy(),
     )
     .await
     .expect("open audit.db");

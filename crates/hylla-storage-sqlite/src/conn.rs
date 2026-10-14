@@ -7,15 +7,21 @@
 //! 2. Every connection registers the vector distance function.
 //! 3. Between handles and processes SQLite's file lock is the authority. A
 //!    store waits on it only as long as its declared [`WriteContention`]
-//!    says, and a refusal carries SQLite's own result code, which
-//!    [`crate::contention`] turns into the typed contention errors.
+//!    says: every operation runs through [`crate::contention`]'s retry, which
+//!    turns a lock that outlives the declaration into the typed contention
+//!    errors naming the database.
 
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use hylla_sqlite::Fault;
 use rusqlite::Connection;
 
+use crate::contention::with_lock_retry;
 use crate::{BackendError, SqliteCode, SqliteError, WriteContention};
+
+/// What an in-memory store names itself in a contention error.
+const IN_MEMORY: &str = ":memory:";
 
 impl SqliteCode {
     /// The code SQLite attached to `error`, if any.
@@ -54,10 +60,16 @@ impl From<Fault> for SqliteError {
     }
 }
 
-/// One store's connection. Clones share the connection and its turn order.
+/// One store's connection. Clones share the connection, its turn order and its
+/// declared contention policy.
 #[derive(Clone)]
 pub(crate) struct Conn {
     seam: hylla_sqlite::Conn,
+    /// The file this store opened, or [`IN_MEMORY`], for contention errors.
+    database: Arc<str>,
+    /// The DECLARED policy, shared by every clone because the busy timeout it
+    /// sets lives on the one shared connection. Unset = no wait and no retry.
+    contention: Arc<OnceLock<WriteContention>>,
 }
 
 impl Conn {
@@ -66,7 +78,7 @@ impl Conn {
     /// # Errors
     /// [`SqliteError::Backend`] if SQLite refuses the open.
     pub(crate) async fn open_in_memory() -> Result<Self, SqliteError> {
-        Self::open(Connection::open_in_memory).await
+        Self::open(IN_MEMORY.into(), Connection::open_in_memory).await
     }
 
     /// Opens (creating if absent) a database file. Nothing in the file is
@@ -76,10 +88,11 @@ impl Conn {
     /// [`SqliteError::Backend`] if SQLite refuses the open.
     pub(crate) async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
         let path = path.as_ref().to_path_buf();
-        Self::open(move || Connection::open(path)).await
+        let database = path.display().to_string().into();
+        Self::open(database, move || Connection::open(path)).await
     }
 
-    async fn open<F>(open: F) -> Result<Self, SqliteError>
+    async fn open<F>(database: Arc<str>, open: F) -> Result<Self, SqliteError>
     where
         F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
     {
@@ -92,37 +105,69 @@ impl Conn {
             Ok(conn)
         })
         .await?;
-        Ok(Self { seam })
+        Ok(Self {
+            seam,
+            database,
+            contention: Arc::new(OnceLock::new()),
+        })
     }
 
-    /// Runs `operation` on the connection once every earlier caller is done.
+    /// Runs `operation` on the connection once every earlier caller is done,
+    /// again on fresh state while a rival's lock refuses it, within the
+    /// declared [`WriteContention`].
     ///
-    /// A transaction must begin and end inside `operation`.
+    /// `operation` MUST be safe to run again whole: one transaction, which a
+    /// refusal rolls back, one read, or statements that converge when
+    /// repeated. A transaction must begin and end inside it. Between attempts
+    /// the connection is free for the handle's other callers.
     ///
     /// # Errors
-    /// Whatever `operation` returns; [`SqliteError::TransactionLeftOpen`] when
-    /// it reports success with its transaction still open;
-    /// [`SqliteError::OperationNeverRan`] when the runtime shut down first.
+    /// Whatever `operation` returns; [`SqliteError::WriteContention`] when a
+    /// lock outlives the declared attempts, or
+    /// [`SqliteError::WriteContentionUndeclared`] when the store declared none;
+    /// [`SqliteError::TransactionLeftOpen`] when it reports success with its
+    /// transaction still open; [`SqliteError::OperationNeverRan`] when the
+    /// runtime shut down first.
     ///
     /// # Panics
     /// Resumes a panic raised inside `operation`.
     pub(crate) async fn with_conn<T, F>(&self, operation: F) -> Result<T, SqliteError>
     where
-        F: FnOnce(&mut Connection) -> Result<T, SqliteError> + Send + 'static,
+        F: Fn(&mut Connection) -> Result<T, SqliteError> + Send + Sync + 'static,
         T: Send + 'static,
     {
-        self.seam.with_conn(operation).await
+        let operation = Arc::new(operation);
+        with_lock_retry(self.contention.get(), &self.database, || {
+            let operation = Arc::clone(&operation);
+            self.seam.with_conn(move |conn| operation(conn))
+        })
+        .await
     }
 
-    /// Sets the connection's lock wait from the DECLARED policy.
+    /// The declared policy, or `None` when undeclared.
+    pub(crate) fn contention(&self) -> Option<WriteContention> {
+        self.contention.get().copied()
+    }
+
+    /// Latches the DECLARED policy and sets the connection's lock wait from
+    /// it. The same policy again is idempotent.
     ///
     /// # Errors
+    /// [`SqliteError::WriteContentionReconfigured`] for a different policy;
     /// [`SqliteError::Backend`] if SQLite refuses the wait.
-    pub(crate) async fn declare_lock_wait(
+    pub(crate) async fn declare_contention(
         &self,
-        policy: &WriteContention,
+        policy: WriteContention,
     ) -> Result<(), SqliteError> {
+        let latched = *self.contention.get_or_init(|| policy);
+        if latched != policy {
+            return Err(SqliteError::WriteContentionReconfigured {
+                existing: latched,
+                requested: policy,
+            });
+        }
         let wait = policy.busy_timeout();
+        // Setting the wait takes no lock, so it needs no retry.
         self.seam
             .with_conn(move |conn| Ok(conn.busy_timeout(wait)?))
             .await
@@ -163,6 +208,16 @@ pub(crate) fn returned_rows<P: rusqlite::Params>(
 /// borrow from the test.
 #[cfg(test)]
 impl Conn {
+    /// One turn and no retry, for a test whose operation holds a one-shot
+    /// handshake and so cannot run twice.
+    pub(crate) async fn with_conn_once<T, F>(&self, operation: F) -> Result<T, SqliteError>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, SqliteError> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.seam.with_conn(operation).await
+    }
+
     /// Runs one statement that returns no rows.
     pub(crate) async fn execute<P: rusqlite::Params>(
         &self,
@@ -299,7 +354,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::contention::with_lock_retry;
 
     /// Long enough that only a broken test reaches it, so a hang fails loudly.
     const TEST_PATIENCE: Duration = Duration::from_secs(60);
@@ -338,7 +392,7 @@ mod tests {
         match err {
             SqliteError::Backend(source)
             | SqliteError::WriteContention { source, .. }
-            | SqliteError::WriteContentionUndeclared { source } => source.code(),
+            | SqliteError::WriteContentionUndeclared { source, .. } => source.code(),
             _ => None,
         }
     }
@@ -396,7 +450,7 @@ mod tests {
     async fn a_declared_wait_is_the_wait_the_connection_uses() {
         let store = Conn::open_in_memory().await.unwrap();
         let policy = WriteContention::from_millis(1234, 2, 0, 0).unwrap();
-        store.declare_lock_wait(&policy).await.unwrap();
+        store.declare_contention(policy).await.unwrap();
         let wait = store
             .with_conn(|conn| integer(conn, "PRAGMA busy_timeout"))
             .await
@@ -540,62 +594,196 @@ mod tests {
         assert_eq!(stored, Vec::<String>::new());
     }
 
-    /// A rival handle on the same file stands in for another process.
-    #[tokio::test]
-    async fn a_rival_holding_the_write_lock_yields_typed_contention_and_a_later_try_succeeds() {
+    const BUSY: Option<SqliteCode> = Some(SqliteCode {
+        primary: 5,
+        extended: 5,
+    });
+
+    /// A file-backed store with table `t`, plus a rival connection on the same
+    /// file holding its write lock, standing in for another process.
+    async fn store_and_rival_holding_the_write_lock() -> (TempDir, Conn, Connection) {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("shared.db");
         let store = Conn::open_local(&path).await.unwrap();
         store.with_conn(create_table).await.unwrap();
-
         let rival = Connection::open(&path).unwrap();
         rival
             .execute_batch("BEGIN IMMEDIATE; INSERT INTO t (k) VALUES ('rival')")
             .unwrap();
-        let busy = Some(SqliteCode {
-            primary: 5,
-            extended: 5,
-        });
+        (dir, store, rival)
+    }
 
-        let raw = store
-            .with_conn(|conn| insert(conn, "ours"))
-            .await
-            .unwrap_err();
-        assert!(matches!(raw, SqliteError::Backend(_)), "{raw:?}");
-        assert_eq!(code(&raw), busy);
-
-        let undeclared = with_lock_retry(None, || store.with_conn(|conn| insert(conn, "ours")))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(undeclared, SqliteError::WriteContentionUndeclared { .. }),
-            "{undeclared:?}"
-        );
-        assert_eq!(code(&undeclared), busy);
-
-        let policy = WriteContention::from_millis(0, 3, 0, 0).unwrap();
-        let tries = AtomicU32::new(0);
-        let exhausted = with_lock_retry(Some(&policy), || {
+    /// An insert that counts how many times it ran.
+    fn counted_insert(
+        tries: &Arc<AtomicU32>,
+    ) -> impl Fn(&mut Connection) -> Result<(), SqliteError> + Send + Sync + 'static {
+        let tries = Arc::clone(tries);
+        move |conn| {
             tries.fetch_add(1, Ordering::SeqCst);
-            store.with_conn(|conn| insert(conn, "ours"))
-        })
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(exhausted, SqliteError::WriteContention { attempts: 3, .. }),
-            "{exhausted:?}"
-        );
-        assert_eq!(tries.load(Ordering::SeqCst), 3);
-        assert_eq!(code(&exhausted), busy);
+            insert(conn, "ours")
+        }
+    }
 
-        rival.execute_batch("COMMIT").unwrap();
-        with_lock_retry(Some(&policy), || {
-            store.with_conn(|conn| insert(conn, "ours"))
-        })
-        .await
-        .unwrap();
+    #[tokio::test]
+    async fn an_undeclared_store_refuses_a_rivals_lock_at_once_naming_the_file() {
+        let (dir, store, _rival) = store_and_rival_holding_the_write_lock().await;
+        let tries = Arc::new(AtomicU32::new(0));
+        let err = store.with_conn(counted_insert(&tries)).await.unwrap_err();
+        let SqliteError::WriteContentionUndeclared { ref database, .. } = err else {
+            panic!("expected the undeclared refusal, got {err:?}");
+        };
+        assert_eq!(
+            database.as_str(),
+            dir.path().join("shared.db").display().to_string()
+        );
+        assert_eq!(code(&err), BUSY);
+        assert_eq!(tries.load(Ordering::SeqCst), 1);
+    }
+
+    /// The declared bound, spent: every attempt refused, then the typed
+    /// failure naming the file and the attempts, never the raw driver error.
+    #[tokio::test]
+    async fn a_lock_held_past_the_declared_attempts_fails_loud_naming_the_file() {
+        let (dir, store, _rival) = store_and_rival_holding_the_write_lock().await;
+        store
+            .declare_contention(WriteContention::from_millis(0, 3, 1, 4).unwrap())
+            .await
+            .unwrap();
+        let tries = Arc::new(AtomicU32::new(0));
+        let err = store.with_conn(counted_insert(&tries)).await.unwrap_err();
+        let SqliteError::WriteContention {
+            ref database,
+            attempts,
+            ..
+        } = err
+        else {
+            panic!("expected declared contention exhaustion, got {err:?}");
+        };
+        assert_eq!(attempts, 3);
+        assert_eq!(tries.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            database.as_str(),
+            dir.path().join("shared.db").display().to_string()
+        );
+        assert!(err.to_string().contains("shared.db"), "{err}");
+        assert_eq!(code(&err), BUSY);
+    }
+
+    /// The attempts alone, with SQLite's own wait at zero, outlast a lock the
+    /// rival lets go partway through: the write waits, then lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_waits_out_a_rivals_lock_across_attempts_then_lands() {
+        let (_dir, store, rival) = store_and_rival_holding_the_write_lock().await;
+        store
+            .declare_contention(WriteContention::from_millis(0, 50, 5, 20).unwrap())
+            .await
+            .unwrap();
+        let tries = Arc::new(AtomicU32::new(0));
+        let releaser = {
+            let tries = Arc::clone(&tries);
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                while tries.load(Ordering::SeqCst) < 3 {
+                    assert!(started.elapsed() < TEST_PATIENCE, "the store never retried");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                rival.execute_batch("COMMIT").unwrap();
+            })
+        };
+        store.with_conn(counted_insert(&tries)).await.unwrap();
+        releaser.join().unwrap();
+        assert!(tries.load(Ordering::SeqCst) >= 3);
         let stored = store.with_conn(keys).await.unwrap();
         assert_eq!(stored, vec!["ours".to_string(), "rival".to_string()]);
+    }
+
+    /// SQLite's own wait, declared, covers a lock the rival lets go inside it:
+    /// the first attempt waits and lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_declared_busy_wait_waits_out_a_rivals_lock_inside_one_attempt() {
+        let (_dir, store, rival) = store_and_rival_holding_the_write_lock().await;
+        store
+            .declare_contention(WriteContention::from_millis(30_000, 1, 0, 0).unwrap())
+            .await
+            .unwrap();
+        let tries = Arc::new(AtomicU32::new(0));
+        let releaser = {
+            let tries = Arc::clone(&tries);
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                while tries.load(Ordering::SeqCst) < 1 {
+                    assert!(started.elapsed() < TEST_PATIENCE, "the store never tried");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                // The attempt is inside SQLite's wait by now, or soon is.
+                std::thread::sleep(Duration::from_millis(50));
+                rival.execute_batch("COMMIT").unwrap();
+            })
+        };
+        store.with_conn(counted_insert(&tries)).await.unwrap();
+        releaser.join().unwrap();
+        assert_eq!(tries.load(Ordering::SeqCst), 1);
+    }
+
+    /// The race behind both writers losing: under the shipped rollback journal
+    /// a writer's COMMIT needs every reader gone, and a rival reading at that
+    /// moment refuses it. The busy handler covers that wait when declared.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_commit_refused_by_a_rival_reader_is_retried_whole_and_lands() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("shared.db");
+        let store = Conn::open_local(&path).await.unwrap();
+        store.with_conn(create_table).await.unwrap();
+        store.with_conn(|conn| insert(conn, "seed")).await.unwrap();
+        store
+            .declare_contention(WriteContention::from_millis(0, 50, 5, 20).unwrap())
+            .await
+            .unwrap();
+
+        // The rival holds a SHARED lock: a read statement stepped once and
+        // left open.
+        let (reading_tx, reading_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let reader = std::thread::spawn(move || {
+            let rival = Connection::open(&path).unwrap();
+            let mut stmt = rival.prepare("SELECT k FROM t").unwrap();
+            let mut rows = stmt.query([]).unwrap();
+            rows.next().unwrap().expect("a row");
+            reading_tx.send(()).unwrap();
+            release_rx.recv_timeout(TEST_PATIENCE).unwrap();
+        });
+        reading_rx.recv_timeout(TEST_PATIENCE).unwrap();
+
+        let tries = Arc::new(AtomicU32::new(0));
+        let writer = {
+            let store = store.clone();
+            let tries = Arc::clone(&tries);
+            tokio::spawn(async move {
+                store
+                    .with_conn(move |conn| {
+                        tries.fetch_add(1, Ordering::SeqCst);
+                        let tx = conn
+                            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                        tx.execute("INSERT INTO t (k) VALUES ('ours')", [])?;
+                        tx.commit()?;
+                        Ok(())
+                    })
+                    .await
+            })
+        };
+        let started = std::time::Instant::now();
+        while tries.load(Ordering::SeqCst) < 2 {
+            assert!(
+                started.elapsed() < TEST_PATIENCE,
+                "the commit was never retried"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        release_tx.send(()).unwrap();
+        reader.join().unwrap();
+        writer.await.unwrap().unwrap();
+        let stored = store.with_conn(keys).await.unwrap();
+        assert_eq!(stored, vec!["ours".to_string(), "seed".to_string()]);
     }
 
     /// `SQLITE_LOCKED` needs no rival: a statement still reading a table
@@ -605,17 +793,16 @@ mod tests {
         let store = store_with_table().await;
         store.with_conn(|conn| insert(conn, "row")).await.unwrap();
 
-        let err = with_lock_retry(None, || {
-            store.with_conn(|conn| {
+        let err = store
+            .with_conn(|conn| {
                 let mut reading = conn.prepare("SELECT k FROM t")?;
                 let mut rows = reading.query([])?;
                 rows.next()?.expect("the table holds a row");
                 conn.execute_batch("DROP TABLE t")?;
                 Ok(())
             })
-        })
-        .await
-        .unwrap_err();
+            .await
+            .unwrap_err();
         assert!(
             matches!(err, SqliteError::WriteContentionUndeclared { .. }),
             "{err:?}"

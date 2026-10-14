@@ -11,10 +11,9 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
 
 use camino::Utf8PathBuf;
-use hylla_audit::AuditDb;
+use hylla_cli::cmd::common::{open_audit_at, open_settings_at};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
 use hylla_fe_api::card_answer::CardAnswerRunner;
-use hylla_settings::SettingsDb;
 use hylla_work::Author;
 use serde_json::{Value, json};
 
@@ -64,7 +63,9 @@ impl Fixture {
     }
 
     /// The desktop's answer runner over the same data root, built as
-    /// `build_state_from` builds it.
+    /// `build_state_from` builds it: both files opened under the declared
+    /// `storage.write.*` policy, because `hylla serve` holds them at the same
+    /// time.
     async fn desktop_runner(&self) -> CardAnswerRunner {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
@@ -73,10 +74,10 @@ impl Fixture {
                 .expect("data dir layer"),
         );
         let dirs = resolve_data_dirs(&cascade, None).expect("resolve data dirs");
-        let settings = SettingsDb::open(&dirs.settings_db.path)
+        let settings = open_settings_at(&cascade, &dirs.settings_db.path)
             .await
             .expect("open settings.db");
-        let audit = AuditDb::open(&dirs.audit_db().path)
+        let audit = open_audit_at(&cascade, &dirs.audit_db().path)
             .await
             .expect("open audit.db");
         CardAnswerRunner::open(

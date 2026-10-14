@@ -697,7 +697,7 @@ async fn build_state_from(
         embedding_dim.as_ref(),
     )?);
     let audit_path = dirs.audit_db().path;
-    let audit = AuditDb::open(&audit_path)
+    let audit = AuditDb::open(&audit_path, hylla_settings::declared_lock_policy(cascade)?)
         .await
         .map_err(|e| StoreOpenError::at(&audit_path, e))?;
     let gate = own_gate()?;
@@ -741,13 +741,9 @@ async fn build_state_from(
 fn resolve_write_contention(
     cascade: &Cascade,
 ) -> Result<hylla_storage_sqlite::WriteContention, Box<dyn std::error::Error>> {
-    let declared = hylla_config::resolve_storage_write_contention(cascade)?;
-    Ok(hylla_storage_sqlite::WriteContention::from_millis(
-        declared.busy_timeout_ms.value,
-        declared.max_attempts.value,
-        declared.base_backoff_ms.value,
-        declared.max_backoff_ms.value,
-    )?)
+    Ok(hylla_storage_sqlite::WriteContention::from(
+        hylla_settings::declared_lock_policy(cascade)?,
+    ))
 }
 
 /// Opens `settings.db` under the `storage.write.*` budget `cascade` declares:
