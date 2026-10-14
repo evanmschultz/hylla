@@ -5,10 +5,12 @@
  * candidate pairs one link run or submission keeps.
  *
  * The row is stored whole, so every change here — add, edit, delete, budget —
- * re-reads the row and saves the whole of it through ONE backend check, the
- * same one the command line and the corpus linker use. Re-reading first means
- * a change made elsewhere meanwhile is kept, and an edit to a model deleted
- * meanwhile is refused instead of bringing it back.
+ * builds the next row from the one on screen and saves it through ONE backend
+ * check, the same one the command line and the corpus linker use. Each save
+ * names the row on screen as the one it read, and the backend stores it only
+ * while that is still the stored row. If the row changed elsewhere meanwhile,
+ * nothing is written: the panel says so, keeps what was typed, and offers a
+ * reload, so a save never overwrites a change it has not shown.
  *
  * Every refusal is said here in plain words, using the labels on screen, and
  * sits beside the field or button that caused it. The panel checks each value
@@ -25,7 +27,11 @@ import type {
   HyllaClient,
   ModelThresholds,
 } from "@/lib/hylla";
-import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
+import {
+  changedElsewhere,
+  createHyllaClient,
+  HyllaClientError,
+} from "@/lib/hylla";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FormField } from "../components/FormField";
 
@@ -55,6 +61,11 @@ export const MAX_BUDGET = 4_294_967_295;
 const DECIMAL = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
 const WHOLE = /^\d+$/;
 
+/** A count as the panel shows it, digits grouped. */
+export function count(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
 /** A score from 0 to 1 typed in plain decimal, or why it is not one. */
 export function readScore(label: string, raw: string): number | string {
   const text = raw.trim();
@@ -70,9 +81,27 @@ export function readBudget(raw: string): number | string {
   const text = raw.trim();
   const n = Number(text);
   if (!WHOLE.test(text) || n < 1 || n > MAX_BUDGET) {
-    return `${LABELS.budget} must be a whole number from 1 to ${MAX_BUDGET.toLocaleString("en-US")}.`;
+    return `${LABELS.budget} must be a whole number from 1 to ${count(MAX_BUDGET)}.`;
   }
   return n;
+}
+
+/** A C0 or C1 control character, or DEL: what no model id holds. */
+function isControl(c: string): boolean {
+  const n = c.codePointAt(0) ?? 0;
+  return n < 0x20 || (n >= 0x7f && n <= 0x9f);
+}
+
+/** A typed model id, spaces around it dropped, or why it is not one. */
+export function readModelId(raw: string): string | { refused: string } {
+  const model = raw.trim();
+  if (!model) return { refused: `${LABELS.model} is required.` };
+  if ([...model].some(isControl)) {
+    return {
+      refused: `${LABELS.model} must not hold a tab or other control character.`,
+    };
+  }
+  return model;
 }
 
 /** The row with `model`'s thresholds set (or added), every other kept. */
@@ -98,10 +127,21 @@ export function withoutModel(
   return { ...policy, thresholds: next };
 }
 
-/** A refusal in plain words, with what Hylla itself said when it said it. */
+/** Whether the open form holds text the person typed since it opened. */
+export function edited(draft: ThresholdDraft, opened: ThresholdDraft): boolean {
+  return (Object.keys(BLANK) as (keyof ThresholdDraft)[]).some(
+    (k) => draft[k] !== opened[k],
+  );
+}
+
+/**
+ * A refusal in plain words, with what Hylla itself said when it said it.
+ * `stale` marks one caused by a change made elsewhere, which a reload clears.
+ */
 interface Refusal {
   text: string;
   detail?: string;
+  stale?: boolean;
 }
 
 type Field = "model" | "embed" | "judge" | "budget";
@@ -124,6 +164,7 @@ const IDS = {
   save: "thresholds-save",
   budget: "concept-thresholds-budget",
   budgetSave: "thresholds-budget-save",
+  reloadError: "thresholds-reload-error",
   field: (f: Field) => `thresholds-field-${f}`,
   row: (model: string) => `thresholds-row-${model}`,
   edit: (model: string) => `thresholds-edit-${model}`,
@@ -134,10 +175,13 @@ function RefusalText({
   id,
   testId,
   refusal,
+  onReload,
 }: {
   id: string;
   testId: string;
   refusal: Refusal;
+  /** Offered only for a refusal a reload clears. */
+  onReload?: () => void;
 }) {
   return (
     <div
@@ -145,9 +189,20 @@ function RefusalText({
       role="alert"
       data-tone="error"
       data-testid={testId}
-      className="flex flex-col gap-1 text-small text-destructive"
+      className="flex flex-col items-start gap-1 text-small text-destructive"
     >
       <p>{refusal.text}</p>
+      {refusal.stale && onReload ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          data-testid={`${testId}-reload`}
+          onClick={onReload}
+        >
+          Reload
+        </Button>
+      ) : null}
       {refusal.detail ? (
         <details className="text-muted-foreground">
           <summary className="cursor-pointer">What Hylla said</summary>
@@ -171,10 +226,17 @@ type Loaded =
   | { kind: "ready"; policy: ConceptAnalogyPolicy | null }
   | { kind: "failed"; message: string };
 
+/** The budget field's text for a row, so an untouched field follows it. */
+function budgetText(policy: ConceptAnalogyPolicy | null): string {
+  return policy ? String(policy.budget) : "";
+}
+
 export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   const client = useMemo(() => injected ?? createHyllaClient(), [injected]);
   const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
   const [draft, setDraft] = useState<ThresholdDraft | null>(null);
+  /** The open form as it opened, to tell typed text from none. */
+  const opened = useRef<ThresholdDraft>(BLANK);
   /** The model the open form edits; `undefined` for a new one. */
   const [editing, setEditing] = useState<string | undefined>(undefined);
   const [budget, setBudget] = useState("");
@@ -183,6 +245,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   >({});
   const [budgetError, setBudgetError] = useState<Refusal | null>(null);
   const [rowErrors, setRowErrors] = useState<Record<string, Refusal>>({});
+  const [reloadError, setReloadError] = useState<Refusal | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   /** The id of the element to focus once the next render settles. */
@@ -197,7 +260,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       (policy) => {
         if (!live) return;
         setLoaded({ kind: "ready", policy });
-        setBudget(policy ? String(policy.budget) : "");
+        setBudget(budgetText(policy));
       },
       (e: unknown) => live && setLoaded({ kind: "failed", message: detail(e) }),
     );
@@ -219,51 +282,89 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   const policy = loaded.kind === "ready" ? loaded.policy : null;
   const models = policy ? Object.keys(policy.thresholds).sort() : [];
 
+  /** Shows `next` as the stored row; a budget field left as it was follows. */
+  function show(next: ConceptAnalogyPolicy | null) {
+    const was = budgetText(policy);
+    setLoaded({ kind: "ready", policy: next });
+    setBudget((typed) => (typed === was ? budgetText(next) : typed));
+  }
+
   /**
-   * Re-reads the row, builds the next one from it, and stores that whole.
-   * Answers the row as stored, or why nothing was written.
+   * Builds the next row from the one on screen and stores it in that one's
+   * place. Answers the row as stored, or why nothing was written.
    */
   async function write(
     build: (
-      fresh: ConceptAnalogyPolicy | null,
+      current: ConceptAnalogyPolicy | null,
     ) => ConceptAnalogyPolicy | Refused,
   ): Promise<ConceptAnalogyPolicy | Refused> {
+    const read = policy;
+    const next = build(read);
+    if ("refused" in next) return next;
+    setBusy(true);
+    try {
+      const stored = await client.conceptAnalogyPolicySet(next, read);
+      show(stored);
+      return stored;
+    } catch (e) {
+      return {
+        refused: changedElsewhere(e)
+          ? {
+              text: "Not saved: these thresholds changed elsewhere. Reload, then save again. What you typed is kept.",
+              detail: detail(e),
+              stale: true,
+            }
+          : {
+              text: "Not saved: Hylla refused this change.",
+              detail: detail(e),
+            },
+      };
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Reads the stored row again, keeping every typed text. */
+  async function reload(): Promise<void> {
+    if (busy) return;
     setBusy(true);
     try {
       let fresh: ConceptAnalogyPolicy | null;
       try {
         fresh = await client.conceptAnalogyPolicyGet();
       } catch (e) {
-        return {
-          refused: {
-            text: "Not saved: Hylla could not read the current thresholds.",
-            detail: detail(e),
-          },
-        };
+        setReloadError({
+          text: "Could not reload the thresholds. Try again.",
+          detail: detail(e),
+        });
+        return;
       }
-      setLoaded({ kind: "ready", policy: fresh });
-      const next = build(fresh);
-      if ("refused" in next) return next;
-      try {
-        const stored = await client.conceptAnalogyPolicySet(next);
-        setLoaded({ kind: "ready", policy: stored });
-        setBudget(String(stored.budget));
-        return stored;
-      } catch (e) {
-        return {
-          refused: {
-            text: "Not saved: Hylla refused this change.",
-            detail: detail(e),
-          },
-        };
-      }
+      show(fresh);
+      setReloadError(null);
+      const kept = (r: Refusal | null | undefined) => r && !r.stale;
+      setRowErrors((errors) =>
+        Object.fromEntries(Object.entries(errors).filter(([, r]) => kept(r))),
+      );
+      setBudgetError((r) => (kept(r) ? r : null));
+      setFormErrors(({ save, ...rest }) =>
+        kept(save) ? { ...rest, save } : rest,
+      );
+      setStatus("Reloaded. What you typed is kept.");
+      setFocusId(IDS.status);
     } finally {
       setBusy(false);
     }
   }
 
   function openForm(next: ThresholdDraft, model: string | undefined) {
+    if (draft && edited(draft, opened.current)) {
+      // Opening another form would drop what is typed in this one.
+      setStatus("Save or cancel the open form first. Its text is kept.");
+      setFocusId(IDS.field("model"));
+      return;
+    }
     opener.current = model === undefined ? IDS.add : IDS.edit(model);
+    opened.current = next;
     // The last outcome is about an earlier action; left up, it reads as
     // this one's.
     setStatus("");
@@ -282,33 +383,39 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   async function saveModel(): Promise<void> {
     if (!draft || busy) return;
     setStatus("");
-    const model = draft.model.trim();
+    const id = readModelId(draft.model);
     const embed = readScore(LABELS.embed, draft.embed);
     const judge = readScore(LABELS.judge, draft.judge);
     const pairs = policy === null ? readBudget(draft.budget) : null;
     const errors: Partial<Record<Field, Refusal>> = {};
-    if (!model) errors.model = { text: `${LABELS.model} is required.` };
+    if (typeof id !== "string") errors.model = { text: id.refused };
     if (typeof embed === "string") errors.embed = { text: embed };
     if (typeof judge === "string") errors.judge = { text: judge };
     if (typeof pairs === "string") errors.budget = { text: pairs };
     const first = (["model", "embed", "judge", "budget"] as const).find(
       (f) => errors[f],
     );
-    if (first || typeof embed === "string" || typeof judge === "string") {
+    if (
+      first ||
+      typeof id !== "string" ||
+      typeof embed === "string" ||
+      typeof judge === "string"
+    ) {
       setFormErrors(errors);
       setFocusId(IDS.field(first ?? "model"));
       return;
     }
+    const model = id;
     const was = editing;
-    const result = await write((fresh) => {
-      if (was !== undefined && !(fresh && was in fresh.thresholds)) {
+    const result = await write((current) => {
+      if (was !== undefined && !(current && was in current.thresholds)) {
         return {
           refused: {
             text: `“${was}” was deleted, so this edit was not saved.`,
           },
         };
       }
-      if (was !== model && fresh && model in fresh.thresholds) {
+      if (was !== model && current && model in current.thresholds) {
         return {
           refused: {
             text: `“${model}” already has thresholds. Edit that one instead.`,
@@ -316,12 +423,14 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
           field: "model",
         };
       }
-      if (fresh) return withModel(fresh, model, { embed, judge }, was);
-      const firstBudget = readBudget(draft.budget);
-      if (typeof firstBudget === "string") {
-        return { refused: { text: firstBudget }, field: "budget" };
+      if (current) return withModel(current, model, { embed, judge }, was);
+      if (typeof pairs !== "number") {
+        return {
+          refused: { text: `${LABELS.budget} is required.` },
+          field: "budget",
+        };
       }
-      return withModel({ thresholds: {}, budget: firstBudget }, model, {
+      return withModel({ thresholds: {}, budget: pairs }, model, {
         embed,
         judge,
       });
@@ -341,22 +450,18 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   async function removeModel(model: string): Promise<void> {
     if (busy) return;
     setStatus("");
-    let gone = false;
-    const result = await write((fresh) => {
-      if (fresh && model in fresh.thresholds) {
-        return withoutModel(fresh, model);
-      }
-      gone = true;
-      return { refused: { text: `“${model}” was already removed.` } };
-    });
-    const { [model]: _cleared, ...others } = rowErrors;
-    if ("refused" in result && !gone) {
-      setRowErrors({ ...others, [model]: result.refused });
+    const result = await write((current) =>
+      current && model in current.thresholds
+        ? withoutModel(current, model)
+        : { refused: { text: `“${model}” was already removed.` } },
+    );
+    if ("refused" in result) {
+      setRowErrors((errors) => ({ ...errors, [model]: result.refused }));
       setFocusId(IDS.remove(model));
       return;
     }
-    setRowErrors(others);
-    setStatus(gone ? `“${model}” was already removed.` : `Removed “${model}”.`);
+    setRowErrors(({ [model]: _cleared, ...others }) => others);
+    setStatus(`Removed “${model}”.`);
     setFocusId(IDS.status);
   }
 
@@ -369,9 +474,9 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       setFocusId(IDS.budget);
       return;
     }
-    const result = await write((fresh) =>
-      fresh
-        ? { ...fresh, budget: pairs }
+    const result = await write((current) =>
+      current
+        ? { ...current, budget: pairs }
         : {
             refused: {
               text: "Not saved: the thresholds were cleared. Add a model first.",
@@ -383,8 +488,9 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       setFocusId(IDS.budgetSave);
       return;
     }
+    setBudget(String(result.budget));
     setBudgetError(null);
-    setStatus(`${LABELS.budget} saved: ${result.budget}.`);
+    setStatus(`${LABELS.budget} saved: ${count(result.budget)}.`);
     setFocusId(IDS.budgetSave);
   }
 
@@ -442,6 +548,14 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
         {status}
       </p>
 
+      {reloadError ? (
+        <RefusalText
+          id={IDS.reloadError}
+          testId="thresholds-reload-error"
+          refusal={reloadError}
+        />
+      ) : null}
+
       {loaded.kind === "failed" ? (
         <Alert
           variant="destructive"
@@ -449,7 +563,13 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
           data-testid="thresholds-load-error"
         >
           <AlertTitle>Could not load the thresholds</AlertTitle>
-          <AlertDescription>{loaded.message}</AlertDescription>
+          <AlertDescription>
+            <p>Hylla could not read them. Open Settings again to retry.</p>
+            <details className="text-muted-foreground">
+              <summary className="cursor-pointer">What Hylla said</summary>
+              <p className="break-words">{loaded.message}</p>
+            </details>
+          </AlertDescription>
         </Alert>
       ) : null}
 
@@ -523,6 +643,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
                       id={errorId}
                       testId={`thresholds-row-error-${model}`}
                       refusal={refusal}
+                      onReload={() => void reload()}
                     />
                   ) : null}
                 </li>
@@ -569,14 +690,17 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
                 Save budget
               </Button>
             </div>
+            {/* Inside the field, so the refusal sits above the hint like
+                every field's refusal does. */}
+            {budgetError ? (
+              <RefusalText
+                id={`${IDS.budget}-error`}
+                testId="thresholds-budget-error"
+                refusal={budgetError}
+                onReload={() => void reload()}
+              />
+            ) : null}
           </FormField>
-          {budgetError ? (
-            <RefusalText
-              id={`${IDS.budget}-error`}
-              testId="thresholds-budget-error"
-              refusal={budgetError}
-            />
-          ) : null}
         </form>
       ) : null}
 
@@ -682,6 +806,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
                 id={`${IDS.save}-error`}
                 testId="thresholds-error"
                 refusal={formErrors.save}
+                onReload={() => void reload()}
               />
             ) : null}
           </div>

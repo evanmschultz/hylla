@@ -250,6 +250,15 @@ export function asciiJson(value: unknown): string {
 }
 
 /**
+ * Whether `e` says the row a write named as read is no longer the stored
+ * one, so nothing was written. Branches on the backend's field, never its
+ * words.
+ */
+export function changedElsewhere(e: unknown): boolean {
+  return e instanceof HyllaClientError && e.body?.changed_elsewhere === true;
+}
+
+/**
  * Runs `call`, and puts a refusal in the backend's own short words: the
  * HTTP leg otherwise reads its status and the whole body as the message.
  */
@@ -725,13 +734,16 @@ export interface HyllaClient {
    */
   conceptAnalogyPolicyGet(): Promise<ConceptAnalogyPolicy | null>;
   /**
-   * Stores the whole thresholds row. The backend refuses a score outside 0
-   * to 1, a blank model id or a zero budget and writes nothing; the refusal
-   * rides through in the raised {@link HyllaClientError}'s message. Answers
-   * the row as stored.
+   * Stores the whole thresholds row in place of `expected`, the row as this
+   * caller read it (`null` for none). The backend refuses a score outside 0
+   * to 1, a blank model id or a zero budget, and a row changed since
+   * `expected` was read, and writes nothing; the refusal rides through in
+   * the raised {@link HyllaClientError}'s message, and the second is told
+   * apart by {@link changedElsewhere}. Answers the row as stored.
    */
   conceptAnalogyPolicySet(
     policy: ConceptAnalogyPolicy,
+    expected: ConceptAnalogyPolicy | null,
   ): Promise<ConceptAnalogyPolicy>;
   /** Every declared provider endpoint, `provider_id`-keyed + fully drained. */
   providerSettingsList(): Promise<ProviderSettingWire[]>;
@@ -1457,18 +1469,19 @@ class HyllaTransportClient implements HyllaClient {
 
   async conceptAnalogyPolicySet(
     policy: ConceptAnalogyPolicy,
+    expected: ConceptAnalogyPolicy | null,
   ): Promise<ConceptAnalogyPolicy> {
     const t = this.transport;
     return t.kind === "tauri"
       ? await tauriInvoke<ConceptAnalogyPolicy>(
           "hylla_concept_analogy_policy_set",
-          { policy },
+          { policy, expected },
         )
       : await refusedInWords(() =>
           httpRequest<ConceptAnalogyPolicy>(
             t.baseUrl,
             "/concept_analogy_policy_set",
-            { body: policy },
+            { body: { policy, expected } },
           ),
         );
   }

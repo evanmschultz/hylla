@@ -1895,7 +1895,7 @@ impl HyllaServer {
     /// uncommitted until `hylla_gdd_commit`.
     #[tool(
         name = "hylla_graph_edit_add_edge",
-        description = "Mode-2 metadata: mints a working-band edge between two existing nodes (graph-only). Endpoints must exist. Opens at working(head_band, seq), uncommitted until hylla_gdd_commit."
+        description = "Mode-2 metadata: mints a working-band edge between two existing nodes in ONE resolved scope (graph-only; cross-scope shapes mint via concept submit). Endpoints must exist. Opens at working(head_band, seq), uncommitted until hylla_gdd_commit."
     )]
     async fn hylla_graph_edit_add_edge_tool(
         &self,

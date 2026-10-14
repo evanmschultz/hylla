@@ -939,18 +939,32 @@ pub async fn hylla_concept_analogy_policy_get(
 }
 
 /// The Tauri leg of the devserver's `POST /concept_analogy_policy_set`: the
-/// whole row, checked by the one reader every host uses. A refused row writes
-/// nothing; the answer is the policy as stored.
+/// whole row, checked by the one reader every host uses, stored only while
+/// the row is still `expected`, the one the writer read (`null` for none).
+/// A refusal writes nothing and crosses as the devserver's body, so a row
+/// changed since it was read carries `"changed_elsewhere": true`. The answer
+/// is the policy as stored.
 #[tauri::command]
 pub async fn hylla_concept_analogy_policy_set(
     state: State<'_, HyllaState>,
     policy: serde_json::Value,
-) -> Result<hylla_config::ConceptAnalogyPolicy, String> {
+    expected: serde_json::Value,
+) -> Result<hylla_config::ConceptAnalogyPolicy, serde_json::Value> {
     state
         .settings()
-        .concept_analogy_policy_set(policy)
+        .concept_analogy_policy_set(policy, expected)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| {
+            let changed = matches!(
+                e,
+                hylla_settings::SettingsError::ConceptAnalogyPolicyChanged
+            );
+            let mut body = serde_json::json!({ "error": e.to_string() });
+            if changed {
+                body["changed_elsewhere"] = serde_json::Value::Bool(true);
+            }
+            body
+        })
 }
 
 // --- provider endpoints -----------------------------------------------------

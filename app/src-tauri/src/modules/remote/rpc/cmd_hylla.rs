@@ -189,7 +189,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_model_settings_upsert("setting", "createOnly"),
         settings_cmds::hylla_model_settings_delete("algoId"),
         settings_cmds::hylla_concept_analogy_policy_get(),
-        settings_cmds::hylla_concept_analogy_policy_set("policy"),
+        settings_cmds::hylla_concept_analogy_policy_set("policy", "expected"),
         settings_cmds::hylla_provider_settings_list(),
         settings_cmds::hylla_provider_settings_upsert("setting", "createOnly"),
         settings_cmds::hylla_provider_settings_delete("providerId"),
@@ -756,6 +756,8 @@ mod tests {
             .unwrap_or_else(|| panic!("the link splits answers: {accepted:?}"));
         let max_frame = super::super::frames::shipped_max_frame();
 
+        // Each write names the row read before it, so a call carries two rows.
+        let mut read = Value::Null;
         for (models, one_part) in [(48, true), (3_000, false)] {
             let row = thresholds_row(models);
             let size = serde_json::to_vec(&row).expect("prints").len();
@@ -764,11 +766,13 @@ mod tests {
                 one_part,
                 "{models} models print {size} bytes against a {part_bytes}-byte part"
             );
-            // The phone's call carries the row whole in one frame.
+            // The phone's call carries the row and the one it read whole, in
+            // one frame.
+            let args = json!({"policy": row, "expected": read});
             let call = PhoneFrame::Call {
                 id: 0,
                 cmd: "hylla_concept_analogy_policy_set".to_owned(),
-                args: json!({"policy": row}).as_object().cloned().expect("object"),
+                args: args.as_object().cloned().expect("object"),
             };
             let framed = call.encode_within(max_frame).expect("within the frame");
             assert!(
@@ -777,10 +781,9 @@ mod tests {
                 framed.len()
             );
 
-            let stored = p
-                .call("hylla_concept_analogy_policy_set", json!({"policy": row}))
-                .await;
+            let stored = p.call("hylla_concept_analogy_policy_set", args).await;
             assert_eq!(stored, Ok(row.clone()), "{models} models stored");
+            read = row.clone();
             let read = p.call("hylla_concept_analogy_policy_get", json!({})).await;
             assert_eq!(read, Ok(row.clone()), "{models} models read back whole");
             let desk = seen(settings_cmds::hylla_concept_analogy_policy_get(st()).await);
@@ -1288,24 +1291,50 @@ mod tests {
         pairs.push(("hylla_model_settings_delete", r, d));
 
         // Concept link thresholds: one row, so both legs write the same row
-        // and the phone reads back what the desktop reads. A score outside
-        // 0 to 1 is refused in the same words on both.
+        // and the phone reads back what the desktop reads. The phone's first
+        // write names no row read; the desktop's names the row the phone
+        // stored, so both land. A score outside 0 to 1, and a write built on
+        // an older read, are refused in the same words on both, and the
+        // second carries the field a panel branches on.
         let policy = json!({"thresholds": {"m": {"embed": 0.25, "judge": 0.75}}, "budget": 4});
         let r = p
             .call(
                 "hylla_concept_analogy_policy_set",
-                json!({"policy": policy}),
+                json!({"policy": policy, "expected": null}),
             )
             .await;
-        let d = seen(settings_cmds::hylla_concept_analogy_policy_set(st(), policy.clone()).await);
+        let d = seen_typed(
+            settings_cmds::hylla_concept_analogy_policy_set(st(), policy.clone(), policy.clone())
+                .await,
+        );
         pairs.push(("hylla_concept_analogy_policy_set", r, d));
         let bad = json!({"thresholds": {"m": {"embed": 1.5, "judge": 0.75}}, "budget": 4});
         let r = p
-            .call("hylla_concept_analogy_policy_set", json!({"policy": bad}))
+            .call(
+                "hylla_concept_analogy_policy_set",
+                json!({"policy": bad, "expected": policy}),
+            )
             .await;
-        let d = seen(settings_cmds::hylla_concept_analogy_policy_set(st(), bad.clone()).await);
+        let d = seen_typed(
+            settings_cmds::hylla_concept_analogy_policy_set(st(), bad.clone(), policy.clone())
+                .await,
+        );
         assert!(r.is_err(), "an out-of-range threshold: {r:?}");
         pairs.push(("hylla_concept_analogy_policy_set(refused)", r, d));
+        let r = p
+            .call(
+                "hylla_concept_analogy_policy_set",
+                json!({"policy": policy, "expected": null}),
+            )
+            .await;
+        let d = seen_typed(
+            settings_cmds::hylla_concept_analogy_policy_set(st(), policy.clone(), Value::Null)
+                .await,
+        );
+        let changed: Value =
+            serde_json::from_str(r.as_ref().expect_err("a stale read is refused")).expect("json");
+        assert_eq!(changed["changed_elsewhere"], json!(true), "{changed}");
+        pairs.push(("hylla_concept_analogy_policy_set(changed)", r, d));
         let r = p.call("hylla_concept_analogy_policy_get", json!({})).await;
         let d = seen(settings_cmds::hylla_concept_analogy_policy_get(st()).await);
         assert_eq!(r, Ok(policy), "the phone reads the stored row");

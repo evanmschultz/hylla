@@ -564,16 +564,39 @@ async fn the_attachment_limit_is_read_set_and_reset() {
     assert_eq!(stored(data, KEY).await, Some(json!({"max_bytes": shipped})));
 }
 
+/// `hylla settings <verb> concepts.analogy_policy ... --expected <read>`.
+fn thresholds_cli(data: &Path, args: &[&str], read: &str) -> std::process::Output {
+    hylla(data)
+        .arg("settings")
+        .args(args)
+        .args(["--expected", read])
+        .output()
+        .expect("run hylla settings")
+}
+
 /// The per-model concept-link thresholds are a whole row the CLI reads, sets
 /// and resets. Hylla ships none, so a fresh root reads them unset and mints
-/// nothing; a score outside 0 to 1, a zero budget, a blank model, a missing or
-/// unknown field writes nothing and says what the row takes; reset removes the
-/// row rather than inventing one.
+/// nothing; a score outside 0 to 1, a zero budget, a blank model, a control
+/// character in a model id, a missing or unknown field writes nothing and
+/// says what the row takes; reset removes the row rather than inventing one.
+/// Every write names the row it read, and one built on an older read writes
+/// nothing and says to read again.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_concept_link_thresholds_are_read_set_and_reset() {
     const KEY: &str = "concepts.analogy_policy";
     let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path();
+    let ok = |out: std::process::Output| {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let refusal = |out: std::process::Output| {
+        assert!(!out.status.success(), "must refuse");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
 
     let got = json_out(data, &["get", KEY]);
     for name in ["thresholds", "budget"] {
@@ -603,8 +626,40 @@ async fn the_concept_link_thresholds_are_read_set_and_reset() {
                        "z-ai/glm-5.3-flash": {"embed": 0.0, "judge": 0.75}},
         "budget": 25,
     });
-    settings_set(data, KEY, &declared.to_string());
+    // No --expected at all: a write that names no read is refused.
+    let stderr = refused(data, KEY, &declared.to_string());
+    assert!(stderr.contains("--expected"), "{stderr}");
+    assert!(!settings_db(data).exists(), "a refusal created settings.db");
+    ok(thresholds_cli(
+        data,
+        &["set", KEY, &declared.to_string()],
+        "null",
+    ));
     assert_eq!(stored(data, KEY).await, Some(declared.clone()));
+
+    // Read before the write above: it names no row, so nothing is written.
+    let older = json!({"thresholds": {"m": {"embed": 0.5, "judge": 0.5}}, "budget": 5});
+    let older_text = older.to_string();
+    for (args, read) in [
+        (vec!["set", KEY, older_text.as_str()], "null"),
+        (vec!["set", KEY, older_text.as_str()], older_text.as_str()),
+        (vec!["reset", KEY], "null"),
+    ] {
+        let stderr = refusal(thresholds_cli(data, &args, read));
+        assert!(
+            stderr.contains("changed since you read it") && stderr.contains("--expected"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(stored(data, KEY).await, Some(declared.clone()), "{args:?}");
+    }
+    let stderr = refusal(thresholds_cli(data, &["set", KEY, &older_text], "{"));
+    assert!(stderr.contains("--expected is not JSON"), "{stderr}");
+    let stderr = refusal(thresholds_cli(
+        data,
+        &["set", "board.sessions", "{}"],
+        "null",
+    ));
+    assert!(stderr.contains("--expected is taken only by"), "{stderr}");
     let got = json_out(data, &["get", KEY]);
     let thresholds = field(&got, &format!("{KEY}.thresholds"));
     assert_eq!(thresholds["value"], declared["thresholds"]);
@@ -618,9 +673,14 @@ async fn the_concept_link_thresholds_are_read_set_and_reset() {
         r#"{"thresholds": {"": {"embed": 0.5, "judge": 0.5}}, "budget": 5}"#,
         r#"{"thresholds": {"m": {"embed": 0.5}}, "budget": 5}"#,
         r#"{"thresholds": {}, "budget": 5, "judge_agent_type": "j"}"#,
+        "{\"thresholds\": {\"m\\tx\": {\"embed\": 0.5, \"judge\": 0.5}}, \"budget\": 5}",
         "not json",
     ] {
-        let stderr = refused(data, KEY, bad);
+        let stderr = refusal(thresholds_cli(
+            data,
+            &["set", KEY, bad],
+            &declared.to_string(),
+        ));
         assert!(stderr.contains("nothing was written"), "{bad}: {stderr}");
         assert_eq!(
             stored(data, KEY).await,
@@ -628,17 +688,31 @@ async fn the_concept_link_thresholds_are_read_set_and_reset() {
             "{bad}: a refusal wrote"
         );
     }
-    let stderr = refused(
+    let stderr = refusal(thresholds_cli(
         data,
-        KEY,
-        r#"{"thresholds": {"m": {"embed": 2, "judge": 0}}, "budget": 1}"#,
-    );
+        &[
+            "set",
+            KEY,
+            r#"{"thresholds": {"m": {"embed": 2, "judge": 0}}, "budget": 1}"#,
+        ],
+        &declared.to_string(),
+    ));
     assert!(
         stderr.contains("from 0 to 1") && stderr.contains("\"budget\""),
         "the refusal names the range and the row's shape: {stderr}"
     );
+    let stderr = refusal(thresholds_cli(
+        data,
+        &[
+            "set",
+            KEY,
+            "{\"thresholds\": {\"m\\u0000\": {\"embed\": 0.5, \"judge\": 0.5}}, \"budget\": 5}",
+        ],
+        &declared.to_string(),
+    ));
+    assert!(stderr.contains("control character"), "{stderr}");
 
-    json_out(data, &["reset", KEY]);
+    ok(thresholds_cli(data, &["reset", KEY], &declared.to_string()));
     assert_eq!(stored(data, KEY).await, None);
 }
 

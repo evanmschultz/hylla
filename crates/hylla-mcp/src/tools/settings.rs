@@ -628,7 +628,7 @@ impl HyllaServer {
     /// Reads the concept-link thresholds and budget (orch-only, read-only).
     #[tool(
         name = "hylla_settings_concept_analogy_policy_get",
-        description = "Orch-only: reads concepts.analogy_policy, the per-model embed and judge thresholds (each 0 to 1) and the prefilter budget hylla_link_corpus runs under; absent means every link run refuses. Set it in Settings > Models > Concept link thresholds or with `hylla settings set concepts.analogy_policy`."
+        description = "Orch-only: reads concepts.analogy_policy, the per-model embed and judge thresholds (each 0 to 1) and the pair budget hylla_link_corpus runs under; absent means every link run refuses. Set it in Settings > Models > Concept link thresholds or with `hylla settings set concepts.analogy_policy`."
     )]
     async fn hylla_settings_concept_analogy_policy_get_tool(
         &self,
@@ -1349,13 +1349,16 @@ mod tests {
             }
         );
         let db = server.settings.as_ref().expect("a settings store");
-        db.concept_analogy_policy_set(serde_json::json!({
-            "thresholds": {
-                "text-embedding-3-small": {"embed": 0.25, "judge": 0.0},
-                "judge-model": {"embed": 0.0, "judge": 0.75},
-            },
-            "budget": 7,
-        }))
+        db.concept_analogy_policy_set(
+            serde_json::json!({
+                "thresholds": {
+                    "text-embedding-3-small": {"embed": 0.25, "judge": 0.0},
+                    "judge-model": {"embed": 0.0, "judge": 0.75},
+                },
+                "budget": 7,
+            }),
+            serde_json::Value::Null,
+        )
         .await
         .expect("declare");
         let got = server.run_concept_analogy_policy_get().await.expect("get");

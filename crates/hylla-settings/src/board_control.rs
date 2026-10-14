@@ -227,7 +227,7 @@ fn next_position(conn: &rusqlite::Connection, table: &str) -> Result<i64, Settin
 impl SettingsDb {
     /// Runs `change` in one `IMMEDIATE` transaction and commits it, so a
     /// check and the write it guards see the same rows.
-    async fn board_change<T, F>(&self, change: F) -> Result<T, SettingsError>
+    pub(crate) async fn board_change<T, F>(&self, change: F) -> Result<T, SettingsError>
     where
         F: FnOnce(&rusqlite::Connection) -> Result<T, SettingsError> + Send + 'static,
         T: Send + 'static,

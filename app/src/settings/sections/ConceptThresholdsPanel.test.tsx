@@ -5,9 +5,12 @@
 import type { ConceptAnalogyPolicy } from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import {
+  count,
+  edited,
   LABELS,
   MAX_BUDGET,
   readBudget,
+  readModelId,
   readScore,
   withModel,
   withoutModel,
@@ -78,6 +81,49 @@ describe("a typed budget", () => {
       expect(readBudget(raw), raw).toBe(
         "Pair budget must be a whole number from 1 to 4,294,967,295.",
       );
+    }
+  });
+});
+
+describe("a typed model id", () => {
+  it("is kept as typed, spaces around it dropped", () => {
+    for (const [raw, id] of [
+      ["openai/text-embedding-3-small", "openai/text-embedding-3-small"],
+      ["  qwen3:8b\t", "qwen3:8b"],
+      ["m x", "m x"],
+      ["m x", "m x"],
+      ["é", "é"],
+    ] as const) {
+      expect(readModelId(raw), JSON.stringify(raw)).toBe(id);
+    }
+  });
+
+  it("refuses a blank one, and one holding any C0 or C1 control", () => {
+    expect(readModelId("  ")).toEqual({ refused: "Model id is required." });
+    const controls = [
+      ...Array.from({ length: 0x20 }, (_, n) => n),
+      ...Array.from({ length: 0x21 }, (_, n) => 0x7f + n),
+    ];
+    for (const n of controls) {
+      const raw = `m${String.fromCodePoint(n)}x`;
+      expect(readModelId(raw), `U+${n.toString(16)}`).toEqual({
+        refused: "Model id must not hold a tab or other control character.",
+      });
+    }
+  });
+});
+
+describe("what the panel says", () => {
+  it("groups the digits of a count", () => {
+    expect(count(MAX_BUDGET)).toBe("4,294,967,295");
+    expect(count(25)).toBe("25");
+  });
+
+  it("tells a form someone typed in from one only opened", () => {
+    const opened = { model: "m", embed: "0.5", judge: "0.5", budget: "" };
+    expect(edited({ ...opened }, opened)).toBe(false);
+    for (const k of ["model", "embed", "judge", "budget"] as const) {
+      expect(edited({ ...opened, [k]: `${opened[k]}1` }, opened), k).toBe(true);
     }
   });
 });

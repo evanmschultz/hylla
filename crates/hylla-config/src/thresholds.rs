@@ -61,7 +61,9 @@ impl TryFrom<RawThresholds> for ModelThresholds {
 /// There is deliberately no "nearest neighbor" lookup: an unconfigured model
 /// is a [`ConfigError::MissingModelThresholds`], not a guessed constant,
 /// because thresholds tuned for one model's score distribution are not valid
-/// for another's. A blank model id names no model, so it is refused.
+/// for another's. A blank model id names no model, so it is refused; so is one
+/// holding a control character (a tab, a NUL, any C0 or C1 control), which no
+/// model is called by and which a screen would show as nothing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "BTreeMap<String, ModelThresholds>")]
 pub struct ThresholdTable(BTreeMap<String, ModelThresholds>);
@@ -73,6 +75,12 @@ impl TryFrom<BTreeMap<String, ModelThresholds>> for ThresholdTable {
         if let Some(model) = table.keys().find(|m| m.trim().is_empty() || m.trim() != *m) {
             return Err(format!(
                 "model id {model:?} is blank or has spaces around it; name the exact model"
+            ));
+        }
+        if let Some(model) = table.keys().find(|m| m.chars().any(char::is_control)) {
+            return Err(format!(
+                "model id {model:?} holds a control character, such as a tab; name the exact \
+                 model"
             ));
         }
         Ok(Self(table))
@@ -191,6 +199,30 @@ mod tests {
         for model in ["", "  ", " m", "m "] {
             let got = table(json!({ model: {"embed": 0.5, "judge": 0.5} }));
             assert!(got.is_err(), "{model:?} was accepted");
+        }
+    }
+
+    /// Every C0 and C1 control and DEL, inside the id where trimming cannot
+    /// reach it, is refused in plain words; the printable neighbours of each
+    /// band are kept, so the check is the range and not a sample.
+    #[test]
+    fn a_model_id_holding_a_control_character_is_refused() {
+        let controls = (0u32..=0x1f).chain(0x7f..=0x9f).filter_map(char::from_u32);
+        for c in controls {
+            let model = format!("m{c}x");
+            let err = table(json!({ model.clone(): {"embed": 0.5, "judge": 0.5} }))
+                .expect_err(&format!("{model:?} was accepted"));
+            assert!(
+                err.to_string().contains("control character"),
+                "{model:?}: {err}"
+            );
+        }
+        for c in [' ', '~', '\u{a0}', '\u{a1}', 'é'] {
+            let model = format!("m{c}x");
+            assert!(
+                table(json!({ model.clone(): {"embed": 0.5, "judge": 0.5} })).is_ok(),
+                "{model:?} was refused"
+            );
         }
     }
 

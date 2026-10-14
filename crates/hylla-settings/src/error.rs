@@ -353,6 +353,14 @@ pub enum SettingsError {
         reason: String,
     },
 
+    /// The concept-link thresholds row is no longer the one the writer read,
+    /// so writing would replace a change the writer never saw.
+    #[error(
+        "concept link thresholds changed since they were read; nothing was written. \
+         Read them again, then save"
+    )]
+    ConceptAnalogyPolicyChanged,
+
     /// A row a read needs is absent, so the read refuses rather than guess
     /// what the user meant.
     #[error(
@@ -841,6 +849,8 @@ impl SettingsError {
             | Self::SecureDeleteUnavailable { .. }
             | Self::ForeignKeysUnavailable { .. }
             | Self::ProfileInUse { .. }
+            // A CONFLICT with another writer, not a value the caller got wrong.
+            | Self::ConceptAnalogyPolicyChanged
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }

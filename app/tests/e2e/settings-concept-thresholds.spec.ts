@@ -25,10 +25,13 @@ type Policy = {
   budget: number;
 };
 
-async function installTauriMock(page: Page): Promise<void> {
+async function installTauriMock(
+  page: Page,
+  { failRead = false }: { failRead?: boolean } = {},
+): Promise<void> {
   const notices = noticesUndeclared();
   await page.addInitScript(
-    ({ origin, notices }) => {
+    ({ origin, notices, failRead }) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__?: Record<string, unknown>;
         __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
@@ -41,17 +44,24 @@ async function installTauriMock(page: Page): Promise<void> {
         currentWebview: { windowLabel: "settings", label: "settings" },
       };
       const callbacks = new Map<number, (data: unknown) => unknown>();
-      // A Tauri command's Err crosses as the error's own string, so the
-      // devserver's refusal is unwrapped to the same words before it reaches
-      // the panel's alert.
-      const checked = async (url: string, init?: RequestInit) => {
+      // A Tauri command's Err crosses as the error's own string, or, for a
+      // command that answers a body (the thresholds set), as that body; the
+      // devserver's refusal is unwrapped the same way before it reaches the
+      // panel.
+      const checked = async (
+        url: string,
+        init?: RequestInit,
+        asBody = false,
+      ) => {
         const res = await fetch(url, init);
         if (!res.ok) {
           const text = await res.text();
-          let words = text;
+          let words: unknown = text;
           try {
             const body = JSON.parse(text) as { error?: unknown };
-            if (typeof body.error === "string") words = body.error;
+            if (typeof body.error === "string") {
+              words = asBody ? body : body.error;
+            }
           } catch {
             // Not JSON: the raw text is the refusal.
           }
@@ -65,13 +75,23 @@ async function installTauriMock(page: Page): Promise<void> {
       ) => {
         switch (cmd) {
           case "hylla_concept_analogy_policy_get":
+            if (failRead) {
+              throw "settings.db: database is locked (code 5): SQLITE_BUSY";
+            }
             return checked(`${origin}/concept_analogy_policy`);
           case "hylla_concept_analogy_policy_set":
-            return checked(`${origin}/concept_analogy_policy_set`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(payload?.policy),
-            });
+            return checked(
+              `${origin}/concept_analogy_policy_set`,
+              {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  policy: payload?.policy,
+                  expected: payload?.expected,
+                }),
+              },
+              true,
+            );
           // The Models page's other panels read these on mount.
           case "hylla_model_settings_list":
             return checked(`${origin}/model_settings`);
@@ -106,7 +126,7 @@ async function installTauriMock(page: Page): Promise<void> {
       w.__TAURI_INTERNALS__.callbacks = callbacks;
       w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
     },
-    { origin: ORIGIN, notices },
+    { origin: ORIGIN, notices, failRead },
   );
 }
 
@@ -115,6 +135,21 @@ async function stored(page: Page): Promise<Policy | null> {
   const res = await page.request.get(`${ORIGIN}/concept_analogy_policy`);
   expect(res.ok(), await res.text()).toBe(true);
   return (await res.json()) as Policy | null;
+}
+
+/** A write made elsewhere: `next` in place of the row as read just now. */
+async function writeElsewhere(
+  page: Page,
+  change: (read: Policy) => Policy | null,
+): Promise<void> {
+  const read = await stored(page);
+  if (!read) throw new Error("the row vanished");
+  const next = change(structuredClone(read));
+  if (next === null) return;
+  const res = await page.request.post(`${ORIGIN}/concept_analogy_policy_set`, {
+    data: { policy: next, expected: read },
+  });
+  expect(res.ok(), await res.text()).toBe(true);
 }
 
 /** Opens the Models tab and waits for the panel's first load to settle. */
@@ -165,6 +200,35 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
     });
   }
 
+  // A read that fails says so in a plain sentence; Hylla's own words are one
+  // click away, never the body of the alert.
+  test("a failed read is a plain sentence, Hylla's words folded away", async ({
+    page,
+  }, testInfo) => {
+    await installTauriMock(page, { failRead: true });
+    await page.goto("/settings.html?tab=models");
+    const panel = page.getByTestId("concept-thresholds-panel");
+    const alert = panel.getByTestId("thresholds-load-error");
+    await expect(alert).toBeVisible({ timeout: 30_000 });
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    await expect(alert).toContainText("Could not load the thresholds");
+    await expect(alert).toContainText("Hylla could not read them.");
+    const words = alert.getByText("SQLITE_BUSY", { exact: false });
+    await expect(words).toBeHidden();
+    await alert.getByText("What Hylla said").click();
+    await expect(words).toBeVisible();
+    await panel.screenshot({
+      path: testInfo.outputPath(
+        `concept-thresholds-load-error-${testInfo.project.name}.png`,
+      ),
+      animations: "disabled",
+    });
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="concept-thresholds-panel"]')
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 1)).toEqual([]);
+  });
+
   test("adds, edits, refuses and deletes by keyboard, focus never lost, and the linker's row changes", async ({
     page,
   }, testInfo) => {
@@ -176,6 +240,7 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
     const run = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
     const model = `e2e/thresholds-${run}`;
     const second = `e2e/thresholds-second-${run}`;
+    const third = `e2e/thresholds-third-${run}`;
     const before = await stored(page);
     const focusedOnBody = () =>
       page.evaluate(() => document.activeElement === document.body);
@@ -288,14 +353,33 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       );
       await expect(budget).toBeFocused();
       await expect(budget).toHaveAttribute("aria-invalid", "true");
+      // The refusal sits above the hint, as every field's refusal does.
+      const budgetError = panel.getByTestId("thresholds-budget-error");
+      const budgetHint = panel.locator("#concept-thresholds-budget-hint");
+      expect(
+        await budgetError.evaluate(
+          (error, hint) =>
+            hint !== null &&
+            (error.compareDocumentPosition(hint) &
+              Node.DOCUMENT_POSITION_FOLLOWING) !==
+              0,
+          await budgetHint.elementHandle(),
+        ),
+      ).toBe(true);
       await shoot("refused-budget");
+      // The largest budget, digits grouped, then the one kept before.
+      await budget.fill("4294967295");
+      await panel.getByRole("button", { name: "Save budget" }).click();
+      await expect(status).toHaveText("Pair budget saved: 4,294,967,295.");
       await budget.fill(String(kept));
       await panel.getByRole("button", { name: "Save budget" }).click();
-      await expect(status).toHaveText(`Pair budget saved: ${kept}.`);
+      await expect(status).toHaveText(
+        `Pair budget saved: ${kept.toLocaleString("en-US")}.`,
+      );
       await expect(
         panel.getByRole("button", { name: "Save budget" }),
       ).toBeFocused();
-      await expect(panel.getByTestId("thresholds-budget-error")).toHaveCount(0);
+      await expect(budgetError).toHaveCount(0);
 
       // A second model, deleted from its row: focus goes to the status.
       await panel.getByRole("button", { name: "Add model" }).click();
@@ -313,27 +397,127 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       expect(await focusedOnBody()).toBe(false);
       expect((await stored(page))?.thresholds[second]).toBeUndefined();
 
-      // Deleted elsewhere while its edit is open: Save refuses beside the
-      // button, and the model is not brought back.
+      // Edit while the new-model form holds typed text: the text is kept,
+      // the panel says why, and focus goes back to the form.
+      await panel.getByRole("button", { name: "Add model" }).click();
+      const modelField = form.getByLabel("Model id", { exact: true });
+      await modelField.fill(third);
       await panel.getByRole("button", { name: `Edit ${model}` }).click();
-      const elsewhere = await stored(page);
-      if (!elsewhere) throw new Error("the row vanished");
-      delete elsewhere.thresholds[model];
-      const res = await page.request.post(
-        `${ORIGIN}/concept_analogy_policy_set`,
-        { data: elsewhere },
+      await expect(status).toHaveText(
+        "Save or cancel the open form first. Its text is kept.",
       );
-      expect(res.ok(), await res.text()).toBe(true);
+      await expect(modelField).toHaveValue(third);
+      await expect(modelField).toBeFocused();
+      await expect(form.getByRole("heading")).toHaveText(
+        "New model thresholds",
+      );
+      // A tab inside the id is refused in plain words; nothing is sent.
+      await modelField.fill(`${third}\tx`);
+      await embed.fill("0.5");
+      await judge.fill("0.5");
+      await judge.press("Enter");
+      await expect(form.getByTestId("thresholds-error-model")).toHaveText(
+        "Model id must not hold a tab or other control character.",
+      );
+      await expect(modelField).toBeFocused();
+      // Focus on a refused field still shows, unlike its resting look. Each
+      // read finishes the field's transitions first, so it sees where the
+      // look settles, not a frame on the way.
+      const ring = () =>
+        modelField.evaluate((el) => {
+          for (const a of el.getAnimations()) a.finish();
+          return getComputedStyle(el).boxShadow;
+        });
+      await page.keyboard.press("Tab");
+      const resting = await ring();
+      await page.keyboard.press("Shift+Tab");
+      await expect(modelField).toBeFocused();
+      expect(await ring()).not.toBe(resting);
+      await shoot("refused-field-focused");
+      await modelField.fill(third);
+      await judge.press("Enter");
+      await expect(panel.getByTestId(`thresholds-row-${third}`)).toBeFocused();
+
+      // Two rows deleted in the same tick, both built on the row on screen:
+      // one lands, the other is refused beside its row, offering a reload,
+      // and nothing it did not show is overwritten.
+      await page.evaluate(
+        ([a, b]) => {
+          const button = (name: string) =>
+            [...document.querySelectorAll("button")].find(
+              (x) => x.getAttribute("aria-label") === `Delete ${name}`,
+            );
+          button(a)?.click();
+          button(b)?.click();
+        },
+        [model, third],
+      );
+      const staleRow = panel.locator(
+        '[role="alert"][data-testid^="thresholds-row-error-"]',
+      );
+      await expect(staleRow).toHaveCount(1);
+      await expect(staleRow).toContainText(
+        "Not saved: these thresholds changed elsewhere. Reload, then save again.",
+      );
+      const after = await stored(page);
+      const gone = [model, third].filter(
+        (m) => !(m in (after?.thresholds ?? {})),
+      );
+      expect(gone, JSON.stringify(after)).toHaveLength(1);
+      await shoot("burst-delete");
+      await axe("burst delete");
+      await staleRow.getByRole("button", { name: "Reload" }).click();
+      await expect(staleRow).toHaveCount(0);
+      await expect(status).toHaveText("Reloaded. What you typed is kept.");
+      await expect(panel.getByTestId(`thresholds-row-${gone[0]}`)).toHaveCount(
+        0,
+      );
+      const left = gone[0] === model ? third : model;
+      await expect(panel.getByTestId(`thresholds-row-${left}`)).toHaveCount(1);
+      if (left !== model) {
+        // Put the first model back, so the rest of the run edits it.
+        await writeElsewhere(page, (read) => ({
+          ...read,
+          thresholds: {
+            ...read.thresholds,
+            [model]: { embed: 0.35, judge: 0.9 },
+          },
+        }));
+      }
+
+      // Deleted elsewhere while its edit is open: Save is refused as changed
+      // elsewhere, the typed text kept; after a reload, Save says the model
+      // was deleted, and it is not brought back.
+      await page.reload();
+      await expect(panel.getByTestId("thresholds-list")).not.toContainText(
+        "Loading",
+        { timeout: 10_000 },
+      );
+      await panel.getByRole("button", { name: `Edit ${model}` }).click();
+      await writeElsewhere(page, (read) => {
+        delete read.thresholds[model];
+        return read;
+      });
       await judge.fill("0.95");
       await panel.getByRole("button", { name: "Save thresholds" }).click();
-      const deleted = form.getByTestId("thresholds-error");
-      await expect(deleted).toHaveText(
-        `“${model}” was deleted, so this edit was not saved.`,
+      const refusal = form.getByTestId("thresholds-error");
+      await expect(refusal).toContainText(
+        "Not saved: these thresholds changed elsewhere. Reload, then save again. What you typed is kept.",
       );
       await expect(
         panel.getByRole("button", { name: "Save thresholds" }),
       ).toBeFocused();
+      await expect(judge).toHaveValue("0.95");
+      await shoot("changed-elsewhere");
+      await axe("changed elsewhere");
+      await refusal.getByRole("button", { name: "Reload" }).click();
+      await expect(refusal).toHaveCount(0);
       await expect(row).toHaveCount(0);
+      await expect(judge).toHaveValue("0.95");
+      await panel.getByRole("button", { name: "Save thresholds" }).click();
+      await expect(refusal).toHaveText(
+        `“${model}” was deleted, so this edit was not saved.`,
+      );
       expect((await stored(page))?.thresholds[model]).toBeUndefined();
       await shoot("deleted-meanwhile");
       await axe("deleted meanwhile");
@@ -343,18 +527,26 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       await expect(form).toHaveCount(0);
       expect(await focusedOnBody()).toBe(false);
 
-      // No refused request reached the backend, so no error was logged.
-      expect(errors, errors.join("\n")).toHaveLength(0);
+      // The only requests refused at the backend are the two writes built on
+      // an older read, each a 409 the panel showed; nothing else logged.
+      const conflicts = errors.filter(
+        (e) =>
+          e.startsWith(`${ORIGIN}/concept_analogy_policy_set: `) &&
+          e.includes("409"),
+      );
+      const others = errors.filter((e) => !conflicts.includes(e));
+      expect(others, others.join("\n")).toHaveLength(0);
+      expect(conflicts, conflicts.join("\n")).toHaveLength(2);
     } finally {
-      const now = await stored(page);
-      if (now && (model in now.thresholds || second in now.thresholds)) {
-        delete now.thresholds[model];
-        delete now.thresholds[second];
-        const res = await page.request.post(
-          `${ORIGIN}/concept_analogy_policy_set`,
-          { data: now },
-        );
-        expect(res.ok(), await res.text()).toBe(true);
+      if ((await stored(page)) !== null) {
+        await writeElsewhere(page, (read) => {
+          const ours = [model, second, third].filter(
+            (m) => m in read.thresholds,
+          );
+          if (ours.length === 0) return null;
+          for (const m of ours) delete read.thresholds[m];
+          return read;
+        });
       }
     }
   });

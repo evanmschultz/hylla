@@ -861,15 +861,32 @@ async fn concept_analogy_policy_get(
     Ok(Json(state.settings.concept_analogy_policy().await?))
 }
 
-/// `POST /concept_analogy_policy_set { "thresholds", "budget" }`: the whole
-/// row, checked by the one reader every host uses; a refused row is a 400 and
-/// writes nothing. The answer is the policy as stored.
+/// The body of `POST /concept_analogy_policy_set`: the whole row to store and
+/// the row the writer read, `null` for none. Both are required, so a writer
+/// cannot leave out what it read.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConceptAnalogyPolicySetBody {
+    policy: serde_json::Value,
+    expected: serde_json::Value,
+}
+
+/// `POST /concept_analogy_policy_set { "policy", "expected" }`: the whole row,
+/// checked by the one reader every host uses; a refused row is a 400, and a
+/// row changed since `expected` was read is a 409 carrying
+/// `"changed_elsewhere": true`. Either writes nothing. The answer is the
+/// policy as stored.
 async fn concept_analogy_policy_set(
     State(state): State<RouterState>,
-    WireJson(row): WireJson<serde_json::Value>,
+    WireJson(body): WireJson<ConceptAnalogyPolicySetBody>,
 ) -> Result<Json<hylla_config::ConceptAnalogyPolicy>, SettingsHttpError> {
     let _write = state.settings_write.lock().await;
-    Ok(Json(state.settings.concept_analogy_policy_set(row).await?))
+    Ok(Json(
+        state
+            .settings
+            .concept_analogy_policy_set(body.policy, body.expected)
+            .await?,
+    ))
 }
 
 /// `GET /board_sessions`: how many days a session stays in the recipient
@@ -1728,6 +1745,10 @@ impl IntoResponse for SettingsHttpError {
         // input rejections map to 4xx; a prompt miss is 404; corruption /
         // backend / schema failures are 500; an exhausted contention budget is
         // 503, the one class that tells the client to retry.
+        let changed_elsewhere = matches!(
+            self,
+            SettingsHttpError::Settings(SettingsError::ConceptAnalogyPolicyChanged)
+        );
         let (status, msg) = match self {
             SettingsHttpError::Bad(m) => (StatusCode::BAD_REQUEST, m),
             SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
@@ -1853,7 +1874,10 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::LagomAssetInUse { .. }
                     // A board column a workflow event still moves steps to, or a
                     // colour still in use: cleared by changing those first.
-                    | SettingsError::BoardDeclarationInUse { .. } => StatusCode::CONFLICT,
+                    | SettingsError::BoardDeclarationInUse { .. }
+                    // A write built on a read of a row another writer has
+                    // since changed: cleared by reading it again.
+                    | SettingsError::ConceptAnalogyPolicyChanged => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     // A stored row no request wrote: the operator declares it
@@ -1894,7 +1918,13 @@ impl IntoResponse for SettingsHttpError {
                 (status, e.to_string())
             }
         };
-        let mut response = (status, Json(serde_json::json!({ "error": msg }))).into_response();
+        // A client branches on the field, never on the words.
+        let body = if changed_elsewhere {
+            serde_json::json!({ "error": msg, "changed_elsewhere": true })
+        } else {
+            serde_json::json!({ "error": msg })
+        };
+        let mut response = (status, Json(body)).into_response();
         if status == StatusCode::SERVICE_UNAVAILABLE {
             // Retry-After: 1 because delay-seconds must be a nonzero integer to
             // name a delay (RFC 9110 10.2.3).
@@ -3785,9 +3815,11 @@ mod tests {
     }
 
     /// The devserver reads and sets the per-model concept-link thresholds the
-    /// linker reads; a score outside 0 to 1 is a 400 naming the field, with
-    /// the prior row left in place.
-    #[tokio::test]
+    /// linker reads; a score outside 0 to 1 is a 400 naming the field, a body
+    /// that leaves out the row it read is refused, and a write built on an
+    /// older read is a 409 the client can tell by its field. Writers racing
+    /// from one read: exactly one lands. Each refusal leaves the row in place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concept_analogy_policy_routes_read_and_set_the_declared_row() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         settings
@@ -3817,7 +3849,7 @@ mod tests {
                     .expect("request"),
             )
         };
-        let set = |json: &'static str| {
+        let send = |json: String| {
             oneshot(
                 app.clone(),
                 axum::http::Request::post("/concept_analogy_policy_set")
@@ -3826,28 +3858,87 @@ mod tests {
                     .expect("request"),
             )
         };
+        let set = |policy: &str, expected: &str| {
+            send(format!(r#"{{"policy":{policy},"expected":{expected}}}"#))
+        };
         const ROW: &str = r#"{"thresholds":{"m":{"embed":0.25,"judge":0.75}},"budget":4}"#;
 
         assert_eq!(
             body(get().await.expect("infallible")).await,
             (StatusCode::OK, "null".to_owned())
         );
-        assert_eq!(
-            body(set(ROW).await.expect("infallible")).await,
-            (StatusCode::OK, ROW.to_owned())
-        );
         let (status, refusal) = body(
-            set(r#"{"thresholds":{"m":{"embed":1.25,"judge":0.75}},"budget":4}"#)
+            send(format!(r#"{{"policy":{ROW}}}"#))
                 .await
                 .expect("infallible"),
         )
         .await;
+        assert!(status.is_client_error(), "{status}: {refusal}");
+        assert!(refusal.contains("expected"), "{refusal}");
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (StatusCode::OK, "null".to_owned()),
+            "a body naming no read wrote"
+        );
+        assert_eq!(
+            body(set(ROW, "null").await.expect("infallible")).await,
+            (StatusCode::OK, ROW.to_owned())
+        );
+        let (status, refusal) = body(
+            set(
+                r#"{"thresholds":{"m":{"embed":1.25,"judge":0.75}},"budget":4}"#,
+                ROW,
+            )
+            .await
+            .expect("infallible"),
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
         assert!(refusal.contains("embed"), "{refusal}");
+        let (status, refusal) = body(set(ROW, "null").await.expect("infallible")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+        let refusal: serde_json::Value = serde_json::from_str(&refusal).expect("json");
+        assert_eq!(
+            refusal["changed_elsewhere"],
+            serde_json::json!(true),
+            "{refusal}"
+        );
         assert_eq!(
             body(get().await.expect("infallible")).await,
             (StatusCode::OK, ROW.to_owned())
         );
+
+        // Ten writers from one read, each adding its own model.
+        let racers = (0..10).map(|i| {
+            let policy = format!(
+                r#"{{"thresholds":{{"m":{{"embed":0.25,"judge":0.75}},"w{i}":{{"embed":0.1,"judge":0.1}}}},"budget":4}}"#
+            );
+            let call = set(&policy, ROW);
+            async move { (i, body(call.await.expect("infallible")).await) }
+        });
+        let answers = futures::future::join_all(racers).await;
+        let won: Vec<usize> = answers
+            .iter()
+            .filter(|(_, (s, _))| *s == StatusCode::OK)
+            .map(|(i, _)| *i)
+            .collect();
+        assert_eq!(won.len(), 1, "exactly one writer lands: {answers:?}");
+        for (i, (status, text)) in &answers {
+            if !won.contains(i) {
+                assert_eq!(*status, StatusCode::CONFLICT, "writer {i}: {text}");
+                assert!(
+                    text.contains("\"changed_elsewhere\":true"),
+                    "writer {i}: {text}"
+                );
+            }
+        }
+        let kept = settings
+            .concept_analogy_policy()
+            .await
+            .expect("read")
+            .expect("row");
+        assert!(kept.thresholds.get(&format!("w{}", won[0])).is_ok());
+        assert_eq!(kept.thresholds.iter().count(), 2, "the winner's row, whole");
         assert_eq!(
             settings
                 .concept_analogy_policy()

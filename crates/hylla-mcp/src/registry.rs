@@ -141,7 +141,16 @@ pub struct ToolSpec {
 pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_search",
-        summary: "Keyword search over the graph, or vector nearest-neighbour when mode is set.",
+        summary: "Scope-filtered search over the graph. Default is keyword retrieval at the \
+                  requested snapshot pin. Supplying `mode` selects vector nearest-neighbour over \
+                  persisted embeddings instead (one query, never a blend of both) and requires \
+                  `mode.k`. Vector search is exact unless the operator declared the approximate \
+                  index; then output `approximate` is true, and the hits may miss true neighbours \
+                  and are never complete. Vector mode fails loud, never falling back to keyword, \
+                  on a corpus with no embeddings and on an artifact ingested structural-only (no \
+                  embeddings, no summaries). It also refuses, rather than discards, every request \
+                  input an unpaged HEAD-only top-k cannot carry: `fields`, `imports`, `language`, \
+                  `kind`, `version_range`, `cursor`, and a `version_pin` behind HEAD.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -149,7 +158,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_node_full",
-        summary: "Full detail for a single node.",
+        summary: "Full detail for a single node by exact id, scope-filtered.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -157,7 +166,12 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_graph_nav",
-        summary: "One-call multi-hop neighbourhood: nodes and the edges between them, by direction and edge kind, with scope tunneling.",
+        summary: "Returns the neighbourhood of a start node in one call: nodes AND the edges \
+                  between them, out to max_hops. direction: out (default), in or both. \
+                  edge_kinds filters edges. No version_pin = latest. Every cut is reported in \
+                  truncation: the hop limit, max_nodes (default from settings), and nodes the \
+                  scope hides; visible nodes reached through hidden ones appear with a tunnel \
+                  entry.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -165,7 +179,17 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_query",
-        summary: "One query mixing keyword, vector and graph parts under declared weights; every part returned, every cut reported.",
+        summary: "One query mixing keyword, vector and graph parts; ask for any of them. Every \
+                  asked part is returned: ranked items, plus the graph part's nodes AND edges. \
+                  weights (0..1 per part) rank the fused result; each item also carries every \
+                  part's own score so you can re-weight. Omitted weights, k and graph bounds use \
+                  declared settings, listed in `declared` — defaults, not tuned values. No \
+                  version_pin = latest; a vector part needs the latest, and is refused over an \
+                  artifact ingested structural-only (no embeddings, no summaries). Vector search \
+                  is exact unless the operator declared the approximate index. Every cut is \
+                  counted in `cuts` and in each part's `truncated`. The graph part seeds from the \
+                  top text hits unless `seeds` is given; direction defaults to out. Records no \
+                  activation.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -173,7 +197,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_imports_find",
-        summary: "Reverse-lookup: artifacts importing a given import path.",
+        summary: "Finds every node with an imports edge targeting the given import name, \
+                  scope-filtered.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -205,7 +230,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_concept_group",
-        summary: "Lists corpus concept groups with their member nodes.",
+        summary: "Lists corpus concept groups; membership pinned to the bound \
+                  artifact/branch/snapshot.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::RProjection,
@@ -304,7 +330,10 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_sync_set",
-        summary: "Orch-only: declares board.sync, how often an open board view asks whether the board moved (mark_poll_ms > 0) and how large an Archived lane page is (archived_page_bytes > 0).",
+        summary: "Orch-only: declares board.sync, how an open board view (desktop or phone) \
+                  keeps up: mark_poll_ms, how often it asks whether the board moved (> 0), and \
+                  archived_page_bytes, the most bytes of cards one Archived lane page carries \
+                  (> 0).",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -312,7 +341,9 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_sync_get",
-        summary: "Orch-only: reads board.sync; absent means every board view refuses to keep up.",
+        summary: "Orch-only: reads board.sync, how often an open board view asks whether the \
+                  board moved and how large an Archived lane page is; absent means board views \
+                  refuse to keep up.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -336,7 +367,10 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_concept_analogy_policy_get",
-        summary: "Orch-only: reads concepts.analogy_policy, the per-model embed and judge thresholds and the prefilter budget hylla_link_corpus runs under; absent means every link run refuses.",
+        summary: "Orch-only: reads concepts.analogy_policy, the per-model embed and judge \
+                  thresholds (each 0 to 1) and the pair budget hylla_link_corpus runs under; \
+                  absent means every link run refuses. Set it in Settings > Models > Concept \
+                  link thresholds or with `hylla settings set concepts.analogy_policy`.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -344,7 +378,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_query_get",
-        summary: "Orch-only: lists every hylla_query weight and bound, shipped default or changed.",
+        summary: "Orch-only: lists every hylla_query setting (weights, k, graph bounds) with its \
+                  value and whether it is the shipped default or changed.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -352,7 +387,9 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_query_set",
-        summary: "Orch-only: declares or resets one hylla_query weight or bound, refusing an out-of-domain value.",
+        summary: "Orch-only: sets one hylla_query setting (a `query.*` key) to a value in its \
+                  domain; `value: null` resets it to the shipped default. Refuses an unknown key \
+                  or an out-of-domain value before writing.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -379,7 +416,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_prompt_list",
-        summary: "Orch-only: lists prompt templates, optionally within one declared group.",
+        summary: "Orch-only: lists prompt templates, optionally within one declared group, with \
+                  explicit truncation only.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -517,7 +555,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_workflow_upsert",
-        summary: "Orch-only: validates and upserts a caller-supplied workflow declaration.",
+        summary: "Orch-only: upserts a caller-supplied workflow declaration, keyed by the id, \
+                  name and schema_version its body carries.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -533,7 +572,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_workflow_list",
-        summary: "Orch-only: lists declared workflows with explicit truncation only.",
+        summary: "Orch-only: lists declared workflow identities with explicit truncation only. \
+                  Fetch a definition body with hylla_admin_workflow_get.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -541,7 +581,9 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_harness_upsert",
-        summary: "Orch-only: validates and upserts one caller-supplied harness profile.",
+        summary: "Orch-only: validates and upserts one caller-supplied harness profile. A \
+                  declared env VALUE is refused by name; values are read from the environment at \
+                  spawn time.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -565,7 +607,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_routes_set",
-        summary: "Orch-only: validates and sets one caller-supplied agent route.",
+        summary: "Orch-only: validates and sets one caller-supplied agent route. \
+                  upstream_env_names holds variable NAMES; a pasted value is refused.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -583,7 +626,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     // Settings > Pairing writes, through the same validated write.
     ToolSpec {
         wire_name: "hylla_admin_phone_link_get",
-        summary: "Orch-only: reads the Pairing settings (on/off, listen address, commands).",
+        summary: "Orch-only: reads the Pairing settings: on/off, listen address, commands the \
+                  phone may start, and its bounds.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -591,7 +635,10 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_phone_link_set",
-        summary: "Orch-only: validates and saves the Pairing settings; a running desktop applies them without a relaunch.",
+        summary: "Orch-only: validates and saves the Pairing settings. A listen address meaning \
+                  every network (0.0.0.0, ::) is refused. An empty commands list gives the phone \
+                  no shell. A running desktop applies the change within \
+                  tuning.settings_recheck_ms, without a relaunch.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -602,7 +649,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     // orchestrator's unpinned serve sees or ends one.
     ToolSpec {
         wire_name: "hylla_terminal_list",
-        summary: "Orch-only: lists the desktop's terminals with name, foreground program, folder, age and idle time.",
+        summary: "Orch-only: lists the desktop's terminals: number, name, the program in the \
+                  foreground and its folder, age, idle time and whether it ended.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -610,7 +658,10 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_terminal_close",
-        summary: "Orch-only: ends one of the desktop's terminals by number, hanging up its shell and everything in it.",
+        summary: "Orch-only: ends one of the desktop's terminals by its number. Its shell and \
+                  everything running in it are hung up, as when its window closes, and whatever \
+                  ignores the hang-up (a nohup job) is killed after the declared grace; unsaved \
+                  work in it is lost.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -677,7 +728,15 @@ pub const REGISTRY: &[ToolSpec] = &[
     // is mutating because a vector or mixed search first embeds what is missing.
     ToolSpec {
         wire_name: "hylla_board_search",
-        summary: "Orch-only: searches the board in one call. Filters keep cards in any given columns and any given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in titles, text, comments, questions, answers, outcomes or file names, ranked by relevance), vector (nearest meaning) or mixed (both, fused by the corpus query's weighted fusion); vector and mixed are offered only while board embeddings are on, and first embed any card text not yet embedded. Each card says why it matched; filtered counts what was left out; limit pages with a cursor.",
+        summary: "Orch-only: searches the board in one call. Filters keep cards in any of the \
+                  given columns and any of the given states (active, archived, waiting); omit \
+                  both for every card. A query matches by keyword (any word in a card's title, \
+                  text, comments, questions, answers, outcomes or file names, ranked by \
+                  relevance; the last word, with nothing after it, also matches words it \
+                  begins), vector (nearest meaning, only cards at or above the model's declared \
+                  similarity threshold) or mixed (both, fused by the declared keyword and vector \
+                  weights). Each card says why it matched. Every match is returned unless limit \
+                  pages them; filtered counts what was left out.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -685,7 +744,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_search_get",
-        summary: "Orch-only: reads the board search setting: whether board embeddings are on, which declared models.<id> row makes them, and how much keyword and meaning each count in a mixed search.",
+        summary: "Orch-only: reads whether board embeddings are on, which model makes them, its \
+                  similarity threshold, and mixed search's keyword and vector weights.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -693,7 +753,10 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_search_set",
-        summary: "Orch-only: turns board embeddings on or off (off by default). On names a declared models.<id> embedding row; the model is resolved and the board's vector index made before the setting is written, so an unusable model writes nothing.",
+        summary: "Orch-only: turns board embeddings on or off. On needs embedding_model naming a \
+                  declared models.<id> embedding row and similarity_threshold, the least cosine \
+                  similarity a card must reach for that model; the model is checked, and the \
+                  board's vector index made, before anything is written. Off by default.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -887,7 +950,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_link_corpus",
-        summary: "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers, per-model thresholds and prefilter budget the user declared in settings.",
+        summary: "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers, per-model thresholds and pair budget the user declared in settings.",
         category: ToolCategory::Concept,
         mutating: true,
         authority: AuthorityClass::C,
@@ -985,7 +1048,14 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_graph_edit",
-        summary: "File-first two-phase GDD edit leg (edit_region/create/delete/move-file all live, authority-gated). After the trust gate, edit_region and create/move-destination refuse (lsp-unavailable) on CODE-language targets with no configured LSP; doc-class files (.txt/LICENSE/.env/Dockerfile/Cargo.lock/.md — bage whole-file/markdown mode) are exempt, and delete/move-source (whole-file, hash-gated) are unaffected.",
+        summary: "File-first GDD edit leg: edit_region lands a region-anchored edit; \
+                  create_file/delete_file/move_file drive bage's whole-file lifecycle ops. Every \
+                  path is relative to the artifact root; absolute paths and escapes are refused. \
+                  Every leg reflects its change in the graph in the same call. After the trust \
+                  gate, edit_region and create_file/move_file DESTINATION refuse \
+                  (lsp-unavailable) on CODE-language targets with no configured LSP; doc-class \
+                  files (.txt/LICENSE/.env/Dockerfile/Cargo.lock/.md) proceed in bage \
+                  whole-file/markdown mode, and delete_file/move_file SOURCE are unaffected.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -995,7 +1065,9 @@ pub const REGISTRY: &[ToolSpec] = &[
     // (D3): each routes a `#[tool]` handler over the D3s working-band substrate.
     ToolSpec {
         wire_name: "hylla_graph_edit_add_node",
-        summary: "Mode-2 metadata: mints a working-band node (graph-only, no file leg).",
+        summary: "Mode-2 metadata: mints a working-band node (graph-only, no file leg). locator \
+                  is always absent; opens at working(head_band, seq), uncommitted until \
+                  hylla_gdd_commit.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1003,7 +1075,10 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_graph_edit_add_edge",
-        summary: "Mode-2 metadata: mints a working-band edge between two existing nodes in ONE resolved scope (same-scope only; cross-scope shapes mint via concept submit).",
+        summary: "Mode-2 metadata: mints a working-band edge between two existing nodes in ONE \
+                  resolved scope (graph-only; cross-scope shapes mint via concept submit). \
+                  Endpoints must exist. Opens at working(head_band, seq), uncommitted until \
+                  hylla_gdd_commit.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1011,7 +1086,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_graph_edit_update_metadata",
-        summary: "Mode-2 metadata: in-place update of a node's name/content.",
+        summary: "Mode-2 metadata: in-place update of a node's name/content (working-band \
+                  advance, content-hash CAS). At least one of name/content required.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1019,7 +1095,9 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_graph_edit_remove_edge",
-        summary: "Mode-2 metadata: closes an edge staged this session (working-band).",
+        summary: "Mode-2 metadata: closes an edge staged this session (working-band). \
+                  Committed-edge removal is not supported this phase (mint-only lifecycle); it \
+                  lands with promote/reconcile.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1027,7 +1105,13 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_gdd_commit",
-        summary: "Promotes the session's GDD working band to a committed snapshot: gix-commits the session-touched paths (explicit signature) then atomically promotes, recording the commit hash->ordinal mapping. A mode-2-only session (no file legs) promotes graph-only with a null commit.",
+        summary: "Commits the GDD session's working band: gix-commits the session-touched paths \
+                  with an explicit signature (never gitconfig) then atomically promotes the \
+                  working band to a committed snapshot, recording the commit hash->ordinal \
+                  mapping. A mode-2-only session (add_node/add_edge/remove_edge/update_metadata, \
+                  no file legs) promotes graph-only: no git commit is minted and `commit` is \
+                  null. Rejects a tree dirty outside the session set unless allow_dirty (which \
+                  still stages only session paths).",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1035,7 +1119,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_gdd_abandon",
-        summary: "Discards a GDD edit session: restores session-touched worktree paths to committed HEAD (session-created files deleted) then deletes the working-band rows. Graph abandon runs last so a restore failure never strands a wiped band. WARNING: this DESTROYS the session's uncommitted edits, and it refuses (drift) when a touched path's live bytes match neither the hash the session recorded for it nor committed HEAD. Pass force:true only to discard that divergence too.",
+        summary: "Discards a GDD edit session: restores session-touched worktree paths to committed HEAD (session-created files deleted) then deletes the working-band rows, atomically per leg. Graph abandon runs LAST so a restore failure never strands a wiped band. WARNING: this DESTROYS the session's uncommitted edits, and it refuses (drift) when a touched path's live bytes match neither the hash the session recorded for it nor committed HEAD. Pass force:true only to discard that divergence too.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1043,7 +1127,12 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_gdd_resume",
-        summary: "Resumes a crashed GDD edit session: adopts the artifact's stranded working band so editing continues at max_seq+1 and the next commit promotes the whole band. The resume remedy for a stale_working_band refusal (the other is hylla_gdd_abandon); fails loud (no_working_band) if nothing is stranded.",
+        summary: "Resumes a crashed GDD edit session: adopts the artifact's stranded working \
+                  band (from a prior process that died mid-session) so editing continues where \
+                  it left off — the next edit lands at max_seq+1 and hylla_gdd_commit later \
+                  promotes the whole band. The RESUME remedy for a stale_working_band refusal \
+                  (the other is hylla_gdd_abandon). Fails loud (no_working_band) if there is \
+                  nothing to resume.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1054,7 +1143,12 @@ pub const REGISTRY: &[ToolSpec] = &[
     // inventory while keeping the write family's pins.
     ToolSpec {
         wire_name: "hylla_gdd_read",
-        summary: "Reads what a GDD edit will target: a located node's live region bytes plus the region_hash an edit_region CASes against, or a whole-file node's full source. Trust-gated and session-pinned exactly like the write legs.",
+        summary: "Reads what a GDD edit will target: a located node returns its REGION bytes \
+                  from the live worktree (with the region_hash a follow-up edit_region CASes \
+                  against); a locator-less whole-file node returns its full stored source. \
+                  Trust-gated exactly like the write legs, and pinned to the same \
+                  artifact/branch/session identity — never a path-addressed read of arbitrary \
+                  disk.",
         category: ToolCategory::Gdd,
         mutating: false,
         authority: AuthorityClass::WgS,
@@ -1062,7 +1156,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_shadow_copy",
-        summary: "Creates a shadow workspace from a live snapshot.",
+        summary: "Creates a shadow workspace (a sibling branch) from a live artifact snapshot.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1073,7 +1167,11 @@ pub const REGISTRY: &[ToolSpec] = &[
     // every bound spawn.
     ToolSpec {
         wire_name: "hylla_shadow_delete",
-        summary: "Discards a shadow workspace: closes every open node and edge of a shadow/ branch at one new committed snapshot.",
+        summary: "Discards a shadow branch (named shadow/…): closes every open node and edge in \
+                  it at one new committed snapshot. Reads pinned before that snapshot still see \
+                  it; the live branch is untouched. Refused for a spawn pinned to an artifact, \
+                  and for a branch an ingest recorded. Refused with nothing closed if another \
+                  write lands on the shadow during the delete; call again.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1081,7 +1179,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_shadow_diff",
-        summary: "Diffs a shadow workspace against its live parent.",
+        summary: "Diffs a shadow branch's nodes against its live parent branch.",
         category: ToolCategory::Gdd,
         mutating: false,
         authority: AuthorityClass::WgS,
@@ -1089,7 +1187,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_shadow_merge",
-        summary: "Promotes a shadow workspace to live as one new snapshot.",
+        summary: "Promotes a shadow branch's nodes/edges onto its live parent as one new \
+                  snapshot.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1838,6 +1937,34 @@ mod tests {
             silent,
             BTreeMap::new(),
             "these take card text and never say it is Markdown"
+        );
+    }
+
+    /// GENERATED TOOL DOCS (INV-141): the description an agent's `tools/list`
+    /// receives is the registry summary the generated docs are built from,
+    /// byte for byte. Ranges over the whole routed surface, so a tool is
+    /// checked the moment it is routed, and every drift is named at once.
+    #[test]
+    fn every_tool_description_matches_its_registry_summary() {
+        let tools = crate::HyllaServer::combined_tool_router().list_all();
+        let live = REGISTRY.iter().filter(|s| !s.planned).count();
+        // The population, so a range that matched nothing cannot pass.
+        assert_eq!(tools.len(), live, "every live registry entry is routed");
+        let mut drift = BTreeMap::new();
+        for tool in &tools {
+            let spec = find(&tool.name).unwrap_or_else(|| panic!("{} is routed", tool.name));
+            let description = tool.description.as_deref().unwrap_or_default();
+            if description != spec.summary {
+                drift.insert(
+                    tool.name.to_string(),
+                    (description.to_string(), spec.summary),
+                );
+            }
+        }
+        assert_eq!(
+            drift,
+            BTreeMap::new(),
+            "wire description (left) drifts from registry summary (right)"
         );
     }
 }

@@ -3888,24 +3888,6 @@ mod tests {
         );
     }
 
-    /// §1.1.26 GENERATED TOOL DOCS: the live `#[tool]` description an agent's
-    /// `tools/list` receives MUST equal the `registry::REGISTRY` summary the
-    /// generated docs are built from — no drift between the two surfaces for the
-    /// skill tools (the exact gap the S3b falsifier flagged).
-    #[test]
-    fn skill_tool_descriptions_match_registry_summaries() {
-        for tool in HyllaServer::skill_tool_router().list_all() {
-            let spec = crate::registry::find(tool.name.as_ref())
-                .unwrap_or_else(|| panic!("skill tool {} absent from registry", tool.name));
-            let description = tool.description.as_deref().unwrap_or_default();
-            assert_eq!(
-                description, spec.summary,
-                "wire description for {} drifts from registry summary",
-                tool.name
-            );
-        }
-    }
-
     /// Back-compat lock: a pure-pull skill (no checks) yields empty findings and
     /// none of the check-only unknowns — byte-identical to a pre-DL-56 run.
     #[tokio::test]

@@ -231,9 +231,10 @@ pub(crate) enum ConceptToolError {
     /// Pairs are waiting to be scored or a verdict to be thresholded, and no
     /// analogy policy is declared. Nothing is compiled to stand in for it.
     #[error(
-        "concept analogy needs a declared policy: set settings `{key}` to \
-         {{\"thresholds\": {{\"<model id>\": {{\"embed\": <0..1>, \"judge\": <0..1>}}}}, \
-         \"budget\": <pairs per submission>}}"
+        "concept linking needs per-model thresholds and a pair budget, and none are set. \
+         Set them in Settings > Models > Concept link thresholds, or set settings `{key}` \
+         to {{\"thresholds\": {{\"<model id>\": {{\"embed\": <0 to 1>, \"judge\": <0 to 1>}}}}, \
+         \"budget\": <pair budget, 1 or more>}}"
     )]
     AnalogyPolicyUndeclared {
         /// The settings key to declare.
@@ -1149,7 +1150,7 @@ impl HyllaServer {
     /// (SPEC §4.3.2).
     #[tool(
         name = "hylla_link_corpus",
-        description = "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers and per-model thresholds the user declared in settings."
+        description = "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers, per-model thresholds and pair budget the user declared in settings."
     )]
     async fn hylla_link_corpus_tool(
         &self,
@@ -1501,7 +1502,7 @@ impl HyllaServer {
         let thresholds = (
             hylla_config::CONCEPT_ANALOGY_POLICY_KEY.to_owned(),
             "Add the models' thresholds in Settings > Models > Concept link thresholds, \
-             or with `hylla settings set concepts.analogy_policy '<JSON>'`."
+             or with `hylla settings set concepts.analogy_policy '<JSON>' --expected null`."
                 .to_owned(),
         );
         for (row, fix) in [

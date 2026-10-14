@@ -364,7 +364,7 @@ impl HyllaServer {
     /// Promotes a shadow workspace onto its live parent as one new snapshot.
     #[tool(
         name = "hylla_shadow_merge",
-        description = "Promotes a shadow branch's nodes/edges onto its live parent as one new version."
+        description = "Promotes a shadow branch's nodes/edges onto its live parent as one new snapshot."
     )]
     async fn hylla_shadow_merge_tool(
         &self,
