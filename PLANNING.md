@@ -25,7 +25,7 @@ Code facts checked at e84b10e60.
 
 **Added 2026-10-06:** [B18](#b18), your idea: a card linked to a GitHub issue, kept in sync both ways; GitHub's close closes the card. The first link to an outside tracker (Jira later). Discussion only.
 
-**Added 2026-10-08:** [B20](#b20), your idea: notifications carry different weights.
+[B20](#b20): watch cards, columns and the board; setup offers defaults or customization.
 
 **Added 2026-10-07:** [F11](#f11), your idea: the top-level summary ("summary of summaries").
 
@@ -591,7 +591,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
     - P projects, 13: where a project lives, what it can be, sub-projects, branches, resources, the .hylla/ import, moving a card's files, secrets, which Claude account a project's agents use, how Hylla routes agent calls.
     - L levels, 5: what a level is, main above branches, where reach is checked, parent and child projects, how an agent gets its level.
     - I identities and @, 8: authors, what one agent is, names, @ mentions, the Send button, locking an agent, the word 'orchestrator'.
-    - B board: board files, branches, BLOCKED BY, DEPENDS ON and its name, plans and made, card kinds, sending, drafts, card rules, views, the decision chain, embeddings, search, moving a card, the fold, a card linked to a GitHub issue, markup from a card, notification weights, communication vs execution cards, a Waiting-for-agent column, nesting and how strict.
+    - B board: board files, branches, BLOCKED BY, DEPENDS ON and its name, plans and made, card kinds, sending, drafts, card rules, views, the decision chain, embeddings, search, moving a card, the fold, a card linked to a GitHub issue, markup from a card, watches and notification types, communication vs execution cards, a Waiting-for-agent column, nesting and how strict.
     - U audit, 7: what the log holds, shared or per project, no judge, the event log, keeping old rows, interactive agents, searching the log.
     - K keys, egress and capture (valv), 11: what of valv the MVP needs, where valv sits, where the key holder runs, how a key reaches the call, the scan, what capture reads, the API watcher, the sandbox (held secrets and system harm, not a network gate), levels, the red-team list, the phone.
     - T terminal: listing and killing terminals, scroll-back, phone wrapping, names, a terminal's project, phone Paste, terminals in the graph, silent commands, protected folders, small items, controlling every process Hylla starts, terminal history.
@@ -661,7 +661,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [B17](#b17) | An old 'fold' rule that clashes with a newer one (clash C4) | Record that the newer ruling (DL-336 item 5) replaces it; delete the unused fold code (`Board::fold`) | — |
 | [B18](#b18) | A card linked to a GitHub issue, kept in sync (your idea, 2026-10-06) | Discuss first. Debated Rec: after the board push; Hylla polls each linked issue, no webhooks; a narrow key; GitHub alone closes the card; a clash asks you | [F1](#f1) [P1](#p1) [P11](#p11) [B7](#b7) [I1](#i1) [P12](#p12) [B10](#b10) [K4](#k4) [K5](#k5) [D1](#d1) |
 | [B19](#b19) | Mark up any file from a card, and comment on a part (DL-571, DL-577, MVP) | Ruled: native tools on a copy, linked to the comment and the original; copies only for MVP; DL-585, eight calls (carries out DL-577); probes first | [F8](#f8) [B7](#b7) [P10](#p10) [A5](#a5) |
-| [B20](#b20) | Notifications carry different weights | Keep equal weight briefly; plan it with DL-582 and the board view | [I4](#i4) [B7](#b7) [B11](#b11) [K5](#k5) [B23](#b23) |
+| [B20](#b20) | Watch cards, columns and the board | DL-633: explicit watches; Waiting on you default; editable types and sender filters; per-device snooze; approval for user settings; setup offers defaults or customization | [I4](#i4) [B7](#b7) [B11](#b11) [K5](#k5) [B23](#b23) |
 | [B21](#b21) | Communication cards vs execution cards | Ruled (DL-584); plan how Hylla offers it to users | [I1](#i1) [B7](#b7) [B11](#b11) |
 | [B22](#b22) | A "Waiting for agent" column | Plan with the board view; the orchestrator moves answered cards meanwhile (DL-561) | [I4](#i4) [I8](#i8) [B11](#b11) |
 | [B23](#b23) | Nesting: sub-cards, replies on replies, how strict | Needs you (card 2042d042): cards and comments only, a question is a comment marked "needs you" and your reply closes it (your words); sub-cards at any depth, a reply on any comment, Move under…, search inside a card; loose by default; your narrowest rule wins, an agent only tightens; a sub-card is its own card with a parent chip; activity lifts every card above; board fields stay flexible | — |
@@ -2558,7 +2558,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - Then read B3 and B4. These are the two link kinds: BLOCKED BY (a wait) and DEPENDS ON (needs a real thing). B5 and Naming pick the new name for DEPENDS ON. B6 follows B4.
   - B7-B11 are card kinds, send, drafts, card rules and the screen. B12-B15 are the graph view, the decision chain, embeddings and search. B16 is moving a card to another project; B17 removes old code.
   - B18 is your new idea: a card linked to a GitHub issue, kept in sync both ways. Debated once, with a Rec; discussion only, nothing ruled.
-  - B19 is markup from a card (DL-585). B20-B22 are to plan together: notification weights, communication vs execution cards (DL-584), a Waiting-for-agent column.
+  - B19 is markup from a card (DL-585). B20-B22 are to plan together: watches and notification types, communication vs execution cards (DL-584), a Waiting-for-agent column.
   - B23 is your nesting idea (TALK card f2edb062): sub-cards, replies on replies, and how strict. Asked on card 2042d042.
   - Needs you: B1, B4, B6, B9, B10, B12 (its two exceptions), B13, B14, B23 and Naming.
   - Agreed by all three designers (the three planning agents that argued each decision): B8, B11, B15 and B17. Read them, then accept or object.
@@ -3683,19 +3683,29 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Shapes:** [A6](#a6)
 
 <a id="b20"></a>
-### B20 · Notifications carry different weights
+### B20 · Watch cards, columns and the board
 
-- **In short:** your idea (2026-10-08), to plan together. Today every notice is equal: a question, a state change ("you answered; moved to Ready"), a re-delivery after a restart, an FYI note.
-  - You were re-notified for a question you had already answered.
-  - Notifications should say what they are, and which ones notify (and how loudly) should be configurable per kind and per board.
-- **Rests on:** DL-582 (each thread entry carries its kind, label and notify flag); the board view ([B11](#b11)).
-- **Rec:** keep equal weight briefly; plan it with DL-582 and the board view.
-- **Unblocks:** notices that say what they are, set per kind and per board
-- **Depends on:** [B7](#b7) — weights per kind need B7's kind list and its alert heading text per kind.
-- **Depends on:** [B11](#b11) — this box rests on the board view (B11).
-- **Depends on:** [I4](#i4) — 're-notified for a question already answered' comes from the channel's at-least-once delivery and receipts.
-- **Depends on:** [K5](#k5) — a valv warning is a new notice kind; K5 leaves 'how loud on each surface' open.
-- **Depends on:** [B23](#b23) — who a reply on a reply notifies, and how loudly; under Label-only a "needs you" comment is the notice that asks you.
+- **In short:** notifications follow your subscriptions, plus items addressed to you (DL-633). The built-in default watches only **Waiting on you**, not the whole board. You can change it at any time, like column names and behaviour.
+- **Watch controls:** a card or column has a Watch toggle, usable while editing or commenting, or afterwards. Notifications settings list every watch, including board-wide watches.
+  - Manual watches are the default. “Watch what I create or comment on” is an option, off by default, built alongside them.
+  - Each watch chooses anyone, people or agents; default anyone.
+  - Event kinds are editable starting defaults, not a fixed taxonomy: widen or narrow them.
+  - Every entry carries a declared type from an open registry (DL-634). Defaults exclude routine **status** entries; users can include them. The recipient's watch and type choices decide. Sender-side silence is retired; an agent cannot defeat a selected subscription.
+- **Recipients:** mentions and explicitly addressed items arrive independently of watches. A “needs you” column has a configurable recipient, the developer for now.
+  - Agents manage only their own watches, never Drafts or private columns; their watches end with the session.
+  - Nothing changes a person's watches or settings without a prompt they approve. Agents' own watch changes need no user prompt.
+- **Devices:** each device chooses its event kinds. Snooze for a chosen duration or a repeating schedule. Group pushes per card over the user's declared window, showing the count.
+- **Setup and prototype walkthrough:** show the Waiting-on-you default and offer **Keep defaults** or **Customize**. Walk through a card watch, a column watch, event types (including status), sender filters, per-device preferences, snooze and the off-by-default auto-watch option. Show the approval before a user-setting change, not after.
+  - The prototype must present these choices as requirements, not suggest they already work. Refresh its baked planning graph from this source before the live walkthrough.
+  - Prerelease acceptance uses real desktop and phone delivery: a subscribed event arrives; an unselected status event does not; a sender cannot defeat the chosen subscription; mentions and addressed items arrive; agent watches cannot expose private columns; denied setting changes leave settings unchanged; grouping shows the declared count and snooze resumes as configured. Read screenshots and run accessibility and careless-use checks.
+  - Phone pushes show the card title, author and first line, encrypted end to end and decrypted on the paired phone (DL-634). Apple must not be able to read that text. Fixed words remain until the encrypted path lands; verify the actual build, never infer working previews from the ruling.
+- **Rests on:** DL-633 and DL-634; DL-582's typed thread entries; the board view ([B11](#b11)). These are requirements, not shipped-state claims.
+- **Unblocks:** user-controlled subscriptions and an understandable setup walkthrough
+- **Depends on:** [B7](#b7) — declared entry types and alert headings give watches meaningful filters and notices.
+- **Depends on:** [B11](#b11) — card and column Watch controls belong in the board view.
+- **Depends on:** [I4](#i4) — delivery receipts must distinguish a new event from re-delivery of an answered question.
+- **Depends on:** [K5](#k5) — a valv warning must carry a declared notice type for the same recipient controls.
+- **Depends on:** [B23](#b23) — nested replies need explicit recipients and event identity, without bypassing watches.
 - **Shapes:** [S3](#s3)
 
 <a id="b21"></a>
@@ -4872,7 +4882,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - Existing approval work: card 3836e5c2 (DL-483 scopes and MCP approval) and card b8928791 (each settings request approved in the app on desktop and phone, changes shown before applying, denial returned to the agent).
     - **Still to reconcile:** the setting's exact scope with the earlier "no always allow" rule and DL-483's timed board-channel-shape exception. Do not infer a blanket bypass from "configurable". The specifically approved pre-MVP archived-card cleanup is not standing permission for other deletes.
   - **Your card-edit requirement, relayed by orch:** agents cannot silently change details you add. Editing a card's text is a reserved action: by default it notifies you and needs your explicit approval in a prompt. Your settings may allow it without that approval.
-    - Comments need no notification by default; commenting is not permission to edit the card.
+    - Comment delivery follows [B20](#b20): subscriptions and declared event types, plus mentions and addressed items. Commenting is not permission to edit the card.
     - Hylla keeps prior edit versions in the database for the retention time you set.
     - Column moves are shown as moves, not text edits. A move must not make the mover appear to have rewritten your text.
     - These are Hylla board-approval and history requirements, not claims that the current tools enforce them. The configurable approval scope still needs the reconciliation above.
@@ -5983,7 +5993,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Not decided: is 'read' per person (read on phone = read on Mac) or per device. How the bell gathers across many boards depends on B1 (whether each project gets its own board file). Terminal notices have never been proven on a real run (card 4ddd4ca6).
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 4: the bell.
-- **Depends on:** [B20](#b20) — weights per kind and per board change what the bell stores, shows and marks read.
+- **Depends on:** [B20](#b20) — subscriptions, declared event types and device preferences decide which notices arrive; grouping must preserve event identity and counts.
 - **Depends on:** [T8](#t8) — the 'command went silent' notice (DL-448) is a new terminal notice pushed to the phone; the Rec counts terminal notices before it picks a or b.
 - **Depends on:** [B14](#b14) — board embeddings are off by default (DL-531 item 6); option a's 'each node costs an embedding' and Foundation's switch to b predate that.
 - **Depends on:** DL-625 item 5 — the phone's link banner and its notifications-off banner stay separate; only one can be dismissed.
@@ -7360,7 +7370,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [B19](#b19) — the smallest flow, on phone, iPad and Mac, from "open the file" to "marked copy sent on a comment, linked to the original"? Ruled: DL-585, eight calls (carries out DL-577); probes first
 > 
 
-[B20](#b20) — notifications carry different weights: which notify, and how loudly, per kind and per board? Rec: keep equal weight briefly; plan it with DL-582 and the board view
+[B20](#b20) — DL-633 and DL-634: watch cards, columns or the board; default only Waiting on you, excluding routine status. Walk through keeping or customizing defaults, declared entry types, sender filters, device preferences, snooze, manual Watch and optional auto-watch. User settings change only after approved prompts. Phone previews show title, author and first line only through the end-to-end encrypted path; fixed words remain until it lands.
 > 
 
 [B21](#b21) — communication cards vs execution cards (DL-584): how do Hylla's defaults, docs and tutorial offer the split to users?
