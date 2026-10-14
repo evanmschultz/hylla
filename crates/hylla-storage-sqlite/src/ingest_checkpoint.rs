@@ -121,10 +121,10 @@ impl SqliteStorage {
                 "ingest candidate carries invalid artifact key: {error}"
             ))
         })?;
-        let structural_validation = prevalidate_candidate_request(&request);
         let this = self.clone();
         self.conn
             .with_conn(move |conn| {
+                let structural_validation = prevalidate_candidate_request(&request);
                 let vector_validation =
                     this.prevalidate_embedding_outcomes(conn, &request.embeddings);
 
@@ -139,10 +139,10 @@ impl SqliteStorage {
                     if existing.candidate_snapshot == request.candidate {
                         if existing.request_digest != request.request_digest {
                             return Err(SqliteError::IngestDigestConflict {
-                                artifact: request.artifact,
+                                artifact: request.artifact.clone(),
                                 candidate: request.candidate.value(),
                                 expected_digest: existing.request_digest,
-                                actual_digest: request.request_digest,
+                                actual_digest: request.request_digest.clone(),
                             });
                         }
                         if existing.publication_mapping != request.publication_mapping {
@@ -150,7 +150,7 @@ impl SqliteStorage {
                                 &request.artifact,
                                 request.candidate,
                                 existing.request_digest,
-                                request.request_digest,
+                                request.request_digest.clone(),
                             ));
                         }
                         tx.commit()?;
@@ -161,7 +161,7 @@ impl SqliteStorage {
                     }
                     if existing.state == IngestCheckpointState::Applied {
                         return Err(SqliteError::IngestInProgress {
-                            artifact: request.artifact,
+                            artifact: request.artifact.clone(),
                             active_candidate: existing.candidate_snapshot.value(),
                             requested_candidate: request.candidate.value(),
                         });
@@ -175,7 +175,7 @@ impl SqliteStorage {
                 // session, which it can act on, not an epoch number.
                 if let Some(state) = Self::working_band_state_on(&tx, &request.artifact)? {
                     return Err(SqliteError::IngestWorkingStateDrift {
-                        artifact: request.artifact,
+                        artifact: request.artifact.clone(),
                         rows: state.row_count,
                         band: state.band,
                     });
@@ -185,7 +185,7 @@ impl SqliteStorage {
                 let expected_head = request.expected_base.map(Snapshot::value);
                 if actual_head != expected_head {
                     return Err(SqliteError::IngestHeadDrift {
-                        artifact: request.artifact,
+                        artifact: request.artifact.clone(),
                         expected: expected_head,
                         actual: actual_head,
                     });
@@ -204,7 +204,7 @@ impl SqliteStorage {
                     )?
                 {
                     return Err(SqliteError::DuplicateGitHash {
-                        artifact: request.artifact,
+                        artifact: request.artifact.clone(),
                         git_hash: hash.to_owned(),
                         existing_snapshot,
                     });
@@ -288,17 +288,17 @@ impl SqliteStorage {
 
                 if checkpoint.candidate_snapshot != request.candidate {
                     return Err(SqliteError::IngestInProgress {
-                        artifact: request.artifact,
+                        artifact: request.artifact.clone(),
                         active_candidate: checkpoint.candidate_snapshot.value(),
                         requested_candidate: request.candidate.value(),
                     });
                 }
                 if checkpoint.request_digest != request.request_digest {
                     return Err(SqliteError::IngestDigestConflict {
-                        artifact: request.artifact,
+                        artifact: request.artifact.clone(),
                         candidate: request.candidate.value(),
                         expected_digest: checkpoint.request_digest,
-                        actual_digest: request.request_digest,
+                        actual_digest: request.request_digest.clone(),
                     });
                 }
                 if checkpoint.publication_mapping != request.publication_mapping {
@@ -306,7 +306,7 @@ impl SqliteStorage {
                         &request.artifact,
                         request.candidate,
                         checkpoint.request_digest,
-                        request.request_digest,
+                        request.request_digest.clone(),
                     ));
                 }
                 if checkpoint.payload_version != request.payload_version {
@@ -337,7 +337,7 @@ impl SqliteStorage {
                 let actual_head = head_in_transaction(&tx, &request.artifact)?;
                 if actual_head != expected_head {
                     return Err(SqliteError::IngestHeadDrift {
-                        artifact: request.artifact,
+                        artifact: request.artifact.clone(),
                         expected: expected_head,
                         actual: actual_head,
                     });
@@ -371,7 +371,7 @@ impl SqliteStorage {
                 )?;
                 if finalized != 1 {
                     return Err(SqliteError::IngestStateConflict {
-                        artifact: request.artifact,
+                        artifact: request.artifact.clone(),
                         candidate: request.candidate.value(),
                         expected: IngestCheckpointState::Applied,
                         actual: checkpoint.state,
@@ -425,14 +425,14 @@ impl SqliteStorage {
                 };
                 if head_changed != 1 {
                     return Err(SqliteError::IngestHeadDrift {
-                        artifact: request.artifact,
+                        artifact: request.artifact.clone(),
                         expected: expected_head,
                         actual: actual_head,
                     });
                 }
 
                 checkpoint.state = IngestCheckpointState::Finalized;
-                checkpoint.result_receipt = Some(request.result_receipt);
+                checkpoint.result_receipt = Some(request.result_receipt.clone());
                 tx.commit()?;
                 Ok(IngestFinalizeOutcome {
                     checkpoint,

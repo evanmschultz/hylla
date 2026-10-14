@@ -4,7 +4,9 @@ import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { loadAppDesign } from "@/styles/tailwindDesign";
+import { Button } from "./button";
 import { Checkbox } from "./checkbox";
+import { Input } from "./input";
 import { RadioGroup, RadioGroupItem } from "./radio-group";
 import { Switch } from "./switch";
 
@@ -16,10 +18,13 @@ afterEach(cleanup);
 // selector run against the element Radix actually rendered.
 
 let compile: (token: string) => string | null;
+/** Tailwind's own emit order: of equal specificity, the later rule wins. */
+let classOrder: (tokens: string[]) => [string, bigint | null][];
 
 beforeAll(async () => {
   const design = await loadAppDesign();
   compile = (token) => design.candidatesToCss([token])[0];
+  classOrder = (tokens) => design.getClassOrder(tokens);
 }, 60_000);
 
 function splitTopLevel(list: string): string[] {
@@ -75,6 +80,60 @@ function selectorsOf(token: string): string[] {
 
 const selects = (el: Element, token: string) =>
   selectorsOf(token).some((s) => el.matches(s));
+
+/**
+ * jsdom cannot hold keyboard focus, so `:focus-visible` is read as this
+ * attribute, which a test sets on the element it means as focused.
+ */
+const FOCUS = "data-probe-focus-visible";
+
+/** A selector's specificity as one count: `:is()` takes its weightiest. */
+function specificity(sel: string): number {
+  let total = 0;
+  let rest = sel;
+  for (;;) {
+    const at = rest.search(/:(is|where)\(/);
+    if (at < 0) break;
+    const open = rest.indexOf("(", at);
+    let depth = 0;
+    let close = open;
+    for (; close < rest.length; close++) {
+      if (rest[close] === "(") depth++;
+      else if (rest[close] === ")" && --depth === 0) break;
+    }
+    if (rest.startsWith(":is(", at)) {
+      total += Math.max(
+        ...splitTopLevel(rest.slice(open + 1, close)).map(specificity),
+      );
+    }
+    rest = rest.slice(0, at) + rest.slice(close + 1);
+  }
+  return total + (rest.match(/\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+/g) ?? []).length;
+}
+
+/**
+ * The class on `el` whose `prop` declaration the browser applies: of the
+ * tokens setting it whose selector matches, the most specific, then the last
+ * in Tailwind's own order. `undefined` when none lands.
+ */
+function winner(el: Element, prop: RegExp): string | undefined {
+  const tokens = [...el.classList].filter((t) => prop.test(compile(t) ?? ""));
+  const order = new Map(classOrder(tokens));
+  const landing = tokens.flatMap((t) => {
+    const hits = selectorsOf(t)
+      .map((s) => s.split(":focus-visible").join(`[${FOCUS}]`))
+      .filter((s) => el.matches(s));
+    return hits.length === 0
+      ? []
+      : [{ t, spec: Math.max(...hits.map(specificity)) }];
+  });
+  landing.sort(
+    (a, b) =>
+      a.spec - b.spec ||
+      Number((order.get(a.t) ?? 0n) - (order.get(b.t) ?? 0n)),
+  );
+  return landing[landing.length - 1]?.t;
+}
 
 function stateTokens(el: Element) {
   const tokens = [...el.classList];
@@ -239,6 +298,122 @@ describe("on and off styles select what Radix renders", () => {
       "dark unticked": plain,
       "dark ticked": ticked,
     });
+  });
+
+  it("can tell which of two clashing rules the browser applies", () => {
+    const el = slot(
+      render(
+        <div>
+          <Input aria-invalid className="ring-ring" />
+        </div>,
+      ).container,
+      "input",
+    );
+    // The variant rule is both more specific and later; either way it wins
+    // over the plain one, and the plain one lands when nothing else does.
+    const [[, plain], [, variant]] = classOrder([
+      "ring-ring",
+      "aria-invalid:ring-destructive/20",
+    ]);
+    expect((variant ?? 0n) > (plain ?? 0n)).toBe(true);
+    expect(winner(el, /--tw-ring-color:/)).toBe(
+      "aria-invalid:ring-destructive/20",
+    );
+    el.removeAttribute("aria-invalid");
+    expect(winner(el, /--tw-ring-color:/)).toBe("ring-ring");
+    expect(specificity('*[aria-invalid="true"]:is(.dark *)')).toBe(2);
+    expect(specificity("*:where(.dark *)")).toBe(0);
+  });
+
+  // A refused field's red ring must not hide where the keyboard is.
+  it("shows the focus ring on a refused field, unlike its resting look", () => {
+    const ringOf = (wrap: string, invalid: boolean, focused: boolean) => {
+      const el = slot(
+        render(
+          <div className={wrap}>
+            <Input aria-label="Model" aria-invalid={invalid || undefined} />
+          </div>,
+        ).container,
+        "input",
+      );
+      if (focused) el.setAttribute(FOCUS, "");
+      const top = winner(el, /--tw-ring-color:/);
+      const css = top === undefined ? "" : (compile(top) ?? "");
+      return top === undefined
+        ? "none"
+        : /var\(--ring\)/.test(css)
+          ? "focus"
+          : /var\(--destructive\)/.test(css)
+            ? "refused"
+            : top;
+    };
+    const seen: Record<string, string> = {};
+    for (const wrap of ["", "dark"]) {
+      for (const invalid of [false, true]) {
+        for (const focused of [false, true]) {
+          const key = `${wrap || "light"} ${invalid ? "refused" : "plain"} ${focused ? "focused" : "resting"}`;
+          seen[key] = ringOf(wrap, invalid, focused);
+        }
+      }
+    }
+    expect(seen).toEqual({
+      "light plain resting": "none",
+      "light plain focused": "focus",
+      "light refused resting": "refused",
+      "light refused focused": "focus",
+      "dark plain resting": "none",
+      "dark plain focused": "focus",
+      "dark refused resting": "refused",
+      "dark refused focused": "focus",
+    });
+  });
+
+  // A busy button stays focusable (`aria-disabled`) but must look as unable
+  // to act as a disabled one does, in every variant.
+  it("draws an aria-disabled button as a disabled one is drawn", () => {
+    const OPACITY = /(^|[^-])opacity:/;
+    const variants = [
+      "default",
+      "outline",
+      "secondary",
+      "ghost",
+      "destructive",
+      "link",
+    ] as const;
+    const fade = (variant: (typeof variants)[number], state: string) => {
+      const props =
+        state === "disabled"
+          ? { disabled: true }
+          : state === "busy"
+            ? { "aria-disabled": true }
+            : {};
+      const el = slot(
+        render(
+          <div>
+            <Button variant={variant} {...props}>
+              Go
+            </Button>
+          </div>,
+        ).container,
+        "button",
+      );
+      const top = winner(el, OPACITY);
+      return top === undefined
+        ? "none"
+        : (compile(top) ?? "").match(/opacity:\s*([^;]+);/)?.[1];
+    };
+    const seen = Object.fromEntries(
+      variants.map((v) => [
+        v,
+        {
+          enabled: fade(v, "enabled"),
+          disabled: fade(v, "disabled"),
+          busy: fade(v, "busy"),
+        },
+      ]),
+    );
+    const look = { enabled: "none", disabled: "50%", busy: "50%" };
+    expect(seen).toEqual(Object.fromEntries(variants.map((v) => [v, look])));
   });
 
   it("paints the chosen radio differently from the others", () => {

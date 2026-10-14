@@ -464,7 +464,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     // partial/empty identity already failed LOUD inside `resolve_commit_identity`
     // (before serving a byte), never a silent half-signature.
     let commit_identity = common::resolve_commit_identity(&cascade)?;
-    let audit = open_audit_db(&dirs).await?;
+    let audit = open_audit_db(&dirs, &cascade).await?;
     // Every item an agent writes through this serve stores its writer's id.
     let work = open_work_graph(&dirs, &cascade)
         .await?
@@ -711,7 +711,10 @@ fn board_channel(
 /// Creates the parent directory for the same reason a first serve creates
 /// `settings.db`: a fresh machine has no data root yet, and demanding the
 /// operator `mkdir` one is a failure with no cause.
-async fn open_audit_db(dirs: &hylla_config::DataDirs) -> anyhow::Result<hylla_audit::AuditDb> {
+async fn open_audit_db(
+    dirs: &hylla_config::DataDirs,
+    cascade: &hylla_config::Cascade,
+) -> anyhow::Result<hylla_audit::AuditDb> {
     let path = dirs.audit_db().path;
     if let Some(parent) = path.parent()
         && !parent.as_str().is_empty()
@@ -719,9 +722,7 @@ async fn open_audit_db(dirs: &hylla_config::DataDirs) -> anyhow::Result<hylla_au
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create parent directory for audit db {path}"))?;
     }
-    hylla_audit::AuditDb::open(&path)
-        .await
-        .with_context(|| format!("open audit db at {path}"))
+    common::open_audit_at(cascade, &path).await
 }
 
 /// Opens `work.db` at the path [`hylla_config::DataDirs::work_db`] resolves,

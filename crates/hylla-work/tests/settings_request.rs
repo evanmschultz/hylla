@@ -22,15 +22,34 @@ fn cascade() -> Cascade {
 
 struct World {
     _dir: tempfile::TempDir,
+    work_db: std::path::PathBuf,
     work: WorkGraph,
     settings: SettingsDb,
     limits: WorkLimits,
 }
 
 async fn world() -> World {
+    world_under(&cascade()).await
+}
+
+/// A rival's write lock a board write waits out for about a fifth of a
+/// second, then fails: the declared policy, made short so a test can outlast it.
+fn short_wait() -> Cascade {
+    let mut cascade = cascade();
+    cascade.push(
+        Layer::defaults(
+            "[storage.write]\nbusy_timeout_ms = 100\nmax_attempts = 2\nbase_backoff_ms = 10\nmax_backoff_ms = 10\n",
+        )
+        .expect("short wait"),
+    );
+    cascade
+}
+
+async fn world_under(cascade: &Cascade) -> World {
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
-    let work = WorkGraph::open_at(&path, &cascade())
+    let work_db = dir.path().join("work.db");
+    let path = Utf8PathBuf::from_path_buf(work_db.clone()).expect("utf8 path");
+    let work = WorkGraph::open_at(&path, cascade)
         .await
         .expect("open work graph");
     let settings = SettingsDb::open(
@@ -38,9 +57,10 @@ async fn world() -> World {
     )
     .await
     .expect("open settings");
-    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let limits = WorkLimits::resolve(cascade).expect("limits");
     World {
         _dir: dir,
+        work_db,
         work,
         settings,
         limits,
@@ -693,13 +713,13 @@ async fn a_decided_request_leaves_waiting_on_you_in_the_same_write() {
     }
 }
 
-/// Eight Approves and Denies race on one request: at most one returns, the
-/// one that wrote the answer asking what settings.db recorded; every other
-/// gets the typed AlreadyAnswered, and the board holds one answer whose
-/// decision is the recorded one. None returns when a call asking otherwise
-/// wrote the recorded answer first.
+/// Eight Approves and Denies race on one request: the call settings.db
+/// recorded always returns, and at most one more, the call that wrote the
+/// answer asking what was recorded; every other gets the typed
+/// AlreadyAnswered, and the board holds one answer whose decision is the
+/// recorded one. Never none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn of_racing_decisions_one_lands_and_the_rest_are_already_answered() {
+async fn of_racing_decisions_one_or_two_land_and_the_rest_are_already_answered() {
     let w = world().await;
     let (card, question) = ask_on_the_board(&w, "race").await;
     let developer = who("developer");
@@ -726,7 +746,10 @@ async fn of_racing_decisions_one_lands_and_the_rest_are_already_answered() {
         .iter()
         .filter(|r| matches!(r, Err(WorkError::AlreadyAnswered { .. })))
         .count();
-    assert!(landed.len() <= 1, "{results:?}");
+    assert!(
+        (1..=2).contains(&landed.len()),
+        "one or two land, never none: {results:?}"
+    );
     assert_eq!(landed.len() + lost, 8, "{results:?}");
     let recorded = w
         .settings
@@ -745,7 +768,7 @@ async fn of_racing_decisions_one_lands_and_the_rest_are_already_answered() {
         matches!(on_board.settings_approval, Some(SettingsApproval::Decision { approved, .. }) if approved == recorded.approved),
         "{on_board:?}"
     );
-    if let Some(winner) = landed.first() {
+    for winner in &landed {
         assert_eq!(winner.decision, recorded);
         assert_eq!(winner.answer.id, on_board.id);
     }
@@ -836,6 +859,171 @@ async fn a_board_with_nowhere_for_decided_work_decides_nothing() {
         w.work.node(&card.id).await.expect("card").column,
         card.column
     );
+}
+
+/// The Approve's caller is still waiting to write its answer when a Deny
+/// arrives, finds the approval recorded, and both race to write that
+/// answer. Whichever writes it, the Approve settings.db recorded gets its
+/// `Ok` and the Deny is told it was already answered: never zero `Ok`. Run
+/// until the Deny has written the answer at least once, the case where the
+/// Approve's caller once got no `Ok` at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deny_that_finishes_a_recorded_approve_leaves_the_approve_its_ok() {
+    const ATTEMPTS: usize = 8;
+    let w = world().await;
+    // The Deny comes from another host (the phone's desktop, a devserver):
+    // its own handles on the same two files, so it waits on the lock beside
+    // the Approve rather than behind it.
+    let other_work = WorkGraph::open_at(
+        &Utf8PathBuf::from_path_buf(w.work_db.clone()).expect("utf8"),
+        &cascade(),
+    )
+    .await
+    .expect("a second handle on work.db");
+    let other_settings = SettingsDb::open(
+        Utf8PathBuf::from_path_buf(w.work_db.with_file_name("settings.db")).expect("utf8"),
+    )
+    .await
+    .expect("a second handle on settings.db");
+    let developer = who("developer");
+    let mut deny_wrote = 0;
+    for attempt in 0..ATTEMPTS {
+        let (card, question) = ask_on_the_board(&w, &format!("held{attempt}")).await;
+        let lock = hylla_test_support::lock::HeldWriteLock::take(&w.work_db);
+        let approve = decide(
+            &w.work,
+            &w.settings,
+            &question.id,
+            &developer,
+            SettingsDecision::Approve,
+            vec!["approver".to_owned()],
+        );
+        let deny = async {
+            // The Approve has recorded its decision and waits on the lock.
+            while w
+                .settings
+                .settings_request_decision(question.id.as_str())
+                .await
+                .expect("read")
+                .is_none()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            // Long enough that the Approve's wait has grown slower than the
+            // Deny's first ones, so the Deny often writes first.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let release = async {
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                lock.release();
+            };
+            let (denied, ()) = futures::join!(
+                decide(
+                    &other_work,
+                    &other_settings,
+                    &question.id,
+                    &developer,
+                    SettingsDecision::Deny {
+                        comment: Some("no".to_owned()),
+                    },
+                    vec!["denier".to_owned()],
+                ),
+                release,
+            );
+            denied
+        };
+        let (approved, denied) = futures::join!(approve, deny);
+        let approved = approved.expect("the recorded Approve gets its Ok");
+        assert!(approved.decision.approved);
+        let Err(WorkError::AlreadyAnswered { answer, .. }) = denied else {
+            panic!("the Deny lost to the recorded Approve: {denied:?}");
+        };
+        assert_eq!(answer, approved.answer.id, "one answer");
+        let on_board = w.work.node(&answer).await.expect("answer");
+        assert!(
+            matches!(
+                on_board.settings_approval,
+                Some(SettingsApproval::Decision { approved: true, .. })
+            ),
+            "{on_board:?}"
+        );
+        assert_eq!(
+            w.work.node(&card.id).await.expect("card").body,
+            "Approved: 1 change applied."
+        );
+        if on_board.to == vec!["denier".to_owned()] {
+            deny_wrote += 1;
+        }
+        eprintln!("attempt {attempt}: answer written for {:?}", on_board.to);
+        if deny_wrote > 0 {
+            break;
+        }
+    }
+    assert!(
+        deny_wrote > 0,
+        "in {ATTEMPTS} tries the Deny never wrote the answer, so the case under test never ran"
+    );
+}
+
+/// settings.db recorded the Approve, then the board stayed locked past the
+/// declared wait: the call says plainly that the change was applied and the
+/// card is behind, the card still asks, and once the lock is gone the
+/// finisher writes the answer and the card leaves Waiting on you.
+#[tokio::test]
+async fn a_board_write_that_fails_after_the_decision_says_so_and_is_finished_later() {
+    let w = world_under(&short_wait()).await;
+    let (card, question) = ask_on_the_board(&w, "behind").await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&w.work_db);
+    let behind = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        vec!["orch".to_owned()],
+    )
+    .await;
+    let Err(
+        e @ WorkError::DecidedBoardBehind {
+            approved: true,
+            yours: true,
+            ..
+        },
+    ) = behind
+    else {
+        panic!("the decision stands and the board is behind: {behind:?}");
+    };
+    assert!(
+        e.to_string()
+            .starts_with("Approved, and the change was applied. The card could not be updated yet"),
+        "{e}"
+    );
+    assert_eq!(
+        w.settings
+            .setting_get("probe.behind")
+            .await
+            .unwrap()
+            .unwrap()
+            .value,
+        true,
+        "applied"
+    );
+    assert_eq!(
+        w.work.node(&card.id).await.expect("card").column,
+        card.column,
+        "the card has not moved yet"
+    );
+    lock.release();
+    let finished =
+        hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+            .await
+            .expect("finish");
+    assert_eq!(finished, vec![question.id.clone()]);
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let now = w.work.node(&card.id).await.expect("card");
+    assert_eq!(now.column.as_deref(), Some(done.as_str()));
+    assert_eq!(now.body, "Approved: 1 change applied.");
 }
 
 #[tokio::test]

@@ -61,6 +61,11 @@ pub fn waiting(response: &Value) -> Waiting {
 /// The desktop's answer runner over the root `data_dir`, built as the app
 /// builds it.
 pub async fn runner(data_dir: &Path) -> CardAnswerRunner {
+    runner_under(data_dir, None).await
+}
+
+/// [`runner`], with `last` declared over everything else the app declares.
+pub async fn runner_under(data_dir: &Path, last: Option<Layer>) -> CardAnswerRunner {
     let data_dir_layer = || {
         Layer::defaults(&format!(
             "data_dir = {:?}\n",
@@ -86,9 +91,15 @@ pub async fn runner(data_dir: &Path) -> CardAnswerRunner {
     hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
     cascade.push(settings.declared_layer().await.expect("declared rows"));
     cascade.push(data_dir_layer());
-    let audit = AuditDb::open(&dirs.audit_db().path)
-        .await
-        .expect("open audit.db");
+    if let Some(last) = last {
+        cascade.push(last);
+    }
+    let audit = AuditDb::open(
+        &dirs.audit_db().path,
+        hylla_settings::declared_lock_policy(&bootstrap).expect("lock policy"),
+    )
+    .await
+    .expect("open audit.db");
     CardAnswerRunner::open(
         settings,
         audit,

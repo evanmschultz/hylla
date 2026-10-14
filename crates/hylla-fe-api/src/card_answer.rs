@@ -7,6 +7,7 @@
 //! names it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use hylla_audit::AuditDb;
 use hylla_config::{Cascade, ConfigError, DataDirs};
@@ -133,6 +134,38 @@ pub enum CardAnswerError {
         /// Why, in the refusal's own words.
         reason: String,
     },
+    /// The decision is recorded, and applied when approved, but the card
+    /// could not be updated yet. This host finishes it at its next answer or
+    /// board read, with no restart.
+    #[error("{}", board_behind_words(*.approved, *.yours))]
+    BoardBehind {
+        /// What was recorded: `true` for approved.
+        approved: bool,
+        /// Whether what was recorded is what this call asked for.
+        yours: bool,
+        /// Why the card could not be updated.
+        why: String,
+    },
+}
+
+/// What a board read says when a decided request's card could not be caught
+/// up, so the board is not shown with that card still asking.
+#[must_use]
+pub fn catch_up_refusal(e: &WorkError) -> String {
+    format!(
+        "A decision was saved, but its card could not be updated yet, so the board was not shown. It will try again on the next refresh. ({e})"
+    )
+}
+
+/// What the person reads when their decision stands but the card is behind.
+fn board_behind_words(approved: bool, yours: bool) -> String {
+    let what = match (yours, approved) {
+        (true, true) => "Approved, and the change was applied.",
+        (true, false) => "Denied, so nothing was changed.",
+        (false, true) => "This was already approved, and the change was applied.",
+        (false, false) => "This was already denied, so nothing was changed.",
+    };
+    format!("{what} The card has not caught up yet; it will catch up on its own.")
 }
 
 impl From<AttachmentSaveError> for CardAnswerError {
@@ -155,6 +188,9 @@ pub struct CardAnswerRunner {
     /// because a cascade's layers are fixed when it is built, so the answer-time value is the same;
     /// shared because every refused answer returns it.
     undeclared: Option<Arc<ConfigError>>,
+    /// A decision this host recorded whose answer could not reach the board:
+    /// set then, cleared once [`catch_up`](Self::catch_up) finishes it.
+    owed: AtomicBool,
 }
 
 impl CardAnswerRunner {
@@ -202,7 +238,35 @@ impl CardAnswerRunner {
             developer,
             cascade,
             undeclared,
+            owed: AtomicBool::new(false),
         })
+    }
+
+    /// Writes the board answer of every decision this host recorded whose
+    /// answer could not reach the board, so the card stops showing the ask.
+    /// Free when nothing is owed. Every host runs it before an answer and
+    /// before a board read.
+    ///
+    /// # Errors
+    /// As [`finish_decided`](hylla_work::settings_request::finish_decided);
+    /// what is owed stays owed for the next call.
+    pub async fn catch_up(&self) -> Result<(), WorkError> {
+        if !self.owed.swap(false, Ordering::SeqCst) {
+            return Ok(());
+        }
+        match hylla_work::settings_request::finish_decided(
+            &self.work,
+            &self.settings,
+            &self.developer,
+        )
+        .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                self.owed.store(true, Ordering::SeqCst);
+                Err(e)
+            }
+        }
     }
 
     /// Records the developer's `text` as the answer to `question_id` on `card_id`, addressed to
@@ -308,6 +372,7 @@ impl CardAnswerRunner {
         text: &str,
         to: Option<Vec<String>>,
     ) -> Result<CardAnswerOutcome, CardAnswerError> {
+        self.catch_up().await?;
         let (_card, question) = self.question_on(card_id, question_id).await?;
         if question.settings_approval.is_none() {
             return Err(CardAnswerError::NotASettingsRequest);
@@ -354,6 +419,19 @@ impl CardAnswerRunner {
                 question_id: question_id.to_owned(),
             },
             WorkError::NotASettingsRequest { .. } => CardAnswerError::NotASettingsRequest,
+            WorkError::DecidedBoardBehind {
+                approved,
+                yours,
+                source,
+                ..
+            } => {
+                self.owed.store(true, Ordering::SeqCst);
+                CardAnswerError::BoardBehind {
+                    approved,
+                    yours,
+                    why: source.to_string(),
+                }
+            }
             WorkError::SettingsDecision(inner) => match *inner {
                 SettingsError::ChangeStale { setting } => {
                     CardAnswerError::SettingsChanged { setting }
@@ -457,6 +535,7 @@ impl CardAnswerRunner {
         if text.trim().is_empty() {
             return Err(CardAnswerError::EmptyAnswer);
         }
+        self.catch_up().await?;
         let (card, question) = self.question_on(card_id, question_id).await?;
         // Refused before anything is checked or written: only Approve or
         // Deny answers a settings request.

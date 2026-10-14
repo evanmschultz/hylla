@@ -274,9 +274,12 @@ async fn each_spawned_agent_is_pinned_to_its_steps_card_and_its_own_agent_id() {
     let dirs = resolve_data_dirs(&cascade, None).expect("data dirs resolve");
     declare(tmp.path(), &dirs, &record_dir).await;
 
-    let audit = AuditDb::open(&dirs.audit_db().path)
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        &dirs.audit_db().path,
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let minted = mint_and_record_root(&audit, WF_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
         .await
         .expect("mint the grant");
@@ -312,21 +315,24 @@ async fn each_spawned_agent_is_pinned_to_its_steps_card_and_its_own_agent_id() {
     assert_eq!(report["status"], "completed", "{report}");
     let run_id = report["run_id"].as_str().expect("report names the run");
 
-    let promoted: BTreeMap<String, String> = AuditDb::open(&dirs.audit_db().path)
-        .await
-        .expect("reopen audit.db")
-        .runs_by_workflow(WF_ID, None)
-        .await
-        .expect("promoted runs")
-        .items
-        .into_iter()
-        .map(|run| {
-            (
-                run.step_key.expect("a step run carries its key"),
-                run.agent_id,
-            )
-        })
-        .collect();
+    let promoted: BTreeMap<String, String> = AuditDb::open(
+        &dirs.audit_db().path,
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("reopen audit.db")
+    .runs_by_workflow(WF_ID, None)
+    .await
+    .expect("promoted runs")
+    .items
+    .into_iter()
+    .map(|run| {
+        (
+            run.step_key.expect("a step run carries its key"),
+            run.agent_id,
+        )
+    })
+    .collect();
     assert_eq!(
         promoted.keys().map(String::as_str).collect::<Vec<_>>(),
         STEPS.to_vec(),
@@ -401,9 +407,12 @@ async fn each_spawned_agent_is_pinned_to_its_steps_card_and_its_own_agent_id() {
 
 /// `hylla workflow run` under `run_id`, with no config file, returning the `--json` report.
 async fn run_workflow(dirs: &DataDirs, data_dir: &Path, run_id: &str) -> Value {
-    let audit = AuditDb::open(&dirs.audit_db().path)
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        &dirs.audit_db().path,
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let minted = mint_and_record_root(&audit, run_id, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
         .await
         .expect("mint the grant");

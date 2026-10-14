@@ -223,9 +223,12 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
     // Real on-disk base: audit.db + the run-tree the spawner seeds/GCs under.
     let base_tmp = tempfile::tempdir().expect("base tempdir");
     let base = Utf8PathBuf::from_path_buf(base_tmp.path().to_path_buf()).expect("utf8 base");
-    let audit = AuditDb::open(base.join("audit.db"))
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        base.join("audit.db"),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
 
     let mut routes = HashMap::new();
     routes.insert(AGENT_TYPE.to_string(), claude_route(&home, api_key));

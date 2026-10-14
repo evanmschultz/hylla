@@ -370,6 +370,27 @@ pub enum SettingsError {
         reason: &'static str,
     },
 
+    /// A concept-link thresholds row that is incomplete, names a blank model,
+    /// or holds a threshold outside 0 to 1 or a zero budget.
+    #[error("concept link thresholds refused: {reason}")]
+    InvalidConceptAnalogyPolicy {
+        /// What is wrong, naming the field.
+        reason: String,
+    },
+
+    /// The concept-link thresholds row is no longer the one the writer read,
+    /// so writing would replace a change the writer never saw. Its words fit a
+    /// set, a clear and a model deleted alike, since all three reach it.
+    #[error(
+        "concept link thresholds changed since they were read; nothing was written. \
+         Read them again, then make the change again"
+    )]
+    ConceptAnalogyPolicyChanged {
+        /// No row is stored now, so a read naming one never matches: one that
+        /// read none says `null`.
+        none_stored: bool,
+    },
+
     /// A row a read needs is absent, so the read refuses rather than guess
     /// what the user meant.
     #[error(
@@ -829,6 +850,7 @@ impl SettingsError {
             | Self::InvalidBoardRecipients { .. }
             | Self::InvalidBoardNames { .. }
             | Self::InvalidBoardSessions { .. }
+            | Self::InvalidConceptAnalogyPolicy { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }
@@ -861,6 +883,8 @@ impl SettingsError {
             | Self::SecureDeleteUnavailable { .. }
             | Self::ForeignKeysUnavailable { .. }
             | Self::ProfileInUse { .. }
+            // A CONFLICT with another writer, not a value the caller got wrong.
+            | Self::ConceptAnalogyPolicyChanged { .. }
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }

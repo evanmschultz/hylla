@@ -205,6 +205,22 @@ pub enum AuditError {
     /// driver never becomes part of a consumer's own contract.
     #[error("audit.db backend error: {0}")]
     Backend(#[from] BackendError),
+
+    /// Another connection held `audit.db`'s lock through every attempt of the
+    /// DECLARED `storage.write.*` policy. Nothing of the refused operation is
+    /// stored; a later call, once the rival is done, can succeed.
+    #[error(
+        "audit.db at {database} stayed locked by another connection (SQLite code {primary_code}) \
+         through the declared storage.write policy: {attempts} attempts"
+    )]
+    LockContended {
+        /// The file the lock was on.
+        database: String,
+        /// Attempts made: the declared `max_attempts`.
+        attempts: u32,
+        /// Masked primary result code of the last refusal: 5 or 6.
+        primary_code: i32,
+    },
 }
 
 /// The storage driver's own failure, sealed.
@@ -223,13 +239,18 @@ impl BackendError {
         Self(source.into())
     }
 
+    /// The primary busy/locked code (5 or 6) when a rival's lock refused the
+    /// call, `None` for any other failure.
+    pub(crate) fn lock_code(&self) -> Option<i32> {
+        match &self.0 {
+            hylla_sqlite::Fault::Driver(source) => hylla_sqlite::contention::lock_code(source),
+            _ => None,
+        }
+    }
+
     /// SQLite's own `(primary, extended)` result code, when the failure
-    /// carries one.
-    ///
-    /// Test-only because no production path here branches on a code: the
-    /// crate's contention answer is SQLite's own busy wait, not a classifier.
-    /// Tests read it so a refusal is pinned to the constraint that caused it
-    /// without naming the driver's error type.
+    /// carries one. Tests read it so a refusal is pinned to the constraint
+    /// that caused it without naming the driver's error type.
     #[cfg(test)]
     pub(crate) fn code(&self) -> Option<(i32, i32)> {
         match &self.0 {

@@ -330,6 +330,11 @@ pub fn router(state: RouterState) -> Router {
         .route("/file_trust_revoke", post(file_trust_revoke))
         .route("/attachment_limits", get(attachment_limits_get))
         .route("/attachment_limits_set", post(attachment_limits_set))
+        .route("/concept_analogy_policy", get(concept_analogy_policy_get))
+        .route(
+            "/concept_analogy_policy_set",
+            post(concept_analogy_policy_set),
+        )
         .route("/card_answer", post(card_answer_route))
         .route("/card_delete", post(card_delete_route))
         .route("/attachment_place", get(attachment_place_route))
@@ -539,11 +544,25 @@ async fn workflow_events(
     Ok(Json(page))
 }
 
+/// Finishes the board answer of any decision this host recorded whose answer
+/// could not reach the board, so a board read never shows a decided request
+/// as still asking.
+async fn catch_up(state: &RouterState) -> Result<(), SettingsHttpError> {
+    match &state.card_answer {
+        CardAnswerHost::Hosted(runner) => runner
+            .catch_up()
+            .await
+            .map_err(|e| SettingsHttpError::Internal(crate::card_answer::catch_up_refusal(&e))),
+        CardAnswerHost::NotHosted(_) => Ok(()),
+    }
+}
+
 /// `GET /kanban_board`: the board read from the work graph, columns from the
 /// declaration in declared order.
 async fn kanban_board_route(
     State(state): State<RouterState>,
 ) -> Result<Json<KanbanBoard>, SettingsHttpError> {
+    catch_up(&state).await?;
     Ok(Json(
         kanban_board(&state.work, &state.settings, state.board_person.as_ref()).await?,
     ))
@@ -554,6 +573,7 @@ async fn kanban_board_route(
 async fn kanban_board_mark_route(
     State(state): State<RouterState>,
 ) -> Result<Json<crate::dto::KanbanBoardMark>, SettingsHttpError> {
+    catch_up(&state).await?;
     Ok(Json(
         crate::work_board::kanban_board_mark(&state.work, &state.settings).await?,
     ))
@@ -573,6 +593,7 @@ async fn kanban_card_route(
     State(state): State<RouterState>,
     Query(q): Query<CardQuery>,
 ) -> Result<Json<crate::dto::KanbanCardRead>, SettingsHttpError> {
+    catch_up(&state).await?;
     Ok(Json(
         crate::work_board::kanban_card_now(&state.work, &state.settings, &q.id).await?,
     ))
@@ -584,6 +605,7 @@ async fn kanban_board_since_route(
     State(state): State<RouterState>,
     Json(request): Json<crate::dto::KanbanBoardSinceRequest>,
 ) -> Result<Json<crate::dto::KanbanBoardChanges>, SettingsHttpError> {
+    catch_up(&state).await?;
     Ok(Json(
         crate::board_sync::kanban_board_since(
             &state.work,
@@ -845,6 +867,43 @@ async fn attachment_limits_set(
     Ok(Json(AttachmentLimitsWire {
         max_bytes: stored.max_bytes.get(),
     }))
+}
+
+/// `GET /concept_analogy_policy`: the per-model concept-link thresholds and
+/// budget, or `null` when none is declared (Hylla ships none) — the body is
+/// exactly what the Tauri command answers.
+async fn concept_analogy_policy_get(
+    State(state): State<RouterState>,
+) -> Result<Json<Option<hylla_config::ConceptAnalogyPolicy>>, SettingsHttpError> {
+    Ok(Json(state.settings.concept_analogy_policy().await?))
+}
+
+/// The body of `POST /concept_analogy_policy_set`: the whole row to store and
+/// the row the writer read, `null` for none. Both are required, so a writer
+/// cannot leave out what it read.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConceptAnalogyPolicySetBody {
+    policy: serde_json::Value,
+    expected: serde_json::Value,
+}
+
+/// `POST /concept_analogy_policy_set { "policy", "expected" }`: the whole row,
+/// checked by the one reader every host uses; a refused row is a 400, and a
+/// row changed since `expected` was read is a 409 carrying
+/// `"changed_elsewhere": true`. Either writes nothing. The answer is the
+/// policy as stored.
+async fn concept_analogy_policy_set(
+    State(state): State<RouterState>,
+    WireJson(body): WireJson<ConceptAnalogyPolicySetBody>,
+) -> Result<Json<hylla_config::ConceptAnalogyPolicy>, SettingsHttpError> {
+    let _write = state.settings_write.lock().await;
+    Ok(Json(
+        state
+            .settings
+            .concept_analogy_policy_set(body.policy, body.expected)
+            .await?,
+    ))
 }
 
 /// `GET /board_sessions`: how many days a session stays in the recipient
@@ -1636,6 +1695,9 @@ impl From<CardAnswerError> for SettingsHttpError {
             // same refusal the Settings window gives, before anything lands.
             CardAnswerError::NotReady { .. } => SettingsHttpError::Bad(e.to_string()),
             CardAnswerError::Decision(_) => SettingsHttpError::Internal(e.to_string()),
+            // The decision stands; only the card is behind, and this host
+            // finishes it at its next answer or board read.
+            CardAnswerError::BoardBehind { .. } => SettingsHttpError::Conflict(e.to_string()),
             // A question absent from the named card is, for that card, a question that does not
             // exist.
             CardAnswerError::UnknownCard { .. }
@@ -1703,6 +1765,10 @@ impl IntoResponse for SettingsHttpError {
         // input rejections map to 4xx; a prompt miss is 404; corruption /
         // backend / schema failures are 500; an exhausted contention budget is
         // 503, the one class that tells the client to retry.
+        let changed_elsewhere = matches!(
+            self,
+            SettingsHttpError::Settings(SettingsError::ConceptAnalogyPolicyChanged { .. })
+        );
         let (status, msg) = match self {
             SettingsHttpError::Bad(m) => (StatusCode::BAD_REQUEST, m),
             SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
@@ -1729,6 +1795,9 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidBoardNames { .. }
                     // A recipient-picker window of no days.
                     | SettingsError::InvalidBoardSessions { .. }
+                    // A thresholds row with a missing field, a blank model or
+                    // a score outside 0 to 1.
+                    | SettingsError::InvalidConceptAnalogyPolicy { .. }
                     | SettingsError::InvalidTimeout { .. }
                     // Client sent a profile carrying resolved env VALUES, which
                     // Hylla refuses to persist by design (HYLLA.md §12) → bad
@@ -1826,6 +1895,9 @@ impl IntoResponse for SettingsHttpError {
                     // A board column a workflow event still moves steps to, or a
                     // colour still in use: cleared by changing those first.
                     | SettingsError::BoardDeclarationInUse { .. }
+                    // A write built on a read of a row another writer has
+                    // since changed: cleared by reading it again.
+                    | SettingsError::ConceptAnalogyPolicyChanged { .. }
                     // A settings request whose settings changed since it was
                     // asked, or that was already decided: the state refuses it.
                     | SettingsError::ChangeStale { .. }
@@ -1873,7 +1945,13 @@ impl IntoResponse for SettingsHttpError {
                 (status, e.to_string())
             }
         };
-        let mut response = (status, Json(serde_json::json!({ "error": msg }))).into_response();
+        // A client branches on the field, never on the words.
+        let body = if changed_elsewhere {
+            serde_json::json!({ "error": msg, "changed_elsewhere": true })
+        } else {
+            serde_json::json!({ "error": msg })
+        };
+        let mut response = (status, Json(body)).into_response();
         if status == StatusCode::SERVICE_UNAVAILABLE {
             // Retry-After: 1 because delay-seconds must be a nonzero integer to
             // name a delay (RFC 9110 10.2.3).
@@ -3760,6 +3838,142 @@ mod tests {
                 .map(|l| l.max_bytes.get()),
             Some(4096),
             "the row the attach path reads"
+        );
+    }
+
+    /// The devserver reads and sets the per-model concept-link thresholds the
+    /// linker reads; a score outside 0 to 1 is a 400 naming the field, a body
+    /// that leaves out the row it read is refused, and a write built on an
+    /// older read is a 409 the client can tell by its field. Writers racing
+    /// from one read: exactly one lands. Each refusal leaves the row in place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concept_analogy_policy_routes_read_and_set_the_declared_row() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let body = |r: Response| async move {
+            let status = r.status();
+            let bytes = axum::body::to_bytes(r.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let get = || {
+            oneshot(
+                app.clone(),
+                axum::http::Request::get("/concept_analogy_policy")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+        };
+        let send = |json: String| {
+            oneshot(
+                app.clone(),
+                axum::http::Request::post("/concept_analogy_policy_set")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json))
+                    .expect("request"),
+            )
+        };
+        let set = |policy: &str, expected: &str| {
+            send(format!(r#"{{"policy":{policy},"expected":{expected}}}"#))
+        };
+        const ROW: &str = r#"{"thresholds":{"m":{"embed":0.25,"judge":0.75}},"budget":4}"#;
+
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (StatusCode::OK, "null".to_owned())
+        );
+        let (status, refusal) = body(
+            send(format!(r#"{{"policy":{ROW}}}"#))
+                .await
+                .expect("infallible"),
+        )
+        .await;
+        assert!(status.is_client_error(), "{status}: {refusal}");
+        assert!(refusal.contains("expected"), "{refusal}");
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (StatusCode::OK, "null".to_owned()),
+            "a body naming no read wrote"
+        );
+        assert_eq!(
+            body(set(ROW, "null").await.expect("infallible")).await,
+            (StatusCode::OK, ROW.to_owned())
+        );
+        let (status, refusal) = body(
+            set(
+                r#"{"thresholds":{"m":{"embed":1.25,"judge":0.75}},"budget":4}"#,
+                ROW,
+            )
+            .await
+            .expect("infallible"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+        assert!(refusal.contains("embed"), "{refusal}");
+        let (status, refusal) = body(set(ROW, "null").await.expect("infallible")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+        let refusal: serde_json::Value = serde_json::from_str(&refusal).expect("json");
+        assert_eq!(
+            refusal["changed_elsewhere"],
+            serde_json::json!(true),
+            "{refusal}"
+        );
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (StatusCode::OK, ROW.to_owned())
+        );
+
+        // Ten writers from one read, each adding its own model.
+        let racers = (0..10).map(|i| {
+            let policy = format!(
+                r#"{{"thresholds":{{"m":{{"embed":0.25,"judge":0.75}},"w{i}":{{"embed":0.1,"judge":0.1}}}},"budget":4}}"#
+            );
+            let call = set(&policy, ROW);
+            async move { (i, body(call.await.expect("infallible")).await) }
+        });
+        let answers = futures::future::join_all(racers).await;
+        let won: Vec<usize> = answers
+            .iter()
+            .filter(|(_, (s, _))| *s == StatusCode::OK)
+            .map(|(i, _)| *i)
+            .collect();
+        assert_eq!(won.len(), 1, "exactly one writer lands: {answers:?}");
+        for (i, (status, text)) in &answers {
+            if !won.contains(i) {
+                assert_eq!(*status, StatusCode::CONFLICT, "writer {i}: {text}");
+                assert!(
+                    text.contains("\"changed_elsewhere\":true"),
+                    "writer {i}: {text}"
+                );
+            }
+        }
+        let kept = settings
+            .concept_analogy_policy()
+            .await
+            .expect("read")
+            .expect("row");
+        assert!(kept.thresholds.get(&format!("w{}", won[0])).is_ok());
+        assert_eq!(kept.thresholds.iter().count(), 2, "the winner's row, whole");
+        assert_eq!(
+            settings
+                .concept_analogy_policy()
+                .await
+                .expect("read")
+                .map(|p| p.budget.get()),
+            Some(4),
+            "the row the linker reads"
         );
     }
 

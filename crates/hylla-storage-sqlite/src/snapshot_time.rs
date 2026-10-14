@@ -114,7 +114,7 @@ impl SqliteStorage {
                         continue;
                     };
                     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
-                    return dated_window(conn, kind, scope, uuid, start, end).map(Some);
+                    return dated_window(conn, kind, scope, uuid.clone(), start, end).map(Some);
                 }
                 Ok(None)
             })

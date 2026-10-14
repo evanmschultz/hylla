@@ -1050,7 +1050,9 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       await expect(page.getByLabel(label, { exact: true })).toBeVisible();
     }
     await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Save" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Save", exact: true }),
+    ).toBeVisible();
 
     const geometry = await page.getByTestId("algo-form").evaluate((form) => {
       const rect = form.getBoundingClientRect();
@@ -1085,7 +1087,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       page.getByLabel("Embedding size", { exact: true }),
       page.getByLabel("Ask the model for this size", { exact: true }),
       page.getByRole("button", { name: "Cancel" }),
-      page.getByRole("button", { name: "Save" }),
+      page.getByRole("button", { name: "Save", exact: true }),
     ];
     for (const control of tabOrder) {
       await page.keyboard.press("Tab");

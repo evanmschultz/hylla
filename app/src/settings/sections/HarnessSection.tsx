@@ -13,7 +13,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -28,7 +27,8 @@ import type {
   HarnessProfile,
 } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { FormField as Field } from "../components/FormField";
 import { SectionHeader } from "../components/SectionHeader";
 
 /**
@@ -379,7 +379,7 @@ export function HarnessSection() {
           ) : null}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Name" htmlFor="harness-name">
+            <Field label="Name" id="harness-name">
               <Input
                 id="harness-name"
                 data-testid="harness-field-name"
@@ -389,7 +389,7 @@ export function HarnessSection() {
                 onChange={(e) => set("name", e.target.value)}
               />
             </Field>
-            <Field label="Config dir" htmlFor="harness-config-dir">
+            <Field label="Config dir" id="harness-config-dir">
               <Input
                 id="harness-config-dir"
                 data-testid="harness-field-config_dir"
@@ -397,7 +397,7 @@ export function HarnessSection() {
                 onChange={(e) => set("config_dir", e.target.value)}
               />
             </Field>
-            <Field label="argv (one argument per line)" htmlFor="harness-argv">
+            <Field label="argv (one argument per line)" id="harness-argv">
               <Textarea
                 id="harness-argv"
                 spellCheck={false}
@@ -409,7 +409,7 @@ export function HarnessSection() {
             </Field>
             <Field
               label="Env vars to pass (one name per line)"
-              htmlFor="harness-env-names"
+              id="harness-env-names"
             >
               <Textarea
                 id="harness-env-names"
@@ -440,7 +440,7 @@ export function HarnessSection() {
                 ) : null}
               </p>
             </Field>
-            <Field label="MCP seed (JSON)" htmlFor="harness-mcp-seed">
+            <Field label="MCP seed (JSON)" id="harness-mcp-seed">
               <Textarea
                 id="harness-mcp-seed"
                 spellCheck={false}
@@ -450,7 +450,7 @@ export function HarnessSection() {
                 onChange={(e) => set("mcp_seed", e.target.value)}
               />
             </Field>
-            <Field label="Timeout (ms)" htmlFor="harness-timeout">
+            <Field label="Timeout (ms)" id="harness-timeout">
               <Input
                 id="harness-timeout"
                 type="number"
@@ -462,7 +462,7 @@ export function HarnessSection() {
                 onChange={(e) => set("timeout_ms", e.target.valueAsNumber)}
               />
             </Field>
-            <Field label="Output mode" htmlFor="harness-output-mode">
+            <Field label="Output mode" id="harness-output-mode">
               <Select
                 value={draft.output_mode}
                 onValueChange={(v) =>
@@ -484,7 +484,7 @@ export function HarnessSection() {
                 </SelectContent>
               </Select>
             </Field>
-            <Field label="Auth mode" htmlFor="harness-auth-mode">
+            <Field label="Auth mode" id="harness-auth-mode">
               <Select
                 value={draft.api_auth_mode}
                 onValueChange={(v) =>
@@ -513,7 +513,7 @@ export function HarnessSection() {
               </p>
             </Field>
             {draft.api_auth_mode === "api_key" ? (
-              <Field label="API key env-var NAME" htmlFor="harness-key-env">
+              <Field label="API key env-var NAME" id="harness-key-env">
                 <Input
                   id="harness-key-env"
                   data-testid="harness-field-key_env_var"
@@ -525,7 +525,7 @@ export function HarnessSection() {
                 />
               </Field>
             ) : null}
-            <Field label="API base URL (optional)" htmlFor="harness-base-url">
+            <Field label="API base URL (optional)" id="harness-base-url">
               <Input
                 id="harness-base-url"
                 data-testid="harness-field-base_url"
@@ -559,24 +559,6 @@ export function HarnessSection() {
           </div>
         </form>
       ) : null}
-    </div>
-  );
-}
-
-/** One labelled form field — `htmlFor`/`id` paired for keyboard + SR a11y. */
-function Field({
-  label,
-  htmlFor,
-  children,
-}: {
-  label: string;
-  htmlFor: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={htmlFor}>{label}</Label>
-      {children}
     </div>
   );
 }

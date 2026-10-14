@@ -267,6 +267,7 @@ async fn pinned_card_tools_write_work_db_as_the_pinned_agent_and_refuse_other_ca
 
     let audit = hylla_audit::AuditDb::open(
         Utf8PathBuf::from_path_buf(data_dir.join("audit.db")).expect("utf8 audit path"),
+        hylla_test_support::shipped_lock_policy(),
     )
     .await
     .expect("open audit.db");

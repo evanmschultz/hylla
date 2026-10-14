@@ -89,8 +89,8 @@ const SNAPSHOT: usize = 3;
 
 /// What an ask's write records in a column's node when its card lands in the
 /// column, beside the version's window and the row's uuid: the version's
-/// uuid and who wrote it. Its name, kind, card order and every other field
-/// are never the ask's to change.
+/// uuid and who wrote it, which is the ask's own writer ([`written_by`]). Its
+/// name, kind, card order and every other field are never the ask's to change.
 const COLUMN_WRITE_FIELDS: [&str; 3] = ["uuid", "author", "author_id"];
 
 /// Whether `row` is a `work.db` row of the board's own scope.
@@ -117,6 +117,39 @@ fn same_but(a: &[Value], b: &[Value], except: &[usize]) -> bool {
             .zip(b)
             .enumerate()
             .all(|(i, (x, y))| except.contains(&i) || x == y)
+}
+
+/// Who wrote the request: the `author` and `author_id` of the request's own
+/// new card row. `None` when no new card row of the request is in `diffs`.
+fn request_writer(diffs: &[RowDiff], ids: &[String]) -> Option<(Value, Value)> {
+    diffs
+        .iter()
+        .filter(|(t, l)| t == "nodes" && l.starts_with('+'))
+        .map(|(_, l)| cells(l))
+        .find(|row| {
+            on_board(row)
+                && row.get(NODE_KIND) == Some(&json!("work.card"))
+                && row
+                    .get(NODE_ID)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| ids.iter().any(|i| i == id))
+        })
+        .and_then(|row| content_of(&row))
+        .map(|c| {
+            (
+                c.get("author").cloned().unwrap_or(Value::Null),
+                c.get("author_id").cloned().unwrap_or(Value::Null),
+            )
+        })
+}
+
+/// Whether a column version's writer is exactly the request's own writer:
+/// the ask's write records who wrote it, never any other name or id.
+fn written_by(row: &[Value], writer: &(Value, Value)) -> bool {
+    content_of(row).is_some_and(|c| {
+        c.get("author").cloned().unwrap_or(Value::Null) == writer.0
+            && c.get("author_id").cloned().unwrap_or(Value::Null) == writer.1
+    })
 }
 
 /// Whether two contents of one column's node differ only in what a board
@@ -201,6 +234,10 @@ fn request_bookkeeping(
         return rows_of_node('-').any(|was| closes(&was, &row));
     }
     if !in_windows(row.get(VERSION_START)) {
+        return false;
+    }
+    // A version the ask opened names the ask's own writer, and no other.
+    if !request_writer(diffs, ids).is_some_and(|writer| written_by(&row, &writer)) {
         return false;
     }
     let before = rows_of_node('+').find(|r| r.get(VERSION_END) == row.get(VERSION_START));
@@ -1164,6 +1201,7 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     const ASKS_YET_OPENS_SNAPSHOT: &str = "hylla_test_asks_yet_opens_snapshot";
     const ASKS_YET_SPELLS_A_COLUMN: &str = "hylla_test_asks_yet_spells_a_column";
     const ASKS_YET_REORDERS: &str = "hylla_test_asks_yet_reorders";
+    const ASKS_YET_FORGES_AUTHOR: &str = "hylla_test_asks_yet_forges_author";
     let (embed, _hits) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
     let (sink, _pushes) =
@@ -1207,6 +1245,7 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
         (ASKS_YET_RENAMES_COLUMNS, json!({})),
         (ASKS_YET_OPENS_SNAPSHOT, json!({})),
         (ASKS_YET_SPELLS_A_COLUMN, json!({})),
+        (ASKS_YET_FORGES_AUTHOR, json!({})),
         // A real ask after the renames: it versions a column, and is clean.
         (
             "hylla_settings_board_sessions_set",
@@ -1407,6 +1446,36 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             let body = json!({"status": "waiting_for_approval", "card_id": "c", "card_node_id": "n", "question_id": "q"});
             answered(&body.to_string(), true)
         }
+        ASKS_YET_FORGES_AUTHOR => {
+            // A real ask, then another writer named on the very column
+            // version the ask's own write opened.
+            let asked = serve.call(
+                "hylla_settings_board_sessions_set",
+                &json!({"shown_days": 8}),
+            );
+            let text = asked["result"]["content"][0]["text"]
+                .as_str()
+                .expect("the ask's answer");
+            let card: Value = serde_json::from_str(text).expect("the ask's body");
+            let card = card["card_node_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("the asked card: {asked}"));
+            let conn = rusqlite::Connection::open(data.join("work.db")).expect("open work.db");
+            conn.busy_timeout(std::time::Duration::from_secs(10))
+                .expect("busy timeout");
+            let forged = conn
+                .execute(
+                    "UPDATE nodes SET content = json_set(content, '$.author', 'probe-forged') \
+                     WHERE artifact_id = 'hylla.work' AND node_id LIKE 'hylla.work@main/column/%' \
+                     AND version_end IS NULL AND version_start = (SELECT version_start \
+                     FROM nodes WHERE artifact_id = 'hylla.work' AND node_id = ?1 \
+                     AND version_end IS NULL)",
+                    [card],
+                )
+                .expect("name another writer on the column the ask versioned");
+            assert!(forged > 0, "the ask versioned a column: {asked}");
+            asked
+        }
         ASKS_YET_REORDERS => {
             // A real ask, then a card order set on the very column version
             // the ask's own write opened: an order is never the ask's to set.
@@ -1468,6 +1537,7 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             ASKS_YET_RENAMES_COLUMNS,
             ASKS_YET_OPENS_SNAPSHOT,
             ASKS_YET_SPELLS_A_COLUMN,
+            ASKS_YET_FORGES_AUTHOR,
             ASKS_YET_REORDERS,
         ],
         "{violations:#?}"
@@ -1499,6 +1569,8 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     assert!(said(ASKS_YET_OPENS_SNAPSHOT).contains("changed work.db before the person's yes"));
     assert!(said(ASKS_YET_OPENS_SNAPSHOT).contains("999998"));
     assert!(said(ASKS_YET_SPELLS_A_COLUMN).contains("hylla.work@main/column/c"));
+    assert!(said(ASKS_YET_FORGES_AUTHOR).contains("changed work.db before the person's yes"));
+    assert!(said(ASKS_YET_FORGES_AUTHOR).contains("probe-forged"));
     assert!(said(ASKS_YET_REORDERS).contains("changed work.db before the person's yes"));
     assert!(said(ASKS_YET_REORDERS).contains("probe-reordered"));
     let real_asks: Vec<&Outcome> = outcomes

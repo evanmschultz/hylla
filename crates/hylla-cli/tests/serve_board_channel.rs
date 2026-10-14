@@ -142,6 +142,7 @@ impl Fixture {
             self.settings().await,
             hylla_audit::AuditDb::open(
                 Utf8PathBuf::from_path_buf(self.data_dir.join("audit.db")).expect("utf8"),
+                hylla_test_support::shipped_lock_policy(),
             )
             .await
             .expect("open audit.db"),
@@ -929,6 +930,7 @@ async fn a_session_that_fails_closes_its_audit_run_as_failed() {
 
     let audit = hylla_audit::AuditDb::open(
         Utf8PathBuf::from_path_buf(fixture.data_dir.join("audit.db")).expect("utf8"),
+        hylla_test_support::shipped_lock_policy(),
     )
     .await
     .expect("open audit.db");

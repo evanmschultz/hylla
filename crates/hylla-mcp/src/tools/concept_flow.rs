@@ -924,7 +924,7 @@ mod tests {
             .expect("shipped defaults");
         if policy {
             db.setting_set(
-                hylla_concept::policy::CONCEPT_ANALOGY_POLICY_KEY,
+                hylla_config::CONCEPT_ANALOGY_POLICY_KEY,
                 &serde_json::json!({
                     "thresholds": {
                         "hylla-mcp-test-embedding-model": {"embed": 0.5, "judge": 0.0},

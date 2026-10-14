@@ -134,11 +134,20 @@ mod tests {
                 tool.wire_name
             );
         }
-        // And the reverse: the docs contain exactly REGISTRY.len() code-span
-        // wire-name occurrences, so nothing was rendered that ISN'T in the
-        // registry (a hand-added stray entry would drift this count).
-        let occurrences = docs.matches('`').count() / 2;
-        assert_eq!(occurrences, REGISTRY.len());
+        // And the reverse: the docs hold exactly REGISTRY.len() tool rows, so
+        // nothing was rendered that ISN'T in the registry (a hand-added stray
+        // entry would drift this count). A row is counted by its wire-name
+        // cell, since a summary may carry code spans of its own; and each row
+        // keeps its four cells, so no summary splits the table.
+        let rows: Vec<&str> = docs.lines().filter(|l| l.starts_with("| `")).collect();
+        assert_eq!(rows.len(), REGISTRY.len());
+        for row in rows {
+            assert_eq!(
+                row.matches('|').count(),
+                5,
+                "a summary splits its row: {row}"
+            );
+        }
     }
 
     #[test]

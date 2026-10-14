@@ -1958,6 +1958,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_model_settings_list,
         settings_cmds::hylla_model_settings_upsert,
         settings_cmds::hylla_model_settings_delete,
+        settings_cmds::hylla_concept_analogy_policy_get,
+        settings_cmds::hylla_concept_analogy_policy_set,
         settings_cmds::hylla_provider_settings_list,
         settings_cmds::hylla_provider_settings_upsert,
         settings_cmds::hylla_provider_settings_delete,

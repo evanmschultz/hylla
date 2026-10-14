@@ -292,8 +292,8 @@ impl HyllaServer {
     /// Lists every query setting with its value and source (orch-only).
     #[tool(
         name = "hylla_settings_query_get",
-        description = "Lists every hylla_query setting (weights, k, graph bounds) with its value \
-                       and whether it is the shipped default or changed."
+        description = "Orch-only: lists every hylla_query setting (weights, k, graph bounds) \
+                       with its value and whether it is the shipped default or changed."
     )]
     async fn hylla_settings_query_get_tool(
         &self,
@@ -310,8 +310,8 @@ impl HyllaServer {
     /// Declares, or resets, one query setting (orch-only).
     #[tool(
         name = "hylla_settings_query_set",
-        description = "Sets one hylla_query setting (a `query.*` key) to a value in its domain; \
-                       `value: null` resets it to the shipped default. Refuses an unknown key \
+        description = "Orch-only: sets one hylla_query setting (a `query.*` key) to a value in \
+                       its domain; `value: null` resets it to the shipped default. Refuses an unknown key \
                        or an out-of-domain value before writing."
     )]
     async fn hylla_settings_query_set_tool(

@@ -470,10 +470,22 @@ pub async fn hylla_workflow_events(
     workflow_events_impl(state.settings(), after.as_deref(), run_id.as_deref(), limit).await
 }
 
+/// Finishes the board answer of any decision this app recorded whose answer
+/// could not reach the board, so a board read never shows a decided request
+/// as still asking. The phone reads the board through these same commands.
+async fn catch_up(state: &State<'_, HyllaState>) -> Result<(), String> {
+    state
+        .card_answer()
+        .catch_up()
+        .await
+        .map_err(|e| hylla_fe_api::card_answer::catch_up_refusal(&e))
+}
+
 /// The Tauri leg of the devserver's `GET /kanban_board`: the board read from
 /// `work.db`, columns from the declaration in declared order.
 #[tauri::command]
 pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBoard, String> {
+    catch_up(&state).await?;
     kanban_board(
         state.work(),
         state.settings(),
@@ -489,6 +501,7 @@ pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBo
 pub async fn hylla_kanban_board_mark(
     state: State<'_, HyllaState>,
 ) -> Result<KanbanBoardMark, String> {
+    catch_up(&state).await?;
     kanban_board_mark(state.work(), state.settings())
         .await
         .map_err(|e| e.to_string())
@@ -502,6 +515,7 @@ pub async fn hylla_kanban_board_since(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::KanbanBoardSinceRequest,
 ) -> Result<hylla_fe_api::KanbanBoardChanges, String> {
+    catch_up(&state).await?;
     hylla_fe_api::board_sync::kanban_board_since(
         state.work(),
         state.settings(),
@@ -591,6 +605,7 @@ pub async fn hylla_kanban_card(
     state: State<'_, HyllaState>,
     card_id: String,
 ) -> Result<KanbanCardRead, String> {
+    catch_up(&state).await?;
     kanban_card_now(state.work(), state.settings(), &card_id)
         .await
         .map_err(|e| e.to_string())
@@ -920,6 +935,51 @@ pub async fn hylla_model_settings_delete(
     algo_id: String,
 ) -> Result<bool, String> {
     model_settings_delete_impl(state.settings(), &algo_id).await
+}
+
+// --- concept link thresholds ------------------------------------------------
+
+/// The Tauri leg of the devserver's `GET /concept_analogy_policy`: the
+/// per-model concept-link thresholds and budget, or `null` when none is
+/// declared (Hylla ships none).
+#[tauri::command]
+pub async fn hylla_concept_analogy_policy_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<hylla_config::ConceptAnalogyPolicy>, String> {
+    state
+        .settings()
+        .concept_analogy_policy()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /concept_analogy_policy_set`: the
+/// whole row, checked by the one reader every host uses, stored only while
+/// the row is still `expected`, the one the writer read (`null` for none).
+/// A refusal writes nothing and crosses as the devserver's body, so a row
+/// changed since it was read carries `"changed_elsewhere": true`. The answer
+/// is the policy as stored.
+#[tauri::command]
+pub async fn hylla_concept_analogy_policy_set(
+    state: State<'_, HyllaState>,
+    policy: serde_json::Value,
+    expected: serde_json::Value,
+) -> Result<hylla_config::ConceptAnalogyPolicy, serde_json::Value> {
+    state
+        .settings()
+        .concept_analogy_policy_set(policy, expected)
+        .await
+        .map_err(|e| {
+            let changed = matches!(
+                e,
+                hylla_settings::SettingsError::ConceptAnalogyPolicyChanged { .. }
+            );
+            let mut body = serde_json::json!({ "error": e.to_string() });
+            if changed {
+                body["changed_elsewhere"] = serde_json::Value::Bool(true);
+            }
+            body
+        })
 }
 
 // --- provider endpoints -----------------------------------------------------

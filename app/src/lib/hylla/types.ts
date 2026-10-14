@@ -620,6 +620,27 @@ export interface ModelSettingWire {
   updated_at: number;
 }
 
+/** One model's concept-link thresholds: scores from 0 to 1. */
+export interface ModelThresholds {
+  /** Lowest embedding similarity for a pair to reach the judge. */
+  embed: number;
+  /** Lowest judge confidence for a pair to be linked. */
+  judge: number;
+}
+
+/**
+ * The `concepts.analogy_policy` row — byte-mirror of
+ * `hylla_config::ConceptAnalogyPolicy`. Stored whole; the backend refuses a
+ * score outside 0 to 1, a blank model id, a zero budget or an unknown field,
+ * and writes nothing.
+ */
+export interface ConceptAnalogyPolicy {
+  /** Thresholds keyed by the exact model id. */
+  thresholds: Record<string, ModelThresholds>;
+  /** Most candidate pairs one submission may queue; 1 or more. */
+  budget: number;
+}
+
 /**
  * One provider endpoint, PRE-normalization — byte-mirror of
  * `hylla_config::ProviderSetting`.

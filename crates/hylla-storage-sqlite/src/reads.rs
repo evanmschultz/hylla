@@ -496,7 +496,7 @@ impl SqliteStorage {
             .conn
             .with_conn(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
-                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut items = Vec::new();
                 while let Some(row) = rows.next()? {
                     let key = chunk_row_key(row, &read.keys, read.keys.len())?;
@@ -702,7 +702,7 @@ impl<T: Send + 'static> ChunkedStream<T> {
             .handle
             .with_conn(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
-                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut chunk = Vec::new();
                 let mut last_key = None;
                 while let Some(row) = rows.next()? {
@@ -3114,7 +3114,7 @@ mod tests {
             let task_a = tokio::spawn(async move {
                 writer
                     .conn
-                    .with_conn(move |conn| {
+                    .with_conn_once(move |conn| {
                         let tx = conn.transaction_with_behavior(
                             rusqlite::TransactionBehavior::Immediate,
                         )?;

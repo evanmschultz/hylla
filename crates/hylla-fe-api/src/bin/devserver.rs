@@ -397,13 +397,8 @@ async fn open_corpus_storage(
     let embedding_dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)?;
     // Resolved before any path exists, so an incoherent declaration leaves no
     // state behind; the CLI and desktop app may hold the same file.
-    let declared = hylla_config::resolve_storage_write_contention(cascade)?;
-    let write_contention = hylla_storage_sqlite::WriteContention::from_millis(
-        declared.busy_timeout_ms.value,
-        declared.max_attempts.value,
-        declared.base_backoff_ms.value,
-        declared.max_backoff_ms.value,
-    )?;
+    let write_contention =
+        hylla_storage_sqlite::WriteContention::from(hylla_settings::declared_lock_policy(cascade)?);
 
     let storage = match db_path {
         Some(path) => {
@@ -807,7 +802,11 @@ async fn main() -> Result<(), BoxError> {
     // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {
         Some(dirs) => {
-            let audit = AuditDb::open(&dirs.audit_db().path).await?;
+            let audit = AuditDb::open(
+                &dirs.audit_db().path,
+                hylla_settings::declared_lock_policy(&cascade)?,
+            )
+            .await?;
             let gate = own_gate()?;
             let starter = WorkflowStarter::new(
                 settings.clone(),

@@ -407,6 +407,12 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     keywords: ["api key", "provider", "embeddings", "openrouter", "keychain"],
   },
   {
+    tab: "models",
+    title: "Concept link thresholds",
+    description: "Per-model scores for linking concepts",
+    keywords: ["threshold", "analogy", "judge", "embed", "budget", "concepts"],
+  },
+  {
     tab: "agents",
     title: "Agents",
     description: "Personas and snippets for the AI.",

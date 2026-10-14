@@ -564,6 +564,255 @@ async fn the_attachment_limit_is_read_set_and_reset() {
     assert_eq!(stored(data, KEY).await, Some(json!({"max_bytes": shipped})));
 }
 
+/// `hylla settings <verb> concepts.analogy_policy ... --expected <read>`.
+fn thresholds_cli(data: &Path, args: &[&str], read: &str) -> std::process::Output {
+    hylla(data)
+        .arg("settings")
+        .args(args)
+        .args(["--expected", read])
+        .output()
+        .expect("run hylla settings")
+}
+
+/// The per-model concept-link thresholds are a whole row the CLI reads, sets
+/// and resets. Hylla ships none, so a fresh root reads them unset and mints
+/// nothing; a score outside 0 to 1, a zero budget, a blank model, a control
+/// character in a model id, a missing or unknown field writes nothing and
+/// says what the row takes; reset removes the row rather than inventing one.
+/// Every write names the row it read, and one built on an older read writes
+/// nothing and says to read again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_concept_link_thresholds_are_read_set_and_reset() {
+    const KEY: &str = "concepts.analogy_policy";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let ok = |out: std::process::Output| {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let refusal = |out: std::process::Output| {
+        assert!(!out.status.success(), "must refuse");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    // `get` prints the row exactly as --expected takes it: `null` while unset.
+    let printed = |data: &Path| {
+        let out = hylla(data)
+            .args(["settings", "get", KEY])
+            .output()
+            .expect("run hylla settings get");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout)
+            .expect("utf8")
+            .trim_end()
+            .to_owned()
+    };
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(
+        (&got["action"], &got["row"], &got["source"]),
+        (&json!("get"), &Value::Null, &Value::Null),
+        "{got}"
+    );
+    assert_eq!(printed(data), "null");
+    let listed = json_out(data, &["list"]);
+    assert!(
+        listed["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .any(|r| r["key"] == json!(KEY)),
+        "{listed}"
+    );
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    let declared = json!({
+        "thresholds": {"openai/text-embedding-3-small": {"embed": 0.4, "judge": 0.0},
+                       "z-ai/glm-5.3-flash": {"embed": 0.0, "judge": 0.75}},
+        "budget": 25,
+    });
+    // No --expected at all: a write that names no read is refused.
+    let stderr = refused(data, KEY, &declared.to_string());
+    assert!(stderr.contains("--expected"), "{stderr}");
+    assert!(!settings_db(data).exists(), "a refusal created settings.db");
+    // With no row stored, an --expected naming one was never a read of this
+    // row: the refusal says it does not match, not that it changed.
+    let named = json!({"thresholds": {"m": {"embed": 0.5, "judge": 0.5}}, "budget": 5}).to_string();
+    for (args, done) in [
+        (vec!["set", KEY, named.as_str()], "written"),
+        (vec!["reset", KEY], "removed"),
+    ] {
+        let stderr = refusal(thresholds_cli(data, &args, &named));
+        assert_eq!(
+            stderr.trim_end(),
+            format!(
+                "error: Nothing was {done}: the --expected value does not match what is \
+                 stored, and no `concepts.analogy_policy` row is stored; pass --expected null."
+            ),
+            "{args:?}"
+        );
+        assert_eq!(stored(data, KEY).await, None, "{args:?}");
+    }
+    ok(thresholds_cli(
+        data,
+        &["set", KEY, &declared.to_string()],
+        "null",
+    ));
+    assert_eq!(stored(data, KEY).await, Some(declared.clone()));
+
+    // Read before the write above: it names no row, so nothing is written.
+    let older = json!({"thresholds": {"m": {"embed": 0.5, "judge": 0.5}}, "budget": 5});
+    let older_text = older.to_string();
+    for (args, read) in [
+        (vec!["set", KEY, older_text.as_str()], "null"),
+        (vec!["set", KEY, older_text.as_str()], older_text.as_str()),
+        (vec!["reset", KEY], "null"),
+    ] {
+        let stderr = refusal(thresholds_cli(data, &args, read));
+        assert!(
+            stderr.contains("changed since you read it") && stderr.contains("--expected"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(stored(data, KEY).await, Some(declared.clone()), "{args:?}");
+    }
+    // An --expected that is not JSON, and a reset given a field: each one
+    // plain sentence, nothing written.
+    let not_json = serde_json::from_str::<Value>("{").expect_err("not JSON");
+    for (args, done) in [
+        (vec!["set", KEY, older_text.as_str()], "written"),
+        (vec!["reset", KEY], "removed"),
+    ] {
+        let stderr = refusal(thresholds_cli(data, &args, "{"));
+        assert_eq!(
+            stderr.trim_end(),
+            format!(
+                "error: Nothing was {done}: --expected is not JSON ({not_json}); pass the \
+                 row exactly as `hylla settings get concepts.analogy_policy` prints it."
+            ),
+            "{args:?}"
+        );
+    }
+    let stderr = refusal(thresholds_cli(
+        data,
+        &["reset", KEY, "budget"],
+        &declared.to_string(),
+    ));
+    assert_eq!(
+        stderr.trim_end(),
+        "error: Nothing was removed: `concepts.analogy_policy` is reset whole, so reset \
+         takes no field, not `budget`."
+    );
+    assert_eq!(stored(data, KEY).await, Some(declared.clone()));
+    let stderr = refusal(thresholds_cli(
+        data,
+        &["set", "board.sessions", "{}"],
+        "null",
+    ));
+    assert!(stderr.contains("--expected is taken only by"), "{stderr}");
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(got["row"], declared, "{got}");
+    assert_eq!(got["source"], format!("settings:{KEY}"));
+    // One line, the whole row and nothing else, so it can be copied as is.
+    let copied = printed(data);
+    assert!(!copied.contains('\n'), "{copied}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&copied).expect("get prints JSON"),
+        declared
+    );
+
+    for bad in [
+        r#"{"thresholds": {"m": {"embed": 1.5, "judge": 0.5}}, "budget": 5}"#,
+        r#"{"thresholds": {"m": {"embed": -0.1, "judge": 0.5}}, "budget": 5}"#,
+        r#"{"thresholds": {"m": {"embed": 0.5, "judge": 0.5}}, "budget": 0}"#,
+        r#"{"thresholds": {"": {"embed": 0.5, "judge": 0.5}}, "budget": 5}"#,
+        r#"{"thresholds": {"m": {"embed": 0.5}}, "budget": 5}"#,
+        r#"{"thresholds": {}, "budget": 5, "judge_agent_type": "j"}"#,
+        "{\"thresholds\": {\"m\\tx\": {\"embed\": 0.5, \"judge\": 0.5}}, \"budget\": 5}",
+        "not json",
+    ] {
+        let stderr = refusal(thresholds_cli(
+            data,
+            &["set", KEY, bad],
+            &declared.to_string(),
+        ));
+        assert!(stderr.contains("nothing was written"), "{bad}: {stderr}");
+        assert_eq!(
+            stored(data, KEY).await,
+            Some(declared.clone()),
+            "{bad}: a refusal wrote"
+        );
+    }
+    let stderr = refusal(thresholds_cli(
+        data,
+        &[
+            "set",
+            KEY,
+            r#"{"thresholds": {"m": {"embed": 2, "judge": 0}}, "budget": 1}"#,
+        ],
+        &declared.to_string(),
+    ));
+    assert!(
+        stderr.contains("from 0 to 1") && stderr.contains("\"budget\""),
+        "the refusal names the range and the row's shape: {stderr}"
+    );
+    let stderr = refusal(thresholds_cli(
+        data,
+        &[
+            "set",
+            KEY,
+            "{\"thresholds\": {\"m\\u0000\": {\"embed\": 0.5, \"judge\": 0.5}}, \"budget\": 5}",
+        ],
+        &declared.to_string(),
+    ));
+    assert!(stderr.contains("control character"), "{stderr}");
+
+    // What `get` printed is what --expected takes: a change written against
+    // it lands, and the next `get` is what the reset names.
+    let changed = json!({"thresholds": {"m": {"embed": 0.25, "judge": 0.5}}, "budget": 4});
+    ok(thresholds_cli(
+        data,
+        &["set", KEY, &changed.to_string()],
+        &copied,
+    ));
+    assert_eq!(stored(data, KEY).await, Some(changed.clone()));
+
+    // A reset on a stale read, and one with no read: each one sentence that
+    // says nothing was removed and what to run, Hylla's own wording not
+    // trailing after it.
+    let stale = refusal(thresholds_cli(data, &["reset", KEY], &copied));
+    assert_eq!(
+        stale.trim_end(),
+        "error: Nothing was removed because `concepts.analogy_policy` changed since you \
+         read it; run `hylla settings get concepts.analogy_policy` and pass what it \
+         prints as --expected."
+    );
+    let out = hylla(data)
+        .args(["settings", "reset", KEY])
+        .output()
+        .expect("run hylla settings reset");
+    let bare = refusal(out);
+    assert_eq!(
+        bare.trim_end(),
+        "error: Nothing was removed: `concepts.analogy_policy` needs --expected, the row \
+         exactly as `hylla settings get concepts.analogy_policy` prints it (null when \
+         none is set)."
+    );
+    assert_eq!(stored(data, KEY).await, Some(changed));
+
+    ok(thresholds_cli(data, &["reset", KEY], &printed(data)));
+    assert_eq!(stored(data, KEY).await, None);
+    assert_eq!(printed(data), "null");
+}
+
 /// The default board recipients are a whole row the CLI reads, sets and
 /// resets: a fresh root reads the shipped list and mints nothing, an empty
 /// list or a blank, padded or repeated name writes nothing, and reset returns

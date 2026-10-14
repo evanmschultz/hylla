@@ -145,6 +145,7 @@ test.describe("the keychain speaks only when it fails", () => {
     await installTauriShellBridge(page, BACKEND, {
       ...SHIPPED_DEFAULTS_ROUTES,
       hylla_model_settings_list: "GET /model_settings",
+      hylla_concept_analogy_policy_get: "GET /concept_analogy_policy",
       hylla_provider_settings_list: "GET /provider_settings",
     });
     await breakTheKeychain(page);

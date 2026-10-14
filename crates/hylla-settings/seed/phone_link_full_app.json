@@ -36,6 +36,7 @@
   "hylla_group_delete",
   "hylla_model_settings_list", "hylla_model_settings_upsert",
   "hylla_model_settings_delete",
+  "hylla_concept_analogy_policy_get", "hylla_concept_analogy_policy_set",
   "hylla_provider_settings_list", "hylla_provider_settings_upsert",
   "hylla_provider_settings_delete",
   "hylla_workflow_events", "hylla_kanban_board", "hylla_kanban_board_mark",

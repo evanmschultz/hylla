@@ -190,18 +190,20 @@ pub async fn decided_column(settings: &SettingsDb) -> Result<String, WorkError> 
 ///
 /// The card's body becomes the outcome ([`outcome_words`]) in that write.
 ///
-/// One decision gets one `Ok`: the call that wrote the board's answer, when
-/// what it asked is what `settings.db` recorded. Every other call gets
-/// [`WorkError::AlreadyAnswered`]. A decision `settings.db` already holds
-/// whose answer never reached the board (the process stopped between the
-/// two writes) is written by the next call from what was recorded, never
-/// applied twice: a resent Approve that finishes a recorded approval gets
-/// `Ok`, a Deny that finishes it does not.
+/// A call gets `Ok` when `settings.db` recorded its own decision, whoever
+/// wrote the board's answer, or when it wrote the answer and asked what was
+/// recorded. Every other call gets [`WorkError::AlreadyAnswered`], so every
+/// race has at least one `Ok`. A decision `settings.db` already holds whose
+/// answer never reached the board is written by the next call from what was
+/// recorded, never applied twice: a resent Approve that finishes a recorded
+/// approval gets `Ok`, a Deny that finishes it does not.
 ///
 /// # Errors
 /// [`WorkError::DecisionOnly`] when `developer` is not the person;
 /// [`WorkError::NotASettingsRequest`]; [`WorkError::AlreadyAnswered`] for a
 /// call that lost to an earlier decision;
+/// [`WorkError::DecidedBoardBehind`] when the decision is recorded but its
+/// answer could not reach the board, which [`finish_decided`] writes later;
 /// [`WorkError::SettingsDecision`] carrying
 /// [`SettingsError::ChangeStale`] when a setting changed since the request,
 /// with nothing applied and no answer written.
@@ -249,14 +251,18 @@ pub async fn decide(
         SettingsDecision::Approve => None,
         SettingsDecision::Deny { comment } => comment.clone(),
     };
-    let recorded = match settings
+    let (recorded, own) = match settings
         .settings_request_decide(question.as_str(), decision, changes)
         .await
     {
-        Ok(decided) => decided,
-        Err(SettingsError::RequestDecided { .. }) => recorded_decision(settings, question).await?,
+        Ok(decided) => (decided, true),
+        Err(SettingsError::RequestDecided { .. }) => {
+            (recorded_decision(settings, question).await?, false)
+        }
         Err(e) => return Err(WorkError::SettingsDecision(Box::new(e))),
     };
+    let same = recorded.approved == asked_approval
+        && (recorded.approved || recorded.comment == asked_comment);
     let to_settle = Settling {
         columns: &columns,
         declared: &declared,
@@ -266,16 +272,26 @@ pub async fn decide(
     // call stopped before its answer reached the board is finished; the
     // answer's id is the question's, so of all of them one lands.
     let written = write_answer(work, &asked, shown, developer, &recorded, to, &to_settle).await;
-    // Whatever the write said, an answer now on the board settles who won:
-    // the call that wrote it, asking what was recorded, gets it; every other
-    // call is told the question was already answered, card drift included.
     let (answer, wrote) = match written {
         Ok(answer) => (answer.id, true),
-        Err(e) => (work.answer_of(question).await?.ok_or(e)?, false),
+        Err(e) => match work.answer_of(question).await {
+            Ok(Some(answer)) => (answer, false),
+            // Decided in settings.db, yet the board still shows the ask:
+            // said plainly, so no one reads the card as still waiting.
+            Ok(None) | Err(_) => {
+                return Err(WorkError::DecidedBoardBehind {
+                    question: question.clone(),
+                    approved: recorded.approved,
+                    yours: own || same,
+                    source: Box::new(e),
+                });
+            }
+        },
     };
-    let same = recorded.approved == asked_approval
-        && (recorded.approved || recorded.comment == asked_comment);
-    if !(wrote && same) {
+    // The call settings.db recorded gets Ok whoever wrote the answer, so
+    // every race has one. A call that finished the answer asking what was
+    // recorded gets Ok too; every other call is told it was already answered.
+    if !(own || (wrote && same)) {
         return Err(WorkError::AlreadyAnswered {
             question: question.clone(),
             answer,
@@ -353,7 +369,9 @@ async fn write_answer(
 /// two writes: the recorded answer is written, as `developer`, to whoever
 /// asked, and the card leaves Waiting on you, exactly as the decision would
 /// have. Nothing is applied again; `settings.db` already holds it. Run at
-/// start, so a decided request never sits waiting on the person.
+/// start, and again by a running host whose own answer could not reach the
+/// board ([`WorkError::DecidedBoardBehind`]), so a decided request never sits
+/// waiting on the person.
 ///
 /// Returns the questions it answered. Another process finishing the same
 /// request first is no failure: its answer is the one.

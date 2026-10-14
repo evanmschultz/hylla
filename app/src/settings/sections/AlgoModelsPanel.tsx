@@ -29,6 +29,7 @@ import {
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
+import { FormField as Field } from "../components/FormField";
 import { MODEL_FIELD_LABELS, modelSlotName } from "../labels";
 
 /**
@@ -408,7 +409,7 @@ export function AlgoModelsPanel() {
             <Field
               label={MODEL_FIELD_LABELS.reasoning_effort}
               id="algo-field-reasoning_effort"
-              hint="Saved on the algorithm. No request reads it yet."
+              hint="Sent only when this model checks links between concepts."
             >
               <TokenSelect
                 id="algo-field-reasoning_effort"
@@ -547,34 +548,8 @@ export function AlgoModelsPanel() {
   );
 }
 
-/** Labelled field wrapper — keeps the grid rows uniform + wires the accessible name. */
-function Field({
-  label,
-  id,
-  hint,
-  children,
-}: {
-  label: string;
-  id: string;
-  /** One short line under the control, announced with it via `aria-describedby`. */
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-      {hint ? (
-        <p id={`${id}-hint`} className="text-small text-muted-foreground">
-          {hint}
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
 /**
- * Closed-domain select with an explicit "Unset" row — a restricted control CANNOT
+ * Closed-domain select with an explicit "Not set" row — a restricted control CANNOT
  * emit an out-of-domain token, so these two fields fail loud client-side by
  * construction; {@link NUMERIC_FIELDS} carry free text, so their domain stays
  * backend-gated behind a client refusal that can only say no.
@@ -601,7 +576,7 @@ function TokenSelect({
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={UNSET}>Unset</SelectItem>
+        <SelectItem value={UNSET}>Not set</SelectItem>
         {options.map((o) => (
           <SelectItem key={o} value={o}>
             {o}

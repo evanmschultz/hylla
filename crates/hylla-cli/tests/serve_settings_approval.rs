@@ -420,6 +420,116 @@ async fn a_request_outlives_the_session_that_asked_it() {
     later.finish();
 }
 
+/// The person approves while another process holds `work.db`'s write lock
+/// past the declared wait. settings.db applies the change; the board cannot
+/// take the answer. What the person reads is true at every step: the call
+/// says the change was applied and the card will catch up; while the lock
+/// holds, this host's board read refuses rather than show the card still
+/// asking; once the lock is gone the same running host finishes the card at
+/// its next board read, with no restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_the_board_could_not_take_yet_is_finished_without_a_restart() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let mut serve = Serve::spawn(fixture.path());
+    let request = waiting(&serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 6_500_000}),
+    ));
+    serve.finish();
+    let (_, waiting_column, asked_body) = on_board(&fixture, &request).await;
+
+    let short_wait = hylla_config::Layer::defaults(
+        "[storage.write]\nbusy_timeout_ms = 100\nmax_attempts = 2\nbase_backoff_ms = 10\nmax_backoff_ms = 10\n",
+    )
+    .expect("short wait");
+    let runner = settings_approval::runner_under(fixture.path(), Some(short_wait)).await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&fixture.path().join("work.db"));
+    let behind = runner
+        .answer_request(hylla_fe_api::CardAnswerRequest {
+            card_id: request.card.clone(),
+            question_id: request.question.clone(),
+            text: String::new(),
+            to: None,
+            attachments: Vec::new(),
+            decision: Some(CardDecision::Approve),
+        })
+        .await;
+    let Err(e @ CardAnswerError::BoardBehind { .. }) = behind else {
+        panic!("applied, with the card behind: {behind:?}");
+    };
+    assert_eq!(
+        e.to_string(),
+        "Approved, and the change was applied. The card has not caught up yet; it will catch up on its own."
+    );
+    assert_eq!(limit(&settings).await, Some(6_500_000), "it was applied");
+
+    // Still locked: this host's board read refuses rather than show the card
+    // asking for what is already decided.
+    let refused = runner.catch_up().await;
+    let Err(refused) = refused else {
+        panic!("the lock still holds, so the card cannot be finished yet");
+    };
+    let said = hylla_fe_api::card_answer::catch_up_refusal(&refused);
+    assert!(
+        said.starts_with("A decision was saved, but its card could not be updated yet"),
+        "{said}"
+    );
+
+    lock.release();
+    // Released, and not yet read through this host: the card still asks.
+    let (answers, column, body) = on_board(&fixture, &request).await;
+    assert!(answers.is_empty(), "the board has no answer yet");
+    assert_eq!((column, body), (waiting_column.clone(), asked_body));
+    runner
+        .catch_up()
+        .await
+        .expect("the next board read finishes the card");
+    let (answers, column, body) = on_board(&fixture, &request).await;
+    assert_eq!(answers, vec!["Approved. 1 change applied.".to_owned()]);
+    let done = hylla_work::settings_request::decided_column(&settings)
+        .await
+        .expect("declared");
+    assert_eq!(column, done, "moved out of {waiting_column}");
+    assert_eq!(body, "Approved: 1 change applied.");
+    assert_eq!(limit(&settings).await, Some(6_500_000), "applied once");
+    runner.catch_up().await.expect("nothing left owed");
+}
+
+/// Another process holds `work.db`'s write lock for a moment as `hylla serve`
+/// starts: the serve waits it out within the declared policy, then serves,
+/// rather than refusing at once.
+#[test]
+fn serve_waits_out_a_brief_work_db_lock_at_start() {
+    const HELD: std::time::Duration = std::time::Duration::from_millis(1500);
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    // A first start makes every file, so the second meets a real work.db.
+    Serve::spawn(fixture.path()).finish();
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&fixture.path().join("work.db"));
+    let started = std::time::Instant::now();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(HELD);
+        lock.release();
+    });
+    let mut serve = Serve::spawn(fixture.path());
+    let waited = started.elapsed();
+    release.join().expect("the lock was let go");
+    assert!(
+        waited >= HELD,
+        "serve answered after {waited:?}, before the lock was let go, so it never met it"
+    );
+    let asked = serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 4_194_304}),
+    );
+    waiting(&asked);
+    serve.finish();
+}
+
 /// The change a request carries, read from the board as the deciding side
 /// reads it.
 async fn asked_change(data_dir: &Path, question: &str) -> hylla_settings::SettingsChangeSet {

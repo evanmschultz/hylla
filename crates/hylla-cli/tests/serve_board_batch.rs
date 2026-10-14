@@ -171,6 +171,7 @@ async fn a_valid_batch_lands_every_item_in_order_with_one_audit_row_each() {
 
     let audit = hylla_audit::AuditDb::open(
         camino::Utf8PathBuf::from_path_buf(env.data_dir.join("audit.db")).expect("utf8"),
+        hylla_test_support::shipped_lock_policy(),
     )
     .await
     .expect("open audit.db");

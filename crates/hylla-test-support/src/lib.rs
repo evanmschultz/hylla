@@ -23,12 +23,14 @@ pub mod fixture_server;
 pub mod fixtures;
 pub mod floor;
 pub mod gate_probe;
+pub mod lock;
 pub mod pdf;
 pub mod pdfium;
 
 pub use contract::storage_contract_suite;
 pub use fixtures::embed_content_rows;
 pub use floor::vouching_the_stub;
+pub use lock::shipped_lock_policy;
 
 /// Build `scripted_enrichment_agent` and return its path.
 ///

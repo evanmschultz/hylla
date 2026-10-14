@@ -214,10 +214,13 @@ async function openSettings(
   label: string,
   link: PhoneLinkView = LINK_ON,
   pairing: Pairing = PAIRING_ON,
+  /** Native answers in place of the ones above, for one state a test draws. */
+  over: Record<string, unknown> = {},
 ): Promise<void> {
   await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES);
   await answerCommands(page, {
     ...nativeAnswers(link, pairing),
+    ...over,
     // The route's rows are whatever other specs stored a moment ago, so the
     // trust list is a fixed one — one row of each decision, so both row
     // shapes and their Remove buttons are drawn and judged.
@@ -414,6 +417,115 @@ test.describe("settings and pairing accessibility floor", () => {
       unindicated,
       `stops with no visible focus indicator:\n${JSON.stringify(unindicated, null, 2)}`,
     ).toEqual([]);
+  });
+
+  /**
+   * A save in flight leaves every control that waits on it focusable, so only
+   * its look says it cannot act: the address buttons dim as Save and the
+   * switch do, in both themes.
+   */
+  for (const scheme of ["light", "dark"] as const) {
+    test(`pairing: controls waiting on a save dim, the address buttons too, in ${scheme}`, async ({
+      page,
+    }, testInfo) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await openSettings(
+        page,
+        "pairing",
+        "Pairing",
+        LINK_OFF,
+        { state: "off" },
+        {
+          remote_link_settings_save: { __pending: true },
+        },
+      );
+      const form = page.getByTestId("phone-link-settings");
+      await pressOn(page, form.getByText("More settings", { exact: true }));
+      const chip = form.getByRole("button", {
+        name: "Use Home network address 192.168.1.20:4960",
+      });
+      const other = form.getByRole("button", {
+        name: "Use Tailscale address 100.101.102.103:4960",
+      });
+      const save = form.getByRole("button", { name: "Save", exact: true });
+      const opacity = (l: typeof chip) =>
+        l.evaluate((el) => {
+          for (const a of el.getAnimations()) a.finish();
+          return getComputedStyle(el).opacity;
+        });
+      expect(await opacity(chip)).toBe("1");
+      await chip.click();
+      for (const control of [chip, other, save]) {
+        await expect(control).toHaveAttribute("aria-disabled", "true");
+        expect(await opacity(control)).toBe("0.5");
+      }
+      await expect(chip).toBeFocused();
+      await form.screenshot({
+        path: testInfo.outputPath(`pairing-saving-${scheme}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+
+  /**
+   * A refused address keeps its red edge, and the keyboard landing on it
+   * still shows: the ring takes the focus colour.
+   */
+  test("pairing: a refused address shows its focus ring, unlike its resting look", async ({
+    page,
+  }, testInfo) => {
+    await openSettings(
+      page,
+      "pairing",
+      "Pairing",
+      LINK_OFF,
+      { state: "off" },
+      {
+        remote_link_settings_save: {
+          __reject: {
+            errors: [
+              'listen: "0.0.0.0:4960" means every network at once; use this machine\'s own address instead',
+            ],
+          },
+        },
+      },
+    );
+    const form = page.getByTestId("phone-link-settings");
+    await pressOn(page, form.getByText("More settings", { exact: true }));
+    const field = form.getByLabel("Address", { exact: true });
+    await field.fill("0.0.0.0:4960");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+    await form.getByRole("button", { name: "Save", exact: true }).focus();
+    const resting = await field.evaluate((el) => {
+      for (const a of el.getAnimations()) a.finish();
+      return getComputedStyle(el).boxShadow;
+    });
+    await page.keyboard.press("Shift+Tab");
+    // Shift+Tab may land on the list's text box first when it is open; walk
+    // back until the address field has focus.
+    for (
+      let i = 0;
+      i < 8 && !(await field.evaluate((el) => el === document.activeElement));
+      i++
+    ) {
+      await page.keyboard.press("Shift+Tab");
+    }
+    await expect(field).toBeFocused();
+    const focused = await field.evaluate((el) => {
+      for (const a of el.getAnimations()) a.finish();
+      return getComputedStyle(el).boxShadow;
+    });
+    expect(focused).not.toBe(resting);
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await form.screenshot({
+        path: testInfo.outputPath(
+          `pairing-refused-address-focused-${scheme}.png`,
+        ),
+        animations: "disabled",
+      });
+    }
   });
 
   /**

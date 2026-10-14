@@ -44,7 +44,7 @@ pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
-use hylla_config::{Cascade, ConfigError, DataDirs, resolve_storage_write_contention};
+use hylla_config::{Cascade, ConfigError, DataDirs};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, ModelError,
     Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate,
@@ -1128,6 +1128,15 @@ pub struct WorkEdge {
     pub to: NodeId,
 }
 
+/// What a recorded settings decision did, in the words a person reads.
+fn decided_words(approved: bool) -> &'static str {
+    if approved {
+        "Approved, and the change was applied."
+    } else {
+        "Denied, so nothing was changed."
+    }
+}
+
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
@@ -1195,6 +1204,20 @@ pub enum WorkError {
     NoDecidedColumn {
         /// The event whose column is read.
         event: &'static str,
+    },
+    /// `settings.db` holds the decision on a settings request, but its answer
+    /// could not be written to the board yet, so the card still shows the ask.
+    /// The decision stands and is never applied again; the answer is owed.
+    #[error("{} The card could not be updated yet: {source}", decided_words(*.approved))]
+    DecidedBoardBehind {
+        /// The request's question.
+        question: NodeId,
+        /// What `settings.db` recorded: `true` for approved.
+        approved: bool,
+        /// Whether the recorded decision is the one this call asked for.
+        yours: bool,
+        /// Why the board write failed.
+        source: Box<WorkError>,
     },
     /// A bell notice that could not say what it is or what it opens.
     #[error("bell notice refused: {reason}")]
@@ -2065,14 +2088,7 @@ pub async fn open_sqlite_at(
     path: &Utf8Path,
     cascade: &Cascade,
 ) -> Result<SqliteStorage, WorkError> {
-    let declared = resolve_storage_write_contention(cascade)?;
-    let policy = WriteContention::from_millis(
-        declared.busy_timeout_ms.value,
-        declared.max_attempts.value,
-        declared.base_backoff_ms.value,
-        declared.max_backoff_ms.value,
-    )
-    .map_err(StorageError::from)?;
+    let policy = WriteContention::from(hylla_settings::declared_lock_policy(cascade)?);
     let storage = SqliteStorage::open_local(path.as_std_path())
         .await
         .map_err(StorageError::from)?;

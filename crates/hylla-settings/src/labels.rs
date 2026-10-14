@@ -27,6 +27,8 @@ pub enum ValueWords {
     OnOff,
     /// A model slot's id, read as the slot's name: "Content embedding model".
     ModelSlot,
+    /// A time in milliseconds: "1 second", "250 milliseconds".
+    Millis,
 }
 
 /// One field of one setting as the Settings window names it.
@@ -151,6 +153,27 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
         ],
     },
 ];
+
+/// Settings no Settings window row shows, each with its name and its fields'
+/// names: a request names them in these words and gives no place for them.
+pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[(
+    crate::BOARD_SYNC_KEY,
+    "Board updates",
+    &[
+        FieldLabel {
+            id: "boardSyncCheckEvery",
+            field: "value.mark_poll_ms",
+            name: "How often an open board checks for changes",
+            value: ValueWords::Millis,
+        },
+        FieldLabel {
+            id: "boardSyncArchivedPage",
+            field: "value.archived_page_bytes",
+            name: "Size of each page of archived cards",
+            value: ValueWords::Bytes,
+        },
+    ],
+)];
 
 /// Stored tables whose rows the Settings window lists on one tab.
 const TABLE_TABS: &[(&str, SettingsTab)] = &[
@@ -361,8 +384,20 @@ pub fn days_words(days: u64) -> String {
     }
 }
 
+/// A time in milliseconds as a person reads it.
+#[must_use]
+pub fn millis_words(ms: u64) -> String {
+    match ms {
+        1000 => "1 second".to_owned(),
+        ms if ms.is_multiple_of(1000) => format!("{} seconds", ms / 1000),
+        1 => "1 millisecond".to_owned(),
+        ms => format!("{ms} milliseconds"),
+    }
+}
+
 fn value_words(form: ValueWords, raw: &str) -> String {
     match form {
+        ValueWords::Millis => raw.parse().map_or_else(|_| raw.to_owned(), millis_words),
         ValueWords::Plain => raw.to_owned(),
         ValueWords::Bytes => raw.parse().map_or_else(|_| raw.to_owned(), bytes_words),
         ValueWords::Days => raw.parse().map_or_else(|_| raw.to_owned(), days_words),
@@ -389,6 +424,9 @@ pub fn setting_words(setting: &str) -> (String, Option<SettingsTab>) {
         }
         if let Some((_, words, tab)) = KEY_FAMILIES.iter().find(|(k, _, _)| *k == key) {
             return ((*words).to_owned(), Some(*tab));
+        }
+        if let Some((_, name, _)) = UNSHOWN_SETTING_LABELS.iter().find(|(k, _, _)| *k == key) {
+            return ((*name).to_owned(), None);
         }
         return (plain(key), None);
     }
@@ -428,6 +466,20 @@ impl ShownChange {
                 name: field.name.to_owned(),
                 tab: Some(tab.id),
                 place: Some(place(tab)),
+                from: read(&self.from),
+                to: read(&self.to),
+            };
+        }
+        let unshown = (table == "settings")
+            .then(|| UNSHOWN_SETTING_LABELS.iter().find(|(k, _, _)| *k == key))
+            .flatten()
+            .and_then(|(_, _, fields)| fields.iter().find(|f| f.field == self.field));
+        if let Some(field) = unshown {
+            let read = |v: &Option<String>| v.as_deref().map(|v| value_words(field.value, v));
+            return ChangeWords {
+                name: field.name.to_owned(),
+                tab: None,
+                place: None,
                 from: read(&self.from),
                 to: read(&self.to),
             };
@@ -764,7 +816,10 @@ mod tests {
             setting_words("settings · board.attachment_limits").0,
             "Largest attachment"
         );
-        assert_eq!(setting_words("settings · board.sync").0, "Board sync");
+        assert_eq!(
+            setting_words("settings · board.sync"),
+            ("Board updates".to_owned(), None)
+        );
         assert_eq!(
             setting_words("settings · models.embed_content"),
             ("Content embedding model".to_owned(), Some(MODELS))
@@ -779,6 +834,43 @@ mod tests {
             "Agent routes: summarize"
         );
         assert_eq!(setting_words("probe keyless").0, "Probe keyless");
+    }
+
+    /// A setting no window row shows still reads in plain words, by the one
+    /// table, and claims no place in Settings.
+    #[test]
+    fn board_updates_read_in_plain_words_never_their_stored_names() {
+        let poll = change(
+            "settings · board.sync",
+            "value.mark_poll_ms",
+            Some("1000"),
+            Some("250"),
+        );
+        assert_eq!(
+            poll,
+            ChangeWords {
+                name: "How often an open board checks for changes".to_owned(),
+                tab: None,
+                place: None,
+                from: Some("1 second".to_owned()),
+                to: Some("250 milliseconds".to_owned()),
+            }
+        );
+        let page = change(
+            "settings · board.sync",
+            "value.archived_page_bytes",
+            None,
+            Some("262144"),
+        );
+        assert_eq!(
+            (page.name.as_str(), page.to.as_deref()),
+            ("Size of each page of archived cards", Some("256 KB"))
+        );
+        for words in [&poll, &page] {
+            for stored in ["mark", "poll", "ms", "archived page bytes", "_"] {
+                assert!(!words.name.contains(stored), "{words:?}");
+            }
+        }
     }
 
     #[test]

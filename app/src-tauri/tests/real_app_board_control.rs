@@ -739,3 +739,151 @@ async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
         "the sessions left keep their ids"
     );
 }
+
+/// The concept-link thresholds row driven the way the Settings panel's Tauri
+/// arm sends it (`client.ts`: `hylla_concept_analogy_policy_get`, and `_set`
+/// with `{ policy, expected }`), then the careless ways: scores outside 0 to
+/// 1, a score sent as text, a zero or past-`u32` budget, a blank, padded or
+/// tab-holding model id, an unknown field, no budget, no policy at all, no
+/// row named as read, and ten rows set at once from one read. Each answer
+/// comes back by step; a refusal is kept as its words and its fields.
+const THRESHOLDS: &str = r"
+const done = arguments[arguments.length - 1];
+const call = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
+const kept = (p) => p.then((ok) => ({ ok }), (e) => ({ err: e }));
+const set = (policy, expected) =>
+  kept(call('hylla_concept_analogy_policy_set', { policy, expected }));
+const row = (embed, judge, budget) => ({ thresholds: { 'realapp-model': { embed, judge } }, budget });
+const out = {};
+(async () => {
+  out.before = await call('hylla_concept_analogy_policy_get', {});
+  out.stored = await set(row(0.25, 0.75, 4), null);
+  out.read = await call('hylla_concept_analogy_policy_get', {});
+  out.bad = {};
+  for (const [what, policy] of [
+    ['embed_above_1', row(1.5, 0.75, 4)],
+    ['judge_below_0', row(0.25, -0.1, 4)],
+    ['score_as_text', row('0.5', 0.75, 4)],
+    ['zero_budget', row(0.25, 0.75, 0)],
+    ['budget_past_u32', row(0.25, 0.75, 4294967296)],
+    ['fraction_budget', row(0.25, 0.75, 1.5)],
+    ['blank_model', { thresholds: { '': { embed: 0.1, judge: 0.1 } }, budget: 4 }],
+    ['padded_model', { thresholds: { ' m': { embed: 0.1, judge: 0.1 } }, budget: 4 }],
+    ['tab_in_model', { thresholds: { 'm\tx': { embed: 0.1, judge: 0.1 } }, budget: 4 }],
+    ['unknown_field', { ...row(0.25, 0.75, 4), judge_agent_type: 'j' }],
+    ['no_budget', { thresholds: {} }],
+    ['null', null],
+  ]) out.bad[what] = await set(policy, out.read);
+  out.bad.no_read_named = await kept(
+    call('hylla_concept_analogy_policy_set', { policy: row(0.5, 0.5, 4) }));
+  out.bad.stale_read = await set(row(0.5, 0.5, 4), null);
+  out.afterBad = await call('hylla_concept_analogy_policy_get', {});
+  out.burst = await Promise.all(
+    [1, 2, 3, 5, 8, 13, 21, 34, 55, 89].map((b) => set(row(0.5, 0.5, b), out.read)));
+  out.afterBurst = await call('hylla_concept_analogy_policy_get', {});
+  done({ ok: true, out });
+})().catch((e) => done({ ok: false, error: typeof e === 'string' ? e : JSON.stringify(e), out }));
+";
+
+/// The thresholds row over the real IPC: absent until set, the row set is the
+/// row read back and the row the corpus linker reads from settings.db, every
+/// careless value refused with nothing written, ten writes from one read
+/// leaving exactly one landed and nine refused as changed elsewhere, and the
+/// kept row the same after the app is stopped and started again on the same
+/// data (DL-576).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_concept_thresholds_reach_the_settings_row_over_ipc() {
+    let bin = wdio_bin("real_app_concept_thresholds_reach_the_settings_row_over_ipc");
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let app = RealApp::launch(&bin, data.path()).await;
+    let answer = app.run_async_with(THRESHOLDS, json!([])).await;
+    drop(app.end().await);
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let out = &answer["out"];
+
+    let declared =
+        json!({"thresholds": {"realapp-model": {"embed": 0.25, "judge": 0.75}}, "budget": 4});
+    assert_eq!(
+        out["before"],
+        Value::Null,
+        "Hylla ships no thresholds: {out}"
+    );
+    assert_eq!(out["stored"]["ok"], declared, "{out}");
+    assert_eq!(out["read"], declared, "{out}");
+    // A refusal's words, whether it crossed as a string or as a body.
+    let words = |refused: &Value| {
+        refused["err"]["error"]
+            .as_str()
+            .or(refused["err"].as_str())
+            .map(str::to_owned)
+    };
+    for (what, refused) in out["bad"].as_object().expect("bad rows") {
+        assert!(words(refused).is_some(), "{what} is refused: {out}");
+    }
+    assert!(
+        words(&out["bad"]["embed_above_1"])
+            .is_some_and(|e| e.contains("embed") && e.contains("from 0 to 1")),
+        "the refusal names the field and the range: {out}"
+    );
+    assert!(
+        words(&out["bad"]["tab_in_model"]).is_some_and(|e| e.contains("control character")),
+        "{out}"
+    );
+    assert_eq!(
+        out["bad"]["stale_read"]["err"]["changed_elsewhere"],
+        json!(true),
+        "a write on an older read says so by field: {out}"
+    );
+    assert_eq!(out["afterBad"], declared, "nothing refused was written");
+    let burst = out["burst"].as_array().expect("burst");
+    let landed: Vec<&Value> = burst.iter().filter_map(|r| r.get("ok")).collect();
+    assert_eq!(
+        landed.len(),
+        1,
+        "exactly one write from one read lands: {out}"
+    );
+    for refused in burst.iter().filter(|r| r.get("ok").is_none()) {
+        assert_eq!(
+            refused["err"]["changed_elsewhere"],
+            json!(true),
+            "every other is refused, visibly: {out}"
+        );
+    }
+    assert_eq!(
+        landed[0], &out["afterBurst"],
+        "the row kept is the one that landed: {out}"
+    );
+
+    // The row the linker reads, through a separate handle on the same file.
+    let settings_db =
+        Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("utf8 path");
+    let linker_row = hylla_settings::SettingsDb::open(&settings_db)
+        .await
+        .expect("settings.db")
+        .concept_analogy_policy()
+        .await
+        .expect("a readable row")
+        .expect("declared");
+    assert_eq!(
+        serde_json::to_value(&linker_row).expect("serializes"),
+        out["afterBurst"],
+        "{out}"
+    );
+
+    // DL-576: stopped and started again on the same data.
+    let app = RealApp::launch(&bin, data.path()).await;
+    let again = app
+        .run_async_with(
+            r"
+const done = arguments[arguments.length - 1];
+window.__TAURI_INTERNALS__.invoke('hylla_concept_analogy_policy_get', {})
+  .then((row) => done({ ok: true, row }), (e) => done({ ok: false, error: String(e) }));
+",
+            json!([]),
+        )
+        .await;
+    drop(app.end().await);
+    assert_eq!(again["ok"], json!(true), "{again}");
+    assert_eq!(again["row"], out["afterBurst"], "kept across the relaunch");
+}

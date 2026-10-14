@@ -67,7 +67,7 @@ resolved to exactly one sense refuses and returns the candidates rather than gue
 | CLI and MCP ingest of code, Markdown and PDF, with content embeddings | The default `full` mode refuses until harness summary generation lands; select `--mode embeddings` explicitly. |
 | MCP keyword and vector search | Vector search needs an explicit neighbour count `k`, reads the current HEAD only, and refuses keyword filters, version ranges and cursors. |
 | Bottom-up summary submission (context → ready units → submit) | Hylla checks child completeness; it does not yet generate summaries for you. |
-| Concept sense submission and concept-group projection | The analogy-linking tool is a legacy direct-HTTP path with the limits described under *Concepts*. |
+| Concept sense submission and concept-group projection | The analogy-linking tool runs on the direct API route, with the limits described under *Concepts*. |
 | Graph navigation, degree ranking, shortest path, graph stats, skills | Bounds are node counts; see *Search, navigation and skills*. |
 | Trust-gated editing (GDD) tools | **They edit your live files today.** The copy-based workflow is designed, not built — read *Editing (GDD) today* before using them. |
 | Desktop app: terminal, graph, settings, trust, ingest | Some stored settings do not yet have a runtime consumer or an MCP equivalent. |
@@ -231,11 +231,10 @@ settings and the operator-only MCP tools `hylla_settings_model_set` / `_get` / `
 model key above except `max_batch_items`. A saved model row does not by itself mean some part of
 Hylla uses that algorithm.
 
-**`reasoning_effort` and `response_format` are chat-only keys, and no chat request reads them out
-of a row yet.** They ride the body of the one chat request Hylla makes — the pairwise judge
-inside `hylla_link_corpus` — and that tool takes its own `models_toml` argument from whoever calls
-it. A value saved in a row, in the desktop app or through `hylla_settings_model_set` is stored and
-goes no further today. Every other key above is read from the rows. Where a declared tier should
+**`reasoning_effort` and `response_format` are chat-only keys.** They ride the body of the one chat
+request Hylla makes — the pairwise judge inside `hylla_link_corpus` — which reads the judge's
+`models.<algo>` row and its `providers.<id>` row on every call. A value saved in the desktop app or
+through `hylla_settings_model_set` reaches the next judge request. Where a declared tier should
 reach a spawned CLI agent is still open (`docs/DEFERRED.md` AF59).
 
 **`request_extra` is validated but not yet sent by `hylla_link_corpus`.** A declared value is parsed
@@ -516,14 +515,25 @@ stored template is not yet used by any generation path.
 
 **Concepts.** `hylla_submit_concepts` selects a sense per concept: automatic (only when exactly one
 sense matches), an exact `sense_id`, or a new sense with a UUIDv4 `mint_key` you generate — reuse the
-same key when you retry. `hylla_link_corpus` is the analogy-linking tool: you supply the concept
-cards, the embedding and judge models, the names of the `[providers.<name>]` tables serving them,
-per-model thresholds and a candidate budget. Each provider table declares its `base_url`,
+same key when you retry. `hylla_link_corpus` is the analogy-linking tool on the direct API route:
+you supply the concept cards and the ids of the `models.<algo>` and `providers.<id>` settings rows
+to use. The models, providers, per-model thresholds and candidate budget themselves come from your
+settings, never from the call: the thresholds and budget are the `concepts.analogy_policy` row
+(Settings > Models > Concept link thresholds, or the command line). On the command line, every
+write names the row it read, so it never overwrites a change made elsewhere:
+
+```
+hylla settings get concepts.analogy_policy     # prints the row, or null when none is set
+hylla settings set concepts.analogy_policy '<row>' --expected '<what get printed>'
+hylla settings reset concepts.analogy_policy --expected '<what get printed>'
+```
+
+If the row changed since you read it, nothing is written; read it again. A row the call needs and
+you never set is refused by name. Each provider row declares its `base_url`,
 `auth_mode`, optional `key_env_var`, and a required `timeout_ms` and `connect_timeout_ms` — a missing
-timeout is refused, and a provider that exceeds it fails the call with an `llm-timeout` error. It is
-a legacy direct-HTTP path, not the planned harness-driven pipeline. Each card names its sense: an
-exact `sense_id`, or a slug that only one live sense carries. A slug that names several senses, or
-none, is refused.
+timeout is refused, and a provider that exceeds it fails the call with an `llm-timeout` error. Each
+card names its sense: an exact `sense_id`, or a slug that only one live sense carries. A slug that
+names several senses, or none, is refused.
 
 **Retractions.** `hylla ingest retractions --artifact-id ID [--branch NAME] [--rw-csv FILE]` reads
 a Retraction Watch CSV you supply (none is bundled). `--query-doi DOI` (repeatable) with `--live`

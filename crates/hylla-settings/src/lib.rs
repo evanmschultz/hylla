@@ -42,6 +42,7 @@ mod board_sessions;
 mod board_sync;
 mod change_set;
 mod composite;
+mod concept_analogy;
 mod db;
 mod enrich_claim;
 mod enrich_kinds;
@@ -133,6 +134,7 @@ pub use harness::{
     ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, PROFILE_SEED_SET,
     SEED_HARNESS_PROFILES, shipped_harness_profiles,
 };
+pub use hylla_sqlite::LockPolicy;
 pub use labels::{
     ATTACHMENT_LIMIT_NAME, ChangeWords, FieldLabel, SETTING_LABELS, SettingLabel, SettingsTab,
     ValueWords, app_json as setting_labels_app_json, bytes_words, days_words, setting_words,
@@ -178,7 +180,7 @@ pub use prompt_seed::{
 };
 pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
 pub use repair::{BrokenRow, import_toml_command, sh_quote};
-pub use retry::OpenLockBudget;
+pub use retry::{OpenLockBudget, declared_lock_policy};
 pub use routes::{AgentRouteRow, HYLLA_PLACEHOLDER, shipped_agent_routes};
 pub use seed::{ShippedDifference, ShippedSeedReport, kept_edit_warning, shipped_row_id};
 pub use session::SessionBind;

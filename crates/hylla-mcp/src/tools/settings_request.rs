@@ -532,7 +532,7 @@ mod tests {
             .find(|l| l.starts_with("| `hylla_settings_board_search_set` |"))
             .expect("a docs row")
             .to_owned();
-        assert!(row.contains("made at the person's approval"), "{row}");
+        assert!(row.contains("made when the person approves"), "{row}");
     }
 
     #[test]
