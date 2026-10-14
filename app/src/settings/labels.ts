@@ -1,22 +1,19 @@
 /**
- * The Settings window's own words for the settings an agent may ask to
- * change, taken from the rows that show them, so a settings request on the
- * board meets the person with one name for one setting.
+ * The Settings window's names for the settings an agent may ask to change.
+ * They are written once, in `hylla-settings` (`labels.rs`), which also names
+ * them on every settings request, its pushed question and its answer; this
+ * file reads that table as the crate writes it, so no name has a second copy.
  */
 
-import { ATTACHMENT_LIMIT_TITLE } from "./sections/AttachmentLimitSetting";
-import { BOARD_SEARCH_TITLES } from "./sections/BoardSearchSetting";
-import {
-  BOARD_SESSIONS_TITLE,
-  daysLabel,
-} from "./sections/BoardSessionsSetting";
+import table from "./settingLabels.json";
 
-export { daysLabel };
+type FieldId = keyof typeof table.fields;
 
-export const SETTING_LABELS = {
-  attachmentLimit: ATTACHMENT_LIMIT_TITLE,
-  boardSessions: BOARD_SESSIONS_TITLE,
-  boardSearchOn: BOARD_SEARCH_TITLES.on,
-  boardSearchModel: BOARD_SEARCH_TITLES.model,
-  boardSearchCloseness: BOARD_SEARCH_TITLES.closeness,
-} as const;
+/** Each row's name, by the app's handle for it. */
+export const SETTING_LABELS: { readonly [K in FieldId]: string } =
+  Object.fromEntries(
+    Object.entries(table.fields).map(([id, f]) => [id, f.name]),
+  ) as { readonly [K in FieldId]: string };
+
+/** The Settings tabs a named setting lives on, by tab id. */
+export const SETTING_TABS: Readonly<Record<string, string>> = table.tabs;

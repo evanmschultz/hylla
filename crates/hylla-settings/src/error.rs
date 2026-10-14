@@ -195,7 +195,7 @@ pub enum SettingsError {
     /// was made, so the person's yes was to something else. Nothing of the
     /// request was applied.
     #[error(
-        "{setting} changed after this request was made, so nothing was applied. Ask again so the person sees what it is now"
+        "{setting} changed after this request was made, so nothing was applied. Ask again, so the person sees what it is now."
     )]
     ChangeStale {
         /// The setting, as the request shows it.

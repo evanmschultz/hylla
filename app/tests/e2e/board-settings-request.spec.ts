@@ -57,6 +57,8 @@ async function openRequest(page: Page, asked: Asked) {
   await page.goto(KANBAN_URL);
   const opener = page.locator(`[data-board-card-id="${asked.cardNode}"]`);
   await expect(opener).toBeAttached({ timeout: 30_000 });
+  // The card's title names the setting as the Settings window does.
+  await expect(opener).toContainText("Change setting: Sessions listed for");
   await opener.scrollIntoViewIfNeeded();
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");
@@ -215,6 +217,20 @@ test.describe("a settings request on the board (live devserver)", () => {
     );
     await expect(detail).toContainText("Keep the list short.");
     expect(await shownDays(page), "a denial applied nothing").toBe(before);
+    // Decided, it says what was asked, no longer what would happen.
+    await expect(request).toContainText("Asked to change 1 setting.");
+    await expect(request).not.toContainText("would change");
+    // Every delivery line names someone at this width, never "Not delivered
+    // to" and nothing after it.
+    const firsts = detail.locator("[data-delivery-first]");
+    await expect(firsts.first()).toBeVisible();
+    for (const first of await firsts.all()) {
+      await expect(first).not.toHaveText("");
+      const box = await first.boundingBox();
+      expect(box?.width ?? 0, "a delivery line shows its name").toBeGreaterThan(
+        8,
+      );
+    }
     await page.screenshot({
       path: testInfo.outputPath(`settings-request-denied-${project}.png`),
     });

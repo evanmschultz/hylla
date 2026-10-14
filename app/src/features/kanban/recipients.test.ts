@@ -14,6 +14,7 @@ import {
   respondAllDiffers,
   respondAllTo,
   respondTo,
+  unreceived,
 } from "./recipients";
 
 const ME = "developer";
@@ -181,5 +182,13 @@ describe("how far an item has got (DL-439 item 7)", () => {
       delivered: "Delivered to",
       received: "Received by",
     });
+  });
+
+  it("never says an item went to a blank name", () => {
+    expect(deliveryGroups({ to: ["", "  "], receipts: [] })).toEqual([]);
+    expect(deliveryGroups({ to: ["", "lead"], receipts: [] })).toEqual([
+      { state: "pending", names: ["lead"] },
+    ]);
+    expect(unreceived({ to: [""], receipts: [] })).toBe(false);
   });
 });

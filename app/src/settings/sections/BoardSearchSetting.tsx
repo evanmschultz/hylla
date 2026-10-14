@@ -28,16 +28,12 @@ import {
 } from "@/lib/hylla/boardSearchWords";
 import { useEffect, useId, useMemo, useState } from "react";
 import { SettingRow } from "../components/SettingRow";
+import { SETTING_LABELS } from "../labels";
 
-/** The rows' names; a settings request on the board names them the same. */
-export const BOARD_SEARCH_TITLES = {
-  on: "Search by meaning",
-  model: "Meaning model",
-  closeness: "Closeness needed",
-} as const;
-const ON = BOARD_SEARCH_TITLES.on;
-const MODEL = BOARD_SEARCH_TITLES.model;
-const CLOSENESS = BOARD_SEARCH_TITLES.closeness;
+/** The rows' names, as a settings request on the board names them too. */
+const ON = SETTING_LABELS.boardSearchOn;
+const MODEL = SETTING_LABELS.boardSearchModel;
+const CLOSENESS = SETTING_LABELS.boardSearchCloseness;
 
 /** Which box a refusal is about, so only that one is marked wrong. */
 type Fault = "closeness" | "model" | null;

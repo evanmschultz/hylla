@@ -121,6 +121,7 @@ describe("a settings request on a card", () => {
         field: "argv",
         from: "a",
         to: "b",
+        words: { name: `Agent routes: r${i} · argv`, from: "a", to: "b" },
       })),
     };
     panel(desk().client, boardCard(many));
@@ -225,7 +226,7 @@ describe("a settings request on a card", () => {
 
   it("says a setting changed since it was asked, keeps the words, and applies nothing", async () => {
     const d = desk(() => {
-      throw "409 /card_answer: settings · board.sessions changed after this was asked, so nothing was applied. Deny it, and the agent can ask again";
+      throw "409 /card_answer: Sessions listed for changed after this was asked, so nothing was applied. Deny it, and the agent can ask again.";
     });
     panel(d.client);
     const form = screen.getByTestId("kanban-answer-form");
@@ -260,6 +261,36 @@ describe("a settings request on a card", () => {
     expect(
       screen.queryByText(/Nothing changes until you approve\./),
     ).toBeNull();
-    expect(screen.getByText(/2 settings would change\./)).toBeTruthy();
+    // Decided, it no longer says what would happen.
+    expect(screen.queryByText(/would change/)).toBeNull();
+    expect(screen.getByText("Asked to change 2 settings.")).toBeTruthy();
+  });
+
+  it("names each setting by the desktop's words, the place left out where it has none", () => {
+    const one: KanbanSettingsRequest = {
+      ...REQUEST,
+      changes: [
+        {
+          setting: "settings · enrichment.claim_policy",
+          field: "value.lease_ms",
+          from: "1",
+          to: "2",
+          words: {
+            name: "Enrichment claim policy · lease ms",
+            place: null,
+            from: "1",
+            to: "2",
+          },
+        },
+      ],
+    };
+    panel(desk().client, boardCard(one));
+    const line = within(
+      screen.getByRole("list", { name: "Every change" }),
+    ).getByRole("listitem");
+    expect(line.textContent).toBe(
+      "Enrichment claim policy · lease msfrom 1 →  to 2",
+    );
+    expect(line.querySelector("[data-setting-where]")).toBeNull();
   });
 });

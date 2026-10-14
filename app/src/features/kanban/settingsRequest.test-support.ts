@@ -21,12 +21,25 @@ export const SETTINGS_REQUEST: KanbanSettingsRequest = {
       field: "value.max_bytes",
       from: "1048576",
       to: "26214400",
+      // As `hylla_settings::ShownChange::words` names it.
+      words: {
+        name: "Largest attachment",
+        place: "Settings › Board",
+        from: "1 MB",
+        to: "25 MB",
+      },
     },
     {
       setting: "settings · board.sessions",
       field: "value.shown_days",
       from: null,
       to: "9",
+      words: {
+        name: "Sessions listed for",
+        place: "Settings › Board",
+        from: null,
+        to: "9 days",
+      },
     },
   ],
 };
@@ -37,7 +50,7 @@ export function settingsCard(
 ): KanbanFreeCard {
   return {
     id: SETTINGS_CARD,
-    title: "Settings change: 2 settings",
+    title: "Change 2 settings: Largest attachment, Sessions listed for",
     column: "waiting_on_human",
     branch: null,
     body: "orchestrator asks to change settings. It waits for your Approve or Deny below.",
@@ -51,7 +64,7 @@ export function settingsCard(
       {
         id: SETTINGS_QUESTION,
         author: "orchestrator",
-        title: "Approve this settings change?",
+        title: "Approve changing Largest attachment, Sessions listed for?",
         body: "2 settings would change. Nothing changes until you approve.",
         caused_by: null,
         answers: [],

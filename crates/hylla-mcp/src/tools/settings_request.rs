@@ -128,12 +128,13 @@ fn question_body(
         }
     ));
     for (i, line) in shown.iter().enumerate() {
+        let words = line.words();
         let next = format!(
-            "\n- {} · {}: {} → {}",
-            line.setting,
-            line.field,
-            shortened(line.from.as_deref(), "not set"),
-            shortened(line.to.as_deref(), "removed")
+            "\n- {}{}: {} → {}",
+            words.name,
+            words.place.map(|p| format!(" ({p})")).unwrap_or_default(),
+            shortened(words.from.as_deref(), "not set"),
+            shortened(words.to.as_deref(), "removed")
         );
         let rest = shown.len() - i;
         let tail = format!("\n\n…and {rest} more. Open the request to see every one.");
@@ -144,6 +145,62 @@ fn question_body(
         body.push_str(&next);
     }
     body
+}
+
+/// The settings `shown` changes, each once, by the name the Settings window
+/// gives it, the first two named and the rest counted: "Largest attachment",
+/// "A, B", "A, B and 2 more".
+fn named_settings(shown: &[hylla_settings::ShownChange]) -> (usize, String) {
+    let mut names: Vec<String> = Vec::new();
+    for line in shown {
+        let name = hylla_settings::setting_words(&line.setting).0;
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let said = match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a}, {b}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+    };
+    (names.len(), said)
+}
+
+/// The request card's title.
+fn request_title(shown: &[hylla_settings::ShownChange]) -> String {
+    match named_settings(shown) {
+        (0, _) => "Change settings".to_owned(),
+        (1, one) => format!("Change setting: {one}"),
+        (n, named) => format!("Change {n} settings: {named}"),
+    }
+}
+
+/// The question's title, which is also the line a push to the phone shows.
+fn question_title(shown: &[hylla_settings::ShownChange]) -> String {
+    match named_settings(shown) {
+        (0, _) => "Approve this settings change?".to_owned(),
+        (_, named) => format!("Approve changing {named}?"),
+    }
+}
+
+/// `text` as one plain line within `max` characters; a cut says so with "…".
+fn one_line(text: &str, max: usize) -> String {
+    let line: String = text
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    let line = line.trim();
+    if line.chars().count() > max {
+        let mut cut: String = line.chars().take(max.saturating_sub(1)).collect();
+        cut.push('…');
+        cut
+    } else {
+        line.to_owned()
+    }
 }
 
 impl HyllaServer {
@@ -281,35 +338,13 @@ impl HyllaServer {
             .declared()
             .map_err(|e| failed("could not read the board's columns", &e))?;
         let key = uuid::Uuid::new_v4().to_string();
-        // Counted as the card counts them, not named: the card names each
-        // setting in the Settings window's own words, which a stored title
-        // could not follow.
-        let title = match shown.len() {
-            1 => "Settings change: 1 setting".to_owned(),
-            n => format!("Settings change: {n} settings"),
-        };
-        // One plain line within the declared limit; a cut says so with "…".
-        let title: String = title
-            .chars()
-            .filter(|c| {
-                !c.is_control()
-                    && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-            })
-            .collect();
         let max = limits.title_max_chars();
-        let title = if title.chars().count() > max {
-            let mut cut: String = title.chars().take(max.saturating_sub(1)).collect();
-            cut.push('…');
-            cut
-        } else {
-            title
-        };
         let card = work
             .create_card_referencing(
                 NewCard {
                     key: key.clone(),
                     author: asker.clone(),
-                    title: title.trim().to_owned(),
+                    title: one_line(&request_title(&shown), max),
                     column,
                     body: format!(
                         "{} asks to change settings. It waits for your Approve or Deny below.",
@@ -331,7 +366,7 @@ impl HyllaServer {
                 NewQuestion {
                     key: key.clone(),
                     author: asker,
-                    title: "Approve this settings change?".to_owned(),
+                    title: one_line(&question_title(&shown), max),
                     body: question_body(reason.as_deref(), &shown, limits.body_max_chars()),
                     refs: Vec::new(),
                     to: Vec::new(),
@@ -364,6 +399,9 @@ impl HyllaServer {
                 "card_node_id": card.id.to_string(),
                 "question_id": asked.id.to_string(),
                 "changes": shown,
+                // As the person reads them, so the agent can talk about them
+                // in the same words.
+                "changes_in_words": shown.iter().map(hylla_settings::ShownChange::words).collect::<Vec<_>>(),
                 "once_approved": answered
                     .into_iter()
                     .map(|r| r.structured_content.unwrap_or(serde_json::Value::Null))
@@ -459,6 +497,26 @@ mod tests {
         }
     }
 
+    /// Board search asks first, so its own words and the generated docs say
+    /// the index is made at the person's yes, never before it.
+    #[test]
+    fn board_search_says_its_index_is_made_at_approval() {
+        let tool = HyllaServer::combined_tool_router()
+            .list_all()
+            .into_iter()
+            .find(|t| t.name == "hylla_settings_board_search_set")
+            .expect("routed");
+        let said = tool.description.as_deref().unwrap_or_default();
+        assert!(said.contains("made when the person approves"), "{said}");
+        assert!(!said.contains("before anything is written"), "{said}");
+        let row = crate::view::generate_docs()
+            .lines()
+            .find(|l| l.starts_with("| `hylla_settings_board_search_set` |"))
+            .expect("a docs row")
+            .to_owned();
+        assert!(row.contains("made at the person's approval"), "{row}");
+    }
+
     #[test]
     fn the_question_counts_what_does_not_fit_and_never_drops_it_silently() {
         let line = |i: usize| hylla_settings::ShownChange {
@@ -478,7 +536,81 @@ mod tests {
         );
         let small = question_body(None, &shown[..1], 10_000);
         assert!(small.starts_with("1 setting would change."), "{small}");
-        assert!(small.contains("agent routes · r0 · argv: "), "{small}");
+        assert!(small.contains("Agent routes: r0 · argv: "), "{small}");
         assert!(small.ends_with("→ removed"), "{small}");
+    }
+
+    /// The question pushed to the phone and the card's title name each
+    /// setting as the Settings window does, never by its stored key.
+    #[test]
+    fn the_question_and_the_title_name_settings_in_the_persons_words() {
+        let line = |setting: &str, field: &str, from: Option<&str>, to: &str| {
+            hylla_settings::ShownChange {
+                setting: setting.to_owned(),
+                field: field.to_owned(),
+                from: from.map(str::to_owned),
+                to: Some(to.to_owned()),
+            }
+        };
+        let shown = vec![
+            line(
+                "settings · board.attachment_limits",
+                "value.max_bytes",
+                Some("20971520"),
+                "7340032",
+            ),
+            line(
+                "settings · board.search",
+                "value.embeddings",
+                Some("false"),
+                "true",
+            ),
+            line(
+                "settings · board.search",
+                "value.embedding_model",
+                None,
+                "embed_content",
+            ),
+            line("settings · board.sessions", "value.shown_days", None, "9"),
+        ];
+        let body = question_body(None, &shown, 10_000);
+        assert!(
+            body.contains("\n- Largest attachment (Settings › Board): 20 MB → 7 MB"),
+            "{body}"
+        );
+        assert!(
+            body.contains("\n- Search by meaning (Settings › Board): Off → On"),
+            "{body}"
+        );
+        assert!(
+            body.contains("\n- Sessions listed for (Settings › Board): not set → 9 days"),
+            "{body}"
+        );
+        for raw in ["board.", "value.", "max_bytes", "shown_days"] {
+            assert!(!body.contains(raw), "{raw} in {body}");
+        }
+        assert_eq!(
+            request_title(&shown),
+            "Change 3 settings: Largest attachment, Search by meaning and 1 more"
+        );
+        assert_eq!(
+            request_title(&shown[..1]),
+            "Change setting: Largest attachment"
+        );
+        assert_eq!(
+            request_title(&shown[1..3]),
+            "Change setting: Search by meaning"
+        );
+        // The question's title is the line a push to the phone shows.
+        assert_eq!(
+            question_title(&shown[..1]),
+            "Approve changing Largest attachment?"
+        );
+        assert_eq!(
+            question_title(&shown),
+            "Approve changing Largest attachment, Search by meaning and 1 more?"
+        );
+        assert_eq!(one_line("Approve changing a long name?", 10), "Approve c…");
+        assert_eq!(one_line(" a\nb ", 10), "ab");
     }
 }

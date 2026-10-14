@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ALL_SETTINGS_TABS } from "@/modules/settings/settingsSheet";
 import { describe, expect, it } from "vitest";
+import { SETTING_LABELS } from "./labels";
 import { SETTINGS_INDEX, searchSettings } from "./settingsIndex";
 
 const SRC = fileURLToPath(new URL("../", import.meta.url));
@@ -114,11 +115,18 @@ describe("the settings search index", () => {
       .join("\n");
     // A title the page marks: a row's own, a marked group's, or a row
     // built from a list of titles.
+    // Or a row named from the desktop's table of setting names.
+    const labelled = (t: string) =>
+      Object.entries(SETTING_LABELS).some(
+        ([id, name]) =>
+          name === t && all.includes(`TITLE = SETTING_LABELS.${id};`),
+      );
     const marked = (t: string) =>
       all.includes(`title="${t}"`) ||
       all.includes(`searchTitle="${t}"`) ||
       all.includes(`title: "${t}"`) ||
-      all.includes(`TITLE = "${t}"`);
+      all.includes(`TITLE = "${t}"`) ||
+      labelled(t);
     const gone = SETTINGS_INDEX.filter((e) => !marked(e.title)).map(
       (e) => e.title,
     );

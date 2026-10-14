@@ -695,7 +695,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_search_set",
-        summary: "Orch-only: turns board embeddings on or off (off by default). On names a declared models.<id> embedding row; the model is resolved and the board's vector index made before the setting is written, so an unusable model writes nothing.",
+        summary: "Orch-only: turns board embeddings on or off (off by default). On names a declared models.<id> embedding row; the model is checked when asked, and the board's vector index is made at the person's approval, before the setting is applied, so an unusable model applies nothing.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

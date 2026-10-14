@@ -1,0 +1,374 @@
+//! A settings change an agent asked for survives the REAL desktop app quitting
+//! and starting again, and the person's Approve in the restarted app applies it
+//! exactly once (DL-631 item 2).
+//!
+//! The orchestrator asks through `hylla serve` on the app's own data dir, as
+//! an agent does. The app quits through its own exit (the process plugin's
+//! `exit`, the path Cmd-Q takes), never a signal; it starts again in the
+//! background; the person opens the card, presses Approve or deny, then
+//! Approve. The setting changes once, `settings.db` records one decision, the
+//! board holds one answer, and a second Approve over the real IPC is refused.
+//!
+//! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
+//! it SKIPPED; asked for, a missing `HYLLA_REALAPP_BIN` fails it as NOT RUN.
+
+mod real_app;
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use real_app::{wdio_bin, RealApp, Reaped, SHOT_DIR_ENV};
+use serde_json::{json, Value};
+
+const TEST: &str = "real_app_settings_request_approved_after_a_relaunch_applies_once";
+
+/// The setting the request changes: "Sessions listed for", a whole number of
+/// days with nothing outside `settings.db` to make ready.
+const KEY: &str = "board.sessions";
+
+/// The `settings` row `key` holds now, read beside the app.
+fn setting(data: &Path, key: &str) -> Option<Value> {
+    let conn = rusqlite::Connection::open_with_flags(
+        data.join("settings.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open settings.db read-only");
+    conn.busy_timeout(Duration::from_secs(10))
+        .expect("busy timeout");
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+        row.get::<_, String>(0)
+    })
+    .ok()
+    .map(|v| serde_json::from_str(&v).expect("a settings value is JSON"))
+}
+
+/// Every decision `settings.db` recorded on `request`: (decision, changed).
+fn decisions(data: &Path, request: &str) -> Vec<(String, i64)> {
+    let conn = rusqlite::Connection::open_with_flags(
+        data.join("settings.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open settings.db read-only");
+    let mut select = conn
+        .prepare("SELECT decision, changed FROM settings_decisions WHERE request = ?1")
+        .expect("settings_decisions");
+    select
+        .query_map([request], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("decisions")
+        .map(|r| r.expect("a decision row"))
+        .collect()
+}
+
+/// What a settings call answered while it waits for the person.
+struct Asked {
+    card: String,
+    question: String,
+}
+
+/// Asks, as an orchestrator does through `hylla serve` on the app's data dir,
+/// for "Sessions listed for" to be `days`. The CLI is the app binary linked
+/// as `hylla`, as "Install hylla command" links it.
+fn ask(bin: &str, data: &Path, days: u64) -> Asked {
+    let dir = tempfile::tempdir().expect("cli dir");
+    let cli: PathBuf = dir.path().join("hylla");
+    std::os::unix::fs::symlink(bin, &cli).expect("link the app binary as hylla");
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let mut serve = Command::new(&cli)
+        .arg("serve")
+        .current_dir(&cwd)
+        .env("HYLLA_DATA_DIR", data)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start hylla serve");
+    let mut stdin = serve.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(serve.stdout.take().expect("stdout"));
+    let mut exchange = |id: i64, method: &str, params: Value| -> Value {
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        )
+        .expect("write a request");
+        stdin.flush().expect("flush");
+        loop {
+            let mut line = String::new();
+            let read = stdout.read_line(&mut line).expect("read the serve");
+            assert!(read > 0, "the serve closed before answering {method}");
+            if let Ok(msg) = serde_json::from_str::<Value>(&line) {
+                if msg.get("id") == Some(&json!(id)) {
+                    return msg;
+                }
+            }
+        }
+    };
+    exchange(
+        1,
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": {},
+               "clientInfo": {"name": "orchestrator", "version": "0.1.0"}}),
+    );
+    let answer = exchange(
+        2,
+        "tools/call",
+        json!({"name": "hylla_settings_board_sessions_set", "arguments": {"shown_days": days}}),
+    );
+    drop(stdin);
+    let status = serve.wait().expect("the serve ends");
+    assert!(status.success(), "hylla serve exited {status:?}");
+    let text = answer
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("no text in {answer}"));
+    let body: Value = serde_json::from_str(text).expect("the answer is JSON");
+    assert_eq!(body["status"], json!("waiting_for_approval"), "{body}");
+    assert_eq!(body["applied"], json!(false), "{body}");
+    Asked {
+        card: body["card_node_id"].as_str().expect("card").to_owned(),
+        question: body["question_id"].as_str().expect("question").to_owned(),
+    }
+}
+
+/// A page script with `card` bound to the card's id and `sel` to its board
+/// button, `done` the WebDriver callback.
+fn page(card: &str, body: &str) -> String {
+    let card = serde_json::to_string(card).expect("json");
+    format!(
+        "const done = arguments[arguments.length - 1];
+const card = {card};
+const sel = `[data-board-card-id=\"${{card}}\"]`;
+const byText = (root, text) => [...root.querySelectorAll('button')]
+  .find((b) => b.textContent.trim() === text);
+try {{ {body} }} catch (e) {{ done({{ ok: false, error: String(e) }}); }}"
+    )
+}
+
+/// Shows the board pane and waits for `card` on it.
+async fn card_on_board(app: &RealApp, card: &str) {
+    app.until_ok(
+        "the request card on the real board",
+        Duration::from_secs(60),
+        &page(
+            card,
+            "if (!document.querySelector(sel)) {
+               const board = document.querySelector('[data-panel-id=\"board\"]');
+               if (!board) {
+                 document.querySelector('aside[data-folded=\"true\"] > button')?.click();
+               } else if (board.getAttribute('aria-pressed') === 'false') {
+                 board.click();
+               }
+               done({ ok: false });
+             } else { done({ ok: true }); }",
+        ),
+    )
+    .await;
+}
+
+/// Quits the app through its own exit, as Cmd-Q does, and waits for it to
+/// end. Nothing is signalled.
+async fn quit(app: RealApp) -> Reaped {
+    let asked = app
+        .run_async(
+            "const done = arguments[arguments.length - 1];
+             setTimeout(() => window.__TAURI_INTERNALS__.invoke('plugin:process|exit', { code: 0 }), 300);
+             done({ ok: true });",
+        )
+        .await;
+    assert_eq!(asked["ok"], json!(true), "{asked}");
+    let mut reaped = app.end().await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while reaped.alive() {
+        assert!(
+            Instant::now() < deadline,
+            "the app did not quit through its own exit within 60s"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    reaped
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
+    let bin = wdio_bin(TEST);
+    let data = tempfile::tempdir().expect("data dir");
+    let shots = std::env::var(SHOT_DIR_ENV).ok().map(PathBuf::from);
+    let shot = |name: &str| {
+        shots
+            .as_ref()
+            .map(|d| d.join(format!("settings-request-{name}.png")))
+    };
+
+    let app = RealApp::launch(&bin, data.path()).await;
+    let before = setting(data.path(), KEY);
+    let now = before
+        .as_ref()
+        .and_then(|v| v["shown_days"].as_u64())
+        .unwrap_or(0);
+    let days = now + 11;
+    let asked = ask(&bin, data.path(), days);
+    assert_eq!(setting(data.path(), KEY), before, "asking changed nothing");
+    card_on_board(&app, &asked.card).await;
+    if let Some(path) = shot("asked") {
+        app.screenshot(&path).await;
+    }
+    let first = quit(app).await;
+    drop(first);
+    assert_eq!(
+        setting(data.path(), KEY),
+        before,
+        "quitting applied nothing"
+    );
+
+    // The app starts again on the same data, and the request is still there.
+    let app = RealApp::launch(&bin, data.path()).await;
+    card_on_board(&app, &asked.card).await;
+    let shown = app
+        .until_ok(
+            "the request's change in the card",
+            Duration::from_secs(20),
+            &page(
+                &asked.card,
+                "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
+                 if (!panel) { document.querySelector(sel).click(); done({ ok: false }); return; }
+                 const line = panel.querySelector('[data-setting-change]');
+                 done({ ok: !!line,
+                        name: line?.querySelector('[data-setting-name]')?.textContent,
+                        place: line?.querySelector('[data-setting-where]')?.textContent,
+                        to: line?.querySelector('[data-setting-to]')?.textContent,
+                        text: panel.textContent });",
+            ),
+        )
+        .await;
+    assert_eq!(shown["name"], json!("Sessions listed for"), "{shown}");
+    assert_eq!(shown["place"], json!("Settings › Board"), "{shown}");
+    assert_eq!(shown["to"], json!(format!("{days} days")), "{shown}");
+    let text = shown["text"].as_str().unwrap_or_default();
+    assert!(
+        !text.contains("board.sessions") && !text.contains("value."),
+        "{text}"
+    );
+    if let Some(path) = shot("relaunched") {
+        app.screenshot(&path).await;
+    }
+
+    let decided = app
+        .until_ok(
+            "the approval, accepted",
+            Duration::from_secs(30),
+            &page(
+                &asked.card,
+                "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
+                 const status = panel.querySelector('[role=\"status\"]')?.textContent ?? '';
+                 if (status.includes('Approved.')) { done({ ok: true, status }); return; }
+                 const form = panel.querySelector('[data-testid=\"kanban-answer-form\"]');
+                 if (!form) {
+                   const fold = panel.querySelector('[data-testid=\"composer-fold\"]');
+                   if (fold && fold.getAttribute('aria-expanded') === 'false') fold.click();
+                   else panel.querySelector('[data-reply-button]')?.click();
+                   done({ ok: false, step: 'open the box' });
+                   return;
+                 }
+                 const approve = byText(form, 'Approve');
+                 if (approve && !approve.disabled && !window.__approvedOnce) {
+                   window.__approvedOnce = true;
+                   approve.click();
+                 }
+                 done({ ok: false, step: 'approve pressed', status });",
+            ),
+        )
+        .await;
+    assert!(
+        decided["status"]
+            .as_str()
+            .is_some_and(|s| s.contains("Approved. The change is applied.")),
+        "{decided}"
+    );
+    if let Some(path) = shot("approved") {
+        app.screenshot(&path).await;
+    }
+    // Every delivery line in the card names someone, seen in the window.
+    let lines = app
+        .until_ok(
+            "the delivery lines",
+            Duration::from_secs(20),
+            &page(
+                &asked.card,
+                "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
+                 const names = [...panel.querySelectorAll('[data-delivery-first]')]
+                   .map((n) => ({ text: n.textContent, width: n.getBoundingClientRect().width }));
+                 done({ ok: names.length > 0, names });",
+            ),
+        )
+        .await;
+    for name in lines["names"].as_array().expect("names") {
+        assert!(
+            name["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+                && name["width"].as_f64().is_some_and(|w| w > 8.0),
+            "a delivery line names no one: {lines}"
+        );
+    }
+
+    // A second yes over the real IPC is refused, and the board holds one answer.
+    let again = app
+        .until_ok(
+            "a second approval, refused",
+            Duration::from_secs(20),
+            &format!(
+                "const done = arguments[arguments.length - 1];
+                 window.__TAURI_INTERNALS__.invoke('hylla_card_answer', {{ request: {{
+                   card_id: {card}, question_id: {question}, text: '', decision: 'approve' }} }})
+                   .then(() => done({{ ok: false, error: 'accepted twice' }}))
+                   .catch((e) => done({{ ok: true, error: String(e) }}));",
+                card = serde_json::to_string(&asked.card).expect("json"),
+                question = serde_json::to_string(&asked.question).expect("json"),
+            ),
+        )
+        .await;
+    assert!(
+        again["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("already answered")),
+        "{again}"
+    );
+    let board = app
+        .until_ok(
+            "the board read over IPC",
+            Duration::from_secs(20),
+            &format!(
+                "const done = arguments[arguments.length - 1];
+                 window.__TAURI_INTERNALS__.invoke('hylla_kanban_board')
+                   .then((b) => {{
+                     const card = [...b.free_cards, ...(b.cards ?? [])].find((c) => c.id === {card});
+                     const q = card?.questions.find((q) => q.id === {question});
+                     done({{ ok: !!q, answers: q?.answers.map((a) => a.body) ?? [] }});
+                   }})
+                   .catch((e) => done({{ ok: false, error: String(e) }}));",
+                card = serde_json::to_string(&asked.card).expect("json"),
+                question = serde_json::to_string(&asked.question).expect("json"),
+            ),
+        )
+        .await;
+    assert_eq!(
+        board["answers"],
+        json!(["Approved. 1 change applied."]),
+        "{board}"
+    );
+
+    let second = quit(app).await;
+    drop(second);
+    assert_eq!(
+        setting(data.path(), KEY).and_then(|v| v["shown_days"].as_u64()),
+        Some(days),
+        "the yes applied it"
+    );
+    assert_eq!(
+        decisions(data.path(), &asked.question),
+        vec![("approved".to_owned(), 1)],
+        "one decision, one row written"
+    );
+}

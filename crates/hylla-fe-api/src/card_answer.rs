@@ -110,10 +110,10 @@ pub enum CardAnswerError {
     /// A setting the request changes is not what it was when it was asked,
     /// so nothing was applied and the request stays open.
     #[error(
-        "{setting} changed after this was asked, so nothing was applied. Deny it, and the agent can ask again"
+        "{setting} changed after this was asked, so nothing was applied. Deny it, and the agent can ask again."
     )]
     SettingsChanged {
-        /// The setting, as the request shows it.
+        /// The setting, by the name the Settings window gives it.
         setting: String,
     },
     /// `settings.db` refused or failed the decision; nothing was applied.
@@ -122,11 +122,13 @@ pub enum CardAnswerError {
     /// What an approved setting needs could not be made ready, so nothing
     /// was applied and the request stays open.
     #[error(
-        "{setting} could not be made ready, so nothing was applied: {reason}. Deny it, and the agent can ask again"
+        "{name} could not be made ready, so nothing was applied: {reason}. Deny it, and the agent can ask again."
     )]
     NotReady {
         /// The setting, by its key.
         setting: &'static str,
+        /// The setting, by the name the Settings window gives it.
+        name: String,
         /// Why, in the refusal's own words.
         reason: String,
     },
@@ -379,6 +381,7 @@ impl CardAnswerRunner {
         };
         let not_ready = |reason: String| CardAnswerError::NotReady {
             setting: hylla_settings::BOARD_SEARCH_KEY,
+            name: hylla_settings::settings_key_words(hylla_settings::BOARD_SEARCH_KEY),
             reason,
         };
         if self

@@ -88,7 +88,9 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
                     {DELIVERY_LINE[g.state]}
                   </span>{" "}
                   <span className="flex min-w-0 max-w-full">
-                    <span className="min-w-0 truncate">{g.names[0]}</span>
+                    <span data-delivery-first="" className="min-w-0 truncate">
+                      {g.names[0]}
+                    </span>
                     <span className="shrink-0 whitespace-pre">
                       {andMore(g.names)}
                     </span>

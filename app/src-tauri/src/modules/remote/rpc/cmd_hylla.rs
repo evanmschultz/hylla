@@ -2229,7 +2229,7 @@ mod tests {
             .expect("the denial is on the board");
         assert_eq!(
             answer.body,
-            "Denied. Nothing was changed: settings · probe.denied.\n\nNot today."
+            "Denied. Nothing was changed: Probe denied.\n\nNot today."
         );
         assert!(
             settings
@@ -2361,6 +2361,71 @@ mod tests {
             "the test reached past twice the bound: {sizes:?}"
         );
         println!("board sizes over the link (frame {bound} B): {sizes:?}");
+    }
+
+    /// A settings request whose changes, each with the words the person
+    /// reads, run past the link's frame bound reaches the phone whole: every
+    /// change, every name, nothing cut.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_settings_request_past_the_frame_bound_reaches_the_phone_whole() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let bound = super::super::frames::shipped_max_frame();
+        // One declaration with many long fields, as a whole Pairing or route
+        // table set at once is: every field a line of its own.
+        let field = "a declared value of a realistic length, ".repeat(8);
+        let fields = (bound * 2) / field.len() / 2 + 1;
+        let value: serde_json::Map<String, Value> = (0..fields)
+            .map(|i| (format!("field_{i:04}"), json!(field.clone())))
+            .collect();
+        let settings = st().settings().clone();
+        let (card, _question) = hylla::seed_settings_request(
+            st().work(),
+            &settings,
+            "probe.many",
+            Value::Object(value),
+        )
+        .await;
+
+        let server = testing::serve(&declaration("hylla_kanban_board"), &handle)
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let accepted = p.call("rpc_split_accept", json!({})).await;
+        assert!(accepted.is_ok(), "{accepted:?}");
+        let whole = p.call("hylla_kanban_board", json!({})).await;
+        let d = seen(settings_cmds::hylla_kanban_board(st()).await);
+        assert!(whole.is_ok(), "{whole:?}");
+        assert_eq!(whole, d, "the request arrives as the desktop answers it");
+        let board = whole.expect("checked");
+        let bytes = serde_json::to_vec(&board).expect("prints").len();
+        assert!(
+            bytes > bound,
+            "the read passed the bound: {bytes} of {bound}"
+        );
+        let request = board["free_cards"]
+            .as_array()
+            .and_then(|cards| cards.iter().find(|c| c["id"] == json!(card)))
+            .map(|c| c["questions"][0]["settings_request"].clone())
+            .expect("the request card");
+        let changes = request["changes"].as_array().expect("changes");
+        assert_eq!(changes.len(), fields, "every change arrives");
+        assert!(
+            changes.iter().all(|c| c["words"]["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("Probe many · "))
+                && c["words"]["to"] == json!(field)),
+            "every change carries its words, whole"
+        );
     }
 
     /// A phone installed before `to` existed sends an answer, a comment and a

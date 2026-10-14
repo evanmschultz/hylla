@@ -133,16 +133,18 @@ pub fn decision_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String
             if n == 1 { "change" } else { "changes" }
         );
     }
-    let mut named: Vec<&str> = Vec::new();
+    // Each setting once, by the name the person and the agent both read.
+    let mut named: Vec<String> = Vec::new();
     for line in shown {
-        if !named.contains(&line.setting.as_str()) {
-            named.push(&line.setting);
+        let name = hylla_settings::setting_words(&line.setting).0;
+        if !named.contains(&name) {
+            named.push(name);
         }
     }
     let mut what = named
         .iter()
         .take(DENIAL_NAMES)
-        .copied()
+        .map(String::as_str)
         .collect::<Vec<_>>()
         .join("; ");
     if named.len() > DENIAL_NAMES {

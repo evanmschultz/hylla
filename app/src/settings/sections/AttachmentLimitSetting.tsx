@@ -16,6 +16,7 @@ import { createHyllaClient } from "@/lib/hylla";
 import { formatBytes } from "@/modules/settings/replayRing";
 import { useEffect, useMemo, useState } from "react";
 import { SettingRow } from "../components/SettingRow";
+import { SETTING_LABELS } from "../labels";
 
 const MB = 1024 * 1024;
 
@@ -28,9 +29,8 @@ export const ATTACHMENT_LIMIT_PRESETS = [
   500 * MB,
 ] as const;
 
-/** The row's name; a settings request on the board names it the same. */
-export const ATTACHMENT_LIMIT_TITLE = "Largest attachment";
-const TITLE = ATTACHMENT_LIMIT_TITLE;
+/** The row's name, as a settings request on the board names it too. */
+const TITLE = SETTING_LABELS.attachmentLimit;
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);

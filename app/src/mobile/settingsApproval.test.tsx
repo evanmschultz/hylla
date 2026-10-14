@@ -123,7 +123,11 @@ describe("a settings request answered from the phone", () => {
     const { asked } = linkedDesktop({ hylla_card_answer: () => DECIDED });
     const form = panel();
     const list = screen.getByRole("list", { name: "Every change" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    const lines = within(list).getAllByRole("listitem");
+    expect(lines).toHaveLength(2);
+    // The phone names each setting in the desktop's words too.
+    expect(lines[0].textContent).toContain("Largest attachment");
+    expect(list.textContent).not.toMatch(/board\.|value\./);
 
     fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
     await waitFor(() =>
@@ -171,7 +175,7 @@ describe("a settings request answered from the phone", () => {
   it("says the desktop's refusal and keeps the words", async () => {
     linkedDesktop({
       hylla_card_answer: () => {
-        throw "settings · board.sessions changed after this was asked, so nothing was applied. Deny it, and the agent can ask again";
+        throw "Sessions listed for changed after this was asked, so nothing was applied. Deny it, and the agent can ask again.";
       },
     });
     const form = panel();

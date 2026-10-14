@@ -208,6 +208,26 @@ async fn a_settings_call_waits_and_only_the_persons_yes_applies_it() {
         1,
         "the phone is told"
     );
+    // The phone reads the setting by the Settings window's name, and the
+    // agent's answer carries the same words beside the stored key.
+    let pushed = {
+        let log = pushes.lock().expect("push log");
+        String::from_utf8_lossy(log[0].body.as_ref()).into_owned()
+    };
+    assert!(
+        pushed.contains("Approve changing Largest attachment?"),
+        "{pushed}"
+    );
+    assert!(
+        !pushed.contains(hylla_settings::ATTACHMENT_LIMITS_KEY) && !pushed.contains("value."),
+        "{pushed}"
+    );
+    assert_eq!(
+        request.body["changes_in_words"][0]["name"],
+        json!("Largest attachment"),
+        "{}",
+        request.body
+    );
 
     // A written answer cannot settle it: only Approve or Deny does.
     let written = settings_approval::runner(fixture.path())
@@ -274,10 +294,9 @@ async fn a_denial_applies_nothing_and_its_words_reach_the_agent() {
     let event = serve.next_event();
     let content = event["content"].as_str().expect("content");
     assert!(
-        content.contains(&format!(
-            "Denied. Nothing was changed: settings · {}.",
-            hylla_settings::ATTACHMENT_LIMITS_KEY
-        )) && content.ends_with("One byte is too small. Use 20 MB."),
+        content.contains("Denied. Nothing was changed: Largest attachment.")
+            && !content.contains(hylla_settings::ATTACHMENT_LIMITS_KEY)
+            && content.ends_with("One byte is too small. Use 20 MB."),
         "{event}"
     );
     serve.finish();

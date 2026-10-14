@@ -93,11 +93,11 @@ pub use dto::{
     KanbanArchivedRequest, KanbanAttachment, KanbanBoard, KanbanBoardChanges, KanbanBoardHeld,
     KanbanBoardLooks, KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard,
     KanbanCardRead, KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanReceipt, KanbanRun, KanbanSettingChange, KanbanSettingsDecision,
-    KanbanSettingsRequest, KanbanTag, MarkupCopy, MarkupOriginal, NodeDetail, PromptSetChoice,
-    SearchRequest, ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal,
-    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
-    passes_decl_level_filter,
+    KanbanQuestion, KanbanReceipt, KanbanRun, KanbanSettingChange, KanbanSettingWords,
+    KanbanSettingsDecision, KanbanSettingsRequest, KanbanTag, MarkupCopy, MarkupOriginal,
+    NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal, UnservedLanguage,
+    VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
+    WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

@@ -15,6 +15,7 @@ import type { HyllaClient } from "@/lib/hylla";
 import { createHyllaClient } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
 import { SettingRow } from "../components/SettingRow";
+import { SETTING_LABELS } from "../labels";
 
 /** "1 day", "7 days". */
 export function daysLabel(days: number): string {
@@ -24,9 +25,8 @@ export function daysLabel(days: number): string {
 /** Windows offered; one set elsewhere is added so the list shows what runs. */
 export const BOARD_SESSIONS_PRESETS = [1, 3, 7, 14, 30, 90] as const;
 
-/** The row's name; a settings request on the board names it the same. */
-export const BOARD_SESSIONS_TITLE = "Sessions listed for";
-const TITLE = BOARD_SESSIONS_TITLE;
+/** The row's name, as a settings request on the board names it too. */
+const TITLE = SETTING_LABELS.boardSessions;
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);

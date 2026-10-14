@@ -1297,6 +1297,25 @@ pub struct KanbanSettingChange {
     pub from: Option<String>,
     /// What it becomes; `None` where it is removed.
     pub to: Option<String>,
+    /// The same change as the person reads it, in the Settings window's own
+    /// words, so every screen names a setting one way.
+    pub words: KanbanSettingWords,
+}
+
+/// One change as the person reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanSettingWords {
+    /// The setting's name.
+    pub name: String,
+    /// Where it is in Settings, e.g. "Settings › Board"; `None` if nowhere.
+    #[serde(default)]
+    pub place: Option<String>,
+    /// What it reads now; `None` where it is not set.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// What it will read; `None` where it is removed.
+    #[serde(default)]
+    pub to: Option<String>,
 }
 
 /// The person's decision on a settings request.

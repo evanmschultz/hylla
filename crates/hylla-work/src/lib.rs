@@ -1381,9 +1381,10 @@ pub enum WorkError {
     /// A file larger than the declared limit, refused by its size before any
     /// of it is read.
     #[error(
-        "{path} is {}, larger than the {} a board attachment may be; raise \"Largest attachment\" in Settings, or call hylla_settings_attachment_limits_set",
+        "{path} is {}, larger than the {} a board attachment may be; raise \"{}\" in Settings, or call hylla_settings_attachment_limits_set",
         attachment::plain_size(*size),
-        attachment::plain_size(*max_bytes)
+        attachment::plain_size(*max_bytes),
+        hylla_settings::ATTACHMENT_LIMIT_NAME
     )]
     AttachmentTooLarge {
         /// The file.

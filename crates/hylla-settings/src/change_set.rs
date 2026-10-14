@@ -601,6 +601,24 @@ fn check_shape(
     Ok(columns)
 }
 
+/// SQLite's primary result code for a constraint the row broke.
+const SQLITE_CONSTRAINT: i32 = 19;
+
+/// What an addition the file refused means. A constraint refusing it is a
+/// row someone else added since the request was made, so the person's yes was
+/// to something else; any other failure (busy, I/O, a schema the statement
+/// cannot run against) keeps its own error.
+fn insert_refused(error: SettingsError, setting: impl FnOnce() -> String) -> SettingsError {
+    match &error {
+        SettingsError::Backend(backend)
+            if backend.code().map(|code| code.primary) == Some(SQLITE_CONSTRAINT) =>
+        {
+            SettingsError::ChangeStale { setting: setting() }
+        }
+        _ => error,
+    }
+}
+
 /// Applies `changes` inside `tx`: every row a change replaces or removes is
 /// checked first, then updates, additions and removals run in that order.
 /// Returns how many rows were written.
@@ -608,7 +626,7 @@ fn apply_rows(
     tx: &rusqlite::Connection,
     changes: &SettingsChangeSet,
 ) -> Result<usize, SettingsError> {
-    let shown = |change: &RowChange| setting_name(change);
+    let shown = |change: &RowChange| crate::labels::setting_words(&setting_name(change)).0;
     for change in &changes.rows {
         check_shape(tx, change)?;
         match (&change.before, &change.after) {
@@ -726,9 +744,8 @@ fn apply_rows(
                 ),
                 after.values().map(SqlValue::to_sql).collect::<Vec<_>>(),
             )
-            .map_err(|_| SettingsError::ChangeStale {
-                setting: shown(change),
-            })?;
+            .seal()
+            .map_err(|e| insert_refused(e, || shown(change)))?;
             written += 1;
         }
     }
@@ -1058,7 +1075,7 @@ mod tests {
             .settings_request_decide("q1", SettingsDecision::Approve, &set)
             .await;
         assert!(
-            matches!(refused, Err(SettingsError::ChangeStale { ref setting }) if setting == "settings · probe.a"),
+            matches!(refused, Err(SettingsError::ChangeStale { ref setting }) if setting == "Probe a"),
             "{refused:?}"
         );
         assert_eq!(
@@ -1172,7 +1189,7 @@ mod tests {
             .settings_request_decide("q-equal", SettingsDecision::Approve, &equal)
             .await;
         assert!(
-            matches!(refused, Err(SettingsError::ChangeStale { ref setting }) if setting == "probe keyless"),
+            matches!(refused, Err(SettingsError::ChangeStale { ref setting }) if setting == "Probe keyless"),
             "{refused:?}"
         );
         assert_eq!(rows("probe_keyless").await, 1, "nothing applied");
@@ -1209,6 +1226,96 @@ mod tests {
             .unwrap();
         assert_eq!(decided.changed, 1);
         assert_eq!(rows("probe_keyless").await, 2);
+    }
+
+    /// Only a broken constraint means someone added a row meanwhile; busy,
+    /// I/O, schema and every other failure keeps its own code.
+    #[test]
+    fn only_a_constraint_refusing_an_addition_reads_as_stale() {
+        let failed = |extended: i32| {
+            SettingsError::Backend(crate::BackendError::new(crate::db::Error::Driver(
+                rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(extended), None),
+            )))
+        };
+        // UNIQUE, PRIMARY KEY, FOREIGN KEY, NOT NULL: each a row in the way.
+        for extended in [2067, 1555, 787, 1299, 19] {
+            let read = insert_refused(failed(extended), || "Probe a".to_owned());
+            assert!(
+                matches!(read, SettingsError::ChangeStale { ref setting } if setting == "Probe a"),
+                "{extended}: {read:?}"
+            );
+        }
+        // BUSY, BUSY_RECOVERY, LOCKED, IOERR, IOERR_READ, SCHEMA, ERROR, FULL.
+        for extended in [5, 261, 6, 10, 266, 17, 1, 13] {
+            let read = insert_refused(failed(extended), || unreachable!("not stale"));
+            assert!(
+                matches!(
+                    read,
+                    SettingsError::Backend(ref backend)
+                        if backend.code().map(|c| c.extended) == Some(extended)
+                ),
+                "{extended}: {read:?}"
+            );
+        }
+    }
+
+    /// A real failure that is no constraint, met by the approval's own
+    /// addition: its error comes back as it is, not as stale, and nothing of
+    /// the request is applied or recorded.
+    #[tokio::test]
+    async fn an_addition_failing_for_another_reason_keeps_its_own_error() {
+        let base = db().await;
+        base.conn()
+            .execute_batch("CREATE TABLE probe_failing (name TEXT PRIMARY KEY, value TEXT);")
+            .await
+            .unwrap();
+        let copy = base.scratch_copy().await.unwrap();
+        copy.db()
+            .conn()
+            .execute(
+                "INSERT INTO probe_failing (name, value) VALUES ('a', '1')",
+                (),
+            )
+            .await
+            .unwrap();
+        let set = copy.changes().await.unwrap();
+        // The real file now runs a statement no schema can satisfy on every
+        // addition.
+        base.conn()
+            .execute_batch(
+                "CREATE TRIGGER probe_failing_add BEFORE INSERT ON probe_failing \
+                 BEGIN SELECT * FROM probe_no_such_table; END;",
+            )
+            .await
+            .unwrap();
+        let refused = base
+            .settings_request_decide("q-failing", SettingsDecision::Approve, &set)
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(SettingsError::Backend(ref backend))
+                    if backend.code().map(|c| c.primary) == Some(1)
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            base.settings_request_decision("q-failing")
+                .await
+                .unwrap()
+                .is_none(),
+            "no decision recorded"
+        );
+        let rows: i64 = base
+            .conn()
+            .query("SELECT count(*) FROM probe_failing", ())
+            .await
+            .unwrap()
+            .next()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(rows, 0, "nothing applied");
     }
 
     #[tokio::test]

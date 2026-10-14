@@ -1156,6 +1156,20 @@ export interface KanbanSettingChange {
   from: string | null;
   /** What it becomes; `null` where it is removed. */
   to: string | null;
+  /** The same change in the Settings window's own words. */
+  words: KanbanSettingWords;
+}
+
+/** One change as the person reads it, named by the desktop's one table of
+ * setting names — mirror of `hylla_fe_api::KanbanSettingWords`. */
+export interface KanbanSettingWords {
+  name: string;
+  /** Where it is in Settings, e.g. "Settings › Board"; `null` if nowhere. */
+  place?: string | null;
+  /** What it reads now; `null` where it is not set. */
+  from?: string | null;
+  /** What it will read; `null` where it is removed. */
+  to?: string | null;
 }
 
 /** The person's decision on a settings request — mirror of

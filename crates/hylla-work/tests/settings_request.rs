@@ -194,8 +194,7 @@ async fn a_denial_changes_nothing_and_sends_the_persons_words_back() {
     .expect("deny");
     assert!(w.settings.setting_get("probe.on").await.unwrap().is_none());
     assert_eq!(
-        decided.answer.body,
-        "Denied. Nothing was changed: settings · probe.on.\n\nLeave it off until Friday.",
+        decided.answer.body, "Denied. Nothing was changed: Probe on.\n\nLeave it off until Friday.",
         "the agent reads what was denied, then the person's words"
     );
 }
@@ -221,7 +220,40 @@ fn a_denial_of_many_settings_names_a_few_and_counts_the_rest() {
     };
     assert_eq!(
         decision_words(&denied, &shown),
-        "Denied. Nothing was changed: agent routes · r0; agent routes · r1; agent routes · r2; agent routes · r3; agent routes · r4; and 3 more."
+        "Denied. Nothing was changed: Agent routes: r0; Agent routes: r1; Agent routes: r2; Agent routes: r3; Agent routes: r4; and 3 more."
+    );
+}
+
+/// A denial names each setting as the Settings window does, never by its
+/// stored key, and a setting changed in several parts is named once.
+#[test]
+fn a_denial_names_settings_in_the_persons_words() {
+    let line = |setting: &str, field: &str| ShownChange {
+        setting: setting.to_owned(),
+        field: field.to_owned(),
+        from: None,
+        to: Some("1".to_owned()),
+    };
+    let shown = vec![
+        line("settings · board.attachment_limits", "value.max_bytes"),
+        line("settings · board.search", "value.embeddings"),
+        line("settings · board.search", "value.embedding_model"),
+    ];
+    let denied = DecidedRequest {
+        request: "q".to_owned(),
+        approved: false,
+        comment: Some("Not now.".to_owned()),
+        changed: 0,
+        decided_at: "2026-10-13T00:00:00Z".to_owned(),
+    };
+    let words = decision_words(&denied, &shown);
+    assert_eq!(
+        words,
+        "Denied. Nothing was changed: Largest attachment; Search by meaning.\n\nNot now."
+    );
+    assert!(
+        !words.contains("board.") && !words.contains("value."),
+        "{words}"
     );
 }
 

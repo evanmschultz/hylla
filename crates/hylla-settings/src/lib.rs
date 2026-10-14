@@ -51,6 +51,7 @@ mod file_trust;
 mod gate;
 mod granularity;
 mod harness;
+mod labels;
 mod lagom_assets;
 mod lsp;
 mod lsp_session;
@@ -131,6 +132,11 @@ pub use granularity::{GranularityError, NodeTypeGranularity};
 pub use harness::{
     ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, PROFILE_SEED_SET,
     SEED_HARNESS_PROFILES, shipped_harness_profiles,
+};
+pub use labels::{
+    ATTACHMENT_LIMIT_NAME, ChangeWords, FieldLabel, SETTING_LABELS, SettingLabel, SettingsTab,
+    ValueWords, app_json as setting_labels_app_json, bytes_words, days_words, setting_words,
+    settings_key_words,
 };
 pub use lagom_assets::{
     AssetListing, AssetOrigin, CorruptAsset, DENY_SET_PREFIX, DenySetDocument, DenySetEntry,

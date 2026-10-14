@@ -48,7 +48,8 @@ pub enum KanbanBoardError {
     /// No attachment size limit is declared, so no file can be sized before
     /// it is read.
     #[error(
-        "No attachment size limit is set, so Hylla cannot check this file's size before reading it. Set \"Largest attachment\" in Settings."
+        "No attachment size limit is set, so Hylla cannot check this file's size before reading it. Set \"{}\" in Settings.",
+        hylla_settings::ATTACHMENT_LIMIT_NAME
     )]
     AttachmentLimitsUndeclared,
     /// The owner has not said this file may be opened, so its bytes are not
@@ -272,11 +273,20 @@ pub(crate) fn settings_request(
             tools: calls.iter().map(|c| c.tool.clone()).collect(),
             changes: shown
                 .iter()
-                .map(|s| crate::dto::KanbanSettingChange {
-                    setting: s.setting.clone(),
-                    field: s.field.clone(),
-                    from: s.from.clone(),
-                    to: s.to.clone(),
+                .map(|s| {
+                    let words = s.words();
+                    crate::dto::KanbanSettingChange {
+                        setting: s.setting.clone(),
+                        field: s.field.clone(),
+                        from: s.from.clone(),
+                        to: s.to.clone(),
+                        words: crate::dto::KanbanSettingWords {
+                            name: words.name,
+                            place: words.place,
+                            from: words.from,
+                            to: words.to,
+                        },
+                    }
                 })
                 .collect(),
         }),
@@ -764,10 +774,11 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
             max_bytes,
         }) => (
             sentence(&format!(
-                "{} is {}, over the {} limit. To open it, raise \"Largest attachment\" in Settings.",
+                "{} is {}, over the {} limit. To open it, raise \"{}\" in Settings.",
                 the_file(path),
                 hylla_work::plain_size(*size),
-                hylla_work::plain_size(*max_bytes)
+                hylla_work::plain_size(*max_bytes),
+                hylla_settings::ATTACHMENT_LIMIT_NAME
             )),
             format!("File: {path}"),
         ),

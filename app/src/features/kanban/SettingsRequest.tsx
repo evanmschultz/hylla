@@ -12,7 +12,6 @@ import type {
   KanbanSettingsRequest,
 } from "@/lib/hylla";
 import type { ReactElement } from "react";
-import { labelChange } from "./settingChangeLabel";
 
 /** How many settings, in words. */
 export function settingsCount(n: number): string {
@@ -23,12 +22,17 @@ export function settingsCount(n: number): string {
 const SHOWN_OPEN = 3;
 
 /** What a value reads as, where it is not set. */
-function valueText(value: string | null, absent: string): string {
-  return value === null ? absent : value;
+function valueText(value: string | null | undefined, absent: string): string {
+  return value == null ? absent : value;
 }
 
+/**
+ * One change. Its words come from the desktop, which names every setting
+ * from one table, so the card, the phone's push and the agent's answer say
+ * the same name.
+ */
 function ChangeLine({ change }: { change: KanbanSettingChange }): ReactElement {
-  const label = labelChange(change);
+  const label = change.words;
   const from = valueText(label.from, "not set");
   const to = valueText(label.to, "removed");
   return (
@@ -39,12 +43,12 @@ function ChangeLine({ change }: { change: KanbanSettingChange }): ReactElement {
       <span data-setting-name="" className="text-label break-words">
         {label.name}
       </span>
-      {label.where !== null && (
+      {label.place != null && (
         <span
           data-setting-where=""
           className="text-label text-muted-foreground break-words"
         >
-          {label.where}
+          {label.place}
         </span>
       )}
       {/* Heard as "from … to …"; seen as "… → …". */}
@@ -88,12 +92,14 @@ export function SettingsRequestView({
     <div data-testid="kanban-settings-request" className="flex flex-col gap-2">
       {reason !== "" && <p className="text-body break-words">{reason}</p>}
       <p className="text-body">
-        {settingsCount(n)} would change.
-        {open && (
+        {open ? (
           <>
+            {settingsCount(n)} would change.
             <br />
             Nothing changes until you approve.
           </>
+        ) : (
+          `Asked to change ${settingsCount(n)}.`
         )}
       </p>
       <More
