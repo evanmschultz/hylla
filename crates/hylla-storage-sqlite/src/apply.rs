@@ -14,7 +14,6 @@
 //! primitive" ruling).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
 
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
@@ -354,7 +353,7 @@ impl SqliteStorage {
             .conn
             .with_conn(move |conn| {
                 this.prevalidate_embedding_outcomes(conn, std::slice::from_ref(&write))?;
-                Ok(write)
+                Ok(write.clone())
             })
             .await?;
         self.apply_cas_with_summary_vector(cs, expect, Some(write), Landing::Anywhere)
@@ -473,15 +472,9 @@ impl SqliteStorage {
 
         // Each attempt is its own operation on the connection, so every step
         // of it, BEGIN and COMMIT included, is inside the retry.
-        let shared = Arc::new((write, versioned));
-        crate::contention::with_lock_retry(self.write_contention().as_ref(), || {
-            let shared = Arc::clone(&shared);
-            self.conn.with_conn(move |conn| {
-                let (write, versioned) = &*shared;
-                Self::apply_concept_refine_attempt(conn, write, versioned)
-            })
-        })
-        .await
+        self.conn
+            .with_conn(move |conn| Self::apply_concept_refine_attempt(conn, &write, &versioned))
+            .await
     }
 
     /// One fresh-transaction attempt of
@@ -813,23 +806,19 @@ impl SqliteStorage {
 
         // Every step of an attempt, BEGIN and COMMIT included, is inside the
         // retry: a lock failure anywhere leaves the attempt's outcome unknown.
-        let shared = Arc::new((cs, expect, summary_vector));
-        crate::contention::with_lock_retry(self.write_contention().as_ref(), || {
-            let this = self.clone();
-            let shared = Arc::clone(&shared);
-            self.conn.with_conn(move |conn| {
-                let (cs, expect, summary_vector) = &*shared;
+        let this = self.clone();
+        self.conn
+            .with_conn(move |conn| {
                 this.apply_cas_attempt(
                     conn,
-                    cs,
-                    expect,
+                    &cs,
+                    &expect,
                     batch_version,
                     summary_vector.as_ref(),
                     landing,
                 )
             })
-        })
-        .await
+            .await
     }
 
     /// One fresh-transaction attempt of [`apply_cas`](Self::apply_cas).

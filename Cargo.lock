@@ -2412,6 +2412,7 @@ version = "0.0.1"
 dependencies = [
  "camino",
  "hylla-sqlite",
+ "hylla-test-support",
  "rusqlite",
  "serde",
  "tempfile",
@@ -2734,6 +2735,7 @@ dependencies = [
  "hylla-audit",
  "hylla-llm",
  "hylla-model",
+ "hylla-test-support",
  "hylla-workflow",
  "insta",
  "lagom-core",
@@ -3068,6 +3070,7 @@ dependencies = [
  "http",
  "hylla-config",
  "hylla-model",
+ "hylla-sqlite",
  "hylla-storage",
  "rusqlite",
  "serde_json",

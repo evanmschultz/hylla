@@ -720,6 +720,7 @@ async fn a_pair_tool_call_naming_a_version_pin_is_refused_by_lagom() {
     let audit = hylla_audit::AuditDb::open(
         Utf8PathBuf::from_path_buf(fixture.dir.path().join("state").join("audit.db"))
             .expect("utf8"),
+        hylla_test_support::shipped_lock_policy(),
     )
     .await
     .expect("open audit.db");
@@ -885,6 +886,7 @@ async fn minted_entry_serves_the_board_and_confines_the_session_to_one_branch() 
     let audit = hylla_audit::AuditDb::open(
         Utf8PathBuf::from_path_buf(fixture.dir.path().join("state").join("audit.db"))
             .expect("utf8"),
+        hylla_test_support::shipped_lock_policy(),
     )
     .await
     .expect("open audit.db");

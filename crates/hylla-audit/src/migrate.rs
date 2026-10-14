@@ -1384,7 +1384,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let db = crate::AuditDb::open(&path).await.expect("open");
+        let db = crate::AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open");
         write_through_every_insert_path(&db, "fresh").await;
         let conn = file_conn(dir.path());
         assert_eq!(
@@ -1414,7 +1416,9 @@ mod tests {
         }
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let db = crate::AuditDb::open(&path).await.expect("open upgrades");
+        let db = crate::AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open upgrades");
         let conn = file_conn(dir.path());
         assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
         // A table a later step added arrives empty, and the oracle below reads a
@@ -1608,7 +1612,9 @@ mod tests {
         };
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let db = crate::AuditDb::open(&path).await.expect("open upgrades");
+        let db = crate::AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open upgrades");
         let conn = file_conn(dir.path());
         assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
         assert_eq!(every_uuid(&conn), before, "every row keeps its uuid");
@@ -1711,7 +1717,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let db = crate::AuditDb::open(&path).await.expect("open");
+        let db = crate::AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open");
         write_through_every_insert_path(&db, "form").await;
         let conn = file_conn(dir.path());
         let mut read = 0;
@@ -1751,7 +1759,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let db = crate::AuditDb::open(&path).await.expect("open");
+        let db = crate::AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open");
 
         let mut handles = Vec::new();
         for writer in 0..WRITERS {

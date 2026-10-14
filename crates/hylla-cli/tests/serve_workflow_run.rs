@@ -273,9 +273,12 @@ async fn workflow_suspends_at_its_gate_and_a_second_serve_resumes_it_from_disk()
     let dirs = resolve_data_dirs(&cascade, None).expect("data dirs resolve");
     let spawns = declare(tmp.path(), &dirs).await;
 
-    let audit = AuditDb::open(&dirs.audit_db().path)
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        &dirs.audit_db().path,
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let minted = mint_and_record_root(&audit, RUN_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
         .await
         .expect("mint the grant");
@@ -376,9 +379,12 @@ async fn workflow_suspends_at_its_gate_and_a_second_serve_resumes_it_from_disk()
         "both cards end done: {cards:?}"
     );
 
-    let audit = AuditDb::open(&dirs.audit_db().path)
-        .await
-        .expect("reopen audit.db");
+    let audit = AuditDb::open(
+        &dirs.audit_db().path,
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("reopen audit.db");
     let runs = audit
         .runs_by_agent("serve-workflow-run-test", None)
         .await

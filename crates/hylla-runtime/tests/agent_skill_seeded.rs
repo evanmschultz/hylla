@@ -232,9 +232,12 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
         .routes_set(&declared_route(stub_floor(&settings, &argv0).await))
         .await
         .expect("persist the route row");
-    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
-        .await
-        .expect("open audit.db");
+    let audit = AuditDb::open(
+        format!("{base}/audit.db").as_str(),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
     let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
 
     let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)

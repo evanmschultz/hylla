@@ -18,13 +18,17 @@
 //!    so cancellation never leaves half an operation behind.
 //! 5. Between handles and processes SQLite's file lock is the authority. A
 //!    new connection waits on it not at all; a store that should wait sets the
-//!    wait its host DECLARED, inside an operation.
+//!    wait its host DECLARED, inside an operation, and spends the declared
+//!    attempts through [`contention::retry_on_lock`].
 //!
 //! The seam names no store's error type. An operation fails with its store's
 //! own error, and the seam's own faults reach that error through
 //! [`From<Fault>`].
 
+pub mod contention;
 pub mod utc;
+
+pub use contention::{InvalidLockPolicy, LockPolicy};
 
 /// A column `DEFAULT` minting a random RFC 4122 v4 UUID as lowercase
 /// hyphenated text, evaluated per row, so every insert path, including a raw

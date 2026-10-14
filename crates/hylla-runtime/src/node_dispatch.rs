@@ -468,9 +468,12 @@ mod tests {
         std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
         std::fs::set_permissions(&upstream, mode).expect("chmod");
 
-        let audit = hylla_audit::AuditDb::open(format!("{base}/audit.db").as_str())
-            .await
-            .expect("audit");
+        let audit = hylla_audit::AuditDb::open(
+            format!("{base}/audit.db").as_str(),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("audit");
         let holder = "run-1:enrich";
         for (run_id, agent_id) in [("drive-serve", holder), ("other-serve", "another-agent")] {
             audit
@@ -715,9 +718,12 @@ mod tests {
         let upstream = format!("{base}/feed.sh");
         let released = format!("{base}/released");
         executable(&upstream, &feed_script(accept_at, reoffer, &released));
-        let audit = hylla_audit::AuditDb::open(format!("{base}/audit.db").as_str())
-            .await
-            .expect("audit");
+        let audit = hylla_audit::AuditDb::open(
+            format!("{base}/audit.db").as_str(),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("audit");
         let spawner = WorkflowAgentSpawner::new(
             std::collections::HashMap::new(),
             hylla_harness::SpawnEngine::new(1),

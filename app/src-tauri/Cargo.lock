@@ -4225,6 +4225,7 @@ dependencies = [
  "http",
  "hylla-config",
  "hylla-model",
+ "hylla-sqlite",
  "hylla-storage",
  "rusqlite",
  "serde_json",

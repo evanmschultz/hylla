@@ -419,11 +419,31 @@ impl OpenLockBudget {
     }
 
     fn backoff_after(&self, attempt: u32) -> Duration {
-        let doublings = attempt.saturating_sub(1).min(31);
-        self.base_backoff
-            .checked_mul(1_u32 << doublings)
-            .map_or(self.max_backoff, |d| d.min(self.max_backoff))
+        hylla_sqlite::contention::backoff_after(self.base_backoff, self.max_backoff, attempt)
     }
+}
+
+/// The shared lock policy the `storage.write.*` declaration in `cascade`
+/// names: the one bound every Hylla database a second process may hold
+/// waits under — the corpus, `work.db`, `settings.db` and `audit.db`.
+///
+/// # Errors
+/// The resolver's keyed [`ConfigError`] for a missing or out-of-range value.
+pub fn declared_lock_policy(
+    cascade: &hylla_config::Cascade,
+) -> Result<hylla_sqlite::LockPolicy, ConfigError> {
+    let declared = hylla_config::resolve_storage_write_contention(cascade)?;
+    hylla_sqlite::LockPolicy::from_millis(
+        declared.busy_timeout_ms.value,
+        declared.max_attempts.value,
+        declared.base_backoff_ms.value,
+        declared.max_backoff_ms.value,
+    )
+    // The resolver already refuses every value the policy would.
+    .map_err(|_| ConfigError::InvalidCap {
+        key: MAX_ATTEMPTS_KEY.to_owned(),
+        value: i64::from(declared.max_attempts.value),
+    })
 }
 
 /// The busy/locked primary code behind an open failure, or `None` for anything

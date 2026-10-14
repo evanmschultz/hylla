@@ -38,18 +38,13 @@ pub use model::{
     ToolCallRecord, WorkflowAudit,
 };
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use camino::Utf8Path;
+pub use hylla_sqlite::LockPolicy;
+use hylla_sqlite::contention::{Refusal, Stopped, retry_on_lock};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-
-/// SQLite's busy timeout for the on-disk path: a writer that finds another
-/// handle or process holding the file's write lock WAITS up to this long
-/// instead of erroring `SQLITE_BUSY` immediately. This is what makes two
-/// processes' [`AuditDb::promote_if_absent`] retries of the same run serialize
-/// cleanly rather than the loser bombing out.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Existing non-null columns encode a live run without schema growth.
 const RUNNING_OUTCOME: &str = "running";
@@ -77,11 +72,15 @@ impl From<hylla_sqlite::Fault> for Turn {
 /// A write is one `IMMEDIATE` transaction that begins and ends inside one
 /// operation. Callers of one handle therefore take turns and never meet inside
 /// a transaction; separately opened handles and other processes serialize on
-/// SQLite's file lock, waiting up to [`BUSY_TIMEOUT`]. Either way the loser of
-/// a race runs after the winner committed and sees its rows.
+/// SQLite's file lock, waiting within the DECLARED [`LockPolicy`]. Either way
+/// the loser of a race runs after the winner committed and sees its rows.
 #[derive(Clone)]
 pub struct AuditDb {
     conn: hylla_sqlite::Conn,
+    /// The file this handle opened, or `:memory:`, for contention errors.
+    database: Arc<str>,
+    /// The declared policy; `None` only in memory, where no rival can exist.
+    policy: Option<LockPolicy>,
 }
 
 impl AuditDb {
@@ -89,23 +88,35 @@ impl AuditDb {
     /// [`SCHEMA_VERSION`]. Idempotent across re-opens; a file newer than this
     /// build fails loudly ([`AuditError::UnsupportedSchemaVersion`]).
     ///
+    /// Every operation on the handle, the migration included, waits out a
+    /// rival connection's lock within `policy` — the host's `storage.write.*`
+    /// declaration — and then fails loud as [`AuditError::LockContended`].
+    ///
     /// # Errors
-    /// Driver failures opening the file, or any migration failure (including an
-    /// unsupported on-disk schema version).
-    pub async fn open(path: impl AsRef<Utf8Path>) -> Result<Self, AuditError> {
+    /// Driver failures opening the file, [`AuditError::LockContended`], or any
+    /// migration failure (including an unsupported on-disk schema version).
+    pub async fn open(path: impl AsRef<Utf8Path>, policy: LockPolicy) -> Result<Self, AuditError> {
+        let database: Arc<str> = path.as_ref().as_str().into();
         let path = path.as_ref().as_std_path().to_path_buf();
         let conn = hylla_sqlite::Conn::open(move || Connection::open(path))
             .await
             .seal()?;
-        let db = Self { conn };
-        // The wait is set before the migration: several processes open this
-        // file at once whenever agents start together, and each must wait out a
-        // rival's migration rather than be refused by its lock.
-        db.with_conn(|conn| {
-            conn.busy_timeout(BUSY_TIMEOUT).seal()?;
-            migrate::migrate(conn)
-        })
-        .await?;
+        // After the open, which leaves every new connection waiting not at all.
+        // Setting the wait takes no lock, so it needs no retry.
+        let wait = policy.busy_timeout();
+        conn.with_conn(move |conn| conn.busy_timeout(wait).map_err(hylla_sqlite::Fault::from))
+            .await
+            .seal()?;
+        let db = Self {
+            conn,
+            database,
+            policy: Some(policy),
+        };
+        // Several processes open this file at once whenever agents start
+        // together, and each must wait out a rival's migration rather than be
+        // refused by its lock. Each migration step commits with its version
+        // stamp or rolls back, so a refused attempt resumes at a step boundary.
+        db.with_conn(migrate::migrate).await?;
         Ok(db)
     }
 
@@ -118,29 +129,70 @@ impl AuditDb {
         let conn = hylla_sqlite::Conn::open(Connection::open_in_memory)
             .await
             .seal()?;
-        let db = Self { conn };
+        let db = Self {
+            conn,
+            database: ":memory:".into(),
+            policy: None,
+        };
         db.with_conn(migrate::migrate).await?;
         Ok(db)
     }
 
-    /// Runs `operation` on the connection once every earlier caller is done.
+    /// Runs `operation` on the connection once every earlier caller is done,
+    /// again on fresh state while a rival's lock refuses it, within the
+    /// declared policy.
+    ///
+    /// `operation` MUST be safe to run again whole: one transaction or one
+    /// read.
     async fn with_conn<T, F>(&self, operation: F) -> Result<T, AuditError>
     where
-        F: FnOnce(&mut Connection) -> Result<T, AuditError> + Send + 'static,
+        F: Fn(&mut Connection) -> Result<T, AuditError> + Send + Sync + 'static,
         T: Send + 'static,
     {
-        self.conn
-            .with_conn(move |conn| operation(conn).map_err(Turn))
-            .await
-            .map_err(|Turn(error)| error)
+        let operation = Arc::new(operation);
+        let attempt = || {
+            let operation = Arc::clone(&operation);
+            async move {
+                self.conn
+                    .with_conn(move |conn| operation(conn).map_err(Turn))
+                    .await
+                    .map_err(|Turn(error)| error)
+            }
+        };
+        let lock_code = |error: &AuditError| match error {
+            AuditError::Backend(backend) => backend.lock_code(),
+            _ => None,
+        };
+        let classify = |error: &AuditError| {
+            if lock_code(error).is_some() {
+                Refusal::Lock
+            } else {
+                Refusal::Final
+            }
+        };
+        match retry_on_lock(self.policy.as_ref(), classify, attempt).await {
+            Ok(value) => Ok(value),
+            Err(Stopped::Final(error) | Stopped::Undeclared(error)) => Err(error),
+            Err(Stopped::Exhausted { attempts, last }) => {
+                let Some(primary_code) = lock_code(&last) else {
+                    unreachable!("only a lock refusal is retried to exhaustion: {last:?}")
+                };
+                Err(AuditError::LockContended {
+                    database: self.database.to_string(),
+                    attempts,
+                    primary_code,
+                })
+            }
+        }
     }
 
     /// Runs `operation` as ONE `IMMEDIATE` transaction: the write lock is taken
     /// before its first read, it commits when `operation` succeeds, and a
-    /// refusal or failure rolls back everything it wrote.
+    /// refusal or failure rolls back everything it wrote. A rival's lock is
+    /// waited out within the declared policy, re-running the whole transaction.
     async fn write<T, F>(&self, operation: F) -> Result<T, AuditError>
     where
-        F: FnOnce(&Transaction<'_>) -> Result<T, AuditError> + Send + 'static,
+        F: Fn(&Transaction<'_>) -> Result<T, AuditError> + Send + Sync + 'static,
         T: Send + 'static,
     {
         self.with_conn(move |conn| {
@@ -257,8 +309,8 @@ impl AuditDb {
                 record: ToolCallRecord {
                     seq,
                     ts_ms: start.ts_ms,
-                    tool_name: start.tool_name,
-                    args_json: start.args_json,
+                    tool_name: start.tool_name.clone(),
+                    args_json: start.args_json.clone(),
                     result_digest: PENDING_RESULT_DIGEST.to_owned(),
                     result_bytes: PENDING_RESULT_BYTES,
                     is_error: false,
@@ -306,7 +358,10 @@ impl AuditDb {
                 if let Some(record) = read_tool_call(tx, &run_id, seq)? {
                     match classify_tool_call(&record)? {
                         ToolCallLifecycle::Finished => {
-                            return Err(AuditError::ToolCallNotPending { run_id, seq });
+                            return Err(AuditError::ToolCallNotPending {
+                                run_id: run_id.clone(),
+                                seq,
+                            });
                         }
                         ToolCallLifecycle::Pending => {
                             return Err(AuditError::CorruptRow(format!(
@@ -315,7 +370,10 @@ impl AuditDb {
                         }
                     }
                 }
-                return Err(AuditError::ToolCallNotFound { run_id, seq });
+                return Err(AuditError::ToolCallNotFound {
+                    run_id: run_id.clone(),
+                    seq,
+                });
             }
             let record = read_tool_call(tx, &run_id, seq)?
                 .ok_or_else(|| AuditError::CorruptRow("updated tool call disappeared".into()))?;
@@ -345,16 +403,20 @@ impl AuditDb {
         let ended_at = stored_at(finish.ended_ms)?;
         self.write(move |tx| {
             let Some(mut run) = read_run(tx, &run_id)? else {
-                return Err(AuditError::RunNotFound { run_id });
+                return Err(AuditError::RunNotFound {
+                    run_id: run_id.clone(),
+                });
             };
             validate_run_finish(&run, &finish)?;
             if classify_run(&run)? != RunLifecycle::Running {
-                return Err(AuditError::RunNotRunning { run_id });
+                return Err(AuditError::RunNotRunning {
+                    run_id: run_id.clone(),
+                });
             }
             let pending = pending_call_count_in_tx(tx, &run_id)?;
             if pending > 0 {
                 return Err(AuditError::PendingToolCalls {
-                    run_id,
+                    run_id: run_id.clone(),
                     count: pending,
                 });
             }
@@ -375,12 +437,14 @@ impl AuditDb {
                 ],
             )?;
             if changed != 1 {
-                return Err(AuditError::RunNotRunning { run_id });
+                return Err(AuditError::RunNotRunning {
+                    run_id: run_id.clone(),
+                });
             }
             run.ended_ms = Some(finish.ended_ms);
-            run.outcome = finish.outcome;
-            run.usage_json = finish.usage_json;
-            run.transcript_xxh64 = finish.transcript_xxh64;
+            run.outcome = finish.outcome.clone();
+            run.usage_json = finish.usage_json.clone();
+            run.transcript_xxh64 = finish.transcript_xxh64.clone();
             Ok(LifecycleRun {
                 meta: run,
                 lifecycle: RunLifecycle::Finished,
@@ -558,8 +622,8 @@ impl AuditDb {
     /// or a completion racing a startup recovery may drive the SAME `run_id` at
     /// once): the probe + insert run inside ONE `IMMEDIATE` transaction, which
     /// takes the file write lock up front. Callers of one handle take turns on
-    /// its connection; other handles and processes wait on that lock up to
-    /// [`BUSY_TIMEOUT`]. The loser runs after the winner committed, observes its
+    /// its connection; other handles and processes wait on that lock within the
+    /// declared [`LockPolicy`]. The loser runs after the winner committed, observes its
     /// row and no-ops — never a racing double insert.
     ///
     /// Fail-loud on divergence: if the `run_id` is already present but its stored
@@ -606,7 +670,7 @@ impl AuditDb {
                     .ok_or_else(|| AuditError::CorruptRow("counted run disappeared".into()))?;
                 if classify_run(&stored_run)? == RunLifecycle::Running {
                     return Err(AuditError::PromoteContainsPendingState {
-                        run_id: run.run_id,
+                        run_id: run.run_id.clone(),
                         seq: None,
                     });
                 }
@@ -620,9 +684,9 @@ impl AuditDb {
                 )?;
                 if stored_xxh64 != run.transcript_xxh64 {
                     return Err(AuditError::PromoteDivergence {
-                        run_id: run.run_id,
+                        run_id: run.run_id.clone(),
                         stored: stored_xxh64,
-                        incoming: run.transcript_xxh64,
+                        incoming: run.transcript_xxh64.clone(),
                     });
                 }
                 // No-op: report the counts already durable for this run so the caller
@@ -786,7 +850,7 @@ impl AuditDb {
         };
 
         self.write(move |tx| {
-            let report = match cutoff {
+            let report = match &cutoff {
                 None => GcReport {
                     pruned_runs: 0,
                     pruned_calls: 0,
@@ -912,7 +976,7 @@ impl AuditDb {
             {
                 // The refusal rolls back; the stored row is never touched.
                 return Err(AuditError::RunAlreadyExists {
-                    run_id: admission.workflow_run_id,
+                    run_id: admission.workflow_run_id.clone(),
                 });
             }
             tx.execute(
@@ -1108,7 +1172,7 @@ impl AuditDb {
             {
                 // The refusal rolls back; the stored row is never touched.
                 return Err(AuditError::WorkflowAuditExists {
-                    workflow_run_id: audit.workflow_run_id,
+                    workflow_run_id: audit.workflow_run_id.clone(),
                 });
             }
             tx.execute(
@@ -1166,7 +1230,7 @@ impl AuditDb {
         row_to: fn(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<Listing<T>, AuditError> {
         let key = Value::Text(key.to_owned());
-        self.with_conn(move |conn| list_drained(conn, &base_sql, vec![key], limit, row_to))
+        self.with_conn(move |conn| list_drained(conn, &base_sql, vec![key.clone()], limit, row_to))
             .await
     }
 
@@ -1689,7 +1753,95 @@ fn tool_call_from_row(row: &Row<'_>) -> rusqlite::Result<ToolCallRecord> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
     use super::*;
+
+    /// A file-backed audit.db, plus a rival connection on it holding an
+    /// EXCLUSIVE lock, standing in for another process mid-write.
+    async fn audit_and_rival_holding_the_lock(
+        policy: LockPolicy,
+    ) -> (tempfile::TempDir, camino::Utf8PathBuf, AuditDb, Connection) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        let db = AuditDb::open(&path, policy).await.expect("create");
+        let rival = Connection::open(path.as_std_path()).expect("second handle");
+        rival
+            .execute_batch("BEGIN EXCLUSIVE")
+            .expect("take the lock");
+        (dir, path, db, rival)
+    }
+
+    /// The declared in-statement wait is the wait the opened connection uses.
+    #[tokio::test]
+    async fn the_declared_busy_wait_is_set_on_the_opened_connection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        let policy = LockPolicy::from_millis(4321, 2, 0, 0).expect("policy");
+        let db = AuditDb::open(&path, policy).await.expect("open");
+        let wait: i64 = db
+            .conn()
+            .await
+            .query_row("PRAGMA busy_timeout", (), |row| row.get(0))
+            .expect("read the wait");
+        assert_eq!(wait, 4321);
+    }
+
+    /// The declared bound, spent: a write behind a lock held throughout fails
+    /// loud, typed, naming the file and the attempts, and stores nothing.
+    #[tokio::test]
+    async fn a_write_behind_a_lock_held_past_the_declared_policy_fails_loud_naming_the_file() {
+        let policy = LockPolicy::from_millis(0, 3, 1, 4).expect("policy");
+        let (_dir, path, db, rival) = audit_and_rival_holding_the_lock(policy).await;
+        let err = db
+            .promote(&run("held", None, "agent", 1), &[], &[])
+            .await
+            .expect_err("a held lock refuses the write");
+        let AuditError::LockContended {
+            ref database,
+            attempts,
+            primary_code,
+        } = err
+        else {
+            panic!("expected the declared contention failure, got {err:?}");
+        };
+        assert_eq!(database, path.as_str());
+        assert_eq!(attempts, 3);
+        assert_eq!(primary_code, 5);
+        assert!(err.to_string().contains(path.as_str()), "{err}");
+        rival.execute_batch("COMMIT").expect("release");
+        assert!(
+            db.run("held").await.expect("read").is_none(),
+            "nothing stored"
+        );
+    }
+
+    /// The attempts alone, with SQLite's own wait at zero, outlast a lock the
+    /// rival lets go partway through: the write waits, then lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_waits_out_a_rivals_lock_across_attempts_then_lands() {
+        let policy = LockPolicy::from_millis(0, 200, 5, 10).expect("policy");
+        let (_dir, _path, db, rival) = audit_and_rival_holding_the_lock(policy).await;
+        let released = Arc::new(AtomicBool::new(false));
+        let release = {
+            let released = Arc::clone(&released);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                released.store(true, Ordering::SeqCst);
+                rival.execute_batch("COMMIT").expect("release the lock");
+            })
+        };
+        db.promote(&run("waited", None, "agent", 1), &[], &[])
+            .await
+            .expect("the write waits out the lock");
+        assert!(
+            released.load(Ordering::SeqCst),
+            "the write landed only after the release"
+        );
+        release.join().expect("the holder released");
+        assert!(db.run("waited").await.expect("read").is_some());
+    }
 
     /// An open that meets another process's write lock WAITS for it, rather than failing
     /// `database is locked` — measured when concurrent agents each started a `hylla serve`.
@@ -1697,7 +1849,9 @@ mod tests {
     async fn open_waits_out_a_held_write_lock() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
-        AuditDb::open(&path).await.expect("create");
+        AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("create");
 
         let holder = Connection::open(path.as_std_path()).expect("second handle");
         holder
@@ -1708,7 +1862,7 @@ mod tests {
             holder.execute_batch("COMMIT").expect("release the lock");
         });
 
-        AuditDb::open(&path)
+        AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
             .await
             .expect("an open behind a held lock waits for it");
         release.join().expect("the holder released");
@@ -1880,7 +2034,9 @@ mod tests {
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
         {
-            let db = AuditDb::open(&path).await.expect("first handle");
+            let db = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+                .await
+                .expect("first handle");
             db.start_live_run(&live_run("live"))
                 .await
                 .expect("durable run intent");
@@ -1893,7 +2049,9 @@ mod tests {
             assert_eq!(pending.record.result_bytes, PENDING_RESULT_BYTES);
         }
 
-        let second = AuditDb::open(&path).await.expect("second handle");
+        let second = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("second handle");
         let running = second
             .run_lifecycle("live")
             .await
@@ -1925,7 +2083,9 @@ mod tests {
             .expect("finish run");
         drop(second);
 
-        let third = AuditDb::open(&path).await.expect("third handle");
+        let third = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("third handle");
         let finished = third
             .run_lifecycle("live")
             .await
@@ -1955,8 +2115,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let left = AuditDb::open(&path).await.expect("left handle");
-        let right = AuditDb::open(&path).await.expect("right handle");
+        let left = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("left handle");
+        let right = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("right handle");
         left.start_live_run(&live_run("race-seq"))
             .await
             .expect("start run");
@@ -2021,8 +2185,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let left = AuditDb::open(&path).await.expect("left handle");
-        let right = AuditDb::open(&path).await.expect("right handle");
+        let left = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("left handle");
+        let right = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("right handle");
         left.start_live_run(&live_run("race-finish"))
             .await
             .expect("start run");
@@ -2058,7 +2226,9 @@ mod tests {
         };
         assert!(matches!(loser, AuditError::ToolCallNotPending { .. }));
 
-        let verify = AuditDb::open(&path).await.expect("verify handle");
+        let verify = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("verify handle");
         let calls = verify
             .tool_call_lifecycles("race-finish", None)
             .await
@@ -2079,8 +2249,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let finisher = AuditDb::open(&path).await.expect("finish handle");
-        let starter = AuditDb::open(&path).await.expect("start handle");
+        let finisher = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("finish handle");
+        let starter = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("start handle");
         finisher
             .start_live_run(&live_run("race-run"))
             .await
@@ -2111,7 +2285,9 @@ mod tests {
             (finish, start) => panic!("illegal serialization: finish={finish:?} start={start:?}"),
         }
 
-        let verify = AuditDb::open(&path).await.expect("verify handle");
+        let verify = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("verify handle");
         let run = verify
             .run_lifecycle("race-run")
             .await
@@ -2502,7 +2678,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let db = AuditDb::open(&path).await.expect("open file db");
+        let db = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open file db");
 
         let calls: Vec<_> = (0..5).map(call).collect();
         let contribs = vec![contrib("a", 1.0)];
@@ -2542,7 +2720,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let db = AuditDb::open(&path).await.expect("open file db");
+        let db = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open file db");
 
         let empty_floor =
             r#"{"deny":[],"allow":[],"args":[],"settings":{},"argv_allow":[],"config_allow":[]}"#;
@@ -2558,7 +2738,9 @@ mod tests {
             .await
             .expect("promote a run carrying no declaration");
 
-        let reader = AuditDb::open(&path).await.expect("second handle");
+        let reader = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("second handle");
         let read_empty = reader
             .run("r-empty")
             .await
@@ -2585,7 +2767,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let db = AuditDb::open(&path).await.expect("open file db");
+        let db = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open file db");
 
         let declared =
             r#"{ "ref":"packaging/lagom/deny/enricher.toml" ,  "tools":["Bash","Edit"] }"#;
@@ -2593,7 +2777,9 @@ mod tests {
         promoted.applied_deny_json = Some(declared.to_owned());
         db.promote(&promoted, &[], &[]).await.expect("promote");
 
-        let reader = AuditDb::open(&path).await.expect("second handle");
+        let reader = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("second handle");
         let read = reader.run("r-declared").await.expect("read").expect("row");
         assert_eq!(read.applied_deny_json.as_deref(), Some(declared));
     }
@@ -2868,12 +3054,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
-        let db = AuditDb::open(&path).await.expect("open");
+        let db = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open");
         db.promote(&run("r1", None, "a", 1), &[], &[])
             .await
             .expect("write");
         // Re-open: idempotent no-op, data preserved.
-        let db2 = AuditDb::open(&path).await.expect("reopen");
+        let db2 = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("reopen");
         assert!(db2.run("r1").await.expect("q").is_some());
 
         // Future version => fail-loud.
@@ -3035,7 +3225,9 @@ mod tests {
 
         // Open through AuditDb: migrates 1 -> SCHEMA_VERSION, i.e. THROUGH v2. The
         // subject stays the v2 `pct` CHECK; the stamp lands at the current version.
-        let _db = AuditDb::open(&path).await.expect("open + migrate from v1");
+        let _db = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open + migrate from v1");
 
         // Verify on a fresh raw connection to the same file.
         let conn = Connection::open(path.as_std_path()).expect("reopen");
@@ -3126,7 +3318,9 @@ mod tests {
 
     async fn file_db(dir: &tempfile::TempDir) -> AuditDb {
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
-        AuditDb::open(&path).await.expect("open file db")
+        AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open file db")
     }
 
     /// One row lands and every field round-trips byte-equal, ancestry included
@@ -3341,7 +3535,9 @@ mod tests {
     async fn runs_are_found_by_the_workflow_run_that_spawned_them() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
-        let db = AuditDb::open(&path).await.expect("open");
+        let db = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open");
         let spawned = |id: &str, workflow_run: Option<&str>, bytes: Option<i64>, started: i64| {
             let mut meta = run(id, Some("wf-shared"), &format!("agent-{id}"), started);
             meta.workflow_run_id = workflow_run.map(str::to_owned);
@@ -3356,7 +3552,9 @@ mod tests {
             db.promote(meta, &[], &[]).await.expect("promote");
         }
 
-        let reopened = AuditDb::open(&path).await.expect("reopen");
+        let reopened = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("reopen");
         let found = reopened
             .runs_by_workflow_run("wr-1", None)
             .await
@@ -3400,14 +3598,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
         let report = r#"{"contributions":[{"agent_id":"a","pct":100.0}]}"#;
-        AuditDb::open(&path)
+        AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
             .await
             .expect("open")
             .record_workflow_audit(&workflow_audit("wf-run-1", report))
             .await
             .expect("record");
 
-        let reopened = AuditDb::open(&path).await.expect("reopen");
+        let reopened = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("reopen");
         assert_eq!(
             reopened.workflow_audit("wf-run-1").await.expect("read"),
             Some(workflow_audit("wf-run-1", report))

@@ -106,6 +106,7 @@ impl Sandbox {
                 .join("audit.db")
                 .to_str()
                 .expect("utf8 tempdir"),
+            hylla_test_support::shipped_lock_policy(),
         )
         .await
         .expect("open the real audit.db")
