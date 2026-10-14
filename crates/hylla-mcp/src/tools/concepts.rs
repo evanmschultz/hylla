@@ -149,7 +149,7 @@ pub(crate) enum ConceptToolError {
         /// Authoritative resolved artifact.
         artifact: hylla_model::ArtifactRef,
     },
-    /// A caller-supplied bound (`edge_version`, `budget`, `resummarize_attempt`)
+    /// A caller-supplied bound (`edge_version`, `resummarize_attempt`)
     /// was invalid — every such bound in this crate's tools is required and
     /// explicit (SPEC §1.1.22 NO SILENT CAPS).
     #[error("`{field}` must be greater than zero")]
@@ -990,15 +990,14 @@ pub struct LinkCorpusParams {
     /// body actually rendered — which is why there is no `judge_prompt_version`
     /// param beside this one.
     pub judge_prompt: PromptKeyParam,
-    /// Max candidate pairs the embeddings prefilter may keep before the
-    /// judge stage runs; required, no default (SPEC §1.1.22).
-    pub budget: u32,
     /// Id of the `models.<algo>` settings row for the embedder: its cap,
     /// margin, tokenizer and fallback policy drive the Em1 pre-flight guard,
     /// and a row with no `max_input_tokens` is refused
     /// ([`hylla_config::ConfigError::MissingEmbeddingCap`]; never uncapped,
-    /// §1.1.22). The thresholds for both models come from the
-    /// `concepts.analogy_policy` settings row.
+    /// §1.1.22). The thresholds for both models, and the most candidate pairs
+    /// the prefilter keeps, come from the `concepts.analogy_policy` settings
+    /// row — the one place a user declares them, so no call can run under
+    /// another budget than the one Settings shows.
     pub embed_algo_id: String,
     /// Caller-supplied run/pass id correlating every reported fallback event
     /// (a plain String; no server-side id minting).
@@ -1556,9 +1555,6 @@ impl HyllaServer {
         &self,
         mut params: LinkCorpusParams,
     ) -> Result<LinkCorpusOutput, ConceptToolError> {
-        if params.budget == 0 {
-            return Err(ConceptToolError::ZeroBound { field: "budget" });
-        }
         if params.resummarize_attempt == 0 {
             // 1-based domain (finding S4/S5): a 0 attempt cannot measure the
             // terminal-reject boundary; fail loud rather than coerce to "try 1".
@@ -1566,7 +1562,6 @@ impl HyllaServer {
                 field: "resummarize_attempt",
             });
         }
-        let budget = params.budget as usize;
 
         let concepts: Vec<hylla_concept::handlers::LinkConcept> =
             std::mem::take(&mut params.concepts)
@@ -1645,15 +1640,15 @@ impl HyllaServer {
         let judge_template = self.declared_template(&params.judge_prompt).await?;
         let judge =
             hylla_concept::analogy::ChatAnalogyJudge::new(chat, params.judge_model, judge_template);
-        let thresholds = self.concept_analogy_policy().await?.thresholds;
+        let policy = self.concept_analogy_policy().await?;
 
         let outcome = hylla_concept::handlers::link_corpus(
             self.storage(),
             &embedder,
             &judge,
             &concepts,
-            &thresholds,
-            budget,
+            &policy.thresholds,
+            usize::try_from(policy.budget.get()).unwrap_or(usize::MAX),
             &guard,
         )
         .await?;
@@ -3652,29 +3647,61 @@ mod tests {
         }
     }
 
+    /// The prefilter keeps as many pairs as the thresholds row's `budget`
+    /// says, read on every call: the same three cross-domain cards (three
+    /// pairs, all clearing the embed threshold) are cut to one pair under a
+    /// row declaring 1 and kept whole under a row declaring 10, with the judge
+    /// called once per kept pair.
     #[tokio::test]
-    async fn hylla_link_corpus_rejects_a_zero_budget() {
-        let server = server().await;
-        let err = server
-            .run_link_corpus(LinkCorpusParams {
-                judge_prompt: shipped_judge_key(),
-                concepts: Vec::new(),
-                embed_provider: "embed".into(),
-                embed_model: "embed-model".into(),
-                judge_provider: "judge".into(),
-                judge_model: "judge-model".into(),
-                judge_algo_id: "judge_algo".into(),
-                budget: 0,
-                embed_algo_id: "embed_model".into(),
-                run_id: "run-x".into(),
-                resummarize_attempt: 1,
-            })
-            .await
-            .expect_err("budget=0 must be rejected");
-        assert!(matches!(
-            err,
-            ConceptToolError::ZeroBound { field: "budget" }
-        ));
+    async fn the_link_run_keeps_as_many_pairs_as_the_declared_row_budget() {
+        let embed = hylla_test_support::fixture_server::spawn_echo_embeddings_server(8);
+        let verdict = br#"{"choices":[{"message":{"content":"{\"analogous\":false,\"confidence\":0.9,\"rationale\":\"r\"}"}}]}"#;
+        let (judge, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            verdict.to_vec(),
+        );
+        let rows = |budget: u32| {
+            with(
+                link_rows(&format!("{embed}/v1"), &judge, 30_000),
+                hylla_config::CONCEPT_ANALOGY_POLICY_KEY,
+                "budget",
+                serde_json::json!(budget),
+            )
+        };
+        let three_cards = || {
+            let mut params = linkable_params();
+            params.concepts.push(ConceptCardParam {
+                sense: LinkSenseParam::Slug {
+                    slug: "interval-halving".into(),
+                },
+                summary: "a halving of an interval".into(),
+                domain: "math-notes".into(),
+            });
+            params
+        };
+
+        let mut judged = Vec::new();
+        for budget in [1, 10] {
+            let server = declared(&rows(budget)).await;
+            seed_linkable_senses(&server).await;
+            submit_link_sense(
+                &server,
+                "Interval Halving",
+                hylla_concept::SenseSelection::Auto,
+            )
+            .await;
+            let out = server
+                .run_link_corpus(three_cards())
+                .await
+                .unwrap_or_else(|e| panic!("budget {budget}: {e}"));
+            judged.push((
+                budget,
+                out.prefilter_considered,
+                out.prefilter_truncated,
+                seen.lock().expect("recorder log").len(),
+            ));
+        }
+        assert_eq!(judged, vec![(1, 3, true, 1), (10, 3, false, 4)]);
     }
 
     type Rows = Vec<(String, serde_json::Value)>;
@@ -4253,7 +4280,6 @@ mod tests {
             judge_provider: "judge".into(),
             judge_model: "judge-model".into(),
             judge_algo_id: "judge_algo".into(),
-            budget: 10,
             embed_algo_id: "embed_model".into(),
             run_id: "run-timeout".into(),
             resummarize_attempt: 1,
@@ -4541,7 +4567,9 @@ mod tests {
     fn request_decided_failures_reach_the_wire_tagged_never_as_an_opaque_internal() {
         let cases: Vec<(ConceptToolError, &str)> = vec![
             (
-                ConceptToolError::ZeroBound { field: "budget" },
+                ConceptToolError::ZeroBound {
+                    field: "resummarize_attempt",
+                },
                 "invalid-bound",
             ),
             (
@@ -4736,7 +4764,6 @@ mod tests {
             "judge_model": "judge-model",
             "judge_algo_id": "judge_algo",
             "judge_prompt": {"group": "g", "node_type": "n", "action": "a"},
-            "budget": 10,
             "embed_algo_id": "embed_model",
             "run_id": "run-x",
             "embed_algo": "the-old-name",
@@ -4756,11 +4783,17 @@ mod tests {
         // DL-631 item 5: the caller can no longer hand in its own models,
         // providers or thresholds. Either retired argument is refused, even
         // empty, so an agent still sending one learns it is ignored.
-        for retired in ["models_toml", "thresholds_toml"] {
+        // The prefilter budget lives in the thresholds row too, so a caller's
+        // own `budget` is refused rather than silently overruling Settings.
+        for (retired, value) in [
+            ("models_toml", serde_json::json!("")),
+            ("thresholds_toml", serde_json::json!("")),
+            ("budget", serde_json::json!(10)),
+        ] {
             let mut sent = accepted.clone();
             sent.as_object_mut()
                 .expect("params object")
-                .insert(retired.into(), serde_json::json!(""));
+                .insert(retired.into(), value);
             let err = serde_json::from_value::<LinkCorpusParams>(sent)
                 .expect_err("a retired declaration argument must be refused");
             assert!(err.to_string().contains(retired), "{retired}: {err}");

@@ -516,9 +516,9 @@ stored template is not yet used by any generation path.
 **Concepts.** `hylla_submit_concepts` selects a sense per concept: automatic (only when exactly one
 sense matches), an exact `sense_id`, or a new sense with a UUIDv4 `mint_key` you generate — reuse the
 same key when you retry. `hylla_link_corpus` is the analogy-linking tool on the direct API route:
-you supply the concept cards, a candidate budget, and the ids of the `models.<algo>` and
-`providers.<id>` settings rows to use. The models, providers and per-model thresholds themselves
-come from your settings, never from the call: the thresholds are the `concepts.analogy_policy` row
+you supply the concept cards and the ids of the `models.<algo>` and `providers.<id>` settings rows
+to use. The models, providers, per-model thresholds and candidate budget themselves come from your
+settings, never from the call: the thresholds and budget are the `concepts.analogy_policy` row
 (Settings > Models > Concept link thresholds, or `hylla settings set concepts.analogy_policy`). A
 row the call needs and you never set is refused by name. Each provider row declares its `base_url`,
 `auth_mode`, optional `key_env_var`, and a required `timeout_ms` and `connect_timeout_ms` — a missing

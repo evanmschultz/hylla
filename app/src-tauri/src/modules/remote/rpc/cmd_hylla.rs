@@ -707,6 +707,87 @@ mod tests {
         dir.to_str().expect("utf-8 fixture").to_owned()
     }
 
+    /// A thresholds row of `models` entries whose ids are as long as real
+    /// provider-prefixed model ids. Scores are exact in binary, so equal text
+    /// is equal value through this test's float parser (see [`wire`]).
+    fn thresholds_row(models: usize) -> Value {
+        let thresholds: serde_json::Map<String, Value> = (0..models)
+            .map(|i| {
+                (
+                    format!("openrouter/provider-{i:04}/text-embedding-3-large-2026-09-30-preview"),
+                    json!({"embed": 0.375, "judge": 0.625}),
+                )
+            })
+            .collect();
+        json!({"thresholds": thresholds, "budget": 4_294_967_295_u32})
+    }
+
+    /// DL-628 on the thresholds row over the phone link's bounded frames, at
+    /// the shipped bounds: a realistic row (a few dozen models) fits one
+    /// answer part and comes back as stored; a row larger than one part, far
+    /// past what anyone declares, still crosses whole in parts both ways.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_thresholds_row_crosses_the_phone_link_whole_at_realistic_and_larger_sizes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let commands = example_hylla_commands()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(",");
+        let server = testing::serve(&declaration(&commands), &handle)
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let accepted = p.call("rpc_split_accept", json!({})).await;
+        let part_bytes = accepted
+            .as_ref()
+            .ok()
+            .and_then(|v| v["part_bytes"].as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or_else(|| panic!("the link splits answers: {accepted:?}"));
+        let max_frame = super::super::frames::shipped_max_frame();
+
+        for (models, one_part) in [(48, true), (3_000, false)] {
+            let row = thresholds_row(models);
+            let size = serde_json::to_vec(&row).expect("prints").len();
+            assert_eq!(
+                size < part_bytes,
+                one_part,
+                "{models} models print {size} bytes against a {part_bytes}-byte part"
+            );
+            // The phone's call carries the row whole in one frame.
+            let call = PhoneFrame::Call {
+                id: 0,
+                cmd: "hylla_concept_analogy_policy_set".to_owned(),
+                args: json!({"policy": row}).as_object().cloned().expect("object"),
+            };
+            let framed = call.encode_within(max_frame).expect("within the frame");
+            assert!(
+                framed.len() < max_frame,
+                "{models} models: {}",
+                framed.len()
+            );
+
+            let stored = p
+                .call("hylla_concept_analogy_policy_set", json!({"policy": row}))
+                .await;
+            assert_eq!(stored, Ok(row.clone()), "{models} models stored");
+            let read = p.call("hylla_concept_analogy_policy_get", json!({})).await;
+            assert_eq!(read, Ok(row.clone()), "{models} models read back whole");
+            let desk = seen(settings_cmds::hylla_concept_analogy_policy_get(st()).await);
+            assert_eq!(desk, Ok(row), "the desktop reads the row the phone wrote");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn c_group_over_rpc_equals_the_direct_call() {
         let root = tempfile::tempdir().expect("tempdir");

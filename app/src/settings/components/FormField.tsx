@@ -10,6 +10,7 @@ export function FormField({
   id,
   hint,
   note,
+  error,
   children,
 }: {
   label: string;
@@ -30,12 +31,29 @@ export function FormField({
    * and focus is already in the field that triggered this.
    */
   note?: { testId: string; text: string };
+  /**
+   * Why this field's value was refused, right under the control so the words
+   * sit beside what caused them. The control names it in its
+   * `aria-describedby` (`<id>-error`) and sets `aria-invalid`.
+   */
+  error?: { testId: string; text: string } | null;
   children: React.ReactNode;
 }) {
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={id}>{label}</Label>
       {children}
+      {error ? (
+        <p
+          id={`${id}-error`}
+          role="alert"
+          data-tone="error"
+          data-testid={error.testId}
+          className="text-small text-destructive"
+        >
+          {error.text}
+        </p>
+      ) : null}
       {hint ? (
         <p id={`${id}-hint`} className="text-small text-muted-foreground">
           {hint}

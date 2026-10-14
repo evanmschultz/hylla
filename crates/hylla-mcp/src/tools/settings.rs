@@ -5,7 +5,10 @@
 //! `hylla_settings_attachment_limits_{set,get}`, the largest file a board card
 //! may attach — and `hylla_settings_board_sync_{set,get}`, how an open board
 //! view keeps up with the board — and `hylla_settings_board_sessions_{set,get}`,
-//! how long a session stays in the board's recipient picker.
+//! how long a session stays in the board's recipient picker — and
+//! `hylla_settings_concept_analogy_policy_get`, the concept-link thresholds
+//! and budget, read-only here: an agent writing the row that decides which
+//! links get minted waits on the approval gate a settings write will take.
 //!
 //! These three tools read/mint the `models.<algo_id>` settings.db rows the
 //! config cascade later layers ([`hylla_config::AlgoModelSetting`] →
@@ -432,6 +435,60 @@ pub struct BoardSessionsSetOutput {
 #[serde(deny_unknown_fields)]
 pub struct BoardSessionsGetParams {}
 
+/// One model's concept-link thresholds on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+pub struct ConceptModelThresholdsDto {
+    /// Lowest embedding similarity, from 0 to 1, at which a pair goes on to
+    /// the judge.
+    pub embed: f64,
+    /// Lowest judge confidence, from 0 to 1, at which a pair is linked.
+    pub judge: f64,
+}
+
+/// The declared `concepts.analogy_policy` row on the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ConceptAnalogyPolicyDto {
+    /// Thresholds keyed by the exact model id.
+    pub thresholds: std::collections::BTreeMap<String, ConceptModelThresholdsDto>,
+    /// Most candidate pairs one link run or submission keeps; a cut is
+    /// reported by the run.
+    pub budget: u32,
+}
+
+/// `hylla_settings_concept_analogy_policy_get` output — the declared row, or
+/// a typed absent. Absent means every concept link run refuses.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct ConceptAnalogyPolicyGetOutput {
+    /// `true` iff the row is declared.
+    pub found: bool,
+    /// The declared row when `found`.
+    pub policy: Option<ConceptAnalogyPolicyDto>,
+}
+
+/// Wire params for `hylla_settings_concept_analogy_policy_get`; it takes none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConceptAnalogyPolicyGetParams {}
+
+fn concept_analogy_policy_dto(p: hylla_config::ConceptAnalogyPolicy) -> ConceptAnalogyPolicyDto {
+    ConceptAnalogyPolicyDto {
+        thresholds: p
+            .thresholds
+            .iter()
+            .map(|(model, t)| {
+                (
+                    model.to_owned(),
+                    ConceptModelThresholdsDto {
+                        embed: t.embed,
+                        judge: t.judge,
+                    },
+                )
+            })
+            .collect(),
+        budget: p.budget.get(),
+    }
+}
+
 #[tool_router(router = settings_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Declares the enrichment claim policy (orch-only).
@@ -563,6 +620,23 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_board_sessions_get")?;
         self.run_board_sessions_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads the concept-link thresholds and budget (orch-only, read-only).
+    #[tool(
+        name = "hylla_settings_concept_analogy_policy_get",
+        description = "Orch-only: reads concepts.analogy_policy, the per-model embed and judge thresholds (each 0 to 1) and the prefilter budget hylla_link_corpus runs under; absent means every link run refuses. Set it in Settings > Models > Concept link thresholds or with `hylla settings set concepts.analogy_policy`."
+    )]
+    async fn hylla_settings_concept_analogy_policy_get_tool(
+        &self,
+        Parameters(_params): Parameters<ConceptAnalogyPolicyGetParams>,
+    ) -> Result<Json<ConceptAnalogyPolicyGetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_concept_analogy_policy_get")?;
+        self.run_concept_analogy_policy_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -764,6 +838,22 @@ impl HyllaServer {
         Ok(BoardSessionsGetOutput {
             found: sessions.is_some(),
             sessions,
+        })
+    }
+
+    /// A stored row that is not a complete, in-range policy is a loud
+    /// internal error, never an empty answer.
+    async fn run_concept_analogy_policy_get(
+        &self,
+    ) -> Result<ConceptAnalogyPolicyGetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let policy = db
+            .concept_analogy_policy()
+            .await?
+            .map(concept_analogy_policy_dto);
+        Ok(ConceptAnalogyPolicyGetOutput {
+            found: policy.is_some(),
+            policy,
         })
     }
 
@@ -1243,6 +1333,86 @@ mod tests {
                 "{wire} is served"
             );
         }
+    }
+
+    /// The thresholds get answers a typed absent, then exactly the row the
+    /// linker reads once it is declared, and a corrupt row is an error, never
+    /// an absent. Only a get is served: the set waits for the approval gate.
+    #[tokio::test]
+    async fn concept_analogy_policy_get_reads_the_linker_row_and_no_set_is_served() {
+        let server = orch_server().await;
+        assert_eq!(
+            server.run_concept_analogy_policy_get().await.expect("get"),
+            ConceptAnalogyPolicyGetOutput {
+                found: false,
+                policy: None
+            }
+        );
+        let db = server.settings.as_ref().expect("a settings store");
+        db.concept_analogy_policy_set(serde_json::json!({
+            "thresholds": {
+                "text-embedding-3-small": {"embed": 0.25, "judge": 0.0},
+                "judge-model": {"embed": 0.0, "judge": 0.75},
+            },
+            "budget": 7,
+        }))
+        .await
+        .expect("declare");
+        let got = server.run_concept_analogy_policy_get().await.expect("get");
+        assert_eq!(
+            got,
+            ConceptAnalogyPolicyGetOutput {
+                found: true,
+                policy: Some(ConceptAnalogyPolicyDto {
+                    thresholds: [
+                        (
+                            "judge-model".to_owned(),
+                            ConceptModelThresholdsDto {
+                                embed: 0.0,
+                                judge: 0.75
+                            }
+                        ),
+                        (
+                            "text-embedding-3-small".to_owned(),
+                            ConceptModelThresholdsDto {
+                                embed: 0.25,
+                                judge: 0.0
+                            }
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    budget: 7,
+                }),
+            }
+        );
+        db.setting_set(
+            hylla_config::CONCEPT_ANALOGY_POLICY_KEY,
+            &serde_json::json!({"thresholds": {}, "budget": 0}),
+        )
+        .await
+        .expect("a raw write past the check");
+        let err = server
+            .run_concept_analogy_policy_get()
+            .await
+            .expect_err("a corrupt row is not an absent one");
+        let wire: rmcp::ErrorData = err.into();
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+
+        let tools = HyllaServer::combined_tool_router().list_all();
+        assert!(
+            tools
+                .iter()
+                .any(|t| t.name.as_ref() == "hylla_settings_concept_analogy_policy_get"),
+            "the get is served"
+        );
+        assert!(
+            !tools.iter().any(|t| t
+                .name
+                .as_ref()
+                .starts_with("hylla_settings_concept_analogy_policy_set")),
+            "no set is served before the approval gate"
+        );
     }
 
     /// AC (e) cont.: get on an unset algo is a typed absent, never a default.

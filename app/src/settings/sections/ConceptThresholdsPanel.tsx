@@ -1,14 +1,20 @@
 /**
  * The per-model concept-link thresholds (`concepts.analogy_policy`): for each
  * model, the lowest embedding match that reaches the judge and the lowest
- * judge confidence that links two concepts, plus how many pairs one
- * submission may queue.
+ * judge confidence that links two concepts, plus the pair budget — the most
+ * candidate pairs one link run or submission keeps.
  *
  * The row is stored whole, so every change here — add, edit, delete, budget —
- * saves the whole row through ONE backend check, the same one the command line
- * and the corpus linker use. A value outside 0 to 1 is refused there and the
- * refusal is shown here; the panel never clamps or fills one in. Hylla ships
- * no thresholds, so an empty panel says that linking cannot run yet.
+ * re-reads the row and saves the whole of it through ONE backend check, the
+ * same one the command line and the corpus linker use. Re-reading first means
+ * a change made elsewhere meanwhile is kept, and an edit to a model deleted
+ * meanwhile is refused instead of bringing it back.
+ *
+ * Every refusal is said here in plain words, using the labels on screen, and
+ * sits beside the field or button that caused it. The panel checks each value
+ * itself so the person never has to read the backend's wording; the backend
+ * still checks again, and if it refuses anyway its own words are one click
+ * away. Hylla ships no thresholds, so an empty panel says linking cannot run.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -20,39 +26,53 @@ import type {
   ModelThresholds,
 } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FormField } from "../components/FormField";
 
-/** Raw text, so a value the person typed reaches the refusal unchanged. */
+/** Raw text, so what the person typed is checked exactly as typed. */
 export interface ThresholdDraft {
   model: string;
   embed: string;
   judge: string;
+  /** Only used while no row exists: the budget saves with the first model. */
+  budget: string;
 }
 
-const BLANK: ThresholdDraft = { model: "", embed: "", judge: "" };
+const BLANK: ThresholdDraft = { model: "", embed: "", judge: "", budget: "" };
 
-/** What a refusal calls each field. */
-const LABELS = {
+/** The on-screen label of each field; every refusal names its field by it. */
+export const LABELS = {
+  model: "Model id",
   embed: "Embedding match",
   judge: "Judge confidence",
+  budget: "Pair budget",
 } as const;
 
-function message(e: unknown): string {
-  return e instanceof HyllaClientError || e instanceof Error
-    ? e.message
-    : String(e);
+/** The largest budget the row holds: the backend stores a 32-bit count. */
+export const MAX_BUDGET = 4_294_967_295;
+
+/** Plain decimal digits only: no sign, exponent, hex or other base. */
+const DECIMAL = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+const WHOLE = /^\d+$/;
+
+/** A score from 0 to 1 typed in plain decimal, or why it is not one. */
+export function readScore(label: string, raw: string): number | string {
+  const text = raw.trim();
+  const n = Number(text);
+  if (!DECIMAL.test(text) || n < 0 || n > 1) {
+    return `${label} must be from 0 to 1.`;
+  }
+  return n;
 }
 
-/**
- * A number from the person's text, or the reason it is not one. Only a
- * finite number passes; the range is the backend's to check.
- */
-export function readNumber(label: string, raw: string): number | string {
-  if (raw.trim() === "" || !Number.isFinite(Number(raw))) {
-    return `${label} must be a number from 0 to 1 — got “${raw}”.`;
+/** A pair budget typed as a whole number in range, or why it is not one. */
+export function readBudget(raw: string): number | string {
+  const text = raw.trim();
+  const n = Number(text);
+  if (!WHOLE.test(text) || n < 1 || n > MAX_BUDGET) {
+    return `${LABELS.budget} must be a whole number from 1 to ${MAX_BUDGET.toLocaleString("en-US")}.`;
   }
-  return Number(raw);
+  return n;
 }
 
 /** The row with `model`'s thresholds set (or added), every other kept. */
@@ -78,6 +98,66 @@ export function withoutModel(
   return { ...policy, thresholds: next };
 }
 
+/** A refusal in plain words, with what Hylla itself said when it said it. */
+interface Refusal {
+  text: string;
+  detail?: string;
+}
+
+type Field = "model" | "embed" | "judge" | "budget";
+
+/** A change not made, and which field of the form caused it, if one did. */
+interface Refused {
+  refused: Refusal;
+  field?: Field;
+}
+
+function detail(e: unknown): string {
+  return e instanceof HyllaClientError || e instanceof Error
+    ? e.message
+    : String(e);
+}
+
+const IDS = {
+  add: "thresholds-new",
+  status: "thresholds-status",
+  save: "thresholds-save",
+  budget: "concept-thresholds-budget",
+  budgetSave: "thresholds-budget-save",
+  field: (f: Field) => `thresholds-field-${f}`,
+  row: (model: string) => `thresholds-row-${model}`,
+  edit: (model: string) => `thresholds-edit-${model}`,
+  remove: (model: string) => `thresholds-delete-${model}`,
+} as const;
+
+function RefusalText({
+  id,
+  testId,
+  refusal,
+}: {
+  id: string;
+  testId: string;
+  refusal: Refusal;
+}) {
+  return (
+    <div
+      id={id}
+      role="alert"
+      data-tone="error"
+      data-testid={testId}
+      className="flex flex-col gap-1 text-small text-destructive"
+    >
+      <p>{refusal.text}</p>
+      {refusal.detail ? (
+        <details className="text-muted-foreground">
+          <summary className="cursor-pointer">What Hylla said</summary>
+          <p className="break-words">{refusal.detail}</p>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 type Props = {
   /** Injected in tests; the app builds its own. */
   client?: Pick<
@@ -98,9 +178,17 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   /** The model the open form edits; `undefined` for a new one. */
   const [editing, setEditing] = useState<string | undefined>(undefined);
   const [budget, setBudget] = useState("");
-  const [formError, setFormError] = useState<string | null>(null);
-  const [rowError, setRowError] = useState<string | null>(null);
+  const [formErrors, setFormErrors] = useState<
+    Partial<Record<Field | "save", Refusal>>
+  >({});
+  const [budgetError, setBudgetError] = useState<Refusal | null>(null);
+  const [rowErrors, setRowErrors] = useState<Record<string, Refusal>>({});
+  const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  /** The id of the element to focus once the next render settles. */
+  const [focusId, setFocusId] = useState<string | null>(null);
+  /** The button that opened the form, so Cancel can hand focus back. */
+  const opener = useRef<string>(IDS.add);
 
   // Idempotent load; `live` guards the React-19 strict-mode double-mount.
   useEffect(() => {
@@ -111,86 +199,215 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
         setLoaded({ kind: "ready", policy });
         setBudget(policy ? String(policy.budget) : "");
       },
-      (e: unknown) =>
-        live && setLoaded({ kind: "failed", message: message(e) }),
+      (e: unknown) => live && setLoaded({ kind: "failed", message: detail(e) }),
     );
     return () => {
       live = false;
     };
   }, [client]);
 
+  // Focus lands only after the change it follows has rendered, so it never
+  // falls to the page when the focused control goes away.
+  useEffect(() => {
+    if (focusId === null || busy) return;
+    const target =
+      document.getElementById(focusId) ?? document.getElementById(IDS.status);
+    target?.focus();
+    setFocusId(null);
+  });
+
   const policy = loaded.kind === "ready" ? loaded.policy : null;
   const models = policy ? Object.keys(policy.thresholds).sort() : [];
 
-  /** The budget the person typed, or the reason it is not one. */
-  function readBudget(): number | string {
-    const raw = budget;
-    const n = Number(raw);
-    if (raw.trim() === "" || !Number.isSafeInteger(n)) {
-      return `Most pairs per submission must be a whole number — got “${raw}”.`;
-    }
-    return n;
-  }
-
-  /** Saves the whole row; answers the refusal's words, or null on success. */
-  async function store(next: ConceptAnalogyPolicy): Promise<string | null> {
+  /**
+   * Re-reads the row, builds the next one from it, and stores that whole.
+   * Answers the row as stored, or why nothing was written.
+   */
+  async function write(
+    build: (
+      fresh: ConceptAnalogyPolicy | null,
+    ) => ConceptAnalogyPolicy | Refused,
+  ): Promise<ConceptAnalogyPolicy | Refused> {
     setBusy(true);
     try {
-      const stored = await client.conceptAnalogyPolicySet(next);
-      setLoaded({ kind: "ready", policy: stored });
-      setBudget(String(stored.budget));
-      return null;
-    } catch (e) {
-      return message(e);
+      let fresh: ConceptAnalogyPolicy | null;
+      try {
+        fresh = await client.conceptAnalogyPolicyGet();
+      } catch (e) {
+        return {
+          refused: {
+            text: "Not saved: Hylla could not read the current thresholds.",
+            detail: detail(e),
+          },
+        };
+      }
+      setLoaded({ kind: "ready", policy: fresh });
+      const next = build(fresh);
+      if ("refused" in next) return next;
+      try {
+        const stored = await client.conceptAnalogyPolicySet(next);
+        setLoaded({ kind: "ready", policy: stored });
+        setBudget(String(stored.budget));
+        return stored;
+      } catch (e) {
+        return {
+          refused: {
+            text: "Not saved: Hylla refused this change.",
+            detail: detail(e),
+          },
+        };
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  async function saveModel(): Promise<void> {
-    if (!draft) return;
-    const model = draft.model.trim();
-    if (!model) return setFormError("Model id is required.");
-    const embed = readNumber(LABELS.embed, draft.embed);
-    if (typeof embed === "string") return setFormError(embed);
-    const judge = readNumber(LABELS.judge, draft.judge);
-    if (typeof judge === "string") return setFormError(judge);
-    if (editing !== model && policy && model in policy.thresholds) {
-      return setFormError(
-        `“${model}” already has thresholds — edit it instead.`,
-      );
-    }
-    let base = policy;
-    if (!base) {
-      const pairs = readBudget();
-      if (typeof pairs === "string") return setFormError(pairs);
-      base = { thresholds: {}, budget: pairs };
-    }
-    const refused = await store(
-      withModel(base, model, { embed, judge }, editing),
-    );
-    if (refused) return setFormError(`Not saved. ${refused}`);
+  function openForm(next: ThresholdDraft, model: string | undefined) {
+    opener.current = model === undefined ? IDS.add : IDS.edit(model);
+    // The last outcome is about an earlier action; left up, it reads as
+    // this one's.
+    setStatus("");
+    setDraft(next);
+    setEditing(model);
+    setFormErrors({});
+    setFocusId(IDS.field("model"));
+  }
+
+  function closeForm() {
     setDraft(null);
-    setFormError(null);
+    setFormErrors({});
+    setFocusId(opener.current);
+  }
+
+  async function saveModel(): Promise<void> {
+    if (!draft || busy) return;
+    setStatus("");
+    const model = draft.model.trim();
+    const embed = readScore(LABELS.embed, draft.embed);
+    const judge = readScore(LABELS.judge, draft.judge);
+    const pairs = policy === null ? readBudget(draft.budget) : null;
+    const errors: Partial<Record<Field, Refusal>> = {};
+    if (!model) errors.model = { text: `${LABELS.model} is required.` };
+    if (typeof embed === "string") errors.embed = { text: embed };
+    if (typeof judge === "string") errors.judge = { text: judge };
+    if (typeof pairs === "string") errors.budget = { text: pairs };
+    const first = (["model", "embed", "judge", "budget"] as const).find(
+      (f) => errors[f],
+    );
+    if (first || typeof embed === "string" || typeof judge === "string") {
+      setFormErrors(errors);
+      setFocusId(IDS.field(first ?? "model"));
+      return;
+    }
+    const was = editing;
+    const result = await write((fresh) => {
+      if (was !== undefined && !(fresh && was in fresh.thresholds)) {
+        return {
+          refused: {
+            text: `“${was}” was deleted, so this edit was not saved.`,
+          },
+        };
+      }
+      if (was !== model && fresh && model in fresh.thresholds) {
+        return {
+          refused: {
+            text: `“${model}” already has thresholds. Edit that one instead.`,
+          },
+          field: "model",
+        };
+      }
+      if (fresh) return withModel(fresh, model, { embed, judge }, was);
+      const firstBudget = readBudget(draft.budget);
+      if (typeof firstBudget === "string") {
+        return { refused: { text: firstBudget }, field: "budget" };
+      }
+      return withModel({ thresholds: {}, budget: firstBudget }, model, {
+        embed,
+        judge,
+      });
+    });
+    if ("refused" in result) {
+      const at = result.field ?? "save";
+      setFormErrors({ [at]: result.refused });
+      setFocusId(result.field ? IDS.field(result.field) : IDS.save);
+      return;
+    }
+    setDraft(null);
+    setFormErrors({});
+    setStatus(`Saved thresholds for “${model}”.`);
+    setFocusId(IDS.row(model));
   }
 
   async function removeModel(model: string): Promise<void> {
-    if (!policy) return;
-    const refused = await store(withoutModel(policy, model));
-    setRowError(refused ? `Not removed. ${refused}` : null);
+    if (busy) return;
+    setStatus("");
+    let gone = false;
+    const result = await write((fresh) => {
+      if (fresh && model in fresh.thresholds) {
+        return withoutModel(fresh, model);
+      }
+      gone = true;
+      return { refused: { text: `“${model}” was already removed.` } };
+    });
+    const { [model]: _cleared, ...others } = rowErrors;
+    if ("refused" in result && !gone) {
+      setRowErrors({ ...others, [model]: result.refused });
+      setFocusId(IDS.remove(model));
+      return;
+    }
+    setRowErrors(others);
+    setStatus(gone ? `“${model}” was already removed.` : `Removed “${model}”.`);
+    setFocusId(IDS.status);
   }
 
   async function saveBudget(): Promise<void> {
-    const pairs = readBudget();
-    if (typeof pairs === "string") return setRowError(pairs);
-    if (!policy) {
-      return setRowError("Add a model first. The budget saves with it.");
+    if (busy) return;
+    setStatus("");
+    const pairs = readBudget(budget);
+    if (typeof pairs === "string") {
+      setBudgetError({ text: pairs });
+      setFocusId(IDS.budget);
+      return;
     }
-    const refused = await store({ ...policy, budget: pairs });
-    setRowError(refused ? `Not saved. ${refused}` : null);
+    const result = await write((fresh) =>
+      fresh
+        ? { ...fresh, budget: pairs }
+        : {
+            refused: {
+              text: "Not saved: the thresholds were cleared. Add a model first.",
+            },
+          },
+    );
+    if ("refused" in result) {
+      setBudgetError(result.refused);
+      setFocusId(IDS.budgetSave);
+      return;
+    }
+    setBudgetError(null);
+    setStatus(`${LABELS.budget} saved: ${result.budget}.`);
+    setFocusId(IDS.budgetSave);
   }
 
-  const budgetId = "concept-thresholds-budget";
+  /** The props that tie a form field to its refusal. */
+  function fieldProps(f: Field) {
+    const id = IDS.field(f);
+    const refused = formErrors[f] !== undefined;
+    return {
+      id,
+      "aria-invalid": refused || undefined,
+      "aria-describedby": refused ? `${id}-error ${id}-hint` : `${id}-hint`,
+    };
+  }
+
+  function fieldError(f: Field) {
+    const refusal = formErrors[f];
+    return refusal
+      ? { testId: `thresholds-error-${f}`, text: refusal.text }
+      : null;
+  }
+
+  const focusRing =
+    "outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
 
   return (
     <div
@@ -201,21 +418,28 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-section">Concept link thresholds</h2>
         <Button
+          id={IDS.add}
           variant="outline"
           size="sm"
           data-testid="thresholds-new"
           disabled={loaded.kind !== "ready"}
-          onClick={() => {
-            setDraft({ ...BLANK });
-            setEditing(undefined);
-            setFormError(null);
-          }}
+          onClick={() => openForm({ ...BLANK }, undefined)}
         >
           Add model
         </Button>
       </div>
       <p className="text-small text-muted-foreground">
         Lowest scores, 0 to 1, to link concepts
+      </p>
+
+      <p
+        id={IDS.status}
+        role="status"
+        tabIndex={-1}
+        data-testid="thresholds-status"
+        className={`rounded-md text-small text-foreground empty:sr-only ${focusRing}`}
+      >
+        {status}
       </p>
 
       {loaded.kind === "failed" ? (
@@ -226,16 +450,6 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
         >
           <AlertTitle>Could not load the thresholds</AlertTitle>
           <AlertDescription>{loaded.message}</AlertDescription>
-        </Alert>
-      ) : null}
-
-      {rowError ? (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          data-testid="thresholds-row-error"
-        >
-          <AlertDescription>{rowError}</AlertDescription>
         </Alert>
       ) : null}
 
@@ -254,95 +468,122 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
         {policy
           ? models.map((model) => {
               const t = policy.thresholds[model];
+              const refusal = rowErrors[model];
+              const errorId = `${IDS.remove(model)}-error`;
               return (
                 <li
                   key={model}
+                  id={IDS.row(model)}
+                  tabIndex={-1}
                   data-testid={`thresholds-row-${model}`}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
+                  className={`flex flex-col gap-2 rounded-2xl border border-border/60 bg-card/40 px-4 py-3 ${focusRing}`}
                 >
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="truncate text-body">{model}</span>
-                    <span className="text-small text-muted-foreground">
-                      {LABELS.embed} {t.embed} · {LABELS.judge} {t.judge}
-                    </span>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="truncate text-body">{model}</span>
+                      <span className="text-small text-muted-foreground">
+                        {LABELS.embed} {t.embed} · {LABELS.judge} {t.judge}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Button
+                        id={IDS.edit(model)}
+                        variant="ghost"
+                        size="xs"
+                        aria-label={`Edit ${model}`}
+                        onClick={() =>
+                          openForm(
+                            {
+                              model,
+                              embed: String(t.embed),
+                              judge: String(t.judge),
+                              budget: "",
+                            },
+                            model,
+                          )
+                        }
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        id={IDS.remove(model)}
+                        variant="outline"
+                        size="xs"
+                        aria-disabled={busy || undefined}
+                        aria-label={`Delete ${model}`}
+                        aria-describedby={refusal ? errorId : undefined}
+                        onClick={() => void removeModel(model)}
+                      >
+                        Delete
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      aria-label={`Edit ${model}`}
-                      onClick={() => {
-                        setDraft({
-                          model,
-                          embed: String(t.embed),
-                          judge: String(t.judge),
-                        });
-                        setEditing(model);
-                        setFormError(null);
-                      }}
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      disabled={busy}
-                      aria-label={`Delete ${model}`}
-                      onClick={() => void removeModel(model)}
-                    >
-                      Delete
-                    </Button>
-                  </div>
+                  {refusal ? (
+                    <RefusalText
+                      id={errorId}
+                      testId={`thresholds-row-error-${model}`}
+                      refusal={refusal}
+                    />
+                  ) : null}
                 </li>
               );
             })
           : null}
       </ul>
 
-      {loaded.kind === "ready" ? (
+      {policy ? (
         <form
+          className="flex flex-col gap-1.5"
           onSubmit={(e) => {
             e.preventDefault();
             void saveBudget();
           }}
         >
           <FormField
-            label="Most pairs per submission"
-            id={budgetId}
-            hint={
-              policy
-                ? "More are cut, and the cut is reported"
-                : "Saved with the first model you add"
-            }
+            label={LABELS.budget}
+            id={IDS.budget}
+            hint="Most pairs one run judges. More are cut, and the cut is reported"
           >
             <div className="flex items-center gap-2">
               <Input
-                id={budgetId}
+                id={IDS.budget}
                 inputMode="numeric"
                 className="min-w-0 flex-1"
                 value={budget}
-                aria-describedby={`${budgetId}-hint`}
+                aria-invalid={budgetError ? true : undefined}
+                aria-describedby={
+                  budgetError
+                    ? `${IDS.budget}-error ${IDS.budget}-hint`
+                    : `${IDS.budget}-hint`
+                }
                 onChange={(e) => setBudget(e.target.value)}
               />
-              {policy ? (
-                <Button
-                  type="submit"
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  data-testid="thresholds-budget-save"
-                >
-                  Save budget
-                </Button>
-              ) : null}
+              <Button
+                id={IDS.budgetSave}
+                type="submit"
+                size="sm"
+                variant="outline"
+                aria-disabled={busy || undefined}
+                data-testid="thresholds-budget-save"
+              >
+                Save budget
+              </Button>
             </div>
           </FormField>
+          {budgetError ? (
+            <RefusalText
+              id={`${IDS.budget}-error`}
+              testId="thresholds-budget-error"
+              refusal={budgetError}
+            />
+          ) : null}
         </form>
       ) : null}
 
       {draft ? (
         <form
           data-testid="thresholds-form"
+          noValidate
           className="flex flex-col gap-4 rounded-2xl border border-border/60 bg-card/40 p-4"
           onSubmit={(e) => {
             e.preventDefault();
@@ -355,78 +596,94 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
               : `Edit “${editing}”`}
           </h3>
 
-          {formError ? (
-            <Alert
-              variant="destructive"
-              data-tone="error"
-              data-testid="thresholds-error"
-            >
-              <AlertDescription>{formError}</AlertDescription>
-            </Alert>
-          ) : null}
-
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <FormField
-              label="Model id"
-              id="thresholds-field-model"
+              label={LABELS.model}
+              id={IDS.field("model")}
               hint="The exact id the model is called by"
+              error={fieldError("model")}
             >
               <Input
-                id="thresholds-field-model"
+                {...fieldProps("model")}
                 value={draft.model}
                 spellCheck={false}
-                aria-describedby="thresholds-field-model-hint"
                 onChange={(e) => setDraft({ ...draft, model: e.target.value })}
               />
             </FormField>
             <FormField
               label={LABELS.embed}
-              id="thresholds-field-embed"
+              id={IDS.field("embed")}
               hint="Pairs below it are not judged"
+              error={fieldError("embed")}
             >
               <Input
-                id="thresholds-field-embed"
+                {...fieldProps("embed")}
                 inputMode="decimal"
                 value={draft.embed}
-                aria-describedby="thresholds-field-embed-hint"
                 onChange={(e) => setDraft({ ...draft, embed: e.target.value })}
               />
             </FormField>
             <FormField
               label={LABELS.judge}
-              id="thresholds-field-judge"
+              id={IDS.field("judge")}
               hint="Pairs below it are not linked"
+              error={fieldError("judge")}
             >
               <Input
-                id="thresholds-field-judge"
+                {...fieldProps("judge")}
                 inputMode="decimal"
                 value={draft.judge}
-                aria-describedby="thresholds-field-judge-hint"
                 onChange={(e) => setDraft({ ...draft, judge: e.target.value })}
               />
             </FormField>
           </div>
 
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setDraft(null);
-                setFormError(null);
-              }}
+          {policy === null ? (
+            <FormField
+              label={LABELS.budget}
+              id={IDS.field("budget")}
+              hint="Most pairs one run judges. Saved with this first model"
+              error={fieldError("budget")}
             >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              disabled={busy}
-              data-testid="thresholds-save"
-            >
-              {busy ? "Saving…" : "Save thresholds"}
-            </Button>
+              <Input
+                {...fieldProps("budget")}
+                inputMode="numeric"
+                value={draft.budget}
+                onChange={(e) => setDraft({ ...draft, budget: e.target.value })}
+              />
+            </FormField>
+          ) : null}
+
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={closeForm}
+              >
+                Cancel
+              </Button>
+              <Button
+                id={IDS.save}
+                type="submit"
+                size="sm"
+                aria-disabled={busy || undefined}
+                aria-describedby={
+                  formErrors.save ? `${IDS.save}-error` : undefined
+                }
+                data-testid="thresholds-save"
+              >
+                {busy ? "Saving…" : "Save thresholds"}
+              </Button>
+            </div>
+            {formErrors.save ? (
+              <RefusalText
+                id={`${IDS.save}-error`}
+                testId="thresholds-error"
+                refusal={formErrors.save}
+              />
+            ) : null}
           </div>
         </form>
       ) : null}
