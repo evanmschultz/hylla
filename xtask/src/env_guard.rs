@@ -240,12 +240,13 @@ impl ModuleGraph {
 ///   directory, like a mod-rs file, and `mod r#x;` loads `x.rs` (both
 ///   probed with rustc).
 ///
-/// A declaration inside an inline module block, or a `#[path]` whose value
-/// is not a plain or raw string, is not resolved. An ungated one counts as an
-/// ungated load of every file it could name (every file in the root, when the
-/// value is unreadable), so it can only guard more; a gated one exempts
-/// nothing. Both get a note, except an ungated plain inline `mod x;`, which
-/// could never have exempted anything.
+/// A declaration inside an inline module block, one only the token scan saw,
+/// or a `#[path]` whose value is not a plain or raw string, is not resolved.
+/// An ungated one counts as an ungated load of every file it could name
+/// (every file in the root, when the value is unreadable), so it can only
+/// guard more; a gated one exempts nothing. Each gets a note, except an
+/// ungated plain inline `mod x;` the parse read, which could never have
+/// exempted anything.
 fn module_graph(src_root: &Path, files: &[PathBuf]) -> Result<ModuleGraph> {
     let mut parsed = Vec::with_capacity(files.len());
     let mut path_loaded = HashSet::new();
@@ -288,7 +289,7 @@ fn module_graph(src_root: &Path, files: &[PathBuf]) -> Result<ModuleGraph> {
                             }
                         }
                     }
-                    if d.gated || !matches!(path, ModPath::None) {
+                    if d.gated || !d.parsed || !matches!(path, ModPath::None) {
                         graph.notes.push(format!(
                             "env-guard: cannot resolve `{}` at {}:{}; it exempts nothing, \
                              so the file it loads stays guarded",
@@ -366,6 +367,8 @@ struct ModDecl {
     path: ModPath,
     /// The declaration line starts at column zero (not in an inline block).
     top_level: bool,
+    /// The parse read it; `false` = only the token scan saw it.
+    parsed: bool,
     /// 1-based line and the declaration as written, for notes.
     line: usize,
     text: String,
@@ -407,6 +410,9 @@ impl AttrRun {
                 Some(v) => ModPath::Resolved(v.to_owned()),
                 None => ModPath::Unresolved(attr.to_owned()),
             };
+        } else if tokens(&strip_code(inner, &mut Lex::Code)).contains(&"path") {
+            // `cfg_attr(…, path = …)` and the like: a file the guard cannot name.
+            self.path = ModPath::Unresolved(attr.to_owned());
         }
     }
 }
@@ -433,62 +439,142 @@ fn path_value(rest: &str) -> Option<&str> {
     tail.is_empty().then_some(v)
 }
 
-/// Net `[` minus `]`: above zero, an attribute continues on the next line.
-fn bracket_balance(text: &str) -> i32 {
-    text.chars().fold(0, |n, c| match c {
-        '[' => n + 1,
-        ']' => n - 1,
-        _ => n,
-    })
+/// The index of the `]` that brings `depth` to zero, scanning stripped code
+/// from `from`; else the depth still open at the end of the line.
+fn attr_end(code: &[char], from: usize, mut depth: i32) -> Result<usize, i32> {
+    for (i, &c) in code.iter().enumerate().skip(from) {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth <= 0 {
+                    return Ok(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(depth)
 }
 
-/// Every out-of-line `mod <name>;` declaration line in `file`.
+/// Every out-of-line `mod <name>;` declaration in `file`. Attributes are split
+/// off on stripped code, so a bracket inside a string never moves them, and
+/// several attributes plus the declaration may share one line. Afterwards a
+/// token scan finds every `mod <name>;` the parse did not; each becomes an
+/// ungated, unparsed declaration, so a parse that misses one guards more,
+/// never less. When the file names a `path =` anywhere, such a declaration
+/// could load any file.
 fn module_decls(file: &Path) -> Result<Vec<ModDecl>> {
     let content =
         std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+    let mut lex = Lex::Code;
     let mut run = AttrRun::default();
-    let mut open_attr: Option<String> = None;
+    let mut open: Option<(String, i32)> = None;
     let mut out = Vec::new();
+    let mut toks: Vec<(usize, String)> = Vec::new();
     for (idx, line) in content.lines().enumerate() {
-        let t = line.trim();
-        if let Some(mut text) = open_attr.take() {
-            text.push(' ');
-            text.push_str(t);
-            if bracket_balance(&text) > 0 {
-                open_attr = Some(text);
-            } else {
-                run.add(&text);
+        let starts_in_code = matches!(lex, Lex::Code);
+        let stripped = strip_code(line, &mut lex);
+        toks.extend(
+            tokens(&stripped)
+                .into_iter()
+                .map(|t| (idx + 1, t.to_owned())),
+        );
+        if !starts_in_code && open.is_none() {
+            run = AttrRun::default();
+            continue;
+        }
+        let raw: Vec<char> = line.chars().collect();
+        let code: Vec<char> = stripped.chars().collect();
+        let text = |from: usize, to: usize| raw[from..to].iter().collect::<String>();
+        let mut pos = 0;
+        if let Some((mut attr, depth)) = open.take() {
+            match attr_end(&code, 0, depth) {
+                Ok(end) => {
+                    attr.push(' ');
+                    attr.push_str(text(0, end + 1).trim());
+                    run.add(&attr);
+                    pos = end + 1;
+                }
+                Err(depth) => {
+                    attr.push(' ');
+                    attr.push_str(line.trim());
+                    open = Some((attr, depth));
+                    continue;
+                }
             }
-            continue;
         }
-        if t.is_empty() || t.starts_with("//") {
-            continue;
-        }
-        if t.starts_with('#') && !t.starts_with("#!") {
-            if bracket_balance(t) > 0 {
-                open_attr = Some(t.to_owned());
-            } else {
-                run.add(t);
+        loop {
+            while code.get(pos).is_some_and(|c| c.is_whitespace()) {
+                pos += 1;
             }
+            let opens_attr = code.get(pos) == Some(&'#')
+                && code[pos + 1..].iter().find(|c| !c.is_whitespace()) == Some(&'[');
+            if !opens_attr {
+                break;
+            }
+            match attr_end(&code, pos + 1, 0) {
+                Ok(end) => {
+                    run.add(&text(pos, end + 1));
+                    pos = end + 1;
+                }
+                Err(depth) => {
+                    open = Some((text(pos, raw.len()), depth));
+                    break;
+                }
+            }
+        }
+        let rest: String = code[pos..].iter().collect();
+        let rest = rest.trim();
+        if open.is_some() || rest.is_empty() {
             continue;
         }
-        let code = t.split_once("//").map_or(t, |(c, _)| c).trim_end();
-        if let Some(name) = declared_module_name(code) {
+        if let Some(name) = declared_module_name(rest) {
             let run = std::mem::take(&mut run);
             out.push(ModDecl {
                 name: name.to_owned(),
                 gated: run.gated,
                 text: match &run.path {
-                    ModPath::None => code.to_owned(),
-                    ModPath::Resolved(v) => format!("#[path = \"{v}\"] {code}"),
-                    ModPath::Unresolved(attr) => format!("{attr} {code}"),
+                    ModPath::None => rest.to_owned(),
+                    ModPath::Resolved(v) => format!("#[path = \"{v}\"] {rest}"),
+                    ModPath::Unresolved(attr) => format!("{attr} {rest}"),
                 },
                 path: run.path,
                 top_level: !line.starts_with(char::is_whitespace),
+                parsed: true,
                 line: idx + 1,
             });
         }
         run = AttrRun::default();
+    }
+
+    let names_a_path = toks
+        .windows(3)
+        .any(|w| matches!(w[0].1.as_str(), "[" | "(" | ",") && w[1].1 == "path" && w[2].1 == "=");
+    let parsed: HashSet<(usize, String)> = out.iter().map(|d| (d.line, d.name.clone())).collect();
+    let lines: Vec<&str> = content.lines().collect();
+    for w in toks.windows(3) {
+        let name = w[1].1.strip_prefix("r#").unwrap_or(&w[1].1);
+        if w[0].1 != "mod" || w[2].1 != ";" || !name.starts_with(is_ident_char) {
+            continue;
+        }
+        if parsed.contains(&(w[0].0, name.to_owned())) {
+            continue;
+        }
+        let text = lines[w[0].0 - 1].trim().to_owned();
+        out.push(ModDecl {
+            name: name.to_owned(),
+            gated: false,
+            path: if names_a_path {
+                ModPath::Unresolved(text.clone())
+            } else {
+                ModPath::None
+            },
+            top_level: false,
+            parsed: false,
+            line: w[0].0,
+            text,
+        });
     }
     Ok(out)
 }
@@ -647,97 +733,132 @@ pub(crate) fn code_lines(path: &Path) -> Result<Vec<(usize, String)>> {
             }
         }
 
-        // Lexer pass: adjust brace depth ONLY for code-context `{`/`}`, and
-        // latch a pending cfg(test) onto the depth at which its block opens.
-        let chars: Vec<char> = line.chars().collect();
-        let n = chars.len();
-        let mut i = 0;
-        while i < n {
-            match lex {
-                Lex::Block(nest) => {
-                    if chars[i] == '*' && i + 1 < n && chars[i + 1] == '/' {
-                        lex = if nest <= 1 {
-                            Lex::Code
-                        } else {
-                            Lex::Block(nest - 1)
-                        };
-                        i += 2;
-                    } else if chars[i] == '/' && i + 1 < n && chars[i + 1] == '*' {
-                        lex = Lex::Block(nest + 1);
-                        i += 2;
-                    } else {
-                        i += 1;
+        // Adjust brace depth ONLY for code-context `{`/`}`, and latch a
+        // pending cfg(test) onto the depth at which its block opens.
+        for c in strip_code(line, &mut lex).chars() {
+            match c {
+                '{' => {
+                    if pending_cfg_test && test_scope_depth.is_none() {
+                        test_scope_depth = Some(depth);
+                        pending_cfg_test = false;
+                    }
+                    depth += 1;
+                }
+                '}' => {
+                    depth -= 1;
+                    if let Some(d) = test_scope_depth
+                        && depth <= d
+                    {
+                        test_scope_depth = None;
                     }
                 }
-                Lex::Str => {
-                    if chars[i] == '\\' {
-                        i += 2; // skip the escaped char (incl. an escaped `"`)
-                    } else if chars[i] == '"' {
-                        lex = Lex::Code;
-                        i += 1;
-                    } else {
-                        i += 1;
-                    }
-                }
-                Lex::RawStr(hashes) => {
-                    if chars[i] == '"' && raw_close_matches(&chars, i + 1, hashes) {
-                        lex = Lex::Code;
-                        i += 1 + hashes;
-                    } else {
-                        i += 1;
-                    }
-                }
-                Lex::Code => {
-                    let c = chars[i];
-                    if c == '/' && i + 1 < n && chars[i + 1] == '/' {
-                        break; // rest of the line is a comment
-                    }
-                    if c == '/' && i + 1 < n && chars[i + 1] == '*' {
-                        lex = Lex::Block(1);
-                        i += 2;
-                        continue;
-                    }
-                    // String open — guard against a trailing identifier char
-                    // so `for`/`error`/`sub` don't misfire as `r`/`b` prefixes.
-                    let prefix_ok = i == 0 || !is_ident_char(chars[i - 1]);
-                    if prefix_ok && let Some((new_lex, consumed)) = try_open_string(&chars, i) {
-                        lex = new_lex;
-                        i += consumed;
-                        continue;
-                    }
-                    if c == '\'' {
-                        if let Some(next) = char_literal_end(&chars, i) {
-                            i = next; // char literal — its braces are inert
-                            continue;
-                        }
-                        i += 1; // a lifetime tick — ordinary code
-                        continue;
-                    }
-                    match c {
-                        '{' => {
-                            if pending_cfg_test && test_scope_depth.is_none() {
-                                test_scope_depth = Some(depth);
-                                pending_cfg_test = false;
-                            }
-                            depth += 1;
-                        }
-                        '}' => {
-                            depth -= 1;
-                            if let Some(d) = test_scope_depth
-                                && depth <= d
-                            {
-                                test_scope_depth = None;
-                            }
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
+                _ => {}
             }
         }
     }
 
     Ok(out)
+}
+
+/// `line` with every string, char-literal and comment character blanked to a
+/// space, so char positions still match the raw line; `lex` carries the
+/// context the line ends in over to the next one.
+fn strip_code(line: &str, lex: &mut Lex) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    let mut out = vec![' '; n];
+    let mut i = 0;
+    while i < n {
+        match *lex {
+            Lex::Block(nest) => {
+                if chars[i] == '*' && i + 1 < n && chars[i + 1] == '/' {
+                    *lex = if nest <= 1 {
+                        Lex::Code
+                    } else {
+                        Lex::Block(nest - 1)
+                    };
+                    i += 2;
+                } else if chars[i] == '/' && i + 1 < n && chars[i + 1] == '*' {
+                    *lex = Lex::Block(nest + 1);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            Lex::Str => {
+                if chars[i] == '\\' {
+                    i += 2; // skip the escaped char (incl. an escaped `"`)
+                } else {
+                    if chars[i] == '"' {
+                        *lex = Lex::Code;
+                    }
+                    i += 1;
+                }
+            }
+            Lex::RawStr(hashes) => {
+                if chars[i] == '"' && raw_close_matches(&chars, i + 1, hashes) {
+                    *lex = Lex::Code;
+                    i += 1 + hashes;
+                } else {
+                    i += 1;
+                }
+            }
+            Lex::Code => {
+                let c = chars[i];
+                if c == '/' && i + 1 < n && chars[i + 1] == '/' {
+                    break; // rest of the line is a comment
+                }
+                if c == '/' && i + 1 < n && chars[i + 1] == '*' {
+                    *lex = Lex::Block(1);
+                    i += 2;
+                    continue;
+                }
+                // String open — guard against a trailing identifier char
+                // so `for`/`error`/`sub` don't misfire as `r`/`b` prefixes.
+                let prefix_ok = i == 0 || !is_ident_char(chars[i - 1]);
+                if prefix_ok && let Some((new_lex, consumed)) = try_open_string(&chars, i) {
+                    *lex = new_lex;
+                    i += consumed;
+                    continue;
+                }
+                if c == '\''
+                    && let Some(next) = char_literal_end(&chars, i)
+                {
+                    i = next; // char literal — its braces are inert
+                    continue;
+                }
+                out[i] = c;
+                i += 1;
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The identifiers (a raw `r#x` kept whole) and single punctuation characters
+/// of a [`strip_code`] line.
+fn tokens(code: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut it = code.char_indices().peekable();
+    while let Some((start, c)) = it.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        let mut end = start + c.len_utf8();
+        if is_ident_char(c) {
+            while let Some(&(i, n)) = it.peek() {
+                let raw_ident =
+                    &code[start..i] == "r" && n == '#' && code[i + 1..].starts_with(is_ident_char);
+                if !(is_ident_char(n) || raw_ident) {
+                    break;
+                }
+                end = i + n.len_utf8();
+                it.next();
+            }
+        }
+        out.push(&code[start..end]);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1246,6 +1367,242 @@ mod tests {
         let report = scan_report(dir.path()).unwrap();
         assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
         assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+    }
+
+    const READ: &str = "pub fn t() { let _ = std::env::var(\"X\"); }\n";
+    const GATED_PATH_TO_BAR: (&str, &str) =
+        ("a.rs", "#[cfg(test)]\n#[path = \"bar.rs\"]\nmod t;\n");
+
+    /// A workspace whose one crate `src/` holds `files`.
+    fn probe_tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        for (rel, body) in files {
+            let path = src.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            write_file(&path, body);
+        }
+        dir
+    }
+
+    fn flagged_names(report: &ScanReport) -> Vec<String> {
+        let mut names: Vec<_> = report
+            .violations
+            .iter()
+            .map(|v| v.file.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// P1: attributes and a declaration on one line are split, so the ungated
+    /// `pub mod bar;` is read and keeps `bar.rs` guarded with no note.
+    #[test]
+    fn reads_a_declaration_sharing_a_line_with_its_attribute() {
+        let dir = probe_tree(&[
+            ("lib.rs", "pub mod a;\n#[allow(unused)] pub mod bar;\n"),
+            GATED_PATH_TO_BAR,
+            ("bar.rs", READ),
+        ]);
+        let report = scan_report(dir.path()).unwrap();
+        assert_eq!(flagged_names(&report), ["bar.rs"]);
+        assert_eq!(report.notes, Vec::<String>::new());
+    }
+
+    /// P2: a `[` inside a string in an attribute does not open a bracket, so
+    /// the next line's `pub mod bar;` is read, not swallowed.
+    #[test]
+    fn a_bracket_in_an_attribute_string_does_not_swallow_the_next_line() {
+        let dir = probe_tree(&[
+            ("lib.rs", "pub mod a;\n#[doc = \"[\"]\npub mod bar;\n"),
+            GATED_PATH_TO_BAR,
+            ("bar.rs", READ),
+        ]);
+        let report = scan_report(dir.path()).unwrap();
+        assert_eq!(flagged_names(&report), ["bar.rs"]);
+        assert_eq!(report.notes, Vec::<String>::new());
+    }
+
+    /// P3: one-line `#[cfg(test)] #[path] mod t;` resolves and exempts its
+    /// file; the ungated one-line form beside it keeps its file guarded.
+    #[test]
+    fn resolves_one_line_path_declarations() {
+        let dir = probe_tree(&[
+            (
+                "lib.rs",
+                "#[cfg(test)] #[path = \"x.rs\"] mod t;\n\
+                 #[allow(dead_code)] #[path = \"y.rs\"] mod u;\n",
+            ),
+            ("x.rs", READ),
+            ("y.rs", READ),
+        ]);
+        let report = scan_report(dir.path()).unwrap();
+        assert_eq!(flagged_names(&report), ["y.rs"]);
+        assert_eq!(report.notes, Vec::<String>::new());
+    }
+
+    /// A `mod <name>;` the parse cannot read (two on a line, one split over
+    /// lines) is still an ungated load by name, with one note each.
+    #[test]
+    fn the_token_scan_guards_declarations_the_parse_misses() {
+        for (lib, notes) in [
+            ("pub mod a; pub mod bar;\n", vec!["lib.rs:1", "lib.rs:1"]),
+            ("pub mod a;\npub mod\nbar;\n", vec!["lib.rs:2"]),
+        ] {
+            let dir = probe_tree(&[("lib.rs", lib), GATED_PATH_TO_BAR, ("bar.rs", READ)]);
+            let report = scan_report(dir.path()).unwrap();
+            assert_eq!(flagged_names(&report), ["bar.rs"], "{lib}");
+            assert_eq!(report.notes.len(), notes.len(), "{lib}: {:?}", report.notes);
+            for (note, at) in report.notes.iter().zip(notes) {
+                assert!(note.contains(at), "{note}");
+            }
+        }
+    }
+
+    /// The new guard flags every line `main`'s guard flags, on every probe
+    /// where it cannot be sure a load is test-only.
+    #[test]
+    fn flags_a_superset_of_mains_guard_on_every_probe() {
+        let probes: &[&[(&str, &str)]] = &[
+            &[
+                ("lib.rs", "pub mod a;\n#[allow(unused)] pub mod bar;\n"),
+                GATED_PATH_TO_BAR,
+            ],
+            &[
+                ("lib.rs", "pub mod a;\n#[doc = \"[\"]\npub mod bar;\n"),
+                GATED_PATH_TO_BAR,
+            ],
+            &[
+                (
+                    "lib.rs",
+                    "pub mod a;\n#[allow(dead_code)] #[path = \"bar.rs\"] mod u;\n",
+                ),
+                GATED_PATH_TO_BAR,
+            ],
+            &[("lib.rs", "pub mod a; pub mod bar;\n"), GATED_PATH_TO_BAR],
+            &[("lib.rs", "pub mod a;\npub mod\nbar;\n"), GATED_PATH_TO_BAR],
+            &[("lib.rs", "pub mod a;\npub mod bar;\n"), GATED_PATH_TO_BAR],
+            &[
+                (
+                    "lib.rs",
+                    "pub mod a;\n#[cfg_attr(all(), path = \"bar.rs\")]\nmod other;\n",
+                ),
+                GATED_PATH_TO_BAR,
+            ],
+            &[(
+                "lib.rs",
+                "const S: &str = \"\n#[cfg(test)]\nmod bar;\n\";\n",
+            )],
+            &[
+                ("lib.rs", "#[cfg(test)]\nmod bar;\nmod a;\n"),
+                ("a.rs", "#[cfg(test)]\nmod tests;\nmod bar;\n"),
+                ("a/tests.rs", READ),
+            ],
+        ];
+        for files in probes {
+            let mut files = files.to_vec();
+            files.push(("bar.rs", READ));
+            files.push(("a/bar.rs", READ));
+            let dir = probe_tree(&files);
+            let new: HashSet<_> = scan(dir.path())
+                .unwrap()
+                .into_iter()
+                .map(|v| (v.file, v.line))
+                .collect();
+            let mut main_flags = Vec::new();
+            for root in scan_roots(dir.path()) {
+                let mut walked = Vec::new();
+                collect_rs_files(&root, &mut walked).unwrap();
+                for f in walked {
+                    if !is_exempt_path(&f) && !main_guard::exempt(&f) {
+                        main_flags.extend(scan_file(&f).unwrap());
+                    }
+                }
+            }
+            assert!(!main_flags.is_empty(), "{files:?}");
+            for v in main_flags {
+                assert!(
+                    new.contains(&(v.file.clone(), v.line)),
+                    "{files:?}: main flags {v:?}, the new guard does not"
+                );
+            }
+        }
+    }
+
+    /// `main`'s out-of-line exemption, kept as the reference the new guard
+    /// must never guard less than.
+    mod main_guard {
+        use std::path::{Path, PathBuf};
+
+        pub fn exempt(path: &Path) -> bool {
+            let Some((name, dir)) = name_and_dir(path) else {
+                return false;
+            };
+            for parent in parents(dir) {
+                if !parent.is_file() {
+                    continue;
+                }
+                let decls = declarations(&parent, name);
+                if !decls.is_empty() && decls.iter().all(|&g| g) {
+                    return true;
+                }
+                if !decls.is_empty() {
+                    return exempt(&parent);
+                }
+            }
+            false
+        }
+
+        fn name_and_dir(path: &Path) -> Option<(&str, &Path)> {
+            let stem = path.file_stem()?.to_str()?;
+            let dir = path.parent()?;
+            match stem {
+                "lib" | "main" => None,
+                "mod" => Some((dir.file_name()?.to_str()?, dir.parent()?)),
+                _ => Some((stem, dir)),
+            }
+        }
+
+        fn parents(dir: &Path) -> Vec<PathBuf> {
+            let mut out = vec![dir.join("mod.rs"), dir.join("lib.rs"), dir.join("main.rs")];
+            if let (Some(up), Some(name)) = (dir.parent(), dir.file_name()) {
+                let mut sibling = name.to_os_string();
+                sibling.push(".rs");
+                out.push(up.join(sibling));
+            }
+            out
+        }
+
+        fn declarations(parent: &Path, name: &str) -> Vec<bool> {
+            let content = std::fs::read_to_string(parent).unwrap();
+            let decl = format!("mod {name};");
+            let mut gated = false;
+            let mut out = Vec::new();
+            for line in content.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with("//") {
+                    continue;
+                }
+                if t.starts_with("#[") {
+                    gated |= t == "#[cfg(test)]";
+                    continue;
+                }
+                let is_decl = t == decl
+                    || t.strip_prefix("pub").is_some_and(|rest| {
+                        let rest = rest.trim_start();
+                        let rest = match rest.strip_prefix('(') {
+                            Some(vis) => vis.split_once(')').map_or("", |(_, r)| r).trim_start(),
+                            None => rest,
+                        };
+                        rest == decl
+                    });
+                if is_decl {
+                    out.push(gated);
+                }
+                gated = false;
+            }
+            out
+        }
     }
 
     fn write_file(path: &Path, content: &str) {
