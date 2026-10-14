@@ -94,6 +94,8 @@ Code facts checked at e84b10e60.
    - Users may change or remove it in their own prompts.
    - Hylla never overrides a user's CLAUDE.md, AGENTS.md or agent files.
 
+**Walkthrough priority:** start with what unblocks the local graph, stock SQLite and GDD. The board owns execution order; this is not another work list. Hosted-service choices must not hold up local MVP work. Before detailed team design, discuss the hosted corpus database and schema portability in [S9](#s9). Discuss receipts with [B20](#b20).
+
 **Sources**
 - DL-n = [decisions log](docs/MVP_DECISIONS_LOG.md): resolve by number, newest wins.
 - Card ids = the first 8 characters on the board, or the full key where a card has a named key.
@@ -2351,7 +2353,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *dead name*: a name no live agent holds now.
   - *broker*: A go-between that passes messages along.
 - **Ruled:** delivered at once through the MCP channel; never typed into a terminal; receipt and two times on the card (DL-439 items 1, 2, 5-7).
-- **Code:** `BoardChannel` delivers at least once, with receipts, to picked or declared recipients ([board_channel.rs](crates/hylla-mcp/src/board_channel.rs)). Not yet: `to` on MCP comments.
+- **Evidence boundary:** MCP comments expose an explicit `to` field; the board communication test exercised it. The routing question on card `7c063522` reports that body-text names also route today. Its proposed explicit-field-only replacement is open, not shipped. Do not use this older design discussion as a current implementation inventory.
 - **Options:**
   - **1a** A mention record on the card, which the agent's own channel watches.
     - *Means:* Question 1. The card stores who the mention is for (id + name), when it was handed over, and when it was seen. Each agent's channel watches for its own id.
@@ -3699,6 +3701,12 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - The prototype must present these choices as requirements, not suggest they already work. Refresh its baked planning graph from this source before the live walkthrough.
   - Prerelease acceptance uses real desktop and phone delivery: a subscribed event arrives; an unselected status event does not; a sender cannot defeat the chosen subscription; mentions and addressed items arrive; agent watches cannot expose private columns; denied setting changes leave settings unchanged; grouping shows the declared count and snooze resumes as configured. Read screenshots and run accessibility and careless-use checks.
   - Phone pushes show the card title, author and first line, encrypted end to end and decrypted on the paired phone (DL-634). Apple must not be able to read that text. Fixed words remain until the encrypted path lands; verify the actual build, never infer working previews from the ruling.
+- **Receipts and reminders — joint discussion:** a viewer must not see their own delivery or read status. Receipt changes never send a notification or wake an agent on their own. An agent needs a small receipt lookup for a specific original item, without reading its whole card.
+  - An explicit **Remind** action resurfaces the original card or comment for its recipient. It neither resends the text nor adds a comment. People need the same action with each other.
+  - **Open:** whether and how people may disable receipts to other people, subject to project-owner rules. Do not choose a settings or enforcement scheme without that discussion.
+  - **Prototype:** show a recipient viewing an item with their own status hidden; another sender checking that item's receipt; an explicit reminder opening the original item; and the unresolved receipt-privacy choice. Keep receipt state distinct from an answer.
+  - **Acceptance to prove:** desktop and phone hide the viewer's own status; receipt writes cause no independent pushes or agent events; the small lookup returns the intended item's state; reminding creates no duplicate item or comment. Check repeat reminders, reconnects and unanswered versus answered items. These are requirements, not a claim that a receipt API or reminder control exists.
+  - **Discussion card:** `f34fccbb` — “DISCUSS (you + planner): read receipts…”. Recipient-field versus body-text routing remains a separate open question, card `7c063522`; do not settle it through this section.
 - **Rests on:** DL-633 and DL-634; DL-582's typed thread entries; the board view ([B11](#b11)). These are requirements, not shipped-state claims.
 - **Unblocks:** user-controlled subscriptions and an understandable setup walkthrough
 - **Depends on:** [B7](#b7) — declared entry types and alert headings give watches meaningful filters and notices.
@@ -6206,8 +6214,15 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Rec: a.** Your phone and Mac share now · a teammate gets a project only by cloning its repo, with its `.hylla/` folder · no applet sharing in MVP. All three reviewers agree.
   - *Why:* DL-465 already rules that .hylla/ carries a project's declarations, and in-app applet sharing brings App Store risk. All three debaters agreed.
 - **Missing to decide:** Not designed: what exactly a teammate's copy includes (DL-301 says only that they re-ingest and usage data is personal). No reader of project settings in .hylla/ is built yet (P7).
+- **Team and hosted-service discussion:** the git-only option above is a recommendation, not a ruling that excludes native team communication. Discuss these choices without delaying local graph, SQLite or GDD work:
+  1. **Hosted corpus first:** identify the hosted database/provider requirements and the schema translation or migration needed between local and hosted stores. Preserve identity, temporal windows, edges and retrieval semantics. Stock SQLite remains the local requirement; no hosted engine or replacement adapter is selected here. Claims about scale need measurements.
+  2. **Then team communication:** compare Slack/Jira integrations with native cross-Hylla board communication. Compare a tailnet-based team with an optional Hylla-operated relay that does not require contributors to join a tailnet. Neither route is selected.
+  3. **Private board traffic:** any proposed Hylla-operated relay must be open source and end-to-end encrypted so Hylla cannot read the private content. Design membership, key distribution and removal, offline delivery, metadata exposure and abuse handling before claiming that property. Public or organization corpus RAG and its auth/metering service are separate trust and data flows.
+  4. **Access and cost:** iOS and teams are intended to be free. Decide any large-team hosting limits and cost policy before launch; no surprise free-to-paid cliff. Do not restore a paid-mobile or paid-team-creator model from older proposals.
+  5. **Prototype:** show these as unresolved choices, with private-board and hosted-corpus flows kept separate. Include a teammate joining without a tailnet as a candidate journey, not a working feature. Cross-person MVP scope still needs a ruling.
+- **Discussion card:** `f34fccbb` — receipts, teams and hosted-service questions; the prerelease checklist holds the release-policy review. Historical source provenance is on that card, not an implementation claim.
 - **Card:** `638fd7cd` c.
-- **Unblocks:** Wave 6: sharing: phone and Mac now; teammates only by git.
+- **Unblocks:** the sharing-scope decision; the git-only recommendation above is not a settled team boundary.
 - **Shapes:** [A5](#a5)
 
 ---
