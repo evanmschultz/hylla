@@ -768,6 +768,17 @@ export interface ComposerProps {
   /** Send's words, which say a send is on its way. */
   sendLabel: string;
   onSend: () => void;
+  /** Send's look; the default is the page's main action. */
+  sendVariant?: "default" | "outline";
+  /**
+   * Another action of the same send, before Send on its row, such as Approve
+   * beside Deny. It is its own button: Ctrl+Enter never presses it.
+   */
+  beforeSend?: ReactNode;
+  /** The box carries no files: no "+", and nothing dropped joins it. */
+  withoutFiles?: boolean;
+  /** What Ctrl+Enter does, in place of "sends". */
+  shortcutDoes?: string;
   /**
    * The box holds text that can no longer be sent: no keys, no files, and
    * `footer` in place of Send.
@@ -830,6 +841,10 @@ export function Composer({
   sendable: callerSendable,
   sendLabel,
   onSend,
+  sendVariant = "default",
+  beforeSend,
+  withoutFiles = false,
+  shortcutDoes = "sends",
   closed = false,
   notices,
   refused,
@@ -953,7 +968,7 @@ export function Composer({
   // A compact "+" says on the line under Send where files go and how to
   // change it, or why it is held back, never squeezed to a word a line.
   const [note, setNote] = useState<HTMLDivElement | null>(null);
-  const addFiles = (
+  const addFiles = withoutFiles ? null : (
     <AddFiles
       client={client}
       dir={workingFolder}
@@ -1334,9 +1349,11 @@ export function Composer({
             className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${pinned ? SEND_ROW_AWAY_AT_REST : ""}`}
           >
             <span className="flex shrink-0 items-center gap-x-3">
+              {beforeSend}
               <Button
                 ref={setSendButton}
                 type="submit"
+                variant={sendVariant}
                 disabled={!sendable}
                 {...tap}
                 onClick={onSendClick}
@@ -1362,7 +1379,7 @@ export function Composer({
                 data-composer-hint=""
                 className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground"
               >
-                Ctrl+Enter or ⌘+Enter sends.
+                Ctrl+Enter or ⌘+Enter {shortcutDoes}.
               </p>
             )}
           </div>

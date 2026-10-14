@@ -4437,7 +4437,7 @@ impl HyllaServer {
     /// skips that wait's own push without telling them nothing. A record that
     /// cannot be written leaves the push sent and says so; the desktop then
     /// pushes the wait too, which repeats news rather than drops it.
-    async fn push_question(
+    pub(crate) async fn push_question(
         &self,
         work: &WorkGraph,
         notify: &hylla_config::NotifyConfig,

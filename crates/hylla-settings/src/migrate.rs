@@ -93,7 +93,9 @@
 //! Drafts column, then [`WORKBENCH_CHOSEN_STEP`] each sidebar's chosen view
 //! into a `ui.workbench` row that predates it, then [`PHONE_LINK_PARTS_STEP`]
 //! the shipped frame bound, part size, held-answer ceiling and idle time into a
-//! `phone_link` row that predates them). Each
+//! `phone_link` row that predates them, then [`SETTINGS_DECISIONS_STEP`]
+//! `settings_decisions`, the person's answer to each settings change an agent
+//! asked for). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -108,7 +110,12 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = PHONE_LINK_PARTS_STEP;
+pub const SCHEMA_VERSION: i64 = SETTINGS_DECISIONS_STEP;
+
+/// The version the step adding `settings_decisions`, the person's one answer
+/// to each settings change an agent asked for, stamps. ONE constant, so its
+/// place in the sequence moves in one place.
+pub(crate) const SETTINGS_DECISIONS_STEP: i64 = PHONE_LINK_PARTS_STEP + 1;
 
 /// The version the step writing the shipped `max_frame_bytes`,
 /// `reply_part_bytes`, `held_reply_bytes` and `held_reply_idle_ms` into a
@@ -1659,6 +1666,25 @@ fn trust_requests_ddl() -> String {
 /// content at that path is asked about again. The two `CHECK`s keep out a row
 /// no decision could mean. Additive `CREATE TABLE IF NOT EXISTS` —
 /// self-idempotent. FROZEN once shipped.
+/// One row per settings request the person decided. The row and the changes
+/// an approval applies commit in one transaction, so a request is applied
+/// once or not at all, whichever process answers it.
+fn settings_decisions_ddl() -> String {
+    // The total mint, as on `trust_requests`.
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    format!(
+        "CREATE TABLE IF NOT EXISTS settings_decisions (
+    request    TEXT PRIMARY KEY NOT NULL,
+    decision   TEXT NOT NULL CHECK (decision IN ('approved', 'denied')),
+    comment    TEXT,
+    changed    INTEGER NOT NULL CHECK (changed >= 0),
+    decided_at TEXT NOT NULL,
+    uuid       TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
+
 fn file_trust_ddl() -> String {
     // The total mint, as on `trust_requests`.
     let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
@@ -2751,6 +2777,10 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                     .seal()?;
                 }
             }
+        }
+        from if from == SETTINGS_DECISIONS_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&settings_decisions_ddl()).seal()?;
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -6503,11 +6533,12 @@ mod tests {
                 BOARD_CONTROL_STEP,
                 WORKBENCH_CHOSEN_STEP,
                 PHONE_LINK_PARTS_STEP,
+                SETTINGS_DECISIONS_STEP,
                 SCHEMA_VERSION,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 57
+                56, 57, 58, 58
             ],
             "a shipped step number never moves; a new step appends"
         );

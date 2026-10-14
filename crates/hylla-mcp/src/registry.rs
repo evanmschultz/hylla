@@ -350,6 +350,16 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // Several settings changes as one request the person approves or denies
+    // in the app; every other mutating Settings tool asks the same way.
+    ToolSpec {
+        wire_name: "hylla_settings_request",
+        summary: "Orch-only: asks the person to approve several settings changes as one request; nothing changes until they approve in the app.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The administrative declaration surface, over real `settings.db` rows. Sm
     // is enforced by the shared ServerHandler dispatcher, while this inventory
     // records classification only.
@@ -1334,6 +1344,7 @@ mod tests {
             "hylla_settings_board_sessions_get",
             "hylla_settings_query_get",
             "hylla_settings_query_set",
+            "hylla_settings_request",
             "hylla_admin_prompt_upsert",
             "hylla_admin_prompt_get",
             "hylla_admin_prompt_list",
@@ -1499,6 +1510,7 @@ mod tests {
             ("hylla_settings_board_sessions_get", Sm),
             ("hylla_settings_query_get", Sm),
             ("hylla_settings_query_set", Sm),
+            ("hylla_settings_request", Sm),
             ("hylla_admin_prompt_upsert", Sm),
             ("hylla_admin_prompt_get", Sm),
             ("hylla_admin_prompt_list", Sm),

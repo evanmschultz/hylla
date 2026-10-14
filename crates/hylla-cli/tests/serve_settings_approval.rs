@@ -1,0 +1,479 @@
+//! A settings change asked over MCP waits for the person, on real binaries:
+//! the orchestrator's `hylla serve` calls a settings tool, nothing changes,
+//! the request lands on the board and is pushed to the phone's sink, and the
+//! person decides through the runner the desktop's `hylla_card_answer`
+//! command and the phone link both call. An approval applies the whole
+//! request in one write; a denial applies nothing and its words reach the
+//! waiting session as a channel event (DL-483 item 3, DL-631 item 2).
+
+use std::path::Path;
+use std::process::{Child, ChildStdin, Stdio};
+
+use camino::Utf8PathBuf;
+use hylla_fe_api::CardDecision;
+use hylla_fe_api::card_answer::CardAnswerError;
+use hylla_settings::{AttachmentLimits, BoardSessions, SettingsDb};
+use serde_json::{Value, json};
+
+mod common;
+mod settings_approval;
+mod settings_rows;
+
+use common::{ServeIo, response_ceiling, send_line};
+use settings_approval::{decide, waiting};
+
+const CHANNEL_METHOD: &str = "notifications/claude/channel";
+const TOPIC: &str = "hylla-settings-approval";
+const ASKER: &str = "orchestrator";
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    data_dir: Utf8PathBuf,
+}
+
+impl Fixture {
+    fn new(sink: &str) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = Utf8PathBuf::from_path_buf(dir.path().join("state")).expect("utf8 data dir");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        settings_rows::settings_set(
+            data_dir.as_std_path(),
+            "notify",
+            &json!({"enabled": true, "kind": "ntfy", "url": format!("{sink}/{TOPIC}"),
+                    "timeout_ms": 5000, "connect_timeout_ms": 5000})
+            .to_string(),
+        );
+        settings_rows::settings_set(
+            data_dir.as_std_path(),
+            "board.channel",
+            r#"{"poll_interval_ms":50}"#,
+        );
+        Self {
+            _dir: dir,
+            data_dir,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.data_dir.as_std_path()
+    }
+
+    /// `settings.db` as the desktop opens it: the serve may hold it mid-write.
+    async fn settings(&self) -> SettingsDb {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("definition"),
+        );
+        let declared =
+            hylla_config::resolve_storage_write_contention(&cascade).expect("write contention");
+        let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+        SettingsDb::open_with_lock_budget(self.data_dir.join("settings.db"), budget)
+            .await
+            .expect("open settings.db")
+    }
+}
+
+struct Serve {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    io: ServeIo,
+    next_id: i64,
+    events: std::collections::VecDeque<Value>,
+}
+
+impl Serve {
+    fn spawn(data_dir: &Path) -> Self {
+        let mut child = settings_rows::hylla(data_dir)
+            .args(["serve", "--board-channel", ASKER])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn hylla serve");
+        let stdin = child.stdin.take();
+        let io = ServeIo::attach(&mut child);
+        let mut serve = Self {
+            child,
+            stdin,
+            io,
+            next_id: 1,
+            events: std::collections::VecDeque::new(),
+        };
+        serve.send(&json!({
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "settings-approval-test", "version": "0.1.0"},
+            },
+        }));
+        serve.recv();
+        serve.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        serve
+    }
+
+    fn send(&mut self, msg: &Value) {
+        send_line(self.stdin.as_mut().expect("stdin open"), msg);
+    }
+
+    fn recv(&mut self) -> Value {
+        self.io.recv_response(&mut self.child, response_ceiling())
+    }
+
+    /// The whole JSON-RPC response to one tool call.
+    fn call(&mut self, name: &str, args: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        }));
+        loop {
+            let msg = self.recv();
+            // A board event can arrive while a call is answered; it is kept
+            // for `next_event`, in order.
+            if msg["method"] == json!(CHANNEL_METHOD) {
+                self.events.push_back(msg["params"].clone());
+                continue;
+            }
+            assert_eq!(msg["id"], json!(id), "{name}: {msg}");
+            return msg;
+        }
+    }
+
+    fn next_event(&mut self) -> Value {
+        if let Some(event) = self.events.pop_front() {
+            return event;
+        }
+        let msg = self.recv();
+        assert_eq!(msg["method"], json!(CHANNEL_METHOD), "{msg}");
+        msg["params"].clone()
+    }
+
+    fn finish(mut self) {
+        drop(self.stdin.take());
+        let status = self.child.wait().expect("wait for hylla serve");
+        assert!(status.success(), "hylla serve exited {status:?}");
+        self.io.remaining_after_exit();
+        self.io.join();
+    }
+}
+
+async fn limit(settings: &SettingsDb) -> Option<u64> {
+    settings
+        .attachment_limits()
+        .await
+        .expect("read limit")
+        .map(|l| l.max_bytes.get())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settings_call_waits_and_only_the_persons_yes_applies_it() {
+    let (sink, pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let before = limit(&settings).await;
+    let mut serve = Serve::spawn(fixture.path());
+
+    let asked = serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 7_340_032}),
+    );
+    let request = waiting(&asked);
+    assert_eq!(
+        limit(&settings).await,
+        before,
+        "nothing changes before the yes"
+    );
+    let changes = request.body["changes"].as_array().expect("changes");
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0]["field"], json!("value.max_bytes"), "{changes:?}");
+    assert_eq!(changes[0]["to"], json!("7340032"), "{changes:?}");
+    assert_eq!(
+        request.body["notify"]["status"],
+        json!("sent"),
+        "{}",
+        request.body
+    );
+    assert_eq!(
+        request.body["once_approved"][0]["limits"]["max_bytes"],
+        json!(7_340_032),
+        "{}",
+        request.body
+    );
+    assert_eq!(
+        pushes.lock().expect("push log").len(),
+        1,
+        "the phone is told"
+    );
+
+    // A written answer cannot settle it: only Approve or Deny does.
+    let written = settings_approval::runner(fixture.path())
+        .await
+        .answer(&request.card, &request.question, "yes")
+        .await;
+    assert!(
+        matches!(written, Err(CardAnswerError::NeedsDecision)),
+        "{written:?}"
+    );
+    assert_eq!(limit(&settings).await, before);
+
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("approve");
+    assert_eq!(
+        limit(&settings).await,
+        Some(7_340_032),
+        "the yes applied it"
+    );
+    let event = serve.next_event();
+    assert_eq!(event["meta"]["kind"], json!("answer"), "{event}");
+    assert_eq!(
+        event["meta"]["question_id"],
+        json!(request.question),
+        "{event}"
+    );
+    assert!(
+        event["content"]
+            .as_str()
+            .is_some_and(|c| c.ends_with("Approved. 1 change applied.")),
+        "{event}"
+    );
+    let again = decide(fixture.path(), &request, CardDecision::Approve, "").await;
+    assert!(
+        matches!(again, Err(CardAnswerError::AlreadyAnswered { .. })),
+        "{again:?}"
+    );
+    serve.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denial_applies_nothing_and_its_words_reach_the_agent() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let before = limit(&settings).await;
+    let mut serve = Serve::spawn(fixture.path());
+
+    let request = waiting(&serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 1}),
+    ));
+    decide(
+        fixture.path(),
+        &request,
+        CardDecision::Deny,
+        "One byte is too small. Use 20 MB.",
+    )
+    .await
+    .expect("deny");
+    assert_eq!(limit(&settings).await, before, "a denial applies nothing");
+    let event = serve.next_event();
+    let content = event["content"].as_str().expect("content");
+    assert!(
+        content.contains(&format!(
+            "Denied. Nothing was changed: settings · {}.",
+            hylla_settings::ATTACHMENT_LIMITS_KEY
+        )) && content.ends_with("One byte is too small. Use 20 MB."),
+        "{event}"
+    );
+    serve.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_request_changes_several_settings_all_or_nothing() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let mut serve = Serve::spawn(fixture.path());
+    let both = json!({
+        "reason": "Bigger files and a longer session list for the review week.",
+        "calls": [
+            {"tool": "hylla_settings_attachment_limits_set", "arguments": {"max_bytes": 9_000_000}},
+            {"tool": "hylla_settings_board_sessions_set", "arguments": {"shown_days": 9}},
+        ],
+    });
+
+    // Stale: the person changes one of them in the app before answering, so
+    // the yes would land on something they did not see. Nothing applies.
+    let stale = waiting(&serve.call("hylla_settings_request", both.clone()));
+    assert_eq!(
+        stale.body["changes"].as_array().map(Vec::len),
+        Some(2),
+        "{}",
+        stale.body
+    );
+    settings
+        .board_sessions_set(&BoardSessions { shown_days: 3 })
+        .await
+        .expect("the person's own change");
+    let refused = decide(fixture.path(), &stale, CardDecision::Approve, "").await;
+    assert!(
+        matches!(refused, Err(CardAnswerError::SettingsChanged { .. })),
+        "{refused:?}"
+    );
+    assert_ne!(limit(&settings).await, Some(9_000_000), "all or nothing");
+    assert_eq!(
+        settings
+            .board_sessions()
+            .await
+            .expect("read")
+            .map(|s| s.shown_days),
+        Some(3)
+    );
+    decide(fixture.path(), &stale, CardDecision::Deny, "")
+        .await
+        .expect("the stale request can still be denied");
+    serve.next_event();
+
+    let fresh = waiting(&serve.call("hylla_settings_request", both));
+    decide(fixture.path(), &fresh, CardDecision::Approve, "")
+        .await
+        .expect("approve both");
+    assert_eq!(limit(&settings).await, Some(9_000_000));
+    assert_eq!(
+        settings
+            .board_sessions()
+            .await
+            .expect("read")
+            .map(|s| s.shown_days),
+        Some(9)
+    );
+    let event = serve.next_event();
+    assert!(
+        event["content"]
+            .as_str()
+            .is_some_and(|c| c.ends_with("Approved. 2 changes applied.")),
+        "{event}"
+    );
+    serve.finish();
+}
+
+/// The call is resumed by the decision, never held waiting for it: the
+/// session that asked can be gone, and a later one reads the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_outlives_the_session_that_asked_it() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let mut serve = Serve::spawn(fixture.path());
+    let request = waiting(&serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 5_000_000}),
+    ));
+    serve.finish();
+
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("approve with no session running");
+    assert_eq!(limit(&settings).await, Some(5_000_000));
+
+    let mut later = Serve::spawn(fixture.path());
+    let card = later.call(
+        "hylla_card_get",
+        json!({"card_id": request.body["card_id"]}),
+    );
+    assert!(
+        card.to_string().contains("Approved. 1 change applied."),
+        "a later session reads the decision: {card}"
+    );
+    later.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_call_asks_nothing_and_a_call_that_changes_nothing_needs_no_yes() {
+    let (sink, pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    settings
+        .attachment_limits_set(&AttachmentLimits {
+            max_bytes: std::num::NonZeroU64::new(4_096).expect("non-zero"),
+        })
+        .await
+        .expect("seed a limit");
+    let mut serve = Serve::spawn(fixture.path());
+
+    // The tool's own check refuses it exactly as before: no request, no push.
+    let zero = serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 0}),
+    );
+    assert!(
+        zero.get("error").is_some() || zero["result"]["isError"] == json!(true),
+        "{zero}"
+    );
+    let text = zero.to_string();
+    assert!(!text.contains("waiting_for_approval"), "{zero}");
+
+    // Asking for what is already so changes nothing: its own answer, no request.
+    let same = serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 4_096}),
+    );
+    assert!(same.get("error").is_none(), "{same}");
+    assert_eq!(
+        same["result"]["structuredContent"]["limits"]["max_bytes"],
+        json!(4_096),
+        "{same}"
+    );
+
+    // A secret stays refused (DL-164): the tool's own refusal, naming the
+    // variable only, and the value is written nowhere, the board included.
+    let secret = "sk-live-do-not-store-5d1e";
+    let declared = serve.call(
+        "hylla_admin_harness_upsert",
+        json!({"profile": {
+            "name": "probe-harness-secret", "argv": ["claude", "-p"], "env_names": ["PATH"],
+            "config_dir": "/tmp/probe-config", "output_mode": "json", "timeout_ms": 60_000,
+            "api_auth_mode": "subscription", "env": {"ANTHROPIC_API_KEY": secret},
+        }}),
+    );
+    assert_eq!(
+        declared["error"]["data"]["hylla_error"],
+        json!("harness-env-values-not-persistable"),
+        "{declared}"
+    );
+    assert!(!declared.to_string().contains(secret), "{declared}");
+    for file in ["work.db", "work.db-wal", "settings.db", "settings.db-wal"] {
+        let bytes = std::fs::read(fixture.path().join(file)).unwrap_or_default();
+        assert!(
+            !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "{file} holds the refused secret"
+        );
+    }
+
+    // A tool that is not a setting cannot ride a request, nor can the
+    // request tool ride itself.
+    for tool in [
+        "hylla_card_create",
+        "hylla_terminal_close",
+        "hylla_settings_request",
+    ] {
+        let smuggled = serve.call(
+            "hylla_settings_request",
+            json!({"calls": [{"tool": tool, "arguments": {}}]}),
+        );
+        assert!(
+            smuggled.to_string().contains("settings-request-refused"),
+            "{tool}: {smuggled}"
+        );
+    }
+
+    assert!(
+        pushes.lock().expect("push log").is_empty(),
+        "nothing was asked"
+    );
+    let board = serve.call("hylla_board_get", json!({}));
+    assert_eq!(
+        board["result"]["structuredContent"]["cards"],
+        json!([]),
+        "no request card: {board}"
+    );
+    serve.finish();
+}

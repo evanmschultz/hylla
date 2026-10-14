@@ -1,0 +1,238 @@
+//! A settings change an agent asks for is a question on the board, and the
+//! person's Approve or Deny is its answer (DL-483 item 3, DL-631 item 2).
+//!
+//! The question carries every row the change would write and the same as a
+//! person reads it, so the record of what was asked stays on the board with
+//! who asked and who decided. The decision is made only here: `settings.db`
+//! records it, applying an approval in the same transaction, and only then is
+//! the answer written, carrying the decision and, for a denial, the person's
+//! words back to the agent that asked.
+
+use hylla_model::NodeId;
+use hylla_settings::{
+    DecidedRequest, SettingsChangeSet, SettingsDb, SettingsDecision, SettingsError, ShownChange,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{Author, NewQuestion, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind};
+
+/// One tool call an agent made that would change settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsCall {
+    /// The tool's wire name.
+    pub tool: String,
+    /// Its arguments, as the agent sent them.
+    pub arguments: serde_json::Value,
+}
+
+/// What a question asks, or what its answer decided.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SettingsApproval {
+    /// On a question: the change an agent asks the person to approve.
+    Request {
+        /// Why, in the agent's words, which the person reads first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// The calls the agent made, in order.
+        calls: Vec<SettingsCall>,
+        /// Every row they change, which an approval applies.
+        changes: SettingsChangeSet,
+        /// The same, as a person reads it.
+        shown: Vec<ShownChange>,
+    },
+    /// On an answer: the person's decision.
+    Decision {
+        /// `true` for approved.
+        approved: bool,
+        /// What the person said; on a denial it tells the agent what they
+        /// want instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<String>,
+        /// How many rows the approval wrote; 0 for a denial.
+        changed: usize,
+    },
+}
+
+/// What an agent asks to change, as one request.
+#[derive(Debug, Clone)]
+pub struct AskedChange {
+    /// Why, in the agent's words.
+    pub reason: Option<String>,
+    /// The calls the agent made, in order.
+    pub calls: Vec<SettingsCall>,
+    /// Every row they change.
+    pub changes: SettingsChangeSet,
+}
+
+/// A decision the person made and the answer that records it.
+#[derive(Debug, Clone)]
+pub struct Decided {
+    /// The answer on the board.
+    pub answer: WorkNode,
+    /// What `settings.db` recorded.
+    pub decision: DecidedRequest,
+}
+
+impl WorkGraph {
+    /// Raises the question asking the person to approve the settings change
+    /// `calls` would make, on the board card `card`, with the agent's
+    /// `reason`. Nothing is applied: the change waits for [`decide`].
+    ///
+    /// # Errors
+    /// [`WorkError::NotASettingsRequest`] for an empty change; a reason over
+    /// the body limit; otherwise as [`ask`](Self::ask).
+    pub async fn ask_settings(
+        &self,
+        card: &NodeId,
+        new: NewQuestion,
+        request: AskedChange,
+        limits: &WorkLimits,
+    ) -> Result<WorkNode, WorkError> {
+        let AskedChange {
+            reason,
+            calls,
+            changes,
+        } = request;
+        if changes.is_empty() {
+            return Err(WorkError::NotASettingsRequest {
+                question: self.id_for(WorkNodeKind::Question, &new.key)?,
+            });
+        }
+        let reason = reason
+            .map(|r| r.trim().to_owned())
+            .filter(|r| !r.is_empty());
+        if let Some(reason) = &reason {
+            limits.check_body("reason", reason)?;
+        }
+        let shown = changes.shown();
+        let request = SettingsApproval::Request {
+            reason,
+            calls,
+            changes,
+            shown,
+        };
+        self.insert_question(card.clone(), Vec::new(), new, limits, &[], Some(request))
+            .await
+    }
+}
+
+/// At most this many settings are named in a denial; the rest are counted.
+const DENIAL_NAMES: usize = 5;
+
+/// The words of the answer that records `decided` on a request showing
+/// `shown`. A denial names what was denied, then the person's words, so the
+/// agent that asked has the whole of it in the answer.
+#[must_use]
+pub fn decision_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String {
+    if decided.approved {
+        let n = decided.changed;
+        return format!(
+            "Approved. {n} {} applied.",
+            if n == 1 { "change" } else { "changes" }
+        );
+    }
+    let mut named: Vec<&str> = Vec::new();
+    for line in shown {
+        if !named.contains(&line.setting.as_str()) {
+            named.push(&line.setting);
+        }
+    }
+    let mut what = named
+        .iter()
+        .take(DENIAL_NAMES)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if named.len() > DENIAL_NAMES {
+        what.push_str(&format!("; and {} more", named.len() - DENIAL_NAMES));
+    }
+    let head = if what.is_empty() {
+        "Denied. Nothing was changed.".to_owned()
+    } else {
+        format!("Denied. Nothing was changed: {what}.")
+    };
+    match decided.comment.as_deref().map(str::trim) {
+        Some(comment) if !comment.is_empty() => format!("{head}\n\n{comment}"),
+        _ => head,
+    }
+}
+
+/// The person's `decision` on the settings request `question`, as
+/// `developer`: `settings.db` records it, applying an approval whole in the
+/// same transaction, then the answer is written to `to`.
+///
+/// A decision `settings.db` already holds whose answer never reached the
+/// board (the process stopped between the two writes) is written now from
+/// what was recorded, never applied twice.
+///
+/// # Errors
+/// [`WorkError::DecisionOnly`] when `developer` is not the person;
+/// [`WorkError::NotASettingsRequest`]; [`WorkError::AlreadyAnswered`];
+/// [`WorkError::SettingsDecision`] carrying
+/// [`SettingsError::ChangeStale`] when a setting changed since the request,
+/// with nothing applied and no answer written.
+pub async fn decide(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    question: &NodeId,
+    developer: &Author,
+    decision: SettingsDecision,
+    to: Vec<String>,
+) -> Result<Decided, WorkError> {
+    let asked = work.node(question).await?;
+    if !developer.is_developer() {
+        return Err(WorkError::DecisionOnly {
+            question: question.clone(),
+        });
+    }
+    let Some(SettingsApproval::Request { changes, shown, .. }) = &asked.settings_approval else {
+        return Err(WorkError::NotASettingsRequest {
+            question: question.clone(),
+        });
+    };
+    if asked.kind != WorkNodeKind::Question {
+        return Err(WorkError::NotASettingsRequest {
+            question: question.clone(),
+        });
+    }
+    if let Some(answer) = work.answer_of(question).await? {
+        return Err(WorkError::AlreadyAnswered {
+            question: question.clone(),
+            answer,
+        });
+    }
+    let recorded = match settings
+        .settings_request_decide(question.as_str(), decision, changes)
+        .await
+    {
+        Ok(decided) => decided,
+        Err(SettingsError::RequestDecided { .. }) => settings
+            .settings_request_decision(question.as_str())
+            .await
+            .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?
+            .ok_or_else(|| WorkError::Corrupt {
+                id: question.clone(),
+                reason: "settings.db said decided, then held no decision".to_owned(),
+            })?,
+        Err(e) => return Err(WorkError::SettingsDecision(Box::new(e))),
+    };
+    let answer = work
+        .answer_settling(
+            &asked,
+            developer.clone(),
+            decision_words(&recorded, shown),
+            to,
+            Some(SettingsApproval::Decision {
+                approved: recorded.approved,
+                comment: recorded.comment.clone(),
+                changed: recorded.changed,
+            }),
+        )
+        .await?;
+    Ok(Decided {
+        answer,
+        decision: recorded,
+    })
+}

@@ -1,0 +1,71 @@
+/**
+ * One settings request on a card, as the desktop's board read carries it
+ * (`hylla_fe_api::KanbanSettingsRequest`), for the desktop's and the phone's
+ * specs alike.
+ */
+
+import type { KanbanFreeCard, KanbanSettingsRequest } from "@/lib/hylla";
+
+export const SETTINGS_CARD = "hylla.work@main/card/settings-ask";
+export const SETTINGS_QUESTION = "hylla.work@main/question/settings-ask";
+
+export const SETTINGS_REQUEST: KanbanSettingsRequest = {
+  reason: "Bigger files for the review week.",
+  tools: [
+    "hylla_settings_attachment_limits_set",
+    "hylla_settings_board_sessions_set",
+  ],
+  changes: [
+    {
+      setting: "settings · attachments.limits",
+      field: "value.max_bytes",
+      from: "1048576",
+      to: "9000000",
+    },
+    {
+      setting: "settings · board.sessions",
+      field: "value.shown_days",
+      from: null,
+      to: "9",
+    },
+  ],
+};
+
+/** The card an agent's settings request is asked on. */
+export function settingsCard(
+  request: KanbanSettingsRequest = SETTINGS_REQUEST,
+): KanbanFreeCard {
+  return {
+    id: SETTINGS_CARD,
+    title: "Settings change: settings · attachments.limits and 1 more",
+    column: "waiting_on_human",
+    branch: null,
+    body: "orchestrator asks to change settings. It waits for your Approve or Deny below.",
+    version: "v1",
+    author: "orchestrator",
+    created_seq: 1,
+    topped_seq: 1,
+    updated_seq: 1,
+    comments: [],
+    questions: [
+      {
+        id: SETTINGS_QUESTION,
+        author: "orchestrator",
+        title: "Approve this settings change?",
+        body: "2 settings would change. Nothing changes until you approve.",
+        caused_by: null,
+        answers: [],
+        settings_request: request,
+      },
+    ],
+    outcomes: [],
+  };
+}
+
+/** What the desktop answers an accepted decision with. */
+export const DECIDED = {
+  answer_id: "hylla.work@main/answer/settings-ask",
+  run_id: null,
+  step_key: null,
+  run_status: null,
+};

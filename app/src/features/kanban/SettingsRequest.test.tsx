@@ -1,0 +1,262 @@
+// @vitest-environment jsdom
+
+/**
+ * A settings change an agent asked for, on a card (DL-631 item 2): the person
+ * reads every setting from and to, and answers only with Approve or Deny, a
+ * denial carrying their words. The panel and Hylla's own client run for real;
+ * the desktop answers through Tauri's own IPC mock. What the desktop does with
+ * the decision is proven in `crates/hylla-cli/tests/serve_settings_approval.rs`.
+ */
+
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type {
+  HyllaClient,
+  KanbanFreeCard,
+  KanbanSettingsRequest,
+} from "@/lib/hylla";
+import { useWorkingFolder } from "@/lib/workingFolder";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Answer, desktop } from "./desktop.test-support";
+import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
+import {
+  DECIDED,
+  SETTINGS_CARD,
+  SETTINGS_QUESTION,
+  SETTINGS_REQUEST,
+  settingsCard,
+} from "./settingsRequest.test-support";
+
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
+
+beforeEach(() => {
+  stubDraftStorage();
+  useWorkingFolder.getState().set("/work/hylla/app");
+});
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  useWorkingFolder.getState().set(null);
+});
+
+const CARD = SETTINGS_CARD;
+const Q = SETTINGS_QUESTION;
+const REQUEST = SETTINGS_REQUEST;
+const boardCard = settingsCard;
+const ANSWERED = DECIDED;
+
+function panel(c: HyllaClient, card: KanbanFreeCard = boardCard()) {
+  const onAnswered = vi.fn();
+  render(
+    <KanbanCardDetail
+      card={card}
+      person="developer"
+      recipientsDefault={[]}
+      client={c}
+      onAnswered={onAnswered}
+      onClose={vi.fn()}
+      onDeleted={vi.fn()}
+      onArchived={vi.fn()}
+      onMoved={vi.fn()}
+      onStale={vi.fn()}
+    />,
+  );
+  // A card opens with its pinned box folded (DL-605 item 3).
+  openPinnedBox();
+  return onAnswered;
+}
+
+function desk(answer: Answer = () => ANSWERED) {
+  return desktop({ hylla_card_answer: answer });
+}
+
+describe("a settings request on a card", () => {
+  it("says why and how many, and shows every setting from and to", () => {
+    panel(desk().client);
+    const shown = screen.getByTestId("kanban-settings-request");
+    expect(
+      within(shown).getByText("Bigger files for the review week."),
+    ).toBeTruthy();
+    expect(within(shown).getByText(/2 settings would change\./)).toBeTruthy();
+    expect(
+      within(shown).getByText(/Nothing changes until you approve\./),
+    ).toBeTruthy();
+    const list = within(shown).getByRole("list", { name: "Every change" });
+    const lines = within(list).getAllByRole("listitem");
+    expect(lines).toHaveLength(2);
+    // Heard as "from … to …", the arrow left out.
+    expect(lines[0].textContent).toBe(
+      "settings · attachments.limits · value.max_bytesfrom 1048576 →  to 9000000",
+    );
+    expect(lines[1].textContent).toContain("from not set");
+    expect(lines[1].textContent).toContain("to 9");
+    // The words restating the changes for an agent are not drawn again.
+    expect(screen.queryByText("Full question")).toBeNull();
+  });
+
+  it("folds a long list behind its count", () => {
+    const many: KanbanSettingsRequest = {
+      ...REQUEST,
+      changes: Array.from({ length: 5 }, (_, i) => ({
+        setting: `agent routes · r${i}`,
+        field: "argv",
+        from: "a",
+        to: "b",
+      })),
+    };
+    panel(desk().client, boardCard(many));
+    const fold = screen.getByRole("button", { name: /every change \(5\)/i });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(fold);
+    expect(
+      within(screen.getByRole("list", { name: "Every change" })).getAllByRole(
+        "listitem",
+      ),
+    ).toHaveLength(5);
+  });
+
+  it("takes no reply and no files: only Approve or Deny", () => {
+    panel(desk().client);
+    const form = screen.getByTestId("kanban-answer-form");
+    expect(
+      within(form).queryByRole("button", { name: "Send reply" }),
+    ).toBeNull();
+    expect(within(form).queryByTestId("add-files")).toBeNull();
+    expect(within(form).getByText("Reason (optional)")).toBeTruthy();
+    expect(within(form).getByRole("button", { name: "Approve" })).toBeTruthy();
+    // Blank words still deny: a reason is optional.
+    expect(
+      (within(form).getByRole("button", { name: "Deny" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it("approves with one press, sending the decision and nothing else", async () => {
+    const d = desk();
+    const onAnswered = panel(d.client);
+    const form = screen.getByTestId("kanban-answer-form");
+    fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(d.calls("hylla_card_answer")).toEqual([
+        {
+          request: {
+            card_id: CARD,
+            question_id: Q,
+            text: "",
+            to: ["orchestrator"],
+            decision: "approve",
+          },
+        },
+      ]),
+    );
+    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    expect(
+      await screen.findByText("Approved. The change is applied."),
+    ).toBeTruthy();
+  });
+
+  it("denies with the person's words, which go back to the agent", async () => {
+    const d = desk();
+    panel(d.client);
+    const form = screen.getByTestId("kanban-answer-form");
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Use 20 MB instead." },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Deny" }));
+    await waitFor(() =>
+      expect(d.calls("hylla_card_answer")).toEqual([
+        {
+          request: {
+            card_id: CARD,
+            question_id: Q,
+            text: "Use 20 MB instead.",
+            to: ["orchestrator"],
+            decision: "deny",
+          },
+        },
+      ]),
+    );
+    // Said once as the card's status, and the reply it sent, with the words,
+    // under the question until the board holds it.
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain(
+        "Denied. Nothing was changed.",
+      ),
+    );
+    expect(
+      screen.getByText(/Use 20 MB instead\./, { selector: "p, div, span" }),
+    ).toBeTruthy();
+  });
+
+  it("Ctrl+Enter denies, never approves", async () => {
+    const d = desk();
+    panel(d.client);
+    const box = within(screen.getByTestId("kanban-answer-form")).getByRole(
+      "textbox",
+    );
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    await waitFor(() =>
+      expect(
+        d
+          .calls("hylla_card_answer")
+          .map((c) => (c.request as { decision: string }).decision),
+      ).toEqual(["deny"]),
+    );
+  });
+
+  it("says a setting changed since it was asked, keeps the words, and applies nothing", async () => {
+    const d = desk(() => {
+      throw "409 /card_answer: settings · board.sessions changed after this was asked, so nothing was applied. Deny it, and the agent can ask again";
+    });
+    panel(d.client);
+    const form = screen.getByTestId("kanban-answer-form");
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "kept" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Nothing was decided")).toBeTruthy();
+    expect(alert.textContent).toContain("changed after this was asked");
+    expect(
+      (within(form).getByRole("textbox") as HTMLTextAreaElement).value,
+    ).toBe("kept");
+  });
+
+  it("shows the decision as the board holds it once answered", () => {
+    const card = boardCard();
+    card.questions[0].answers = [
+      {
+        id: ANSWERED.answer_id,
+        author: "developer",
+        body: "Denied. Nothing was changed.\n\nUse 20 MB instead.",
+        settings_decision: {
+          approved: false,
+          comment: "Use 20 MB instead.",
+          changed: 0,
+        },
+      },
+    ];
+    panel(desk().client, card);
+    expect(screen.queryByTestId("kanban-settings-approve")).toBeNull();
+    expect(
+      screen.queryByText(/Nothing changes until you approve\./),
+    ).toBeNull();
+    expect(screen.getByText(/2 settings would change\./)).toBeTruthy();
+  });
+});

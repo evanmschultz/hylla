@@ -11,6 +11,7 @@
 use serde_json::{Value, json};
 
 mod serve_embed;
+mod settings_approval;
 mod settings_rows;
 
 use serve_embed::{DUMMY_TOKEN, Env, ORCH};

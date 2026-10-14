@@ -40,6 +40,7 @@ mod board_recipients;
 mod board_search;
 mod board_sessions;
 mod board_sync;
+mod change_set;
 mod composite;
 mod db;
 mod enrich_claim;
@@ -109,6 +110,10 @@ pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
 pub use board_sessions::{BOARD_SESSIONS_KEY, BoardSessions, shipped_board_sessions};
 pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
+pub use change_set::{
+    DecidedRequest, RowChange, ScratchCopy, SettingsChangeSet, SettingsDecision, ShownChange,
+    SqlRow, SqlValue,
+};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -334,6 +339,14 @@ impl SettingsDb {
         })
     }
 
+    /// A handle over `conn`, which is already at [`SCHEMA_VERSION`].
+    pub(crate) fn over(conn: Connection) -> Self {
+        Self {
+            conn,
+            lock_budget: None,
+        }
+    }
+
     /// Borrows the underlying connection (crate-internal repo modules only).
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
@@ -364,7 +377,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 57);
+        assert_eq!(v, 58);
 
         for table in [
             "settings",
@@ -398,6 +411,7 @@ mod tests {
             "board_colours",
             "board_card_kinds",
             "board_entry_labels",
+            "settings_decisions",
         ] {
             let mut rows = db
                 .conn()

@@ -112,6 +112,9 @@ pub mod tools {
     /// `hylla_settings_attachment_limits_{set,get}` and
     /// `hylla_settings_board_sync_{set,get}`.
     pub mod settings;
+    /// `hylla_settings_request` and the gate every settings write passes:
+    /// nothing changes until the person approves in the app.
+    pub mod settings_request;
     /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` /
     /// `hylla_shadow_delete` — the shadow-workspace lifecycle.
     pub mod shadow;
@@ -1232,6 +1235,7 @@ impl HyllaServer {
             + Self::ingest_tool_router()
             + Self::audit_tool_router()
             + Self::settings_tool_router()
+            + Self::settings_request_tool_router()
             + Self::admin_prompts_tool_router()
             + Self::admin_node_types_tool_router()
             + Self::admin_groups_tool_router()
@@ -1266,6 +1270,15 @@ impl HyllaServer {
             .into_iter()
             .filter(|tool| scope.allows_tool(tool.name.as_ref()))
             .filter(|tool| !(card_pinned && tools::card::is_board_state_write(tool.name.as_ref())))
+            .map(|mut tool| {
+                if tools::settings_request::needs_approval(tool.name.as_ref()) {
+                    let said = tool.description.as_deref().unwrap_or_default();
+                    tool.description = Some(
+                        format!("{said} {}", tools::settings_request::WAITS_FOR_APPROVAL).into(),
+                    );
+                }
+                tool
+            })
             .collect()
     }
 
@@ -1317,6 +1330,17 @@ impl HyllaServer {
                     Some(serde_json::json!({ "hylla_error": code })),
                 ));
             }
+        }
+        // A settings write never reaches settings.db from here: it becomes a
+        // request the person approves in the app (DL-631 item 2).
+        if tools::settings_request::needs_approval(request.name.as_ref()) {
+            let call = hylla_work::SettingsCall {
+                tool: request.name.to_string(),
+                arguments: serde_json::Value::Object(request.arguments.unwrap_or_default()),
+            };
+            return self
+                .ask_for_settings_change(vec![call], None, context)
+                .await;
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         Self::combined_tool_router().call(tcc).await
@@ -2206,6 +2230,28 @@ mod tests {
             .collect();
         assert!(!names.contains(&String::from("hylla_god_nodes")));
         assert!(names.contains(&String::from("hylla_search")));
+    }
+
+    /// Every tool that asks before it writes says so in the list an agent
+    /// reads, and the generated docs say the same; no other tool does.
+    #[tokio::test]
+    async fn every_settings_writer_says_it_asks_first_in_the_tool_list_and_the_docs() {
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let waits = tools::settings_request::WAITS_FOR_APPROVAL;
+        let docs = view::generate_docs();
+        let mut gated = 0;
+        for tool in server.visible_router_tools() {
+            let asks = tools::settings_request::needs_approval(tool.name.as_ref());
+            let said = tool.description.as_deref().unwrap_or_default();
+            assert_eq!(said.ends_with(waits), asks, "{}", tool.name);
+            let row = docs
+                .lines()
+                .find(|l| l.starts_with(&format!("| `{}` |", tool.name)))
+                .unwrap_or_else(|| panic!("{} has no docs row", tool.name));
+            assert_eq!(row.contains(waits), asks, "{row}");
+            gated += usize::from(asks);
+        }
+        assert!(gated >= 20, "{gated}");
     }
 
     /// The `hylla_ingest` counterpart to the analytics/enrich-concept-skill
@@ -4148,6 +4194,10 @@ mod tests {
             ("tools/resolve.rs", include_str!("tools/resolve.rs")),
             ("tools/search.rs", include_str!("tools/search.rs")),
             ("tools/settings.rs", include_str!("tools/settings.rs")),
+            (
+                "tools/settings_request.rs",
+                include_str!("tools/settings_request.rs"),
+            ),
             ("tools/shadow.rs", include_str!("tools/shadow.rs")),
             ("tools/skill.rs", include_str!("tools/skill.rs")),
             ("tools/terminal.rs", include_str!("tools/terminal.rs")),

@@ -234,7 +234,54 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         body: node.body,
         to: node.to,
         sent_at: node.sent_at,
+        settings_decision: settings_decision(node.settings_approval.as_ref()),
     })
+}
+
+/// The decision an answer to a settings request records, as the board shows it.
+pub(crate) fn settings_decision(
+    approval: Option<&hylla_work::SettingsApproval>,
+) -> Option<crate::dto::KanbanSettingsDecision> {
+    match approval {
+        Some(hylla_work::SettingsApproval::Decision {
+            approved,
+            comment,
+            changed,
+        }) => Some(crate::dto::KanbanSettingsDecision {
+            approved: *approved,
+            comment: comment.clone(),
+            changed: *changed,
+        }),
+        _ => None,
+    }
+}
+
+/// The settings change a question asks the person to approve, as the board
+/// shows it: every setting from and to.
+pub(crate) fn settings_request(
+    approval: Option<&hylla_work::SettingsApproval>,
+) -> Option<crate::dto::KanbanSettingsRequest> {
+    match approval {
+        Some(hylla_work::SettingsApproval::Request {
+            reason,
+            calls,
+            shown,
+            ..
+        }) => Some(crate::dto::KanbanSettingsRequest {
+            reason: reason.clone(),
+            tools: calls.iter().map(|c| c.tool.clone()).collect(),
+            changes: shown
+                .iter()
+                .map(|s| crate::dto::KanbanSettingChange {
+                    setting: s.setting.clone(),
+                    field: s.field.clone(),
+                    from: s.from.clone(),
+                    to: s.to.clone(),
+                })
+                .collect(),
+        }),
+        _ => None,
+    }
 }
 
 /// How far `item` has got with each of its recipients, in the order recorded.
@@ -780,6 +827,7 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
                 }
                 let caused_by = followed_up(head, &node.id)?;
                 thread.questions.push(KanbanQuestion {
+                    settings_request: settings_request(node.settings_approval.as_ref()),
                     attachments: attachments(head, &node.id)?,
                     receipts: receipts(head, &node.id)?,
                     id: node.id.as_str().to_owned(),
@@ -2185,6 +2233,7 @@ mod tests {
             to: Vec::new(),
             sent_at: sent(id),
             receipts: Vec::new(),
+            settings_decision: None,
         };
         let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
             id: id.as_str().to_owned(),
@@ -2199,6 +2248,7 @@ mod tests {
             to: Vec::new(),
             sent_at: sent(id),
             receipts: Vec::new(),
+            settings_request: None,
         };
         let alpha_card = &board.cards[0];
         assert_eq!(alpha_card.writers, ["board-test"]);
@@ -2417,11 +2467,13 @@ mod tests {
                         to: vec!["board-test".into()],
                         sent_at: a.sent_at.clone(),
                         receipts: Vec::new(),
+                        settings_decision: None,
                     }],
                     attachments: Vec::new(),
                     to: Vec::new(),
                     sent_at: q.sent_at.clone(),
                     receipts: Vec::new(),
+                    settings_request: None,
                 }],
                 outcomes: Vec::new(),
                 writers: vec!["orch".into(), "board-test".into()],

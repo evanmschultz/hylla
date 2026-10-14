@@ -15,6 +15,8 @@ mod head;
 pub mod new_file;
 mod notice;
 mod search;
+/// Settings changes an agent asks for, decided by the person.
+pub mod settings_request;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -37,6 +39,7 @@ pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
+pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -497,6 +500,10 @@ pub struct WorkNode {
     pub terminal: Option<String>,
     /// What a bell notice says and points to; `None` on every other kind.
     pub notice: Option<NoticeRecord>,
+    /// On a question, the settings change an agent asks the person to
+    /// approve; on its answer, their decision (DL-631 item 2). `None` on
+    /// every other node.
+    pub settings_approval: Option<SettingsApproval>,
 }
 
 impl WorkNode {
@@ -529,6 +536,7 @@ impl WorkNode {
             removing: None,
             terminal: None,
             notice: None,
+            settings_approval: None,
         }
     }
 }
@@ -919,6 +927,18 @@ impl WorkLimits {
         Ok(())
     }
 
+    /// The most characters a title may hold.
+    #[must_use]
+    pub fn title_max_chars(&self) -> usize {
+        self.title_max_chars
+    }
+
+    /// The most characters a body may hold.
+    #[must_use]
+    pub fn body_max_chars(&self) -> usize {
+        self.body_max_chars
+    }
+
     /// Refuses a title that is blank, over the limit, or not one plain line.
     ///
     /// # Errors
@@ -1145,6 +1165,27 @@ pub enum WorkError {
         /// The rejected key.
         key: String,
     },
+    /// A settings request is settled only by the person's Approve or Deny
+    /// in the app, never by a written answer (DL-631 item 2).
+    #[error(
+        "{question} asks the person to approve or deny a settings change; only their Approve or Deny in the app answers it"
+    )]
+    DecisionOnly {
+        /// The question.
+        question: NodeId,
+    },
+    /// Approve or Deny was given for a question that asks no settings change.
+    #[error(
+        "{question} asks no settings change, so it takes a written answer, not Approve or Deny"
+    )]
+    NotASettingsRequest {
+        /// The question.
+        question: NodeId,
+    },
+    /// `settings.db` refused or failed a decision on a settings request:
+    /// nothing was applied and no answer was written.
+    #[error(transparent)]
+    SettingsDecision(Box<hylla_settings::SettingsError>),
     /// A bell notice that could not say what it is or what it opens.
     #[error("bell notice refused: {reason}")]
     BadNotice {
@@ -1594,6 +1635,8 @@ struct Payload {
     terminal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notice: Option<NoticeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings_approval: Option<SettingsApproval>,
 }
 
 impl Payload {
@@ -1623,6 +1666,7 @@ impl Payload {
             removing: node.removing.clone(),
             terminal: node.terminal.clone(),
             notice: node.notice.clone(),
+            settings_approval: node.settings_approval.clone(),
         }
     }
 }
@@ -1939,6 +1983,16 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("notice node carries no record".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a notice"))),
     }
+    match (&payload.settings_approval, kind) {
+        (None, _)
+        | (Some(SettingsApproval::Request { .. }), WorkNodeKind::Question)
+        | (Some(SettingsApproval::Decision { .. }), WorkNodeKind::Answer) => {}
+        (Some(_), other) => {
+            return Err(corrupt(format!(
+                "{other:?} node carries a settings request or decision it cannot"
+            )));
+        }
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -1965,6 +2019,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         removing: payload.removing,
         terminal: payload.terminal,
         notice: payload.notice,
+        settings_approval: payload.settings_approval,
     })
 }
 
@@ -2463,7 +2518,7 @@ impl WorkGraph {
         limits: &WorkLimits,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
-        self.insert_question(card.clone(), Vec::new(), new, limits, related)
+        self.insert_question(card.clone(), Vec::new(), new, limits, related, None)
             .await
     }
 
@@ -2498,7 +2553,7 @@ impl WorkGraph {
             terminal,
         };
         let caused_by = vec![(WorkEdgeKind::CausedBy, card.id.clone())];
-        self.insert_question(card.id.clone(), caused_by, new, limits, &[])
+        self.insert_question(card.id.clone(), caused_by, new, limits, &[], None)
             .await
     }
 
@@ -2573,17 +2628,18 @@ impl WorkGraph {
             })?
             .to;
         let replies_to = vec![(WorkEdgeKind::CausedBy, question.clone())];
-        self.insert_question(card, replies_to, new, limits, related)
+        self.insert_question(card, replies_to, new, limits, related, None)
             .await
     }
 
-    async fn insert_question(
+    pub(crate) async fn insert_question(
         &self,
         card: NodeId,
         caused_by: Vec<(WorkEdgeKind, NodeId)>,
         new: NewQuestion,
         limits: &WorkLimits,
         related: &[NodeId],
+        approval: Option<SettingsApproval>,
     ) -> Result<WorkNode, WorkError> {
         let on = self.read_node(&card).await?;
         expect_kind(&on, WorkNodeKind::Card)?;
@@ -2614,6 +2670,7 @@ impl WorkGraph {
         fresh.refs = new.refs;
         fresh.to = new.to;
         fresh.terminal = new.terminal;
+        fresh.settings_approval = approval;
         // A question is asked to be answered: it always notifies whoever it
         // reaches.
         fresh.notify = Some(true);
@@ -2711,11 +2768,43 @@ impl WorkGraph {
         body: impl Into<String>,
         to: Vec<String>,
     ) -> Result<WorkNode, WorkError> {
+        self.answer_settling(question, author, body.into(), to, None)
+            .await
+    }
+
+    /// The one answer write. `decision` is the person's decision on a
+    /// settings request, which only [`settings_request::decide`] passes; a
+    /// written answer to a settings request is refused.
+    pub(crate) async fn answer_settling(
+        &self,
+        question: &WorkNode,
+        author: Author,
+        body: String,
+        to: Vec<String>,
+        decision: Option<SettingsApproval>,
+    ) -> Result<WorkNode, WorkError> {
         expect_kind(question, WorkNodeKind::Question)?;
         let row = self.storage.get_node(&self.scope, &question.id).await?;
         let now = decode(&row)?;
         if now.uuid != question.uuid {
             return Err(WorkError::drift(question, Some(&now)));
+        }
+        let asks_settings = matches!(
+            now.settings_approval,
+            Some(SettingsApproval::Request { .. })
+        );
+        match (&decision, asks_settings) {
+            (None, true) => {
+                return Err(WorkError::DecisionOnly {
+                    question: question.id.clone(),
+                });
+            }
+            (Some(_), false) => {
+                return Err(WorkError::NotASettingsRequest {
+                    question: question.id.clone(),
+                });
+            }
+            _ => {}
         }
         for edge in self.edges_from(&question.id).await? {
             if edge.kind == WorkEdgeKind::On && self.read_node(&edge.to).await?.column.is_none() {
@@ -2729,21 +2818,24 @@ impl WorkGraph {
             });
         }
         let notify = Some(!to.is_empty());
+        let key = row.core.name.to_string();
+        let mut fresh = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Answer, &key)?,
+            WorkNodeKind::Answer,
+            author,
+            body,
+        );
+        fresh.to = to;
+        fresh.settings_approval = decision;
+        Self::mark_entry(
+            &mut fresh,
+            EntryMeta {
+                label: None,
+                notify,
+            },
+        )?;
         let created = self
-            .create_entry(
-                NewWorkNode {
-                    kind: WorkNodeKind::Answer,
-                    key: row.core.name.to_string(),
-                    author,
-                    body: body.into(),
-                    to,
-                },
-                &[(WorkEdgeKind::Answers, question.id.clone())],
-                EntryMeta {
-                    label: None,
-                    notify,
-                },
-            )
+            .insert(fresh, &key, &[(WorkEdgeKind::Answers, question.id.clone())])
             .await;
         match created {
             Err(WorkError::AlreadyExists { id }) => Err(WorkError::AlreadyAnswered {

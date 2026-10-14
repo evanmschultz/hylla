@@ -72,6 +72,7 @@ import {
 import {
   type CardAnswerOutcome,
   type CardChangeOutcome,
+  type CardDecision,
   type HyllaClient,
   HyllaClientError,
   type KanbanCard,
@@ -87,6 +88,7 @@ import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { useTap } from "@/modules/terminal/lib/useTap";
 import {
   Archive02Icon,
   Cancel01Icon,
@@ -174,6 +176,11 @@ import {
   respondAllTo,
   respondTo,
 } from "./recipients";
+import {
+  decidedMessage,
+  decisionBody,
+  SettingsRequestView,
+} from "./SettingsRequest";
 import { othersCommentsOn } from "./seen";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
@@ -590,7 +597,10 @@ function linkAway(err: unknown): boolean {
  */
 export function strandedOn(question: KanbanQuestion, text: string): boolean {
   if (question.answers.length === 0 || text.trim() === "") return false;
-  return !question.answers.some((a) => a.body.trim() === text.trim());
+  // A decision's words are the person's comment, under the board's own line.
+  return !question.answers.some(
+    (a) => (a.settings_decision?.comment ?? a.body).trim() === text.trim(),
+  );
 }
 
 /** How the pinned box is shown: its fold, and its way back to a comment. */
@@ -641,8 +651,16 @@ function AnswerForm({
    */
   headingId: string;
   client: HyllaClient;
-  /** The reply landed; `text` is what was sent, to `to`. */
-  onAnswered: (outcome: CardAnswerOutcome, text: string, to: string[]) => void;
+  /**
+   * The reply landed; `text` is what was sent, to `to`, and `said` what the
+   * card says of it in place of the usual words.
+   */
+  onAnswered: (
+    outcome: CardAnswerOutcome,
+    text: string,
+    to: string[],
+    said?: string,
+  ) => void;
   onStale?: () => void;
   reads: number;
   misses: number;
@@ -675,8 +693,12 @@ function AnswerForm({
   const countsNow = useRef({ reads, misses });
   countsNow.current = { reads, misses };
   const sending = state.kind === "sending" || state.kind === "checking";
+  // A settings request takes only Approve or Deny, and words are optional.
+  const asks = question.settings_request !== undefined;
+  // Which of the two is on its way, for its button's words.
+  const [deciding, setDeciding] = useState<CardDecision | null>(null);
   // The server refuses a blank answer too; refusing here spares the round trip.
-  const sendable = text.trim() !== "" && !sending;
+  const sendable = (asks || text.trim() !== "") && !sending;
 
   // A read after the timeout that leaves this box on screen is the answer: the
   // board does not hold it. One that holds it unmounts this form instead.
@@ -697,22 +719,33 @@ function AnswerForm({
   // can all land before the render that disables Send: the first one sends,
   // and the rest find it on its way.
   const inFlight = useRef(false);
-  const submit = async (): Promise<void> => {
+  const submit = async (decision?: CardDecision): Promise<void> => {
     if (inFlight.current || !sendable || closed) return;
     if (to.length === 0 && !typesAName(text)) return;
+    // A settings request is answered by a decision, never by words alone.
+    if (asks !== (decision !== undefined)) return;
     inFlight.current = true;
+    setDeciding(decision ?? null);
     setState({ kind: "sending" });
     try {
       const outcome =
-        files.length === 0
-          ? await client.kanbanCardAnswer(cardId, question.id, text, to)
-          : await client.kanbanCardAnswer(
+        decision !== undefined
+          ? await client.kanbanCardDecide(
               cardId,
               question.id,
+              decision,
               text,
               to,
-              files.map((f) => f.path),
-            );
+            )
+          : files.length === 0
+            ? await client.kanbanCardAnswer(cardId, question.id, text, to)
+            : await client.kanbanCardAnswer(
+                cardId,
+                question.id,
+                text,
+                to,
+                files.map((f) => f.path),
+              );
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
       draftSent();
@@ -720,7 +753,14 @@ function AnswerForm({
       setText("");
       setFiles([]);
       setState({ kind: "answered" });
-      onAnswered(outcome, text, to);
+      if (decision !== undefined)
+        onAnswered(
+          outcome,
+          decisionBody(decision, text),
+          to,
+          decidedMessage(decision),
+        );
+      else onAnswered(outcome, text, to);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const dropped = droppedUnderway(err);
@@ -736,6 +776,9 @@ function AnswerForm({
       inFlight.current = false;
     }
   };
+
+  // On a finger's lift, as Send is (`Composer`): iOS can hold the click back.
+  const approveTap = useTap(() => void submit("approve"));
 
   // The panel announces the outcome; the question re-renders closed on the next read.
   if (state.kind === "answered") return null;
@@ -771,7 +814,9 @@ function AnswerForm({
             ? "The link is down"
             : state.unsure
               ? "No response yet"
-              : "Reply refused"}
+              : asks
+                ? "Nothing was decided"
+                : "Reply refused"}
         </AlertTitle>
         <AlertDescription>
           {state.away
@@ -814,7 +859,8 @@ function AnswerForm({
       // The question shows once, above; the box does not restate it
       // (DL-559 item 3). A screen reader still hears which it answers
       // (`namedBy`).
-      label="Your reply"
+      // Short, so a narrow box shows it whole.
+      label={asks ? "Reason (optional)" : "Your reply"}
       labelExtra={
         // The reply's own ×, as a chat app's reply line has: it leaves the
         // label the line's width on a narrow phone.
@@ -834,7 +880,10 @@ function AnswerForm({
           </Button>
         )
       }
-      namedBy={{ lead: "Your reply to:", id: headingId }}
+      namedBy={{
+        lead: asks ? "Your answer to:" : "Your reply to:",
+        id: headingId,
+      }}
       fold={dock.fold}
       dropRegion={dock.dropRegion}
       recipients={{ picked: to, choices, onChange: setTo }}
@@ -849,11 +898,34 @@ function AnswerForm({
       sendLabel={
         state.kind === "checking"
           ? "Checking…"
-          : state.kind === "sending"
-            ? "Sending…"
-            : "Send reply"
+          : asks
+            ? state.kind === "sending" && deciding === "deny"
+              ? "Denying…"
+              : "Deny"
+            : state.kind === "sending"
+              ? "Sending…"
+              : "Send reply"
       }
-      onSend={() => void submit()}
+      onSend={() => void submit(asks ? "deny" : undefined)}
+      // Approve is the main action and Deny the other; Ctrl+Enter only
+      // ever denies, which changes nothing.
+      sendVariant={asks ? "outline" : "default"}
+      beforeSend={
+        asks && (
+          <Button
+            type="button"
+            data-testid="kanban-settings-approve"
+            disabled={!sendable || closed}
+            {...approveTap}
+          >
+            {state.kind === "sending" && deciding === "approve"
+              ? "Approving…"
+              : "Approve"}
+          </Button>
+        )
+      }
+      withoutFiles={asks}
+      shortcutDoes={asks ? "denies" : "sends"}
       closed={closed}
       previewOf="your reply"
       previewUnder={QUESTION_LEVEL}
@@ -1134,7 +1206,12 @@ function QuestionItem({
   const answers =
     question.answers.length > 0 || sent === null ? question.answers : [sent];
   const open = answers.length === 0;
-  const { headline, detail } = questionShown(question, cardWords);
+  const settings = question.settings_request;
+  const shown = questionShown(question, cardWords);
+  const headline = shown.headline;
+  // A settings request's words restate its changes for an agent or a push;
+  // here the changes themselves show, from and to.
+  const detail = settings === undefined ? shown.detail : null;
   // One switch for the whole question: its first line and the rest of it.
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   // An open question is what the card waits on, so it shows with its Reply;
@@ -1190,6 +1267,7 @@ function QuestionItem({
   const asksTheCard = headline === null;
   const hasBody =
     !asksTheCard ||
+    settings !== undefined ||
     question.caused_by !== null ||
     detail !== null ||
     (question.attachments?.length ?? 0) > 0 ||
@@ -1278,6 +1356,13 @@ function QuestionItem({
             </div>
           </More>
         )}
+        {settings !== undefined && (
+          <SettingsRequestView
+            request={settings}
+            ofId={headingId}
+            open={open}
+          />
+        )}
         <AttachmentList attachments={question.attachments} />
         <DeliveryLine item={question} />
         {!open && (
@@ -1307,7 +1392,9 @@ function QuestionItem({
               aria-hidden="true"
               className="size-4 shrink-0"
             />
-            Sent. Your reply is on the board.
+            {settings === undefined
+              ? "Sent. Your reply is on the board."
+              : "Sent. Your decision is on the board."}
           </p>
         )}
         {open &&
@@ -1319,7 +1406,9 @@ function QuestionItem({
                 data-testid="kanban-replying-here"
                 className="text-body text-muted-foreground"
               >
-                Your reply goes in the box below.
+                {settings === undefined
+                  ? "Your reply goes in the box below."
+                  : "Approve or deny it in the box below."}
               </p>
             )
           ) : (
@@ -1333,7 +1422,7 @@ function QuestionItem({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onReply}
               >
-                Reply
+                {settings === undefined ? "Reply" : "Approve or deny"}
               </Button>
             </div>
           ))}
@@ -2671,8 +2760,9 @@ export function KanbanCardDetail({
     outcome: CardAnswerOutcome,
     text: string,
     to: string[],
+    said?: string,
   ): void => {
-    setSaved({ cardId, text: answeredMessage(outcome) });
+    setSaved({ cardId, text: said ?? answeredMessage(outcome) });
     setSentFrom((was) => ({
       cardId,
       by: {
@@ -3335,8 +3425,8 @@ export function KanbanCardDetail({
                   question={replyTo}
                   headingId={replyName?.id ?? titleId}
                   client={client}
-                  onAnswered={(outcome, text, to) =>
-                    answered(card.id, replyTo.id, outcome, text, to)
+                  onAnswered={(outcome, text, to, said) =>
+                    answered(card.id, replyTo.id, outcome, text, to, said)
                   }
                   onStale={onStale}
                   reads={reads}

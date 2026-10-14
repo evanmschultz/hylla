@@ -12,13 +12,13 @@ use hylla_audit::AuditDb;
 use hylla_config::{Cascade, ConfigError, DataDirs};
 use hylla_runtime::GateProgram;
 use hylla_runtime::run::{DeclaredRunError, DeclaredRunHost, resume_as_developer};
-use hylla_settings::{GateStatus, SettingsDb, SettingsError};
+use hylla_settings::{GateStatus, SettingsDb, SettingsDecision, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 use crate::attachment_save::{self, AttachmentSaveError};
 use crate::card_write::{RecipientError, addressed, unpicked_recipients};
-use crate::dto::CardAnswerOutcome;
+use crate::dto::{CardAnswerOutcome, CardAnswerRequest, CardDecision};
 use crate::parse_node_id;
 use crate::work_board::{KanbanBoardError, card_run_step};
 use crate::workflow_start::run_status_wire;
@@ -97,6 +97,28 @@ pub enum CardAnswerError {
     /// The recipients picked were refused, before the answer is written.
     #[error(transparent)]
     Recipients(#[from] RecipientError),
+    /// The question asks the person to approve a settings change, which only
+    /// Approve or Deny answers.
+    #[error("this asks you to approve a settings change; choose Approve or Deny")]
+    NeedsDecision,
+    /// Approve or Deny was sent for a question that asks no settings change.
+    #[error("this question asks for a reply, not Approve or Deny")]
+    NotASettingsRequest,
+    /// Approve or Deny carries no files.
+    #[error("Approve or Deny carries no files; nothing was decided")]
+    DecisionWithFiles,
+    /// A setting the request changes is not what it was when it was asked,
+    /// so nothing was applied and the request stays open.
+    #[error(
+        "{setting} changed after this was asked, so nothing was applied. Deny it, and the agent can ask again"
+    )]
+    SettingsChanged {
+        /// The setting, as the request shows it.
+        setting: String,
+    },
+    /// `settings.db` refused or failed the decision; nothing was applied.
+    #[error("the decision could not be recorded, so nothing was applied: {0}")]
+    Decision(String),
 }
 
 impl From<AttachmentSaveError> for CardAnswerError {
@@ -206,18 +228,129 @@ impl CardAnswerRunner {
             .await
     }
 
-    /// The one answer path; `to` of `None` addresses the asker and the default recipients.
-    async fn answer_to(
+    /// Answers as `request` says: the person's Approve or Deny on a settings
+    /// request, or their written answer to any other question. Every host,
+    /// the phone's included, answers through here.
+    ///
+    /// # Errors
+    /// As [`answer_with_files`](Self::answer_with_files) and
+    /// [`decide`](Self::decide).
+    pub async fn answer_request(
+        &self,
+        request: CardAnswerRequest,
+    ) -> Result<CardAnswerOutcome, CardAnswerError> {
+        match request.decision {
+            Some(decision) => {
+                if !request.attachments.is_empty() {
+                    return Err(CardAnswerError::DecisionWithFiles);
+                }
+                self.decide(
+                    &request.card_id,
+                    &request.question_id,
+                    decision,
+                    &request.text,
+                    request.to,
+                )
+                .await
+            }
+            None => {
+                self.answer_to(
+                    &request.card_id,
+                    &request.question_id,
+                    &request.text,
+                    request.attachments,
+                    request.to,
+                )
+                .await
+            }
+        }
+    }
+
+    /// The person's Approve or Deny on the settings request `question_id` on
+    /// `card_id`. An approval applies every change in one write, or none when
+    /// a setting changed since it was asked; a denial applies nothing and
+    /// carries `text`, their words, back to the agent that asked.
+    ///
+    /// # Errors
+    /// [`CardAnswerError::NotASettingsRequest`],
+    /// [`CardAnswerError::SettingsChanged`], [`CardAnswerError::Decision`],
+    /// or as [`answer`](Self::answer).
+    pub async fn decide(
         &self,
         card_id: &str,
         question_id: &str,
+        decision: CardDecision,
         text: &str,
-        attachments: Vec<String>,
         to: Option<Vec<String>>,
     ) -> Result<CardAnswerOutcome, CardAnswerError> {
-        if text.trim().is_empty() {
-            return Err(CardAnswerError::EmptyAnswer);
+        let (_card, question) = self.question_on(card_id, question_id).await?;
+        if question.settings_approval.is_none() {
+            return Err(CardAnswerError::NotASettingsRequest);
         }
+        let to = match to {
+            Some(to) => to,
+            None => {
+                unpicked_recipients(
+                    &self.settings,
+                    &self.developer,
+                    Some(question.author.as_str()),
+                )
+                .await?
+            }
+        };
+        let to = addressed::<CardAnswerError>(
+            &self.work,
+            &self.settings,
+            &self.developer,
+            Some(card_id),
+            &to,
+            text,
+        )
+        .await?;
+        let comment = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
+        let decision = match decision {
+            CardDecision::Approve => SettingsDecision::Approve,
+            CardDecision::Deny => SettingsDecision::Deny { comment },
+        };
+        let decided = hylla_work::settings_request::decide(
+            &self.work,
+            &self.settings,
+            &question.id,
+            &self.developer,
+            decision,
+            to,
+        )
+        .await
+        .map_err(|e| match e {
+            WorkError::AlreadyAnswered { .. } => CardAnswerError::AlreadyAnswered {
+                question_id: question_id.to_owned(),
+            },
+            WorkError::NotASettingsRequest { .. } => CardAnswerError::NotASettingsRequest,
+            WorkError::SettingsDecision(inner) => match *inner {
+                SettingsError::ChangeStale { setting } => {
+                    CardAnswerError::SettingsChanged { setting }
+                }
+                SettingsError::RequestDecided { .. } => CardAnswerError::AlreadyAnswered {
+                    question_id: question_id.to_owned(),
+                },
+                other => CardAnswerError::Decision(other.to_string()),
+            },
+            other => other.into(),
+        })?;
+        Ok(CardAnswerOutcome {
+            answer_id: decided.answer.id.as_str().to_owned(),
+            run_id: None,
+            step_key: None,
+            run_status: None,
+        })
+    }
+
+    /// The card and the question on it the ids name.
+    async fn question_on(
+        &self,
+        card_id: &str,
+        question_id: &str,
+    ) -> Result<(WorkNode, WorkNode), CardAnswerError> {
         let card = self
             .node_of(card_id, WorkNodeKind::Card)
             .await?
@@ -241,6 +374,27 @@ impl CardAnswerRunner {
                 question_id: question_id.to_owned(),
                 card_id: card_id.to_owned(),
             });
+        }
+        Ok((card, question))
+    }
+
+    /// The one answer path; `to` of `None` addresses the asker and the default recipients.
+    async fn answer_to(
+        &self,
+        card_id: &str,
+        question_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        to: Option<Vec<String>>,
+    ) -> Result<CardAnswerOutcome, CardAnswerError> {
+        if text.trim().is_empty() {
+            return Err(CardAnswerError::EmptyAnswer);
+        }
+        let (card, question) = self.question_on(card_id, question_id).await?;
+        // Refused before anything is checked or written: only Approve or
+        // Deny answers a settings request.
+        if question.settings_approval.is_some() {
+            return Err(CardAnswerError::NeedsDecision);
         }
         let picked = match to {
             Some(to) => to,

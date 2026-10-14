@@ -1074,16 +1074,7 @@ async fn card_answer_route(
             return SettingsHttpError::NotHosted(why.to_string()).into_response();
         }
     };
-    match runner
-        .answer_with_files(
-            &req.card_id,
-            &req.question_id,
-            &req.text,
-            req.attachments,
-            req.to,
-        )
-        .await
-    {
+    match runner.answer_request(req).await {
         Ok(outcome) => Json(outcome).into_response(),
         Err(e) => SettingsHttpError::from(e).into_response(),
     }
@@ -1635,7 +1626,13 @@ impl From<CardChangeError> for SettingsHttpError {
 impl From<CardAnswerError> for SettingsHttpError {
     fn from(e: CardAnswerError) -> Self {
         match e {
-            CardAnswerError::EmptyAnswer => SettingsHttpError::Bad(e.to_string()),
+            CardAnswerError::EmptyAnswer
+            | CardAnswerError::NeedsDecision
+            | CardAnswerError::NotASettingsRequest
+            | CardAnswerError::DecisionWithFiles => SettingsHttpError::Bad(e.to_string()),
+            // The settings moved since the request was asked: the state refuses it.
+            CardAnswerError::SettingsChanged { .. } => SettingsHttpError::Conflict(e.to_string()),
+            CardAnswerError::Decision(_) => SettingsHttpError::Internal(e.to_string()),
             // A question absent from the named card is, for that card, a question that does not
             // exist.
             CardAnswerError::UnknownCard { .. }
@@ -1825,7 +1822,14 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::LagomAssetInUse { .. }
                     // A board column a workflow event still moves steps to, or a
                     // colour still in use: cleared by changing those first.
-                    | SettingsError::BoardDeclarationInUse { .. } => StatusCode::CONFLICT,
+                    | SettingsError::BoardDeclarationInUse { .. }
+                    // A settings request whose settings changed since it was
+                    // asked, or that was already decided: the state refuses it.
+                    | SettingsError::ChangeStale { .. }
+                    | SettingsError::RequestDecided { .. } => StatusCode::CONFLICT,
+                    // A request naming what settings.db lacks: no write the
+                    // person can make applies it.
+                    SettingsError::ChangeSetRefused(_) => StatusCode::UNPROCESSABLE_ENTITY,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     // A stored row no request wrote: the operator declares it

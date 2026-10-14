@@ -1269,6 +1269,46 @@ pub struct KanbanEntry {
     /// How far it has got with each recipient, in the order recorded.
     #[serde(default)]
     pub receipts: Vec<KanbanReceipt>,
+    /// On the answer to a settings request, the person's decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_decision: Option<KanbanSettingsDecision>,
+}
+
+/// A settings change an agent asks the person to approve (DL-631 item 2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanSettingsRequest {
+    /// Why, in the agent's words; `None` when it gave none.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The settings tools the agent called, in order.
+    pub tools: Vec<String>,
+    /// Every setting the request changes, from and to.
+    pub changes: Vec<KanbanSettingChange>,
+}
+
+/// One setting a request changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanSettingChange {
+    /// Which setting.
+    pub setting: String,
+    /// Which part of it.
+    pub field: String,
+    /// What it is now; `None` where it is not set yet.
+    pub from: Option<String>,
+    /// What it becomes; `None` where it is removed.
+    pub to: Option<String>,
+}
+
+/// The person's decision on a settings request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanSettingsDecision {
+    /// `true` for approved.
+    pub approved: bool,
+    /// What the person said.
+    #[serde(default)]
+    pub comment: Option<String>,
+    /// How many stored rows the approval wrote; 0 for a denial.
+    pub changed: usize,
 }
 
 /// One question on a card with the answers that settle it.
@@ -1305,6 +1345,21 @@ pub struct KanbanQuestion {
     /// As [`KanbanEntry::receipts`].
     #[serde(default)]
     pub receipts: Vec<KanbanReceipt>,
+    /// The settings change this question asks the person to approve; `None`
+    /// on every other question. Such a question is answered only by
+    /// [`CardAnswerRequest::decision`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_request: Option<KanbanSettingsRequest>,
+}
+
+/// The person's Approve or Deny on a settings request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardDecision {
+    /// Every change applies, in one write.
+    Approve,
+    /// Nothing applies; the answer's text goes back to the agent.
+    Deny,
 }
 
 /// The developer's answer to one question on one card.
@@ -1327,6 +1382,11 @@ pub struct CardAnswerRequest {
     /// checked before the answer is written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// The decision on a settings request, which takes no other answer;
+    /// `text` is then what the person said, and may be blank. `None` on
+    /// every other question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<CardDecision>,
 }
 
 /// What an accepted answer wrote and how the resumed run ended. The run fields are all `None` for

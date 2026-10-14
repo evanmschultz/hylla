@@ -2142,6 +2142,105 @@ mod tests {
         assert_eq!(r, d, "the phone and the desktop refuse alike");
     }
 
+    /// The phone approves and denies an agent's settings request through the
+    /// desktop's own command (DL-631 item 2): an approval applies the change,
+    /// a denial applies nothing and keeps the person's words, a written reply
+    /// is refused, and the desktop's own command answers each alike.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_approves_and_denies_a_settings_request() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        let settings = state.settings().clone();
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let open = || handle.state::<WorkspaceRegistry>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let (card, question) =
+            hylla::seed_settings_request(&work, &settings, "probe.phone", json!(true)).await;
+        let (deny_card, deny_question) =
+            hylla::seed_settings_request(&work, &settings, "probe.denied", json!(1)).await;
+
+        let server = testing::serve(&declaration("hylla_card_answer"), &handle)
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let request = |card: &str, question: &str, decision: Option<&str>, text: &str| {
+            let mut r = json!({"card_id": card, "question_id": question, "text": text, "to": ["orchestrator"]});
+            if let Some(decision) = decision {
+                r["decision"] = json!(decision);
+            }
+            r
+        };
+
+        // Words alone never settle it, on either side.
+        let written = request(&card, &question, None, "yes please");
+        let r = p
+            .call("hylla_card_answer", json!({"request": written}))
+            .await;
+        let d = seen(hylla::hylla_card_answer(st(), open(), from(&written)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("choose Approve or Deny")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+        assert!(settings
+            .setting_get("probe.phone")
+            .await
+            .expect("read")
+            .is_none());
+
+        let approve = request(&card, &question, Some("approve"), "");
+        p.call("hylla_card_answer", json!({"request": approve}))
+            .await
+            .expect("the phone's approval is taken");
+        assert_eq!(
+            settings
+                .setting_get("probe.phone")
+                .await
+                .expect("read")
+                .map(|r| r.value),
+            Some(json!(true)),
+            "the phone's yes applied it"
+        );
+        let again = seen(hylla::hylla_card_answer(st(), open(), from(&approve)).await);
+        assert!(
+            matches!(&again, Err(m) if m.contains("already answered")),
+            "{again:?}"
+        );
+
+        let deny = request(&deny_card, &deny_question, Some("deny"), "Not today.");
+        let r = p
+            .call("hylla_card_answer", json!({"request": deny}))
+            .await
+            .expect("the phone's denial is taken");
+        let answer = work
+            .node(
+                &hylla_fe_api::parse_node_id(r["answer_id"].as_str().expect("answer id"))
+                    .expect("answer id parses"),
+            )
+            .await
+            .expect("the denial is on the board");
+        assert_eq!(
+            answer.body,
+            "Denied. Nothing was changed: settings · probe.denied.\n\nNot today."
+        );
+        assert!(
+            settings
+                .setting_get("probe.denied")
+                .await
+                .expect("read")
+                .is_none(),
+            "a denial applies nothing"
+        );
+    }
+
     /// The board the phone reads grows past the link's frame bound and goes
     /// on growing: at every size both board reads arrive over the real link
     /// whole and equal to the desktop's own answer, split into parts once

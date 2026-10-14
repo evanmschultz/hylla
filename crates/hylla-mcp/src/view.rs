@@ -52,9 +52,14 @@ pub fn generate_docs() -> String {
             // (§1.1.26): documented here, but flagged so a reader never
             // mistakes it for a callable tool.
             let status = if tool.planned { "planned" } else { "live" };
+            let asks = if crate::tools::settings_request::needs_approval(tool.wire_name) {
+                format!(" {}", crate::tools::settings_request::WAITS_FOR_APPROVAL)
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "| `{}` | {} | {} | {} |",
+                "| `{}` | {} | {} | {}{asks} |",
                 tool.wire_name, status, tool.mutating, tool.summary
             );
         }

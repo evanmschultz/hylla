@@ -560,8 +560,9 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 16] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 17] = [
     ("not-approved", "approved_by"),
+    ("settings-request-refused", "hylla_error"),
     ("invalid-board-search", "field"),
     ("artifact-type-not-found", "name"),
     ("invalid-covers", "name"),
@@ -726,11 +727,50 @@ fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
     let result = response
         .get("result")
         .unwrap_or_else(|| panic!("{wire_name}: valid witness has no result: {response}"));
+    // A settings write that would change something asks the person and
+    // changes nothing: the waiting answer is its accepted outcome, and no
+    // other tool may answer that way.
+    let waits = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .is_some_and(|body| body["status"] == json!("waiting_for_approval"));
+    if waits {
+        assert!(
+            hylla_mcp::tools::settings_request::needs_approval(wire_name)
+                || wire_name == hylla_mcp::tools::settings_request::REQUEST_TOOL,
+            "{wire_name} is no settings write, yet it waits for approval: {response}"
+        );
+        assert_eq!(
+            result.get("isError"),
+            Some(&Value::Bool(true)),
+            "{response}"
+        );
+        return;
+    }
+    // The reverse, over every registered tool: a settings write that answered
+    // without waiting went around the person's yes (DL-631 item 2), unless the
+    // witness asked for what each setting already is.
+    if hylla_mcp::tools::settings_request::needs_approval(wire_name) {
+        let unchanged = removed_nothing(result);
+        assert!(
+            unchanged,
+            "{wire_name} is a settings write, yet a valid call answered without waiting for the person: {response}"
+        );
+    }
     assert_ne!(
         result.get("isError"),
         Some(&Value::Bool(true)),
         "{wire_name}: schema-derived valid witness was rejected by the unbound handler: {response}"
     );
+}
+
+/// Whether a settings write's own answer says it changed nothing: a delete of
+/// a row the fresh data root does not hold reports `deleted: false`, and has
+/// nothing to ask the person. Any other answer is a write that skipped them.
+fn removed_nothing(result: &Value) -> bool {
+    result.get("isError") != Some(&Value::Bool(true))
+        && result.pointer("/structuredContent/deleted") == Some(&Value::Bool(false))
 }
 
 fn is_parameter_deserialization_result(response: &Value) -> bool {
