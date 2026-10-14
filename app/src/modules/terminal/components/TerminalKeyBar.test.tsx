@@ -12,7 +12,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { resetModifiers } from "../lib/keyBar";
 import { getLiveSlotForLeaf, getSlotForLeaf } from "../lib/rendererPool";
 
@@ -97,6 +105,21 @@ afterEach(async () => {
   for (const host of hosts.splice(0)) host.remove();
 });
 
+// The session module, xterm under it and the bar take seconds to import cold
+// on a busy machine: paid once here, never inside a case's own timeout, so a
+// case run alone by a filter is timed as one run with the file is.
+// The import listens for desktop events, so IPC is answered while it runs,
+// as each case's own `mockIPC` answers it.
+beforeAll(async () => {
+  mockIPC(() => null);
+  try {
+    await import("../lib/useTerminalSession");
+    await import("./TerminalKeyBar");
+  } finally {
+    clearMocks();
+  }
+}, 60_000);
+
 let nextLeaf = 5000;
 
 /** A container in the document, as a terminal pane is. */
@@ -108,8 +131,10 @@ function paneContainer(): { current: HTMLDivElement } {
 }
 
 /** A live local session, its pty attached, so writes reach `pty_write`. */
-async function liveLeaf(): Promise<number> {
+async function liveLeaf(signal?: AbortSignal): Promise<number> {
   const mod = await import("../lib/useTerminalSession");
+  // A timed-out case's late body starts no session in the next case's time.
+  signal?.throwIfAborted();
   const leafId = nextLeaf++;
   const container = paneContainer();
   renderHook(() =>
@@ -169,8 +194,14 @@ function tabsFor(leafId: number): Tab[] {
   ] as unknown as Tab[];
 }
 
-async function barFor(leafId: number) {
+/**
+ * The key bar for `leafId`. Given the case's `signal`, a case already timed
+ * out renders nothing: its body runs on after the timeout, and a bar it
+ * rendered then would sit beside the next case's own.
+ */
+async function barFor(leafId: number, signal?: AbortSignal) {
   const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
+  signal?.throwIfAborted();
   return render(
     <ActiveTerminalKeyBar tabs={tabsFor(leafId)} activeId={1} compact />,
   );
@@ -799,7 +830,9 @@ describe("long-press on the terminal", () => {
   });
 });
 
-describe("TerminalKeyBar", () => {
+// Each case starts a live session and walks the sheet; at a load of 37 on
+// this host a walk of every group took past the default 5 s.
+describe("TerminalKeyBar", { timeout: 60_000 }, () => {
   const openKeys = () =>
     fireEvent.click(screen.getByRole("button", { name: "Keys" }));
   const sheet = () => screen.getByRole("dialog", { name: "Keys" });
@@ -1079,6 +1112,35 @@ describe("TerminalKeyBar", () => {
   });
 
   /**
+   * Found by abuse in WebKit: one thumb held ⌫ repeating while the other took
+   * Control, and ⌫ went on sending plain deletes under a modifier that makes
+   * every key a pick. Holding a modifier stops a key's repeat.
+   */
+  it("a key held repeating stops once a modifier is held", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    vi.useFakeTimers();
+    const back = inSheet("Backspace");
+    fireEvent.pointerDown(back, { pointerType: "touch", pointerId: 21 });
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    // Precondition: it repeats.
+    expect(writes).toEqual(["\x7f", "\x7f", "\x7f", "\x7f"]);
+    const control = inSheet("Control");
+    fireEvent.pointerDown(control, { pointerType: "touch", pointerId: 22 });
+    fireEvent.pointerUp(control, { pointerType: "touch", pointerId: 22 });
+    fireEvent.click(control);
+    expect(control.getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(writes).toHaveLength(4);
+    fireEvent.pointerUp(back, { pointerType: "touch", pointerId: 21 });
+  });
+
+  /**
    * Which keys a keyboard has is the desktop's fact. The phone's own platform
    * is always iOS and says nothing about it, so Cmd rests on the desktop's
    * answer and is withheld when there is none.
@@ -1155,16 +1217,20 @@ describe("TerminalKeyBar", () => {
    * Delete clears the line, Option Delete the word behind, and Shift or
    * Option Return is a new line in an agent's prompt.
    */
-  it.each([
+  it.for([
     ["Command", "Backspace", "\x1bOF\x15"],
     ["Option", "Backspace", "\x17"],
     ["Shift", "Enter", "\x1b\r"],
     ["Option", "Enter", "\x1b\r"],
-  ])("sends %s %s as the Mac does", async (hold, key, bytes) => {
+  ] as const)("sends %s %s as the Mac does", async ([hold, key, bytes], {
+    signal,
+  }) => {
     desktopOs = "macos";
-    const leafId = await liveLeaf();
-    await barFor(leafId);
-    openKeys();
+    const leafId = await liveLeaf(signal);
+    const view = await barFor(leafId, signal);
+    fireEvent.click(
+      within(view.container).getByRole("button", { name: "Keys" }),
+    );
     await waitFor(() => expect(inSheet("Command")).toBeTruthy());
     fireEvent.click(inSheet(hold));
     fireEvent.click(inSheet(key));
@@ -1173,11 +1239,13 @@ describe("TerminalKeyBar", () => {
     expect(writes).toEqual([bytes]);
   });
 
-  it("sends Control C on one tap, nothing held", async () => {
+  it("sends Control C on one tap, nothing held", async ({ signal }) => {
     desktopOs = "macos";
-    const leafId = await liveLeaf();
-    await barFor(leafId);
-    openKeys();
+    const leafId = await liveLeaf(signal);
+    const view = await barFor(leafId, signal);
+    fireEvent.click(
+      within(view.container).getByRole("button", { name: "Keys" }),
+    );
     fireEvent.click(inSheet("Control C"));
     expect(writes).toEqual(["\x03"]);
   });
@@ -1571,8 +1639,21 @@ describe("TerminalKeyBar", () => {
     expect(
       shown && document.getElementById(shown)?.contains(inSheet("Home")),
     ).toBe(true);
-    expect(move.getAttribute("aria-label")).toBe("Hide Move keys");
+    expect(move.getAttribute("aria-label")).toBe("Move, hide Move keys");
     expect(move.textContent).toBe("Move");
+    // WCAG 2.5.3, read alike: every group's name leads with the word it
+    // shows, then what a press does, whether the word is shortened or not.
+    const groupNames = GROUPS.map((t) => {
+      const b = within(sheet()).getByTestId(`terminal-keys-group-${t}`);
+      return [b.textContent, b.getAttribute("aria-label")];
+    });
+    expect(groupNames).toEqual([
+      ["Key", "Key, show Key keys"],
+      ["Chars", "Chars, show Characters keys"],
+      ["Move", "Move, hide Move keys"],
+      ["Fn", "Fn, show Function keys"],
+      ["More", "More, show More keys"],
+    ]);
 
     fireEvent.click(move);
     expect(open()).toEqual([]);

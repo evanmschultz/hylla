@@ -34,6 +34,21 @@ export function nameHoldsLabel(label: string, name: string): boolean {
  */
 export function labelInName(label: string, name: string): string {
   if (nameHoldsLabel(label, name)) return name;
-  const rest = name.charAt(0).toLowerCase() + name.slice(1);
-  return `${shownWords(label)}, ${rest}`;
+  return lead(shownWords(label), name);
+}
+
+/**
+ * `name` with the words `label` shows always first, even where it holds them
+ * further on: one of a row of worded controls is read out as the rest are,
+ * and is found by the word heard first ("Move, hide Move keys" beside
+ * "Chars, hide Characters keys"). A label of marks alone leaves `name` as is.
+ */
+export function labelFirst(label: string, name: string): string {
+  const words = shownWords(label);
+  if (words === "" || bare(name).startsWith(bare(words))) return name;
+  return lead(words, name);
+}
+
+function lead(words: string, name: string): string {
+  return `${words}, ${name.charAt(0).toLowerCase()}${name.slice(1)}`;
 }

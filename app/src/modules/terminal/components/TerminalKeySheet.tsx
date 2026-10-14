@@ -430,6 +430,16 @@ function KeyButton({
     },
     [],
   );
+  // A modifier taken while this key is held repeating, by another finger,
+  // makes every key a pick: the repeat stops there, or it goes on sending the
+  // plain key under the modifier.
+  useEffect(() => {
+    if (!picking) return;
+    if (delay.current) clearTimeout(delay.current);
+    if (every.current) clearInterval(every.current);
+    delay.current = null;
+    every.current = null;
+  }, [picking]);
   const repeats = def.repeats === true && !picking;
   const tap = useTap(() => (picking ? onPick() : send.current()));
   return (

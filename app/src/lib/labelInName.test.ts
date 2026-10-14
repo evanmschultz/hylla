@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { labelInName, nameHoldsLabel, shownWords } from "./labelInName";
+import {
+  labelFirst,
+  labelInName,
+  nameHoldsLabel,
+  shownWords,
+} from "./labelInName";
 
 describe("labelInName", () => {
   it("reads the words a label shows, its marks dropped", () => {
@@ -26,6 +31,18 @@ describe("labelInName", () => {
     );
     expect(labelInName("CtrlC", "Control C")).toBe("Ctrl C, control C");
     expect(labelInName("Ctrl", "Control")).toBe("Ctrl, control");
+  });
+
+  it("leads with the shown word always, for a row read out alike", () => {
+    expect(labelFirst("Move", "Show Move keys")).toBe("Move, show Move keys");
+    expect(labelFirst("Key", "Hide Key keys")).toBe("Key, hide Key keys");
+    expect(labelFirst("Chars", "Show Characters keys")).toBe(
+      "Chars, show Characters keys",
+    );
+    // Already first: nothing doubled.
+    expect(labelFirst("More", "More keys")).toBe("More keys");
+    // Marks alone are no words to lead with.
+    expect(labelFirst("⌃⌥", "Control Option")).toBe("Control Option");
   });
 
   it("matches as speech would: case, spaces and marks aside", () => {

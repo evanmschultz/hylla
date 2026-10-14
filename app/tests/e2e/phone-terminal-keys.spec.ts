@@ -1017,6 +1017,211 @@ test("held chords with Enter, Backspace and a symbol send the Mac's bytes; Contr
   await expect(sheet).toBeVisible();
 });
 
+/** The sheet's state as a person reads it: what is open, held and said. */
+async function sheetState(page: Page, sheet: Locator) {
+  const expanded: string[] = [];
+  for (const title of GROUPS) {
+    if (
+      (await page
+        .getByTestId(groupToggle(title))
+        .getAttribute("aria-expanded")) === "true"
+    )
+      expanded.push(title);
+  }
+  const held: string[] = [];
+  for (const mod of ["Control", "Option", "Shift", "Command"]) {
+    if ((await named(sheet, mod).getAttribute("aria-pressed")) === "true")
+      held.push(mod);
+  }
+  return {
+    expanded,
+    held,
+    regions: await sheet
+      .locator("section[aria-labelledby]")
+      .evaluateAll((els) =>
+        els.map(
+          (el) =>
+            document.getElementById(el.getAttribute("aria-labelledby") ?? "")
+              ?.textContent,
+        ),
+      ),
+    preview: await page.getByTestId("chord-preview").innerText(),
+    folded: await sheet.getAttribute("data-folded"),
+  };
+}
+
+/** The sheet as it first opens: the Key group, nothing held, unfolded. */
+const OPENED = {
+  expanded: ["Key"],
+  held: [],
+  regions: ["Hold", "Key"],
+  preview: "Tap a key to send it.",
+  folded: null,
+};
+
+/**
+ * ENTROPY (DL-576): the sheet used the way a hurried thumb uses it. Groups
+ * switched faster than they draw, every modifier left held while the groups
+ * go by, ^C and ⌫ hammered, the phone turned with the sheet open; then the
+ * page reloaded, and the sheet opens as it first did.
+ */
+test("survives careless use at 402 pt, and opens as new after a reload", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(120_000);
+  const errors = collectBrowserErrors(page);
+  const sheet = await openOn(page, PHONE_17_PRO, "light");
+  expect(await sheetState(page, sheet)).toEqual(OPENED);
+
+  // Every group's name leads with the word it shows (WCAG 2.5.3), alike.
+  const names: string[] = [];
+  for (const title of GROUPS) {
+    const tree = await page.getByTestId(groupToggle(title)).ariaSnapshot();
+    names.push(/^- button "((?:[^"\\]|\\.)*)"/.exec(tree)?.[1] ?? tree);
+  }
+  expect(names).toEqual([
+    "Key, hide Key keys",
+    "Chars, show Characters keys",
+    "Move, show Move keys",
+    "Fn, show Function keys",
+    "More, show More keys",
+  ]);
+
+  // Group switching spam: no wait for any group to draw before the next.
+  const order = [1, 3, 0, 4, 2, 2, 1, 0, 3, 4, 4, 1, 2, 0, 3, 1, 1, 4, 0, 2];
+  for (const i of order) {
+    await page
+      .getByTestId(groupToggle(GROUPS[i]))
+      .dispatchEvent("click", undefined, { timeout: 5_000 });
+  }
+  // A pressed twice closes; the last toggle pressed decides what is open.
+  const after = await sheetState(page, sheet);
+  expect(after.expanded.length).toBeLessThanOrEqual(1);
+  expect(after.regions).toEqual(["Hold", ...after.expanded]);
+  await showGroup(page, "Key");
+  expect((await groupLines(page)).lines).toBe(1);
+
+  // Every modifier held, and left held while every group goes by.
+  for (const mod of ["Control", "Option", "Shift", "Command"]) {
+    await named(sheet, mod).click();
+  }
+  for (const title of [...GROUPS, ...GROUPS]) {
+    await page.getByTestId(groupToggle(title)).click();
+  }
+  await showGroup(page, "Characters");
+  const held = await sheetState(page, sheet);
+  expect(held.held).toEqual(["Control", "Option", "Shift", "Command"]);
+  expect(held.preview).toBe("⌃ + ⌥ + ⇧ + ⌘ + … Pick a key.");
+  await page.getByTestId(key("C")).click();
+  // A Command chord is the Mac's own: said, never sent.
+  await expect(
+    sheet.getByRole("button", { name: "Send", exact: true }),
+  ).toBeDisabled();
+  await expect(sheet.getByRole("alert")).toHaveText(/Mac keeps/);
+  await sheet.getByRole("button", { name: "Clear", exact: true }).click();
+  expect((await sheetState(page, sheet)).held).toEqual([]);
+  expect(await sent(page)).toEqual([]);
+
+  // ^C and ⌫ hammered: each tap sends once, none lost, none doubled.
+  await showGroup(page, "Key");
+  const ctrlC = page.getByTestId(key("Control C"));
+  const back = page.getByTestId(key("Backspace"));
+  for (let i = 0; i < 25; i++) {
+    await ctrlC.click({ delay: 0 });
+    await back.click({ delay: 0 });
+  }
+  const hammered = await sent(page);
+  expect(
+    hammered.filter((s) => s.kind === "bytes" && s.data === "\x03"),
+  ).toHaveLength(25);
+  expect(
+    hammered.filter((s) => s.kind === "bytes" && s.data === "\x7f"),
+  ).toHaveLength(25);
+  expect(hammered).toHaveLength(50);
+
+  // One thumb holds ⌫ repeating while the other takes Control: from then on
+  // every key is a pick, so the held ⌫ sends no more. Two fingers, so no
+  // pointer leaves ⌫ as a mouse moving to Control would.
+  const thumb = (id: number) => ({
+    pointerType: "touch",
+    pointerId: id,
+    isPrimary: id === 21,
+    clientX: 1,
+    clientY: 1,
+  });
+  await back.dispatchEvent("pointerdown", thumb(21));
+  const control = named(sheet, "Control");
+  await control.dispatchEvent("pointerdown", thumb(22));
+  await control.dispatchEvent("pointerup", thumb(22));
+  await control.dispatchEvent("click");
+  await expect(control).toHaveAttribute("aria-pressed", "true");
+  const whenHeld = (await sent(page)).length;
+  await page.waitForTimeout(1_200);
+  expect((await sent(page)).length, "sent by ⌫ after Control was held").toBe(
+    whenHeld,
+  );
+  await back.dispatchEvent("pointerup", thumb(21));
+  await sheet.getByRole("button", { name: "Clear", exact: true }).click();
+
+  // Turned sideways with the sheet open, a modifier held, then back.
+  await named(sheet, "Option").click();
+  await showGroup(page, "Move");
+  await page.setViewportSize({
+    width: PHONE_17_PRO.height,
+    height: PHONE_17_PRO.width,
+  });
+  await transitionsDone(page);
+  await expect(sheet).toBeVisible();
+  await picture(page, info, "terminal-keys-entropy-sideways");
+  let turned = await sheetState(page, sheet);
+  expect(turned.held).toEqual(["Option"]);
+  expect(turned.expanded).toEqual(["Move"]);
+  await page.setViewportSize({
+    width: PHONE_17_PRO.width,
+    height: PHONE_17_PRO.height,
+  });
+  await transitionsDone(page);
+  turned = await sheetState(page, sheet);
+  expect(turned.held).toEqual(["Option"]);
+  expect(turned.expanded).toEqual(["Move"]);
+  expect((await groupLines(page)).lines).toBe(1);
+  const keysNow = await measureKeys(sheet);
+  expect(keysNow.cut, "keys cut after turning back").toEqual([]);
+  expect(keysNow.meet, "keys meeting after turning back").toEqual([]);
+  const overflow = await keysOverflow(page);
+  expect(overflow.scrollTop, "scrolled after turning back").toBe(0);
+  expect(overflow.hidden, "px of keys out of sight").toBeLessThanOrEqual(1);
+  await picture(page, info, "terminal-keys-entropy-upright-again");
+
+  // The fold hammered to an odd count, turned while folded, then unfolded:
+  // what was held and open is as it was.
+  const fold = page.getByTestId("terminal-keys-fold");
+  for (let i = 0; i < 9; i++) await fold.dispatchEvent("click");
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await page.setViewportSize({
+    width: PHONE_17_PRO.height,
+    height: PHONE_17_PRO.width,
+  });
+  await page.setViewportSize({
+    width: PHONE_17_PRO.width,
+    height: PHONE_17_PRO.height,
+  });
+  await expect(sheet.locator("[data-key-marks]")).toHaveText("⌥");
+  await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  const unfolded = await sheetState(page, sheet);
+  expect(unfolded.held).toEqual(["Option"]);
+  expect(unfolded.expanded).toEqual(["Move"]);
+
+  // Reloaded mid-chord: the sheet opens as it first did.
+  await page.reload({ waitUntil: "load" });
+  const again = await openOn(page, PHONE_17_PRO, "light");
+  expect(await sheetState(page, again)).toEqual(OPENED);
+  expect(await sent(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 /** Letters and digits only, lower case: how speech matches a spoken name. */
 const spoken = (text: string) =>
   text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
