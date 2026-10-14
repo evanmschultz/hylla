@@ -29,11 +29,13 @@ import { type Answer, desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 import { openPinnedBox } from "./pinnedBox.test-support";
 import {
+  ASKER,
   DECIDED,
   SETTINGS_CARD,
   SETTINGS_QUESTION,
   SETTINGS_REQUEST,
   settingsCard,
+  staleRequest,
 } from "./settingsRequest.test-support";
 
 await vi.hoisted(async () => {
@@ -163,7 +165,7 @@ describe("a settings request on a card", () => {
             card_id: CARD,
             question_id: Q,
             text: "",
-            to: ["orchestrator"],
+            to: [ASKER],
             decision: "approve",
           },
         },
@@ -190,7 +192,7 @@ describe("a settings request on a card", () => {
             card_id: CARD,
             question_id: Q,
             text: "Use 20 MB instead.",
-            to: ["orchestrator"],
+            to: [ASKER],
             decision: "deny",
           },
         },
@@ -240,6 +242,55 @@ describe("a settings request on a card", () => {
     expect(
       (within(form).getByRole("textbox") as HTMLTextAreaElement).value,
     ).toBe("kept");
+  });
+
+  it("names the asker one way: Made by, asked by, its words and To", () => {
+    panel(desk().client);
+    const detail = screen.getByTestId("kanban-card-detail");
+    expect(detail.textContent).toContain(`Made by ${ASKER}`);
+    expect(detail.textContent).toContain(`asked by ${ASKER}`);
+    expect(detail.textContent).toContain(`${ASKER} asks to change settings.`);
+    expect(screen.getByTestId("kanban-answer-form").textContent).toContain(
+      ASKER,
+    );
+  });
+
+  it("says a setting changed since it was asked, before Approve, with what it holds now", () => {
+    panel(desk().client, boardCard(staleRequest()));
+    const note = screen.getByTestId("kanban-settings-stale");
+    expect(note.textContent).toBe(
+      "A setting changed since this was asked.Approve will not apply it. Deny it, and the agent can ask again.",
+    );
+    const lines = within(
+      screen.getByRole("list", { name: "Every change" }),
+    ).getAllByRole("listitem");
+    expect(lines[1].textContent).toBe(
+      "Sessions listed forSettings › Boardfrom 30 days →  to 9 daysChanged since asked: now 30 days",
+    );
+    // The first did not change, so it says nothing more.
+    expect(lines[0].querySelector("[data-setting-changed]")).toBeNull();
+    const approve = within(screen.getByTestId("kanban-answer-form")).getByRole(
+      "button",
+      { name: "Approve" },
+    );
+    expect(
+      note.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("says nothing changed once the request is decided", () => {
+    const card = boardCard(staleRequest());
+    card.questions[0].answers = [
+      {
+        id: ANSWERED.answer_id,
+        author: "developer",
+        body: "Denied. Nothing was changed.",
+        settings_decision: { approved: false, comment: null, changed: 0 },
+      },
+    ];
+    panel(desk().client, card);
+    expect(screen.queryByTestId("kanban-settings-stale")).toBeNull();
+    expect(screen.queryByText(/Changed since asked/)).toBeNull();
   });
 
   it("shows the decision as the board holds it once answered", () => {

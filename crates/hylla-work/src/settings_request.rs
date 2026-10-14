@@ -161,9 +161,31 @@ pub fn decision_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String
     }
 }
 
+/// The workflow event whose declared column a decided request's card goes
+/// to: the request's work is complete, as a completed step's is.
+pub const DECIDED_EVENT: &str = "step_completed";
+
+/// The column [`DECIDED_EVENT`] declares.
+///
+/// # Errors
+/// [`WorkError::NoDecidedColumn`] when the event is not declared or names no
+/// column; a `settings.db` read failure.
+pub async fn decided_column(settings: &SettingsDb) -> Result<String, WorkError> {
+    settings
+        .vocab_event_get(DECIDED_EVENT)
+        .await
+        .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?
+        .and_then(|event| event.board_column)
+        .ok_or(WorkError::NoDecidedColumn {
+            event: DECIDED_EVENT,
+        })
+}
+
 /// The person's `decision` on the settings request `question`, as
 /// `developer`: `settings.db` records it, applying an approval whole in the
-/// same transaction, then the answer is written to `to`.
+/// same transaction, then the answer is written to `to` and the request's
+/// card leaves Waiting on you for [`decided_column`] in the same write
+/// (DL-561), since it no longer waits on the person.
 ///
 /// A decision `settings.db` already holds whose answer never reached the
 /// board (the process stopped between the two writes) is written now from
@@ -205,6 +227,14 @@ pub async fn decide(
             answer,
         });
     }
+    // Where the card goes once decided is read before anything is decided,
+    // so a board that declares nowhere refuses the decision whole.
+    let columns = crate::board_columns(settings)
+        .await
+        .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?;
+    let declared = columns.declared()?;
+    let done = decided_column(settings).await?;
+    declared.admit(&done)?;
     let recorded = match settings
         .settings_request_decide(question.as_str(), decision, changes)
         .await
@@ -230,6 +260,19 @@ pub async fn decide(
                 approved: recorded.approved,
                 comment: recorded.comment.clone(),
                 changed: recorded.changed,
+            }),
+            Some(crate::Settle {
+                column: &done,
+                columns: &declared,
+                line: format!(
+                    "{} Moved to {}.",
+                    if recorded.approved {
+                        "Approved."
+                    } else {
+                        "Denied."
+                    },
+                    columns.shown(&done)
+                ),
             }),
         )
         .await?;

@@ -37,6 +37,21 @@ interface Asked {
   cardNode: string;
 }
 
+/** The column the card `id` is in, as the desktop reads it. */
+async function columnOf(page: Page, id: string): Promise<string | null> {
+  const res = await page.request.get(
+    `${BACKEND_URL}/kanban_card?id=${encodeURIComponent(id)}`,
+  );
+  expect(res.ok()).toBe(true);
+  const body = (await res.json()) as {
+    free_card: { column: string } | null;
+  };
+  return body.free_card?.column ?? null;
+}
+
+/** The name the serve's client gives, which the board knows it by. */
+const ASKER = "hylla-e2e-work-writes";
+
 /** Asks, as an orchestrator does, for "Sessions listed for" to be `days`. */
 function askForDays(days: number): Asked {
   const [result] = workResults([
@@ -161,6 +176,11 @@ test.describe("a settings request on the board (live devserver)", () => {
     await expect(detail.getByText(/always allow|don.t ask again/i)).toHaveCount(
       0,
     );
+    // Whoever asks is named one way: Made by, asked by and the card's words.
+    await expect(detail).toContainText(`Made by ${ASKER}`);
+    await expect(detail).toContainText(`asked by ${ASKER}`);
+    await expect(detail).toContainText(`${ASKER} asks to change settings.`);
+    const waiting = await columnOf(page, denied.cardNode);
 
     // Each mode is opened in, not switched to, so the scan judges the
     // palette the page drew for it; the page's own background says which.
@@ -231,6 +251,12 @@ test.describe("a settings request on the board (live devserver)", () => {
         8,
       );
     }
+    // The denial went to the asker, by the same name.
+    await expect(
+      detail.locator(`[data-delivery-names*='"${ASKER}"']`).first(),
+    ).toBeAttached();
+    // Decided, it waits on the person no more (DL-561).
+    await expect.poll(() => columnOf(page, denied.cardNode)).not.toBe(waiting);
     await page.screenshot({
       path: testInfo.outputPath(`settings-request-denied-${project}.png`),
     });
@@ -247,6 +273,9 @@ test.describe("a settings request on the board (live devserver)", () => {
       "Approved. The change is applied.",
     );
     await expect.poll(() => shownDays(page)).toBe(days);
+    await expect
+      .poll(() => columnOf(page, approved.cardNode))
+      .toBe(await columnOf(page, denied.cardNode));
     await page.screenshot({
       path: testInfo.outputPath(`settings-request-approved-${project}.png`),
     });

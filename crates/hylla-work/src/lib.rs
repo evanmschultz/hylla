@@ -1187,6 +1187,15 @@ pub enum WorkError {
     /// nothing was applied and no answer was written.
     #[error(transparent)]
     SettingsDecision(Box<hylla_settings::SettingsError>),
+    /// The board declares no column for a decided settings request to go to,
+    /// so nothing was decided.
+    #[error(
+        "the board declares no column for the workflow event {event}, where a decided settings request goes; declare one, then decide again. Nothing was decided"
+    )]
+    NoDecidedColumn {
+        /// The event whose column is read.
+        event: &'static str,
+    },
     /// A bell notice that could not say what it is or what it opens.
     #[error("bell notice refused: {reason}")]
     BadNotice {
@@ -1798,6 +1807,18 @@ fn refuse_padded(name: &str) -> Result<(), WorkError> {
 struct Mint {
     node: WorkNode,
     key: String,
+}
+
+/// Where an answer that settles its question puts the card the question is
+/// on, in the same write: a decided settings request no longer waits on the
+/// person (DL-561).
+pub(crate) struct Settle<'a> {
+    /// The declared column the card goes to.
+    pub(crate) column: &'a str,
+    /// The board's declared columns.
+    pub(crate) columns: &'a DeclaredColumns,
+    /// The thread line's words for the move.
+    pub(crate) line: String,
 }
 
 /// A new node created in the same write as a new node it goes with, with its
@@ -2770,13 +2791,14 @@ impl WorkGraph {
         body: impl Into<String>,
         to: Vec<String>,
     ) -> Result<WorkNode, WorkError> {
-        self.answer_settling(question, author, body.into(), to, None)
+        self.answer_settling(question, author, body.into(), to, None, None)
             .await
     }
 
     /// The one answer write. `decision` is the person's decision on a
     /// settings request, which only [`settings_request::decide`] passes; a
-    /// written answer to a settings request is refused.
+    /// written answer to a settings request is refused. With `settle`, the
+    /// card the question is on goes to its column in the same write.
     pub(crate) async fn answer_settling(
         &self,
         question: &WorkNode,
@@ -2784,6 +2806,7 @@ impl WorkGraph {
         body: String,
         to: Vec<String>,
         decision: Option<SettingsApproval>,
+        settle: Option<Settle<'_>>,
     ) -> Result<WorkNode, WorkError> {
         expect_kind(question, WorkNodeKind::Question)?;
         let row = self.storage.get_node(&self.scope, &question.id).await?;
@@ -2808,9 +2831,14 @@ impl WorkGraph {
             }
             _ => {}
         }
+        let mut on_card = None;
         for edge in self.edges_from(&question.id).await? {
-            if edge.kind == WorkEdgeKind::On && self.read_node(&edge.to).await?.column.is_none() {
-                return Err(WorkError::NotABoardCard { id: edge.to });
+            if edge.kind == WorkEdgeKind::On {
+                let card = self.read_node(&edge.to).await?;
+                if card.column.is_none() {
+                    return Err(WorkError::NotABoardCard { id: edge.to });
+                }
+                on_card = Some(card);
             }
         }
         if let Some(answer) = self.answer_of(&question.id).await? {
@@ -2836,6 +2864,13 @@ impl WorkGraph {
                 notify,
             },
         )?;
+        if let (Some(settle), Some(card)) = (settle, on_card)
+            && card.column.as_deref() != Some(settle.column)
+        {
+            return self
+                .answer_and_move(question, fresh, key, card, settle)
+                .await;
+        }
         let created = self
             .insert(fresh, &key, &[(WorkEdgeKind::Answers, question.id.clone())])
             .await;
@@ -2845,6 +2880,101 @@ impl WorkGraph {
                 answer: id,
             }),
             other => other,
+        }
+    }
+
+    /// Lands `answer` to `question` and `card` moved to `settle`'s column in
+    /// ONE write, with the thread line that records the move: the card leaves
+    /// its place in the column it leaves, and enters the new one on top. The
+    /// answer's id is claimed by the write, so of racing answers one lands.
+    async fn answer_and_move(
+        &self,
+        question: &WorkNode,
+        answer: WorkNode,
+        key: String,
+        card: WorkNode,
+        settle: Settle<'_>,
+    ) -> Result<WorkNode, WorkError> {
+        settle.columns.admit(settle.column)?;
+        let from = card
+            .column
+            .clone()
+            .ok_or_else(|| WorkError::NotABoardCard {
+                id: card.id.clone(),
+            })?;
+        check_recipients(&answer.to)?;
+        let mut answer = answer;
+        answer.sent_at = Some(now_rfc3339().map_err(|reason| WorkError::Clock { reason })?);
+        let author = self.identified(answer.author.clone()).await?;
+        let mut revisions = Vec::new();
+        let mut next = card.clone();
+        next.author = author.clone();
+        next.column = Some(settle.column.to_owned());
+        next.uuid = Uuid::new_v4();
+        revisions.push((card.clone(), next));
+        let head = self.head().await?;
+        if let Some(list) = head.order_node(&from)?
+            && let Some(cards) = list.order.clone()
+            && cards.contains(&card.id)
+        {
+            let write = OrderWrite {
+                column: from.clone(),
+                read: Some(list),
+                cards: cards.into_iter().filter(|id| *id != card.id).collect(),
+            };
+            let read = self.order_node(&write, &author).await?;
+            let mut moved = read.clone();
+            moved.order = Some(write.cards);
+            moved.author = author.clone();
+            moved.uuid = Uuid::new_v4();
+            revisions.push((read, moved));
+        }
+        let answer_id = answer.id.clone();
+        let riders = vec![
+            // First, so the write's gate claims the answer's id.
+            Rider {
+                node: answer,
+                key,
+                links: vec![(WorkEdgeKind::Answers, question.id.clone())],
+            },
+            self.change_rider(
+                &card.id,
+                ChangeLine {
+                    author: author.clone(),
+                    body: settle.line,
+                    change: BoardChange::Moved {
+                        from,
+                        to: settle.column.to_owned(),
+                        position: None,
+                        revealed: false,
+                        concealed: false,
+                    },
+                    // The answer tells whoever asked; the line only records.
+                    to: Vec::new(),
+                },
+            )?,
+        ];
+        let landed = self
+            .land_into(
+                revisions,
+                riders,
+                Some(settle.column),
+                settle.columns,
+                &author,
+                None,
+            )
+            .await;
+        match landed {
+            Ok(()) => self.read_node(&answer_id).await,
+            Err(WorkError::Storage(StorageError::CasDrift {
+                id: drifted,
+                cause: CasDriftCause::AnchorDrift,
+                ..
+            })) if drifted == answer_id => Err(WorkError::AlreadyAnswered {
+                question: question.id.clone(),
+                answer: answer_id,
+            }),
+            Err(other) => Err(other),
         }
     }
 

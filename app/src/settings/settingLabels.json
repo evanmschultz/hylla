@@ -27,7 +27,7 @@
       "field": "value.embedding_model",
       "name": "Meaning model",
       "tab": "board",
-      "value": "plain"
+      "value": "model_slot"
     },
     "boardSearchCloseness": {
       "key": "board.search",
@@ -57,5 +57,15 @@
     "pairing": "Pairing",
     "harness": "Harnesses",
     "prompts": "Prompts"
+  },
+  "models": {
+    "embed_content": "Content embedding model"
+  },
+  "model_name_examples": {
+    "embed_content": "Content embedding model",
+    "summaries": "Summaries model",
+    "probe_act_summaries": "Probe act summaries model",
+    "_lead": "Lead model",
+    "x2": "X2 model"
   }
 }

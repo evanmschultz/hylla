@@ -38,8 +38,8 @@ use hylla_config::{AlgoModelSetting, ProviderSetting};
 use hylla_fe_api::board_control;
 use hylla_fe_api::board_search::BoardSearchRefusalWire;
 use hylla_fe_api::work_board::{
-    kanban_board, kanban_board_mark, kanban_card, kanban_card_archive, kanban_card_delete,
-    kanban_card_move,
+    kanban_board, kanban_board_mark, kanban_card_archive, kanban_card_delete, kanban_card_move,
+    kanban_card_now,
 };
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
@@ -591,7 +591,7 @@ pub async fn hylla_kanban_card(
     state: State<'_, HyllaState>,
     card_id: String,
 ) -> Result<KanbanCardRead, String> {
-    kanban_card(state.work(), &card_id)
+    kanban_card_now(state.work(), state.settings(), &card_id)
         .await
         .map_err(|e| e.to_string())
 }

@@ -28,7 +28,7 @@ import {
 } from "@/lib/hylla/boardSearchWords";
 import { useEffect, useId, useMemo, useState } from "react";
 import { SettingRow } from "../components/SettingRow";
-import { SETTING_LABELS } from "../labels";
+import { modelSlotName, SETTING_LABELS } from "../labels";
 
 /** The rows' names, as a settings request on the board names them too. */
 const ON = SETTING_LABELS.boardSearchOn;
@@ -227,7 +227,7 @@ export function BoardSearchSetting({ client: injected }: Props = {}) {
                 value={m.algo_id}
                 className="text-label"
               >
-                {m.algo_id}
+                {modelSlotName(m.algo_id)}
               </SelectItem>
             ))}
           </SelectContent>

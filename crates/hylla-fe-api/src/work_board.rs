@@ -286,12 +286,85 @@ pub(crate) fn settings_request(
                             from: words.from,
                             to: words.to,
                         },
+                        asked_from: None,
                     }
                 })
                 .collect(),
         }),
         _ => None,
     }
+}
+
+/// Each OPEN settings request among `questions` as it reads now: every
+/// change's `from` is what the setting holds at this moment, and one that
+/// changed after it was asked keeps what it held then in `asked_from`, so the
+/// person sees it before choosing Approve. A decided request is left as it
+/// was asked: that is its record.
+///
+/// # Errors
+/// A question id that does not parse; a work or settings read failure.
+pub(crate) async fn settings_requests_now(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    questions: &mut [KanbanQuestion],
+) -> Result<(), KanbanBoardError> {
+    for question in questions {
+        let Some(request) = question.settings_request.as_mut() else {
+            continue;
+        };
+        if !question.answers.is_empty() {
+            continue;
+        }
+        let id = crate::parse_node_id(&question.id).map_err(|e| KanbanBoardError::Corrupt {
+            id: question.id.clone(),
+            reason: e.to_string(),
+        })?;
+        let node = work.node(&id).await?;
+        let Some(hylla_work::SettingsApproval::Request { changes, .. }) = &node.settings_approval
+        else {
+            continue;
+        };
+        let now = settings.shown_now(changes).await?;
+        for change in &mut request.changes {
+            let Some(line) = now
+                .iter()
+                .find(|n| n.setting == change.setting && n.field == change.field)
+            else {
+                continue;
+            };
+            if line.from == change.from {
+                continue;
+            }
+            change.asked_from = Some(crate::dto::KanbanAskedFrom {
+                from: change.from.take(),
+                words: change.words.from.take(),
+            });
+            change.from = line.from.clone();
+            change.words.from = line.words().from;
+        }
+    }
+    Ok(())
+}
+
+/// [`kanban_card`] as the person reads it now: an open settings request on
+/// the card says what each setting holds at this moment
+/// ([`settings_requests_now`]). Every screen that shows a card reads it so.
+///
+/// # Errors
+/// As [`kanban_card`], or a settings read failure.
+pub async fn kanban_card_now(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card_id: &str,
+) -> Result<KanbanCardRead, KanbanBoardError> {
+    let mut read = kanban_card(work, card_id).await?;
+    if let Some(card) = read.card.as_mut() {
+        settings_requests_now(work, settings, &mut card.questions).await?;
+    }
+    if let Some(card) = read.free_card.as_mut() {
+        settings_requests_now(work, settings, &mut card.questions).await?;
+    }
+    Ok(read)
 }
 
 /// How far `item` has got with each of its recipients, in the order recorded.
@@ -1121,6 +1194,13 @@ pub async fn kanban_board(
             .position(|id| id.as_str() == card.id)
     };
     archived_cards.sort_by_key(|card| archived_at(card));
+
+    for card in &mut cards {
+        settings_requests_now(work, settings, &mut card.questions).await?;
+    }
+    for card in free_cards.iter_mut().chain(archived_cards.iter_mut()) {
+        settings_requests_now(work, settings, &mut card.questions).await?;
+    }
 
     let mut runs: Vec<KanbanRun> = view.runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));

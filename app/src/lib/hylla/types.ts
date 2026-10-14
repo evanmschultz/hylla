@@ -1158,6 +1158,16 @@ export interface KanbanSettingChange {
   to: string | null;
   /** The same change in the Settings window's own words. */
   words: KanbanSettingWords;
+  /** Only on an open request whose setting changed after it was asked: what
+   * it held then. `from` and `words.from` say what it holds now. */
+  asked_from?: KanbanAskedFrom | null;
+}
+
+/** What a setting held when a request was made, once it changed since —
+ * mirror of `hylla_fe_api::KanbanAskedFrom`. */
+export interface KanbanAskedFrom {
+  from?: string | null;
+  words?: string | null;
 }
 
 /** One change as the person reads it, named by the desktop's one table of

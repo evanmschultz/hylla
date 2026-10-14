@@ -122,7 +122,8 @@ describe("search by meaning, in Settings", () => {
     expect(closeness().value).toBe("");
 
     const options = openModels();
-    expect(options.map((o) => o.textContent)).toEqual(["embed_board"]);
+    // Named as the desktop names the model slot, never by its id.
+    expect(options.map((o) => o.textContent)).toEqual(["Embed board model"]);
     await act(async () => {
       fireEvent.click(options[0]);
     });

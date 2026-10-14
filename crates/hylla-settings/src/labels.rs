@@ -25,6 +25,8 @@ pub enum ValueWords {
     Days,
     /// A switch: "On" or "Off".
     OnOff,
+    /// A model slot's id, read as the slot's name: "Content embedding model".
+    ModelSlot,
 }
 
 /// One field of one setting as the Settings window names it.
@@ -126,7 +128,7 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
                 id: "boardSearchModel",
                 field: "value.embedding_model",
                 name: "Meaning model",
-                value: ValueWords::Plain,
+                value: ValueWords::ModelSlot,
             },
             FieldLabel {
                 id: "boardSearchCloseness",
@@ -157,12 +159,41 @@ const TABLE_TABS: &[(&str, SettingsTab)] = &[
     ("prompt_profiles", PROMPTS),
 ];
 
-/// The `settings` keys a family of rows begins with, the words that name the
-/// family, and its tab.
-const KEY_FAMILIES: &[(&str, &str, SettingsTab)] = &[
-    ("models.", "Model", MODELS),
-    (crate::PHONE_LINK_KEY, "Device link", PAIRING),
+/// The `settings` keys every model slot's row begins with.
+const MODEL_SLOT_PREFIX: &str = "models.";
+
+/// The model slots Hylla itself reads, by their names. Any other slot is
+/// named from its id by [`model_slot_words`].
+pub const MODEL_SLOTS: &[(&str, &str)] = &[("embed_content", "Content embedding model")];
+
+/// Slot ids the app's copy of [`model_slot_words`] is checked against, each
+/// with the name it must give.
+const MODEL_SLOT_EXAMPLES: &[&str] = &[
+    "embed_content",
+    "summaries",
+    "probe_act_summaries",
+    "_lead",
+    "x2",
 ];
+
+/// The `settings` keys one row is, the words that name it, and its tab.
+const KEY_FAMILIES: &[(&str, &str, SettingsTab)] =
+    &[(crate::PHONE_LINK_KEY, "Device link", PAIRING)];
+
+/// A model slot's name: its own, or its id in words: `summaries` reads
+/// "Summaries model". Never the id itself.
+#[must_use]
+pub fn model_slot_words(algo_id: &str) -> String {
+    if let Some((_, name)) = MODEL_SLOTS.iter().find(|(id, _)| *id == algo_id) {
+        return (*name).to_owned();
+    }
+    let words = words_of(algo_id);
+    if words.is_empty() {
+        "Model".to_owned()
+    } else {
+        format!("{words} model")
+    }
+}
 
 /// One change as a person reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -182,7 +213,11 @@ pub struct ChangeWords {
 
 /// Words from an identifier: `board.claim_policy` reads "Board claim policy".
 fn plain(id: &str) -> String {
-    let id = id.strip_prefix("value").unwrap_or(id);
+    words_of(id.strip_prefix("value").unwrap_or(id))
+}
+
+/// Words from an identifier, nothing taken off it.
+fn words_of(id: &str) -> String {
     let words: Vec<&str> = id
         .split(|c: char| c == '.' || c == '_' || c.is_whitespace())
         .filter(|w| !w.is_empty())
@@ -250,6 +285,7 @@ fn value_words(form: ValueWords, raw: &str) -> String {
             "false" => "Off".to_owned(),
             other => other.to_owned(),
         },
+        ValueWords::ModelSlot => model_slot_words(raw),
     }
 }
 
@@ -262,20 +298,11 @@ pub fn setting_words(setting: &str) -> (String, Option<SettingsTab>) {
         if let Some(label) = SETTING_LABELS.iter().find(|l| l.key == key) {
             return (label.name.to_owned(), Some(label.tab));
         }
-        for (start, words, tab) in KEY_FAMILIES {
-            // `models.` names a family of keys; `phone_link` names one key.
-            let rest = match start.strip_suffix('.') {
-                Some(_) => key.strip_prefix(start),
-                None => (key == *start).then_some(""),
-            };
-            if let Some(rest) = rest {
-                let name = if rest.is_empty() {
-                    (*words).to_owned()
-                } else {
-                    format!("{words} {rest}")
-                };
-                return (name, Some(*tab));
-            }
+        if let Some(slot) = key.strip_prefix(MODEL_SLOT_PREFIX) {
+            return (model_slot_words(slot), Some(MODELS));
+        }
+        if let Some((_, words, tab)) = KEY_FAMILIES.iter().find(|(k, _, _)| *k == key) {
+            return ((*words).to_owned(), Some(*tab));
         }
         return (plain(key), None);
     }
@@ -370,16 +397,27 @@ pub fn app_json() -> String {
             );
         }
     }
+    tabs.insert(MODELS.id.to_owned(), MODELS.name.into());
     for (_, _, tab) in KEY_FAMILIES {
         tabs.insert(tab.id.to_owned(), tab.name.into());
     }
     for (_, tab) in TABLE_TABS {
         tabs.insert(tab.id.to_owned(), tab.name.into());
     }
+    let models: serde_json::Map<String, serde_json::Value> = MODEL_SLOTS
+        .iter()
+        .map(|(id, name)| ((*id).to_owned(), (*name).into()))
+        .collect();
+    let model_examples: serde_json::Map<String, serde_json::Value> = MODEL_SLOT_EXAMPLES
+        .iter()
+        .map(|id| ((*id).to_owned(), model_slot_words(id).into()))
+        .collect();
     let mut out = serde_json::to_string_pretty(&serde_json::json!({
         "generated_by": "crates/hylla-settings/src/labels.rs; do not edit",
         "fields": fields,
         "tabs": tabs,
+        "models": models,
+        "model_name_examples": model_examples,
     }))
     .unwrap_or_else(|e| unreachable!("a map of strings serializes: {e}"));
     out.push('\n');
@@ -437,6 +475,37 @@ mod tests {
             (days.from.as_deref(), days.to.as_deref()),
             (Some("1 day"), Some("9 days"))
         );
+        // The model board search reads is named as its slot is, never by id.
+        let model = change(
+            "settings · board.search",
+            "value.embedding_model",
+            None,
+            Some("embed_content"),
+        );
+        assert_eq!(
+            (model.name.as_str(), model.to.as_deref()),
+            ("Meaning model", Some("Content embedding model"))
+        );
+    }
+
+    #[test]
+    fn a_model_slot_reads_by_its_name_never_its_id() {
+        assert_eq!(model_slot_words("embed_content"), "Content embedding model");
+        assert_eq!(model_slot_words("summaries"), "Summaries model");
+        assert_eq!(model_slot_words("values_x"), "Values x model");
+        assert_eq!(model_slot_words("_"), "Model");
+        for (id, _) in MODEL_SLOTS {
+            assert!(!model_slot_words(id).contains('_'), "{id}");
+            let set = change(
+                &format!("settings · models.{id}"),
+                "value.model",
+                None,
+                Some("m"),
+            );
+            assert!(!set.name.contains(id), "{set:?}");
+            assert!(!set.name.contains('_'), "{set:?}");
+            assert_eq!(set.place.as_deref(), Some("Settings › Models"));
+        }
     }
 
     #[test]
@@ -447,7 +516,7 @@ mod tests {
             Some("8192"),
             Some("4096"),
         );
-        assert_eq!(model.name, "Model summaries · max input tokens");
+        assert_eq!(model.name, "Summaries model · max input tokens");
         assert_eq!(model.place.as_deref(), Some("Settings › Models"));
         let policy = change(
             "settings · enrichment.claim_policy",
@@ -501,9 +570,14 @@ mod tests {
         );
         assert_eq!(setting_words("settings · board.sync").0, "Board sync");
         assert_eq!(
-            setting_words("settings · models.embed_content").0,
-            "Model embed_content"
+            setting_words("settings · models.embed_content"),
+            ("Content embedding model".to_owned(), Some(MODELS))
         );
+        assert_eq!(
+            setting_words("settings · models.probe_act_summaries").0,
+            "Probe act summaries model"
+        );
+        assert_eq!(setting_words("settings · phone_link").0, "Device link");
         assert_eq!(
             setting_words("agent routes · summarize").0,
             "Agent routes: summarize"

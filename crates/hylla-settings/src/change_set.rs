@@ -455,6 +455,27 @@ fn as_row(table: &TableRead, row: &[Value]) -> SqlRow {
         .collect()
 }
 
+/// The row `change` is about as `file` holds it now: the row with its key,
+/// or for a table with no declared key, a row that is what the request
+/// replaces or holds what it would set.
+fn row_now(file: &FileRead, change: &RowChange) -> Option<SqlRow> {
+    let table = file.tables.get(&change.table)?;
+    let rows = table.rows.iter().map(|r| as_row(table, r));
+    if !change.key.is_empty() {
+        return rows
+            .into_iter()
+            .find(|row| change.key.iter().all(|(c, v)| row.get(c) == Some(v)));
+    }
+    let mut rows: Vec<SqlRow> = rows.collect();
+    if let Some(before) = &change.before
+        && let Some(i) = rows.iter().position(|row| row == before)
+    {
+        return Some(rows.swap_remove(i));
+    }
+    let set = what_is_set(change.after.as_ref()?);
+    rows.into_iter().find(|row| what_is_set(row) == set)
+}
+
 /// The key of `row` under `table`'s declared primary key.
 fn key_of(table: &TableRead, row: &SqlRow) -> SqlRow {
     table
@@ -877,6 +898,45 @@ impl SettingsDb {
             .await
     }
 
+    /// Every line `changes` shows, each `from` read from the file NOW: what
+    /// the setting holds at this moment. Where someone changed it after the
+    /// request was made, that differs from what the request was made against.
+    ///
+    /// # Errors
+    /// Driver failures reading the file.
+    pub async fn shown_now(
+        &self,
+        changes: &SettingsChangeSet,
+    ) -> Result<Vec<ShownChange>, SettingsError> {
+        let file = self.conn().with_conn(read_file).await?;
+        let now = SettingsChangeSet {
+            rows: changes
+                .rows
+                .iter()
+                .map(|change| RowChange {
+                    table: change.table.clone(),
+                    key: change.key.clone(),
+                    before: row_now(&file, change),
+                    after: change.after.clone(),
+                })
+                .collect(),
+        }
+        .shown();
+        Ok(changes
+            .shown()
+            .into_iter()
+            .map(|line| {
+                // No line now means the setting already reads what the
+                // request would make it.
+                let from = now
+                    .iter()
+                    .find(|n| n.setting == line.setting && n.field == line.field)
+                    .map_or_else(|| line.to.clone(), |n| n.from.clone());
+                ShownChange { from, ..line }
+            })
+            .collect())
+    }
+
     /// The decision recorded on `request`, if any.
     ///
     /// # Errors
@@ -1092,6 +1152,60 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A request read later says what each setting holds now: what it was
+    /// asked against while untouched, someone's later value once changed, the
+    /// asked-for value once it already holds it, and nothing once removed.
+    #[tokio::test]
+    async fn a_request_read_later_shows_what_each_setting_holds_now() {
+        let base = db().await;
+        base.setting_set("probe.a", &serde_json::json!({"n": 1, "on": false}))
+            .await
+            .unwrap();
+        base.setting_set("probe.b", &serde_json::json!("old"))
+            .await
+            .unwrap();
+        let copy = base.scratch_copy().await.unwrap();
+        for (key, value) in [
+            ("probe.a", serde_json::json!({"n": 2, "on": false})),
+            ("probe.b", serde_json::json!("asked")),
+            ("probe.c", serde_json::json!(7)),
+        ] {
+            copy.db().setting_set(key, &value).await.unwrap();
+        }
+        let set = copy.changes().await.unwrap();
+        let from = |lines: &[ShownChange], setting: &str| {
+            lines
+                .iter()
+                .find(|l| l.setting == setting)
+                .unwrap_or_else(|| panic!("{setting} in {lines:?}"))
+                .from
+                .clone()
+        };
+        let untouched = base.shown_now(&set).await.unwrap();
+        assert_eq!(untouched, set.shown(), "nothing changed since");
+
+        base.setting_set("probe.a", &serde_json::json!({"n": 30, "on": false}))
+            .await
+            .unwrap();
+        base.setting_set("probe.b", &serde_json::json!("asked"))
+            .await
+            .unwrap();
+        base.setting_set("probe.c", &serde_json::json!(9))
+            .await
+            .unwrap();
+        let now = base.shown_now(&set).await.unwrap();
+        assert_eq!(now.len(), set.shown().len());
+        assert_eq!(from(&now, "settings · probe.a").as_deref(), Some("30"));
+        let asked_b = set
+            .shown()
+            .into_iter()
+            .find(|l| l.setting == "settings · probe.b")
+            .and_then(|l| l.to);
+        assert_eq!(from(&now, "settings · probe.b"), asked_b);
+        assert_eq!(from(&now, "settings · probe.c").as_deref(), Some("9"));
+        assert_eq!(from(&set.shown(), "settings · probe.c"), None);
     }
 
     #[tokio::test]

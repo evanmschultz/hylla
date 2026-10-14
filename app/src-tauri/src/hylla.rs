@@ -959,26 +959,37 @@ pub(crate) async fn seed_settings_request(
     key: &str,
     value: serde_json::Value,
 ) -> (String, String) {
-    use hylla_fe_api::{DeclaredColumns, NewCard};
+    use hylla_fe_api::NewCard;
 
-    let author = || Author::new("orchestrator").expect("author");
+    let author = || Author::new("orch").expect("author");
     let copy = settings.scratch_copy().await.expect("copy settings.db");
     copy.db()
         .setting_set(key, &value)
         .await
         .expect("write the copy");
     let changes = copy.changes().await.expect("what the write changed");
+    // Where the MCP gate puts it: the first column that asks the person.
+    let columns = hylla_work::board_columns(settings)
+        .await
+        .expect("the board's columns");
+    let waiting = columns
+        .list()
+        .iter()
+        .find(|c| c.needs_human)
+        .expect("a column asks the person")
+        .name
+        .clone();
     let card = work
         .create_card(
             NewCard {
                 key: format!("ask-{key}"),
                 author: author(),
                 title: "Settings change".to_owned(),
-                column: "todo".to_owned(),
+                column: waiting,
                 body: String::new(),
                 to: Vec::new(),
             },
-            &DeclaredColumns::new(["todo"]).expect("columns"),
+            &columns.declared().expect("declared columns"),
         )
         .await
         .expect("board card");

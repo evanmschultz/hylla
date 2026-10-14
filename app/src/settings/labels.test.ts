@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SETTING_LABELS, SETTING_TABS } from "./labels";
+import { modelSlotName, SETTING_LABELS, SETTING_TABS } from "./labels";
+import table from "./settingLabels.json";
 import { TAB_LABELS } from "./settingsIndex";
 
 describe("the setting names the desktop writes", () => {
@@ -16,5 +17,16 @@ describe("the setting names the desktop writes", () => {
     for (const name of Object.values(SETTING_LABELS)) {
       expect(name).not.toMatch(/[._]|^\s|\s$/);
     }
+  });
+
+  it("name each model slot as the desktop's table does, never by its id", () => {
+    const examples: Readonly<Record<string, string>> =
+      table.model_name_examples;
+    expect(Object.keys(examples).length).toBeGreaterThan(3);
+    for (const [id, name] of Object.entries(examples)) {
+      expect(modelSlotName(id), id).toBe(name);
+      expect(modelSlotName(id)).not.toMatch(/_/);
+    }
+    expect(modelSlotName("embed_content")).toBe("Content embedding model");
   });
 });

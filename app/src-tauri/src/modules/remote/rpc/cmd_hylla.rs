@@ -2214,6 +2214,24 @@ mod tests {
             matches!(&again, Err(m) if m.contains("already answered")),
             "{again:?}"
         );
+        // Decided, it waits on the person no more (DL-561).
+        let done = hylla_work::settings_request::decided_column(&settings)
+            .await
+            .expect("the board declares where decided work goes");
+        let column_of = |card: String| {
+            let work = &work;
+            async move {
+                work.node(&hylla_fe_api::parse_node_id(&card).expect("card id parses"))
+                    .await
+                    .expect("the card")
+                    .column
+            }
+        };
+        assert_eq!(
+            column_of(card.clone()).await.as_deref(),
+            Some(done.as_str()),
+            "the phone's yes took the card out of Waiting on you"
+        );
 
         let deny = request(&deny_card, &deny_question, Some("deny"), "Not today.");
         let r = p
@@ -2238,6 +2256,11 @@ mod tests {
                 .expect("read")
                 .is_none(),
             "a denial applies nothing"
+        );
+        assert_eq!(
+            column_of(deny_card.clone()).await.as_deref(),
+            Some(done.as_str()),
+            "the phone's no took the card out of Waiting on you"
         );
     }
 

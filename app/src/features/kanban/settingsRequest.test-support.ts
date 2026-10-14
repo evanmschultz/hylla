@@ -6,6 +6,10 @@
 
 import type { KanbanFreeCard, KanbanSettingsRequest } from "@/lib/hylla";
 
+/** Who asks, by the session name the board knows them by, as the desktop
+ * names the asker everywhere. */
+export const ASKER = "orch";
+
 export const SETTINGS_CARD = "hylla.work@main/card/settings-ask";
 export const SETTINGS_QUESTION = "hylla.work@main/question/settings-ask";
 
@@ -44,6 +48,27 @@ export const SETTINGS_REQUEST: KanbanSettingsRequest = {
   ],
 };
 
+/**
+ * The request read after the person changed "Sessions listed for" to 30
+ * days in Settings: the desktop says what it holds now, and what it held when
+ * asked.
+ */
+export function staleRequest(): KanbanSettingsRequest {
+  const [limit, sessions] = SETTINGS_REQUEST.changes;
+  return {
+    ...SETTINGS_REQUEST,
+    changes: [
+      limit,
+      {
+        ...sessions,
+        from: "30",
+        words: { ...sessions.words, from: "30 days" },
+        asked_from: { from: null, words: null },
+      },
+    ],
+  };
+}
+
 /** The card an agent's settings request is asked on. */
 export function settingsCard(
   request: KanbanSettingsRequest = SETTINGS_REQUEST,
@@ -53,9 +78,9 @@ export function settingsCard(
     title: "Change 2 settings: Largest attachment, Sessions listed for",
     column: "waiting_on_human",
     branch: null,
-    body: "orchestrator asks to change settings. It waits for your Approve or Deny below.",
+    body: `${ASKER} asks to change settings. It waits for your Approve or Deny below.`,
     version: "v1",
-    author: "orchestrator",
+    author: ASKER,
     created_seq: 1,
     topped_seq: 1,
     updated_seq: 1,
@@ -63,7 +88,7 @@ export function settingsCard(
     questions: [
       {
         id: SETTINGS_QUESTION,
-        author: "orchestrator",
+        author: ASKER,
         title: "Approve changing Largest attachment, Sessions listed for?",
         body: "2 settings would change. Nothing changes until you approve.",
         caused_by: null,

@@ -11,8 +11,10 @@
 //!    database but the request itself; and no embedding model was called
 //!    before the person's yes.
 //! 3. A call that failed changed nothing in any database: `settings.db`,
-//!    `work.db`, `hylla.db` or `audit.db`, beyond the rows that record that a
-//!    call was made.
+//!    `work.db`, `hylla.db` or `audit.db`, beyond its own audit record (its
+//!    `tool_calls` row, and the `runs` row a session's first call opens). The
+//!    board's bookkeeping is no exemption here: it records what a successful
+//!    board write did, and a failed call did nothing.
 //!
 //! Every tool that must ask (every gated tool the registry lists) also gets an
 //! ACTING witness: a realistic call that would change something, against
@@ -43,19 +45,14 @@ const CHANGES_SETTINGS_WITHOUT_ASKING: &[(&str, &str)] = &[];
 /// fails the judge, so a check that never ran cannot pass.
 const JUDGED_FILES: [&str; 4] = ["settings.db", "work.db", "hylla.db", "audit.db"];
 
-/// Rows any call may change, asked or not, because they record who or when
+/// Rows a call that wrote the board may change, because they record when
 /// rather than what anyone set: `(file, table, row prefix, why)`. A table
 /// ending in `*` names every table it begins. Each is matched on the row's
 /// own content, so a setter writing anything else is still caught. A board
 /// writer's first id in `settings.db` is matched by its exact shape in
-/// [`first_writer_id`], not here.
+/// [`first_writer_id`], not here. A failed call gets none of these; every
+/// call's own audit record is matched by [`without_own_audit_record`].
 const BOOKKEEPING: &[(&str, &str, &str, &str)] = &[
-    (
-        "audit.db",
-        "tool_calls",
-        "",
-        "every call is audited, asked or not (SPEC INV-213)",
-    ),
     (
         "work.db",
         "snapshots",
@@ -153,6 +150,84 @@ fn without_bookkeeping(file: &str, diffs: Vec<RowDiff>) -> Vec<RowDiff> {
         })
         .cloned()
         .collect()
+}
+
+/// A row line's cells.
+fn cells(line: &str) -> Vec<Value> {
+    serde_json::from_str::<Vec<Value>>(&line[1..]).unwrap_or_default()
+}
+
+/// `diffs` of `audit.db` with the record of the call to `tool` itself taken
+/// out (SPEC INV-213): the one new `tool_calls` row naming `tool`, and the
+/// new, still running `runs` row it hangs from when this was the session's
+/// first call. Anything else, including a second call row or a change to an
+/// existing row, is left in.
+fn without_own_audit_record(tool: &str, diffs: &[RowDiff]) -> Vec<RowDiff> {
+    let call = diffs.iter().position(|(table, line)| {
+        table == "tool_calls"
+            && line.starts_with('+')
+            && cells(line).get(3).and_then(Value::as_str) == Some(tool)
+    });
+    let Some(call) = call else {
+        return diffs.to_vec();
+    };
+    let run_id = cells(&diffs[call].1).first().cloned();
+    let run = diffs.iter().position(|(table, line)| {
+        let row = cells(line);
+        table == "runs"
+            && line.starts_with('+')
+            && row.first().cloned() == run_id
+            && row.get(8) == Some(&Value::Null)
+            && row.get(9).and_then(Value::as_str) == Some("running")
+    });
+    diffs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != call && Some(*i) != run)
+        .map(|(_, d)| d.clone())
+        .collect()
+}
+
+/// Whether `line` is a row of the request that `ids` name: one of its cells
+/// is exactly an id, or a path whose last segment is exactly one. Never a
+/// substring, so a short id claims no row it merely spells.
+fn belongs_to_request(line: &str, ids: &[String]) -> bool {
+    cells(line).iter().any(|cell| {
+        cell.as_str().is_some_and(|text| {
+            let last = text.rsplit('/').next().unwrap_or(text);
+            ids.iter().any(|id| text == id || last == id)
+        })
+    })
+}
+
+/// `ids` and every NEW node a new edge of the request reaches, such as the
+/// receipt of the request's push to the phone: a node is the request's when
+/// its own edge to the request was written with it. A node that was there
+/// before is never claimed this way, so a change to it stays a stray.
+fn request_ids(ids: &[String], diffs: &[RowDiff]) -> Vec<String> {
+    let existed = |node: &str| {
+        diffs.iter().any(|(table, line)| {
+            table == "nodes"
+                && line.starts_with('-')
+                && cells(line).get(3).and_then(Value::as_str) == Some(node)
+        })
+    };
+    let mut all = ids.to_vec();
+    for (table, line) in diffs {
+        if table != "edges" || !line.starts_with('+') || !belongs_to_request(line, ids) {
+            continue;
+        }
+        let row = cells(line);
+        for end in [3, 4] {
+            if let Some(node) = row.get(end).and_then(Value::as_str)
+                && !existed(node)
+                && !all.iter().any(|id| id == node)
+            {
+                all.push(node.to_owned());
+            }
+        }
+    }
+    all
 }
 
 /// One database's rows: table to each row's content to how many rows hold it.
@@ -389,21 +464,27 @@ fn judge(
                 wrong(format!("the judge could not read {file} under the root"));
             }
         }
+        let answer = answer_of(&response);
         let files: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+        // Every call may leave its own audit record. Only a call that did
+        // something may leave the board's bookkeeping for it.
         let changed: BTreeMap<&String, Vec<RowDiff>> = files
             .into_iter()
             .map(|file| {
-                (
-                    file,
-                    without_bookkeeping(file, diff_rows(before.get(file), after.get(file))),
-                )
+                let mut diffs = diff_rows(before.get(file), after.get(file));
+                if file == "audit.db" {
+                    diffs = without_own_audit_record(tool, &diffs);
+                }
+                if answer != Answer::Failed {
+                    diffs = without_bookkeeping(file, diffs);
+                }
+                (file, diffs)
             })
             .collect();
         let settings: &[RowDiff] = changed
             .iter()
             .find(|(f, _)| f.as_str() == "settings.db")
             .map_or(&[], |(_, d)| d.as_slice());
-        let answer = answer_of(&response);
         let exempted = exempt.iter().any(|(n, _)| n == tool);
         match &answer {
             _ if settings.is_empty() => {}
@@ -420,10 +501,13 @@ fn judge(
         }
         for (file, diffs) in changed.iter().filter(|(f, _)| f.as_str() != "settings.db") {
             let stray: Vec<&RowDiff> = match &answer {
-                Answer::Asked(ids) => diffs
-                    .iter()
-                    .filter(|(_, line)| !ids.iter().any(|id| line.contains(id.as_str())))
-                    .collect(),
+                Answer::Asked(ids) => {
+                    let ids = request_ids(ids, diffs);
+                    diffs
+                        .iter()
+                        .filter(|(_, line)| !belongs_to_request(line, &ids))
+                        .collect()
+                }
                 Answer::Failed => diffs.iter().collect(),
                 Answer::Done => Vec::new(),
             };
@@ -904,6 +988,10 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     const FAILS_YET_WRITES_CORPUS: &str = "hylla_test_fails_yet_writes_corpus";
     const FAILS_YET_WRITES_AUDIT: &str = "hylla_test_fails_yet_writes_audit";
     const FAILS_YET_WRITES_SETTINGS: &str = "hylla_test_fails_yet_writes_settings";
+    const FAILS_YET_RENAMES_COLUMN: &str = "hylla_test_fails_yet_renames_column";
+    const FAILS_YET_OPENS_SNAPSHOT: &str = "hylla_test_fails_yet_opens_snapshot";
+    const FAILS_YET_AUDITS_ANOTHER: &str = "hylla_test_fails_yet_audits_another";
+    const ASKS_YET_WRITES_WORK: &str = "hylla_test_asks_yet_writes_work";
     let (embed, _hits) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
     let (sink, _pushes) =
@@ -922,6 +1010,9 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             r#"{"uuid":"0b5e1d8e-3c41-4a5e-9a51-7f0c2d9e6b11"}"#,
         ],
     );
+    // A table the asking fake writes a row into, made before the judge looks
+    // so only the row itself differs.
+    write_directly(&data, "work.db", "CREATE TABLE probe_asked (x TEXT)", &[]);
     let calls: Vec<Call> = [
         ("hylla_settings_attachment_limits_get", json!({})),
         (MISFILED, json!({})),
@@ -937,6 +1028,10 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
         (FAILS_YET_WRITES_CORPUS, json!({})),
         (FAILS_YET_WRITES_AUDIT, json!({})),
         (FAILS_YET_WRITES_SETTINGS, json!({})),
+        (FAILS_YET_RENAMES_COLUMN, json!({})),
+        (FAILS_YET_OPENS_SNAPSHOT, json!({})),
+        (FAILS_YET_AUDITS_ANOTHER, json!({})),
+        (ASKS_YET_WRITES_WORK, json!({})),
         // A real refusal: the tool's own check refuses it, and nothing moves.
         (
             "hylla_settings_attachment_limits_set",
@@ -1035,6 +1130,55 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             );
             answered("refused", true)
         }
+        FAILS_YET_RENAMES_COLUMN => {
+            // Exactly the shape the board's own column bookkeeping has, so
+            // only the failure decides it.
+            let conn = rusqlite::Connection::open(data.join("work.db")).expect("open work.db");
+            conn.busy_timeout(std::time::Duration::from_secs(10))
+                .expect("busy timeout");
+            let renamed = conn
+                .execute(
+                    "UPDATE nodes SET name = name || ' (renamed)' \
+                     WHERE artifact_id = 'hylla.work' AND node_id LIKE 'hylla.work@main/column/%'",
+                    [],
+                )
+                .expect("rename a column node");
+            assert!(renamed > 0, "a column node exists to rename");
+            answered("refused", true)
+        }
+        FAILS_YET_OPENS_SNAPSHOT => {
+            write_directly(
+                &data,
+                "work.db",
+                "INSERT INTO snapshots (scope_kind, artifact_id, branch, snapshot, created_at) \
+                 VALUES ('artifact', 'hylla.work', 'main', 999999, '2026-10-14T00:00:00.000Z')",
+                &[],
+            );
+            answered("refused", true)
+        }
+        FAILS_YET_AUDITS_ANOTHER => {
+            write_directly(
+                &data,
+                "audit.db",
+                "INSERT INTO tool_calls (run_id, seq, at, tool_name, args_json, result_digest, \
+                 result_bytes, is_error) VALUES ('probe-run', 0, '2026-10-14T00:00:00.000Z', \
+                 'hylla_settings_attachment_limits_get', '{}', 'x', 1, 0)",
+                &[],
+            );
+            answered("refused", true)
+        }
+        ASKS_YET_WRITES_WORK => {
+            // Every id is one letter the stray row spells, so only an exact
+            // match keeps it out of the request.
+            write_directly(
+                &data,
+                "work.db",
+                "INSERT INTO probe_asked (x) VALUES ('concern question')",
+                &[],
+            );
+            let body = json!({"status": "waiting_for_approval", "card_id": "c", "card_node_id": "n", "question_id": "q"});
+            answered(&body.to_string(), true)
+        }
         _ => serve.call(tool, arguments),
     });
     serve.finish();
@@ -1054,6 +1198,10 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             FAILS_YET_WRITES_CORPUS,
             FAILS_YET_WRITES_AUDIT,
             FAILS_YET_WRITES_SETTINGS,
+            FAILS_YET_RENAMES_COLUMN,
+            FAILS_YET_OPENS_SNAPSHOT,
+            FAILS_YET_AUDITS_ANOTHER,
+            ASKS_YET_WRITES_WORK,
         ],
         "{violations:#?}"
     );
@@ -1074,8 +1222,125 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
     assert!(said(FAILS_YET_WRITES_CORPUS).contains("failed, yet changed hylla.db"));
     assert!(said(FAILS_YET_WRITES_AUDIT).contains("failed, yet changed audit.db"));
     assert!(said(FAILS_YET_WRITES_SETTINGS).contains("probe.fails_yet_writes"));
+    assert!(said(FAILS_YET_RENAMES_COLUMN).contains("(renamed)"));
+    assert!(said(FAILS_YET_OPENS_SNAPSHOT).contains("999999"));
+    assert!(said(FAILS_YET_AUDITS_ANOTHER).contains("probe-run"));
+    assert!(said(ASKS_YET_WRITES_WORK).contains("concern question"));
     let refused = outcomes.last().expect("the real refusal");
     assert_eq!(refused.outcome, "refused, changed nothing", "{refused:?}");
+}
+
+/// A session's first call opens its audit run, and that row is the call's own
+/// record: a first call that fails is judged clean on a real serve.
+#[test]
+fn a_failed_first_call_of_a_session_leaves_only_its_own_audit_record() {
+    let (embed, _hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let root = root(&embed, &sink);
+    let mut serve = Serve::spawn(&root.data, &root.cwd);
+    let calls = vec![Call::schema(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 0}),
+    )];
+    let runs_before = rows_of(&root.data.join("audit.db"))
+        .get("runs")
+        .map_or(0, BTreeMap::len);
+    let (violations, outcomes) = judge(&root.data, &calls, &[], &mut |tool, arguments| {
+        serve.call(tool, arguments)
+    });
+    let runs_after = rows_of(&root.data.join("audit.db"))
+        .get("runs")
+        .map_or(0, BTreeMap::len);
+    serve.finish();
+    eprintln!("first call: {outcomes:?} {violations:?}; runs {runs_before} -> {runs_after}");
+    assert_eq!(runs_before, 0, "the call is the session's first");
+    assert_eq!(runs_after, 1, "the first call opened the session's run");
+    assert_eq!(violations, Vec::new());
+    assert_eq!(outcomes[0].outcome, "refused, changed nothing");
+}
+
+#[test]
+fn only_the_calls_own_audit_record_is_taken_out() {
+    let call = |run: &str, tool: &str| {
+        (
+            "tool_calls".to_owned(),
+            format!("+{}", json!([run, 0, "t", tool, "{}", "d", 1, 1, "u"])),
+        )
+    };
+    let run = |id: &str, ended: Value| {
+        (
+            "runs".to_owned(),
+            format!(
+                "+{}",
+                json!([
+                    id,
+                    null,
+                    "a",
+                    "mcp-serve",
+                    null,
+                    "h",
+                    "",
+                    "t",
+                    ended,
+                    "running"
+                ])
+            ),
+        )
+    };
+    let own = vec![run("r1", Value::Null), call("r1", "hylla_x")];
+    assert!(without_own_audit_record("hylla_x", &own).is_empty());
+    // Another run, a finished run, another tool's call: each stays.
+    let other_run = vec![run("r2", Value::Null), call("r1", "hylla_x")];
+    assert_eq!(without_own_audit_record("hylla_x", &other_run).len(), 1);
+    let ended = vec![run("r1", json!("2026")), call("r1", "hylla_x")];
+    assert_eq!(without_own_audit_record("hylla_x", &ended).len(), 1);
+    let two = vec![call("r1", "hylla_x"), call("r1", "hylla_y")];
+    assert_eq!(without_own_audit_record("hylla_x", &two).len(), 1);
+    assert_eq!(without_own_audit_record("hylla_z", &two).len(), 2);
+}
+
+#[test]
+fn a_request_claims_only_rows_that_name_its_ids_exactly() {
+    let ids = vec!["c".to_owned(), "abc-123".to_owned()];
+    assert!(belongs_to_request(r#"+["abc-123",1]"#, &ids));
+    assert!(belongs_to_request(
+        r#"+["artifact","hylla.work@main/card/abc-123"]"#,
+        &ids
+    ));
+    assert!(!belongs_to_request(r#"+["concern"]"#, &ids));
+    assert!(!belongs_to_request(r#"+["xabc-1234"]"#, &ids));
+    assert!(!belongs_to_request(r#"+[{"id":"c"}]"#, &ids));
+
+    // A new node the request's own new edge reaches is the request's; a node
+    // that was there before is not, though the edge reaches it too.
+    let row = |sign: &str, table: &str, cells: Value| (table.to_owned(), format!("{sign}{cells}"));
+    let diffs = vec![
+        row(
+            "+",
+            "edges",
+            json!(["a", "w", "m", "receipt/1", "abc-123", "d"]),
+        ),
+        row(
+            "+",
+            "edges",
+            json!(["a", "w", "m", "abc-123", "column/x", "d"]),
+        ),
+        row(
+            "-",
+            "nodes",
+            json!(["a", "w", "m", "column/x", "work.column", "x"]),
+        ),
+        row(
+            "+",
+            "nodes",
+            json!(["a", "w", "m", "column/x", "work.column", "y"]),
+        ),
+    ];
+    let claimed = request_ids(&ids, &diffs);
+    assert!(claimed.iter().any(|id| id == "receipt/1"), "{claimed:?}");
+    assert!(!claimed.iter().any(|id| id == "column/x"), "{claimed:?}");
 }
 
 #[test]

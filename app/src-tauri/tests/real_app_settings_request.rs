@@ -28,6 +28,48 @@ const TEST: &str = "real_app_settings_request_approved_after_a_relaunch_applies_
 /// days with nothing outside `settings.db` to make ready.
 const KEY: &str = "board.sessions";
 
+/// The setting the stale request changes: "Largest attachment".
+const LIMIT_KEY: &str = "board.attachment_limits";
+
+const MB: u64 = 1024 * 1024;
+
+/// The column the board declares for completed work, where a decided request
+/// goes (DL-561), read beside the app.
+fn decided_column(data: &Path) -> String {
+    let conn = rusqlite::Connection::open_with_flags(
+        data.join("settings.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open settings.db read-only");
+    conn.query_row(
+        "SELECT board_column FROM workflow_event_names WHERE name = 'step_completed'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .expect("the board declares where completed work goes")
+}
+
+/// The column `card` is in, read over the real IPC.
+async fn column_of(app: &RealApp, card: &str) -> String {
+    let read = app
+        .until_ok(
+            "the card's column over IPC",
+            Duration::from_secs(20),
+            &format!(
+                "const done = arguments[arguments.length - 1];
+                 window.__TAURI_INTERNALS__.invoke('hylla_kanban_board')
+                   .then((b) => {{
+                     const c = [...b.free_cards, ...(b.cards ?? [])].find((c) => c.id === {card});
+                     done({{ ok: !!c, column: c?.column }});
+                   }})
+                   .catch((e) => done({{ ok: false, error: String(e) }}));",
+                card = serde_json::to_string(card).expect("json"),
+            ),
+        )
+        .await;
+    read["column"].as_str().expect("a column").to_owned()
+}
+
 /// The `settings` row `key` holds now, read beside the app.
 fn setting(data: &Path, key: &str) -> Option<Value> {
     let conn = rusqlite::Connection::open_with_flags(
@@ -68,9 +110,9 @@ struct Asked {
 }
 
 /// Asks, as an orchestrator does through `hylla serve` on the app's data dir,
-/// for "Sessions listed for" to be `days`. The CLI is the app binary linked
-/// as `hylla`, as "Install hylla command" links it.
-fn ask(bin: &str, data: &Path, days: u64) -> Asked {
+/// for what the settings tool `tool` would set from `arguments`. The CLI is
+/// the app binary linked as `hylla`, as "Install hylla command" links it.
+fn ask(bin: &str, data: &Path, tool: &str, arguments: Value) -> Asked {
     let dir = tempfile::tempdir().expect("cli dir");
     let cli: PathBuf = dir.path().join("hylla");
     std::os::unix::fs::symlink(bin, &cli).expect("link the app binary as hylla");
@@ -115,7 +157,7 @@ fn ask(bin: &str, data: &Path, days: u64) -> Asked {
     let answer = exchange(
         2,
         "tools/call",
-        json!({"name": "hylla_settings_board_sessions_set", "arguments": {"shown_days": days}}),
+        json!({"name": tool, "arguments": arguments}),
     );
     drop(stdin);
     let status = serve.wait().expect("the serve ends");
@@ -210,12 +252,41 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         .and_then(|v| v["shown_days"].as_u64())
         .unwrap_or(0);
     let days = now + 11;
-    let asked = ask(&bin, data.path(), days);
+    let asked = ask(
+        &bin,
+        data.path(),
+        "hylla_settings_board_sessions_set",
+        json!({"shown_days": days}),
+    );
     assert_eq!(setting(data.path(), KEY), before, "asking changed nothing");
     card_on_board(&app, &asked.card).await;
     if let Some(path) = shot("asked") {
         app.screenshot(&path).await;
     }
+
+    // A second request, on "Largest attachment", which the person then
+    // changes in the app before deciding: it goes stale while the app runs.
+    let limit_now = setting(data.path(), LIMIT_KEY)
+        .and_then(|v| v["max_bytes"].as_u64())
+        .unwrap_or(MB);
+    let asked_limit = limit_now + 2 * MB;
+    let theirs = limit_now + 5 * MB;
+    let stale = ask(
+        &bin,
+        data.path(),
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": asked_limit}),
+    );
+    let set = app
+        .run_async_with(
+            "const done = arguments[arguments.length - 1];
+             window.__TAURI_INTERNALS__.invoke('hylla_attachment_limits_set', { limits: { max_bytes: arguments[0] } })
+               .then(() => done({ ok: true }))
+               .catch((e) => done({ ok: false, error: String(e) }));",
+            json!([theirs]),
+        )
+        .await;
+    assert_eq!(set["ok"], json!(true), "{set}");
     let first = quit(app).await;
     drop(first);
     assert_eq!(
@@ -358,6 +429,83 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         json!(["Approved. 1 change applied."]),
         "{board}"
     );
+    // Decided, it no longer waits on the person (DL-561).
+    let done = decided_column(data.path());
+    assert_eq!(column_of(&app, &asked.card).await, done);
+
+    // The stale request, read after the relaunch: what the setting holds now,
+    // said before Approve.
+    card_on_board(&app, &stale.card).await;
+    let seen = app
+        .until_ok(
+            "the stale request in the card",
+            Duration::from_secs(20),
+            &page(
+                &stale.card,
+                "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
+                 const line = panel?.querySelector('[data-setting-change]');
+                 if (!panel || !line || !panel.textContent.includes('Largest attachment')) {
+                   document.querySelector(sel).click(); done({ ok: false }); return;
+                 }
+                 done({ ok: true,
+                        note: panel.querySelector('[data-testid=\"kanban-settings-stale\"]')?.textContent,
+                        from: line.querySelector('[data-setting-from]')?.textContent,
+                        changed: line.querySelector('[data-setting-changed]')?.textContent });",
+            ),
+        )
+        .await;
+    let now_words = format!("{} MB", theirs / MB);
+    assert_eq!(seen["from"], json!(now_words), "{seen}");
+    assert_eq!(
+        seen["changed"],
+        json!(format!("Changed since asked: now {now_words}")),
+        "{seen}"
+    );
+    assert!(
+        seen["note"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("A setting changed since this was asked.")),
+        "{seen}"
+    );
+    if let Some(path) = shot("stale") {
+        app.screenshot(&path).await;
+    }
+    let denied = app
+        .until_ok(
+            "the stale request, denied",
+            Duration::from_secs(30),
+            &page(
+                &stale.card,
+                "const panel = document.querySelector('[data-testid=\"kanban-card-detail\"]');
+                 const status = panel.querySelector('[role=\"status\"]')?.textContent ?? '';
+                 if (status.includes('Denied.')) { done({ ok: true, status }); return; }
+                 const form = panel.querySelector('[data-testid=\"kanban-answer-form\"]');
+                 if (!form) {
+                   const fold = panel.querySelector('[data-testid=\"composer-fold\"]');
+                   if (fold && fold.getAttribute('aria-expanded') === 'false') fold.click();
+                   else panel.querySelector('[data-reply-button]')?.click();
+                   done({ ok: false, step: 'open the box' });
+                   return;
+                 }
+                 const deny = byText(form, 'Deny');
+                 if (deny && !deny.disabled && !window.__deniedOnce) {
+                   window.__deniedOnce = true;
+                   deny.click();
+                 }
+                 done({ ok: false, step: 'deny pressed', status });",
+            ),
+        )
+        .await;
+    assert!(
+        denied["status"]
+            .as_str()
+            .is_some_and(|s| s.contains("Denied. Nothing was changed.")),
+        "{denied}"
+    );
+    assert_eq!(column_of(&app, &stale.card).await, done);
+    if let Some(path) = shot("stale-denied") {
+        app.screenshot(&path).await;
+    }
 
     let second = quit(app).await;
     drop(second);
@@ -370,5 +518,14 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         decisions(data.path(), &asked.question),
         vec![("approved".to_owned(), 1)],
         "one decision, one row written"
+    );
+    assert_eq!(
+        setting(data.path(), LIMIT_KEY).and_then(|v| v["max_bytes"].as_u64()),
+        Some(theirs),
+        "the denied request left the person's own value"
+    );
+    assert_eq!(
+        decisions(data.path(), &stale.question),
+        vec![("denied".to_owned(), 0)]
     );
 }

@@ -574,7 +574,7 @@ async fn kanban_card_route(
     Query(q): Query<CardQuery>,
 ) -> Result<Json<crate::dto::KanbanCardRead>, SettingsHttpError> {
     Ok(Json(
-        crate::work_board::kanban_card(&state.work, &q.id).await?,
+        crate::work_board::kanban_card_now(&state.work, &state.settings, &q.id).await?,
     ))
 }
 

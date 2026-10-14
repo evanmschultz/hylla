@@ -84,8 +84,18 @@ struct Serve {
 
 impl Serve {
     fn spawn(data_dir: &Path) -> Self {
-        let mut child = settings_rows::hylla(data_dir)
-            .args(["serve", "--board-channel", ASKER])
+        Self::spawn_as(data_dir, Some(ASKER), "settings-approval-test")
+    }
+
+    /// A serve with the board channel `channel`, or none, whose client says
+    /// it is `client`.
+    fn spawn_as(data_dir: &Path, channel: Option<&str>, client: &str) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.arg("serve");
+        if let Some(channel) = channel {
+            command.args(["--board-channel", channel]);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -105,7 +115,7 @@ impl Serve {
             "params": {
                 "protocolVersion": "2025-11-25",
                 "capabilities": {},
-                "clientInfo": {"name": "settings-approval-test", "version": "0.1.0"},
+                "clientInfo": {"name": client, "version": "0.1.0"},
             },
         }));
         serve.recv();
@@ -681,4 +691,158 @@ async fn a_refused_call_asks_nothing_and_a_call_that_changes_nothing_needs_no_ye
         "no request card: {board}"
     );
     serve.finish();
+}
+
+/// `work.db` under `data_dir`, as the desktop opens it.
+async fn work_graph(data_dir: &Path) -> hylla_work::WorkGraph {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+            .expect("definition"),
+    );
+    let path = camino::Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8");
+    hylla_work::WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("open work.db")
+}
+
+/// The request card as the desktop and the phone read it when it is opened.
+async fn opened(fixture: &Fixture, card: &str) -> hylla_fe_api::KanbanFreeCard {
+    hylla_fe_api::work_board::kanban_card_now(
+        &work_graph(fixture.path()).await,
+        &fixture.settings().await,
+        card,
+    )
+    .await
+    .expect("read the card")
+    .free_card
+    .expect("a board card")
+}
+
+/// The person reads one name for whoever asks, the session name the board
+/// knows them by: the card's maker, the question's asker, the card's words,
+/// and who the decision goes to. A session that names itself by an older
+/// alias is still that one name, and the decision still reaches it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_asker_is_named_one_way_everywhere_the_person_reads_it() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    // With a board channel under that alias, and with none, the client
+    // naming itself by it, as an orchestrator driving `hylla serve` does.
+    for (channel, client) in [(Some(ASKER), "settings-approval-test"), (None, ASKER)] {
+        let fixture = Fixture::new(&sink);
+        let mut serve = Serve::spawn_as(fixture.path(), channel, client);
+        let settings = fixture.settings().await;
+        let names = settings.board_names().await.expect("names");
+        let session = names.current(ASKER).to_owned();
+        assert_ne!(
+            session, ASKER,
+            "the serve's own name is an older alias, so the test can tell them apart"
+        );
+
+        let request = waiting(&serve.call(
+            "hylla_settings_board_sessions_set",
+            json!({"shown_days": 9}),
+        ));
+        let card = opened(&fixture, &request.card).await;
+        let question = &card.questions[0];
+        assert_eq!(card.author, session, "{channel:?}: Made by");
+        assert_eq!(question.author, session, "{channel:?}: asked by");
+        assert!(
+            card.body
+                .starts_with(&format!("{session} asks to change settings.")),
+            "{channel:?}: {}",
+            card.body
+        );
+
+        decide(fixture.path(), &request, CardDecision::Deny, "Not now.")
+            .await
+            .expect("deny");
+        let card = opened(&fixture, &request.card).await;
+        let answer = &card.questions[0].answers[0];
+        assert_eq!(
+            answer.to,
+            vec![session.clone()],
+            "{channel:?}: To and Not delivered to"
+        );
+        if channel.is_some() {
+            let event = serve.next_event();
+            assert_eq!(event["meta"]["kind"], json!("answer"), "{event}");
+        } else {
+            let read = serve.call(
+                "hylla_card_get",
+                json!({"card_id": request.body["card_id"]}),
+            );
+            assert!(read.to_string().contains("Not now."), "{read}");
+        }
+        serve.finish();
+    }
+}
+
+/// An open request read after the setting changed says what it holds NOW,
+/// and what it held when asked, so the person sees it before Approve. A
+/// decided request keeps what was asked: that is its record.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_request_reads_what_the_setting_holds_now() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    settings
+        .board_sessions_set(&BoardSessions { shown_days: 3 })
+        .await
+        .expect("a value to start from");
+    let mut serve = Serve::spawn(fixture.path());
+    let request = waiting(&serve.call(
+        "hylla_settings_board_sessions_set",
+        json!({"shown_days": 9}),
+    ));
+    serve.finish();
+
+    let shown = |card: &hylla_fe_api::KanbanFreeCard| {
+        card.questions[0]
+            .settings_request
+            .as_ref()
+            .expect("a request")
+            .changes[0]
+            .clone()
+    };
+    let untouched = shown(&opened(&fixture, &request.card).await);
+    assert_eq!(untouched.words.from.as_deref(), Some("3 days"));
+    assert_eq!(untouched.asked_from, None, "nothing changed since");
+
+    // The person changes it in Settings before deciding.
+    settings
+        .board_sessions_set(&BoardSessions { shown_days: 30 })
+        .await
+        .expect("the person's own change");
+    let stale = shown(&opened(&fixture, &request.card).await);
+    assert_eq!(stale.words.from.as_deref(), Some("30 days"));
+    assert_eq!(stale.words.to.as_deref(), Some("9 days"));
+    assert_eq!(
+        stale.asked_from.as_ref().and_then(|a| a.words.as_deref()),
+        Some("3 days")
+    );
+    // The board read says the same.
+    let board =
+        hylla_fe_api::work_board::kanban_board(&work_graph(fixture.path()).await, &settings, None)
+            .await
+            .expect("board");
+    let on_board = board
+        .free_cards
+        .iter()
+        .find(|c| c.id == request.card)
+        .expect("the card");
+    assert_eq!(shown(on_board), stale);
+
+    decide(fixture.path(), &request, CardDecision::Deny, "")
+        .await
+        .expect("deny the stale request");
+    let decided = shown(&opened(&fixture, &request.card).await);
+    assert_eq!(
+        decided.words.from.as_deref(),
+        Some("3 days"),
+        "decided, it keeps what was asked"
+    );
+    assert_eq!(decided.asked_from, None);
 }

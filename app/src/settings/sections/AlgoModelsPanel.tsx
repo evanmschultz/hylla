@@ -29,6 +29,7 @@ import {
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
+import { modelSlotName } from "../labels";
 
 /**
  * Effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset.
@@ -315,9 +316,9 @@ export function AlgoModelsPanel() {
             className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
           >
             <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-body">{r.algo_id}</span>
+              <span className="text-body">{modelSlotName(r.algo_id)}</span>
               <span className="truncate text-small text-muted-foreground">
-                {r.setting.model}
+                {r.algo_id} · {r.setting.model}
                 {r.setting.reasoning_effort
                   ? ` · ${r.setting.reasoning_effort}`
                   : ""}

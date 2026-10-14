@@ -1300,6 +1300,22 @@ pub struct KanbanSettingChange {
     /// The same change as the person reads it, in the Settings window's own
     /// words, so every screen names a setting one way.
     pub words: KanbanSettingWords,
+    /// Only on an open request whose setting changed after it was asked:
+    /// what it held when asked. `from` and `words.from` then say what it
+    /// holds now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_from: Option<KanbanAskedFrom>,
+}
+
+/// What a setting held when a request was made, once it has changed since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanAskedFrom {
+    /// As stored; `None` where it was not set.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// As the person reads it; `None` where it was not set.
+    #[serde(default)]
+    pub words: Option<String>,
 }
 
 /// One change as the person reads it.

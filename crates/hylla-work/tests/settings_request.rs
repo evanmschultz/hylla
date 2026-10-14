@@ -379,6 +379,182 @@ async fn a_decision_recorded_without_its_answer_is_finished_not_reapplied() {
     );
 }
 
+/// A request's card as the MCP gate puts it: in the board's first column
+/// that asks the person, placed in that column's order.
+async fn ask_on_the_board(w: &World, key: &str) -> (WorkNode, WorkNode) {
+    let columns = hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns");
+    let waiting = columns
+        .list()
+        .iter()
+        .find(|c| c.needs_human)
+        .expect("a column asks the person")
+        .name
+        .clone();
+    let card = w
+        .work
+        .create_card(
+            NewCard {
+                key: format!("card-{key}"),
+                author: who("orch"),
+                title: "Change setting: Probe".to_owned(),
+                column: waiting.clone(),
+                body: "orch asks to change settings.".to_owned(),
+                to: Vec::new(),
+            },
+            &columns.declared().expect("declared"),
+        )
+        .await
+        .expect("card");
+    let card = hylla_work::Board::new(&w.work, &w.settings)
+        .place(&card, &who("developer"), &waiting, Some(0))
+        .await
+        .expect("placed in its column's order");
+    let changes = asked_change(
+        &w.settings,
+        &format!("probe.{key}"),
+        serde_json::json!(true),
+    )
+    .await;
+    let question = w
+        .work
+        .ask_settings(
+            &card.id,
+            NewQuestion {
+                key: key.to_owned(),
+                author: who("orch"),
+                title: "Approve changing Probe?".to_owned(),
+                body: "One setting.".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            AskedChange {
+                reason: None,
+                calls: Vec::new(),
+                changes,
+            },
+            &w.limits,
+        )
+        .await
+        .expect("ask");
+    (w.work.node(&card.id).await.expect("card"), question)
+}
+
+/// DL-561: once decided, the request no longer waits on the person, so its
+/// card leaves Waiting on you for the declared column in the same write as
+/// the answer, approved or denied.
+#[tokio::test]
+async fn a_decided_request_leaves_waiting_on_you_in_the_same_write() {
+    let w = world().await;
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("the board declares where decided work goes");
+    for (key, decision) in [
+        ("yes", SettingsDecision::Approve),
+        ("no", SettingsDecision::Deny { comment: None }),
+    ] {
+        let (card, question) = ask_on_the_board(&w, key).await;
+        let waiting = card.column.clone().expect("on the board");
+        assert_ne!(waiting, done);
+        let head = w.work.head().await.expect("head");
+        let order = head
+            .board_order(
+                &w.work
+                    .first_versions(hylla_work::WorkNodeKind::Card)
+                    .await
+                    .expect("first"),
+            )
+            .expect("order");
+        assert!(
+            order
+                .columns
+                .get(&waiting)
+                .is_some_and(|ids| ids.contains(&card.id)),
+            "placed in its column's order first"
+        );
+
+        let decided = decide(
+            &w.work,
+            &w.settings,
+            &question.id,
+            &who("developer"),
+            decision,
+            vec!["orch".to_owned()],
+        )
+        .await
+        .expect("decide");
+        let moved = w.work.node(&card.id).await.expect("card");
+        assert_eq!(moved.column.as_deref(), Some(done.as_str()), "{key}");
+        let card_now = w.work.history(&card.id).await.expect("history");
+        let answer_at = w.work.history(&decided.answer.id).await.expect("history");
+        assert_eq!(
+            card_now.last().expect("a version").window.version_start,
+            answer_at[0].window.version_start,
+            "{key}: the move and the answer are one write"
+        );
+        let head = w.work.head().await.expect("head");
+        let order = head
+            .board_order(
+                &w.work
+                    .first_versions(hylla_work::WorkNodeKind::Card)
+                    .await
+                    .expect("first"),
+            )
+            .expect("order");
+        assert!(
+            !order
+                .columns
+                .get(&waiting)
+                .is_some_and(|ids| ids.contains(&card.id)),
+            "{key}: it left its place in Waiting on you"
+        );
+    }
+}
+
+/// A board that declares nowhere for decided work refuses the decision
+/// whole: nothing is applied and nothing is answered.
+#[tokio::test]
+async fn a_board_with_nowhere_for_decided_work_decides_nothing() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "nowhere").await;
+    let event = w
+        .settings
+        .vocab_event_get(hylla_work::settings_request::DECIDED_EVENT)
+        .await
+        .expect("read")
+        .expect("seeded");
+    w.settings
+        .vocab_event_declare(&event.name, &event.scope, None)
+        .await
+        .expect("undeclare its column");
+    let refused = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        Vec::new(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(WorkError::NoDecidedColumn { .. })),
+        "{refused:?}"
+    );
+    assert!(
+        w.settings
+            .setting_get("probe.nowhere")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        w.work.node(&card.id).await.expect("card").column,
+        card.column
+    );
+}
+
 #[tokio::test]
 async fn an_empty_change_is_never_asked() {
     let w = world().await;

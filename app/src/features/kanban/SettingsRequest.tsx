@@ -31,7 +31,13 @@ function valueText(value: string | null | undefined, absent: string): string {
  * from one table, so the card, the phone's push and the agent's answer say
  * the same name.
  */
-function ChangeLine({ change }: { change: KanbanSettingChange }): ReactElement {
+function ChangeLine({
+  change,
+  open,
+}: {
+  change: KanbanSettingChange;
+  open: boolean;
+}): ReactElement {
   const label = change.words;
   const from = valueText(label.from, "not set");
   const to = valueText(label.to, "removed");
@@ -61,8 +67,23 @@ function ChangeLine({ change }: { change: KanbanSettingChange }): ReactElement {
           {to}
         </span>
       </span>
+      {open && change.asked_from != null && (
+        <span data-setting-changed="" className="text-body break-words">
+          {changedSince(from)}
+        </span>
+      )}
     </li>
   );
+}
+
+/** What a change that moved after it was asked says, before Approve. */
+export function changedSince(now: string): string {
+  return `Changed since asked: now ${now}`;
+}
+
+/** Whether any change in `request` moved after it was asked. */
+function anyChangedSince(request: KanbanSettingsRequest): boolean {
+  return request.changes.some((c) => c.asked_from != null);
 }
 
 /**
@@ -81,15 +102,28 @@ export function SettingsRequestView({
 }): ReactElement {
   const n = request.changes.length;
   const reason = request.reason?.trim() ?? "";
+  const stale = open && anyChangedSince(request);
   const list = (
     <ul aria-label="Every change" className="flex flex-col gap-1.5">
       {request.changes.map((c) => (
-        <ChangeLine key={`${c.setting}\n${c.field}`} change={c} />
+        <ChangeLine key={`${c.setting}\n${c.field}`} change={c} open={open} />
       ))}
     </ul>
   );
   return (
     <div data-testid="kanban-settings-request" className="flex flex-col gap-2">
+      {stale && (
+        // Said first, so it is read before Approve is reached.
+        <p
+          data-testid="kanban-settings-stale"
+          role="note"
+          className="text-body break-words font-bold"
+        >
+          A setting changed since this was asked.
+          <br />
+          Approve will not apply it. Deny it, and the agent can ask again.
+        </p>
+      )}
       {reason !== "" && <p className="text-body break-words">{reason}</p>}
       <p className="text-body">
         {open ? (
@@ -106,7 +140,7 @@ export function SettingsRequestView({
         title={`Every change (${n})`}
         ofId={ofId}
         testId="kanban-settings-changes"
-        startsOpen={open && n <= SHOWN_OPEN}
+        startsOpen={open && (n <= SHOWN_OPEN || stale)}
       >
         {list}
       </More>

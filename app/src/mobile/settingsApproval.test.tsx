@@ -12,10 +12,12 @@
 import { KanbanCardDetail } from "@/features/kanban/KanbanCardDetail";
 import { openPinnedBox } from "@/features/kanban/pinnedBox.test-support";
 import {
+  ASKER,
   DECIDED,
   SETTINGS_CARD,
   SETTINGS_QUESTION,
   settingsCard,
+  staleRequest,
 } from "@/features/kanban/settingsRequest.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { createHyllaClient } from "@/lib/hylla";
@@ -99,10 +101,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function panel() {
+function panel(card = settingsCard()) {
   render(
     <KanbanCardDetail
-      card={settingsCard()}
+      card={card}
       person="developer"
       recipientsDefault={[]}
       client={createHyllaClient({ transport: { kind: "tauri" } })}
@@ -137,7 +139,7 @@ describe("a settings request answered from the phone", () => {
             card_id: SETTINGS_CARD,
             question_id: SETTINGS_QUESTION,
             text: "",
-            to: ["orchestrator"],
+            to: [ASKER],
             decision: "approve",
           },
         },
@@ -164,12 +166,37 @@ describe("a settings request answered from the phone", () => {
             card_id: SETTINGS_CARD,
             question_id: SETTINGS_QUESTION,
             text: "Not this week.",
-            to: ["orchestrator"],
+            to: [ASKER],
             decision: "deny",
           },
         },
       ]),
     );
+  });
+
+  it("names the asker one way: Made by, asked by, its words and To", () => {
+    linkedDesktop({});
+    const form = panel();
+    const detail = screen.getByTestId("kanban-card-detail");
+    expect(detail.textContent).toContain(`Made by ${ASKER}`);
+    expect(detail.textContent).toContain(`asked by ${ASKER}`);
+    expect(detail.textContent).toContain(`${ASKER} asks to change settings.`);
+    expect(form.textContent).toContain(ASKER);
+  });
+
+  it("says a setting changed since it was asked, before Approve", () => {
+    linkedDesktop({});
+    const form = panel(settingsCard(staleRequest()));
+    const note = screen.getByTestId("kanban-settings-stale");
+    expect(note.textContent).toContain(
+      "A setting changed since this was asked.",
+    );
+    expect(screen.getByText("Changed since asked: now 30 days")).toBeTruthy();
+    // Read before the buttons.
+    const approve = within(form).getByRole("button", { name: "Approve" });
+    expect(
+      note.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("says the desktop's refusal and keeps the words", async () => {

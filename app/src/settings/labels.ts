@@ -17,3 +17,21 @@ export const SETTING_LABELS: { readonly [K in FieldId]: string } =
 
 /** The Settings tabs a named setting lives on, by tab id. */
 export const SETTING_TABS: Readonly<Record<string, string>> = table.tabs;
+
+const MODEL_SLOTS: Readonly<Record<string, string>> = table.models;
+
+/**
+ * A model slot's name, as `labels.rs` gives it: its own name, or its id in
+ * words ("summaries" reads "Summaries model"). Never the id itself. A test
+ * holds this to the crate's own answers in `model_name_examples`.
+ */
+export function modelSlotName(algoId: string): string {
+  const named = MODEL_SLOTS[algoId];
+  if (named !== undefined) return named;
+  const words = algoId
+    .split(/[._\s]+/)
+    .filter((w) => w !== "")
+    .join(" ");
+  if (words === "") return "Model";
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)} model`;
+}

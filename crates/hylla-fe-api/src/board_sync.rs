@@ -187,10 +187,14 @@ pub async fn kanban_board_since(
         match view.entry(&id)? {
             Some(BoardEntry::Run(mut card)) => {
                 withhold_run(&mut card);
+                crate::work_board::settings_requests_now(work, settings, &mut card.questions)
+                    .await?;
                 cards.push(card);
             }
             Some(BoardEntry::Free(mut card)) => {
                 withhold_free(&mut card);
+                crate::work_board::settings_requests_now(work, settings, &mut card.questions)
+                    .await?;
                 free_cards.push(card);
             }
             Some(BoardEntry::Archived(card)) => {

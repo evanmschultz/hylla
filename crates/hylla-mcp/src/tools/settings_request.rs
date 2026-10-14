@@ -204,27 +204,45 @@ fn one_line(text: &str, max: usize) -> String {
 }
 
 impl HyllaServer {
-    /// Who asks: this session's board name when it has a board channel, so
-    /// the answer comes back over it; otherwise the client's own name.
-    fn settings_asker(
+    /// Who asks, by the one name the person addresses them by on the board:
+    /// this session's board name when it has a board channel, so the answer
+    /// comes back over it, otherwise the client's own name; either taken to
+    /// the session name it is an alias of. The request card's maker, the
+    /// question's asker, its words and its "To" then all say the same name.
+    async fn settings_asker(
         &self,
         context: &RequestContext<RoleServer>,
+        settings: &hylla_settings::SettingsDb,
     ) -> Result<Author, rmcp::ErrorData> {
-        if let Some(channel) = self.board_channel.as_ref() {
-            return Ok(channel.author().clone());
-        }
-        let client = context.peer.peer_info().ok_or_else(|| {
-            refused(
-                "settings-request-refused",
-                "the call arrived before the client said who it is",
+        let said = match self.board_channel.as_ref() {
+            Some(channel) => channel.author().as_str().to_owned(),
+            None => context
+                .peer
+                .peer_info()
+                .ok_or_else(|| {
+                    refused(
+                        "settings-request-refused",
+                        "the call arrived before the client said who it is",
+                    )
+                })?
+                .client_info
+                .name
+                .clone(),
+        };
+        let names = settings.board_names().await.map_err(|e| {
+            rmcp::ErrorData::internal_error(
+                format!(
+                    "could not read the board's names to sign the request: {e}; nothing was changed"
+                ),
+                Some(serde_json::json!({ "hylla_error": "settings-request-failed" })),
             )
         })?;
-        Author::named(client.client_info.name.clone()).map_err(|e| {
+        let name = names.current(&said).to_owned();
+        Author::named(name.clone()).map_err(|e| {
             refused(
                 "settings-request-refused",
                 format!(
-                    "the client's name {:?} cannot sign a board question ({e}); start the serve with --board-channel",
-                    client.client_info.name
+                    "the name {name:?} cannot sign a board question ({e}); start the serve with --board-channel"
                 ),
             )
         })
@@ -268,7 +286,7 @@ impl HyllaServer {
         let limits = *self
             .work_limits()
             .ok_or_else(|| refused("settings-request-refused", "this serve has no declared board limits, so a settings change cannot be asked; nothing was changed"))?;
-        let asker = self.settings_asker(&context)?;
+        let asker = self.settings_asker(&context, &settings).await?;
         let failed = |what: &str, e: &dyn std::fmt::Display| {
             rmcp::ErrorData::internal_error(
                 format!("{what}: {e}; nothing was changed"),
