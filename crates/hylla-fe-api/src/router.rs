@@ -330,6 +330,11 @@ pub fn router(state: RouterState) -> Router {
         .route("/file_trust_revoke", post(file_trust_revoke))
         .route("/attachment_limits", get(attachment_limits_get))
         .route("/attachment_limits_set", post(attachment_limits_set))
+        .route("/concept_analogy_policy", get(concept_analogy_policy_get))
+        .route(
+            "/concept_analogy_policy_set",
+            post(concept_analogy_policy_set),
+        )
         .route("/card_answer", post(card_answer_route))
         .route("/card_delete", post(card_delete_route))
         .route("/attachment_place", get(attachment_place_route))
@@ -845,6 +850,26 @@ async fn attachment_limits_set(
     Ok(Json(AttachmentLimitsWire {
         max_bytes: stored.max_bytes.get(),
     }))
+}
+
+/// `GET /concept_analogy_policy`: the per-model concept-link thresholds and
+/// budget, or `null` when none is declared (Hylla ships none) — the body is
+/// exactly what the Tauri command answers.
+async fn concept_analogy_policy_get(
+    State(state): State<RouterState>,
+) -> Result<Json<Option<hylla_config::ConceptAnalogyPolicy>>, SettingsHttpError> {
+    Ok(Json(state.settings.concept_analogy_policy().await?))
+}
+
+/// `POST /concept_analogy_policy_set { "thresholds", "budget" }`: the whole
+/// row, checked by the one reader every host uses; a refused row is a 400 and
+/// writes nothing. The answer is the policy as stored.
+async fn concept_analogy_policy_set(
+    State(state): State<RouterState>,
+    WireJson(row): WireJson<serde_json::Value>,
+) -> Result<Json<hylla_config::ConceptAnalogyPolicy>, SettingsHttpError> {
+    let _write = state.settings_write.lock().await;
+    Ok(Json(state.settings.concept_analogy_policy_set(row).await?))
 }
 
 /// `GET /board_sessions`: how many days a session stays in the recipient
@@ -1729,6 +1754,9 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidBoardNames { .. }
                     // A recipient-picker window of no days.
                     | SettingsError::InvalidBoardSessions { .. }
+                    // A thresholds row with a missing field, a blank model or
+                    // a score outside 0 to 1.
+                    | SettingsError::InvalidConceptAnalogyPolicy { .. }
                     | SettingsError::InvalidTimeout { .. }
                     // Client sent a profile carrying resolved env VALUES, which
                     // Hylla refuses to persist by design (HYLLA.md §12) → bad
@@ -3753,6 +3781,81 @@ mod tests {
                 .map(|l| l.max_bytes.get()),
             Some(4096),
             "the row the attach path reads"
+        );
+    }
+
+    /// The devserver reads and sets the per-model concept-link thresholds the
+    /// linker reads; a score outside 0 to 1 is a 400 naming the field, with
+    /// the prior row left in place.
+    #[tokio::test]
+    async fn concept_analogy_policy_routes_read_and_set_the_declared_row() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let body = |r: Response| async move {
+            let status = r.status();
+            let bytes = axum::body::to_bytes(r.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let get = || {
+            oneshot(
+                app.clone(),
+                axum::http::Request::get("/concept_analogy_policy")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+        };
+        let set = |json: &'static str| {
+            oneshot(
+                app.clone(),
+                axum::http::Request::post("/concept_analogy_policy_set")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json))
+                    .expect("request"),
+            )
+        };
+        const ROW: &str = r#"{"thresholds":{"m":{"embed":0.25,"judge":0.75}},"budget":4}"#;
+
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (StatusCode::OK, "null".to_owned())
+        );
+        assert_eq!(
+            body(set(ROW).await.expect("infallible")).await,
+            (StatusCode::OK, ROW.to_owned())
+        );
+        let (status, refusal) = body(
+            set(r#"{"thresholds":{"m":{"embed":1.25,"judge":0.75}},"budget":4}"#)
+                .await
+                .expect("infallible"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+        assert!(refusal.contains("embed"), "{refusal}");
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (StatusCode::OK, ROW.to_owned())
+        );
+        assert_eq!(
+            settings
+                .concept_analogy_policy()
+                .await
+                .expect("read")
+                .map(|p| p.budget.get()),
+            Some(4),
+            "the row the linker reads"
         );
     }
 

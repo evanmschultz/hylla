@@ -1020,22 +1020,15 @@ token handed to `OpenAiCompat::with_reasoning_effort` reaches the chat body as t
 `POST /v1/chat/completions`: optional, accepted tokens vary BY MODEL). The adapter sends the token
 VERBATIM and never filters it, because the domain is the endpoint's. ONE production caller supplies
 it: `declared_client` inside `hylla_link_corpus`'s judge leg
-(`crates/hylla-mcp/src/tools/concepts.rs`), resolving `models.<judge_algo_id>` out of the cascade it
-builds — and that cascade holds exactly ONE layer, the `models_toml` STRING the calling agent passes
-on the tool call. `response_format` reaches the wire by the identical single route.
+(`crates/hylla-mcp/src/tools/concepts.rs`), resolving `models.<judge_algo_id>` out of the user's
+`settings.db` rows, read on every call (DL-631 item 5). `response_format` reaches the wire by the
+identical single route.
 
-**WHAT IS STILL OPEN #1 — EVERY OPERATOR-FACING DECLARATION ROUTE IS UNWIRED, and the tool argument
-is the only one that is not.** `settings.db`, `hylla settings set`, `hylla_settings_model_set` and
-the desktop Models panel all record the token and NOTHING reads it into a chat request. The settings
-projection exists and works — `hylla_config::settings_row_layer` (`crates/hylla-cli/src/cmd/common.rs`,
-`app/src-tauri/src/hylla.rs`) puts the row on the cascade, `to_layer_pairs` emits the
-`reasoning_effort` leaf, and `resolve_algo_model` would resolve it — but the ONLY client built from
-that cascade is the EMBEDDING route, and `/v1/embeddings` takes neither key. So an operator who sets
-a tier in the app and expects a request to carry it is wrong today, which is why every declaring
-surface now SAYS the row goes no further rather than implying reach it does not have. Closing this
-is a design question, not a wiring chore: `hylla_link_corpus` is deliberately per-call-config with
-NO server state (its `thresholds_toml` sibling documents the pattern), so making it read settings.db
-changes that tool's contract and is the developer's to rule.
+**OPEN #1 IS CLOSED (DL-631 item 5).** The tool no longer takes `models_toml` or `thresholds_toml`;
+a tier saved in `hylla settings set`, `hylla_settings_model_set` or the desktop Models panel reaches
+the next judge request, proven at the HTTP boundary by
+`the_saved_judge_reasoning_effort_reaches_the_posted_chat_body`. Both surfaces below now state the
+reach.
 
 **WHAT IS STILL OPEN #2 — THE SPAWNED-HARNESS HALF, a SCOPE fork only the developer rules
 (HYLLA §5).** How a declared tier reaches a SPAWNED CLI harness — `claude`; others are after MVP (DL-417) — is undecided.
@@ -1057,17 +1050,16 @@ and not a particular arity.
 **Every OPERATOR-FACING surface that states the boundary, so closing this row leaves no stale claim
 behind.** Each copy exists only because an operator meets it at the point of use; the claim itself is
 STATE and belongs HERE (HYLLA §8), which is why the Rust and TS DTO docstrings state the SHAPE only
-and assert no reach. Sweep both when open #1 closes: `README.md` (the note under the config-key
+and assert no reach. Both now state the reach: `README.md` (the note under the config-key
 table, covering `reasoning_effort` and `response_format` together) ·
 `app/src/settings/sections/AlgoModelsPanel.tsx` (the effort field's `hint`, asserted verbatim by
 `app/tests/e2e/settings-algo-models.spec.ts`, which is what makes that one go red when the reach
 changes and the copy does not).
 
 **Falsifiable:** a token handed to the adapter and absent from the posted chat body, or present when
-none was handed over; a surface claiming a stored row reaches a request while `declared_client`'s
-cascade still holds only `models_toml`; an argv spelling compiled in ahead of the ruling; ANY token
-added to the compiled enum instead of opening the registry; a surface in the list above still
-stating the boundary once open #1 closes.
+none was handed over; a saved judge tier absent from the next posted chat body; an argv spelling
+compiled in ahead of the ruling; ANY token added to the compiled enum instead of opening the
+registry; a surface in the list above still saying no request reads the row.
 
 ## AF58 — the kanban board talks to running agents, and MCP is one-shot stdio
 

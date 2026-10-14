@@ -2,14 +2,15 @@
 //! through the production submit path, pairs are queued as candidate edges, a
 //! verdict lands beside its candidate, and every narrowing is counted.
 //!
-//! The embedder is a fixed-vector double so the geometry is known; the cosine,
-//! the threshold, the budget and every write are the production code's.
+//! The embedder is Hylla's own client against a local endpoint answering
+//! fixed vectors, so the geometry is known; the request, the cosine, the
+//! threshold, the budget and every write are the production code's.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use async_trait::async_trait;
 use futures::TryStreamExt;
 use hylla_concept::analogy::{EmbedGuard, RejectReason};
 use hylla_concept::handlers::verdict::PrefilterRun;
@@ -19,12 +20,15 @@ use hylla_concept::handlers::{
     pending_pairs, plan_candidates, record_verdict, refine_concepts, submit_selected_concepts,
 };
 use hylla_concept::{ConceptSenseId, RefineOp, SenseMintKey, SenseSelection};
-use hylla_llm::{BatchLimits, CL100K_BASE, Embedder, GuardConfig, LlmError, TokenCounter, Verdict};
+use hylla_llm::{BatchLimits, CL100K_BASE, GuardConfig, OpenAiCompat, TokenCounter, Verdict};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
     NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::fixture_server::{
+    EmbeddingsCall, EmbeddingsReply, spawn_embeddings_server,
+};
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
@@ -32,39 +36,56 @@ mod engine_guard;
 
 const EMBED_MODEL: &str = "test-embedder";
 
-/// Returns a pre-set vector per summary and counts every call, so a test can
-/// prove the embedder was never reached.
+/// Generous enough that a local endpoint answers well inside it; a hang still
+/// ends red instead of stalling the suite.
+const MODEL_BOUND: Duration = Duration::from_secs(10);
+
+/// Hylla's own embedding client against a local endpoint that answers each
+/// text with `vector_for(text)`, or refuses the request when that is `None`.
+/// Only the provider is stood in for; the request and the parse are Hylla's.
+fn embedder_answering(
+    vector_for: impl Fn(&str) -> Option<Vec<f32>> + Send + 'static,
+) -> (OpenAiCompat, Arc<Mutex<Vec<EmbeddingsCall>>>) {
+    let (base, log) = spawn_embeddings_server(move |call| {
+        let vectors: Option<Vec<Vec<f32>>> =
+            call.inputs.iter().map(|text| vector_for(text)).collect();
+        match vectors {
+            Some(vectors) => EmbeddingsReply::Vectors(vectors),
+            None => EmbeddingsReply::Status(
+                400,
+                r#"{"error":{"message":"no fixed vector for a text"}}"#.to_owned(),
+            ),
+        }
+    });
+    let client = OpenAiCompat::new(
+        format!("{base}/v1"),
+        EMBED_MODEL,
+        None,
+        MODEL_BOUND,
+        MODEL_BOUND,
+    )
+    .expect("timed client builds");
+    (client, log)
+}
+
+/// An embedding endpoint that gives each summary a pre-set vector and logs
+/// every request, so a test can prove the embedder was never reached.
 struct FixedVectors {
-    vectors: HashMap<&'static str, Vec<f32>>,
-    calls: AtomicUsize,
+    client: OpenAiCompat,
+    log: Arc<Mutex<Vec<EmbeddingsCall>>>,
 }
 
 impl FixedVectors {
     fn new(pairs: &[(&'static str, [f32; 3])]) -> Self {
-        Self {
-            vectors: pairs.iter().map(|(s, v)| (*s, v.to_vec())).collect(),
-            calls: AtomicUsize::new(0),
-        }
-    }
-}
-
-#[async_trait]
-impl Embedder for FixedVectors {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        inputs
-            .iter()
-            .map(|s| {
-                self.vectors
-                    .get(*s)
-                    .cloned()
-                    .ok_or_else(|| LlmError::Decode(format!("no fixed vector for {s:?}")))
-            })
-            .collect()
+        let vectors: HashMap<&'static str, Vec<f32>> =
+            pairs.iter().map(|(s, v)| (*s, v.to_vec())).collect();
+        let (client, log) = embedder_answering(move |text| vectors.get(text).cloned());
+        Self { client, log }
     }
 
-    fn model_id(&self) -> &str {
-        EMBED_MODEL
+    /// Requests the endpoint answered.
+    fn calls(&self) -> usize {
+        self.log.lock().expect("log").len()
     }
 }
 
@@ -189,7 +210,7 @@ fn run<'a>(
     budget: usize,
 ) -> PrefilterRun<'a> {
     PrefilterRun {
-        embedder,
+        embedder: &embedder.client,
         embed_threshold: threshold,
         budget,
         guard,
@@ -277,11 +298,7 @@ async fn senses_of_one_artifact_are_never_paired_and_nothing_is_embedded() {
         .queue(&store, &run(&embedder, &guard, 0.0, 10))
         .await
         .expect("queue");
-    assert_eq!(
-        embedder.calls.load(Ordering::SeqCst),
-        0,
-        "the embedder was called"
-    );
+    assert_eq!(embedder.calls(), 0, "the embedder was called");
     assert!(outcome.queued.is_empty());
     assert!(corpus_edges(&store, ANALOGY_CANDIDATE).await.is_empty());
 }
@@ -369,7 +386,7 @@ async fn a_threshold_outside_the_unit_range_is_refused_before_embedding() {
         ),
         "{err:?}"
     );
-    assert_eq!(embedder.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(embedder.calls(), 0);
 }
 
 async fn queued_pair(store: &SqliteStorage) -> (AnalogyPairId, ConceptSenseId, ConceptSenseId) {
@@ -752,28 +769,17 @@ async fn a_pair_with_a_retired_sense_is_stale_and_refused() {
     assert!(corpus_edges(&store, ANALOGY_REJECTED).await.is_empty());
 }
 
-/// Returns vectors whose width depends on the summary, so the widths can be
-/// made to disagree.
-struct Ragged;
-
-#[async_trait]
-impl Embedder for Ragged {
-    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
-        Ok(inputs
-            .iter()
-            .map(|s| {
-                if *s == SEARCH {
-                    vec![1.0, 0.0]
-                } else {
-                    vec![1.0, 0.0, 0.0]
-                }
-            })
-            .collect())
-    }
-
-    fn model_id(&self) -> &str {
-        EMBED_MODEL
-    }
+/// An endpoint whose vector width depends on the summary, so the widths can
+/// be made to disagree.
+fn ragged() -> OpenAiCompat {
+    embedder_answering(|text| {
+        Some(if text == SEARCH {
+            vec![1.0, 0.0]
+        } else {
+            vec![1.0, 0.0, 0.0]
+        })
+    })
+    .0
 }
 
 /// Two widths in one run are refused before any score: a cosine over a
@@ -784,13 +790,14 @@ async fn embeddings_of_different_widths_are_refused_and_nothing_is_queued() {
     let search = sense(&store, Some(&artifact("github.com/me/a")), "s", SEARCH, 1).await;
     let _bisect = sense(&store, Some(&artifact("github.com/me/b")), "b", BISECT, 2).await;
     let guard = guard();
+    let ragged = ragged();
     let err = plan_candidates(&store, &[search])
         .await
         .unwrap()
         .queue(
             &store,
             &PrefilterRun {
-                embedder: &Ragged,
+                embedder: &ragged,
                 embed_threshold: 0.0,
                 budget: 10,
                 guard: &guard,

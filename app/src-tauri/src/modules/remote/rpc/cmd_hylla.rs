@@ -188,6 +188,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_model_settings_list(),
         settings_cmds::hylla_model_settings_upsert("setting", "createOnly"),
         settings_cmds::hylla_model_settings_delete("algoId"),
+        settings_cmds::hylla_concept_analogy_policy_get(),
+        settings_cmds::hylla_concept_analogy_policy_set("policy"),
         settings_cmds::hylla_provider_settings_list(),
         settings_cmds::hylla_provider_settings_upsert("setting", "createOnly"),
         settings_cmds::hylla_provider_settings_delete("providerId"),
@@ -1203,6 +1205,30 @@ mod tests {
             .await;
         let d = seen(settings_cmds::hylla_model_settings_delete(st(), "concepts".into()).await);
         pairs.push(("hylla_model_settings_delete", r, d));
+
+        // Concept link thresholds: one row, so both legs write the same row
+        // and the phone reads back what the desktop reads. A score outside
+        // 0 to 1 is refused in the same words on both.
+        let policy = json!({"thresholds": {"m": {"embed": 0.25, "judge": 0.75}}, "budget": 4});
+        let r = p
+            .call(
+                "hylla_concept_analogy_policy_set",
+                json!({"policy": policy}),
+            )
+            .await;
+        let d = seen(settings_cmds::hylla_concept_analogy_policy_set(st(), policy.clone()).await);
+        pairs.push(("hylla_concept_analogy_policy_set", r, d));
+        let bad = json!({"thresholds": {"m": {"embed": 1.5, "judge": 0.75}}, "budget": 4});
+        let r = p
+            .call("hylla_concept_analogy_policy_set", json!({"policy": bad}))
+            .await;
+        let d = seen(settings_cmds::hylla_concept_analogy_policy_set(st(), bad.clone()).await);
+        assert!(r.is_err(), "an out-of-range threshold: {r:?}");
+        pairs.push(("hylla_concept_analogy_policy_set(refused)", r, d));
+        let r = p.call("hylla_concept_analogy_policy_get", json!({})).await;
+        let d = seen(settings_cmds::hylla_concept_analogy_policy_get(st()).await);
+        assert_eq!(r, Ok(policy), "the phone reads the stored row");
+        pairs.push(("hylla_concept_analogy_policy_get", r, d));
 
         // Provider endpoints. The key field takes a variable NAME on both legs,
         // so the refusal below must read the same over the link as it does in

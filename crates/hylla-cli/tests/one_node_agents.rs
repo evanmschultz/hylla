@@ -1365,7 +1365,7 @@ async fn declare_shipped_concepts(s: &Sandbox) {
         .expect("declare the header");
     }
     db.setting_set(
-        hylla_concept::policy::CONCEPT_ANALOGY_POLICY_KEY,
+        hylla_config::CONCEPT_ANALOGY_POLICY_KEY,
         &json!({
             "thresholds": {
                 // The declared embedding model, as the serve's embedder names it.

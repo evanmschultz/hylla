@@ -13,7 +13,8 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
 use hylla_config::{
-    AlgoModelSetting, Cascade, Component, Provenance, ProviderSetting, ResolvedField,
+    AlgoModelSetting, CONCEPT_ANALOGY_POLICY_KEY, Cascade, Component, Provenance, ProviderSetting,
+    ResolvedField,
 };
 use hylla_settings::{
     ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY, BOARD_RECIPIENTS_KEY,
@@ -50,14 +51,15 @@ pub enum SettingsAction {
     /// `notify`, …), `lsp.session_bounds` and `lsp.session_pool` merge the
     /// given fields over the stored row; `board.attachment_limits`,
     /// `board.recipients`, `board.aliases`, `board.sessions`, `phone_link`,
-    /// `models.<algo>`,
+    /// `concepts.analogy_policy`, `models.<algo>`,
     /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
     /// it whole.
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
         /// `board.aliases`, `board.sessions`, `lsp.session_bounds`,
-        /// `lsp.session_pool`, `phone_link`, `models.<algo>`, `providers.<id>`,
-        /// `lagom.policy.<name>` or `deny_set.<name>`.
+        /// `lsp.session_pool`, `phone_link`, `concepts.analogy_policy`,
+        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
+        /// `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         #[arg(required_unless_present = "file")]
@@ -409,7 +411,8 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
          {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
-         models.<algo>, providers.<id>, lagom.policy.<name> or deny_set.<name>",
+         {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
+         lagom.policy.<name> or deny_set.<name>",
         components.join(", ")
     )
 }
@@ -620,6 +623,19 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if key == CONCEPT_ANALOGY_POLICY_KEY {
+                let row: Json = serde_json::from_str(&value)
+                    .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                let db = common::open_settings_db(env).await?;
+                let stored = db.concept_analogy_policy_set(row).await.with_context(|| {
+                    format!("refused `{key}`; nothing was written. {ANALOGY_POLICY_SHAPE}")
+                })?;
+                return Ok(SettingsReport::Set {
+                    key,
+                    stored: serde_json::to_value(stored)?,
+                });
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 // The raw text goes to the document reader, never through a generic JSON
                 // parse first, so what is checked is exactly what the user wrote.
@@ -656,6 +672,9 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             if key == PHONE_LINK_KEY {
                 return Ok(SettingsReport::Get(get_phone_link(env).await?));
             }
+            if key == CONCEPT_ANALOGY_POLICY_KEY {
+                return Ok(SettingsReport::Get(get_concept_analogy_policy(env).await?));
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 let db = common::settings_for_read(env).await?;
                 return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
@@ -670,6 +689,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             rows.push(get_board_recipients(env).await?);
             rows.push(get_board_aliases(env).await?);
             rows.push(get_board_sessions(env).await?);
+            rows.push(get_concept_analogy_policy(env).await?);
             for row in [SessionRow::Bounds, SessionRow::Pool] {
                 rows.push(row.get(env).await?);
             }
@@ -755,6 +775,23 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if key == CONCEPT_ANALOGY_POLICY_KEY {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                // Hylla ships no thresholds, so a reset removes the row and
+                // every reader that needs one refuses until it is set again.
+                let db = common::open_settings_db(env).await?;
+                let removed = db
+                    .setting_delete(&key)
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Reset {
+                    key,
+                    field: None,
+                    removed,
+                });
             }
             if let Some((kind, name)) = lagom_key(&key) {
                 if let Some(field) = field {
@@ -996,6 +1033,42 @@ fn deny_set_view(entry: hylla_settings::DenySetEntry) -> anyhow::Result<AssetVie
         origin: entry.origin,
         document: entry.document()?,
         note: entry.note,
+    })
+}
+
+/// What a `concepts.analogy_policy` row holds, said once for every refusal.
+const ANALOGY_POLICY_SHAPE: &str = "It takes {\"thresholds\": {\"<model id>\": \
+     {\"embed\": <0 to 1>, \"judge\": <0 to 1>}}, \"budget\": <pairs, 1 or more>}";
+
+/// The concept-link thresholds and budget, each with where it comes from.
+/// Hylla ships none, so an absent row reads as unset on every root.
+async fn get_concept_analogy_policy(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
+    let policy = db.concept_analogy_policy().await?;
+    let source = policy
+        .as_ref()
+        .map(|_| format!("settings:{CONCEPT_ANALOGY_POLICY_KEY}"));
+    let (thresholds, budget) = match policy {
+        Some(p) => (
+            Some(serde_json::to_value(&p.thresholds)?),
+            Some(Json::from(p.budget.get())),
+        ),
+        None => (None, None),
+    };
+    Ok(RowEntry {
+        key: CONCEPT_ANALOGY_POLICY_KEY.to_owned(),
+        fields: vec![
+            FieldEntry {
+                key: format!("{CONCEPT_ANALOGY_POLICY_KEY}.thresholds"),
+                value: thresholds,
+                source: source.clone(),
+            },
+            FieldEntry {
+                key: format!("{CONCEPT_ANALOGY_POLICY_KEY}.budget"),
+                value: budget,
+                source,
+            },
+        ],
     })
 }
 

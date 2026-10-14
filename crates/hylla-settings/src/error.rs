@@ -345,6 +345,14 @@ pub enum SettingsError {
         reason: &'static str,
     },
 
+    /// A concept-link thresholds row that is incomplete, names a blank model,
+    /// or holds a threshold outside 0 to 1 or a zero budget.
+    #[error("concept link thresholds refused: {reason}")]
+    InvalidConceptAnalogyPolicy {
+        /// What is wrong, naming the field.
+        reason: String,
+    },
+
     /// A row a read needs is absent, so the read refuses rather than guess
     /// what the user meant.
     #[error(
@@ -804,6 +812,7 @@ impl SettingsError {
             | Self::InvalidBoardRecipients { .. }
             | Self::InvalidBoardNames { .. }
             | Self::InvalidBoardSessions { .. }
+            | Self::InvalidConceptAnalogyPolicy { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }

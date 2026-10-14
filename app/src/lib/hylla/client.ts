@@ -36,6 +36,7 @@ import type {
   CardChangeOutcome,
   CardDeleteOutcome,
   CardWriteOutcome,
+  ConceptAnalogyPolicy,
   ConfidenceTier,
   Edge,
   EdgeFamily,
@@ -718,6 +719,20 @@ export interface HyllaClient {
   modelSettingsCreate(setting: ModelSettingWire): Promise<void>;
   /** Deletes the setting for `algoId` (idempotent from the FE's view). */
   modelSettingsDelete(algoId: string): Promise<void>;
+  /**
+   * The per-model concept-link thresholds and budget, or `null` when none is
+   * declared (Hylla ships none).
+   */
+  conceptAnalogyPolicyGet(): Promise<ConceptAnalogyPolicy | null>;
+  /**
+   * Stores the whole thresholds row. The backend refuses a score outside 0
+   * to 1, a blank model id or a zero budget and writes nothing; the refusal
+   * rides through in the raised {@link HyllaClientError}'s message. Answers
+   * the row as stored.
+   */
+  conceptAnalogyPolicySet(
+    policy: ConceptAnalogyPolicy,
+  ): Promise<ConceptAnalogyPolicy>;
   /** Every declared provider endpoint, `provider_id`-keyed + fully drained. */
   providerSettingsList(): Promise<ProviderSettingWire[]>;
   /**
@@ -1426,6 +1441,36 @@ class HyllaTransportClient implements HyllaClient {
       method: "DELETE",
       query: { algo_id: algoId },
     });
+  }
+
+  async conceptAnalogyPolicyGet(): Promise<ConceptAnalogyPolicy | null> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? await tauriInvoke<ConceptAnalogyPolicy | null>(
+          "hylla_concept_analogy_policy_get",
+        )
+      : await httpRequest<ConceptAnalogyPolicy | null>(
+          t.baseUrl,
+          "/concept_analogy_policy",
+        );
+  }
+
+  async conceptAnalogyPolicySet(
+    policy: ConceptAnalogyPolicy,
+  ): Promise<ConceptAnalogyPolicy> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? await tauriInvoke<ConceptAnalogyPolicy>(
+          "hylla_concept_analogy_policy_set",
+          { policy },
+        )
+      : await refusedInWords(() =>
+          httpRequest<ConceptAnalogyPolicy>(
+            t.baseUrl,
+            "/concept_analogy_policy_set",
+            { body: policy },
+          ),
+        );
   }
 
   async providerSettingsList(): Promise<ProviderSettingWire[]> {

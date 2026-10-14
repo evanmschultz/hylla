@@ -157,6 +157,7 @@ function nothingDeclared(): Record<string, Answer> {
     pty_list_shells: empty,
     wsl_list_distros: empty,
     hylla_model_settings_list: empty,
+    hylla_concept_analogy_policy_get: () => null,
     hylla_provider_settings_list: empty,
     hylla_harness_list: empty,
     hylla_prompt_list: empty,

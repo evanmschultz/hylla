@@ -41,6 +41,7 @@ mod board_search;
 mod board_sessions;
 mod board_sync;
 mod composite;
+mod concept_analogy;
 mod db;
 mod enrich_claim;
 mod enrich_kinds;

@@ -922,6 +922,37 @@ pub async fn hylla_model_settings_delete(
     model_settings_delete_impl(state.settings(), &algo_id).await
 }
 
+// --- concept link thresholds ------------------------------------------------
+
+/// The Tauri leg of the devserver's `GET /concept_analogy_policy`: the
+/// per-model concept-link thresholds and budget, or `null` when none is
+/// declared (Hylla ships none).
+#[tauri::command]
+pub async fn hylla_concept_analogy_policy_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<hylla_config::ConceptAnalogyPolicy>, String> {
+    state
+        .settings()
+        .concept_analogy_policy()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /concept_analogy_policy_set`: the
+/// whole row, checked by the one reader every host uses. A refused row writes
+/// nothing; the answer is the policy as stored.
+#[tauri::command]
+pub async fn hylla_concept_analogy_policy_set(
+    state: State<'_, HyllaState>,
+    policy: serde_json::Value,
+) -> Result<hylla_config::ConceptAnalogyPolicy, String> {
+    state
+        .settings()
+        .concept_analogy_policy_set(policy)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // --- provider endpoints -----------------------------------------------------
 
 /// One provider endpoint on the wire: routing `provider_id` + its validated

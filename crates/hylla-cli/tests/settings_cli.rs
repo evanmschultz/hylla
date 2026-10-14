@@ -564,6 +564,84 @@ async fn the_attachment_limit_is_read_set_and_reset() {
     assert_eq!(stored(data, KEY).await, Some(json!({"max_bytes": shipped})));
 }
 
+/// The per-model concept-link thresholds are a whole row the CLI reads, sets
+/// and resets. Hylla ships none, so a fresh root reads them unset and mints
+/// nothing; a score outside 0 to 1, a zero budget, a blank model, a missing or
+/// unknown field writes nothing and says what the row takes; reset removes the
+/// row rather than inventing one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_concept_link_thresholds_are_read_set_and_reset() {
+    const KEY: &str = "concepts.analogy_policy";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+
+    let got = json_out(data, &["get", KEY]);
+    for name in ["thresholds", "budget"] {
+        let f = field(&got, &format!("{KEY}.{name}"));
+        assert_eq!(
+            (&f["value"], &f["source"]),
+            (&Value::Null, &Value::Null),
+            "{got}"
+        );
+    }
+    let listed = json_out(data, &["list"]);
+    assert!(
+        listed["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .any(|r| r["key"] == json!(KEY)),
+        "{listed}"
+    );
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    let declared = json!({
+        "thresholds": {"openai/text-embedding-3-small": {"embed": 0.4, "judge": 0.0},
+                       "z-ai/glm-5.3-flash": {"embed": 0.0, "judge": 0.75}},
+        "budget": 25,
+    });
+    settings_set(data, KEY, &declared.to_string());
+    assert_eq!(stored(data, KEY).await, Some(declared.clone()));
+    let got = json_out(data, &["get", KEY]);
+    let thresholds = field(&got, &format!("{KEY}.thresholds"));
+    assert_eq!(thresholds["value"], declared["thresholds"]);
+    assert_eq!(thresholds["source"], format!("settings:{KEY}"));
+    assert_eq!(field(&got, &format!("{KEY}.budget"))["value"], json!(25));
+
+    for bad in [
+        r#"{"thresholds": {"m": {"embed": 1.5, "judge": 0.5}}, "budget": 5}"#,
+        r#"{"thresholds": {"m": {"embed": -0.1, "judge": 0.5}}, "budget": 5}"#,
+        r#"{"thresholds": {"m": {"embed": 0.5, "judge": 0.5}}, "budget": 0}"#,
+        r#"{"thresholds": {"": {"embed": 0.5, "judge": 0.5}}, "budget": 5}"#,
+        r#"{"thresholds": {"m": {"embed": 0.5}}, "budget": 5}"#,
+        r#"{"thresholds": {}, "budget": 5, "judge_agent_type": "j"}"#,
+        "not json",
+    ] {
+        let stderr = refused(data, KEY, bad);
+        assert!(stderr.contains("nothing was written"), "{bad}: {stderr}");
+        assert_eq!(
+            stored(data, KEY).await,
+            Some(declared.clone()),
+            "{bad}: a refusal wrote"
+        );
+    }
+    let stderr = refused(
+        data,
+        KEY,
+        r#"{"thresholds": {"m": {"embed": 2, "judge": 0}}, "budget": 1}"#,
+    );
+    assert!(
+        stderr.contains("from 0 to 1") && stderr.contains("\"budget\""),
+        "the refusal names the range and the row's shape: {stderr}"
+    );
+
+    json_out(data, &["reset", KEY]);
+    assert_eq!(stored(data, KEY).await, None);
+}
+
 /// The default board recipients are a whole row the CLI reads, sets and
 /// resets: a fresh root reads the shipped list and mints nothing, an empty
 /// list or a blank, padded or repeated name writes nothing, and reset returns

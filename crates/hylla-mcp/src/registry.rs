@@ -879,7 +879,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_link_corpus",
-        summary: "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges.",
+        summary: "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers and per-model thresholds the user declared in settings.",
         category: ToolCategory::Concept,
         mutating: true,
         authority: AuthorityClass::C,

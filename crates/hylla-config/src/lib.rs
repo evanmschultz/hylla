@@ -134,7 +134,9 @@ pub use storage_write::{
 pub use terminal_identity::{
     TERMINAL_IDENTITY_VAR, TerminalIdentityError, terminal_identity, terminal_identity_refusal,
 };
-pub use thresholds::{ModelThresholds, ThresholdTable};
+pub use thresholds::{
+    CONCEPT_ANALOGY_POLICY_KEY, ConceptAnalogyPolicy, ModelThresholds, ThresholdTable,
+};
 pub use vector_search::{
     VECTOR_INDEX_KEYS, VECTOR_SEARCH_CANDIDATES_KEY, VECTOR_SEARCH_MODE_KEY, VectorSearchConfig,
     VectorSearchDeclaration, resolve_vector_search,
@@ -165,8 +167,9 @@ pub enum ConfigError {
 
     /// A per-model threshold lookup found no entry for the given model id.
     #[error(
-        "no thresholds configured for model `{0}` (per-model thresholds are required, \
-         there is no universal fallback)"
+        "no thresholds are set for model `{0}`, and no other model's are used. Add them \
+         in Settings > Models > Concept link thresholds, or with \
+         `hylla settings set concepts.analogy_policy`"
     )]
     MissingModelThresholds(String),
 
