@@ -194,6 +194,33 @@ fn no_pid_field_is_no_pid() {
     }
 }
 
+/// An ASN that `lsappinfo find` lists before its app has a pid, or after it
+/// quit, is an app not running (yet, or any more), never a failure: hosted CI
+/// read `"pid"=[ NULL ]` for one, and macOS 27 prints nothing for a gone ASN.
+/// Output that names no pid field at all is a layout this reader does not know.
+#[test]
+fn a_listed_app_with_no_pid_yet_is_not_running() {
+    assert_eq!(
+        background::listed_pid("\"pid\"=[ NULL ]\n"),
+        Ok(None),
+        "the hosted CI form"
+    );
+    assert_eq!(background::listed_pid("    pid = [ NULL ] \n"), Ok(None));
+    assert_eq!(background::listed_pid(""), Ok(None), "macOS 27, gone");
+    assert_eq!(background::listed_pid(INFO_QUOTED), Ok(Some(46702)));
+    assert_eq!(background::listed_pid(INFO_NULL_FIELDS), Ok(Some(61195)));
+    for unknown in [
+        "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n",
+        "    pid = banana\n",
+        "    pidfile = 12\n",
+    ] {
+        assert!(
+            background::listed_pid(unknown).is_err(),
+            "{unknown:?} read as a known layout"
+        );
+    }
+}
+
 /// launchd's own lines from a gate run where a test app died before serving
 /// WebDriver, with its neighbours: the reason is read for that job and pid
 /// alone.
@@ -439,6 +466,25 @@ fn the_cleanup_refuses_an_id_no_launch_made() {
         let steps = cleanup_steps(home, Some(account), id);
         assert!(steps.is_empty(), "{id:?} was acted on: {steps:#?}");
     }
+}
+
+/// A launch's id is the same on every run of its test, and the cleanup acts
+/// on it: an id the cleanup refused would leave its preferences behind.
+#[test]
+fn a_launch_id_is_stable_per_test_and_the_cleanup_takes_it() {
+    let id = background::launch_id_for("real_app::Board specs/opens_a_card", 0xbeef, 2);
+    assert_eq!(
+        id,
+        "app.hylla.test.bg-real-app--board-specs-opens-a-card-0000beef-2"
+    );
+    assert_eq!(
+        id,
+        background::launch_id_for("real_app::Board specs/opens_a_card", 0xbeef, 2)
+    );
+    assert!(background::is_launch_id(&id), "{id}");
+    let long = background::launch_id_for(&"x".repeat(500), 1, 0);
+    assert!(long.len() < 100, "{long}");
+    assert!(background::is_launch_id(&long), "{long}");
 }
 
 #[test]
