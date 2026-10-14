@@ -120,6 +120,7 @@ fn still_as_read(conn: &rusqlite::Connection, read: &Json) -> Result<(), Setting
         }
         None => None,
     };
+    let none_stored = stored.is_none();
     let same = match (stored, read) {
         (None, Json::Null) => true,
         (None, _) | (Some(_), Json::Null) => false,
@@ -136,7 +137,7 @@ fn still_as_read(conn: &rusqlite::Connection, read: &Json) -> Result<(), Setting
     if same {
         Ok(())
     } else {
-        Err(SettingsError::ConceptAnalogyPolicyChanged)
+        Err(SettingsError::ConceptAnalogyPolicyChanged { none_stored })
     }
 }
 
@@ -154,7 +155,7 @@ mod tests {
     }
 
     fn changed<T: std::fmt::Debug>(r: &Result<T, SettingsError>) -> bool {
-        matches!(r, Err(SettingsError::ConceptAnalogyPolicyChanged))
+        matches!(r, Err(SettingsError::ConceptAnalogyPolicyChanged { .. }))
     }
 
     /// A good row lands and reads back; a refused one writes nothing, so the
@@ -212,7 +213,13 @@ mod tests {
     async fn a_write_built_on_an_older_read_is_refused() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let first = db.concept_analogy_policy_set(row(0.25), row(0.1)).await;
-        assert!(changed(&first), "{first:?}");
+        assert!(
+            matches!(
+                first,
+                Err(SettingsError::ConceptAnalogyPolicyChanged { none_stored: true })
+            ),
+            "a read naming a row when none is stored says none is: {first:?}"
+        );
         assert_eq!(db.concept_analogy_policy().await.expect("read"), None);
 
         let whole = json!({"thresholds": {"m": {"embed": 0.25, "judge": 1.0}}, "budget": 3});
@@ -223,7 +230,13 @@ mod tests {
             db.concept_analogy_policy_set(row(0.75), Json::Null).await,
             db.concept_analogy_policy_set(row(0.75), row(0.25)).await,
         ] {
-            assert!(changed(&refused), "{refused:?}");
+            assert!(
+                matches!(
+                    refused,
+                    Err(SettingsError::ConceptAnalogyPolicyChanged { none_stored: false })
+                ),
+                "{refused:?}"
+            );
         }
         let clear = db.concept_analogy_policy_clear(row(0.25)).await;
         assert!(changed(&clear), "{clear:?}");
@@ -325,7 +338,7 @@ mod tests {
             let (i, result) = task.await.expect("join");
             match result {
                 Ok(_) => won.push(i),
-                Err(SettingsError::ConceptAnalogyPolicyChanged) => {}
+                Err(SettingsError::ConceptAnalogyPolicyChanged { .. }) => {}
                 Err(other) => panic!("writer {i}: {other:?}"),
             }
         }

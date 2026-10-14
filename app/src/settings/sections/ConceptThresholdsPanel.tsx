@@ -10,7 +10,9 @@
  * names the row on screen as the one it read, and the backend stores it only
  * while that is still the stored row. If the row changed elsewhere meanwhile,
  * nothing is written: the panel says so, keeps what was typed, and offers a
- * reload, so a save never overwrites a change it has not shown.
+ * reload, so a save never overwrites a change it has not shown. The reload
+ * fills every field the person did not type with the stored value, so the
+ * next save carries only what they typed over the other writer's change.
  *
  * Every refusal is said here in plain words, using the labels on screen, and
  * sits beside the field or button that caused it. The panel checks each value
@@ -137,9 +139,74 @@ export function edited(draft: ThresholdDraft, opened: ThresholdDraft): boolean {
 /** Said only where the person typed something, so the promise is true. */
 const KEPT = " What you typed is kept.";
 
-/** The refusal of a save built on a row that changed elsewhere. */
-export function changedElsewhereText(typed: boolean): string {
-  return `Not saved: these thresholds changed elsewhere. Reload, then save again.${typed ? KEPT : ""}`;
+/** What a refused change would have done: save a value, or delete a model. */
+export type Verb = "save" | "delete";
+
+const NOT_DONE: Record<Verb, string> = {
+  save: "Not saved",
+  delete: "Not deleted",
+};
+
+/** The refusal of a change built on a row that changed elsewhere. */
+export function changedElsewhereText(
+  typed: boolean,
+  verb: Verb = "save",
+): string {
+  return `${NOT_DONE[verb]}: these thresholds changed elsewhere. Reload, then ${verb} again.${typed ? KEPT : ""}`;
+}
+
+/** The refusal of a change Hylla turned down for another reason. */
+export function refusedText(verb: Verb): string {
+  return `${NOT_DONE[verb]}: Hylla refused this change.`;
+}
+
+/** Said beside a typed field whose stored value changed elsewhere. */
+export function storedNowText(value: string): string {
+  return `Stored value is now ${value}.`;
+}
+
+/** The score fields an edit form shows a stored value in. */
+const SCORES = ["embed", "judge"] as const;
+type Score = (typeof SCORES)[number];
+
+/**
+ * The open form: what is in each field, what each field held when it last
+ * showed the stored value, and, for a typed field whose stored value has
+ * changed since, the words that say so.
+ */
+export interface FormState {
+  draft: ThresholdDraft;
+  opened: ThresholdDraft;
+  notes: Partial<Record<Score, string>>;
+}
+
+/**
+ * The form after a reload that read `stored` for the model it edits. A field
+ * the person did not type takes the stored value, so a save never writes back
+ * a value nobody typed over a change made elsewhere; a typed field keeps what
+ * was typed and, if its stored value moved, says what it is now.
+ */
+export function reconcile(
+  form: FormState,
+  stored: ModelThresholds | undefined,
+): FormState {
+  // No stored value to take: a new model, or one deleted meanwhile, which
+  // the save refuses by name.
+  if (stored === undefined) return form;
+  const draft = { ...form.draft };
+  const opened = { ...form.opened };
+  const notes = { ...form.notes };
+  for (const k of SCORES) {
+    const fresh = String(stored[k]);
+    if (form.draft[k] === form.opened[k]) {
+      draft[k] = fresh;
+    } else if (fresh !== form.opened[k]) {
+      notes[k] = storedNowText(fresh);
+    }
+    opened[k] = fresh;
+    if (draft[k] === fresh) delete notes[k];
+  }
+  return { draft, opened, notes };
 }
 
 /** The status after a reload. */
@@ -247,12 +314,13 @@ function budgetText(policy: ConceptAnalogyPolicy | null): string {
 export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   const client = useMemo(() => injected ?? createHyllaClient(), [injected]);
   const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
-  const [draft, setDraft] = useState<ThresholdDraft | null>(null);
-  /** The open form as it opened, to tell typed text from none. */
-  const opened = useRef<ThresholdDraft>(BLANK);
+  const [form, setForm] = useState<FormState | null>(null);
+  const draft = form?.draft ?? null;
   /** The model the open form edits; `undefined` for a new one. */
   const [editing, setEditing] = useState<string | undefined>(undefined);
   const [budget, setBudget] = useState("");
+  /** Said beside a typed budget whose stored value changed elsewhere. */
+  const [budgetNote, setBudgetNote] = useState("");
   const [formErrors, setFormErrors] = useState<
     Partial<Record<Field | "save", Refusal>>
   >({});
@@ -307,9 +375,16 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
     return budget !== budgetText(policy);
   }
 
-  /** Whether the open form holds text typed since it opened. */
+  /** Whether the open form holds text the person typed. */
   function formTyped(): boolean {
-    return draft !== null && edited(draft, opened.current);
+    return form !== null && edited(form.draft, form.opened);
+  }
+
+  /** Puts `value` in field `f` of the open form. */
+  function typeInto(f: keyof ThresholdDraft, value: string) {
+    setForm((open) =>
+      open ? { ...open, draft: { ...open.draft, [f]: value } } : open,
+    );
   }
 
   /**
@@ -323,6 +398,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       current: ConceptAnalogyPolicy | null,
     ) => ConceptAnalogyPolicy | Refused,
     typed: boolean,
+    verb: Verb = "save",
   ): Promise<ConceptAnalogyPolicy | Refused> {
     const read = policy;
     const next = build(read);
@@ -336,25 +412,28 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       return {
         refused: changedElsewhere(e)
           ? {
-              text: changedElsewhereText(typed),
+              text: changedElsewhereText(typed, verb),
               detail: detail(e),
               stale: true,
             }
-          : {
-              text: "Not saved: Hylla refused this change.",
-              detail: detail(e),
-            },
+          : { text: refusedText(verb), detail: detail(e) },
       };
     } finally {
       setBusy(false);
     }
   }
 
-  /** Reads the stored row again, keeping every typed text. */
+  /**
+   * Reads the stored row again. Every field the person did not type takes
+   * the stored value; a typed one keeps what was typed, and says so beside
+   * it when its stored value changed meanwhile.
+   */
   async function reload(): Promise<void> {
     if (busy) return;
     // Read before the row on screen changes, which moves what counts as typed.
     const typed = formTyped() || budgetTyped();
+    const budgetWas = budgetTyped() ? policy : null;
+    const model = editing;
     setBusy(true);
     try {
       let fresh: ConceptAnalogyPolicy | null;
@@ -368,6 +447,14 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
         return;
       }
       show(fresh);
+      if (model !== undefined) {
+        setForm((open) =>
+          open ? reconcile(open, fresh?.thresholds[model]) : open,
+        );
+      }
+      if (budgetWas && fresh && budgetWas.budget !== fresh.budget) {
+        setBudgetNote(storedNowText(count(fresh.budget)));
+      }
       setReloadError(null);
       const kept = (r: Refusal | null | undefined) => r && !r.stale;
       setRowErrors((errors) =>
@@ -385,25 +472,24 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
   }
 
   function openForm(next: ThresholdDraft, model: string | undefined) {
-    if (draft && edited(draft, opened.current)) {
+    if (formTyped()) {
       // Opening another form would drop what is typed in this one.
       setStatus("Save or cancel the open form first. Its text is kept.");
       setFocusId(IDS.field("model"));
       return;
     }
     opener.current = model === undefined ? IDS.add : IDS.edit(model);
-    opened.current = next;
     // The last outcome is about an earlier action; left up, it reads as
     // this one's.
     setStatus("");
-    setDraft(next);
+    setForm({ draft: next, opened: next, notes: {} });
     setEditing(model);
     setFormErrors({});
     setFocusId(IDS.field("model"));
   }
 
   function closeForm() {
-    setDraft(null);
+    setForm(null);
     setFormErrors({});
     setFocusId(opener.current);
   }
@@ -469,7 +555,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       setFocusId(result.field ? IDS.field(result.field) : IDS.save);
       return;
     }
-    setDraft(null);
+    setForm(null);
     setFormErrors({});
     setStatus(`Saved thresholds for “${model}”.`);
     setFocusId(IDS.row(model));
@@ -485,6 +571,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
           ? withoutModel(current, model)
           : { refused: { text: `“${model}” was already removed.` } },
       false,
+      "delete",
     );
     if ("refused" in result) {
       setRowErrors((errors) => ({ ...errors, [model]: result.refused }));
@@ -522,6 +609,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
       return;
     }
     setBudget(String(result.budget));
+    setBudgetNote("");
     setBudgetError(null);
     setStatus(`${LABELS.budget} saved: ${count(result.budget)}.`);
     setFocusId(IDS.budgetSave);
@@ -543,6 +631,16 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
     return refusal
       ? { testId: `thresholds-error-${f}`, text: refusal.text }
       : null;
+  }
+
+  /**
+   * The note beside a score field: said only while that field still holds
+   * typed text, since an untyped one shows the stored value itself.
+   */
+  function scoreNote(f: Score) {
+    const text =
+      form && form.draft[f] !== form.opened[f] ? (form.notes[f] ?? "") : "";
+    return { testId: `thresholds-stored-${f}`, text };
   }
 
   const focusRing =
@@ -697,6 +795,10 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
             label={LABELS.budget}
             id={IDS.budget}
             hint="Most pairs one run judges. More are cut, and the cut is reported"
+            note={{
+              testId: "thresholds-stored-budget",
+              text: budgetTyped() ? budgetNote : "",
+            }}
           >
             <div className="flex items-center gap-2">
               <Input
@@ -764,7 +866,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
                 {...fieldProps("model")}
                 value={draft.model}
                 spellCheck={false}
-                onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                onChange={(e) => typeInto("model", e.target.value)}
               />
             </FormField>
             <FormField
@@ -772,12 +874,13 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
               id={IDS.field("embed")}
               hint="Pairs below it are not judged"
               error={fieldError("embed")}
+              note={scoreNote("embed")}
             >
               <Input
                 {...fieldProps("embed")}
                 inputMode="decimal"
                 value={draft.embed}
-                onChange={(e) => setDraft({ ...draft, embed: e.target.value })}
+                onChange={(e) => typeInto("embed", e.target.value)}
               />
             </FormField>
             <FormField
@@ -785,12 +888,13 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
               id={IDS.field("judge")}
               hint="Pairs below it are not linked"
               error={fieldError("judge")}
+              note={scoreNote("judge")}
             >
               <Input
                 {...fieldProps("judge")}
                 inputMode="decimal"
                 value={draft.judge}
-                onChange={(e) => setDraft({ ...draft, judge: e.target.value })}
+                onChange={(e) => typeInto("judge", e.target.value)}
               />
             </FormField>
           </div>
@@ -806,7 +910,7 @@ export function ConceptThresholdsPanel({ client: injected }: Props = {}) {
                 {...fieldProps("budget")}
                 inputMode="numeric"
                 value={draft.budget}
-                onChange={(e) => setDraft({ ...draft, budget: e.target.value })}
+                onChange={(e) => typeInto("budget", e.target.value)}
               />
             </FormField>
           ) : null}

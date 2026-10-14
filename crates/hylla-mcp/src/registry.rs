@@ -370,7 +370,9 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Orch-only: reads concepts.analogy_policy, the per-model embed and judge \
                   thresholds (each 0 to 1) and the pair budget hylla_link_corpus runs under; \
                   absent means every link run refuses. Set it in Settings > Models > Concept \
-                  link thresholds or with `hylla settings set concepts.analogy_policy`.",
+                  link thresholds or with `hylla settings set concepts.analogy_policy '<row>' \
+                  --expected '<row as read>'`, where the row as read is what `hylla settings \
+                  get concepts.analogy_policy` prints (null when none is set).",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,

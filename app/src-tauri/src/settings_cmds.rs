@@ -957,7 +957,7 @@ pub async fn hylla_concept_analogy_policy_set(
         .map_err(|e| {
             let changed = matches!(
                 e,
-                hylla_settings::SettingsError::ConceptAnalogyPolicyChanged
+                hylla_settings::SettingsError::ConceptAnalogyPolicyChanged { .. }
             );
             let mut body = serde_json::json!({ "error": e.to_string() });
             if changed {

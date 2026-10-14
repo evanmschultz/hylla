@@ -457,8 +457,9 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       );
       await expect(staleRow).toHaveCount(1);
       await expect(staleRow).toContainText(
-        "Not saved: these thresholds changed elsewhere. Reload, then save again.",
+        "Not deleted: these thresholds changed elsewhere. Reload, then delete again.",
       );
+      await expect(staleRow).not.toContainText("Not saved");
       // A delete carries nothing typed, so it promises nothing kept.
       await expect(staleRow).not.toContainText("What you typed is kept");
       const after = await stored(page);
@@ -487,6 +488,132 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
           },
         }));
       }
+
+      // DATA SAFETY. Another writer changes a field this edit did not type:
+      // Save is refused, Reload gives that field the stored value and keeps
+      // the typed one, and the next Save stores both changes.
+      const fresh = async () => {
+        await page.reload();
+        await expect(panel.getByTestId("thresholds-list")).not.toContainText(
+          "Loading",
+          { timeout: 10_000 },
+        );
+      };
+      const setModel = (t: { embed?: number; judge?: number }) =>
+        writeElsewhere(page, (read) => ({
+          ...read,
+          thresholds: {
+            ...read.thresholds,
+            [model]: { ...read.thresholds[model], ...t },
+          },
+        }));
+      const saveRefusal = form.getByTestId("thresholds-error");
+      const saveButton = panel.getByRole("button", { name: "Save thresholds" });
+      const embedNote = form.getByTestId("thresholds-stored-embed");
+      const judgeNote = form.getByTestId("thresholds-stored-judge");
+      await fresh();
+      await panel.getByRole("button", { name: `Edit ${model}` }).click();
+      await embed.fill("0.3");
+      await setModel({ judge: 0.55 });
+      await saveButton.click();
+      await expect(saveRefusal).toContainText(
+        "Not saved: these thresholds changed elsewhere. Reload, then save again. What you typed is kept.",
+      );
+      await saveRefusal.getByRole("button", { name: "Reload" }).click();
+      await expect(status).toHaveText("Reloaded. What you typed is kept.");
+      await expect(embed).toHaveValue("0.3");
+      await expect(judge).toHaveValue("0.55");
+      // Neither stored value moved under a typed field: nothing to say.
+      await expect(embedNote).toHaveText("");
+      await expect(judgeNote).toHaveText("");
+      await saveButton.click();
+      await expect(form).toHaveCount(0);
+      await expect
+        .poll(async () => (await stored(page))?.thresholds[model])
+        .toEqual({ embed: 0.3, judge: 0.55 });
+
+      // The typed field's own stored value changed: it keeps what was typed
+      // and says beside it what is stored now; the other field follows.
+      await panel.getByRole("button", { name: `Edit ${model}` }).click();
+      await judge.fill("0.6");
+      await setModel({ embed: 0.45, judge: 0.65 });
+      await saveButton.click();
+      await expect(saveRefusal).toContainText("What you typed is kept.");
+      await saveRefusal.getByRole("button", { name: "Reload" }).click();
+      await expect(status).toHaveText("Reloaded. What you typed is kept.");
+      await expect(judge).toHaveValue("0.6");
+      await expect(judgeNote).toHaveText("Stored value is now 0.65.");
+      await expect(judgeNote).toHaveAttribute("role", "status");
+      await expect(embed).toHaveValue("0.45");
+      await expect(embedNote).toHaveText("");
+      await shoot("stored-value-note");
+      await axe("stored value note");
+      await saveButton.click();
+      await expect(form).toHaveCount(0);
+      await expect
+        .poll(async () => (await stored(page))?.thresholds[model])
+        .toEqual({ embed: 0.45, judge: 0.6 });
+
+      // Nothing typed: the refusal promises nothing kept, and after Reload
+      // Save writes the stored values, never the ones the form opened with.
+      await panel.getByRole("button", { name: `Edit ${model}` }).click();
+      await setModel({ embed: 0.5 });
+      await saveButton.click();
+      await expect(saveRefusal.locator("p").first()).toHaveText(
+        "Not saved: these thresholds changed elsewhere. Reload, then save again.",
+      );
+      await saveRefusal.getByRole("button", { name: "Reload" }).click();
+      await expect(status).toHaveText("Reloaded.");
+      await expect(embed).toHaveValue("0.5");
+      await saveButton.click();
+      await expect(form).toHaveCount(0);
+      await expect
+        .poll(async () => (await stored(page))?.thresholds[model])
+        .toEqual({ embed: 0.5, judge: 0.6 });
+
+      // A typed budget, refused because a model changed elsewhere: the
+      // refusal and the reload each say the typed budget is kept, and the
+      // next save stores both. No form is open, so only the budget is typed.
+      const budgetSave = panel.getByRole("button", { name: "Save budget" });
+      const budgetRefusal = panel.getByTestId("thresholds-budget-error");
+      const budgetNote = panel.getByTestId("thresholds-stored-budget");
+      await expect(form).toHaveCount(0);
+      await budget.fill("777");
+      await setModel({ judge: 0.7 });
+      await budgetSave.click();
+      await expect(budgetRefusal).toContainText(
+        "Not saved: these thresholds changed elsewhere. Reload, then save again. What you typed is kept.",
+      );
+      await budgetRefusal.getByRole("button", { name: "Reload" }).click();
+      await expect(status).toHaveText("Reloaded. What you typed is kept.");
+      await expect(budget).toHaveValue("777");
+      await expect(budgetNote).toHaveText("");
+      await budgetSave.click();
+      await expect(status).toHaveText("Pair budget saved: 777.");
+      const both = await stored(page);
+      expect(
+        { budget: both?.budget, judge: both?.thresholds[model]?.judge },
+        JSON.stringify(both),
+      ).toEqual({ budget: 777, judge: 0.7 });
+
+      // The budget itself changed elsewhere under a typed one: kept, and
+      // the stored value said beside it.
+      await budget.fill("778");
+      await writeElsewhere(page, (read) => ({ ...read, budget: 1_779 }));
+      await budgetSave.click();
+      await expect(budgetRefusal).toContainText("What you typed is kept.");
+      await budgetRefusal.getByRole("button", { name: "Reload" }).click();
+      await expect(budget).toHaveValue("778");
+      await expect(budgetNote).toHaveText("Stored value is now 1,779.");
+      await shoot("budget-kept");
+      await axe("budget kept");
+      await budget.fill(String(kept));
+      await budgetSave.click();
+      await expect(status).toHaveText(
+        `Pair budget saved: ${kept.toLocaleString("en-US")}.`,
+      );
+      await expect(budgetNote).toHaveText("");
+      await setModel({ embed: 0.35, judge: 0.9 });
 
       // Deleted elsewhere while its edit is open: Save is refused as changed
       // elsewhere, the typed text kept; after a reload, Save says the model
@@ -531,8 +658,8 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       await expect(form).toHaveCount(0);
       expect(await focusedOnBody()).toBe(false);
 
-      // The only requests refused at the backend are the two writes built on
-      // an older read, each a 409 the panel showed; nothing else logged.
+      // The only requests refused at the backend are the seven writes built
+      // on an older read, each a 409 the panel showed; nothing else logged.
       const conflicts = errors.filter(
         (e) =>
           e.startsWith(`${ORIGIN}/concept_analogy_policy_set: `) &&
@@ -540,7 +667,7 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       );
       const others = errors.filter((e) => !conflicts.includes(e));
       expect(others, others.join("\n")).toHaveLength(0);
-      expect(conflicts, conflicts.join("\n")).toHaveLength(2);
+      expect(conflicts, conflicts.join("\n")).toHaveLength(7);
     } finally {
       if ((await stored(page)) !== null) {
         await writeElsewhere(page, (read) => {

@@ -8,12 +8,16 @@ import {
   changedElsewhereText,
   count,
   edited,
+  type FormState,
   LABELS,
   MAX_BUDGET,
   readBudget,
   readModelId,
   readScore,
+  reconcile,
+  refusedText,
   reloadedText,
+  storedNowText,
   withModel,
   withoutModel,
 } from "./ConceptThresholdsPanel";
@@ -132,12 +136,72 @@ describe("what the panel says", () => {
     expect(reloadedText(false)).toBe("Reloaded.");
   });
 
+  it("says a refused delete was not deleted, never not saved", () => {
+    expect(changedElsewhereText(false, "delete")).toBe(
+      "Not deleted: these thresholds changed elsewhere. Reload, then delete again.",
+    );
+    expect(refusedText("delete")).toBe(
+      "Not deleted: Hylla refused this change.",
+    );
+    expect(refusedText("save")).toBe("Not saved: Hylla refused this change.");
+    expect(storedNowText("0.55")).toBe("Stored value is now 0.55.");
+  });
+
   it("tells a form someone typed in from one only opened", () => {
     const opened = { model: "m", embed: "0.5", judge: "0.5", budget: "" };
     expect(edited({ ...opened }, opened)).toBe(false);
     for (const k of ["model", "embed", "judge", "budget"] as const) {
       expect(edited({ ...opened, [k]: `${opened[k]}1` }, opened), k).toBe(true);
     }
+  });
+});
+
+describe("a reload under an open edit", () => {
+  const opened = { model: "m", embed: "0.4", judge: "0.7", budget: "" };
+  const form = (draft: Partial<typeof opened> = {}): FormState => ({
+    draft: { ...opened, ...draft },
+    opened,
+    notes: {},
+  });
+
+  it("gives every untyped field the stored value, so a save writes nothing stale", () => {
+    expect(reconcile(form(), { embed: 0.4, judge: 0.55 })).toEqual({
+      draft: { ...opened, judge: "0.55" },
+      opened: { ...opened, judge: "0.55" },
+      notes: {},
+    });
+  });
+
+  it("keeps a typed field as typed, and the other field follows the store", () => {
+    expect(
+      reconcile(form({ embed: "0.3" }), { embed: 0.4, judge: 0.55 }),
+    ).toEqual({
+      draft: { ...opened, embed: "0.3", judge: "0.55" },
+      opened: { ...opened, judge: "0.55" },
+      notes: {},
+    });
+  });
+
+  it("says beside a typed field what its stored value is now", () => {
+    const next = reconcile(form({ embed: "0.3" }), { embed: 0.55, judge: 0.7 });
+    expect(next.draft.embed).toBe("0.3");
+    expect(next.notes).toEqual({ embed: "Stored value is now 0.55." });
+    // A second reload with nothing new keeps the note; typing the stored
+    // value clears what there is to say.
+    expect(reconcile(next, { embed: 0.55, judge: 0.7 }).notes).toEqual(
+      next.notes,
+    );
+    expect(
+      reconcile(
+        { ...next, draft: { ...next.draft, embed: "0.55" } },
+        { embed: 0.55, judge: 0.7 },
+      ).notes,
+    ).toEqual({});
+  });
+
+  it("leaves the form alone when the model it edits is gone", () => {
+    const typed = form({ judge: "0.9" });
+    expect(reconcile(typed, undefined)).toBe(typed);
   });
 });
 

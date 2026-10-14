@@ -644,6 +644,24 @@ async fn the_concept_link_thresholds_are_read_set_and_reset() {
     let stderr = refused(data, KEY, &declared.to_string());
     assert!(stderr.contains("--expected"), "{stderr}");
     assert!(!settings_db(data).exists(), "a refusal created settings.db");
+    // With no row stored, an --expected naming one was never a read of this
+    // row: the refusal says it does not match, not that it changed.
+    let named = json!({"thresholds": {"m": {"embed": 0.5, "judge": 0.5}}, "budget": 5}).to_string();
+    for (args, done) in [
+        (vec!["set", KEY, named.as_str()], "written"),
+        (vec!["reset", KEY], "removed"),
+    ] {
+        let stderr = refusal(thresholds_cli(data, &args, &named));
+        assert_eq!(
+            stderr.trim_end(),
+            format!(
+                "error: Nothing was {done}: the --expected value does not match what is \
+                 stored, and no `concepts.analogy_policy` row is stored; pass --expected null."
+            ),
+            "{args:?}"
+        );
+        assert_eq!(stored(data, KEY).await, None, "{args:?}");
+    }
     ok(thresholds_cli(
         data,
         &["set", KEY, &declared.to_string()],
@@ -666,8 +684,34 @@ async fn the_concept_link_thresholds_are_read_set_and_reset() {
         );
         assert_eq!(stored(data, KEY).await, Some(declared.clone()), "{args:?}");
     }
-    let stderr = refusal(thresholds_cli(data, &["set", KEY, &older_text], "{"));
-    assert!(stderr.contains("--expected is not JSON"), "{stderr}");
+    // An --expected that is not JSON, and a reset given a field: each one
+    // plain sentence, nothing written.
+    let not_json = serde_json::from_str::<Value>("{").expect_err("not JSON");
+    for (args, done) in [
+        (vec!["set", KEY, older_text.as_str()], "written"),
+        (vec!["reset", KEY], "removed"),
+    ] {
+        let stderr = refusal(thresholds_cli(data, &args, "{"));
+        assert_eq!(
+            stderr.trim_end(),
+            format!(
+                "error: Nothing was {done}: --expected is not JSON ({not_json}); pass the \
+                 row exactly as `hylla settings get concepts.analogy_policy` prints it."
+            ),
+            "{args:?}"
+        );
+    }
+    let stderr = refusal(thresholds_cli(
+        data,
+        &["reset", KEY, "budget"],
+        &declared.to_string(),
+    ));
+    assert_eq!(
+        stderr.trim_end(),
+        "error: Nothing was removed: `concepts.analogy_policy` is reset whole, so reset \
+         takes no field, not `budget`."
+    );
+    assert_eq!(stored(data, KEY).await, Some(declared.clone()));
     let stderr = refusal(thresholds_cli(
         data,
         &["set", "board.sessions", "{}"],

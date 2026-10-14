@@ -815,7 +815,10 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             }
             if let Some(expected) = expected {
                 if let Some(field) = field {
-                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                    bail!(
+                        "Nothing was removed: `{key}` is reset whole, so reset takes no \
+                         field, not `{field}`."
+                    );
                 }
                 // Hylla ships no thresholds, so a reset removes the row and
                 // every reader that needs one refuses until it is set again.
@@ -1087,10 +1090,12 @@ fn analogy_expected(
     done: &str,
 ) -> anyhow::Result<Option<Json>> {
     match (key == CONCEPT_ANALOGY_POLICY_KEY, expected) {
-        (true, Some(text)) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|e| invalid(key, format!("--expected is not JSON: {e}")))
-            .with_context(|| format!("refused `{key}`; nothing was {done}")),
+        (true, Some(text)) => serde_json::from_str(&text).map(Some).map_err(|e| {
+            anyhow::anyhow!(
+                "Nothing was {done}: --expected is not JSON ({e}); pass the row exactly as \
+                 `hylla settings get {key}` prints it."
+            )
+        }),
         (true, None) => bail!(
             "Nothing was {done}: `{key}` needs --expected, the row exactly as \
              `hylla settings get {key}` prints it (null when none is set)."
@@ -1104,12 +1109,17 @@ fn analogy_expected(
 
 /// A refused `concepts.analogy_policy` write, in words that say what to do.
 fn analogy_refusal(e: hylla_settings::SettingsError, key: &str, done: &str) -> anyhow::Error {
-    if matches!(
-        e,
-        hylla_settings::SettingsError::ConceptAnalogyPolicyChanged
-    ) {
-        // The refusal carries nothing beyond the fact itself, so the sentence
-        // replaces it rather than trailing its own wording after this one.
+    // The refusal carries nothing beyond the fact itself, so the sentence
+    // replaces it rather than trailing its own wording after this one.
+    if let hylla_settings::SettingsError::ConceptAnalogyPolicyChanged { none_stored } = e {
+        // With no row stored, the --expected given was never a read of this
+        // row, so "changed since you read it" would not be true.
+        if none_stored {
+            return anyhow::anyhow!(
+                "Nothing was {done}: the --expected value does not match what is stored, \
+                 and no `{key}` row is stored; pass --expected null."
+            );
+        }
         return anyhow::anyhow!(
             "Nothing was {done} because `{key}` changed since you read it; run \
              `hylla settings get {key}` and pass what it prints as --expected."

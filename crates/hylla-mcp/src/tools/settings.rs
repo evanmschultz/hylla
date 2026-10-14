@@ -628,7 +628,7 @@ impl HyllaServer {
     /// Reads the concept-link thresholds and budget (orch-only, read-only).
     #[tool(
         name = "hylla_settings_concept_analogy_policy_get",
-        description = "Orch-only: reads concepts.analogy_policy, the per-model embed and judge thresholds (each 0 to 1) and the pair budget hylla_link_corpus runs under; absent means every link run refuses. Set it in Settings > Models > Concept link thresholds or with `hylla settings set concepts.analogy_policy`."
+        description = "Orch-only: reads concepts.analogy_policy, the per-model embed and judge thresholds (each 0 to 1) and the pair budget hylla_link_corpus runs under; absent means every link run refuses. Set it in Settings > Models > Concept link thresholds or with `hylla settings set concepts.analogy_policy '<row>' --expected '<row as read>'`, where the row as read is what `hylla settings get concepts.analogy_policy` prints (null when none is set)."
     )]
     async fn hylla_settings_concept_analogy_policy_get_tool(
         &self,
@@ -1403,11 +1403,18 @@ mod tests {
         assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
 
         let tools = HyllaServer::combined_tool_router().list_all();
+        let get = tools
+            .iter()
+            .find(|t| t.name.as_ref() == "hylla_settings_concept_analogy_policy_get")
+            .expect("the get is served");
+        // The command it names must run as written: the CLI refuses a set
+        // without --expected.
+        let doc = get.description.as_deref().unwrap_or_default();
         assert!(
-            tools
-                .iter()
-                .any(|t| t.name.as_ref() == "hylla_settings_concept_analogy_policy_get"),
-            "the get is served"
+            doc.contains(
+                "`hylla settings set concepts.analogy_policy '<row>' --expected '<row as read>'`"
+            ),
+            "{doc}"
         );
         assert!(
             !tools.iter().any(|t| t

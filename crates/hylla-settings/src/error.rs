@@ -359,7 +359,11 @@ pub enum SettingsError {
         "concept link thresholds changed since they were read; nothing was written. \
          Read them again, then save"
     )]
-    ConceptAnalogyPolicyChanged,
+    ConceptAnalogyPolicyChanged {
+        /// No row is stored now, so a read naming one never matches: one that
+        /// read none says `null`.
+        none_stored: bool,
+    },
 
     /// A row a read needs is absent, so the read refuses rather than guess
     /// what the user meant.
@@ -850,7 +854,7 @@ impl SettingsError {
             | Self::ForeignKeysUnavailable { .. }
             | Self::ProfileInUse { .. }
             // A CONFLICT with another writer, not a value the caller got wrong.
-            | Self::ConceptAnalogyPolicyChanged
+            | Self::ConceptAnalogyPolicyChanged { .. }
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }

@@ -1747,7 +1747,7 @@ impl IntoResponse for SettingsHttpError {
         // 503, the one class that tells the client to retry.
         let changed_elsewhere = matches!(
             self,
-            SettingsHttpError::Settings(SettingsError::ConceptAnalogyPolicyChanged)
+            SettingsHttpError::Settings(SettingsError::ConceptAnalogyPolicyChanged { .. })
         );
         let (status, msg) = match self {
             SettingsHttpError::Bad(m) => (StatusCode::BAD_REQUEST, m),
@@ -1877,7 +1877,7 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::BoardDeclarationInUse { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
-                    | SettingsError::ConceptAnalogyPolicyChanged => StatusCode::CONFLICT,
+                    | SettingsError::ConceptAnalogyPolicyChanged { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     // A stored row no request wrote: the operator declares it
