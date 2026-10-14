@@ -5,9 +5,14 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
+import { IOS_BODY_DEFAULT_PX } from "../../src/mobile/systemTextScale";
 import {
+  FONT_SIZE_DEFAULT,
   FONT_SIZE_MAX,
+  PHONE_TEXT_SCALE,
+  roleDeclarations,
   rootFontSize,
+  typeScale,
 } from "../../src/modules/settings/fontSettings";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
@@ -77,12 +82,12 @@ async function mount(
   page: Page,
   zoom: number,
   sideways = false,
+  mac = true,
 ): Promise<void> {
   await phonePage(page, zoom, sideways);
   await page.addScriptTag({
     type: "module",
-    content:
-      'import { mountTerminalKeys } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeys();',
+    content: `import { mountTerminalKeys } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeys(${mac});`,
   });
   await expect(page.getByRole("button", { name: "Keys" })).toBeVisible({
     timeout: 30_000,
@@ -108,10 +113,10 @@ const COMMON = [
   "Up",
   "Right",
   "Forward Delete",
-  "C",
+  "Control C",
 ];
 const key = (name: string) => `terminal-key-${name}`;
-const GROUPS = ["Key", "Move", "Function", "More"] as const;
+const GROUPS = ["Key", "Characters", "Move", "Function", "More"] as const;
 const groupToggle = (title: string) => `terminal-keys-group-${title}`;
 
 /**
@@ -266,7 +271,13 @@ for (const zoom of [1, 1.5, 1.55]) {
         page,
         toggles,
         async () => {
-          for (const title of ["Move", "Function", "More", "Key"]) {
+          for (const title of [
+            "Characters",
+            "Move",
+            "Function",
+            "More",
+            "Key",
+          ]) {
             await showGroup(page, title);
             const open = await Promise.all(
               GROUPS.map((t) =>
@@ -284,7 +295,9 @@ for (const zoom of [1, 1.5, 1.55]) {
       // key and being told a combination cannot be sent move none of them.
       // Keys in the first rows, which show at every zoom: a click on one a
       // scroll away scrolls the keys, which is the click and not the sheet.
-      const watched = ["Control", "Command", "Escape", "Tab", "C"].map(key);
+      const watched = ["Control", "Command", "Escape", "Tab", "Control C"].map(
+        key,
+      );
       const PRESS = PRESS_PX;
       await expectSteady(
         page,
@@ -302,6 +315,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       const send = sheet.getByRole("button", { name: "Send", exact: true });
       await expect(send).toBeDisabled();
       await sheet.getByRole("button", { name: "Control", exact: true }).click();
+      await showGroup(page, "Characters");
       const c = sheet.getByRole("button", { name: "C", exact: true });
       await c.click();
       await expect(sheet.getByTestId("chord-preview")).toHaveText("⌃ + C");
@@ -315,7 +329,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       const [picked, held, other] = [
         await settledFill(page, key("C")),
         await settledFill(page, key("Control")),
-        await settledFill(page, key("Tab")),
+        await settledFill(page, key("D")),
       ];
       expect([picked === held, picked === other]).toEqual([true, false]);
 
@@ -375,8 +389,9 @@ for (const zoom of [1, 1.5, 1.55]) {
       // Each group's last key is a scroll away at most, no further.
       const scroller = page.getByTestId("terminal-keys-scroller");
       for (const [title, last] of [
-        ["Key", "K"],
-        ["Move", "Control End"],
+        ["Key", "Space"],
+        ["Characters", "Backslash"],
+        ["Move", "Insert"],
         ["Function", "F12"],
       ]) {
         await showGroup(page, title);
@@ -405,7 +420,8 @@ for (const zoom of [1, 1.5, 1.55]) {
 
     /**
      * Upright, the keys the phone lacks past the first rows (Home, End, the
-     * page keys, F1 to F12) are a scroll away and each sends its own bytes.
+     * page keys, F1 to F12) are in view at the usual size and a scroll away
+     * at most on a zoomed phone, and each sends its own bytes.
      */
     test("upright, the move and function keys scroll into reach and send", async ({
       page,
@@ -417,11 +433,17 @@ for (const zoom of [1, 1.5, 1.55]) {
       await expect(sheet).toBeVisible();
       for (const [title, last] of [
         ["Move", "Home"],
-        ["Move", "Control End"],
+        ["Move", "Insert"],
         ["Function", "F12"],
       ]) {
         await showGroup(page, title);
-        await page.getByTestId(key(last)).scrollIntoViewIfNeeded();
+        if (zoom === 1) {
+          expect((await keysOverflow(page)).hidden, title).toBeLessThanOrEqual(
+            1,
+          );
+        } else {
+          await page.getByTestId(key(last)).scrollIntoViewIfNeeded();
+        }
         await expectInsideScroller(page, key(last), "terminal-keys-scroller");
       }
       await page.getByTestId(key("F12")).click();
@@ -476,9 +498,11 @@ for (const zoom of [1, 1.5, 1.55]) {
         expect(found.count).toBeGreaterThan(35);
         expect(found.cut, "keys whose mark is cut").toEqual([]);
         expect(found.meet, "keys that meet").toEqual([]);
-        // Marks, not words: only the letter keys and F-keys are letters.
+        // Marks, not words: only the letter keys, F-keys and Ins are letters.
         expect(
-          found.labels.filter((l) => /[a-z]{2,}/i.test(l) && !/^F\d+$/.test(l)),
+          found.labels.filter(
+            (l) => /[a-z]{2,}/i.test(l) && !/^(?:F\d+|Ins)$/.test(l),
+          ),
         ).toEqual([]);
         await picture(
           page,
@@ -562,6 +586,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       await expect(
         sheet.getByRole("button", { name: "Control", exact: true }),
       ).toHaveAttribute("aria-pressed", "true");
+      await showGroup(page, "Characters");
       await page.getByTestId(key("C")).click();
       await sheet.getByRole("button", { name: "Send", exact: true }).click();
       expect(await sent(page)).toEqual([{ kind: "bytes", data: "\u0003" }]);
@@ -650,6 +675,787 @@ for (const zoom of [1, 1.5, 1.55]) {
   });
 }
 
+/**
+ * Two upright phones at the usual text size, in points, with the status and
+ * home bars they keep clear of: a 6.1-inch iPhone, and the smallest one still
+ * in use (an iPhone SE), which has no home bar.
+ */
+const PHONE_61 = { width: 390, height: 844, top: 47, bottom: 34 };
+const PHONE_SE = { width: 375, height: 667, top: 20, bottom: 0 };
+/** The developer's own phone, an iPhone 17 Pro. */
+const PHONE_17_PRO = { width: 402, height: 874, top: 62, bottom: 34 };
+
+/** Each group's keys that sat past its first row, by name. */
+const FAR_KEYS: Record<(typeof GROUPS)[number], string[]> = {
+  Key: ["Forward Delete", "Enter", "Backspace", "Space"],
+  Characters: ["K", "Backslash"],
+  Move: ["Control End", "Insert"],
+  Function: ["F12"],
+  More: ["Redraw"],
+};
+
+/**
+ * How many lines the group buttons take, by their tops, and the px their row
+ * has to spare were they on one line (negative: what one line lacks).
+ */
+async function groupLines(
+  page: Page,
+): Promise<{ lines: number; spare: number }> {
+  const boxes = await Promise.all(
+    GROUPS.map((t) => page.getByTestId(groupToggle(t)).boundingBox()),
+  );
+  // Control: every group button was laid out.
+  expect(boxes.every((b) => b !== null)).toBe(true);
+  const row = await page.locator("[data-keys-groups]").evaluate((el) => ({
+    width: el.clientWidth,
+    gap: Number.parseFloat(getComputedStyle(el).columnGap) || 0,
+  }));
+  const used =
+    boxes.reduce((sum, b) => sum + (b?.width ?? 0), 0) +
+    row.gap * (boxes.length - 1);
+  return {
+    lines: new Set(boxes.map((b) => Math.round(b?.y ?? -1))).size,
+    spare: Math.round(row.width - used),
+  };
+}
+
+async function openOn(
+  page: Page,
+  phone: typeof PHONE_61,
+  scheme: "light" | "dark",
+  iosBodyPt: number = IOS_BODY_DEFAULT_PX,
+): Promise<Locator> {
+  await page.emulateMedia({ colorScheme: scheme });
+  await page.setViewportSize({ width: phone.width, height: phone.height });
+  await page.goto("/kanban.html", { waitUntil: "load" });
+  return openOnLoaded(page, phone, iosBodyPt);
+}
+
+/**
+ * `openOn` on the page already loaded, as it stands: the phone's frame and
+ * text sizes written, the sheet mounted and opened. A reload keeps the
+ * viewport and colour scheme and drops the rest, so this is what follows one.
+ */
+async function openOnLoaded(
+  page: Page,
+  phone: typeof PHONE_61,
+  iosBodyPt: number = IOS_BODY_DEFAULT_PX,
+): Promise<Locator> {
+  await page.evaluate(
+    ([top, bottom]) => {
+      const root = document.documentElement.style;
+      root.setProperty("--app-zoom", "1");
+      root.setProperty("--safe-top", `${top}px`);
+      root.setProperty("--safe-bottom", `${bottom}px`);
+      root.setProperty("--safe-left", "0px");
+      root.setProperty("--safe-right", "0px");
+    },
+    [phone.top, phone.bottom] as const,
+  );
+  await page.addScriptTag({
+    type: "module",
+    content:
+      'import { mountTerminalKeys } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeys();',
+  });
+  await expect(page.getByRole("button", { name: "Keys" })).toBeVisible({
+    timeout: 30_000,
+  });
+  // The phone draws text 7/6 the desktop's at the same General size, the
+  // room around it unchanged (`PHONE_TEXT_SCALE`), and follows iOS Text Size
+  // with both: its root size and text roles, as `useApplyFonts` writes them.
+  const system = iosBodyPt / IOS_BODY_DEFAULT_PX;
+  const scale = typeScale(FONT_SIZE_DEFAULT, system * PHONE_TEXT_SCALE);
+  await page.evaluate(
+    ([root, decls]) => {
+      document.documentElement.style.fontSize = root as string;
+      for (const [name, value] of decls as [string, string][]) {
+        document.documentElement.style.setProperty(name, value);
+      }
+    },
+    [
+      rootFontSize({ fontSize: FONT_SIZE_DEFAULT }, system),
+      roleDeclarations(scale),
+    ] as const,
+  );
+  // Control: the phone's body size is what the page now draws with.
+  expect(
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--fs-body")
+        .trim(),
+    ),
+  ).toBe(`${scale.body}px`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.getByRole("button", { name: "Keys" }).click();
+  const sheet = page.getByRole("dialog", { name: "Keys" });
+  await expect(sheet).toBeVisible();
+  await transitionsDone(page);
+  return sheet;
+}
+
+/** A key by its name, as a screen reader names it. */
+const named = (sheet: Locator, name: string) =>
+  sheet.getByRole("button", { name, exact: true });
+
+/** How far the open group's keys run past the room they are shown in. */
+function keysOverflow(page: Page) {
+  return page.getByTestId("terminal-keys-scroller").evaluate((el) => ({
+    hidden: el.scrollHeight - el.clientHeight,
+    scrollTop: el.scrollTop,
+  }));
+}
+
+/** Whether `name` lies whole inside the keys' room, as it is scrolled now. */
+async function wholeInRoom(sheet: Locator, name: string): Promise<boolean> {
+  const room = await sheet.getByTestId("terminal-keys-scroller").boundingBox();
+  const k = await named(sheet, name).boundingBox();
+  if (room === null || k === null) return false;
+  return (
+    k.y >= room.y - 0.5 &&
+    k.y + k.height <= room.y + room.height + 0.5 &&
+    k.x >= room.x - 0.5 &&
+    k.x + k.width <= room.x + room.width + 0.5
+  );
+}
+
+/** The scroll cue at the keys' lower or upper edge, as a person would see it. */
+async function cueShows(
+  sheet: Locator,
+  edge: "below" | "above" = "below",
+): Promise<boolean> {
+  // One read of the sheet: a locator on the cue itself waits for it, and the
+  // cue goes as the keys reach their end.
+  return sheet.evaluate((root, sel) => {
+    const el = root.querySelector(sel);
+    if (el === null) return false;
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return (
+      cs.visibility !== "hidden" &&
+      cs.display !== "none" &&
+      Number.parseFloat(cs.opacity) > 0.5 &&
+      r.height >= 8
+    );
+  }, `[data-keys-more-${edge}]`);
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test.describe(`the keys sheet on an upright phone, ${scheme}`, () => {
+    test.describe.configure({ timeout: 90_000 });
+
+    /**
+     * The developer's phone showed one row of the open group: F8 to F12 and
+     * most of the letters sat in a row scrolled out of sight with nothing to
+     * say so, and read as keys that were missing. Close wrapped under the
+     * Hold line and the group buttons onto two lines, taking that room.
+     */
+    for (const phone of [PHONE_61, PHONE_17_PRO]) {
+      test(`on a ${phone.width} x ${phone.height} phone, every key of every group shows with no scrolling, on one Hold line and one group line`, async ({
+        page,
+      }, info) => {
+        oneProjectPerEngine(info);
+        const sheet = await openOn(page, phone, scheme);
+
+        // Close is on the Hold line: its middle level with a held key's.
+        const close = await sheet
+          .getByRole("button", { name: "Close" })
+          .boundingBox();
+        const held = await named(sheet, "Control").boundingBox();
+        if (close === null || held === null) throw new Error("not laid out");
+        expect(
+          Math.abs(close.y + close.height / 2 - (held.y + held.height / 2)),
+          "Close's middle against Control's",
+        ).toBeLessThanOrEqual(1);
+
+        for (const title of GROUPS) {
+          await showGroup(page, title);
+          // The group buttons on one line, whichever is open.
+          const row = await groupLines(page);
+          expect(
+            row.lines,
+            `group buttons' lines with ${title} open (${row.spare} px spare)`,
+          ).toBe(1);
+
+          const { hidden, scrollTop } = await keysOverflow(page);
+          expect(scrollTop, `${title}: scrolled`).toBe(0);
+          expect(
+            hidden,
+            `${title}: px of keys out of sight`,
+          ).toBeLessThanOrEqual(1);
+          for (const name of FAR_KEYS[title]) {
+            expect(
+              await wholeInRoom(sheet, name),
+              `${title}: ${name} in view`,
+            ).toBe(true);
+          }
+          // Nothing to scroll, so nothing says there is.
+          expect(await cueShows(sheet), `${title}: scroll cue`).toBe(false);
+          await picture(
+            page,
+            info,
+            `terminal-keys-${phone.width}-${scheme}-${title}`,
+          );
+        }
+      });
+    }
+
+    /**
+     * The smallest phone has room for fewer rows, as has a larger iOS Text
+     * Size. Where a group still runs past its room, the room says so at its
+     * edge, so a row out of sight never reads as keys that are not there;
+     * scrolled to its end, it says so of the rows above instead.
+     */
+    for (const [label, phone, bodyPt] of [
+      ["a 375 x 667 phone", PHONE_SE, IOS_BODY_DEFAULT_PX],
+      ["a 390 x 844 phone at iOS Text Size XL", PHONE_61, 19],
+      ["a 402 x 874 phone at iOS Text Size XL", PHONE_17_PRO, 19],
+    ] as const) {
+      test(`on ${label}, a group that runs past its room shows that it scrolls`, async ({
+        page,
+      }, info) => {
+        oneProjectPerEngine(info);
+        const sheet = await openOn(page, phone, scheme, bodyPt);
+        const shot = `terminal-keys-${phone.width}-${bodyPt}pt-${scheme}`;
+        const overflowed: string[] = [];
+        const scroller = page.getByTestId("terminal-keys-scroller");
+        for (const title of GROUPS) {
+          await showGroup(page, title);
+          await scroller.evaluate((el) => {
+            el.scrollTop = 0;
+          });
+          const { hidden } = await keysOverflow(page);
+          await picture(page, info, `${shot}-${title}`);
+          // A group button on a second line takes a row from the keys.
+          const row = await groupLines(page);
+          expect(
+            row.lines,
+            `group buttons' lines with ${title} open (${row.spare} px spare)`,
+          ).toBe(1);
+          info.annotations.push({
+            type: `group row px spare, ${title} open`,
+            description: String(row.spare),
+          });
+          if (hidden <= 1) {
+            expect(
+              await cueShows(sheet),
+              `${title}: cue with nothing hidden`,
+            ).toBe(false);
+            expect(await cueShows(sheet, "above"), `${title}: upper cue`).toBe(
+              false,
+            );
+            continue;
+          }
+          overflowed.push(title);
+          await expect
+            .poll(() => cueShows(sheet), `${title}: scroll cue`)
+            .toBe(true);
+          expect(
+            await cueShows(sheet, "above"),
+            `${title}: upper cue at the top`,
+          ).toBe(false);
+          await scroller.evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+          });
+          await expect
+            .poll(() => cueShows(sheet), `${title}: cue at the end`)
+            .toBe(false);
+          // Scrolled to the end, the rows above are the ones out of sight.
+          await expect
+            .poll(
+              () => cueShows(sheet, "above"),
+              `${title}: upper cue at the end`,
+            )
+            .toBe(true);
+          await picture(page, info, `${shot}-${title}-end`);
+          for (const name of FAR_KEYS[title]) {
+            // Whole: Playwright's own scroll stops at a key partly in view.
+            await named(sheet, name).evaluate((el) =>
+              el.scrollIntoView({ block: "nearest" }),
+            );
+            expect(
+              await wholeInRoom(sheet, name),
+              `${title}: ${name} reached`,
+            ).toBe(true);
+          }
+        }
+        info.annotations.push({
+          type: `overflowed on ${label}`,
+          description: overflowed.join(", ") || "none",
+        });
+      });
+    }
+  });
+}
+
+/**
+ * The chords Enter and Backspace are on the sheet for, held and sent from it
+ * on the developer's phone, as the Mac's own terminal sends them at a prompt:
+ * Command Delete clears the line (End, then Ctrl+U), Option Delete the word
+ * behind, Shift or Option Return is a new line. Control C is one tap.
+ */
+test("held chords with Enter, Backspace and a symbol send the Mac's bytes; Control C is one tap", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(90_000);
+  const sheet = await openOn(page, PHONE_17_PRO, "light");
+  const chords: [string, string, string, string][] = [
+    ["Command", "Key", "Backspace", "\x1bOF\x15"],
+    ["Option", "Key", "Backspace", "\x17"],
+    ["Shift", "Key", "Enter", "\x1b\r"],
+    ["Option", "Key", "Enter", "\x1b\r"],
+    ["Option", "Characters", "Vertical Bar", "\x1b|"],
+  ];
+  for (const [hold, group, name] of chords) {
+    if (!(await sheet.isVisible())) {
+      await page.getByRole("button", { name: "Keys" }).click();
+      await expect(sheet).toBeVisible();
+    }
+    await named(sheet, hold).click();
+    await showGroup(page, group);
+    await page.getByTestId(key(name)).click();
+    await sheet.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(sheet).toBeHidden();
+  }
+  expect(await sent(page)).toEqual(
+    chords.map(([, , , data]) => ({ kind: "bytes", data })),
+  );
+
+  await page.getByRole("button", { name: "Keys" }).click();
+  await showGroup(page, "Key");
+  await page.getByTestId(key("Control C")).click();
+  // Sent on the tap, with nothing held, and the keys stay for the next one.
+  const all = await sent(page);
+  expect(all[all.length - 1]).toEqual({ kind: "bytes", data: "\x03" });
+  await expect(sheet).toBeVisible();
+});
+
+/** The sheet's state as a person reads it: what is open, held and said. */
+async function sheetState(page: Page, sheet: Locator) {
+  const expanded: string[] = [];
+  for (const title of GROUPS) {
+    if (
+      (await page
+        .getByTestId(groupToggle(title))
+        .getAttribute("aria-expanded")) === "true"
+    )
+      expanded.push(title);
+  }
+  const held: string[] = [];
+  for (const mod of ["Control", "Option", "Shift", "Command"]) {
+    if ((await named(sheet, mod).getAttribute("aria-pressed")) === "true")
+      held.push(mod);
+  }
+  return {
+    expanded,
+    held,
+    regions: await sheet
+      .locator("section[aria-labelledby]")
+      .evaluateAll((els) =>
+        els.map(
+          (el) =>
+            document.getElementById(el.getAttribute("aria-labelledby") ?? "")
+              ?.textContent,
+        ),
+      ),
+    preview: await page.getByTestId("chord-preview").innerText(),
+    folded: await sheet.getAttribute("data-folded"),
+  };
+}
+
+/** The sheet as it first opens: the Key group, nothing held, unfolded. */
+const OPENED = {
+  expanded: ["Key"],
+  held: [],
+  regions: ["Hold", "Key"],
+  preview: "Tap a key to send it.",
+  folded: null,
+};
+
+/**
+ * ENTROPY (DL-576): the sheet used the way a hurried thumb uses it. Groups
+ * switched faster than they draw, every modifier left held while the groups
+ * go by, ^C and ⌫ hammered, the phone turned with the sheet open; then the
+ * page reloaded, and the sheet opens as it first did.
+ */
+test("survives careless use at 402 pt, and opens as new after a reload", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(120_000);
+  const errors = collectBrowserErrors(page);
+  const sheet = await openOn(page, PHONE_17_PRO, "light");
+  expect(await sheetState(page, sheet)).toEqual(OPENED);
+
+  // Every group's name leads with the word it shows (WCAG 2.5.3), alike.
+  const names: string[] = [];
+  for (const title of GROUPS) {
+    const tree = await page.getByTestId(groupToggle(title)).ariaSnapshot();
+    names.push(/^- button "((?:[^"\\]|\\.)*)"/.exec(tree)?.[1] ?? tree);
+  }
+  expect(names).toEqual([
+    "Key, hide Key keys",
+    "Chars, show Characters keys",
+    "Move, show Move keys",
+    "Fn, show Function keys",
+    "More, show More keys",
+  ]);
+
+  // Group switching spam: no wait for any group to draw before the next.
+  const order = [1, 3, 0, 4, 2, 2, 1, 0, 3, 4, 4, 1, 2, 0, 3, 1, 1, 4, 0, 2];
+  for (const i of order) {
+    await page
+      .getByTestId(groupToggle(GROUPS[i]))
+      .dispatchEvent("click", undefined, { timeout: 5_000 });
+  }
+  // A pressed twice closes; the last toggle pressed decides what is open.
+  const after = await sheetState(page, sheet);
+  expect(after.expanded.length).toBeLessThanOrEqual(1);
+  expect(after.regions).toEqual(["Hold", ...after.expanded]);
+  await showGroup(page, "Key");
+  expect((await groupLines(page)).lines).toBe(1);
+
+  // Every modifier held, and left held while every group goes by.
+  for (const mod of ["Control", "Option", "Shift", "Command"]) {
+    await named(sheet, mod).click();
+  }
+  for (const title of [...GROUPS, ...GROUPS]) {
+    await page.getByTestId(groupToggle(title)).click();
+  }
+  await showGroup(page, "Characters");
+  const held = await sheetState(page, sheet);
+  expect(held.held).toEqual(["Control", "Option", "Shift", "Command"]);
+  expect(held.preview).toBe("⌃ + ⌥ + ⇧ + ⌘ + … Pick a key.");
+  await page.getByTestId(key("C")).click();
+  // A Command chord is the Mac's own: said, never sent.
+  await expect(
+    sheet.getByRole("button", { name: "Send", exact: true }),
+  ).toBeDisabled();
+  await expect(sheet.getByRole("alert")).toHaveText(/Mac keeps/);
+  await sheet.getByRole("button", { name: "Clear", exact: true }).click();
+  expect((await sheetState(page, sheet)).held).toEqual([]);
+  expect(await sent(page)).toEqual([]);
+
+  // ^C and ⌫ hammered: each tap sends once, none lost, none doubled.
+  await showGroup(page, "Key");
+  const ctrlC = page.getByTestId(key("Control C"));
+  const back = page.getByTestId(key("Backspace"));
+  for (let i = 0; i < 25; i++) {
+    await ctrlC.click({ delay: 0 });
+    await back.click({ delay: 0 });
+  }
+  const hammered = await sent(page);
+  expect(
+    hammered.filter((s) => s.kind === "bytes" && s.data === "\x03"),
+  ).toHaveLength(25);
+  expect(
+    hammered.filter((s) => s.kind === "bytes" && s.data === "\x7f"),
+  ).toHaveLength(25);
+  expect(hammered).toHaveLength(50);
+
+  // One thumb holds ⌫ repeating while the other takes Control: from then on
+  // every key is a pick, so the held ⌫ sends no more. Two fingers, so no
+  // pointer leaves ⌫ as a mouse moving to Control would.
+  const thumb = (id: number) => ({
+    pointerType: "touch",
+    pointerId: id,
+    isPrimary: id === 21,
+    clientX: 1,
+    clientY: 1,
+  });
+  await back.dispatchEvent("pointerdown", thumb(21));
+  const control = named(sheet, "Control");
+  await control.dispatchEvent("pointerdown", thumb(22));
+  await control.dispatchEvent("pointerup", thumb(22));
+  await control.dispatchEvent("click");
+  await expect(control).toHaveAttribute("aria-pressed", "true");
+  const whenHeld = (await sent(page)).length;
+  await page.waitForTimeout(1_200);
+  expect((await sent(page)).length, "sent by ⌫ after Control was held").toBe(
+    whenHeld,
+  );
+  await back.dispatchEvent("pointerup", thumb(21));
+  await sheet.getByRole("button", { name: "Clear", exact: true }).click();
+
+  // Turned sideways with the sheet open, a modifier held, then back.
+  await named(sheet, "Option").click();
+  await showGroup(page, "Move");
+  await page.setViewportSize({
+    width: PHONE_17_PRO.height,
+    height: PHONE_17_PRO.width,
+  });
+  await transitionsDone(page);
+  await expect(sheet).toBeVisible();
+  await picture(page, info, "terminal-keys-entropy-sideways");
+  let turned = await sheetState(page, sheet);
+  expect(turned.held).toEqual(["Option"]);
+  expect(turned.expanded).toEqual(["Move"]);
+  await page.setViewportSize({
+    width: PHONE_17_PRO.width,
+    height: PHONE_17_PRO.height,
+  });
+  await transitionsDone(page);
+  turned = await sheetState(page, sheet);
+  expect(turned.held).toEqual(["Option"]);
+  expect(turned.expanded).toEqual(["Move"]);
+  expect((await groupLines(page)).lines).toBe(1);
+  const keysNow = await measureKeys(sheet);
+  expect(keysNow.cut, "keys cut after turning back").toEqual([]);
+  expect(keysNow.meet, "keys meeting after turning back").toEqual([]);
+  const overflow = await keysOverflow(page);
+  expect(overflow.scrollTop, "scrolled after turning back").toBe(0);
+  expect(overflow.hidden, "px of keys out of sight").toBeLessThanOrEqual(1);
+  await picture(page, info, "terminal-keys-entropy-upright-again");
+
+  // The fold hammered to an odd count, turned while folded, then unfolded:
+  // what was held and open is as it was.
+  const fold = page.getByTestId("terminal-keys-fold");
+  for (let i = 0; i < 9; i++) await fold.dispatchEvent("click");
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await page.setViewportSize({
+    width: PHONE_17_PRO.height,
+    height: PHONE_17_PRO.width,
+  });
+  await page.setViewportSize({
+    width: PHONE_17_PRO.width,
+    height: PHONE_17_PRO.height,
+  });
+  await expect(sheet.locator("[data-key-marks]")).toHaveText("⌥");
+  await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  const unfolded = await sheetState(page, sheet);
+  expect(unfolded.held).toEqual(["Option"]);
+  expect(unfolded.expanded).toEqual(["Move"]);
+
+  // Reloaded mid-chord, the page itself and no new navigation: the sheet
+  // opens as it first did.
+  const url = page.url();
+  await page.evaluate(() => {
+    (window as { __beforeReload?: boolean }).__beforeReload = true;
+  });
+  await page.reload({ waitUntil: "load" });
+  // Control: the same document, reloaded, with nothing of the last one left.
+  expect(page.url()).toBe(url);
+  expect(
+    await page.evaluate(() => ({
+      kind: (
+        performance.getEntriesByType("navigation")[0] as
+          | PerformanceNavigationTiming
+          | undefined
+      )?.type,
+      carried: (window as { __beforeReload?: boolean }).__beforeReload ?? false,
+    })),
+  ).toEqual({ kind: "reload", carried: false });
+  const again = await openOnLoaded(page, PHONE_17_PRO);
+  expect(await sheetState(page, again)).toEqual(OPENED);
+  expect(await sent(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+/**
+ * Found by abuse in WebKit at 402 pt: ⌫ held repeating while Escape or Close
+ * put the sheet away, and deletes went on reaching the terminal through the
+ * sheet's exit animation, from a key no finger could press any more. Counted
+ * from the moment the close is pressed, so no send that raced it is counted.
+ */
+for (const how of ["Escape", "Close"] as const) {
+  test(`a held ⌫ sends nothing once the sheet starts closing, by ${how}`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    test.setTimeout(60_000);
+    const errors = collectBrowserErrors(page);
+    const sheet = await openOn(page, PHONE_17_PRO, "light");
+    // The exit animation drawn long, so a repeat would have ticks to fire
+    // in: the phone's own runs longer under a slowed or zoomed display.
+    await page.addStyleTag({
+      content:
+        "[data-terminal-keys-sheet][data-state=closed]{animation-duration:1s!important}",
+    });
+    // The count of sends when the close is pressed, taken before any handler
+    // of the page's own runs.
+    await page.evaluate((closeBy) => {
+      const take = () => {
+        (window as { __atClose?: number }).__atClose =
+          window.__terminalKeys.length;
+      };
+      if (closeBy === "Escape") {
+        window.addEventListener(
+          "keydown",
+          (e) => e.key === "Escape" && take(),
+          { capture: true },
+        );
+      } else {
+        document
+          .querySelector("[data-keys-close]")
+          ?.addEventListener("click", take, { capture: true });
+      }
+    }, how);
+    const thumb = (id: number) => ({
+      pointerType: "touch",
+      pointerId: id,
+      isPrimary: id === 21,
+      clientX: 1,
+      clientY: 1,
+    });
+    const back = page.getByTestId(key("Backspace"));
+    await back.dispatchEvent("pointerdown", thumb(21));
+    // Precondition: it repeats.
+    await expect.poll(async () => (await sent(page)).length).toBeGreaterThan(3);
+    if (how === "Escape") await page.keyboard.press("Escape");
+    else {
+      const close = sheet.locator("[data-keys-close]");
+      await close.dispatchEvent("pointerdown", thumb(22));
+      await close.dispatchEvent("pointerup", thumb(22));
+      await close.dispatchEvent("click");
+    }
+    // Precondition: the sheet is closing, drawn, with ⌫ still on it.
+    await expect(
+      page.locator("[data-terminal-keys-sheet][data-state=closed]"),
+    ).toHaveCount(1);
+    await expect(back).toBeAttached();
+    await expect(sheet).toBeHidden({ timeout: 5_000 });
+    await page.waitForTimeout(500);
+    const atClose = await page.evaluate(
+      () => (window as { __atClose?: number }).__atClose,
+    );
+    expect(atClose, "the close was pressed").toBeGreaterThan(3);
+    expect(
+      (await sent(page)).length - (atClose ?? 0),
+      `sent by ⌫ after ${how}`,
+    ).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+/**
+ * Found reading the code: through the exit animation only the keys were
+ * guarded. A Hold key tapped then stayed held into the next open, where every
+ * key was a pick; Paste and Close still took their taps. Pressed where a
+ * finger lands, so what the press reaches is the browser's own hit test.
+ */
+test("nothing on a closing sheet takes a tap, and the next open holds no key", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(60_000);
+  const errors = collectBrowserErrors(page);
+  const sheet = await openOn(page, PHONE_17_PRO, "light");
+  await page.addStyleTag({
+    content:
+      "[data-terminal-keys-sheet][data-state=closed]{animation-duration:3s!important}",
+  });
+  await showGroup(page, "More");
+  const control = page.getByTestId(key("Control"));
+  const paste = sheet.getByRole("button", { name: "Paste" });
+  const close = sheet.locator("[data-keys-close]");
+  const centre = async (what: Locator) => {
+    const box = await what.boundingBox();
+    if (box === null) throw new Error("nothing drawn to press");
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const at = {
+    control: await centre(control),
+    paste: await centre(paste),
+    close: await centre(close),
+  };
+  // Every click that reaches Close, on its way down, before any handler.
+  await close.evaluate((el) => {
+    (window as { __closeClicks?: number }).__closeClicks = 0;
+    el.addEventListener(
+      "click",
+      () => {
+        const w = window as { __closeClicks?: number };
+        w.__closeClicks = (w.__closeClicks ?? 0) + 1;
+      },
+      { capture: true },
+    );
+  });
+
+  await page.keyboard.press("Escape");
+  // Precondition: the sheet is closing, drawn, with the three still on it.
+  await expect(
+    page.locator("[data-terminal-keys-sheet][data-state=closed]"),
+  ).toHaveCount(1);
+  await expect(paste).toBeAttached();
+  for (const p of [at.control, at.paste, at.close]) {
+    await page.mouse.click(p.x, p.y);
+  }
+  expect(
+    await page.evaluate(() => ({
+      held: document
+        .querySelector('[data-testid="terminal-key-Control"]')
+        ?.getAttribute("aria-pressed"),
+      actions: window.__terminalKeyActions,
+      closeClicks: (window as { __closeClicks?: number }).__closeClicks,
+      closing: document
+        .querySelector("[data-terminal-keys-sheet]")
+        ?.getAttribute("data-state"),
+    })),
+  ).toEqual({ held: "false", actions: [], closeClicks: 0, closing: "closed" });
+
+  await expect(sheet).toBeHidden({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Keys" }).click();
+  const again = page.getByRole("dialog", { name: "Keys" });
+  await expect(again).toBeVisible();
+  await expect(page.getByTestId(key("Control"))).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await showGroup(page, "Key");
+  await page.getByTestId(key("Escape")).click();
+  expect(await sent(page), "a key on the next open was a pick").toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+
+/** Letters and digits only, lower case: how speech matches a spoken name. */
+const spoken = (text: string) =>
+  text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/**
+ * WCAG 2.5.3 Label in Name: a voice command names a button by the words it
+ * shows, so every button on the sheet has a name, as the browser computes it,
+ * holding its rendered text. Marks (⌃ ← ⎋) are symbols and match nothing, so
+ * they pass by themselves; the words beside them ("Ctrl", "Chars", "Fn",
+ * "Ins") are what this holds. On a Mac's keys and on another desktop's.
+ */
+for (const mac of [true, false]) {
+  test(`every button's name holds the words it shows, ${mac ? "a Mac" : "another desktop"}`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    test.setTimeout(90_000);
+    await mount(page, 1, false, mac);
+    await page.getByRole("button", { name: "Keys" }).click();
+    const sheet = page.getByRole("dialog", { name: "Keys" });
+    await expect(sheet).toBeVisible();
+    const seen = new Set<string>();
+    for (const title of GROUPS) {
+      await showGroup(page, title);
+      for (const button of await sheet.getByRole("button").all()) {
+        const shown = await button.innerText();
+        // The name as the browser's accessibility tree has it.
+        const tree = await button.ariaSnapshot();
+        const name = /^- button "((?:[^"\\]|\\.)*)"/.exec(tree)?.[1];
+        expect(name, `no name read from ${tree}`).toBeDefined();
+        expect(
+          spoken(name ?? "").includes(spoken(shown)),
+          `"${name}" lacks "${shown}"`,
+        ).toBe(true);
+        seen.add(name ?? "");
+      }
+    }
+    // Control: the shortened words were met, so the check above saw them.
+    expect([...seen]).toEqual(
+      expect.arrayContaining(
+        mac
+          ? ["Chars, hide Characters keys", "Fn, hide Function keys", "Insert"]
+          : ["Ctrl, control", "Ctrl C, control C", "Ctrl, control Home"],
+      ),
+    );
+  });
+}
+
 /** Each element's text, and whether it is drawn in the keys' own font. */
 function inKeysFont(page: Page, selector: string) {
   return page.evaluate((sel) => {
@@ -697,6 +1503,9 @@ test("every key mark is drawn in the keys font, wherever it shows", async ({
     "Tab",
     "Forward Delete",
     "Shift Tab",
+    "Backspace",
+    "Enter",
+    "Control C",
   ];
   const onKeys = await inKeysFont(
     page,
@@ -706,9 +1515,10 @@ test("every key mark is drawn in the keys font, wherever it shows", async ({
   // icon, not a character (`Tab's mark is the size…` below), so Tab's text
   // is empty and Shift Tab's is Shift's mark.
   expect(onKeys.map((k) => k.text).sort()).toEqual(
-    ["⇧", "⌃", "⌥", "⌘", "⎋", "", "⌦", "⇧"].sort(),
+    ["⇧", "⌃", "⌥", "⌘", "⎋", "", "⌦", "⇧", "⌫", "↩︎", "⌃C"].sort(),
   );
   // And it tells the fonts apart: a letter key is in the code font.
+  await showGroup(page, "Characters");
   const letter = await inKeysFont(page, `[data-testid="${key("C")}"]`);
   expect(letter).toEqual([{ text: "C", keysFont: false }]);
 
@@ -822,6 +1632,7 @@ for (const largest of [false, true]) {
       "Down",
       "Tab",
       "Shift Tab",
+      "Space",
     ]);
     const piece = (id: string, i: number) => {
       const p = ink.find((k) => k.id === key(id))?.pieces[i];
@@ -835,7 +1646,8 @@ for (const largest of [false, true]) {
     for (const p of [shift, right, down]) {
       expect(p.w * p.h, `${p.mark} has ink`).toBeGreaterThan(20);
     }
-    const tabs = [piece("Tab", 0), piece("Shift Tab", 1)];
+    // ␣ too: every font draws it as a low dash, so it is drawn as ⇥ is.
+    const tabs = [piece("Tab", 0), piece("Shift Tab", 1), piece("Space", 0)];
     // Shift Tab's first mark is Shift's own, drawn as Shift's key draws it.
     expect(piece("Shift Tab", 0).mark).toBe("⇧");
     const report = tabs.map((t) => ({
@@ -914,6 +1726,7 @@ test("at the largest font size, the lines under the keys show their letters whol
   const lines: Awaited<ReturnType<typeof textReach>>[] = [];
   lines.push(await textReach(preview));
   await page.getByTestId(key("Command")).click();
+  await showGroup(page, "Characters");
   await page.getByTestId(key("D")).click();
   await expect(sheet.getByRole("alert")).toContainText("Mac keeps");
   lines.push(await textReach(preview));
