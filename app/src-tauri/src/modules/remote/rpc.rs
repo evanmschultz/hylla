@@ -1154,8 +1154,9 @@ mod tests {
                 true,
                 true,
                 rejected.clone(),
-                rejected.clone(),
                 rejected,
+                // A new desktop key unpairs the phone on this link, which proved it was paired.
+                Answer::Closed(4011, "device_removed".to_owned()),
             ),
             "undeclared {undeclared:?}\nunimplemented {unimplemented:?}\nbare prefix {bare_prefix:?}"
         );
@@ -1191,6 +1192,8 @@ mod tests {
             .await
             .expect("a whole declaration starts")
             .expect("a declared bind yields a server");
+        // The phone pairs from a code on screen, as the panel shows it.
+        tauri::Manager::state::<crate::phone_link::RouteBook>(&app).set_code_shown(true);
         let mut ws = phone(&server).await;
         let own = server
             .enrolled_device_ids()

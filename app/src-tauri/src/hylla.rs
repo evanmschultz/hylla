@@ -826,6 +826,7 @@ async fn seed_and_capture_donor(
     }
     settings.seed_default_address_order().await?;
     settings.seed_default_phone_link_routes().await?;
+    settings.seed_default_network_check().await?;
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
     // Insert-if-absent: a marked copy is saved only where its keep is declared.

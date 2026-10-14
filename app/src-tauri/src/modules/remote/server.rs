@@ -406,9 +406,15 @@ impl RemoteServer {
     /// Returns the earliest expiry still ahead, when the next prune is due.
     pub fn prune_expired(&self, now: SystemTime) -> Result<Option<SystemTime>, LinkStoreError> {
         let mut store = self.shared.store();
-        let before = store.devices().len();
+        let before: Vec<[u8; KEY_LEN]> = store.devices().iter().map(|d| d.public).collect();
         store.prune_expired(now)?;
-        if store.devices().len() != before {
+        if store.devices().len() != before.len() {
+            for public in before
+                .iter()
+                .filter(|p| !store.devices().iter().any(|d| d.public == **p))
+            {
+                super::removed::note(*public);
+            }
             self.shared.forget_unenrolled(&store);
             self.shared.epoch.send_modify(|n| *n += 1);
         }
@@ -600,7 +606,15 @@ impl Shared {
     fn revoke(&self, device_id: &str) -> Result<(), LinkStoreError> {
         {
             let mut store = self.store();
+            let public = store
+                .devices()
+                .iter()
+                .find(|d| d.id == device_id)
+                .map(|d| d.public);
             store.revoke(device_id)?;
+            if let Some(public) = public {
+                super::removed::note(public);
+            }
             self.forget_unenrolled(&store);
         }
         self.epoch.send_modify(|n| *n += 1);
@@ -754,6 +768,14 @@ impl Shared {
         Pairing::new(link, expires_at, devices, auto_revoked)
     }
 
+    /// `public` was unpaired here and is not enrolled again, on a server still
+    /// up: the phone proving it may be told it was removed.
+    fn removed_here(&self, public: &[u8; KEY_LEN]) -> bool {
+        !self.stopped.load(Ordering::SeqCst)
+            && super::removed::was(public)
+            && !self.store().devices().iter().any(|d| d.public == *public)
+    }
+
     fn device_live(store: &LinkStore, public: &[u8; KEY_LEN], now: SystemTime) -> bool {
         store
             .devices()
@@ -826,6 +848,7 @@ impl Shared {
         let epoch = self.admit_epoch(&store)?;
         match store.consume_offer_and_enroll(&PairingSecret::from_bytes(*psk), public, label, now) {
             Ok(_) => {
+                super::removed::forget(public);
                 // The code is spent: every other phone waiting on it is ended.
                 self.epoch.send_modify(|n| *n += 1);
                 Some(epoch)
@@ -962,8 +985,10 @@ impl Revocation {
                     Ended::Revoked
                 };
             }
+            // This phone proved its key on this very link, so it may be told it was
+            // unpaired: it stops dialling and asks its person to pair again.
             if !Shared::device_live(&self.shared.store(), &self.device, SystemTime::now()) {
-                return Ended::Revoked;
+                return Ended::Removed;
             }
             // A network this device no longer uses: it dials again, and lands on one it does.
             if let Some(id) = self.shared.device_id(&self.device) {
@@ -990,7 +1015,11 @@ impl Revocation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ended {
     Paused,
+    /// The link went off: every phone, admitted or not, gets the uniform refusal.
     Revoked,
+    /// This phone was unpaired: by the person, by its failed proofs, by its
+    /// expiry, or by a new desktop key. Only a phone that proved its key is told.
+    Removed,
     /// The listener is restarting with the phone still enrolled, as saving
     /// the phone settings does, or the phone's link runs on a network it no
     /// longer uses; either way the phone dials again by itself.
@@ -998,10 +1027,11 @@ pub(super) enum Ended {
 }
 
 // Post-admission closes travel sealed to a proven phone, so each may say what
-// it is. `CLOSE.PAUSED` and `CLOSE.RESTARTING` in `src/lib/remote/frames.ts`
-// are 4006's and 4010's twins.
+// it is. `CLOSE.PAUSED`, `CLOSE.RESTARTING` and `CLOSE.REMOVED` in
+// `src/lib/remote/frames.ts` are 4006's, 4010's and 4011's twins.
 pub(super) const CLOSE_PAUSED: (u16, &str) = (4006, "desktop_paused");
 pub(super) const CLOSE_RESTARTING: (u16, &str) = (4010, "desktop_restarting");
+pub(super) const CLOSE_REMOVED: (u16, &str) = (4011, "device_removed");
 pub(super) const CLOSE_REVOKED: (u16, &str) = (CLOSE_REJECTED, REJECTED_REASON);
 
 impl Ended {
@@ -1009,6 +1039,7 @@ impl Ended {
         match self {
             Self::Paused => CLOSE_PAUSED,
             Self::Revoked => CLOSE_REVOKED,
+            Self::Removed => CLOSE_REMOVED,
             Self::Restarting => CLOSE_RESTARTING,
         }
     }
@@ -1489,6 +1520,7 @@ async fn admission<S, F>(
         mut epoch,
         pair,
         parked,
+        removed,
     }) = admitted
     else {
         // The wire refusal is uniform by design; only this desktop-local line
@@ -1540,6 +1572,18 @@ async fn admission<S, F>(
         }
         return;
     }
+    if removed {
+        log::info!("remote: {path} an unpaired phone proved its key and is told it was removed");
+        let (code, reason) = CLOSE_REMOVED;
+        let close = Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        }));
+        // A peer that already hung up has nothing left to be told.
+        let _ = socket.send(close).await;
+        link::settle(&mut socket).await;
+        return;
+    }
     if parked {
         let public = *session.remote_static();
         match park(&shared, epoch, &public, (started + park_bound(), arrived)).await {
@@ -1550,10 +1594,11 @@ async fn admission<S, F>(
             }
             outcome => {
                 // Only a phone that proved its key reaches here, so it may be told the desktop
-                // is paused: the post-admission close tells it the same.
+                // is paused, or that it was unpaired: the post-admission close tells it the same.
                 let (code, reason) = match outcome {
                     Unparked::StillPaused => CLOSE_PAUSED,
-                    _ => (CLOSE_REJECTED, REJECTED_REASON),
+                    Unparked::Removed => CLOSE_REMOVED,
+                    Unparked::Admit(_) | Unparked::Ended => (CLOSE_REJECTED, REJECTED_REASON),
                 };
                 let close = Message::Close(Some(CloseFrame {
                     code,
@@ -1600,6 +1645,8 @@ struct Handshaken {
     pair: Option<[u8; PSK_LEN]>,
     /// A RESUME to a paused desktop: proven, held unadmitted by [`park`].
     parked: bool,
+    /// A RESUME that proved a key unpaired here: told so, never admitted.
+    removed: bool,
 }
 
 /// Message 1, the enrollment or offer check, message 2, then CONFIRM. Nothing
@@ -1627,17 +1674,31 @@ async fn handshake(
         .map_err(|e| log::debug!("remote terminal: a hello was refused: {e}"))
         .ok()?;
     let claimed = *responder.initiator_static();
+    // A RESUME naming a key unpaired here is let finish its proof, so the phone
+    // holding that key, and nothing else, can be told it was removed. Any other
+    // unknown key is refused before any reply, as before.
+    let mut removed = false;
     let resumed = match responder.mode() {
-        Mode::Resume => Some(shared.resume(&claimed, now)?),
+        Mode::Resume => match shared.resume(&claimed, now) {
+            Some(resumed) => Some(resumed),
+            None if shared.removed_here(&claimed) => {
+                removed = true;
+                None
+            }
+            None => return None,
+        },
         Mode::Pair => None,
     };
     let device = match &resumed {
         Some(_) => Some(shared.device_id(&claimed)?),
         None => None,
     };
-    if let Err(why) = shared.on_route(arrived, device.as_deref()) {
-        log::warn!("remote: {path} admission refused: {why}");
-        return None;
+    // A removed phone has no networks of its own, and is told only what its proof earns.
+    if !removed {
+        if let Err(why) = shared.on_route(arrived, device.as_deref()) {
+            log::warn!("remote: {path} admission refused: {why}");
+            return None;
+        }
     }
     let parked = resumed.as_ref().is_some_and(|r| r.parked);
     let resumed = resumed.map(|r| r.epoch);
@@ -1666,6 +1727,16 @@ async fn handshake(
             epoch,
             pair: None,
             parked,
+            removed: false,
+        });
+    }
+    if removed {
+        return Some(Handshaken {
+            session,
+            epoch: shared.epoch.subscribe(),
+            pair: None,
+            parked: false,
+            removed: true,
         });
     }
     let psk = offer?;
@@ -1679,6 +1750,7 @@ async fn handshake(
         epoch,
         pair: Some(psk),
         parked: false,
+        removed: false,
     })
 }
 
@@ -1695,8 +1767,10 @@ enum Unparked {
     Admit(watch::Receiver<u64>),
     /// Still paused at the bound; the phone is told so and dials again.
     StillPaused,
-    /// Stopped, revoked or expired meanwhile.
+    /// Stopped, or its network taken away, meanwhile.
     Ended,
+    /// Unpaired meanwhile: revoked, expired, or a new desktop key.
+    Removed,
 }
 
 /// Holds a phone that proved its key to a paused desktop, unadmitted and served
@@ -1704,8 +1778,9 @@ enum Unparked {
 /// soon as it is told it is still paused, so one dial is always waiting here
 /// and a Resume admits it with no tap on the phone. The bound sits inside the
 /// phone's own handshake bound, which counts the same wait. Unpairing the
-/// phone, or taking away the network it waits on, ends the wait at once with
-/// the uniform refusal, so its paused redials stop there.
+/// phone ends the wait at once and tells it it was removed; taking away the
+/// network it waits on ends it with the uniform refusal. Either way its paused
+/// redials stop there.
 async fn park(
     shared: &Shared,
     mut epoch: watch::Receiver<u64>,
@@ -1717,7 +1792,7 @@ async fn park(
             return Unparked::Ended;
         }
         let Some(id) = shared.device_id(public) else {
-            return Unparked::Ended;
+            return Unparked::Removed;
         };
         if let Err(why) = shared.on_route(arrived, Some(&id)) {
             log::warn!("remote: a held phone is let go: {why}");
@@ -1726,7 +1801,7 @@ async fn park(
         {
             let store = shared.store();
             if !Shared::device_live(&store, public, SystemTime::now()) {
-                return Unparked::Ended;
+                return Unparked::Removed;
             }
             if !shared.paused.load(Ordering::SeqCst) {
                 return shared
@@ -2255,7 +2330,9 @@ mod tests {
             ends.push(testing::resume_then_bad_confirm(addr, WS_PATH, &a_key, &desktop).await);
         }
         let (paired, gone) = standing(&server);
-        // The unpaired phone is refused now; the other one is untouched.
+        // A fourth wrong proof of the unpaired key earns only the uniform refusal; the phone
+        // that does hold it is told it was removed; the other one is untouched.
+        let a_forged = testing::resume_then_bad_confirm(addr, WS_PATH, &a_key, &desktop).await;
         let a_again = testing::Phone::try_resume(addr, &desktop, a_key.clone(), WS_PATH)
             .await
             .map(drop);
@@ -2268,6 +2345,7 @@ mod tests {
                 ends,
                 paired,
                 gone,
+                a_forged,
                 a_again,
                 b_again.map_err(|e| format!("{e:?}")),
             ),
@@ -2275,7 +2353,8 @@ mod tests {
                 vec![(CLOSE_REJECTED, REJECTED_REASON.to_owned()); 3],
                 vec![print(&b_key)],
                 vec![(print(&a_key), 3)],
-                rejected(),
+                (CLOSE_REJECTED, REJECTED_REASON.to_owned()),
+                Err((CLOSE_REMOVED.0, CLOSE_REMOVED.1.to_owned())),
                 Ok(()),
             )
         );

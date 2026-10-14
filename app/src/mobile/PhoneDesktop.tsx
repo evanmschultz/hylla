@@ -47,13 +47,14 @@ import {
 
 /**
  * Why the phone stopped dialling by itself: the desktop is not answering, its
- * owner paused or refused this phone, this phone cannot start a link at all, the
- * cause could not be placed, or no reconnect bounds are declared.
+ * owner paused or refused this phone, or unpaired it, this phone cannot start a
+ * link at all, the cause could not be placed, or no reconnect bounds are declared.
  */
 type Stopped =
   | "unreachable"
   | "paused"
   | "refused"
+  | "removed"
   | "phone"
   | "unknown"
   | "undeclared";
@@ -146,6 +147,7 @@ const STOPPED_TITLE: Record<Stopped, string> = {
   unreachable: "Can't reach the desktop",
   paused: "The desktop paused this link",
   refused: "The desktop refused this device",
+  removed: "This computer removed this device",
   phone: "This device can't start the link",
   unknown: "The link stopped",
   undeclared: "Lost the desktop",
@@ -344,8 +346,14 @@ export function PhoneDesktop({
     // state on screen. Replacing it with "connecting" unmounts the title, the
     // button and the way to pair elsewhere for the whole length of a dial,
     // which on a radio is seconds and on a flapping one is over and over.
+    // A paused computer holds the dial that waits on it, so that dial runs for
+    // nearly the whole pause: the screen goes on saying paused through it.
     setState((prev) =>
-      prev.kind === "lost" ? { ...prev, trying: true } : { kind: "connecting" },
+      prev.kind === "lost"
+        ? { ...prev, trying: true }
+        : prev.kind === "awaiting"
+          ? prev
+          : { kind: "connecting" },
     );
 
     const down = (
@@ -364,6 +372,13 @@ export function PhoneDesktop({
       // run with any other failure in it stops as out of reach.
       const refused = refusedBy(close) && close?.kind !== "desktop-paused";
       if (!refused) noteFault(cause);
+      // The computer unpaired this phone, and said so only because this phone
+      // proved its key. No redial can change that answer, so none is made:
+      // pairing again is the way back, and the band offers it.
+      if (phone === undefined && close?.kind === "device-removed") {
+        setState({ kind: "lost", reason, stopped: "removed" });
+        return;
+      }
       // The computer's owner paused it. Its Resume must reach this phone with
       // nothing tapped here, so a dial goes back to wait on it: the desktop
       // holds a proven dial until it resumes, or tells it again it is paused.
@@ -602,6 +617,7 @@ export function PhoneDesktop({
         declaredRef.current?.retry.ok !== true ||
         (now.kind === "lost" &&
           (now.stopped === "refused" ||
+            now.stopped === "removed" ||
             now.stopped === "paused" ||
             now.stopped === "phone"));
       if (answered) return;
@@ -832,10 +848,17 @@ export function PhoneDesktop({
             />
             {blockedLine ? <span className="px-1.5">{blockedLine}</span> : null}
           </span>
-          <Button size="touch" onClick={dialNow}>
-            Try again
-          </Button>
-          {!mounted && onForget ? (
+          {/* Unpaired, a dial can only be told so again: pairing is the one way back. */}
+          {state.stopped === "removed" && onForget ? (
+            <Button size="touch" onClick={onForget}>
+              Pair again
+            </Button>
+          ) : (
+            <Button size="touch" onClick={dialNow}>
+              Try again
+            </Button>
+          )}
+          {!mounted && onForget && state.stopped !== "removed" ? (
             <Button size="touch" variant="outline" onClick={onForget}>
               Pair with a different desktop
             </Button>

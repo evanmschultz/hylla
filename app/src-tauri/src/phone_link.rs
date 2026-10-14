@@ -117,6 +117,23 @@ fn route_source(probe: std::net::SocketAddrV4) -> Option<std::net::Ipv4Addr> {
     }
 }
 
+/// Where this machine's traffic to each declared probe leaves from now, in the probes' order:
+/// the cheap look the desktop takes every network check. One routing-table read per probe and no
+/// packet sent, so it costs nothing to repeat; it changes when a network is gained or lost
+/// (Wi-Fi joined or left, Tailscale up or down), and only then is the full lookup run again.
+///
+/// # Errors
+/// The shipped Tailscale lookup, which names the probes, does not parse.
+pub fn route_mark() -> Result<Vec<Option<std::net::Ipv4Addr>>, hylla_settings::SettingsError> {
+    let lookup = hylla_settings::shipped_tailscale_lookup()?;
+    Ok(lookup
+        .route_probes
+        .iter()
+        .copied()
+        .map(route_source)
+        .collect())
+}
+
 /// This machine's offerable addresses in the declared order. Empty when no
 /// network is up.
 ///
@@ -232,6 +249,8 @@ pub enum OffRoute {
     Unrouted { arrived: std::net::SocketAddr },
     /// No device's choice can be read, so none is assumed.
     Unreadable { arrived: std::net::SocketAddr },
+    /// A pairing while no window shows the code: a code works only while shown.
+    CodeNotShown { arrived: std::net::SocketAddr },
 }
 
 impl std::fmt::Display for OffRoute {
@@ -267,6 +286,10 @@ impl std::fmt::Display for OffRoute {
                 f,
                 "off route: a connection reached {arrived} while the networks devices use can't be read"
             ),
+            Self::CodeNotShown { arrived } => write!(
+                f,
+                "a pairing reached {arrived} while no window shows the pairing code"
+            ),
         }
     }
 }
@@ -299,12 +322,15 @@ pub struct RouteBook(std::sync::RwLock<Book>);
 struct Book {
     served: Vec<(std::net::SocketAddr, Route)>,
     routes: Option<PhoneLinkRoutes>,
+    /// Some window shows the pairing code now.
+    code_shown: bool,
 }
 
 impl RouteBook {
     /// Whether `device` (`None`: a phone pairing now) may use the listener at `arrived`: the
     /// network it is must be one the device chose, or, for a pairing, one the next pairing
-    /// offers. Loopback is no network: nothing off this machine reaches it.
+    /// offers, and only while some window shows the code. Loopback is no network: nothing off
+    /// this machine reaches it, but a pairing there still needs the code on screen.
     ///
     /// # Errors
     /// The [`OffRoute`] reason, for the desktop's log.
@@ -317,6 +343,9 @@ impl RouteBook {
             .0
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if device.is_none() && !book.code_shown {
+            return Err(OffRoute::CodeNotShown { arrived });
+        }
         let Some(route) = book
             .served
             .iter()
@@ -345,10 +374,21 @@ impl RouteBook {
     }
 
     pub fn set(&self, served: Vec<(std::net::SocketAddr, Route)>, routes: Option<PhoneLinkRoutes>) {
-        *self
+        let mut book = self
             .0
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Book { served, routes };
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        book.served = served;
+        book.routes = routes;
+    }
+
+    /// Whether some window shows the pairing code now. Set the moment a window says so, before
+    /// any listener follows, so a code taken off screen pairs nothing from then on.
+    pub fn set_code_shown(&self, shown: bool) {
+        self.0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .code_shown = shown;
     }
 
     pub fn set_routes(&self, routes: Option<PhoneLinkRoutes>) {
@@ -899,6 +939,16 @@ mod tests {
                 arrived,
             })
         };
+        // A code nobody shows pairs nothing, on loopback too.
+        let unshown = [book.admits(lan, None), book.admits(loopback, None)];
+        book.set_code_shown(true);
+        assert_eq!(
+            unshown,
+            [
+                Err(OffRoute::CodeNotShown { arrived: lan }),
+                Err(OffRoute::CodeNotShown { arrived: loopback }),
+            ]
+        );
         assert_eq!(
             [
                 unreadable,
@@ -909,6 +959,7 @@ mod tests {
                 book.admits(lan, Some("older")),
                 book.admits(stray, Some("d1")),
                 book.admits(loopback, Some("d1")),
+                book.admits(loopback, None),
             ],
             [
                 Err(OffRoute::Unreadable { arrived: lan }),
@@ -918,6 +969,7 @@ mod tests {
                 not_chosen(None, Route::Tailscale, tailnet),
                 Ok(()),
                 Err(OffRoute::Unrouted { arrived: stray }),
+                Ok(()),
                 Ok(()),
             ]
         );

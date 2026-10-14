@@ -71,6 +71,14 @@ const PAUSED = {
   reason: "desktop_paused",
 };
 
+/** A desktop that unpaired this phone, told once the phone proved its key. */
+const REMOVED = {
+  kind: "refused",
+  message: 'desktop refused the link: 4011 "device_removed"',
+  code: 4011,
+  reason: "device_removed",
+};
+
 /** A desktop nobody can reach, as `link_open` reports it. */
 const UNREACHABLE = {
   kind: "unreachable",
@@ -86,7 +94,7 @@ test.afterAll(stopPhoneVite);
  */
 async function openPhone(
   page: Page,
-  refusedAt: "every" | "last" | "paused",
+  refusedAt: "every" | "last" | "paused" | "removed",
 ): Promise<{ dot: Locator; dials: () => Promise<number> }> {
   const origin = await phoneOrigin();
   await installTauriStub(page);
@@ -102,7 +110,7 @@ async function openPhone(
   // The phone's own store holds the shipped count on short waits, and every
   // dial fails.
   await page.addInitScript(
-    ({ shipped, refused, unreachable, paused, mode, last }) => {
+    ({ shipped, refused, unreachable, paused, removed, mode, last }) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__: {
           invoke: (cmd: string, args?: unknown) => Promise<unknown>;
@@ -121,6 +129,7 @@ async function openPhone(
         if (cmd === "link_open") {
           w.__dials += 1;
           if (mode === "paused") throw structuredClone(paused);
+          if (mode === "removed") throw structuredClone(removed);
           const no = mode === "every" || w.__dials === last;
           throw structuredClone(no ? refused : unreachable);
         }
@@ -133,6 +142,7 @@ async function openPhone(
       refused: REFUSED,
       unreachable: UNREACHABLE,
       paused: PAUSED,
+      removed: REMOVED,
       mode: refusedAt,
       last: DIALS,
     },
@@ -202,6 +212,37 @@ test("a run of drops whose last redial is refused stops as out of reach, never a
 });
 
 for (const scheme of ["light", "dark"] as const) {
+  test(`a computer that unpaired this phone is said plainly, with Pair again and no redial, ${scheme}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    await page.emulateMedia({ colorScheme: scheme });
+    const { dials } = await openPhone(page, "removed");
+
+    const band = page.locator('[role="alert"]').filter({
+      hasText: "This computer removed this device",
+    });
+    await expect(band).toBeVisible({ timeout: 30_000 });
+    await expect(
+      band.getByRole("button", { name: "Pair again" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(
+      0,
+    );
+    await expect(page.getByText(/refused/i)).toHaveCount(0);
+    // One dial, plus the one React's StrictMode abandons on the dev server.
+    const told = await dials();
+    // The answer cannot change by asking again: 20 of the longest waits pass.
+    await page.waitForTimeout(SCHEDULE["link.retry_max_ms"] * 20);
+    expect({ told: told <= 2, after: await dials() }).toEqual({
+      told: true,
+      after: told,
+    });
+    await page.screenshot({
+      path: testInfo.outputPath(`removed-${scheme}-375x667.png`),
+    });
+  });
+
   test(`a computer that paused the link is waited on with nothing to tap, ${scheme}`, async ({
     page,
   }, testInfo) => {

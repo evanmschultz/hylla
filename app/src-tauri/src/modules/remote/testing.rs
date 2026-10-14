@@ -517,6 +517,11 @@ mod proofs {
         (4000, "rejected".to_owned())
     }
 
+    /// What a phone that proved a key this desktop unpaired is told.
+    fn removed() -> Ended {
+        (4011, "device_removed".to_owned())
+    }
+
     async fn server() -> Served {
         let mut cascade = Cascade::new();
         cascade.push(Layer::from_pairs(
@@ -1140,9 +1145,9 @@ mod proofs {
                 a_pty.alive(),
             ),
             (
-                rejected(),
+                removed(),
                 true,
-                Err(rejected()),
+                Err(removed()),
                 Ok(()),
                 vec![*b_key.public()],
                 true,
@@ -1207,8 +1212,10 @@ mod proofs {
             ),
             (
                 true,
-                rejected(),
-                Err(rejected()),
+                // Both links proved their phones, so each is told it was removed; a later dial
+                // under either desktop key cannot prove the pairing and is refused uniformly.
+                removed(),
+                Err(removed()),
                 (
                     Err(rejected()),
                     Err(rejected()),

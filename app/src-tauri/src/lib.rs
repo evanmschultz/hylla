@@ -224,6 +224,64 @@ enum Networks {
     Fixed(std::sync::Arc<std::sync::Mutex<Vec<(std::net::SocketAddr, hylla_settings::Route)>>>),
 }
 
+/// A cheap look at this machine's networks: two looks differ when a network
+/// was gained or lost in between. `None` when the look itself failed.
+type NetworkMark = Option<Vec<Option<std::net::IpAddr>>>;
+
+impl Networks {
+    async fn mark(&self) -> NetworkMark {
+        match self {
+            Self::System => {
+                match tauri::async_runtime::spawn_blocking(phone_link::route_mark).await {
+                    Ok(Ok(sources)) => Some(
+                        sources
+                            .into_iter()
+                            .map(|s| s.map(std::net::IpAddr::V4))
+                            .collect(),
+                    ),
+                    Ok(Err(e)) => {
+                        log::error!(
+                            "remote terminal: this computer's networks can't be looked at: {e}"
+                        );
+                        None
+                    }
+                    Err(e) => {
+                        log::error!("remote terminal: the network look did not finish: {e}");
+                        None
+                    }
+                }
+            }
+            #[cfg(test)]
+            Self::Fixed(fixed) => Some(
+                fixed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .map(|(addr, _)| Some(addr.ip()))
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// A clock that ticks every `every` after the first wait, or never.
+fn every_tick(every: Option<std::time::Duration>) -> Option<tokio::time::Interval> {
+    every.map(|every| {
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick
+    })
+}
+
+async fn tick(clock: &mut Option<tokio::time::Interval>) {
+    match clock {
+        Some(clock) => {
+            clock.tick().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// An address the link may listen on, and the network it is, if any.
 type Candidate = (std::net::SocketAddr, Option<hylla_settings::Route>);
 
@@ -526,11 +584,17 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             .offering
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if shown {
+        let changed = if shown {
             labels.insert(label.to_owned())
         } else {
             labels.remove(label)
+        };
+        // At once and under the same lock, so the code pairs nothing the moment the last window
+        // stops showing it, before any listener closes.
+        if let Some(book) = self.app.try_state::<phone_link::RouteBook>() {
+            book.set_code_shown(!labels.is_empty());
         }
+        changed
     }
 
     /// Listens where something uses the link now, and has the watcher tell
@@ -791,7 +855,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     ///
     /// # Errors
     /// The declared address could not be listened on while something needs
-    /// it, or it is on no network a device may use.
+    /// it, or it is on no network a device may use, needed or not.
     async fn relisten_locked(&self, slot: &mut Slot) -> Result<(), HostError> {
         let (Some(declared), Some(listen)) = (&self.settings, slot.listen) else {
             return Ok(());
@@ -851,11 +915,10 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 other => log::warn!("remote terminal: {other}; left out"),
             }
         }
-        // Something needs the link, nothing can be opened, and the declared address is on no
-        // network a device may use: it can never be, so say so rather than sit silent.
-        let unrouted = in_use
-            && listen_on.is_empty()
-            && !listen.ip().is_loopback()
+        // The declared address is on no network a device may use and is not loopback: nothing
+        // can ever reach it, so it is named now, with the act that fixes it, whether or not
+        // anything uses the link yet. Left silent, the code's read would blame the networks.
+        let unrouted = !listen.ip().is_loopback()
             && !slot
                 .candidates
                 .iter()
@@ -870,6 +933,36 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         };
         slot.bind_fault = Some(fault.to_string());
         Err(fault)
+    }
+
+    /// How often to look whether this computer's networks changed: the declared
+    /// network check, while a server runs on a declared address. `None` with
+    /// nothing to look for, and when the row is missing or unreadable, which is
+    /// logged: a gained or lost network is then seen at the next expiry recheck.
+    async fn network_check(&self) -> Option<std::time::Duration> {
+        let declared = self.settings.as_ref()?;
+        {
+            let slot = self.server.lock().await;
+            if slot.server.is_none() || slot.listen.is_none() {
+                return None;
+            }
+        }
+        match declared.db.network_check().await {
+            Ok(Some(check)) => Some(check.every()),
+            Ok(None) => {
+                log::error!(
+                    "remote terminal: settings `{}` is missing, so a network gained or lost is seen only at the next expiry recheck",
+                    hylla_settings::PHONE_LINK_NETWORK_CHECK_KEY
+                );
+                None
+            }
+            Err(e) => {
+                log::error!(
+                    "remote terminal: a network gained or lost is seen only at the next expiry recheck: {e}"
+                );
+                None
+            }
+        }
     }
 
     /// The routes row. A missing row is a fault, never the shipped routes: the
@@ -1174,6 +1267,9 @@ async fn watch_expiry<R: tauri::Runtime>(
         let changed = host.changed.notified();
         tokio::pin!(changed);
         changed.as_mut().enable();
+        // Taken before the pass looks the networks up, so a change landing during
+        // the pass still differs from it and is served by the next one.
+        let mark = host.networks.mark().await;
         let loaded = host.load().await;
         let outcome = match loaded {
             Ok(()) => host.reconcile().await,
@@ -1211,16 +1307,25 @@ async fn watch_expiry<R: tauri::Runtime>(
         });
         let due = sleep_or_never(wait);
         tokio::pin!(due);
-        // The row is re-read on its own, shorter clock and the full pass runs
-        // only when it changed, so a standing fault is not re-logged each tick.
+        let mut settings_tick = every_tick(settings_poll);
+        let mut network_tick = every_tick(host.network_check().await);
+        // The row and the networks are each looked at on their own, shorter
+        // clock and the full pass runs only when one changed, so a standing
+        // fault is not re-logged each tick.
         loop {
             tokio::select! {
                 () = &mut due => break,
                 () = &mut changed => break,
-                () = sleep_or_never(settings_poll) => {
+                () = tick(&mut settings_tick) => {
                     // A listener that died says nothing on its own.
                     let lost = host.server.lock().await.listening() != shown.2;
                     if lost || host.row_changed().await {
+                        break;
+                    }
+                }
+                () = tick(&mut network_tick) => {
+                    if host.networks.mark().await != mark {
+                        log::info!("remote terminal: a network was gained or lost; looking again");
                         break;
                     }
                 }
@@ -2631,6 +2736,8 @@ mod remote_host_tests {
         Refused,
         /// Proven, held while the desktop was paused, and told so at the bound.
         Paused,
+        /// Proven a key this desktop unpaired, and told so.
+        Removed,
     }
 
     async fn next_frame(phone: &mut Phone) -> Result<Vec<u8>, remote::testing::Ended> {
@@ -2648,6 +2755,7 @@ mod remote_host_tests {
             },
             Err((4000, _)) => (None, Auth::Refused),
             Err((4006, reason)) if reason == "desktop_paused" => (None, Auth::Paused),
+            Err((4011, reason)) if reason == "device_removed" => (None, Auth::Removed),
             Err(other) => panic!("neither admitted nor the uniform refusal: {other:?}"),
         }
     }
@@ -2665,6 +2773,12 @@ mod remote_host_tests {
 
     fn cut(frame: &Result<Vec<u8>, remote::testing::Ended>) -> bool {
         matches!(frame, Err((4000, reason)) if reason == "rejected")
+    }
+
+    /// A phone unpaired while on the link is told it was removed, never the 4000
+    /// a stranger gets.
+    fn cut_as_removed(frame: &Result<Vec<u8>, remote::testing::Ended>) -> bool {
+        matches!(frame, Err((4011, reason)) if reason == "device_removed")
     }
 
     /// A pause leaves the phone enrolled, so it must never read as the 4000
@@ -2845,7 +2959,7 @@ mod remote_host_tests {
 
         assert_eq!(
             (
-                cut(&a_frame),
+                cut_as_removed(&a_frame),
                 b_still_open,
                 resume(at, &desktop, &a_key).await,
                 resume(at, &desktop, &b_key).await,
@@ -2860,7 +2974,7 @@ mod remote_host_tests {
             (
                 true,
                 true,
-                Auth::Refused,
+                Auth::Removed,
                 Auth::Admitted,
                 vec![fingerprint(b_key.public())],
                 true,
@@ -2914,7 +3028,8 @@ mod remote_host_tests {
         assert_eq!(
             (
                 admitted,
-                cut(&cut_frame),
+                // A new key unpairs every phone; the one on the link proved it was paired.
+                cut_as_removed(&cut_frame),
                 listed,
                 resume(at, old.desktop_key(), &phone_key).await,
                 resume(at, new.desktop_key(), &phone_key).await,
@@ -3998,6 +4113,157 @@ mod phone_link_host_tests {
         );
     }
 
+    const REMOVED: (u16, &str) = (4011, "device_removed");
+
+    fn removed() -> remote::testing::Ended {
+        (REMOVED.0, REMOVED.1.to_owned())
+    }
+
+    /// The ruling: a phone that proved its key and is then unpaired is told so
+    /// with its own close — on the link it is on, and on every dial after — so
+    /// it stops dialling and asks to pair again. A stranger still gets the
+    /// uniform refusal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unpaired_phone_is_told_it_was_removed_and_a_stranger_still_is_not() {
+        let r = routed_host().await;
+        let (id, key) = pair_one(&r).await;
+        let desktop = desktop_key(&r.host.view().await.expect("a view"));
+        let mut live = resume_at(r.lan, &desktop, &key)
+            .await
+            .expect("admitted on the LAN");
+
+        r.host.revoke_device(&id).await.expect("unpaired");
+        let on_link = closed_within(&mut live, CLOSE_BOUND).await;
+        // Unpaired, nothing uses the networks; a code on screen opens them for the dials below.
+        r.host
+            .set_offering(PANEL, true)
+            .await
+            .expect("the code shows");
+        let redial = resume_at(r.lan, &desktop, &key).await.map(drop);
+        let again = resume_at(r.tailnet, &desktop, &key).await.map(drop);
+        let stranger = resume_at(
+            r.lan,
+            &desktop,
+            &hylla_remote_link::handshake::StaticKeypair::generate().expect("a key"),
+        )
+        .await
+        .map(drop);
+        r.host.set_offering(PANEL, false).await.expect("hidden");
+
+        assert_eq!(
+            (on_link, redial, again, stranger),
+            (
+                Some(removed()),
+                Err(removed()),
+                Err(removed()),
+                Err((4000, "rejected".to_owned())),
+            )
+        );
+    }
+
+    /// The ruling: a minted code pairs only while some window shows it. With a
+    /// device keeping the networks open, a scan of the very code the panel holds
+    /// is refused uniformly before it is shown and after it goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pairing_code_pairs_only_while_a_window_shows_it() {
+        let r = routed_host().await;
+        let _device = pair_one(&r).await;
+        let PairingView::On { link, .. } = r.host.view().await.expect("a code") else {
+            panic!("off");
+        };
+        let code = hylla_remote_link::link::PairingLink::parse(&link).expect("v2");
+        let via_lan = hylla_remote_link::link::PairingLink::new(
+            r.lan,
+            *code.desktop_key(),
+            code.secret().clone(),
+            code.handshake_timeout(),
+        )
+        .expect("a link");
+        let ask = || async {
+            let key = hylla_remote_link::handshake::StaticKeypair::generate().expect("a key");
+            remote::testing::Phone::try_ask(&via_lan, key, "/ws")
+                .await
+                .map(drop)
+        };
+
+        let unshown = ask().await;
+        r.host.set_offering(PANEL, true).await.expect("shown");
+        let shown = ask().await;
+        r.host.set_offering(PANEL, false).await.expect("hidden");
+        let hidden = ask().await;
+
+        let uniform = Err((4000, "rejected".to_owned()));
+        assert_eq!((unshown, shown, hidden), (uniform.clone(), Ok(()), uniform));
+    }
+
+    /// Polls for at most `bound`: a listener let go of is closed asynchronously.
+    async fn settles_within(addr: std::net::SocketAddr, want: bool, bound: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + bound;
+        while tokio::time::Instant::now() < deadline {
+            if listening_at(addr).await == want {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    /// The ruling: a network gained or lost on the desktop is acted on within
+    /// the declared network check, with nothing else to prompt it — no expiry
+    /// recheck (an hour here), no save, no code shown. Both directions, and the
+    /// declared value is what bounds it: declared long, the same drop goes
+    /// unseen for as long.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_network_gained_or_lost_is_served_within_the_declared_network_check() {
+        use hylla_settings::Route::Lan;
+        let r = routed_host().await;
+        let declare = |ms: u64| {
+            let db = r.db.clone();
+            async move {
+                db.setting_set(
+                    hylla_settings::PHONE_LINK_NETWORK_CHECK_KEY,
+                    &serde_json::json!({ "every_ms": ms }),
+                )
+                .await
+                .expect("declared");
+            }
+        };
+        declare(100).await;
+        let _device = pair_one(&r).await;
+        let both = bound(&r, (true, true)).await;
+        let watcher = watching(&r.host);
+        // The watcher's first pass looks the networks up; the change comes after it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        r.networks
+            .lock()
+            .expect("networks")
+            .retain(|(_, route)| *route != Lan);
+        let dropped = settles_within(r.lan, false, Duration::from_millis(1500)).await;
+        let drop_took = started.elapsed();
+        let started = std::time::Instant::now();
+        r.networks.lock().expect("networks").insert(0, (r.lan, Lan));
+        let back = settles_within(r.lan, true, Duration::from_millis(1500)).await;
+        let back_took = started.elapsed();
+        watcher.abort();
+        eprintln!("MEASURED network lost to closed: {drop_took:?}; gained to open: {back_took:?}");
+
+        declare(60_000).await;
+        let watcher = watching(&r.host);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        r.networks
+            .lock()
+            .expect("networks")
+            .retain(|(_, route)| *route != Lan);
+        let unseen = !settles_within(r.lan, false, Duration::from_millis(1500)).await;
+        watcher.abort();
+
+        assert_eq!(
+            (both, dropped, back, unseen),
+            ((true, true), true, true, true)
+        );
+    }
+
     /// A page reloaded or navigated away, or its window closed, runs no
     /// unmount, so it never says its code went: the app's own hooks forget it,
     /// and the next pairing's networks close. A code another window still
@@ -4131,8 +4397,8 @@ mod phone_link_host_tests {
     /// held for the park bound and told "paused"; dialling again at once, as
     /// the phone does, it is held again, so one dial is always waiting. The
     /// cycle is the park bound. Resume admits the waiting dial at once;
-    /// unpairing ends the cycle with the uniform refusal, which the phone's
-    /// paused loop does not redial.
+    /// unpairing ends the cycle by telling the phone it was removed, which the
+    /// phone's paused loop does not redial.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_paused_desktop_holds_each_redial_for_the_park_bound_until_resume_or_unpair() {
         let r = routed_host().await;
@@ -4180,11 +4446,7 @@ mod phone_link_host_tests {
                 on_resume,
                 on_unpair,
             ),
-            (
-                vec![paused.clone(), paused],
-                Ok(()),
-                Err((4000, "rejected".to_owned()))
-            )
+            (vec![paused.clone(), paused], Ok(()), Err(removed()))
         );
         let bound = remote::AUTH_TIMEOUT * 2 / 3;
         assert!(
@@ -4778,15 +5040,21 @@ mod phone_link_host_tests {
         );
     }
 
-    /// A mistyped or stale address saves; nothing is bound while nothing uses
-    /// it, so nothing can be wrong yet. Once a code is shown it is needed, and
-    /// an address on no network this computer holds is never opened: the code
-    /// is refused and the line under the switch says why, never reads as on.
+    /// The ruling: a mistyped or stale address, on no network this computer
+    /// holds and not loopback, is named at once with the act that fixes it —
+    /// whether or not a code is on screen — and never as "Join Wi-Fi". Driven
+    /// through the panel's own call sequence: the switch's save, the form's
+    /// read, the code's read with nothing shown yet, then the code shown and
+    /// both read again. Nothing listens on it at any point.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_address_this_machine_lacks_answers_not_listening_with_the_reason() {
+    async fn an_address_this_machine_lacks_is_named_with_change_address_whether_or_not_a_code_shows(
+    ) {
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
-        let (host, _db) = host(dir.path(), None).await;
+        let (host, db) = host(dir.path(), None).await;
+        // The rows the app seeds at launch, so the code's read gets as far as it does there.
+        db.seed_default_address_order().await.expect("order");
+        db.seed_default_phone_link_routes().await.expect("routes");
         let mut on = link(true, port, 60);
         // TEST-NET-1: documentation-only, never assigned to a real interface.
         on.listen = Some(format!("192.0.2.1:{port}"));
@@ -4796,26 +5064,57 @@ mod phone_link_host_tests {
             .await
             .map_err(|r| r.errors)
             .expect("saved");
+        let form = host
+            .settings_view()
+            .await
+            .map_err(|r| r.errors)
+            .expect("read");
+        let code_unshown = host.view().await.map(|v| format!("{v:?}"));
         let shown = host.set_offering(PANEL, true).await;
+        let code_shown = host.view().await.map(|v| format!("{v:?}"));
         let reopened = host
             .settings_view()
             .await
             .map_err(|r| r.errors)
             .expect("read");
+        host.set_offering(PANEL, false).await.ok();
 
         let want = format!(
             "Can't listen on 192.0.2.1:{port}. It isn't this computer's home network or Tailscale address now. Choose Change address."
         );
+        let said = [
+            answered.problem.clone(),
+            form.problem.clone(),
+            code_unshown.clone().err(),
+            shown.clone().err(),
+            code_shown.clone().err(),
+            reopened.problem.clone(),
+        ];
+        assert!(
+            !said.iter().flatten().any(|s| s.contains("Wi-Fi")),
+            "{said:#?}"
+        );
         assert_eq!(
             (
                 answered.settings.map(|s| s.enabled),
-                answered.listening,
-                answered.problem,
+                (answered.listening, answered.problem),
+                (form.listening, form.problem),
+                code_unshown,
                 shown,
-                reopened.listening,
-                reopened.problem,
+                code_shown,
+                (reopened.listening, reopened.problem),
+                listening(port).await,
             ),
-            (Some(true), true, None, Err(want.clone()), false, Some(want))
+            (
+                Some(true),
+                (false, Some(want.clone())),
+                (false, Some(want.clone())),
+                Err(want.clone()),
+                Err(want.clone()),
+                Err(want.clone()),
+                (false, Some(want)),
+                false,
+            )
         );
     }
 

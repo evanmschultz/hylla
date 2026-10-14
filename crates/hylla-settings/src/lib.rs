@@ -59,6 +59,7 @@ mod node_type;
 mod notices;
 mod phone_link;
 mod phone_link_addresses;
+mod phone_link_network;
 mod phone_link_routes;
 mod profile_name;
 mod prompt;
@@ -156,6 +157,7 @@ pub use phone_link::{
 pub use phone_link_addresses::{
     AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,
 };
+pub use phone_link_network::{NetworkCheck, PHONE_LINK_NETWORK_CHECK_KEY, shipped_network_check};
 pub use phone_link_routes::{
     InvalidRoutes, PHONE_LINK_ROUTES_KEY, PhoneLinkRoutes, Route, RoutesError,
     shipped_phone_link_routes,

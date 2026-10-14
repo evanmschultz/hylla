@@ -11,6 +11,7 @@ mod link_contract;
 mod link_store;
 mod pairing;
 mod presence;
+mod removed;
 mod requests;
 mod rpc;
 mod server;

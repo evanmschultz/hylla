@@ -53,6 +53,17 @@ const PAUSED = {
   reason: "desktop_paused",
 };
 
+/**
+ * `link_open` as the native side reports a desktop that unpaired this phone:
+ * the phone proved its key, and was told so.
+ */
+const REMOVED = {
+  kind: "refused",
+  message: 'desktop refused the link: 4011 "device_removed"',
+  code: CLOSE.REMOVED,
+  reason: "device_removed",
+};
+
 /** Small, so a whole backoff runs in real time inside one spec. */
 const POLICY: RetryPolicy = { firstMs: 20, maxMs: 40, attempts: 3 };
 const ALIVE_MS = 150;
@@ -499,11 +510,85 @@ describe("the phone reconnects by itself", () => {
     expect(screen.queryByRole("alert")).toBe(null);
   });
 
+  // The computer holds each dial while it is paused, so a dial is in flight
+  // almost all of the time: the phone must go on saying it is paused through
+  // each one, never "Reconnecting", which would promise a link that is not coming.
+  it("paused on the computer, the phone says so through every held dial, never Reconnecting", async () => {
+    boot();
+    await live();
+    desktop.link.refusing = PAUSED;
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.PAUSED,
+        reason: "desktop_paused",
+      }),
+    );
+    await waitFor(() => expect(dot()).toContain("Paused on computer"));
+    dialMs = 120;
+    const said = new Set<string>();
+    const start = desktop.dials;
+    while (desktop.dials < start + 3) {
+      said.add(dot());
+      await sleep(10);
+    }
+    expect([...said]).toEqual(["Paused on computer"]);
+    dialMs = 0;
+    desktop.link.refusing = null;
+    await live();
+  });
+
+  // The ruling: a phone unpaired on the computer is told so, stops dialling at
+  // once, and says plainly what happened and the one way back.
+  it("unpaired on the computer while live, the phone stops dialling, says it was removed, and offers Pair again", async () => {
+    const forget = vi.fn();
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={forget}
+        loadApp={async () => Stub}
+      />,
+    );
+    await live();
+    desktop.link.refusing = REMOVED;
+
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.REMOVED,
+        reason: "device_removed",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "This computer removed this device",
+      ),
+    );
+    expectStopped();
+    expect(button(/try again/i)).toBe(null);
+    expect(screen.queryByText(/refused/i)).toBe(null);
+    // A hint that the app came back to the front dials nothing either.
+    setVisibility("visible");
+    window.dispatchEvent(new Event("online"));
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(1);
+    expect(detail()).toContain(
+      "Why: this computer removed this device. Pair again.",
+    );
+
+    const again = button(/^pair again$/i);
+    expect(again).not.toBe(null);
+    expect(touchSized(again as HTMLElement)).toBe(true);
+    fireEvent.click(again as HTMLElement);
+    expect(forget).toHaveBeenCalledTimes(1);
+  });
+
   // A paused computer answers each dial with "paused" (after holding it, on
   // the real desktop), and the phone dials again no sooner than its declared
-  // first wait. Unpaired meanwhile, the computer's answer becomes its uniform
-  // no, which the paused loop does not redial: the redials stop within the
-  // declared attempts and the phone says it was refused.
+  // first wait. Unpaired meanwhile, the computer tells the held dial so, and
+  // the redials stop at once.
   it("paused, the phone redials once per first wait; unpaired meanwhile, the redials stop", async () => {
     boot();
     await live();
@@ -522,10 +607,10 @@ describe("the phone reconnects by itself", () => {
       `MEASURED phone paused redial interval: ${waited.toFixed(1)} ms (first wait ${POLICY.firstMs} ms, instant desktop)`,
     );
 
-    desktop.link.refusing = REFUSED;
+    desktop.link.refusing = REMOVED;
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The desktop refused this device",
+        "This computer removed this device",
       ),
     );
     const stopped = desktop.dials;

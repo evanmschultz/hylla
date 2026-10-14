@@ -8,6 +8,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { act } from "react";
@@ -404,6 +405,41 @@ describe("PairingPanel: a phone that scanned", () => {
         .map((a) => a.textContent)
         .some((t) => t?.includes("Can't listen on 192.0.2.1:4960")),
     ).toBe(true);
+  });
+
+  // The ruling: an address on no network is named, with the act that fixes it,
+  // before any code is shown. These are the backend's own answers to the
+  // panel's reads (`an_address_this_machine_lacks_is_named_with_change_address_
+  // whether_or_not_a_code_shows` in `src-tauri/src/lib.rs`).
+  it("an address on no network is named once with Change address, never Join Wi-Fi, and no code is offered", async () => {
+    const why =
+      "Can't listen on 192.0.2.1:4960. It isn't this computer's home network or Tailscale address now. Choose Change address.";
+    const d = desktop(on([]), [], {
+      ...QUIET_SETTINGS,
+      remote_link_settings_show: () =>
+        settingsView({
+          settings: { ...LISTENING_ROW, listen: "192.0.2.1:4960" },
+          listening: false,
+          problem: why,
+        }),
+    });
+    d.answer("remote_pairing_show", () => {
+      throw why;
+    });
+    await mount();
+    await waitFor(() =>
+      expect(screen.getByTestId("pairing-switch-problem").textContent).toBe(
+        why,
+      ),
+    );
+    const said = screen.getAllByRole("alert").map((a) => a.textContent ?? "");
+    expect({
+      named: said.filter((t) => t.includes("192.0.2.1:4960")).length,
+      wifi: document.body.textContent?.includes("Wi-Fi"),
+      change: screen.queryByRole("button", { name: "Change address" }) !== null,
+      qr: screen.queryByTestId("pairing-qr"),
+      offered: d.calls("remote_pairing_offering"),
+    }).toEqual({ named: 1, wifi: false, change: true, qr: null, offered: [] });
   });
 
   // Names are whatever a phone sends: two cards named alike differ only by
