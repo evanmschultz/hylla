@@ -8,7 +8,12 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { ArrowRightToLineIcon } from "@hugeicons/core-free-icons";
+import { cn } from "@/lib/utils";
+import {
+  ArrowDown01Icon,
+  ArrowRightToLineIcon,
+  ArrowUp01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,
@@ -385,6 +390,87 @@ function KeyButton({
   );
 }
 
+/**
+ * Whether `el`'s content runs past its top and its bottom edge as it is
+ * scrolled now, kept current as it scrolls and as it or what it holds
+ * resizes. `holds` names what it holds, so new content is watched too.
+ */
+function useScrolledPast(
+  el: HTMLElement | null,
+  holds: unknown,
+): { above: boolean; below: boolean } {
+  const [past, setPast] = useState({ above: false, below: false });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `holds` is read by no line here; a change of it is new content to observe
+  useEffect(() => {
+    if (el === null) {
+      setPast({ above: false, below: false });
+      return;
+    }
+    const measure = () => {
+      // A fraction of a px is rounding, not a row out of sight.
+      const above = el.scrollTop > 1;
+      const below = el.scrollHeight - el.clientHeight - el.scrollTop > 1;
+      setPast((now) =>
+        now.above === above && now.below === below ? now : { above, below },
+      );
+    };
+    measure();
+    el.addEventListener("scroll", measure, { passive: true });
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    for (const child of Array.from(el.children)) ro.observe(child);
+    return () => {
+      el.removeEventListener("scroll", measure);
+      ro.disconnect();
+    };
+  }, [el, holds]);
+  return past;
+}
+
+/** How far into the keys' room an edge they run past fades out. */
+const FADE = "1.25rem";
+
+/**
+ * A mask that fades the keys out at each edge they run past, or none. A mask,
+ * not a colour laid over them: the keys fade into whatever the sheet is drawn
+ * in, and no fade through a clear colour draws a grey band.
+ */
+function keysFade(above: boolean, below: boolean): string | undefined {
+  if (!above && !below) return undefined;
+  const top = above ? `transparent, #000 ${FADE}` : "#000, #000";
+  const bottom = below
+    ? `#000 calc(100% - ${FADE}), transparent`
+    : "#000, #000";
+  return `linear-gradient(to bottom, ${top}, ${bottom})`;
+}
+
+/** The arrow at an edge the keys run past, on the sheet's own colour. */
+function MoreKeys({
+  edge,
+  icon,
+}: {
+  edge: "above" | "below";
+  icon: typeof ArrowDown01Icon;
+}): ReactNode {
+  return (
+    <div
+      data-keys-more-above={edge === "above" ? "" : undefined}
+      data-keys-more-below={edge === "below" ? "" : undefined}
+      aria-hidden="true"
+      className={cn(
+        // At the right end, where a row of keys laid from the left most
+        // often has room to spare, so the arrow seldom covers a key.
+        "pointer-events-none absolute inset-x-0 flex justify-end",
+        edge === "above" ? "top-0" : "bottom-0",
+      )}
+    >
+      <span className="flex size-6 items-center justify-center rounded-full border border-border bg-popover text-foreground">
+        <HugeiconsIcon icon={icon} className="size-4" />
+      </span>
+    </div>
+  );
+}
+
 type Props = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -445,6 +531,8 @@ export function TerminalKeySheet({
   const [content, setContent] = useState<HTMLElement | null>(null);
   const heightRef = useRef(onHeight);
   heightRef.current = onHeight;
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const past = useScrolledPast(scroller, openGroup);
 
   // A held modifier turns every key into a pick that only Send sends. Kept
   // past the sheet closing, the sheet opened later would take every tap as a
@@ -519,12 +607,12 @@ export function TerminalKeySheet({
             (`globals.css`). */}
         <div
           data-keys-body
-          className="flex min-h-0 flex-col gap-2 pt-2 pr-(--sheet-pad-right) pb-(--sheet-pad-bottom) pl-(--sheet-pad-left)"
+          className="flex min-h-0 flex-col gap-1.5 pt-2 pr-(--sheet-pad-right) pb-(--sheet-pad-bottom) pl-(--sheet-pad-left)"
         >
-          {/* One line: what is held, and Close and the fold's arrow at its
-            end. The whole line folds the keys (DL-564); the held keys and
-            Close on it keep their own presses. The title shows only folded,
-            where it is all the line says. */}
+          {/* One line at any width: what is held, and Close and the fold's
+            arrow at its end. The whole line folds the keys (DL-564); the
+            held keys and Close on it keep their own presses. The title shows
+            only folded, where it is all the line says. */}
           <FoldBar
             data-keys-head=""
             folded={folded}
@@ -534,16 +622,26 @@ export function TerminalKeySheet({
             pressTestId="terminal-keys-fold"
             controls={
               <SheetClose asChild>
-                <Button data-keys-close variant="outline" size="touch">
+                <Button
+                  data-keys-close
+                  variant="outline"
+                  size="touch"
+                  className="px-2"
+                >
                   Close
                 </Button>
               </SheetClose>
             }
-            className="shrink-0 gap-y-2"
+            // Tighter than a bar's usual spacing, so four held keys, Close
+            // and the arrow share a 390 pt phone's line. The arrow's own box
+            // keeps room round its mark, so Close never seems to touch it.
+            className="shrink-0 gap-x-2 gap-y-2 [&_[data-fold-controls]]:mr-1.5"
           >
-            <SheetTitle className={folded ? undefined : "sr-only"}>
-              Keys
-            </SheetTitle>
+            {/* Folded, the title is the line's words. Open, it is only read
+                out, and sits off the line: the bar lays out every item it
+                holds, so a title kept there to be heard still took a gap the
+                held keys need. */}
+            {folded ? <SheetTitle>Keys</SheetTitle> : null}
             {folded ? (
               // In words beside the marks: ⌃ alone reads as the fold's arrow.
               holding ? (
@@ -555,7 +653,10 @@ export function TerminalKeySheet({
                 </span>
               ) : null
             ) : (
-              <div data-keys-hold>
+              // No width of its own to claim: the line keeps Close and the
+              // arrow beside the held keys, which wrap among themselves
+              // first. Close on a line of its own took a row of keys.
+              <div data-keys-hold className="min-w-0 flex-1 basis-0">
                 <Group title="Hold" heading="beside">
                   {modDefs.map((m) => (
                     <TapButton
@@ -577,6 +678,7 @@ export function TerminalKeySheet({
               </div>
             )}
           </FoldBar>
+          {folded ? null : <SheetTitle className="sr-only">Keys</SheetTitle>}
           <SheetDescription className="sr-only">
             Send a key or a key combination to the terminal.
           </SheetDescription>
@@ -588,66 +690,86 @@ export function TerminalKeySheet({
                 above and below never leave the screen. */}
               {openGroup === null ? null : (
                 <div
-                  data-testid="terminal-keys-scroller"
+                  data-keys-room
                   // Never less than one row of keys, however little room.
-                  className="flex min-h-(--touch-target) flex-1 flex-col overflow-y-auto overscroll-contain"
+                  className="relative flex min-h-(--touch-target) flex-1 flex-col"
                 >
-                  {groups
-                    .filter((g) => g.title === openGroup)
-                    .map((g) => (
-                      <Group
-                        key={g.title}
-                        id={groupId}
-                        title={g.title}
-                        heading="read-only"
-                      >
-                        {g.keys.map((k) => (
-                          <KeyButton
-                            key={k.name}
-                            def={k}
-                            picking={holding}
-                            picked={holding && picked === k.name}
-                            onSend={() => sendNow(k)}
-                            onPick={() =>
-                              setPicked((now) =>
-                                now === k.name ? null : k.name,
-                              )
-                            }
-                          />
-                        ))}
+                  <div
+                    ref={setScroller}
+                    data-testid="terminal-keys-scroller"
+                    className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+                    style={{
+                      maskImage: keysFade(past.above, past.below),
+                      WebkitMaskImage: keysFade(past.above, past.below),
+                    }}
+                  >
+                    {groups
+                      .filter((g) => g.title === openGroup)
+                      .map((g) => (
+                        <Group
+                          key={g.title}
+                          id={groupId}
+                          title={g.title}
+                          heading="read-only"
+                        >
+                          {g.keys.map((k) => (
+                            <KeyButton
+                              key={k.name}
+                              def={k}
+                              picking={holding}
+                              picked={holding && picked === k.name}
+                              onSend={() => sendNow(k)}
+                              onPick={() =>
+                                setPicked((now) =>
+                                  now === k.name ? null : k.name,
+                                )
+                              }
+                            />
+                          ))}
+                        </Group>
+                      ))}
+                    {openGroup === MORE ? (
+                      <Group id={groupId} title={MORE} heading="read-only">
+                        <TapButton
+                          variant="outline"
+                          size="touch"
+                          className={KEY_BOX}
+                          onTap={() => {
+                            onPaste();
+                            close();
+                          }}
+                        >
+                          Paste
+                        </TapButton>
+                        <Button
+                          variant="outline"
+                          size="touch"
+                          className={KEY_BOX}
+                          onClick={onCompose}
+                        >
+                          Compose
+                        </Button>
+                        <TapButton
+                          variant="outline"
+                          size="touch"
+                          className={KEY_BOX}
+                          title="Repaint the screen"
+                          onTap={onRedraw}
+                        >
+                          Redraw
+                        </TapButton>
                       </Group>
-                    ))}
-                  {openGroup === MORE ? (
-                    <Group id={groupId} title={MORE} heading="read-only">
-                      <TapButton
-                        variant="outline"
-                        size="touch"
-                        className={KEY_BOX}
-                        onTap={() => {
-                          onPaste();
-                          close();
-                        }}
-                      >
-                        Paste
-                      </TapButton>
-                      <Button
-                        variant="outline"
-                        size="touch"
-                        className={KEY_BOX}
-                        onClick={onCompose}
-                      >
-                        Compose
-                      </Button>
-                      <TapButton
-                        variant="outline"
-                        size="touch"
-                        className={KEY_BOX}
-                        title="Repaint the screen"
-                        onTap={onRedraw}
-                      >
-                        Redraw
-                      </TapButton>
-                    </Group>
+                    ) : null}
+                  </div>
+                  {/* A row scrolled out of sight must never read as keys that
+                    are not there: the keys fade out at each edge they run
+                    past (the scroller's mask), and an arrow there points on.
+                    Drawn over the keys, never taking their presses. */}
+                  {past.above ? (
+                    <MoreKeys edge="above" icon={ArrowUp01Icon} />
+                  ) : null}
+                  {past.below ? (
+                    <MoreKeys edge="below" icon={ArrowDown01Icon} />
                   ) : null}
                 </div>
               )}
@@ -676,6 +798,9 @@ export function TerminalKeySheet({
                       // aria-expanded), and drawn filled.
                       aria-controls={shown ? groupId : undefined}
                       data-testid={`terminal-keys-group-${title}`}
+                      // Snug round the word and arrow, so all four share
+                      // one line on a phone at a larger iOS Text Size.
+                      className="gap-1 px-1.5"
                     />
                   );
                 })}

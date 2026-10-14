@@ -5,9 +5,14 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
+import { IOS_BODY_DEFAULT_PX } from "../../src/mobile/systemTextScale";
 import {
+  FONT_SIZE_DEFAULT,
   FONT_SIZE_MAX,
+  PHONE_TEXT_SCALE,
+  roleDeclarations,
   rootFontSize,
+  typeScale,
 } from "../../src/modules/settings/fontSettings";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
@@ -405,7 +410,8 @@ for (const zoom of [1, 1.5, 1.55]) {
 
     /**
      * Upright, the keys the phone lacks past the first rows (Home, End, the
-     * page keys, F1 to F12) are a scroll away and each sends its own bytes.
+     * page keys, F1 to F12) are in view at the usual size and a scroll away
+     * at most on a zoomed phone, and each sends its own bytes.
      */
     test("upright, the move and function keys scroll into reach and send", async ({
       page,
@@ -421,7 +427,13 @@ for (const zoom of [1, 1.5, 1.55]) {
         ["Function", "F12"],
       ]) {
         await showGroup(page, title);
-        await page.getByTestId(key(last)).scrollIntoViewIfNeeded();
+        if (zoom === 1) {
+          expect((await keysOverflow(page)).hidden, title).toBeLessThanOrEqual(
+            1,
+          );
+        } else {
+          await page.getByTestId(key(last)).scrollIntoViewIfNeeded();
+        }
         await expectInsideScroller(page, key(last), "terminal-keys-scroller");
       }
       await page.getByTestId(key("F12")).click();
@@ -647,6 +659,264 @@ for (const zoom of [1, 1.5, 1.55]) {
         ),
       });
     });
+  });
+}
+
+/**
+ * Two upright phones at the usual text size, in points, with the status and
+ * home bars they keep clear of: a 6.1-inch iPhone, and the smallest one still
+ * in use (an iPhone SE), which has no home bar.
+ */
+const PHONE_61 = { width: 390, height: 844, top: 47, bottom: 34 };
+const PHONE_SE = { width: 375, height: 667, top: 20, bottom: 0 };
+
+/** Each group's keys that sat past its first row, by name. */
+const FAR_KEYS: Record<(typeof GROUPS)[number], string[]> = {
+  Key: ["Forward Delete", "K"],
+  Move: ["Control End"],
+  Function: ["F12"],
+  More: ["Redraw"],
+};
+
+async function openOn(
+  page: Page,
+  phone: typeof PHONE_61,
+  scheme: "light" | "dark",
+  iosBodyPt: number = IOS_BODY_DEFAULT_PX,
+): Promise<Locator> {
+  await page.emulateMedia({ colorScheme: scheme });
+  await page.setViewportSize({ width: phone.width, height: phone.height });
+  await page.goto("/kanban.html", { waitUntil: "load" });
+  await page.evaluate(
+    ([top, bottom]) => {
+      const root = document.documentElement.style;
+      root.setProperty("--app-zoom", "1");
+      root.setProperty("--safe-top", `${top}px`);
+      root.setProperty("--safe-bottom", `${bottom}px`);
+      root.setProperty("--safe-left", "0px");
+      root.setProperty("--safe-right", "0px");
+    },
+    [phone.top, phone.bottom] as const,
+  );
+  await page.addScriptTag({
+    type: "module",
+    content:
+      'import { mountTerminalKeys } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeys();',
+  });
+  await expect(page.getByRole("button", { name: "Keys" })).toBeVisible({
+    timeout: 30_000,
+  });
+  // The phone draws text 7/6 the desktop's at the same General size, the
+  // room around it unchanged (`PHONE_TEXT_SCALE`), and follows iOS Text Size
+  // with both: its root size and text roles, as `useApplyFonts` writes them.
+  const system = iosBodyPt / IOS_BODY_DEFAULT_PX;
+  const scale = typeScale(FONT_SIZE_DEFAULT, system * PHONE_TEXT_SCALE);
+  await page.evaluate(
+    ([root, decls]) => {
+      document.documentElement.style.fontSize = root as string;
+      for (const [name, value] of decls as [string, string][]) {
+        document.documentElement.style.setProperty(name, value);
+      }
+    },
+    [
+      rootFontSize({ fontSize: FONT_SIZE_DEFAULT }, system),
+      roleDeclarations(scale),
+    ] as const,
+  );
+  // Control: the phone's body size is what the page now draws with.
+  expect(
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--fs-body")
+        .trim(),
+    ),
+  ).toBe(`${scale.body}px`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.getByRole("button", { name: "Keys" }).click();
+  const sheet = page.getByRole("dialog", { name: "Keys" });
+  await expect(sheet).toBeVisible();
+  await transitionsDone(page);
+  return sheet;
+}
+
+/** A key by its name, as a screen reader names it. */
+const named = (sheet: Locator, name: string) =>
+  sheet.getByRole("button", { name, exact: true });
+
+/** How far the open group's keys run past the room they are shown in. */
+function keysOverflow(page: Page) {
+  return page.getByTestId("terminal-keys-scroller").evaluate((el) => ({
+    hidden: el.scrollHeight - el.clientHeight,
+    scrollTop: el.scrollTop,
+  }));
+}
+
+/** Whether `name` lies whole inside the keys' room, as it is scrolled now. */
+async function wholeInRoom(sheet: Locator, name: string): Promise<boolean> {
+  const room = await sheet.getByTestId("terminal-keys-scroller").boundingBox();
+  const k = await named(sheet, name).boundingBox();
+  if (room === null || k === null) return false;
+  return (
+    k.y >= room.y - 0.5 &&
+    k.y + k.height <= room.y + room.height + 0.5 &&
+    k.x >= room.x - 0.5 &&
+    k.x + k.width <= room.x + room.width + 0.5
+  );
+}
+
+/** The scroll cue at the keys' lower or upper edge, as a person would see it. */
+async function cueShows(
+  sheet: Locator,
+  edge: "below" | "above" = "below",
+): Promise<boolean> {
+  // One read of the sheet: a locator on the cue itself waits for it, and the
+  // cue goes as the keys reach their end.
+  return sheet.evaluate((root, sel) => {
+    const el = root.querySelector(sel);
+    if (el === null) return false;
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return (
+      cs.visibility !== "hidden" &&
+      cs.display !== "none" &&
+      Number.parseFloat(cs.opacity) > 0.5 &&
+      r.height >= 8
+    );
+  }, `[data-keys-more-${edge}]`);
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test.describe(`the keys sheet on an upright phone, ${scheme}`, () => {
+    test.describe.configure({ timeout: 90_000 });
+
+    /**
+     * The developer's phone showed one row of the open group: F8 to F12 and
+     * most of the letters sat in a row scrolled out of sight with nothing to
+     * say so, and read as keys that were missing. Close wrapped under the
+     * Hold line and the group buttons onto two lines, taking that room.
+     */
+    test("on a 390 x 844 phone, every key of every group shows with no scrolling, on one Hold line and one group line", async ({
+      page,
+    }, info) => {
+      oneProjectPerEngine(info);
+      const sheet = await openOn(page, PHONE_61, scheme);
+
+      // Close is on the Hold line: its middle level with a held key's.
+      const close = await sheet
+        .getByRole("button", { name: "Close" })
+        .boundingBox();
+      const held = await named(sheet, "Control").boundingBox();
+      if (close === null || held === null) throw new Error("not laid out");
+      expect(
+        Math.abs(close.y + close.height / 2 - (held.y + held.height / 2)),
+        "Close's middle against Control's",
+      ).toBeLessThanOrEqual(1);
+
+      for (const title of GROUPS) {
+        await showGroup(page, title);
+        // The four group buttons on one line, whichever is open.
+        const tops = await Promise.all(
+          GROUPS.map(
+            async (t) =>
+              (await page.getByTestId(groupToggle(t)).boundingBox())?.y,
+          ),
+        );
+        expect(
+          new Set(tops.map((y) => Math.round(y ?? -1))).size,
+          `group buttons' lines with ${title} open`,
+        ).toBe(1);
+
+        const { hidden, scrollTop } = await keysOverflow(page);
+        expect(scrollTop, `${title}: scrolled`).toBe(0);
+        expect(hidden, `${title}: px of keys out of sight`).toBeLessThanOrEqual(
+          1,
+        );
+        for (const name of FAR_KEYS[title]) {
+          expect(
+            await wholeInRoom(sheet, name),
+            `${title}: ${name} in view`,
+          ).toBe(true);
+        }
+        // Nothing to scroll, so nothing says there is.
+        expect(await cueShows(sheet), `${title}: scroll cue`).toBe(false);
+        await picture(page, info, `terminal-keys-390-${scheme}-${title}`);
+      }
+    });
+
+    /**
+     * The smallest phone has room for fewer rows, as has a larger iOS Text
+     * Size. Where a group still runs past its room, the room says so at its
+     * edge, so a row out of sight never reads as keys that are not there;
+     * scrolled to its end, it says so of the rows above instead.
+     */
+    for (const [label, phone, bodyPt] of [
+      ["a 375 x 667 phone", PHONE_SE, IOS_BODY_DEFAULT_PX],
+      ["a 390 x 844 phone at iOS Text Size XL", PHONE_61, 19],
+    ] as const) {
+      test(`on ${label}, a group that runs past its room shows that it scrolls`, async ({
+        page,
+      }, info) => {
+        oneProjectPerEngine(info);
+        const sheet = await openOn(page, phone, scheme, bodyPt);
+        const shot = `terminal-keys-${phone.width}-${bodyPt}pt-${scheme}`;
+        const overflowed: string[] = [];
+        const scroller = page.getByTestId("terminal-keys-scroller");
+        for (const title of GROUPS) {
+          await showGroup(page, title);
+          await scroller.evaluate((el) => {
+            el.scrollTop = 0;
+          });
+          const { hidden } = await keysOverflow(page);
+          await picture(page, info, `${shot}-${title}`);
+          if (hidden <= 1) {
+            expect(
+              await cueShows(sheet),
+              `${title}: cue with nothing hidden`,
+            ).toBe(false);
+            expect(await cueShows(sheet, "above"), `${title}: upper cue`).toBe(
+              false,
+            );
+            continue;
+          }
+          overflowed.push(title);
+          await expect
+            .poll(() => cueShows(sheet), `${title}: scroll cue`)
+            .toBe(true);
+          expect(
+            await cueShows(sheet, "above"),
+            `${title}: upper cue at the top`,
+          ).toBe(false);
+          await scroller.evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+          });
+          await expect
+            .poll(() => cueShows(sheet), `${title}: cue at the end`)
+            .toBe(false);
+          // Scrolled to the end, the rows above are the ones out of sight.
+          await expect
+            .poll(
+              () => cueShows(sheet, "above"),
+              `${title}: upper cue at the end`,
+            )
+            .toBe(true);
+          await picture(page, info, `${shot}-${title}-end`);
+          for (const name of FAR_KEYS[title]) {
+            // Whole: Playwright's own scroll stops at a key partly in view.
+            await named(sheet, name).evaluate((el) =>
+              el.scrollIntoView({ block: "nearest" }),
+            );
+            expect(
+              await wholeInRoom(sheet, name),
+              `${title}: ${name} reached`,
+            ).toBe(true);
+          }
+        }
+        info.annotations.push({
+          type: `overflowed on ${label}`,
+          description: overflowed.join(", ") || "none",
+        });
+      });
+    }
   });
 }
 
