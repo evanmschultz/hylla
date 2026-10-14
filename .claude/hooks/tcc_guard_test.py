@@ -361,6 +361,54 @@ ALLOWED = [
     "for c in a b; do ls -la ${c}/src; done",
 ]
 
+# Quoted pattern text (an XPath, a regex) is text the shell hands over, never a glob it expands.
+ALLOWED_PATTERN_TEXT = [
+    "python3 -B drive.py click \"//*[@role='tab'][normalize-space(.)='Models']\"",
+    "python3 -B drive.py click '//*[@role=\"tab\"]'",
+    "rg --files app .claude | rg '/[^/]*(graphproto|compact)[^/]*$|/graphproto/|vite[^/]*config'",
+    "rg --files app .claude | rg -e '/[^/]*(graphproto|compact)[^/]*$|/graphproto/|vite[^/]*config'",
+    "rg -n '/(src|tests)/[a-z_]*\\.rs$' crates",
+    "python3 x.py --path '/U*'",
+    # `[` with no `]` after it matches only itself: the test builtin, written out.
+    "n=0; while [ $n -lt 6 ]; do if pgrep -x cargo >/dev/null; then n=0; else n=$((n+1)); fi; "
+    "sleep 10; done; echo quiet",
+    "[ -f x ] && echo y",
+    "if [ \"$a\" = b ]; then echo y; fi",
+    "ls /Volumes/Scratch/x[",
+]
+
+# The same characters where the shell DOES expand them, or where a word's value is unknown.
+DENIED_PATTERN_TEXT = [
+    "python3 -B drive.py click //*[@role='tab'][normalize-space(.)='Models']",
+    "cp -r /U* /tmp/x",
+    "cp -r /Users/*/Down* /tmp/x",
+    "cp -r \"/Users/\"*/Down* /tmp/x",
+    "cp -r ~/D* /tmp/x",
+    "cp -r ~/\"D\"* /tmp/x",
+    "cp -r \"$HOME\"/D* /tmp/x",
+    "cp -r '/U'* /tmp/x",
+    "cp -r '/Users/tester/'D* /tmp/x",
+    # One spelling quoted, another bare: the bare one globs.
+    "echo '/U*'; cp -r /U* /tmp/x",
+    "cp -r /Users/tester/Down[l]oads /tmp/x",
+    "cp \"$X/Downloads\" /tmp/x",
+    "cp \"/Users/*/Downloads\" b",
+    # A walk root is read as a glob, quoted or not.
+    "ls '/U*'",
+    "du -sh '/Users/tester/D*'",
+    # A string a shell runs is read again, its own quoting and all.
+    "sh -c 'cp -r /U* /tmp/x'",
+    "bash -c \"cp -r ~/D* /tmp/x\"",
+    "eval 'cp -r /U* /tmp/x'",
+    "find . -exec cp -r /U* x \\;",
+    "alias q='cp -r /U* x'",
+    # `[` is literal, but sudo after it or in front of it is still sudo.
+    "sudo [ -f x ]",
+    "[ -f x ] && sudo ls",
+    "[ -f x ] && $UNSET_PROG ls",
+    "[ /Users/tester/Downloads ] && echo y",
+]
+
 # A loop variable is bound only where nothing else can change it.
 DENIED_LOOPS = [
     "for f in ~; do du -sh $f; done",
@@ -409,12 +457,12 @@ def main() -> int:
     failures = []
     for group, commands in (("walk", DENIED_WALKS), ("privacy", DENIED_PRIVACY),
                             ("sudo", DENIED_SUDO), ("heredoc", DENIED_HEREDOC),
-                            ("loop", DENIED_LOOPS)):
+                            ("loop", DENIED_LOOPS), ("pattern", DENIED_PATTERN_TEXT)):
         for command in commands:
             got = decide(command)
             if got != "deny":
                 failures.append(f"should DENY ({group}): {command!r} -> {got}")
-    for command in ALLOWED:
+    for command in ALLOWED + ALLOWED_PATTERN_TEXT:
         got = decide(command)
         if got != "allow":
             failures.append(f"should ALLOW: {command!r} -> {got}")
@@ -455,7 +503,8 @@ def main() -> int:
     for line in failures:
         print(line)
     total = (len(DENIED_WALKS) + len(DENIED_PRIVACY) + len(DENIED_SUDO) + len(DENIED_HEREDOC)
-             + len(DENIED_LOOPS) + len(ALLOWED))
+             + len(DENIED_LOOPS) + len(ALLOWED) + len(ALLOWED_PATTERN_TEXT)
+             + len(DENIED_PATTERN_TEXT))
     print(f"tcc_guard: {total} cases, {len(failures)} failure(s)")
     return 1 if failures else 0
 

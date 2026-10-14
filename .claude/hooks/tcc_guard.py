@@ -33,7 +33,9 @@ variables are expanded from this process's environment, `..` is folded, `/var` i
 
 UNDECIDABLE IS REFUSED ONLY WHEN IT COULD LAND IN THE REFUSED SET. A word built from a value this
 cannot evaluate (`$(...)`, an unset variable, a glob, a brace list) is read as its known prefix plus
-anything. A walk whose root could be a refused folder is refused: `du -sh /Volumes/Scratch/*`
+anything. A pattern character the shell never acts on is text, not a glob: one inside quotes, when
+every spelling of that word on the line quotes it (an XPath or a regex handed to a program), and a
+`[` with no `]` after it (the `[` builtin). A walk root is still read as a glob either way. A walk whose root could be a refused folder is refused: `du -sh /Volumes/Scratch/*`
 passes, `du -sh "$(pwd)"` does not. A word whose unknown part could be a home folder and whose
 known tail names a privacy folder (`$X/Downloads`) is refused. A program name built at run time is
 refused, since it could be sudo. A top-level `for NAME in WORDS` variable is read as each of its
@@ -61,6 +63,8 @@ KNOWN OPEN — looked for, never a proof there are no others:
   and launch options beyond git's `-c`/`!`, rg's `--pre`, man's `-P`/`--pager` and cargo's
   `--config`;
 - a program in the argv-inert list that runs a bare argument after all;
+- a program that matches a QUOTED pattern against the disk itself (`zip -r o "/Users/me/D*"`,
+  a script calling `glob`): the shell hands it text, and this reads that text as text;
 - Claude Code's own Read, Glob, Grep and LS tools: this guard sees only Bash.
 """
 
@@ -75,9 +79,10 @@ import sys
 
 from shell_words import (CMD_POS_PUNCT, ENV_ASSIGN, KEYWORDS_BEFORE_WORDS,
                          KEYWORDS_NAME_THEN_COMMAND, COMPOUND_OPENERS, SHELL_KEYWORDS, SUBST,
-                         WRAPPER_GRAMMARS, _backtick_body, _mask_substitutions, _prerender,
-                         _redirection_span, _segment_tokens, _skip_wrapper, _substitution_body,
-                         bound_expansion, split_segments)
+                         WRAPPER_GRAMMARS, _PATTERN_CHARS, _backtick_body, _has_unquoted,
+                         _mask_substitutions, _prerender, _raw_words, _redirection_span,
+                         _segment_tokens, _skip_wrapper, _substitution_body, bound_expansion,
+                         split_segments)
 
 HOME_LEAVES = ("downloads", "documents", "desktop", "music", "movies", "pictures")
 LIBRARY_LEAVES = ("mail", "messages", "safari", "calendars", "photos")
@@ -356,9 +361,10 @@ def _pin_scratch_roots(command: str) -> str:
 # Words.
 
 
-def _parts(word: str) -> list[tuple[str, str]]:
+def _parts(word: str, globs: bool = True) -> list[tuple[str, str]]:
     """`word` as ('lit', text) and ('unk', 'glob'|'var') parts, with `~` and plain variables taken
-    from this process's environment."""
+    from this process's environment. `globs=False` reads pattern characters as the literal text a
+    quoted word hands its program. A `[` with no `]` after it matches only itself, so it is text."""
     parts: list[tuple[str, str]] = []
 
     def lit(text):
@@ -410,11 +416,11 @@ def _parts(word: str) -> list[tuple[str, str]]:
             lit("$")
             i += 1
             continue
-        if c in "*?[":
+        if globs and (c in "*?" or c == "[" and "]" in word[i + 1:]):
             parts.append(("unk", "glob"))
             i += 1
             continue
-        if c == "{":
+        if globs and c == "{":
             m = _BRACE.match(word, i)
             if m:
                 parts.append(("unk", "glob"))
@@ -437,11 +443,11 @@ def _candidates(token: str) -> list[str]:
     return out
 
 
-def _judge_word(word: str, cwds: list, walk: bool) -> str | None:
+def _judge_word(word: str, cwds: list, walk: bool, globs: bool = True) -> str | None:
     """Reason `word`, read as a path, is refused, or None."""
     if not word:
         return None
-    parts = _parts(word)
+    parts = _parts(word, globs)
     if all(kind == "lit" for kind, _ in parts):
         text = "".join(value for _, value in parts)
         places = []
@@ -478,9 +484,9 @@ def _judge_word(word: str, cwds: list, walk: bool) -> str | None:
     return None
 
 
-def _judge_token(token: str, cwds: list, walk: bool) -> str | None:
+def _judge_token(token: str, cwds: list, walk: bool, globs: bool = True) -> str | None:
     for text in _candidates(token):
-        hit = _judge_word(text, cwds, walk)
+        hit = _judge_word(text, cwds, walk, globs)
         if hit:
             return hit
     return None
@@ -980,9 +986,25 @@ def _escalator_handed(name: str, args: list[str]) -> bool:
     return True
 
 
-def _segment(tokens: list[str], ctx: Context, depth: int):
+def _quoted_patterns(segment: str) -> set[str]:
+    """Tokens of `segment` whose every spelling in it quotes all its pattern characters, so the
+    shell hands the program those characters as text and matches no path with them. A token one
+    word spells unquoted, or that no single word spells, is left out."""
+    quoted, bare = set(), set()
+    for raw in _raw_words(segment):
+        try:
+            words = shlex.split(raw)
+        except ValueError:
+            continue
+        if len(words) != 1:
+            continue
+        (bare if _has_unquoted(raw, _PATTERN_CHARS) else quoted).add(words[0])
+    return quoted - bare
+
+
+def _segment(tokens: list[str], ctx: Context, depth: int, literal: frozenset = frozenset()):
     for t in tokens:
-        hit = _judge_token(t, ctx.cwds, walk=False)
+        hit = _judge_token(t, ctx.cwds, walk=False, globs=t not in literal)
         if hit:
             raise Refused(_PRIVACY.format(word=t, target=hit))
     for line in _env_split_strings(tokens):
@@ -1091,7 +1113,7 @@ def _analyze(command: str, ctx: Context, depth: int):
         if depth == 0:
             ctx.line_tokens.extend(tokens)
         if tokens:
-            _segment(tokens, ctx, depth)
+            _segment(tokens, ctx, depth, frozenset(_quoted_patterns(raw_segment.strip())))
 
 
 def refusal(command: str, cwd) -> str | None:

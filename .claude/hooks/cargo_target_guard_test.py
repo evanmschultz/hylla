@@ -415,6 +415,19 @@ ALLOWED = [
     "echo ${X:-/usr/local/bin/cargo}",
     "echo ${X:-cargo build}",
 
+    # A `case` subject and its patterns are matched, never run, even when a runtime value shapes
+    # them: the gh poll loop, verbatim.
+    "for i in $(seq 1 60); do s=$(gh run view 123 --json status,conclusion -q '...' 2>/dev/null); "
+    "case \"$s\" in completed*) echo \"$s\"; exit 0;; esac; sleep 60; done",
+    "case \"$x\" in a|b) echo a;; (c) echo c;; *) echo d;; esac",
+    "case $x in\n  a) echo a ;;\n  *) echo b ;;\nesac",
+    "case $x\nin a) echo a;; esac",
+    "if true; then case $(date) in Mon*) echo m;; esac; fi",
+    "case x in a) case $y in b) echo;; esac;; esac",
+    "case $x in a) echo a; esac",
+    "case $x in a) echo a;& b) echo b;;& *) echo c;; esac",
+    "case $x in cargo) echo;; esac",
+
     f"arch -arm64 CARGO_TARGET_DIR={LANE} cargo build",
     f"arch -e CARGO_TARGET_DIR={LANE} -arm64 cargo build",
     "arch -arm64 cargo fmt --all",
@@ -686,6 +699,19 @@ SHELL_SYNTAX_DENIED = [
     'case x in "$(cargo build)") echo;; esac',
     "for x in a; do cargo build; done",
     "for x in $(cargo build); do echo; done",
+    # The gh poll loop's twin, whose arm runs the polled value as a command.
+    "for i in $(seq 1 60); do s=$(gh run view 123 --json status,conclusion -q '...' 2>/dev/null); "
+    "case \"$s\" in completed*) $s build; exit 0;; esac; sleep 60; done",
+    "case \"$s\" in a) echo;; *) \"$s\" build;; esac",
+    "case $x in a) echo;; esac; $x build",
+    "case $x in a) echo; cargo build; esac",
+    "case $x in a) echo;& b) cargo build;; esac",
+    "case $x in a) case y in b) echo;; esac; cargo build;; esac",
+    "case $x in a) echo;; esac cargo build",
+    # A `case` this cannot read to its end is refused, never guessed past.
+    "case $x in a) echo",
+    "case $x foo a) cargo build;; esac",
+    "case $x in a; cargo build",
     # A function or an alias is the command it stands for.
     "function f { cargo build; }; f",
     "bash -O expand_aliases -c $'alias x=\"cargo build\"\\nx'",
