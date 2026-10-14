@@ -19411,3 +19411,19 @@ Broken if: a person is told about something they neither watch nor are addressed
 "Waiting on you" watch cannot be removed or changed; a quiet comment skips a person watching its
 card; an agent changes a person's watch or setting without their yes; the desktop and phone
 disagree on whether an entry notifies.
+
+## DL-634 · AN ENTRY CARRIES A DECLARED TYPE THAT WATCHES FILTER ON; NO SENDER-SIDE SILENCE. PHONE PUSHES SHOW DETAILS, END-TO-END ENCRYPTED (dev-ruled 2026-10-14, card b5652118 comment on item 6, and card 4fd8621c "A"; supersedes DL-633 item 6's wording about quiet)
+
+1. **Every board entry carries a declared type** (for example status, question, answer, decision),
+   an open registry seeded by defaults. A watch chooses which types reach it. The shipped defaults
+   leave routine status entries out; a person can add them back. A sender has no way to silence
+   an entry: the `notify:false` flag is retired in favour of the type, so no agent can decide for
+   a person what they see.
+2. **Phone pushes show what they are about: the card title, who wrote it and its first line,
+   encrypted end to end** with a key only the paired device holds, decrypted on the phone as the
+   push arrives. Apple's servers carry it but cannot read it. Until that lands, pushes keep their
+   fixed words.
+
+Broken if: a sender can stop an entry reaching a person who watches its type; a status entry
+reaches a person whose watches leave status out; a push shows card text that Apple's servers could
+read; a push still shows only fixed words after the encrypted path lands.
