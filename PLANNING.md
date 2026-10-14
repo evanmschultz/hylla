@@ -2175,6 +2175,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   4. You are above every level (4a).
   - 2b and 3b are declined, so they leave "Rulings this file asks you to change".
 - **Still open:** point 5, who approves a new orchestrator. **Needs you.**
+- **Ownership is separate from reach — open:** does a card have an owner distinct from its author and assigned agent? Within the levels an agent can reach, whose cards may it create, move, edit or archive? Reassignment must not silently change authorship or grant access above its level or into a sibling branch.
+  - [B10](#b10) covers card actions; [K8](#k8) covers approval and edit history. Decide how card-pinned and unpinned sessions receive these limits; tool visibility alone is not authority.
 - **Unblocks:** Wave 3, Rust lane A: who sets an agent's level, and who approves a new orchestrator.
 - **Depends on:** [L2](#l2) — ruled 3a (siblings go through the level above) needs a level above both: main under L2 a, a project root under L2 b.
 - **Depends on:** [I7](#i7) — I7 b changes this box: 1a needs I7's folder lookup, and 5a's outside-Hylla half goes away under I7 b.
@@ -3090,6 +3092,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Needs you — a parent cannot finish while a child is open?** Done through 'child of' itself, that would be a second wait beside BLOCKED BY: two links doing one thing. So either a parent's finish waits through BLOCKED BY (a wait made automatically on each child), or 'child of' only groups cards, with no check. Lean: the first.
 - **Tillsyn:** gated parent completion ([BD] §6).
 - **Missing to decide:** Not measured: whether the reverse lookup across project files is fast enough.
+- **Whose card may an agent change? — open:** [L5](#l5) separates ownership from level-based reach. Decide whether moving, re-parenting or archiving another agent's card needs the owner, the orchestrator above, or you. Text edits still follow [K8](#k8)'s approval and history requirements; permission to move is not permission to rewrite.
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 3, front end: the card rules (a parent cannot finish with a child open; a refused move is named).
 - **Depends on:** [B2](#b2) — under B2 b a branch move is only a field; moving to another branch is yours alone, so that field write is guarded.
