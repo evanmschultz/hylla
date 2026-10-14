@@ -21,6 +21,8 @@ type Sent = Exclude<ChordAction, { kind: "none" }>;
 declare global {
   interface Window {
     __terminalKeys: Sent[];
+    /** Each of the sheet's actions that is not a key, by name, as taken. */
+    __terminalKeyActions: string[];
   }
 }
 
@@ -49,10 +51,10 @@ function Keys({ mac = true }: { mac?: boolean }) {
         desktopIsMac={mac}
         macKeyNames={mac}
         onAction={(action) => window.__terminalKeys.push(action)}
-        onArm={() => {}}
-        onPaste={() => {}}
-        onCompose={() => {}}
-        onRedraw={() => {}}
+        onArm={() => window.__terminalKeyActions.push("arm")}
+        onPaste={() => window.__terminalKeyActions.push("paste")}
+        onCompose={() => window.__terminalKeyActions.push("compose")}
+        onRedraw={() => window.__terminalKeyActions.push("redraw")}
       />
     </>
   );
@@ -60,6 +62,7 @@ function Keys({ mac = true }: { mac?: boolean }) {
 
 export function mountTerminalKeys(mac = true): void {
   window.__terminalKeys = [];
+  window.__terminalKeyActions = [];
   const host = document.createElement("div");
   host.setAttribute("data-testid", "terminal-keys-host");
   Object.assign(host.style, {
@@ -82,6 +85,7 @@ export function mountTerminalKeys(mac = true): void {
  */
 export function mountTerminalKeysInShell(): void {
   window.__terminalKeys = [];
+  window.__terminalKeyActions = [];
   const host = document.createElement("div");
   host.setAttribute("data-testid", "terminal-keys-host");
   document.body.append(host);

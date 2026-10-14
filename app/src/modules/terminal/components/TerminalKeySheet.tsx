@@ -659,14 +659,18 @@ export function TerminalKeySheet({
 
   // A held modifier turns every key into a pick that only Send sends. Kept
   // past the sheet closing, the sheet opened later would take every tap as a
-  // pick, so what is held goes with the sheet, however it closes. A sheet
-  // opened again shows its keys, never the fold it was put away in.
-  useEffect(() => {
-    if (open) return;
+  // pick, so what is held goes with the sheet, however it closes, and again
+  // as it opens: nothing pressed in between may carry into the open sheet. A
+  // sheet opened again shows its keys, never the fold it was put away in.
+  // Set as `open` changes, not after: the open sheet's first frame shows no
+  // key held.
+  const [openWas, setOpenWas] = useState(open);
+  if (open !== openWas) {
+    setOpenWas(open);
     setMods(NO_MODS);
     setPicked(null);
     setFolded(false);
-  }, [open]);
+  }
 
   useEffect(() => {
     if (!open || !content) {

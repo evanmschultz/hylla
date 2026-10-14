@@ -1328,6 +1328,86 @@ for (const how of ["Escape", "Close"] as const) {
   });
 }
 
+/**
+ * Found reading the code: through the exit animation only the keys were
+ * guarded. A Hold key tapped then stayed held into the next open, where every
+ * key was a pick; Paste and Close still took their taps. Pressed where a
+ * finger lands, so what the press reaches is the browser's own hit test.
+ */
+test("nothing on a closing sheet takes a tap, and the next open holds no key", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(60_000);
+  const errors = collectBrowserErrors(page);
+  const sheet = await openOn(page, PHONE_17_PRO, "light");
+  await page.addStyleTag({
+    content:
+      "[data-terminal-keys-sheet][data-state=closed]{animation-duration:3s!important}",
+  });
+  await showGroup(page, "More");
+  const control = page.getByTestId(key("Control"));
+  const paste = sheet.getByRole("button", { name: "Paste" });
+  const close = sheet.locator("[data-keys-close]");
+  const centre = async (what: Locator) => {
+    const box = await what.boundingBox();
+    if (box === null) throw new Error("nothing drawn to press");
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const at = {
+    control: await centre(control),
+    paste: await centre(paste),
+    close: await centre(close),
+  };
+  // Every click that reaches Close, on its way down, before any handler.
+  await close.evaluate((el) => {
+    (window as { __closeClicks?: number }).__closeClicks = 0;
+    el.addEventListener(
+      "click",
+      () => {
+        const w = window as { __closeClicks?: number };
+        w.__closeClicks = (w.__closeClicks ?? 0) + 1;
+      },
+      { capture: true },
+    );
+  });
+
+  await page.keyboard.press("Escape");
+  // Precondition: the sheet is closing, drawn, with the three still on it.
+  await expect(
+    page.locator("[data-terminal-keys-sheet][data-state=closed]"),
+  ).toHaveCount(1);
+  await expect(paste).toBeAttached();
+  for (const p of [at.control, at.paste, at.close]) {
+    await page.mouse.click(p.x, p.y);
+  }
+  expect(
+    await page.evaluate(() => ({
+      held: document
+        .querySelector('[data-testid="terminal-key-Control"]')
+        ?.getAttribute("aria-pressed"),
+      actions: window.__terminalKeyActions,
+      closeClicks: (window as { __closeClicks?: number }).__closeClicks,
+      closing: document
+        .querySelector("[data-terminal-keys-sheet]")
+        ?.getAttribute("data-state"),
+    })),
+  ).toEqual({ held: "false", actions: [], closeClicks: 0, closing: "closed" });
+
+  await expect(sheet).toBeHidden({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Keys" }).click();
+  const again = page.getByRole("dialog", { name: "Keys" });
+  await expect(again).toBeVisible();
+  await expect(page.getByTestId(key("Control"))).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await showGroup(page, "Key");
+  await page.getByTestId(key("Escape")).click();
+  expect(await sent(page), "a key on the next open was a pick").toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+
 /** Letters and digits only, lower case: how speech matches a spoken name. */
 const spoken = (text: string) =>
   text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");

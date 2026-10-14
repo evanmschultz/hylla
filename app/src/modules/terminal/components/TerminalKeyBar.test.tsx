@@ -1225,6 +1225,73 @@ describe("TerminalKeyBar", { timeout: 60_000 }, () => {
   }
 
   /**
+   * Found reading the code: through the exit animation only the keys were
+   * guarded. A Hold key tapped then stayed held into the next open, and every
+   * key there was a pick; Paste still pasted from a sheet already going.
+   */
+  it("nothing on a closing sheet acts, and the next open holds no key", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    // The phone's own build, which reads the view's clipboard.
+    vi.stubEnv("MODE", "mobile");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText: async () => "ls", writeText: async () => {} },
+    });
+    let undo = () => {};
+    try {
+      // Positive control: Paste on the open sheet reaches the terminal, in
+      // less time than the closing one is given below.
+      openKeys();
+      showGroup("More");
+      const asked = performance.now();
+      tap(inSheet("Paste"));
+      await waitFor(() => expect(writes).toEqual(["ls"]));
+      expect(performance.now() - asked).toBeLessThan(1_000);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      writes.length = 0;
+
+      undo = slidesAway();
+      openKeys();
+      showGroup("More");
+      const closing = sheet();
+      const paste = within(closing).getByRole("button", { name: "Paste" });
+      const control = within(closing).getByRole("button", { name: "Control" });
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      // Precondition: the sheet is closing, and still on the page.
+      expect(closing.getAttribute("data-state")).toBe("closed");
+      expect(paste.isConnected).toBe(true);
+
+      tap(control);
+      tap(paste);
+      await act(() => new Promise((done) => setTimeout(done, 1_000)));
+      // Soft, so each way the closing sheet still acts is told apart.
+      expect
+        .soft(control.getAttribute("aria-pressed"), "held while closing")
+        .toBe("false");
+      expect.soft(writes, "pasted from a closing sheet").toEqual([]);
+      writes.length = 0;
+
+      openKeys();
+      expect
+        .soft(
+          inSheet("Control").getAttribute("aria-pressed"),
+          "held on the next open",
+        )
+        .toBe("false");
+      showGroup("Key");
+      tap(inSheet("Escape"));
+      expect(writes, "a key on the next open was a pick").toEqual(["\x1b"]);
+    } finally {
+      undo();
+      Reflect.deleteProperty(navigator, "clipboard");
+      vi.unstubAllEnvs();
+    }
+  });
+
+  /**
    * Every other way a held key stops being pressable stops its repeat too:
    * the finger taken by the system, the page put away, the app left, the
    * keys folded out of sight, the terminal gone.
