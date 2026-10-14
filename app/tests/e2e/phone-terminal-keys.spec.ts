@@ -728,6 +728,19 @@ async function openOn(
   await page.emulateMedia({ colorScheme: scheme });
   await page.setViewportSize({ width: phone.width, height: phone.height });
   await page.goto("/kanban.html", { waitUntil: "load" });
+  return openOnLoaded(page, phone, iosBodyPt);
+}
+
+/**
+ * `openOn` on the page already loaded, as it stands: the phone's frame and
+ * text sizes written, the sheet mounted and opened. A reload keeps the
+ * viewport and colour scheme and drops the rest, so this is what follows one.
+ */
+async function openOnLoaded(
+  page: Page,
+  phone: typeof PHONE_61,
+  iosBodyPt: number = IOS_BODY_DEFAULT_PX,
+): Promise<Locator> {
   await page.evaluate(
     ([top, bottom]) => {
       const root = document.documentElement.style;
@@ -1214,13 +1227,106 @@ test("survives careless use at 402 pt, and opens as new after a reload", async (
   expect(unfolded.held).toEqual(["Option"]);
   expect(unfolded.expanded).toEqual(["Move"]);
 
-  // Reloaded mid-chord: the sheet opens as it first did.
+  // Reloaded mid-chord, the page itself and no new navigation: the sheet
+  // opens as it first did.
+  const url = page.url();
+  await page.evaluate(() => {
+    (window as { __beforeReload?: boolean }).__beforeReload = true;
+  });
   await page.reload({ waitUntil: "load" });
-  const again = await openOn(page, PHONE_17_PRO, "light");
+  // Control: the same document, reloaded, with nothing of the last one left.
+  expect(page.url()).toBe(url);
+  expect(
+    await page.evaluate(() => ({
+      kind: (
+        performance.getEntriesByType("navigation")[0] as
+          | PerformanceNavigationTiming
+          | undefined
+      )?.type,
+      carried: (window as { __beforeReload?: boolean }).__beforeReload ?? false,
+    })),
+  ).toEqual({ kind: "reload", carried: false });
+  const again = await openOnLoaded(page, PHONE_17_PRO);
   expect(await sheetState(page, again)).toEqual(OPENED);
   expect(await sent(page)).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+/**
+ * Found by abuse in WebKit at 402 pt: ⌫ held repeating while Escape or Close
+ * put the sheet away, and deletes went on reaching the terminal through the
+ * sheet's exit animation, from a key no finger could press any more. Counted
+ * from the moment the close is pressed, so no send that raced it is counted.
+ */
+for (const how of ["Escape", "Close"] as const) {
+  test(`a held ⌫ sends nothing once the sheet starts closing, by ${how}`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    test.setTimeout(60_000);
+    const errors = collectBrowserErrors(page);
+    const sheet = await openOn(page, PHONE_17_PRO, "light");
+    // The exit animation drawn long, so a repeat would have ticks to fire
+    // in: the phone's own runs longer under a slowed or zoomed display.
+    await page.addStyleTag({
+      content:
+        "[data-terminal-keys-sheet][data-state=closed]{animation-duration:1s!important}",
+    });
+    // The count of sends when the close is pressed, taken before any handler
+    // of the page's own runs.
+    await page.evaluate((closeBy) => {
+      const take = () => {
+        (window as { __atClose?: number }).__atClose =
+          window.__terminalKeys.length;
+      };
+      if (closeBy === "Escape") {
+        window.addEventListener(
+          "keydown",
+          (e) => e.key === "Escape" && take(),
+          { capture: true },
+        );
+      } else {
+        document
+          .querySelector("[data-keys-close]")
+          ?.addEventListener("click", take, { capture: true });
+      }
+    }, how);
+    const thumb = (id: number) => ({
+      pointerType: "touch",
+      pointerId: id,
+      isPrimary: id === 21,
+      clientX: 1,
+      clientY: 1,
+    });
+    const back = page.getByTestId(key("Backspace"));
+    await back.dispatchEvent("pointerdown", thumb(21));
+    // Precondition: it repeats.
+    await expect.poll(async () => (await sent(page)).length).toBeGreaterThan(3);
+    if (how === "Escape") await page.keyboard.press("Escape");
+    else {
+      const close = sheet.locator("[data-keys-close]");
+      await close.dispatchEvent("pointerdown", thumb(22));
+      await close.dispatchEvent("pointerup", thumb(22));
+      await close.dispatchEvent("click");
+    }
+    // Precondition: the sheet is closing, drawn, with ⌫ still on it.
+    await expect(
+      page.locator("[data-terminal-keys-sheet][data-state=closed]"),
+    ).toHaveCount(1);
+    await expect(back).toBeAttached();
+    await expect(sheet).toBeHidden({ timeout: 5_000 });
+    await page.waitForTimeout(500);
+    const atClose = await page.evaluate(
+      () => (window as { __atClose?: number }).__atClose,
+    );
+    expect(atClose, "the close was pressed").toBeGreaterThan(3);
+    expect(
+      (await sent(page)).length - (atClose ?? 0),
+      `sent by ⌫ after ${how}`,
+    ).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}
 
 /** Letters and digits only, lower case: how speech matches a spoken name. */
 const spoken = (text: string) =>

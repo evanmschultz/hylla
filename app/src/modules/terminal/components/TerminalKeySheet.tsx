@@ -398,15 +398,23 @@ function TapButton({
 /**
  * One key. With nothing held it sends on the press and, where a keyboard's
  * key would, keeps sending while held; with a modifier held it is picked.
+ *
+ * A held key sends only while a finger could still press it. A closing sheet
+ * stays drawn through its exit animation, and a key on it is no key any more:
+ * once `live` is false it sends nothing, and a repeat under way stops. So does
+ * a repeat when a modifier is taken, the finger is taken by the system, or the
+ * page is put away; none of those ends with a lift this key would see.
  */
 function KeyButton({
   def,
+  live,
   picked,
   picking,
   onSend,
   onPick,
 }: {
   def: KeyDef;
+  live: boolean;
   picked: boolean;
   picking: boolean;
   onSend: () => void;
@@ -417,31 +425,44 @@ function KeyButton({
   const sentByPointer = useRef(false);
   const send = useRef(onSend);
   send.current = onSend;
+  // Read by a repeat's timer, which may fire before an effect below has run.
+  const sends = useRef(live && !picking);
+  sends.current = live && !picking;
   const stop = () => {
     if (delay.current) clearTimeout(delay.current);
     if (every.current) clearInterval(every.current);
     delay.current = null;
     every.current = null;
   };
-  useEffect(
-    () => () => {
-      if (delay.current) clearTimeout(delay.current);
-      if (every.current) clearInterval(every.current);
-    },
-    [],
-  );
-  // A modifier taken while this key is held repeating, by another finger,
-  // makes every key a pick: the repeat stops there, or it goes on sending the
-  // plain key under the modifier.
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
+  const tick = () => {
+    if (sends.current) send.current();
+    else stop();
+  };
   useEffect(() => {
-    if (!picking) return;
-    if (delay.current) clearTimeout(delay.current);
-    if (every.current) clearInterval(every.current);
-    delay.current = null;
-    every.current = null;
-  }, [picking]);
+    // The app left, or its page hidden: no lift reaches this key after it.
+    const put = () => stopRef.current();
+    const hidden = () => {
+      if (document.visibilityState === "hidden") put();
+    };
+    window.addEventListener("blur", put);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      put();
+      window.removeEventListener("blur", put);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, []);
+  useEffect(() => {
+    if (!live || picking) stopRef.current();
+  }, [live, picking]);
   const repeats = def.repeats === true && !picking;
-  const tap = useTap(() => (picking ? onPick() : send.current()));
+  const tap = useTap(() => {
+    if (!live) return;
+    if (picking) onPick();
+    else send.current();
+  });
   return (
     <Button
       variant={picked ? "default" : "outline"}
@@ -457,11 +478,14 @@ function KeyButton({
           return;
         }
         stop();
+        // Its click follows, and must not send what the press did not.
         sentByPointer.current = true;
+        if (!sends.current) return;
         send.current();
         delay.current = setTimeout(() => {
-          send.current();
-          every.current = setInterval(() => send.current(), REPEAT_EVERY_MS);
+          delay.current = null;
+          tick();
+          if (sends.current) every.current = setInterval(tick, REPEAT_EVERY_MS);
         }, REPEAT_DELAY_MS);
       }}
       onPointerMove={tap.onPointerMove}
@@ -815,6 +839,7 @@ export function TerminalKeySheet({
                             <KeyButton
                               key={k.name}
                               def={k}
+                              live={open}
                               picking={holding}
                               picked={holding && picked === k.name}
                               onSend={() => sendNow(k)}

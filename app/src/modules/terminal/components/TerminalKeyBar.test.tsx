@@ -1141,6 +1141,142 @@ describe("TerminalKeyBar", { timeout: 60_000 }, () => {
   });
 
   /**
+   * ⌫ held repeating, then pressed into repeating for 0.7 s: four deletes.
+   * Returns the key, still held.
+   */
+  const holdBackspace = () => {
+    const back = inSheet("Backspace");
+    fireEvent.pointerDown(back, { pointerType: "touch", pointerId: 21 });
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    // Precondition: it repeats.
+    expect(writes).toEqual(["\x7f", "\x7f", "\x7f", "\x7f"]);
+    return back;
+  };
+
+  /**
+   * The sheet slides in and away, as on the phone, so it stays on the page
+   * after it is closed: Radix keeps content whose exit animation has begun,
+   * which it tells by the computed animation's name changing. jsdom computes
+   * none, so the sheet's is given as the stylesheet's `data-[state]` rules
+   * give it. Call before the sheet opens; returns the undo.
+   */
+  const slidesAway = () => {
+    const real = window.getComputedStyle.bind(window);
+    const spy = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((el, pseudo) => {
+        const style = real(el, pseudo);
+        if (
+          !(el instanceof HTMLElement) ||
+          !("terminalKeysSheet" in el.dataset)
+        )
+          return style;
+        return new Proxy(style, {
+          get(target, prop) {
+            if (prop === "animationName")
+              return el.dataset.state === "closed" ? "exit" : "enter";
+            const value = Reflect.get(target, prop, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      });
+    return () => spy.mockRestore();
+  };
+
+  /**
+   * Found by abuse in WebKit at 402 pt: ⌫ held while Escape or Close put the
+   * sheet away, and deletes went on reaching the terminal through the exit
+   * animation, from a key no finger could press any more.
+   */
+  for (const how of ["Close", "Escape"] as const) {
+    it(`a key held repeating sends nothing once the sheet starts closing, by ${how}`, async () => {
+      const leafId = await liveLeaf();
+      await barFor(leafId);
+      const undo = slidesAway();
+      try {
+        openKeys();
+        vi.useFakeTimers();
+        const back = holdBackspace();
+        const closing = sheet();
+        if (how === "Close") tap(inSheet("Close"));
+        else
+          fireEvent.keyDown(document.activeElement ?? document.body, {
+            key: "Escape",
+          });
+        // Precondition: the sheet is closing, and the held key still there.
+        expect(closing.getAttribute("data-state")).toBe("closed");
+        expect(back.isConnected).toBe(true);
+        act(() => {
+          vi.advanceTimersByTime(1_000);
+        });
+        expect(writes, "sent after the sheet began closing").toHaveLength(4);
+        // A press landing on the closing sheet sends nothing either.
+        fireEvent.pointerUp(back, { pointerType: "touch", pointerId: 21 });
+        fireEvent.pointerDown(back, { pointerType: "touch", pointerId: 23 });
+        fireEvent.pointerUp(back, { pointerType: "touch", pointerId: 23 });
+        fireEvent.click(back);
+        expect(writes, "sent by a press on the closing sheet").toHaveLength(4);
+      } finally {
+        undo();
+      }
+    });
+  }
+
+  /**
+   * Every other way a held key stops being pressable stops its repeat too:
+   * the finger taken by the system, the page put away, the app left, the
+   * keys folded out of sight, the terminal gone.
+   */
+  for (const how of [
+    "pointer cancel",
+    "page hidden",
+    "window blur",
+    "fold",
+    "unmount",
+  ] as const) {
+    it(`a key held repeating stops on ${how}`, async () => {
+      const leafId = await liveLeaf();
+      const view = await barFor(leafId);
+      openKeys();
+      vi.useFakeTimers();
+      const back = holdBackspace();
+      try {
+        if (how === "pointer cancel") {
+          fireEvent.pointerCancel(back, {
+            pointerType: "touch",
+            pointerId: 21,
+          });
+        } else if (how === "page hidden") {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            get: () => "hidden",
+          });
+          fireEvent(document, new Event("visibilitychange"));
+        } else if (how === "window blur") {
+          fireEvent(window, new FocusEvent("blur"));
+        } else if (how === "fold") {
+          fireEvent.click(within(sheet()).getByTestId("terminal-keys-fold"));
+          // Precondition: folded, the keys are out of sight.
+          expect(within(sheet()).queryByTestId("terminal-key-Backspace")).toBe(
+            null,
+          );
+        } else {
+          view.unmount();
+        }
+        act(() => {
+          vi.advanceTimersByTime(1_000);
+        });
+        expect(writes, `sent after ${how}`).toHaveLength(4);
+      } finally {
+        // The document's own answer again, from its prototype.
+        delete (document as { visibilityState?: unknown }).visibilityState;
+      }
+    });
+  }
+
+  /**
    * Which keys a keyboard has is the desktop's fact. The phone's own platform
    * is always iOS and says nothing about it, so Cmd rests on the desktop's
    * answer and is withheld when there is none.
