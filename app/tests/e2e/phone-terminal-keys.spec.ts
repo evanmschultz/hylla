@@ -113,10 +113,10 @@ const COMMON = [
   "Up",
   "Right",
   "Forward Delete",
-  "C",
+  "Control C",
 ];
 const key = (name: string) => `terminal-key-${name}`;
-const GROUPS = ["Key", "Move", "Function", "More"] as const;
+const GROUPS = ["Key", "Characters", "Move", "Function", "More"] as const;
 const groupToggle = (title: string) => `terminal-keys-group-${title}`;
 
 /**
@@ -271,7 +271,13 @@ for (const zoom of [1, 1.5, 1.55]) {
         page,
         toggles,
         async () => {
-          for (const title of ["Move", "Function", "More", "Key"]) {
+          for (const title of [
+            "Characters",
+            "Move",
+            "Function",
+            "More",
+            "Key",
+          ]) {
             await showGroup(page, title);
             const open = await Promise.all(
               GROUPS.map((t) =>
@@ -289,7 +295,9 @@ for (const zoom of [1, 1.5, 1.55]) {
       // key and being told a combination cannot be sent move none of them.
       // Keys in the first rows, which show at every zoom: a click on one a
       // scroll away scrolls the keys, which is the click and not the sheet.
-      const watched = ["Control", "Command", "Escape", "Tab", "C"].map(key);
+      const watched = ["Control", "Command", "Escape", "Tab", "Control C"].map(
+        key,
+      );
       const PRESS = PRESS_PX;
       await expectSteady(
         page,
@@ -307,6 +315,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       const send = sheet.getByRole("button", { name: "Send", exact: true });
       await expect(send).toBeDisabled();
       await sheet.getByRole("button", { name: "Control", exact: true }).click();
+      await showGroup(page, "Characters");
       const c = sheet.getByRole("button", { name: "C", exact: true });
       await c.click();
       await expect(sheet.getByTestId("chord-preview")).toHaveText("⌃ + C");
@@ -320,7 +329,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       const [picked, held, other] = [
         await settledFill(page, key("C")),
         await settledFill(page, key("Control")),
-        await settledFill(page, key("Tab")),
+        await settledFill(page, key("D")),
       ];
       expect([picked === held, picked === other]).toEqual([true, false]);
 
@@ -380,8 +389,9 @@ for (const zoom of [1, 1.5, 1.55]) {
       // Each group's last key is a scroll away at most, no further.
       const scroller = page.getByTestId("terminal-keys-scroller");
       for (const [title, last] of [
-        ["Key", "K"],
-        ["Move", "Control End"],
+        ["Key", "Space"],
+        ["Characters", "Backslash"],
+        ["Move", "Insert"],
         ["Function", "F12"],
       ]) {
         await showGroup(page, title);
@@ -423,7 +433,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       await expect(sheet).toBeVisible();
       for (const [title, last] of [
         ["Move", "Home"],
-        ["Move", "Control End"],
+        ["Move", "Insert"],
         ["Function", "F12"],
       ]) {
         await showGroup(page, title);
@@ -488,9 +498,11 @@ for (const zoom of [1, 1.5, 1.55]) {
         expect(found.count).toBeGreaterThan(35);
         expect(found.cut, "keys whose mark is cut").toEqual([]);
         expect(found.meet, "keys that meet").toEqual([]);
-        // Marks, not words: only the letter keys and F-keys are letters.
+        // Marks, not words: only the letter keys, F-keys and Ins are letters.
         expect(
-          found.labels.filter((l) => /[a-z]{2,}/i.test(l) && !/^F\d+$/.test(l)),
+          found.labels.filter(
+            (l) => /[a-z]{2,}/i.test(l) && !/^(?:F\d+|Ins)$/.test(l),
+          ),
         ).toEqual([]);
         await picture(
           page,
@@ -574,6 +586,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       await expect(
         sheet.getByRole("button", { name: "Control", exact: true }),
       ).toHaveAttribute("aria-pressed", "true");
+      await showGroup(page, "Characters");
       await page.getByTestId(key("C")).click();
       await sheet.getByRole("button", { name: "Send", exact: true }).click();
       expect(await sent(page)).toEqual([{ kind: "bytes", data: "\u0003" }]);
@@ -669,14 +682,42 @@ for (const zoom of [1, 1.5, 1.55]) {
  */
 const PHONE_61 = { width: 390, height: 844, top: 47, bottom: 34 };
 const PHONE_SE = { width: 375, height: 667, top: 20, bottom: 0 };
+/** The developer's own phone, an iPhone 17 Pro. */
+const PHONE_17_PRO = { width: 402, height: 874, top: 62, bottom: 34 };
 
 /** Each group's keys that sat past its first row, by name. */
 const FAR_KEYS: Record<(typeof GROUPS)[number], string[]> = {
-  Key: ["Forward Delete", "K"],
-  Move: ["Control End"],
+  Key: ["Forward Delete", "Enter", "Backspace", "Space"],
+  Characters: ["K", "Backslash"],
+  Move: ["Control End", "Insert"],
   Function: ["F12"],
   More: ["Redraw"],
 };
+
+/**
+ * How many lines the group buttons take, by their tops, and the px their row
+ * has to spare were they on one line (negative: what one line lacks).
+ */
+async function groupLines(
+  page: Page,
+): Promise<{ lines: number; spare: number }> {
+  const boxes = await Promise.all(
+    GROUPS.map((t) => page.getByTestId(groupToggle(t)).boundingBox()),
+  );
+  // Control: every group button was laid out.
+  expect(boxes.every((b) => b !== null)).toBe(true);
+  const row = await page.locator("[data-keys-groups]").evaluate((el) => ({
+    width: el.clientWidth,
+    gap: Number.parseFloat(getComputedStyle(el).columnGap) || 0,
+  }));
+  const used =
+    boxes.reduce((sum, b) => sum + (b?.width ?? 0), 0) +
+    row.gap * (boxes.length - 1);
+  return {
+    lines: new Set(boxes.map((b) => Math.round(b?.y ?? -1))).size,
+    spare: Math.round(row.width - used),
+  };
+}
 
 async function openOn(
   page: Page,
@@ -795,53 +836,55 @@ for (const scheme of ["light", "dark"] as const) {
      * say so, and read as keys that were missing. Close wrapped under the
      * Hold line and the group buttons onto two lines, taking that room.
      */
-    test("on a 390 x 844 phone, every key of every group shows with no scrolling, on one Hold line and one group line", async ({
-      page,
-    }, info) => {
-      oneProjectPerEngine(info);
-      const sheet = await openOn(page, PHONE_61, scheme);
+    for (const phone of [PHONE_61, PHONE_17_PRO]) {
+      test(`on a ${phone.width} x ${phone.height} phone, every key of every group shows with no scrolling, on one Hold line and one group line`, async ({
+        page,
+      }, info) => {
+        oneProjectPerEngine(info);
+        const sheet = await openOn(page, phone, scheme);
 
-      // Close is on the Hold line: its middle level with a held key's.
-      const close = await sheet
-        .getByRole("button", { name: "Close" })
-        .boundingBox();
-      const held = await named(sheet, "Control").boundingBox();
-      if (close === null || held === null) throw new Error("not laid out");
-      expect(
-        Math.abs(close.y + close.height / 2 - (held.y + held.height / 2)),
-        "Close's middle against Control's",
-      ).toBeLessThanOrEqual(1);
-
-      for (const title of GROUPS) {
-        await showGroup(page, title);
-        // The four group buttons on one line, whichever is open.
-        const tops = await Promise.all(
-          GROUPS.map(
-            async (t) =>
-              (await page.getByTestId(groupToggle(t)).boundingBox())?.y,
-          ),
-        );
+        // Close is on the Hold line: its middle level with a held key's.
+        const close = await sheet
+          .getByRole("button", { name: "Close" })
+          .boundingBox();
+        const held = await named(sheet, "Control").boundingBox();
+        if (close === null || held === null) throw new Error("not laid out");
         expect(
-          new Set(tops.map((y) => Math.round(y ?? -1))).size,
-          `group buttons' lines with ${title} open`,
-        ).toBe(1);
+          Math.abs(close.y + close.height / 2 - (held.y + held.height / 2)),
+          "Close's middle against Control's",
+        ).toBeLessThanOrEqual(1);
 
-        const { hidden, scrollTop } = await keysOverflow(page);
-        expect(scrollTop, `${title}: scrolled`).toBe(0);
-        expect(hidden, `${title}: px of keys out of sight`).toBeLessThanOrEqual(
-          1,
-        );
-        for (const name of FAR_KEYS[title]) {
+        for (const title of GROUPS) {
+          await showGroup(page, title);
+          // The group buttons on one line, whichever is open.
+          const row = await groupLines(page);
           expect(
-            await wholeInRoom(sheet, name),
-            `${title}: ${name} in view`,
-          ).toBe(true);
+            row.lines,
+            `group buttons' lines with ${title} open (${row.spare} px spare)`,
+          ).toBe(1);
+
+          const { hidden, scrollTop } = await keysOverflow(page);
+          expect(scrollTop, `${title}: scrolled`).toBe(0);
+          expect(
+            hidden,
+            `${title}: px of keys out of sight`,
+          ).toBeLessThanOrEqual(1);
+          for (const name of FAR_KEYS[title]) {
+            expect(
+              await wholeInRoom(sheet, name),
+              `${title}: ${name} in view`,
+            ).toBe(true);
+          }
+          // Nothing to scroll, so nothing says there is.
+          expect(await cueShows(sheet), `${title}: scroll cue`).toBe(false);
+          await picture(
+            page,
+            info,
+            `terminal-keys-${phone.width}-${scheme}-${title}`,
+          );
         }
-        // Nothing to scroll, so nothing says there is.
-        expect(await cueShows(sheet), `${title}: scroll cue`).toBe(false);
-        await picture(page, info, `terminal-keys-390-${scheme}-${title}`);
-      }
-    });
+      });
+    }
 
     /**
      * The smallest phone has room for fewer rows, as has a larger iOS Text
@@ -852,6 +895,7 @@ for (const scheme of ["light", "dark"] as const) {
     for (const [label, phone, bodyPt] of [
       ["a 375 x 667 phone", PHONE_SE, IOS_BODY_DEFAULT_PX],
       ["a 390 x 844 phone at iOS Text Size XL", PHONE_61, 19],
+      ["a 402 x 874 phone at iOS Text Size XL", PHONE_17_PRO, 19],
     ] as const) {
       test(`on ${label}, a group that runs past its room shows that it scrolls`, async ({
         page,
@@ -868,6 +912,16 @@ for (const scheme of ["light", "dark"] as const) {
           });
           const { hidden } = await keysOverflow(page);
           await picture(page, info, `${shot}-${title}`);
+          // A group button on a second line takes a row from the keys.
+          const row = await groupLines(page);
+          expect(
+            row.lines,
+            `group buttons' lines with ${title} open (${row.spare} px spare)`,
+          ).toBe(1);
+          info.annotations.push({
+            type: `group row px spare, ${title} open`,
+            description: String(row.spare),
+          });
           if (hidden <= 1) {
             expect(
               await cueShows(sheet),
@@ -920,6 +974,49 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+/**
+ * The chords Enter and Backspace are on the sheet for, held and sent from it
+ * on the developer's phone, as the Mac's own terminal sends them at a prompt:
+ * Command Delete clears the line (End, then Ctrl+U), Option Delete the word
+ * behind, Shift or Option Return is a new line. Control C is one tap.
+ */
+test("held chords with Enter, Backspace and a symbol send the Mac's bytes; Control C is one tap", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(90_000);
+  const sheet = await openOn(page, PHONE_17_PRO, "light");
+  const chords: [string, string, string, string][] = [
+    ["Command", "Key", "Backspace", "\x1bOF\x15"],
+    ["Option", "Key", "Backspace", "\x17"],
+    ["Shift", "Key", "Enter", "\x1b\r"],
+    ["Option", "Key", "Enter", "\x1b\r"],
+    ["Option", "Characters", "Vertical Bar", "\x1b|"],
+  ];
+  for (const [hold, group, name] of chords) {
+    if (!(await sheet.isVisible())) {
+      await page.getByRole("button", { name: "Keys" }).click();
+      await expect(sheet).toBeVisible();
+    }
+    await named(sheet, hold).click();
+    await showGroup(page, group);
+    await page.getByTestId(key(name)).click();
+    await sheet.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(sheet).toBeHidden();
+  }
+  expect(await sent(page)).toEqual(
+    chords.map(([, , , data]) => ({ kind: "bytes", data })),
+  );
+
+  await page.getByRole("button", { name: "Keys" }).click();
+  await showGroup(page, "Key");
+  await page.getByTestId(key("Control C")).click();
+  // Sent on the tap, with nothing held, and the keys stay for the next one.
+  const all = await sent(page);
+  expect(all[all.length - 1]).toEqual({ kind: "bytes", data: "\x03" });
+  await expect(sheet).toBeVisible();
+});
+
 /** Each element's text, and whether it is drawn in the keys' own font. */
 function inKeysFont(page: Page, selector: string) {
   return page.evaluate((sel) => {
@@ -967,6 +1064,9 @@ test("every key mark is drawn in the keys font, wherever it shows", async ({
     "Tab",
     "Forward Delete",
     "Shift Tab",
+    "Backspace",
+    "Enter",
+    "Control C",
   ];
   const onKeys = await inKeysFont(
     page,
@@ -976,9 +1076,10 @@ test("every key mark is drawn in the keys font, wherever it shows", async ({
   // icon, not a character (`Tab's mark is the size…` below), so Tab's text
   // is empty and Shift Tab's is Shift's mark.
   expect(onKeys.map((k) => k.text).sort()).toEqual(
-    ["⇧", "⌃", "⌥", "⌘", "⎋", "", "⌦", "⇧"].sort(),
+    ["⇧", "⌃", "⌥", "⌘", "⎋", "", "⌦", "⇧", "⌫", "↩︎", "⌃C"].sort(),
   );
   // And it tells the fonts apart: a letter key is in the code font.
+  await showGroup(page, "Characters");
   const letter = await inKeysFont(page, `[data-testid="${key("C")}"]`);
   expect(letter).toEqual([{ text: "C", keysFont: false }]);
 
@@ -1092,6 +1193,7 @@ for (const largest of [false, true]) {
       "Down",
       "Tab",
       "Shift Tab",
+      "Space",
     ]);
     const piece = (id: string, i: number) => {
       const p = ink.find((k) => k.id === key(id))?.pieces[i];
@@ -1105,7 +1207,8 @@ for (const largest of [false, true]) {
     for (const p of [shift, right, down]) {
       expect(p.w * p.h, `${p.mark} has ink`).toBeGreaterThan(20);
     }
-    const tabs = [piece("Tab", 0), piece("Shift Tab", 1)];
+    // ␣ too: every font draws it as a low dash, so it is drawn as ⇥ is.
+    const tabs = [piece("Tab", 0), piece("Shift Tab", 1), piece("Space", 0)];
     // Shift Tab's first mark is Shift's own, drawn as Shift's key draws it.
     expect(piece("Shift Tab", 0).mark).toBe("⇧");
     const report = tabs.map((t) => ({
@@ -1184,6 +1287,7 @@ test("at the largest font size, the lines under the keys show their letters whol
   const lines: Awaited<ReturnType<typeof textReach>>[] = [];
   lines.push(await textReach(preview));
   await page.getByTestId(key("Command")).click();
+  await showGroup(page, "Characters");
   await page.getByTestId(key("D")).click();
   await expect(sheet.getByRole("alert")).toContainText("Mac keeps");
   lines.push(await textReach(preview));

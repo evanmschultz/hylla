@@ -811,7 +811,7 @@ describe("TerminalKeyBar", () => {
     if (toggle.getAttribute("aria-expanded") !== "true")
       fireEvent.click(toggle);
   };
-  const GROUPS = ["Key", "Move", "Function", "More"];
+  const GROUPS = ["Key", "Characters", "Move", "Function", "More"];
 
   it("shown for an active terminal tab in compact only", async () => {
     const leafId = await liveLeaf();
@@ -875,6 +875,7 @@ describe("TerminalKeyBar", () => {
     openKeys();
     const ctrl = inSheet("Control");
     fireEvent.click(ctrl);
+    showGroup("Characters");
     fireEvent.click(inSheet("C"));
     expect(ctrl.getAttribute("aria-pressed")).toBe("true");
     expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
@@ -913,6 +914,7 @@ describe("TerminalKeyBar", () => {
       within(sheet())
         .getAllByRole("button")
         .map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    showGroup("Characters");
     const before = names();
     fireEvent.click(inSheet("Control"));
     fireEvent.click(inSheet("C"));
@@ -979,6 +981,7 @@ describe("TerminalKeyBar", () => {
 
     expect(tapNoClick(inSheet("Control"))).toBe(false);
     expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    showGroup("Characters");
     tapNoClick(inSheet("C"));
     expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByTestId("chord-preview").textContent).toBe("⌃ + C");
@@ -995,6 +998,7 @@ describe("TerminalKeyBar", () => {
     openKeys();
     tap(inSheet("Control"));
     expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    showGroup("Characters");
     tap(inSheet("C"));
     tap(inSheet("Send"));
     expect(writes).toEqual(["\x03"]);
@@ -1021,7 +1025,9 @@ describe("TerminalKeyBar", () => {
 
     openKeys();
     tap(inSheet("Control"));
+    showGroup("Characters");
     tap(inSheet("C"));
+    showGroup("Key");
     tap(inSheet("Close"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     openKeys();
@@ -1131,14 +1137,46 @@ describe("TerminalKeyBar", () => {
     openKeys();
     await waitFor(() => expect(inSheet("Command")).toBeTruthy());
     fireEvent.click(inSheet("Command"));
+    showGroup("Characters");
     fireEvent.click(inSheet("D"));
     expect((inSheet("Send") as HTMLButtonElement).disabled).toBe(true);
     expect(within(sheet()).getByRole("alert").textContent).toMatch(/Mac keeps/);
 
     // Cmd+Left is the line's start, sent as the Mac's own terminal sends it.
+    showGroup("Key");
     fireEvent.click(inSheet("Left"));
     fireEvent.click(inSheet("Send"));
     expect(writes).toEqual(["\x1bOH"]);
+  });
+
+  /**
+   * The chords the sheet's Enter and Backspace are there for, held and sent
+   * from the sheet, as the Mac's own terminal sends them at a prompt: Command
+   * Delete clears the line, Option Delete the word behind, and Shift or
+   * Option Return is a new line in an agent's prompt.
+   */
+  it("sends Command and Option Delete, and Shift and Option Return, as the Mac does", async () => {
+    desktopOs = "macos";
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    for (const [hold, key] of [
+      ["Command", "Backspace"],
+      ["Option", "Backspace"],
+      ["Shift", "Enter"],
+      ["Option", "Enter"],
+    ]) {
+      openKeys();
+      await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+      fireEvent.click(inSheet(hold));
+      fireEvent.click(inSheet(key));
+      fireEvent.click(inSheet("Send"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+    expect(writes).toEqual(["\x1bOF\x15", "\x17", "\x1b\r", "\x1b\r"]);
+    // And Control C, one tap, nothing held.
+    openKeys();
+    fireEvent.click(inSheet("Control C"));
+    expect(writes[writes.length - 1]).toBe("\x03");
   });
 
   it("holds Control for the next key typed on the soft keyboard", async () => {
@@ -1183,27 +1221,41 @@ describe("TerminalKeyBar", () => {
   });
 
   /**
-   * The phone's keyboard has Return, Delete and a space bar; the sheet offers
-   * the keys it lacks instead, named as the desktop's own keys are.
+   * The keys a terminal is driven with, named as the desktop's own keys are:
+   * the ones a phone keyboard lacks, and Return, Delete and the space bar,
+   * which a chord such as Command Delete needs on the sheet where the
+   * modifier is held.
    */
-  it("offers the keys the phone lacks, and none the phone has", async () => {
+  it("offers the keys a terminal is driven with, each sending its own bytes", async () => {
     const leafId = await liveLeaf();
     await barFor(leafId);
     openKeys();
-    for (const title of GROUPS) {
-      showGroup(title);
-      for (const gone of ["Enter", "Backspace", "Space"]) {
-        expect(
-          within(sheet()).queryByRole("button", { name: gone }),
-          `${gone} in ${title}`,
-        ).toBeNull();
-      }
-    }
     const added: [string, string[]][] = [
-      ["Key", ["Forward Delete"]],
+      ["Key", ["Control C", "Forward Delete", "Enter", "Backspace", "Space"]],
+      [
+        "Characters",
+        [
+          "C",
+          "K",
+          "Vertical Bar",
+          "Slash",
+          "Hyphen",
+          "Tilde",
+          "Backtick",
+          "Backslash",
+        ],
+      ],
       [
         "Move",
-        ["Page Up", "Page Down", "Home", "End", "Control Home", "Control End"],
+        [
+          "Page Up",
+          "Page Down",
+          "Home",
+          "End",
+          "Control Home",
+          "Control End",
+          "Insert",
+        ],
       ],
       ["Function", Array.from({ length: 12 }, (_, i) => `F${i + 1}`)],
     ];
@@ -1214,11 +1266,29 @@ describe("TerminalKeyBar", () => {
     showGroup("Move");
     fireEvent.click(inSheet("Page Up"));
     fireEvent.click(inSheet("Control End"));
+    fireEvent.click(inSheet("Insert"));
     showGroup("Function");
     fireEvent.click(inSheet("F5"));
+    showGroup("Characters");
+    fireEvent.click(inSheet("Vertical Bar"));
+    fireEvent.click(inSheet("Backslash"));
     showGroup("Key");
     fireEvent.click(inSheet("Forward Delete"));
-    expect(writes).toEqual(["\x1b[5~", "\x1b[1;5F", "\x1b[15~", "\x1b[3~"]);
+    fireEvent.click(inSheet("Control C"));
+    fireEvent.click(inSheet("Enter"));
+    fireEvent.click(inSheet("Space"));
+    expect(writes).toEqual([
+      "\x1b[5~",
+      "\x1b[1;5F",
+      "\x1b[2~",
+      "\x1b[15~",
+      "|",
+      "\\",
+      "\x1b[3~",
+      "\x03",
+      "\r",
+      " ",
+    ]);
   });
 
   /**
@@ -1275,6 +1345,7 @@ describe("TerminalKeyBar", () => {
         .map((b) => [b.textContent, b.getAttribute("aria-label")]);
     expect(group("Key")).toEqual([
       ["⎋", "Escape"],
+      ["⌃C", "Control C"],
       // ⇥ is an icon, not a character (the test above).
       ["", "Tab"],
       ["⇧", "Shift Tab"],
@@ -1283,7 +1354,20 @@ describe("TerminalKeyBar", () => {
       ["↑", "Up"],
       ["→", "Right"],
       ["⌦", "Forward Delete"],
+      ["↩︎", "Enter"],
+      ["⌫", "Backspace"],
+      // ␣ is drawn too, as ⇥ is.
+      ["", "Space"],
+    ]);
+    showGroup("Characters");
+    expect(group("Characters")).toEqual([
       ...["C", "D", "Z", "L", "R", "A", "E", "U", "W", "K"].map((c) => [c, c]),
+      ["|", "Vertical Bar"],
+      ["/", "Slash"],
+      ["-", "Hyphen"],
+      ["~", "Tilde"],
+      ["`", "Backtick"],
+      ["\\", "Backslash"],
     ]);
     showGroup("Move");
     expect(group("Move")).toEqual([
@@ -1293,15 +1377,19 @@ describe("TerminalKeyBar", () => {
       ["⇟", "Page Down"],
       ["⌃↖︎", "Control Home"],
       ["⌃↘︎", "Control End"],
+      ["Ins", "Insert"],
     ]);
     // No key carries a word where its mark fits, in any group.
     const words = GROUPS.flatMap((title) => {
       showGroup(title);
-      return within(sheet())
-        .getAllByRole("button")
-        .filter((b) => b.closest("[data-keys-hold], section") !== null)
-        .map((b) => b.textContent ?? "")
-        .filter((t) => /[a-z]{2,}/i.test(t) && !/^F\d+$/.test(t));
+      return (
+        within(sheet())
+          .getAllByRole("button")
+          .filter((b) => b.closest("[data-keys-hold], section") !== null)
+          .map((b) => b.textContent ?? "")
+          // F-keys and Ins are the legends a keyboard prints.
+          .filter((t) => /[a-z]{2,}/i.test(t) && !/^(?:F\d+|Ins)$/.test(t))
+      );
     });
     // Control: the walk reached the group whose buttons are words.
     expect(words).toContain("Redraw");
@@ -1453,6 +1541,7 @@ describe("TerminalKeyBar", () => {
 
     fireEvent.click(inSheet("Show keys"));
     expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    showGroup("Characters");
     tap(inSheet("C"));
     tap(inSheet("Send"));
     expect(writes).toEqual(["\x03"]);

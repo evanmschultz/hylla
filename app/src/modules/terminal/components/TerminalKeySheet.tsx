@@ -53,7 +53,7 @@ type ModDef = { mod: keyof ChordMods; label: string; name: string };
 /**
  * Every mark a key shows, in one place, so relabelling the keys is one edit
  * here. A pair is the mark on a Mac desktop's key, then on any other's; a
- * letter or an F-key shows itself and is not listed.
+ * letter, a typed symbol or an F-key shows itself and is not listed.
  */
 export const KEY_LABELS = {
   ctrl: ["⌃", "Ctrl"],
@@ -67,8 +67,13 @@ export const KEY_LABELS = {
   up: "↑",
   right: "→",
   delete: "⌦",
-  // U+FE0E asks for the plain mark: these two have an emoji form, which iOS
+  backspace: "⌫",
+  space: "␣",
+  // No mark for Insert reads as one: a keyboard prints the word, shortened.
+  insert: "Ins",
+  // U+FE0E asks for the plain mark: these have an emoji form, which iOS
   // draws as a coloured tile among the other keys' marks.
+  enter: "↩︎",
   home: "↖︎",
   end: "↘︎",
   pageup: "⇞",
@@ -102,19 +107,46 @@ export function modifierNames(desktopIsMac: boolean): ModDef[] {
     : [m("ctrl", "Control"), m("alt", "Alt"), m("shift", "Shift")];
 }
 
+/** The characters shells take most and a phone's keyboard hides a page away. */
+const SYMBOLS: { name: string; char: string }[] = [
+  { name: "Vertical Bar", char: "|" },
+  { name: "Slash", char: "/" },
+  { name: "Hyphen", char: "-" },
+  { name: "Tilde", char: "~" },
+  { name: "Backtick", char: "`" },
+  { name: "Backslash", char: "\\" },
+];
+
+type KeyGroup = {
+  /** The group's name, as its button is read out. */
+  title: string;
+  /** What its button shows, where the name is too long for one line of them. */
+  short?: string;
+  keys: KeyDef[];
+};
+
 /**
- * The keys a phone keyboard lacks, by what they are for, each shown by the
+ * The keys a terminal is driven with, by what they are for, each shown by the
  * mark a keyboard and a Mac's menus use for it. Return, Delete and the space
- * bar are on the phone's own keyboard; a chord with one is the modifier held
- * here and the key typed there.
+ * bar are on the phone's keyboard too, but a chord such as Command Delete
+ * needs them here, where the modifier is held. Each group fits a phone's
+ * room for keys without scrolling, so the named keys and the characters are
+ * two groups: together they ran a row past it.
  */
-function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
+function keyGroups(desktopIsMac: boolean): KeyGroup[] {
   const at = (id: keyof typeof KEY_LABELS) => mark(id, desktopIsMac);
   return [
     {
       title: "Key",
       keys: [
         { name: "Escape", label: at("esc"), key: "esc" },
+        // One tap stops what runs: the chord used most, with nothing held.
+        {
+          name: "Control C",
+          label: `${at("ctrl")}C`,
+          key: "c",
+          mods: { ctrl: true },
+        },
         { name: "Tab", label: at("tab"), key: "tab" },
         {
           name: "Shift Tab",
@@ -132,14 +164,30 @@ function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
           key: "delete",
           repeats: true,
         },
+        { name: "Enter", label: at("enter"), key: "enter" },
+        {
+          name: "Backspace",
+          label: at("backspace"),
+          key: "backspace",
+          repeats: true,
+        },
+        { name: "Space", label: at("space"), key: "space" },
+      ],
+    },
+    {
+      title: "Characters",
+      short: "Chars",
+      keys: [
         // The letters shells and agents take a modifier with. Any other goes
-        // through "Type the key" and the phone's own keyboard. In this group,
-        // not their own: a held Control and its C are one group's keys.
+        // through "Type the key" and the phone's own keyboard.
         ...["c", "d", "z", "l", "r", "a", "e", "u", "w", "k"].map((c) => ({
           name: c.toUpperCase(),
           label: c.toUpperCase(),
           key: c,
         })),
+        // Typed as the character, so a held modifier shapes it as on the
+        // desktop.
+        ...SYMBOLS.map((s) => ({ name: s.name, label: s.char, key: s.char })),
       ],
     },
     {
@@ -171,10 +219,13 @@ function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
           key: "end",
           mods: { ctrl: true },
         },
+        { name: "Insert", label: at("insert"), key: "insert" },
       ],
     },
     {
       title: "Function",
+      // The legend a keyboard prints for the key that brings these up.
+      short: "Fn",
       keys: Array.from({ length: 12 }, (_, i) => ({
         name: `F${i + 1}`,
         label: `F${i + 1}`,
@@ -249,39 +300,73 @@ const KEY_BOX = "h-auto min-h-(--touch-target) shrink-0 whitespace-nowrap";
  * label's (the one place a key's label leaves its role): neither the code font nor the
  * interface font has ⌃ ⌥ ⇧ ⌘ ⎋ ⌦, and the fallback they take them from
  * draws some a fraction of a letter's height. ⇥ is drawn small by every font
- * the phone has, so it is an icon (`KeyMarks`). Letters and F-keys keep the
- * code font, as a keyboard's own legends read.
+ * the phone has, so it is an icon (`KeyMarks`). Letters, F-keys, Ins and the
+ * typed symbols keep the code font, as a keyboard's own legends read, and a
+ * code font draws ` | ~ apart from one another.
  */
 function keyFace(label: string): string {
-  return /^(?:[A-Z]|F\d{1,2})$/.test(label)
+  return /^(?:[A-Z]|F\d{1,2}|Ins|[|/\-~`\\])$/.test(label)
     ? `${KEY_BOX} font-mono`
     : // No gap: a mark drawn as an icon sits beside the next as glyphs do.
       `${KEY_BOX} gap-0 font-keys text-section leading-none`;
 }
 
-/** The tab mark, the one no font the phone falls back to draws full size. */
+/** The tab mark, which no font the phone falls back to draws full size. */
 const TAB_MARK = "⇥";
+/** The space bar's mark, which every font draws as a low dash. */
+const SPACE_MARK = "␣";
+
+/** ␣ at the size of the marks beside it: a bar's open bracket, drawn. */
+function SpaceMark(): ReactNode {
+  return (
+    <svg
+      data-key-mark="space"
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="size-[1.25em]"
+    >
+      <path d="M4 7v9h16V7" />
+    </svg>
+  );
+}
 
 /**
- * A key's label as drawn: its marks as text, but ⇥ as an icon sized by the
- * text, so it stands as large as ⇧ and the arrows at any text size. The
+ * A key's label as drawn: its marks as text, but ⇥ and ␣ as icons sized by
+ * the text, so they stand as large as ⇧ and the arrows at any text size. The
  * label itself stays the text, for the line that reads a chord back.
  */
 function KeyMarks({ label }: { label: string }): ReactNode {
-  const at = label.indexOf(TAB_MARK);
-  if (at < 0) return label;
-  return (
-    <>
-      {label.slice(0, at)}
-      <HugeiconsIcon
-        icon={ArrowRightToLineIcon}
-        data-key-mark="tab"
-        aria-hidden="true"
-        className="size-[1.25em]"
-      />
-      {label.slice(at + TAB_MARK.length)}
-    </>
-  );
+  const parts: ReactNode[] = [];
+  let text = "";
+  for (const ch of label) {
+    if (ch !== TAB_MARK && ch !== SPACE_MARK) {
+      text += ch;
+      continue;
+    }
+    if (text !== "") parts.push(text);
+    text = "";
+    parts.push(
+      ch === TAB_MARK ? (
+        <HugeiconsIcon
+          key={parts.length}
+          icon={ArrowRightToLineIcon}
+          data-key-mark="tab"
+          aria-hidden="true"
+          className="size-[1.25em]"
+        />
+      ) : (
+        <SpaceMark key={parts.length} />
+      ),
+    );
+  }
+  if (parts.length === 0) return label;
+  if (text !== "") parts.push(text);
+  return <>{parts}</>;
 }
 
 /**
@@ -782,12 +867,14 @@ export function TerminalKeySheet({
                 className="flex min-w-0 shrink-0 flex-wrap gap-1"
               >
                 <legend className="sr-only">Key groups</legend>
-                {[...groups.map((g) => g.title), MORE].map((title) => {
+                {[...groups, { title: MORE, short: undefined }].map((g) => {
+                  const title = g.title;
                   const shown = openGroup === title;
                   return (
                     <FoldToggle
                       key={title}
-                      label={title}
+                      // The full name is in the button's name all the same.
+                      label={g.short ?? title}
                       folded={!shown}
                       onToggle={() =>
                         setOpenGroup((now) => (now === title ? null : title))
@@ -798,9 +885,9 @@ export function TerminalKeySheet({
                       // aria-expanded), and drawn filled.
                       aria-controls={shown ? groupId : undefined}
                       data-testid={`terminal-keys-group-${title}`}
-                      // Snug round the word and arrow, so all four share
-                      // one line on a phone at a larger iOS Text Size.
-                      className="gap-1 px-1.5"
+                      // Snug round the word and arrow, so all five share one
+                      // line on a 390 pt phone at iOS Text Size XL.
+                      className="gap-0.5 px-1"
                     />
                   );
                 })}
