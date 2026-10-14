@@ -119,6 +119,17 @@ pub enum CardAnswerError {
     /// `settings.db` refused or failed the decision; nothing was applied.
     #[error("the decision could not be recorded, so nothing was applied: {0}")]
     Decision(String),
+    /// What an approved setting needs could not be made ready, so nothing
+    /// was applied and the request stays open.
+    #[error(
+        "{setting} could not be made ready, so nothing was applied: {reason}. Deny it, and the agent can ask again"
+    )]
+    NotReady {
+        /// The setting, by its key.
+        setting: &'static str,
+        /// Why, in the refusal's own words.
+        reason: String,
+    },
 }
 
 impl From<AttachmentSaveError> for CardAnswerError {
@@ -134,6 +145,9 @@ pub struct CardAnswerRunner {
     settings: SettingsDb,
     work: WorkGraph,
     developer: Author,
+    /// The host's governing cascade: an approved setting is made ready under
+    /// the same declarations the host then uses it by.
+    cascade: Cascade,
     /// Why every resume would fail on a run bound, `None` when none would. Resolved at open
     /// because a cascade's layers are fixed when it is built, so the answer-time value is the same;
     /// shared because every refused answer returns it.
@@ -167,7 +181,7 @@ impl CardAnswerRunner {
             settings.clone(),
             audit,
             dirs,
-            cascade,
+            cascade.clone(),
             developer.clone(),
             gate,
         );
@@ -176,6 +190,7 @@ impl CardAnswerRunner {
             settings,
             work,
             developer,
+            cascade,
             undeclared,
         })
     }
@@ -307,6 +322,9 @@ impl CardAnswerRunner {
             text,
         )
         .await?;
+        if decision == CardDecision::Approve {
+            self.ready_for_approval(&question).await?;
+        }
         let comment = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
         let decision = match decision {
             CardDecision::Approve => SettingsDecision::Approve,
@@ -343,6 +361,44 @@ impl CardAnswerRunner {
             step_key: None,
             run_status: None,
         })
+    }
+
+    /// Makes ready what the request on `question` needs outside `settings.db`
+    /// before an approval applies it, as the Settings window does before it
+    /// writes the same setting: a board search turned on gets its vector index
+    /// at the named model's width. Asking made none of it; a request already
+    /// decided needs none.
+    ///
+    /// # Errors
+    /// [`CardAnswerError::NotReady`] naming the setting; nothing is applied.
+    async fn ready_for_approval(&self, question: &WorkNode) -> Result<(), CardAnswerError> {
+        let Some(hylla_work::SettingsApproval::Request { changes, .. }) =
+            &question.settings_approval
+        else {
+            return Ok(());
+        };
+        let not_ready = |reason: String| CardAnswerError::NotReady {
+            setting: hylla_settings::BOARD_SEARCH_KEY,
+            reason,
+        };
+        if self
+            .settings
+            .settings_request_decision(question.id.as_str())
+            .await
+            .map_err(|e| CardAnswerError::Decision(e.to_string()))?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let Some(board) = changes
+            .board_search_written()
+            .map_err(|e| not_ready(e.to_string()))?
+        else {
+            return Ok(());
+        };
+        hylla_work::ready_board_search(&self.work, Some(&self.cascade), &board)
+            .await
+            .map_err(|e| not_ready(e.to_string()))
     }
 
     /// The card and the question on it the ids name.

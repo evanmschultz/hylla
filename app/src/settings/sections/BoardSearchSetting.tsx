@@ -29,9 +29,15 @@ import {
 import { useEffect, useId, useMemo, useState } from "react";
 import { SettingRow } from "../components/SettingRow";
 
-const ON = "Search by meaning";
-const MODEL = "Meaning model";
-const CLOSENESS = "Closeness needed";
+/** The rows' names; a settings request on the board names them the same. */
+export const BOARD_SEARCH_TITLES = {
+  on: "Search by meaning",
+  model: "Meaning model",
+  closeness: "Closeness needed",
+} as const;
+const ON = BOARD_SEARCH_TITLES.on;
+const MODEL = BOARD_SEARCH_TITLES.model;
+const CLOSENESS = BOARD_SEARCH_TITLES.closeness;
 
 /** Which box a refusal is about, so only that one is marked wrong. */
 type Fault = "closeness" | "model" | null;

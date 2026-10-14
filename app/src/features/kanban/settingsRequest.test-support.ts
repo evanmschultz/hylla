@@ -17,10 +17,10 @@ export const SETTINGS_REQUEST: KanbanSettingsRequest = {
   ],
   changes: [
     {
-      setting: "settings · attachments.limits",
+      setting: "settings · board.attachment_limits",
       field: "value.max_bytes",
       from: "1048576",
-      to: "9000000",
+      to: "26214400",
     },
     {
       setting: "settings · board.sessions",
@@ -37,7 +37,7 @@ export function settingsCard(
 ): KanbanFreeCard {
   return {
     id: SETTINGS_CARD,
-    title: "Settings change: settings · attachments.limits and 1 more",
+    title: "Settings change: 2 settings",
     column: "waiting_on_human",
     branch: null,
     body: "orchestrator asks to change settings. It waits for your Approve or Deny below.",

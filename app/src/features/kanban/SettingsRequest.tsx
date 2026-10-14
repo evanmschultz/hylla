@@ -12,6 +12,7 @@ import type {
   KanbanSettingsRequest,
 } from "@/lib/hylla";
 import type { ReactElement } from "react";
+import { labelChange } from "./settingChangeLabel";
 
 /** How many settings, in words. */
 export function settingsCount(n: number): string {
@@ -27,16 +28,25 @@ function valueText(value: string | null, absent: string): string {
 }
 
 function ChangeLine({ change }: { change: KanbanSettingChange }): ReactElement {
-  const from = valueText(change.from, "not set");
-  const to = valueText(change.to, "removed");
+  const label = labelChange(change);
+  const from = valueText(label.from, "not set");
+  const to = valueText(label.to, "removed");
   return (
     <li
       data-setting-change=""
       className="flex flex-col gap-0.5 rounded-md border px-3 py-2"
     >
-      <span className="text-label break-words">
-        {change.setting} · {change.field}
+      <span data-setting-name="" className="text-label break-words">
+        {label.name}
       </span>
+      {label.where !== null && (
+        <span
+          data-setting-where=""
+          className="text-label text-muted-foreground break-words"
+        >
+          {label.where}
+        </span>
+      )}
       {/* Heard as "from … to …"; seen as "… → …". */}
       <span className="text-body break-words">
         <span className="sr-only">from </span>

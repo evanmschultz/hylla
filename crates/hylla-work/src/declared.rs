@@ -321,6 +321,75 @@ pub async fn declare_board_search(
     if let Some(embedding) = declared.embedding()? {
         vectors(work, cascade, embedding).await?;
     }
+    write_board_search(settings, declared).await
+}
+
+/// Declares the setting after every check that touches nothing outside
+/// `settings`: the named model resolves and its threshold is a cosine. The
+/// board's vector index is not made; [`ready_board_search`] makes it before
+/// the declaration is applied for real, so a declaration only tried, or
+/// waiting for the person's yes, writes nothing to `work.db` and calls no
+/// model.
+///
+/// # Errors
+/// [`BoardSearchRefusal`] naming what refused; nothing is written then.
+pub async fn declare_board_search_unready(
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+    declared: BoardSearchSettings,
+) -> Result<BoardSearchSettings, BoardSearchRefusal> {
+    if let Some((algo, min_similarity)) = declared.embedding()? {
+        let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+        BoardEmbedder::resolve(cascade, algo)?;
+        crate::embed::cosine(min_similarity)?;
+    }
+    write_board_search(settings, declared).await
+}
+
+/// Makes what `declared` needs in `work.db` before it is applied: with
+/// embeddings on, the board's vector index at the named model's declared
+/// width. Only the declaration is read, never a provider's key: the host
+/// applying a request need not hold the key the serve that searches uses,
+/// and a search refuses a key it lacks, naming the variable. Nothing when
+/// embeddings are off.
+///
+/// # Errors
+/// [`BoardSearchRefusal`] naming what refused: no model declarations, a
+/// model or width that is not declared, or a threshold no cosine can be.
+pub async fn ready_board_search(
+    work: &WorkGraph,
+    cascade: Option<&Cascade>,
+    declared: &BoardSearchSettings,
+) -> Result<(), BoardSearchRefusal> {
+    let Some((algo, min_similarity)) = declared.embedding()? else {
+        return Ok(());
+    };
+    let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+    crate::embed::cosine(min_similarity)?;
+    let dim = match hylla_config::models::resolve_optional_embedding_dim(cascade, algo) {
+        Ok(Some(dim)) => dim.value,
+        Ok(None) => {
+            return Err(ContentRuntimeError::MissingEmbeddingDim {
+                algo: algo.to_owned(),
+            }
+            .into());
+        }
+        Err(source) => {
+            return Err(ContentRuntimeError::ProviderRouteUnresolved {
+                algo: algo.to_owned(),
+                source: Box::new(source),
+            }
+            .into());
+        }
+    };
+    work.with_vectors(cascade, dim).await?;
+    Ok(())
+}
+
+async fn write_board_search(
+    settings: &SettingsDb,
+    declared: BoardSearchSettings,
+) -> Result<BoardSearchSettings, BoardSearchRefusal> {
     settings.board_search_set(&declared).await?;
     settings.board_search().await?.ok_or_else(|| {
         SettingsError::CorruptRow(format!(

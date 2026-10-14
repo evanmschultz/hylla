@@ -545,6 +545,18 @@ fn whole_row_match(row: &SqlRow, first: usize) -> (String, Vec<Value>) {
     (clause, row.values().map(SqlValue::to_sql).collect())
 }
 
+/// The columns of `row` a person set, leaving out the [`BOOKKEEPING`] ones a
+/// second copy of the same setting would differ in; the whole row when it is
+/// nothing else.
+fn what_is_set(row: &SqlRow) -> SqlRow {
+    let set: SqlRow = row
+        .iter()
+        .filter(|(c, _)| !BOOKKEEPING.contains(&c.as_str()))
+        .map(|(c, v)| (c.clone(), v.clone()))
+        .collect();
+    if set.is_empty() { row.clone() } else { set }
+}
+
 /// Refuses a change naming a table or column the file lacks, or a row that
 /// does not name every column of its table.
 fn check_shape(
@@ -642,7 +654,32 @@ fn apply_rows(
                     });
                 }
             }
-            (None, _) => {}
+            // A row with no declared key is its content. One equal to it in
+            // everything a person set, added since the request was asked,
+            // would make the yes write a second copy of a setting they never
+            // saw added.
+            (None, Some(after)) => {
+                let (clause, values) = whole_row_match(&what_is_set(after), 1);
+                let found: i64 = tx
+                    .query(
+                        &format!(
+                            "SELECT count(*) FROM {} WHERE {clause}",
+                            ident(&change.table)
+                        ),
+                        values,
+                    )
+                    .seal()?
+                    .next()
+                    .ok_or_else(|| SettingsError::CorruptRow("count(*) returned no row".into()))?
+                    .get(0)
+                    .seal()?;
+                if found != 0 {
+                    return Err(SettingsError::ChangeStale {
+                        setting: shown(change),
+                    });
+                }
+            }
+            (None, None) => {}
         }
     }
     let mut written = 0;
@@ -1073,6 +1110,105 @@ mod tests {
             .await
             .unwrap();
         assert!(base.setting_get("probe.gone").await.unwrap().is_none());
+    }
+
+    /// A row with no declared key: an equal setting added since the request
+    /// (differing only in when or which row it is), or one a unique column
+    /// refuses beside it, refuses the whole yes; with neither, it applies.
+    #[tokio::test]
+    async fn a_keyless_row_added_meanwhile_refuses_an_equal_or_conflicting_addition() {
+        let base = db().await;
+        base.conn()
+            .execute_batch(
+                "CREATE TABLE probe_keyless (name TEXT NOT NULL, value TEXT, uuid TEXT); \
+                 CREATE TABLE probe_unique (name TEXT NOT NULL UNIQUE, value TEXT, uuid TEXT);",
+            )
+            .await
+            .unwrap();
+        let asked = |table: &'static str, name: &'static str, value: &'static str| {
+            let base = base.clone();
+            async move {
+                let copy = base.scratch_copy().await.unwrap();
+                copy.db()
+                    .conn()
+                    .execute(
+                        &format!(
+                            "INSERT INTO {table} (name, value, uuid) VALUES (?1, ?2, 'asked')"
+                        ),
+                        (name, value),
+                    )
+                    .await
+                    .unwrap();
+                let set = copy.changes().await.unwrap();
+                assert_eq!(set.rows.len(), 1, "{set:?}");
+                assert!(set.rows[0].key.is_empty() && set.rows[0].before.is_none());
+                set
+            }
+        };
+        let rows = |table: &'static str| {
+            let base = base.clone();
+            async move {
+                base.conn()
+                    .query(&format!("SELECT count(*) FROM {table}"), ())
+                    .await
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .get::<i64>(0)
+                    .unwrap()
+            }
+        };
+
+        // Equal in what is set, only its uuid differs: a second copy refused.
+        let equal = asked("probe_keyless", "a", "1").await;
+        base.conn()
+            .execute(
+                "INSERT INTO probe_keyless (name, value, uuid) VALUES ('a', '1', 'theirs')",
+                (),
+            )
+            .await
+            .unwrap();
+        let refused = base
+            .settings_request_decide("q-equal", SettingsDecision::Approve, &equal)
+            .await;
+        assert!(
+            matches!(refused, Err(SettingsError::ChangeStale { ref setting }) if setting == "probe keyless"),
+            "{refused:?}"
+        );
+        assert_eq!(rows("probe_keyless").await, 1, "nothing applied");
+        assert!(
+            base.settings_request_decision("q-equal")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Conflicting: another row took the unique name meanwhile.
+        let conflict = asked("probe_unique", "b", "asked").await;
+        base.conn()
+            .execute(
+                "INSERT INTO probe_unique (name, value, uuid) VALUES ('b', 'theirs', 'u')",
+                (),
+            )
+            .await
+            .unwrap();
+        let refused = base
+            .settings_request_decide("q-conflict", SettingsDecision::Approve, &conflict)
+            .await;
+        assert!(
+            matches!(refused, Err(SettingsError::ChangeStale { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(rows("probe_unique").await, 1, "nothing applied");
+
+        // Neither: the addition applies.
+        let fresh = asked("probe_keyless", "c", "3").await;
+        let decided = base
+            .settings_request_decide("q-fresh", SettingsDecision::Approve, &fresh)
+            .await
+            .unwrap();
+        assert_eq!(decided.changed, 1);
+        assert_eq!(rows("probe_keyless").await, 2);
     }
 
     #[tokio::test]

@@ -100,12 +100,15 @@ describe("a settings request on a card", () => {
     const list = within(shown).getByRole("list", { name: "Every change" });
     const lines = within(list).getAllByRole("listitem");
     expect(lines).toHaveLength(2);
-    // Heard as "from … to …", the arrow left out.
+    // In the Settings window's own words, heard as "from … to …", the arrow
+    // left out; never the raw key.
     expect(lines[0].textContent).toBe(
-      "settings · attachments.limits · value.max_bytesfrom 1048576 →  to 9000000",
+      "Largest attachmentSettings › Boardfrom 1 MB →  to 25 MB",
     );
-    expect(lines[1].textContent).toContain("from not set");
-    expect(lines[1].textContent).toContain("to 9");
+    expect(lines[1].textContent).toBe(
+      "Sessions listed forSettings › Boardfrom not set →  to 9 days",
+    );
+    expect(shown.textContent).not.toMatch(/board\.attachment_limits|value\./);
     // The words restating the changes for an agent are not drawn again.
     expect(screen.queryByText("Full question")).toBeNull();
   });

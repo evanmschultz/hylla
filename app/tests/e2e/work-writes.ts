@@ -21,9 +21,16 @@ const SERVE_OUTPUT_BYTES = 256 * 1024 * 1024;
 /** One tool call: its name and its arguments. */
 export type WorkCall = readonly [tool: string, args: Record<string, unknown>];
 
+/** A tool call's whole result, as serve answered it. */
+export interface CallResult {
+  structuredContent?: unknown;
+  content?: { type: string; text?: string }[];
+  isError?: boolean;
+}
+
 interface RpcAnswer {
   id?: number;
-  result?: { structuredContent?: unknown };
+  result?: CallResult;
   error?: { message?: string };
 }
 
@@ -92,6 +99,18 @@ export function workWrites(
   /** The folder serve starts in: the project an orchestrator works in. */
   cwd: string = serveFolder(),
 ): unknown[] {
+  return workResults(calls, pin, cwd).map((r) => r.structuredContent);
+}
+
+/**
+ * {@link workWrites}, returning each call's whole result: a settings call
+ * answers in its text alone, saying it waits for the person.
+ */
+export function workResults(
+  calls: readonly WorkCall[],
+  pin?: { cardKey: string; agentId: string },
+  cwd: string = serveFolder(),
+): CallResult[] {
   refuseInCheckout(cwd, "the folder hylla serve starts in");
   const lines = [
     {
@@ -145,7 +164,7 @@ export function workWrites(
       );
     if (answer.error !== undefined)
       throw new Error(`${name} refused: ${answer.error.message}`);
-    return answer.result?.structuredContent;
+    return answer.result ?? {};
   });
 }
 

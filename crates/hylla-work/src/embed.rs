@@ -93,7 +93,7 @@ impl BoardEmbedder {
 }
 
 /// Refuses a threshold that is not a cosine similarity, NaN included.
-fn cosine(value: f64) -> Result<(), WorkError> {
+pub(crate) fn cosine(value: f64) -> Result<(), WorkError> {
     if (-1.0..=1.0).contains(&value) {
         Ok(())
     } else {

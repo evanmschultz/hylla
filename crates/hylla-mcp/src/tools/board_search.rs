@@ -587,18 +587,18 @@ impl HyllaServer {
         })
     }
 
-    /// Checks the named model and makes the board's vector index before the
-    /// row is written, so a setting that is on is one a search can use.
+    /// Checks the named model, then writes the row. This call only ever runs
+    /// against the copy a settings request tries (DL-631 item 2), so it makes
+    /// nothing outside `settings.db`: the board's vector index is made when
+    /// the person's yes applies the change.
     async fn run_board_search_settings_set(
         &self,
         params: BoardSearchSettingsDto,
     ) -> Result<BoardSearchSettingsSetOutput, BoardSearchToolError> {
-        let work = self
-            .work_graph()
+        self.work_graph()
             .ok_or(BoardSearchToolError::WorkNotConfigured)?;
         let db = self.settings_db()?;
-        let stored = hylla_work::declare_board_search(
-            work,
+        let stored = hylla_work::declare_board_search_unready(
             db,
             self.board_cascade(),
             params.into_settings(),

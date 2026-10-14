@@ -281,17 +281,12 @@ impl HyllaServer {
             .declared()
             .map_err(|e| failed("could not read the board's columns", &e))?;
         let key = uuid::Uuid::new_v4().to_string();
-        // Settings by name, each once, in the order shown.
-        let mut named: Vec<&str> = Vec::new();
-        for line in &shown {
-            if !named.contains(&line.setting.as_str()) {
-                named.push(&line.setting);
-            }
-        }
-        let title = match named.as_slice() {
-            [one] => format!("Settings change: {one}"),
-            [first, rest @ ..] => format!("Settings change: {first} and {} more", rest.len()),
-            [] => "Settings change".to_owned(),
+        // Counted as the card counts them, not named: the card names each
+        // setting in the Settings window's own words, which a stored title
+        // could not follow.
+        let title = match shown.len() {
+            1 => "Settings change: 1 setting".to_owned(),
+            n => format!("Settings change: {n} settings"),
         };
         // One plain line within the declared limit; a cut says so with "…".
         let title: String = title

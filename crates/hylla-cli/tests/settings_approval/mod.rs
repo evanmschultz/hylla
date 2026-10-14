@@ -61,23 +61,31 @@ pub fn waiting(response: &Value) -> Waiting {
 /// The desktop's answer runner over the root `data_dir`, built as the app
 /// builds it.
 pub async fn runner(data_dir: &Path) -> CardAnswerRunner {
-    let mut cascade = Cascade::new();
-    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
-    cascade.push(
+    let data_dir_layer = || {
         Layer::defaults(&format!(
             "data_dir = {:?}\n",
             data_dir.to_str().expect("utf8 data dir")
         ))
-        .expect("data dir layer"),
-    );
-    let dirs = resolve_data_dirs(&cascade, None).expect("resolve data dirs");
+        .expect("data dir layer")
+    };
+    let mut bootstrap = Cascade::new();
+    bootstrap.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+    bootstrap.push(data_dir_layer());
+    let dirs = resolve_data_dirs(&bootstrap, None).expect("resolve data dirs");
     // As the desktop opens it: the serve may hold the file mid-write.
     let declared =
-        hylla_config::resolve_storage_write_contention(&cascade).expect("write contention");
+        hylla_config::resolve_storage_write_contention(&bootstrap).expect("write contention");
     let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
     let settings = SettingsDb::open_with_lock_budget(&dirs.settings_db.path, budget)
         .await
         .expect("open settings.db");
+    // The desktop's governing cascade: shipped definitions, then the rows the
+    // file declares, so an approved setting is made ready under the same
+    // model declarations the app then uses it by.
+    let mut cascade = Cascade::new();
+    hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
+    cascade.push(settings.declared_layer().await.expect("declared rows"));
+    cascade.push(data_dir_layer());
     let audit = AuditDb::open(&dirs.audit_db().path)
         .await
         .expect("open audit.db");

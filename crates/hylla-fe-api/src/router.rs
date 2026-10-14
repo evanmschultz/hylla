@@ -1632,6 +1632,9 @@ impl From<CardAnswerError> for SettingsHttpError {
             | CardAnswerError::DecisionWithFiles => SettingsHttpError::Bad(e.to_string()),
             // The settings moved since the request was asked: the state refuses it.
             CardAnswerError::SettingsChanged { .. } => SettingsHttpError::Conflict(e.to_string()),
+            // The declaration the request writes cannot be used here: the
+            // same refusal the Settings window gives, before anything lands.
+            CardAnswerError::NotReady { .. } => SettingsHttpError::Bad(e.to_string()),
             CardAnswerError::Decision(_) => SettingsHttpError::Internal(e.to_string()),
             // A question absent from the named card is, for that card, a question that does not
             // exist.

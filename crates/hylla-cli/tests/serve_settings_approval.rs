@@ -361,12 +361,18 @@ async fn a_request_outlives_the_session_that_asked_it() {
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
     let fixture = Fixture::new(&sink);
     let settings = fixture.settings().await;
+    let before = limit(&settings).await;
     let mut serve = Serve::spawn(fixture.path());
     let request = waiting(&serve.call(
         "hylla_settings_attachment_limits_set",
         json!({"max_bytes": 5_000_000}),
     ));
     serve.finish();
+    assert_eq!(
+        limit(&settings).await,
+        before,
+        "the asking session is gone and still nothing changed before the yes"
+    );
 
     decide(fixture.path(), &request, CardDecision::Approve, "")
         .await
@@ -383,6 +389,186 @@ async fn a_request_outlives_the_session_that_asked_it() {
         "a later session reads the decision: {card}"
     );
     later.finish();
+}
+
+/// The change a request carries, read from the board as the deciding side
+/// reads it.
+async fn asked_change(data_dir: &Path, question: &str) -> hylla_settings::SettingsChangeSet {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+            .expect("definition"),
+    );
+    let path = camino::Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8");
+    let work = hylla_work::WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("open work.db");
+    let id = hylla_fe_api::parse_node_id(question).expect("question id");
+    match work
+        .node(&id)
+        .await
+        .expect("read the question")
+        .settings_approval
+    {
+        Some(hylla_work::SettingsApproval::Request { changes, .. }) => changes,
+        other => panic!("the question asks no settings change: {other:?}"),
+    }
+}
+
+/// The deciding side stops between its two writes: `settings.db` has the
+/// approval and the change, the board has no answer yet. The next start of
+/// the desktop or the phone decides again, and the change lands once, the
+/// answer is written from what was recorded, and a third try is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_cut_off_between_its_writes_finishes_once_after_a_restart() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let before = limit(&settings).await;
+    let mut serve = Serve::spawn(fixture.path());
+    let request = waiting(&serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 6_000_000}),
+    ));
+    serve.finish();
+    assert_eq!(limit(&settings).await, before, "nothing before the yes");
+
+    // The first half of an approval, as a desktop that then lost power left it.
+    let changes = asked_change(fixture.path(), &request.question).await;
+    let first = settings
+        .settings_request_decide(
+            &request.question,
+            hylla_settings::SettingsDecision::Approve,
+            &changes,
+        )
+        .await
+        .expect("settings.db records the yes");
+    assert_eq!(first.changed, 1);
+    assert_eq!(limit(&settings).await, Some(6_000_000));
+
+    // The app starts again and the person's yes is sent again.
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("the restarted side finishes the decision");
+    assert_eq!(limit(&settings).await, Some(6_000_000), "applied once");
+    let recorded = settings
+        .settings_request_decision(&request.question)
+        .await
+        .expect("read the decision")
+        .expect("decided");
+    assert_eq!((recorded.approved, recorded.changed), (true, 1));
+    let again = decide(fixture.path(), &request, CardDecision::Deny, "no").await;
+    assert!(
+        matches!(again, Err(CardAnswerError::AlreadyAnswered { .. })),
+        "{again:?}"
+    );
+    assert_eq!(limit(&settings).await, Some(6_000_000));
+
+    let mut later = Serve::spawn(fixture.path());
+    let card = later.call(
+        "hylla_card_get",
+        json!({"card_id": request.body["card_id"]}),
+    );
+    assert!(
+        card.to_string().contains("Approved. 1 change applied."),
+        "the agent reads the decision after the restart: {card}"
+    );
+    later.finish();
+}
+
+/// `work.db` holds a vector index only where `node_embeddings` exists.
+fn has_board_index(data_dir: &Path) -> bool {
+    let conn = rusqlite::Connection::open_with_flags(
+        data_dir.join("work.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open work.db");
+    conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE name = 'node_embeddings'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .expect("read the schema")
+        > 0
+}
+
+/// Turning meaning search on asks first and makes nothing: no index in
+/// `work.db`, no call to the model. The person's yes makes the index, then
+/// applies the setting. A yes to a declaration whose model has gone since
+/// applies nothing and says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let (embed, embed_hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let fixture = Fixture::new(&sink);
+    settings_rows::declare_embedding_at(fixture.path(), &format!("{embed}/v1"));
+    let settings = fixture.settings().await;
+    let mut serve = Serve::spawn(fixture.path());
+    let turn_on = |threshold: f64| {
+        json!({"embeddings": true, "embedding_model": "embed_content",
+               "similarity_threshold": threshold, "keyword_weight": 1.0, "vector_weight": 1.0})
+    };
+
+    let request = waiting(&serve.call("hylla_settings_board_search_set", turn_on(0.3)));
+    assert!(!has_board_index(fixture.path()), "asking made no index");
+    assert!(
+        settings
+            .board_search()
+            .await
+            .expect("read")
+            .is_none_or(|s| !s.embeddings),
+        "asking turned nothing on"
+    );
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("approve");
+    assert!(has_board_index(fixture.path()), "the yes made the index");
+    assert_eq!(
+        settings
+            .board_search()
+            .await
+            .expect("read")
+            .and_then(|s| s.similarity_threshold),
+        Some(0.3)
+    );
+    serve.next_event();
+
+    let gone = waiting(&serve.call("hylla_settings_board_search_set", turn_on(0.4)));
+    settings
+        .setting_delete("models.embed_content")
+        .await
+        .expect("the person removes the model");
+    let refused = decide(fixture.path(), &gone, CardDecision::Approve, "").await;
+    assert!(
+        matches!(refused, Err(CardAnswerError::NotReady { setting, .. }) if setting == hylla_settings::BOARD_SEARCH_KEY),
+        "{refused:?}"
+    );
+    assert_eq!(
+        settings
+            .board_search()
+            .await
+            .expect("read")
+            .and_then(|s| s.similarity_threshold),
+        Some(0.3),
+        "nothing applied"
+    );
+    assert!(
+        settings
+            .settings_request_decision(&gone.question)
+            .await
+            .expect("read")
+            .is_none(),
+        "the request stays open for a denial"
+    );
+    assert_eq!(
+        embed_hits.lock().expect("embedding log").len(),
+        0,
+        "no model was called to ask or to make ready"
+    );
+    serve.finish();
 }
 
 #[tokio::test(flavor = "multi_thread")]

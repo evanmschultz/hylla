@@ -30,7 +30,8 @@ pub use board::{
 };
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, board_search_setting,
-    declare_board_search, offered_modes, search_board_as_declared, search_board_withholding,
+    declare_board_search, declare_board_search_unready, offered_modes, ready_board_search,
+    search_board_as_declared, search_board_withholding,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
 pub use head::{BoardOrder, WorkHead, added_order};

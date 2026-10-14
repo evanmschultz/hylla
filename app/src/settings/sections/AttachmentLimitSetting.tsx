@@ -28,7 +28,9 @@ export const ATTACHMENT_LIMIT_PRESETS = [
   500 * MB,
 ] as const;
 
-const TITLE = "Largest attachment";
+/** The row's name; a settings request on the board names it the same. */
+export const ATTACHMENT_LIMIT_TITLE = "Largest attachment";
+const TITLE = ATTACHMENT_LIMIT_TITLE;
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
