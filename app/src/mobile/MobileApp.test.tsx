@@ -196,7 +196,7 @@ describe("mobile entry", () => {
     expect(screen.queryByLabelText(/pairing link/i)).toBe(null);
   });
 
-  it("a v1 link is refused with an update-the-desktop message", async () => {
+  it("a v1 link is refused with an update-the-computer message", async () => {
     const disk: Record<string, unknown> = {};
     const link = new FakeNativeLink();
     const calls = mockPhone(disk, link);
@@ -206,7 +206,8 @@ describe("mobile entry", () => {
     await pairWith(V1_LINK);
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/update hylla on the desktop/i);
+    expect(alert.textContent).toMatch(/update hylla on the computer/i);
+    expect(alert.textContent).not.toMatch(/desktop/i);
     expect(link.pairs).toEqual([]);
     expect(stored(calls, disk)).not.toContain(KEY);
     expect(screen.getByLabelText(/pairing link/i)).toBeTruthy();
@@ -591,6 +592,8 @@ describe("mobile entry", () => {
     render(<MobileApp />);
     const alert = await screen.findByRole("alert");
     const shown = alert.textContent ?? "";
+    expect(shown).toMatch(/your computer is damaged/i);
+    expect(shown).not.toMatch(/desktop/i);
     link.refuseStatus = null;
     fireEvent.click(
       screen.getByRole("button", { name: /forget link and pair again/i }),
@@ -636,7 +639,7 @@ describe("mobile entry", () => {
     await pairWith(`http://192.168.1.20:4953/#v=2&k=${KEY}&t`);
 
     expect((await screen.findByRole("alert")).textContent).toMatch(
-      /update hylla on the desktop/i,
+      /update hylla on the computer/i,
     );
     expect(link.pairs).toEqual([]);
   });
@@ -779,7 +782,7 @@ describe("mobile entry", () => {
     const bundle = js
       .map((f) => readFileSync(path.join(assets, f), "utf8"))
       .join("\n");
-    expect(bundle).toContain("not connected to the desktop");
+    expect(bundle).toContain("not connected to the computer");
   }, 240_000);
 });
 

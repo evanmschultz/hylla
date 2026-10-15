@@ -14,11 +14,11 @@ import {
   sayLinkNotice,
 } from "@/lib/remote/linkStatus";
 import { PhoneLinkSection } from "@/lib/remote/PhoneLinkSection";
+import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
 import {
   LinkLiveCover,
   NOT_LIVE_AFTER_MS,
 } from "@/modules/terminal/MirrorNotLive";
-import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -592,6 +592,56 @@ describe("the phone reconnects by itself", () => {
     expect(bandTexts().join(" ")).not.toMatch(/desktop/i);
     fireEvent.click(again as HTMLElement);
     expect(forget).toHaveBeenCalledTimes(1);
+  });
+
+  // Told while live, the answer holds for the life of this pairing. An unlock
+  // and a terminal's Reconnect are both a person's word, and neither may dial:
+  // the computer would answer the same, or, if it accepts, a removed phone is
+  // back on a link it was taken off. The computer here would accept, so a dial
+  // that slipped through would show as live.
+  it("removed while live, a later unlock and a Reconnect request dial nothing and the band stays", async () => {
+    declare();
+    const view = render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={() => {}}
+        locked={false}
+        loadApp={async () => Stub}
+      />,
+    );
+    await live();
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.REMOVED,
+        reason: "device_removed",
+      }),
+    );
+    await waitFor(() =>
+      expect(bands()).toContain("This computer removed this device"),
+    );
+    expect(desktop.dials).toBe(1);
+
+    for (const locked of [true, false]) {
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          onForget={() => {}}
+          locked={locked}
+          loadApp={async () => Stub}
+        />,
+      );
+    }
+    act(() => requestRedial());
+    await sleep(POLICY.maxMs * 4);
+
+    expect({
+      dials: desktop.dials,
+      band: bands().includes("This computer removed this device"),
+      pairAgain: button(/^pair again$/i) !== null,
+      tryAgain: button(/try again/i),
+    }).toEqual({ dials: 1, band: true, pairAgain: true, tryAgain: null });
+    expectStopped();
   });
 
   // Told on an earlier launch, the phone starts on the removed screen. Nothing
@@ -1384,6 +1434,47 @@ describe("the phone reconnects by itself", () => {
     expect(mounts).toBe(1);
   });
 
+  // A computer that removed this phone while it was away listens nowhere, so
+  // the phone can only find it out of reach. The Why line then names pairing
+  // again; with a saved board on screen the button must say the same, since
+  // nothing live sits under the band for it to be the wrong reach.
+  it("started with the computer away and a board saved, the unreachable band offers Pair again beside Try again", async () => {
+    desktop.link.unreachable = true;
+    declare();
+    const forget = vi.fn();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Stub}
+        savedBoard={async () => true}
+        onForget={forget}
+      />,
+    );
+    expect(await screen.findByTestId("desktop-app")).toBeTruthy();
+    await waitFor(expectStopped, { timeout: 2000 });
+    expect(desktop.dials).toBe(1 + POLICY.attempts);
+
+    const again = button(/^pair again$/i);
+    expect({
+      title: bands().includes("Can't reach the computer"),
+      pairAgain: again !== null,
+      tryAgain: button(/try again/i) !== null,
+      app: screen.queryByTestId("desktop-app") !== null,
+      why: detail().includes(
+        "If this computer removed this device, pair again.",
+      ),
+    }).toEqual({
+      title: true,
+      pairAgain: true,
+      tryAgain: true,
+      app: true,
+      why: true,
+    });
+    expect(touchSized(again as HTMLElement)).toBe(true);
+    fireEvent.click(again as HTMLElement);
+    expect(forget).toHaveBeenCalledTimes(1);
+  });
+
   it("started with the desktop away and no board saved, waits for the desktop", async () => {
     desktop.link.unreachable = true;
     const asked = vi.fn(async () => false);
@@ -1890,10 +1981,10 @@ describe("the phone reconnects by itself", () => {
   });
 
   // Pairing elsewhere is the way out of a desktop that will never answer. It
-  // belongs on the banner only while nothing is mounted: with the desktop's own
-  // App on screen the banner sits over live tabs, and a destructive button
-  // beside "Try again" is the wrong one to reach for.
-  it("offers pairing elsewhere only while no desktop app is mounted", async () => {
+  // stays off the banner once a live link brought the App up this launch: the
+  // banner then sits over live tabs, and a destructive button beside "Try
+  // again" is the wrong one to reach for.
+  it("offers pairing elsewhere only while no live link has brought the app up", async () => {
     declare(stored(NO_RETRY));
     render(
       <PhoneDesktop

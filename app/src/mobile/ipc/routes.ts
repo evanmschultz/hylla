@@ -11,7 +11,7 @@ export class RemoteNotConnected extends Error {
   readonly command: string;
 
   constructor(command: string) {
-    super(`not connected to the desktop: cannot run \`${command}\``);
+    super(`not connected to the computer: cannot run \`${command}\``);
     this.name = "RemoteNotConnected";
     this.command = command;
   }

@@ -38,7 +38,6 @@ import {
 } from "./lastFault";
 import { localNetworkFix } from "./localNetwork";
 import { loadLinkDeclaration } from "./phoneStore";
-import { markRemoved } from "./removedMark";
 import { type PushNotice, registerPush } from "./push";
 import {
   answersWithin,
@@ -46,6 +45,7 @@ import {
   refusedBy,
   retryDelay,
 } from "./reconnect";
+import { markRemoved } from "./removedMark";
 
 /**
  * Why the phone stopped dialling by itself: the desktop is not answering, its
@@ -913,8 +913,10 @@ export function PhoneDesktop({
           )}
           {/* A computer that removed this phone while it was away cannot say
               so, and this band's words then name pairing again as the way
-              back: the button says the same. */}
-          {!mounted && onForget && state.stopped !== "removed" ? (
+              back: the button says the same. A saved board under the band is
+              read-only, so the button is no wrong reach there; only tabs a
+              live link brought up this launch keep it off. */}
+          {!everLive.current && onForget && state.stopped !== "removed" ? (
             <Button size="touch" variant="outline" onClick={onForget}>
               Pair again
             </Button>

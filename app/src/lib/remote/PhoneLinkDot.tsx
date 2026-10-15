@@ -86,7 +86,7 @@ export function PhoneLinkDot({
           // after a restart with nothing on screen saying why, so the honest
           // move is to say how long it lasts where it is pressed.
           paused
-            ? "No device can reach this desktop until you resume, or until Hylla restarts."
+            ? "No device can reach this computer until you resume, or until Hylla restarts."
             : names.length === 0
               ? "No device is on the link."
               : "On the link now:",

@@ -28,7 +28,7 @@ export type Paired = { host: string; fingerprint: string };
 const LEGACY_PAIRING_KEY = "pairing";
 
 export const V1_LINK_MESSAGE =
-  "This pairing link is from an older Hylla desktop. Update Hylla on the desktop, then copy the new pairing link.";
+  "This pairing link is from an older Hylla. Update Hylla on the computer, then copy the new pairing link.";
 
 /** Saved explicitly: autoSave is off, and a removed secret must not reappear on relaunch. */
 async function dropLegacyPairing(): Promise<void> {
@@ -458,8 +458,8 @@ function UnreadablePairing({
       <Alert variant="destructive" data-tone="error">
         <AlertTitle>Hylla can't read this device's pairing</AlertTitle>
         <AlertDescription>
-          The saved link to your desktop is damaged. Forget it and pair again
-          from the desktop's pairing panel.
+          The saved link to your computer is damaged. Forget it and pair again
+          from the computer's pairing panel.
         </AlertDescription>
       </Alert>
       {stuck ? (

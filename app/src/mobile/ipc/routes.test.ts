@@ -65,7 +65,9 @@ describe("mobile invoke routing", () => {
 
     expect(err).toBeInstanceOf(RemoteNotConnected);
     expect((err as RemoteNotConnected).command).toBe("pty_open");
-    expect((err as Error).message).toContain("pty_open");
+    expect((err as Error).message).toBe(
+      "not connected to the computer: cannot run `pty_open`",
+    );
   });
 
   it("refuses the desktop's reload lifecycle, secrets_* and ai_http_* before either invoker sees them", async () => {
