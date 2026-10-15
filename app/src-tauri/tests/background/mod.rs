@@ -51,6 +51,8 @@ pub struct Reaped {
     /// The HOME the app was given, and the one this launch made, if it made one.
     home: PathBuf,
     made_home: Option<PathBuf>,
+    /// The data dir the caller gave the app, a folder of the test's own.
+    data_dir: Option<PathBuf>,
     /// The watcher that keeps the app's windows parked through the machine's
     /// declared window hook ([`keep_parked`]); stopped with the app.
     parker: Option<Child>,
@@ -215,10 +217,31 @@ impl Drop for Reaped {
         // Best effort throughout: a drop cannot fail.
         self.stop();
         if let Some((wrapper, id)) = &self.wrapper {
-            // The app's terminal-session daemon outlives the app by design; this
-            // launch's copy runs this wrapper's own daemon program, so the exact
-            // path names it and no other test's.
-            for pid in daemon_pids(wrapper) {
+            // The app's terminal-session daemon outlives the app by design.
+            // This launch's daemons are found whatever their name: by the
+            // wrapper's path, and by the pids the app logged starting, each
+            // ended only when the file it runs is inside this launch's own
+            // folders, so no other test's process and nothing of the
+            // developer's is ever reached.
+            let mut roots = vec![wrapper.clone()];
+            roots.extend(self.made_home.clone());
+            roots.extend(self.data_dir.clone());
+            let logged: Vec<(u32, String)> = logged_daemon_pids(&self.output())
+                .into_iter()
+                .filter_map(|pid| exe_of(pid).map(|exe| (pid, exe)))
+                .collect();
+            let (ours, theirs) = owned_by(&logged, &roots);
+            for (pid, exe) in theirs {
+                eprintln!(
+                    "the app logged daemon pid {pid}, which now runs {exe}, outside this \
+                     launch's folders; left running"
+                );
+            }
+            let mut pids = daemon_pids(wrapper);
+            pids.extend(ours);
+            pids.sort_unstable();
+            pids.dedup();
+            for pid in pids {
                 signal("-TERM", pid);
             }
             // The wrapper stays, so the next launch of this id replaces it
@@ -240,28 +263,91 @@ impl Drop for Reaped {
 /// app's executable as the bundle does.
 pub const DAEMON_PROGRAM: &str = "hylla-sessions";
 
-/// Pids of terminal-session daemons running from `wrapper`: its daemon
-/// program, or its app executable as an older build ran the daemon.
+/// Pids of every process running a file inside `wrapper`, whatever its name:
+/// its daemon program, its app executable as an older build ran the daemon,
+/// or any other file this launch put there. Called once the app has ended.
 pub fn daemon_pids(wrapper: &Path) -> Vec<u32> {
     let macos = wrapper.join("Contents/MacOS");
-    let mut pids = pids_running(&macos.join(DAEMON_PROGRAM));
-    pids.extend(pids_running(&macos.join("hylla-app")));
-    pids
+    let (ours, _) = owned_by(&running(), &[macos]);
+    ours
 }
 
 /// Pids whose executable is exactly `exe`, never a prefix or substring match.
 pub fn pids_running(exe: &Path) -> Vec<u32> {
-    let Ok(out) = Command::new("ps").args(["-axo", "pid=,comm="]).output() else {
+    let want = exe.to_string_lossy();
+    running()
+        .into_iter()
+        .filter_map(|(pid, comm)| (comm == want).then_some(pid))
+        .collect()
+}
+
+/// Every process as (pid, the path of the file it runs).
+fn running() -> Vec<(u32, String)> {
+    let Ok(out) = Command::new("ps")
+        .args(["-axww", "-o", "pid=,comm="])
+        .output()
+    else {
         return Vec::new();
     };
-    let want = exe.to_string_lossy();
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| {
             let (pid, comm) = line.trim_start().split_once(' ')?;
-            (comm.trim() == want).then(|| pid.parse().ok()).flatten()
+            Some((pid.parse().ok()?, comm.trim().to_owned()))
         })
         .collect()
+}
+
+/// The path of the file `pid` runs, while it runs.
+fn exe_of(pid: u32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-ww", "-o", "comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let exe = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !exe.is_empty()).then_some(exe)
+}
+
+/// Of `candidates`, (pid, the file it runs), the pids whose file lies inside
+/// one of `roots`, and the rest. Inside means under the folder as a path, never
+/// as a string prefix: `/x/a` holds `/x/a/b`, never `/x/ab`.
+pub fn owned_by(candidates: &[(u32, String)], roots: &[PathBuf]) -> (Vec<u32>, Vec<(u32, String)>) {
+    let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+    for (pid, exe) in candidates {
+        let path = Path::new(exe);
+        let inside = path.is_absolute()
+            && roots
+                .iter()
+                .any(|root| root.is_absolute() && path.starts_with(root) && path != root);
+        if inside && *pid > 1 {
+            ours.push(*pid);
+        } else {
+            theirs.push((*pid, exe.clone()));
+        }
+    }
+    (ours, theirs)
+}
+
+/// The pids the app's own log says it started a terminal-session daemon as,
+/// or moved its terminals to.
+pub fn logged_daemon_pids(log: &str) -> Vec<u32> {
+    const SAID: [&str; 2] = [
+        "terminal sessions: started daemon pid ",
+        "to this version's terminal service, pid ",
+    ];
+    let mut pids = Vec::new();
+    for said in SAID {
+        for (at, _) in log.match_indices(said) {
+            let digits: String = log[at + said.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if let Ok(pid) = digits.parse() {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
 }
 
 /// One step of forgetting what macOS kept for a launch.
@@ -557,6 +643,7 @@ pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &st
         wrapper: Some((wrapper, id.clone())),
         home: own.home,
         made_home: own.made,
+        data_dir: data_dir_in(env),
         parker: None,
         log: Some(out.clone()),
         made_log,
@@ -638,6 +725,13 @@ fn end_leftover(bin: &Path, id: &str) {
     }
 }
 
+/// The data dir `env` gives the app, made absolute and real so a daemon's
+/// path can be checked against it.
+fn data_dir_in(env: &[(&str, String)]) -> Option<PathBuf> {
+    let (_, dir) = env.iter().find(|(k, _)| *k == "HYLLA_DATA_DIR")?;
+    std::fs::canonicalize(dir).ok()
+}
+
 /// TERM, then KILL after 10s, and wait for `pid` to go.
 fn end_pid(pid: u32) {
     signal("-TERM", pid);
@@ -681,6 +775,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         wrapper: None,
         home: own.home,
         made_home: own.made,
+        data_dir: data_dir_in(env),
         parker: None,
         log: log.map(Path::to_path_buf),
         made_log: false,

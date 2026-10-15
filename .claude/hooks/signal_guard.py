@@ -1,5 +1,9 @@
 """Refuse Bash commands that signal a Hylla app or its terminal-session daemon.
 
+THIS IS A SAFETY LAYER FOR AGENTS, NEVER A BOUNDARY. It catches the slip an agent makes, and the
+spellings an agent reaches for when a plain command was refused; it does not stop a determined
+program. Its known limits are below, under KNOWN OPEN.
+
 The daemon holds every terminal the developer has open. Ending it ends them all, and a daemon
 that looked like a stuck app was once ended that way. The app keeps the daemon running across a
 quit and an update by design, so no agent ever needs to signal either. To update an installed
@@ -25,18 +29,27 @@ WHAT IS REFUSED:
   pattern this cannot read;
 - `killall` of one of those names (`-m` as a regex);
 - `launchctl kill|stop|bootout|remove|unload|disable|kickstart` naming Hylla;
-- `osascript` telling a Hylla app to quit.
+- `osascript` telling a Hylla app to quit;
+- while any Hylla process runs, ANY command that hands text to another shell or launcher, when
+  the text, read as below, holds `kill`, `pkill`, `killall`, `launchctl` or `osascript`: a shell
+  (`bash`, `sh`, `zsh` and the rest, with `-c` in any option order or after `--`, `-s`, a pipe or
+  here-string into it), `eval`, `trap`, `coproc`, `repeat`, `env -S`, `watch`, `parallel`,
+  `script`, `xargs` and `find -exec`. What such text runs is not read word by word; it is
+  refused whole.
 
 Each is found where the shell runs it: in command position, behind launchers (`env`, `command`,
 `exec`, `nohup`, `nice`, `time`, `timeout`, `xargs`, `sudo`), inside a subshell's parentheses,
-`sh -c`, `eval`, `$(...)`, backticks and `find -exec`.
+`sh -c`, `eval`, `$(...)`, backticks and `find -exec`. Words are read as the shell reads them:
+quotes and backslashes removed and `$'...'` decoded, so `ki''ll`, `k\\ill` and `$'\\x6bill'` are
+all `kill`.
 
 Input this cannot read, and any failure of its own, refuse: a hook that crashes or exits other
 than with a decision lets the call run.
 
 KNOWN OPEN, looked for and never a proof there are no others: a signal sent from inline code
 (`python3 -c 'os.kill(...)'`, `perl -e kill`), from a script file, or by a program this does not
-model; a pid file whose contents change after the check.
+model; a word built at run time from pieces (`k=ki; ${k}ll`) when no Hylla process runs; a pid
+file whose contents change after the check.
 """
 
 from __future__ import annotations
@@ -76,7 +89,11 @@ SPELLINGS = (
 SIGNALLERS = frozenset({"kill", "pkill", "killall", "launchctl", "osascript"})
 LAUNCHCTL_ENDS = frozenset({"kill", "stop", "bootout", "remove", "unload", "disable",
                             "kickstart"})
-SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "mksh", "yash"})
+SIGNAL_WORD = re.compile(r"(?<![\w-])(?:kill|pkill|killall|launchctl|osascript)(?![\w-])")
+# Programs and builtins that run text they are handed as a command of their own.
+HANDS_OFF = frozenset({"eval", "trap", "coproc", "repeat", "watch", "parallel", "script",
+                       "xargs"})
 # Launchers that run the rest of their words as a command, with the options each takes a value
 # for. An option this does not know is read as taking none, so the next word may be read as the
 # command: that can only find MORE commands, never fewer.
@@ -328,6 +345,103 @@ def _command(tokens: list[str], start: int):
     return None, fed
 
 
+def _shell_script(args: list[str]) -> str | None:
+    """The text a shell runs from `-c`: its first operand once a `-c` was given, whatever options
+    stand between them and whether or not `--` ends them; None without `-c`."""
+    given, i = False, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if a in ("-o", "+o", "-O", "+O"):
+            i += 2
+            continue
+        if a.startswith("--") or (a[:1] in "-+" and len(a) > 1):
+            given |= not a.startswith("--") and "c" in a[1:]
+            i += 1
+            continue
+        break
+    return args[i] if given and i < len(args) else None
+
+
+def normalise(text: str) -> str:
+    """`text` with quotes and backslashes removed and `$'...'` decoded, as the shell reads its
+    words: `ki''ll`, `k\\ill` and `$'\\x6bill'` all read `kill`. Double quotes go first, so a
+    `$'...'` inside them, which a shell handed that text decodes, is decoded too."""
+    return re.sub(r"[\\']", "", _prerender(text.replace('"', "")))
+
+
+def _hands_off(tokens: list[str]) -> str | None:
+    """The shell or launcher this segment hands text to, or None. Launchers that only run the
+    next word as a command are looked through to the program they run."""
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t) or t in KEYWORDS:
+            i += 1
+            continue
+        span = _redirection_span(tokens, i)
+        if span is not None:
+            i = span
+            continue
+        name = os.path.basename(t)
+        args = tokens[i + 1:]
+        if name in SHELLS or name in HANDS_OFF:
+            return name
+        if name in ("find", "gfind", "bfs") and any(
+                a in ("-exec", "-execdir", "-ok", "-okdir") for a in args):
+            return f"{name} -exec"
+        if name == "env" and any(
+                a.startswith("--split-string") or (a[:1] == "-" and a[1:2] != "-" and "S" in a)
+                for a in args):
+            return "env -S"
+        if name in LAUNCHERS:
+            i += 1
+            values = LAUNCHERS[name]
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "-":
+                if tokens[i] == "--":
+                    i += 1
+                    break
+                i += 2 if tokens[i] in values else 1
+            if name == "timeout" and i < len(tokens):
+                i += 1
+            continue
+        return None
+    return None
+
+
+def _handed_off(command: str, depth: int = 0) -> str | None:
+    """The first shell or launcher anywhere in `command`, substitutions and subshells included,
+    that is handed text to run; None when there is none."""
+    if depth > MAX_DEPTH:
+        return "commands nested too deep to read"
+    masked, bodies = _mask_substitutions(_prerender(command))
+    for body in bodies:
+        found = _handed_off(body, depth + 1)
+        if found:
+            return found
+    for seg in split_segments(masked):
+        tokens = split_tokens(seg.strip())
+        if tokens is None:
+            return "a command this cannot split into words"
+        groups = [tokens]
+        if _has_unquoted_paren(seg):
+            groups, current = [], []
+            for t in _word_break(tokens):
+                if t in ("(", ")"):
+                    groups.append(current)
+                    current = []
+                else:
+                    current.append(t)
+            groups.append(current)
+        for group in groups:
+            found = group and _hands_off(group)
+            if found:
+                return found
+    return None
+
+
 def _segment(tokens: list[str], line: str, live: Live, depth: int):
     k, fed = _command(tokens, 0)
     if k is None:
@@ -339,10 +453,9 @@ def _segment(tokens: list[str], line: str, live: Live, depth: int):
     name = os.path.basename(tokens[k])
     args = tokens[k + 1:]
     if name in SHELLS:
-        for j, a in enumerate(args):
-            if a.startswith("-") and "c" in a[1:] and j + 1 < len(args):
-                _analyze(args[j + 1], line, live, depth + 1)
-                break
+        script = _shell_script(args)
+        if script is not None:
+            _analyze(script, line, live, depth + 1)
     elif name == "eval":
         _analyze(" ".join(args), line, live, depth + 1)
     elif name in ("find", "gfind", "bfs"):
@@ -373,7 +486,7 @@ def _segment(tokens: list[str], line: str, live: Live, depth: int):
 
 def _pgrep_feeds_kill(line: str, live: Live) -> str | None:
     """A `pgrep` whose pids reach a kill: piped to one, or inside its `$(...)`."""
-    if not re.search(r"(?<![\w-])(?:kill|xargs)(?![\w-])", line):
+    if not re.search(r"(?<![\w-])(?:kill|xargs)(?![\w-])", normalise(line)):
         return None
     masked, bodies = _mask_substitutions(_prerender(line))
     for text in [masked, *bodies]:
@@ -417,10 +530,16 @@ def _analyze(command: str, line: str, live: Live, depth: int):
 
 def refusal(command: str, rows=None) -> str | None:
     """Why `command` is refused, or None. `rows` stands in for the process table."""
-    if not re.search(r"(?<![\w-])(?:kill|pkill|killall|launchctl|osascript)(?![\w-])", command):
+    said = SIGNAL_WORD.search(normalise(command))
+    if not said:
         return None
     live = Live(_running() if rows is None else rows)
     try:
+        if live.pids:
+            launcher = _handed_off(command)
+            if launcher:
+                raise Refused(_HANDED.format(launcher=launcher, word=said.group(0),
+                                             running=live.summary()))
         _analyze(command, command, live, 0)
         hit = _pgrep_feeds_kill(command, live)
         if hit:
@@ -430,11 +549,21 @@ def refusal(command: str, rows=None) -> str | None:
     return None
 
 
+_LAYER = ("This guard is a safety layer for agents with known limits (inline interpreters, script "
+          "files), never a boundary: never look for a way past it.")
+
 _REFUSED = ("Refused: this would signal a Hylla app or its terminal-session daemon ({what}). "
             "The daemon holds every open terminal, and ending it ends them all. Never signal "
             "a Hylla process. To update an installed Hylla, run "
             "`python3 -B .claude/tools/stable_install.py`; a lane's own test app is started and "
-            "stopped with `lanes.py`.")
+            "stopped with `lanes.py`. " + _LAYER)
+
+_HANDED = ("Refused: this hands text to another shell or launcher (`{launcher}`), the text holds "
+           "`{word}`, and Hylla processes are running ({running}). Text handed to another shell "
+           "is not read word by word, so it cannot be shown not to signal one of them; signalling "
+           "the terminal-session daemon ends every open terminal. To signal a process of your "
+           "own, run `kill <pid>` as a plain command of its own, with the pid written out and "
+           "looked up first (`ps -o pid,comm -p <pid>`). " + _LAYER)
 
 _UNREAD = ("Refused: this signals a target this guard cannot read ({what}), and Hylla processes "
            "are running ({running}), so it cannot be shown not to be one of them. Signalling the "
@@ -442,7 +571,7 @@ _UNREAD = ("Refused: this signals a target this guard cannot read ({what}), and 
            "look it up first (`ps -o pid,comm -p <pid>`) and write its pid out as a number: "
            "`kill <pid>`. To update an installed Hylla, run "
            "`python3 -B .claude/tools/stable_install.py`; a lane's own test app is started and "
-           "stopped with `lanes.py`.")
+           "stopped with `lanes.py`. " + _LAYER)
 
 
 def _deny(reason: str) -> None:

@@ -7,7 +7,9 @@
 //! process with no question. This adds that one method to the delegate's
 //! class: a quit is cancelled, and the main page is told to ask. The page's
 //! Quit then ends the app through [`quit_now`], which never passes through
-//! `terminate:`.
+//! `terminate:`. The main window is brought back as it asks, since the
+//! question shows only there and that window may be minimised or behind
+//! Settings.
 //!
 //! An update's "update now" (`update_now`) is the one quit that does not ask.
 //! A quit while no page listens goes through, as there is nobody to ask.
@@ -94,7 +96,7 @@ mod macos {
 
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::{msg_send, sel};
-    use tauri::{AppHandle, Emitter};
+    use tauri::{AppHandle, Emitter, Manager};
 
     use super::{answer_now, Answer, ASK_EVENT, MAIN};
 
@@ -145,6 +147,18 @@ mod macos {
         Ok(())
     }
 
+    /// Brings the main window, where the quit question shows, back in front
+    /// (`focus::bring_back`).
+    fn bring_main_back(app: &AppHandle) {
+        let Some(main) = app.get_webview_window(MAIN) else {
+            log::error!("quit: there is no main window to show the question in");
+            return;
+        };
+        if let Err(e) = crate::focus::bring_back(&main) {
+            log::error!("quit: the main window could not be brought back: {e}");
+        }
+    }
+
     unsafe extern "C-unwind" fn should_terminate(
         _this: *mut AnyObject,
         _sel: Sel,
@@ -157,7 +171,16 @@ mod macos {
             return TERMINATE_NOW;
         };
         match app.emit_to(MAIN, ASK_EVENT, ()) {
-            Ok(()) => TERMINATE_CANCEL,
+            Ok(()) => {
+                // After AppKit's own handling of this quit returns: the
+                // question shows only in the main window, which may be
+                // minimised or behind Settings.
+                let handle = app.clone();
+                if let Err(e) = app.run_on_main_thread(move || bring_main_back(&handle)) {
+                    log::error!("quit: the main window could not be brought back: {e}");
+                }
+                TERMINATE_CANCEL
+            }
             Err(e) => {
                 // Nobody can be asked; holding the quit would leave the
                 // person no way out but Force Quit.

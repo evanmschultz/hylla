@@ -112,6 +112,53 @@ DENIED = [
     "launchctl bootout gui/501/io.hylla.app",
     "osascript -e 'quit app \"Hylla\"'",
     "osascript -e 'tell application \"Hylla Dev\" to quit'",
+    # Quoting and escapes the shell removes before it runs the word.
+    f"ki''ll {DAEMON}",
+    f"ki\"\"ll {DAEMON}",
+    f"k\\ill {DAEMON}",
+    f"$'\\x6bill' {DAEMON}",
+    f"$'\\153ill' {DAEMON}",
+    f"$'\\u006bill' {DAEMON}",
+    "pk''ill Hylla",
+    "p\\kill -f sessions-daemon",
+    "kill''all Hylla",
+    f"/bin/ki''ll -9 {DAEMON}",
+    # Text handed to another shell or launcher while a Hylla process runs.
+    f"bash -c -- 'kill {DAEMON}'",
+    f"bash --norc -c 'kill {DAEMON}'",
+    f"bash -x -c 'kill {DAEMON}'",
+    f"bash -o pipefail -c 'kill {DAEMON}'",
+    f"zsh -fc 'kill {DAEMON}'",
+    f"bash -c 'k\"\"ill {DAEMON}'",
+    f"sh -c \"$'\\x6bill' {DAEMON}\"",
+    f"bash -s <<< 'kill {DAEMON}'",
+    f"bash <<< 'kill {DAEMON}'",
+    f"echo 'kill {DAEMON}' | bash",
+    f"echo 'kill {DAEMON}' | sh -s",
+    f"printf 'kill %s' {DAEMON} | zsh",
+    f"echo 'kill {DAEMON}' | /bin/sh",
+    f"echo 'kill {DAEMON}' | env bash",
+    f"bash -c 'kill {OTHER}'",
+    f"eval 'ki''ll {DAEMON}'",
+    f"eval \"kill 41\"\"01\"",
+    f"trap 'kill {DAEMON}' EXIT",
+    f"coproc kill {DAEMON}",
+    f"coproc X {{ kill {DAEMON}; }}",
+    f"repeat 1 kill {DAEMON}",
+    f"env -S 'kill {DAEMON}'",
+    f"env --split-string='kill {DAEMON}'",
+    f"env -iS 'kill {DAEMON}'",
+    f"watch -n1 kill {DAEMON}",
+    f"watch 'kill {DAEMON}'",
+    f"parallel kill ::: {DAEMON}",
+    f"script -q /dev/null kill {DAEMON}",
+    f"xargs -I{{}} sh -c 'kill {{}}' <<< {DAEMON}",
+    f"find . -exec sh -c 'kill {DAEMON}' \\;",
+    f"nohup bash -c 'kill {DAEMON}'",
+    f"echo $(bash -c 'kill {DAEMON}')",
+    f"(sh -c 'kill {DAEMON}')",
+    "bash -c 'launchctl list'",
+    "sh -c \"osascript -e 'beep'\"",
 ]
 
 ALLOWED = [
@@ -137,6 +184,17 @@ ALLOWED = [
     "osascript -e 'quit app \"Notes\"'",
     "cargo nextest run -p hylla-sessions -E 'test(kill)'",
     "python3 -B .claude/tools/lanes.py release sessiond",
+    f"ki''ll {OTHER}",
+    f"$'\\x6bill' {OTHER}",
+    # A shell handed text with no signalling word in it.
+    "bash -c 'echo hi'",
+    "echo ls | bash",
+    "find . -name '*.rs' -exec rg -l unsafe {} +",
+    "xargs -n1 echo <<< 'a b'",
+    "watch -n1 ls",
+    # A signalling word on a line that hands nothing to another shell.
+    f"echo 'kill' && kill {OTHER}",
+    "rg -n 'bash -c kill' .claude",
 ]
 
 
@@ -147,11 +205,17 @@ ALLOWED_WITH_NO_HYLLA = [
     "echo 5001 | xargs kill",
     "for p in 5001; do kill $p; done",
     "kill $(pgrep node)",
+    # No Hylla process runs: text handed to a shell can signal none of them.
+    "bash -c 'kill 5001'",
+    "echo 'kill 5001' | bash",
+    "ki''ll 5001",
 ]
 # ...but one that names Hylla is still refused.
 DENIED_WITH_NO_HYLLA = [
     "kill $(cat /x/hylla.pid)",
     "pgrep -f hylla-sessions | xargs kill",
+    "pk''ill -f sessions-daemon",
+    "bash -c -- 'pkill -f hylla-sessions'",
 ]
 
 FAIL_CLOSED = HERE / "fail_closed.py"
@@ -333,6 +397,16 @@ def main() -> int:
     if "`kill <pid>`" not in said or "ps -o pid,comm -p" not in said or f"pid {DAEMON}" not in said:
         failures.append(f"an unread target's refusal should name the safe way and what runs: "
                         f"{said!r}")
+    for command in (f"kill {DAEMON}", "kill $PID", f"echo 'kill {DAEMON}' | bash"):
+        said = signal_guard.refusal(command, ROWS) or ""
+        if "safety layer" not in said or "never a boundary" not in said:
+            failures.append(f"the refusal should say the guard is a layer, never a boundary: "
+                            f"{command!r} -> {said!r}")
+    said = signal_guard.refusal(f"echo 'kill {DAEMON}' | bash", ROWS) or ""
+    if "`bash`" not in said or "`kill <pid>`" not in said:
+        failures.append(f"a hand-off's refusal should name the shell and the safe way: {said!r}")
+    if "never a boundary" not in (signal_guard.__doc__ or "").lower():
+        failures.append("the guard's docstring should say it is a layer, never a boundary")
     cases = (len(DENIED) + len(ALLOWED) + len(ALLOWED_WITH_NO_HYLLA) + len(DENIED_WITH_NO_HYLLA)
              + fail_closed_cases(failures) + live_cases(failures))
     for line in failures:

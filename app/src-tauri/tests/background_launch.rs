@@ -244,6 +244,106 @@ fn the_exit_reason_is_read_for_its_own_job_and_pid() {
     assert!(background::exit_lines(shown, "app.hylla.test.bg-62843", 10973).is_empty());
 }
 
+/// The daemons the app's log names: the one it started and the one it moved
+/// its terminals to, and nothing from a line that only looks like one.
+#[test]
+fn the_daemons_the_app_logged_are_read_from_its_own_lines() {
+    let log = "\
+[INFO] terminal sessions: started daemon pid 4101 on /x/sessions.sock
+[INFO] terminal sessions: moved every terminal from pid 4101 to this version's terminal service, pid 4202
+[INFO] something about pid 999
+[INFO] terminal sessions: started daemon pid  on nothing
+";
+    assert_eq!(background::logged_daemon_pids(log), [4101, 4202]);
+}
+
+/// Only a process running a file under one of the launch's own folders is
+/// the launch's, whatever the file is called; a folder whose name merely
+/// starts the same, a relative path and pid 1 are never.
+#[test]
+fn a_daemon_is_ours_only_by_the_folder_it_runs_from() {
+    let roots = [
+        PathBuf::from("/b/app.hylla.test.bg-x-1.app/Contents/MacOS"),
+        PathBuf::from("/private/var/folders/t/qa123"),
+    ];
+    let candidates = [
+        (
+            11,
+            "/b/app.hylla.test.bg-x-1.app/Contents/MacOS/hylla-sessions".to_owned(),
+        ),
+        (
+            12,
+            "/b/app.hylla.test.bg-x-1.app/Contents/MacOS/Hylla".to_owned(),
+        ),
+        (13, "/private/var/folders/t/qa123/Hylla".to_owned()),
+        (14, "/private/var/folders/t/qa1234/Hylla".to_owned()),
+        (
+            15,
+            "/Applications/Hylla.app/Contents/MacOS/hylla-sessions".to_owned(),
+        ),
+        (16, "Hylla".to_owned()),
+        (1, "/private/var/folders/t/qa123/launchd".to_owned()),
+        (17, "/private/var/folders/t/qa123".to_owned()),
+    ];
+    let (ours, theirs) = background::owned_by(&candidates, &roots);
+    assert_eq!(ours, [11, 12, 13]);
+    assert_eq!(
+        theirs.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+        [14, 15, 16, 1, 17]
+    );
+}
+
+/// Held by [`a_process_named_like_the_app_in_a_wrapper_is_found_by_its_path`]
+/// as a process of the test's own; returns at once unless asked to hold.
+#[test]
+fn hold_for_the_reap_check() {
+    if std::env::var_os("HYLLA_HOLD_FOR_REAP_CHECK").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}
+
+/// A process of the test's own, named `Hylla` inside a wrapper's folder, is
+/// found by that folder; one with the same name in another folder is not.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_process_named_like_the_app_in_a_wrapper_is_found_by_its_path() {
+    let dir = tempfile::tempdir().expect("dir");
+    let dir = std::fs::canonicalize(dir.path()).expect("canonical");
+    let start = |folder: &Path| {
+        std::fs::create_dir_all(folder).expect("folder");
+        let exe = folder.join("Hylla");
+        std::fs::copy(std::env::current_exe().expect("this test"), &exe).expect("copy");
+        let child = std::process::Command::new(&exe)
+            .args(["--exact", "hold_for_the_reap_check", "--nocapture"])
+            .env("HYLLA_HOLD_FOR_REAP_CHECK", "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("start");
+        struct Held(std::process::Child);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                // Best effort: the child is this test's own and may be gone.
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        Held(child)
+    };
+    let wrapper = dir.join("app.hylla.test.bg-reap-1.app");
+    let inside = start(&wrapper.join("Contents/MacOS"));
+    let outside = start(&dir.join("elsewhere"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let found = loop {
+        let found = background::daemon_pids(&wrapper);
+        if !found.is_empty() || std::time::Instant::now() > deadline {
+            break found;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(found, [inside.0.id()], "outside is pid {}", outside.0.id());
+}
+
 fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {
     let bin = dir.join("hylla-app");
     let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();

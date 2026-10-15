@@ -4,7 +4,7 @@ refuse an app it cannot ask to quit, and never signal anything.
 Everything runs in a folder of the test's own. The installed and new bundles are folders laid out
 as bundles; their daemon program is a stand-in script that answers `identify`, `list` and
 `handover` from a state file, as the real `hylla-sessions` answers from its socket. The daemon's
-pid and every shell are real processes of the test's own that write down every signal they can
+pid, the pid a handover names as the new daemon, and every shell are real processes of the test's own that write down every signal they can
 catch; after every case each must have heard none and still be running, so a signal sent any way
 at all fails it. The running app is a stand-in that listens on the update socket as the real app
 does, checks the token, answers and exits. Nothing of the developer's is read, signalled or
@@ -54,7 +54,8 @@ elif cmd == "handover":
         save()
         sys.exit(f"hylla-sessions: {exe} is not the program this terminal service started from")
     program = os.path.join(os.path.dirname(exe), "hylla-sessions")
-    new = {"pid": state["daemon"]["pid"] + 1, "exe": program,
+    # The new daemon is a recorder the test started, never a pid that may be anyone's.
+    new = {"pid": state["next_daemon_pid"], "exe": program,
            "exe_ino": os.stat(program).st_ino, "protocol": 1, "can_hand_over": True}
     state["daemon"] = new
     if mode.startswith("lose:"):
@@ -189,7 +190,8 @@ class World:
         sessions = [{"session": name, "pid": self.sleeper(), "exited": None} for name in shells]
         state = {"daemon": {"pid": self.sleeper(), "exe": str(exe),
                             "exe_ino": exe.stat().st_ino, "protocol": 1, "can_hand_over": True},
-                 "sessions": sessions, "handover": handover}
+                 "sessions": sessions, "handover": handover,
+                 "next_daemon_pid": self.sleeper()}
         self.state.write_text(json.dumps(state))
         return sessions
 
@@ -282,6 +284,9 @@ def every_shell_moves(w: World):
     assert w.leftovers() == [], w.leftovers()
     state = w.read_state()
     assert state["daemon"]["exe"] == str(w.app / "Contents/MacOS/hylla-sessions"), state
+    # The new daemon is one of the recorders `case` checks heard nothing.
+    assert state["daemon"]["pid"] == state["next_daemon_pid"], state
+    assert state["daemon"]["pid"] in [p.pid for p, _ in w.recorders], state
     assert "every terminal moved: desktop-1" in run.stdout, run.stdout
     assert "phone-3" in run.stdout and "by design" in run.stdout, run.stdout
     assert all(json.dumps(s["pid"]) in run.stdout for s in shells[:2]), run.stdout

@@ -52,6 +52,40 @@ impl Install {
     }
 }
 
+/// Every daemon still running one of this install's two files is ended with
+/// it, whatever started it: a failed check can leave one that no handle of the
+/// test holds, a daemon named `Hylla` in a temp folder. Only these two paths,
+/// both inside the test's own folder, are ever matched.
+impl Drop for Install {
+    fn drop(&mut self) {
+        let Ok(out) = Command::new("ps")
+            .args(["-axww", "-o", "pid=,comm="])
+            .output()
+        else {
+            return;
+        };
+        let ours = [self.app.as_path(), self.program.as_path()];
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some((pid, comm)) = line.trim_start().split_once(' ') else {
+                continue;
+            };
+            let Ok(pid) = pid.parse::<libc::pid_t>() else {
+                continue;
+            };
+            let comm = Path::new(comm.trim());
+            if pid > 1 && ours.iter().any(|p| canonical_or(p) == canonical_or(comm)) {
+                // SAFETY: kill(2) on a process running this test's own file.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+/// `path` made real when it can be, else as given.
+fn canonical_or(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// A daemon this test started, killed with whatever it started if the test
 /// leaves it running.
 struct Started(Child);

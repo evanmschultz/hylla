@@ -100,6 +100,13 @@ enum Input {
     QuitAppleEvent,
     /// The main window's close button pressed, as a click on it presses it.
     CloseWindow,
+    /// The main window's minimise button pressed, as a click on it presses
+    /// it: the window goes to the Dock.
+    MinimizeWindow,
+    /// What AppKit says of the app's windows: whether the app is active, and
+    /// for each webview window, front to back, its label and whether it is
+    /// minimised, visible and key.
+    WindowState,
     /// One step of a primary-button drag at a point given in the page's CSS
     /// pixels: the button going down, the mouse moving with it held, or the
     /// button coming up. Each step is its own request, so the page handles one
@@ -953,6 +960,54 @@ unsafe fn mouse_event(
     ]
 }
 
+/// AppKit's account of the app's webview windows, front to back as
+/// `orderedWindows` lists them, which counts only windows on screen or in the
+/// Dock; a window it does not list is reported after them with `ordered: false`.
+///
+/// # Safety
+/// Main thread only; `ns_app` is the shared NSApplication.
+unsafe fn window_state(app: &AppHandle, ns_app: *mut AnyObject, active: bool) -> serde_json::Value {
+    let mut ours: Vec<(String, *mut AnyObject)> = Vec::new();
+    for (label, w) in app.webview_windows() {
+        if let Ok(ns) = w.ns_window() {
+            ours.push((label, ns as *mut AnyObject));
+        }
+    }
+    let describe = |label: &str, ns: *mut AnyObject, ordered: bool| {
+        let mini: Bool = msg_send![ns, isMiniaturized];
+        let visible: Bool = msg_send![ns, isVisible];
+        let key: Bool = msg_send![ns, isKeyWindow];
+        serde_json::json!({
+            "label": label,
+            "ordered": ordered,
+            "miniaturized": mini.as_bool(),
+            "visible": visible.as_bool(),
+            "key": key.as_bool(),
+        })
+    };
+    let ordered: *mut AnyObject = msg_send![ns_app, orderedWindows];
+    let count: usize = if ordered.is_null() {
+        0
+    } else {
+        msg_send![ordered, count]
+    };
+    let mut windows = Vec::new();
+    let mut seen = Vec::new();
+    for i in 0..count {
+        let ns: *mut AnyObject = msg_send![ordered, objectAtIndex: i];
+        if let Some((label, _)) = ours.iter().find(|(_, w)| *w == ns) {
+            windows.push(describe(label, ns, true));
+            seen.push(ns);
+        }
+    }
+    for (label, ns) in &ours {
+        if !seen.contains(ns) {
+            windows.push(describe(label, *ns, false));
+        }
+    }
+    serde_json::json!({ "app_active": active, "windows": windows })
+}
+
 fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
     let label = match input {
         Input::Key { window, .. } => window.as_str(),
@@ -1014,6 +1069,17 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 let _: () = msg_send![window, performClose: std::ptr::null_mut::<AnyObject>()];
                 return serde_json::json!({ "app_active": active.as_bool(), "pressed": "close" });
             }
+            Input::MinimizeWindow => {
+                let _: () =
+                    msg_send![window, performMiniaturize: std::ptr::null_mut::<AnyObject>()];
+                let done: Bool = msg_send![window, isMiniaturized];
+                return serde_json::json!({
+                    "app_active": active.as_bool(),
+                    "pressed": "minimize",
+                    "miniaturized": done.as_bool(),
+                });
+            }
+            Input::WindowState => return window_state(app, ns_app, active.as_bool()),
             Input::CommandKey { chars, key_code } => {
                 let event = |kind: usize| command_key(kind, chars, *key_code, uptime, number);
                 let down = event(KEY_DOWN);

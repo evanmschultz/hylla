@@ -2,7 +2,8 @@
 //! Quit, the Dock's Quit and closing the window. Each is sent the way AppKit
 //! sends it (`src/wdio_native.rs`), and each must raise "Quit Hylla?" with the
 //! app still running. Cancel keeps it running; Quit ends it and leaves the
-//! terminal service and its shell running. An update's "update now" is the
+//! terminal service and its shell running. A quit sent while the main window
+//! is minimised behind Settings brings that window back to ask. An update's "update now" is the
 //! one quit that does not ask (`real_app_update_keeps_shells.rs`).
 //!
 //! Opt-in, as every real-app suite is: it opens a window, and it needs a
@@ -119,6 +120,22 @@ async fn asked(
     }
 }
 
+/// Waits until the question has finished appearing: a picture taken while it
+/// still fades in shows it half see-through over the page.
+async fn settled(app: &RealApp) {
+    app.until_ok(
+        "the question to finish appearing",
+        Duration::from_secs(10),
+        "const done = arguments[arguments.length - 1];
+         const dialog = document.querySelector('[role=\"alertdialog\"]');
+         const moving = document.getAnimations().filter((a) => a.playState === 'running');
+         done({ ok: !!dialog && moving.length === 0
+                && getComputedStyle(dialog).opacity === '1',
+                moving: moving.length, opacity: dialog && getComputedStyle(dialog).opacity });",
+    )
+    .await;
+}
+
 /// Presses the question's button named `name`.
 async fn press(app: &RealApp, name: &str) {
     let pressed = app
@@ -198,6 +215,107 @@ async fn real_app_closing_the_window_asks_first() {
     .await;
 }
 
+/// What AppKit says of the app's windows now (`wdio_native`'s `window_state`).
+async fn windows(app: &RealApp, report: &Path) -> serde_json::Value {
+    app.native_input(report, serde_json::json!({ "kind": "window_state" }))
+        .await
+}
+
+/// The window `label` in a [`windows`] answer, and its place front to back.
+fn window<'a>(state: &'a serde_json::Value, label: &str) -> (usize, &'a serde_json::Value) {
+    state["windows"]
+        .as_array()
+        .and_then(|all| all.iter().enumerate().find(|(_, w)| w["label"] == label))
+        .unwrap_or_else(|| panic!("no window {label:?}: {state}"))
+}
+
+/// The question shows only in the main window. Minimised, and behind
+/// Settings, it would hold the quit where nobody sees it and Cmd-Q would look
+/// dead, so asking brings it back: out of the Dock, shown, and in front of
+/// Settings. This build runs unseen, so it never makes itself the active app
+/// to do it, and that is checked too. With `HYLLA_REALAPP_SHOT_DIR` set, the
+/// window's pixels are kept there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_a_quit_brings_a_minimised_window_back_to_ask() {
+    let what = "real_app_a_quit_brings_a_minimised_window_back_to_ask";
+    let bin = real_app::wdio_bin(what);
+    let data = short_dir("qm");
+    let app = RealApp::launch(&bin, data.path()).await;
+    let pid = app.app.pid.expect("the app's pid");
+    armed(&app).await;
+    let report = data.path().join("native-input.json");
+    let opened = app
+        .run_async(
+            "const done = arguments[arguments.length - 1];
+             window.__TAURI_INTERNALS__.invoke('open_settings_window', { tab: null })
+               .then(() => done({ ok: true }), (e) => done({ ok: false, error: String(e) }));",
+        )
+        .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let state = windows(&app, &report).await;
+        let has = |l: &str| {
+            state["windows"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|w| w["label"] == l && w["visible"] == true))
+        };
+        if has("settings") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Settings never showed: {state}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let minimised = app
+        .native_input(&report, serde_json::json!({ "kind": "minimize_window" }))
+        .await;
+    assert_eq!(minimised["miniaturized"], true, "{minimised}");
+    let before = windows(&app, &report).await;
+    let (_, main) = window(&before, "main");
+    assert_eq!(main["miniaturized"], true, "{before}");
+
+    let cmd_q = serde_json::json!({ "kind": "command_key", "chars": "q", "key_code": 12 });
+    let seen = asked(&app, pid, what, cmd_q, &report)
+        .await
+        .unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(seen["lines"][0], KEEP_RUNNING[0], "{seen}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let after = loop {
+        let state = windows(&app, &report).await;
+        let (place, main) = window(&state, "main");
+        if main["miniaturized"] == false && main["visible"] == true && place == 0 {
+            break state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the question opened but its window did not come back in front: before {before}, \
+             now {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let (main_at, _) = window(&after, "main");
+    let (settings_at, _) = window(&after, "settings");
+    assert!(
+        main_at < settings_at,
+        "Settings is still over the question: {after}"
+    );
+    assert_eq!(
+        after["app_active"], false,
+        "a build that runs unseen made itself the active app: {after}"
+    );
+    if let Some(dir) = std::env::var_os(real_app::SHOT_DIR_ENV) {
+        settled(&app).await;
+        app.screenshot(&PathBuf::from(dir).join("real-app-quit-question-brought-back.png"))
+            .await;
+    }
+    press(&app, "Cancel").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(alive(pid), "{what}: Cancel quit the app");
+    println!("{what}: minimised behind Settings {before}; asked {seen}; brought back {after}");
+    drop(app.end().await);
+}
+
 /// Cmd-Q, sent as the key a person presses, asks; Quit then ends the app,
 /// and the terminal service and the shell it holds keep running. With
 /// `HYLLA_REALAPP_SHOT_DIR` set, the question's pixels are kept there.
@@ -226,6 +344,7 @@ async fn real_app_cmd_q_asks_and_quit_keeps_the_shells() {
         .await
         .unwrap_or_else(|why| panic!("{why}"));
     if let Some(dir) = std::env::var_os(real_app::SHOT_DIR_ENV) {
+        settled(&app).await;
         app.screenshot(&PathBuf::from(dir).join("real-app-quit-question.png"))
             .await;
     }

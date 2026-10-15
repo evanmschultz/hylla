@@ -280,7 +280,8 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # twin kills the daemon in between and needs that check to fail.
 # `real_app_every_quit_asks` sends Cmd-Q, the menu's Quit, the Dock's quit event and the window's
 # close through AppKit, needs "Quit Hylla?" for each with the app still running, and needs its
-# Quit to end the app with the terminal service and its shell still running.
+# Quit to end the app with the terminal service and its shell still running; Cmd-Q with the main
+# window minimised behind Settings must bring it back in front to ask, the app never made active.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
