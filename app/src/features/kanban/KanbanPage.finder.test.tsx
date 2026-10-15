@@ -24,6 +24,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import KanbanPage from "./KanbanPage";
+import { GETTING_READY_RETRY_MS } from "./useBoardSearch";
 
 // The page, its finder and Hylla's own client and board reader run for real.
 // Only the desktop answers, through Tauri's own IPC mock, at the true
@@ -45,10 +46,16 @@ let asked: BoardSearchRequest[];
 let answer: (
   request: BoardSearchRequest,
 ) => BoardSearchAnswer | Promise<BoardSearchAnswer>;
+/**
+ * Whether the board's mark moves on every read, so the page reads the board
+ * again each poll; held still, nothing the board does asks a search again.
+ */
+let markMoves: boolean;
 beforeEach(() => {
   stubDraftStorage();
   board = five();
   asked = [];
+  markMoves = true;
   answer = () => ({
     at_seq: 1,
     cards: [],
@@ -64,7 +71,7 @@ beforeEach(() => {
       case "hylla_kanban_board":
         return board;
       case "hylla_kanban_board_mark":
-        mark += 1;
+        if (markMoves || mark === 0) mark += 1;
         return { mark: String(mark) };
       case "hylla_workflow_events":
         return { items: [], truncated: false };
@@ -581,6 +588,64 @@ describe("the search box asks the one board search (DL-531)", () => {
       "Search by: Words",
     );
     expect(notice.textContent).toBe("");
+  }, 60_000);
+
+  it("says meaning is getting ready by the search box, as a passing state, and the words go by themselves once it is ready", async () => {
+    // Held still, so only the board's own asking again can clear it.
+    markMoves = false;
+    let ready = false;
+    meaningWhile(() => true);
+    const meaningOn = answer;
+    answer = (request) => {
+      if (request.mode === "vector" && !ready)
+        throw {
+          error:
+            "vector board search is getting ready: the board's vector index is still being made. Search by keyword until it is ready.",
+          refusal: "getting_ready",
+        };
+      return meaningOn(request);
+    };
+    page();
+    await chooseMeaning();
+    const notice = screen.getByTestId("kanban-search-getting-ready");
+    expect(notice.textContent).toBe("");
+    const box = screen.getByRole("searchbox", { name: "Search cards" });
+    fireEvent.change(box, { target: { value: "bird watching" } });
+    await waitFor(() =>
+      expect(notice.textContent).toBe(
+        "Search by meaning is getting ready. Search by words until it is.",
+      ),
+    );
+    // A quiet status, never an error.
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.hasAttribute("data-tone")).toBe(false);
+    expect(notice.className).not.toContain("sr-only");
+    expect(screen.queryByTestId("kanban-search-error")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Right under the box, before the search's options.
+    const options = screen.getByTestId("kanban-filters-toggle");
+    expect(
+      box.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      notice.compareDocumentPosition(options) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // The index is made. Nothing is typed: the board asks again by itself.
+    const before = asked.length;
+    ready = true;
+    await waitFor(() => expect(notice.textContent).toBe(""), {
+      timeout: GETTING_READY_RETRY_MS * 3,
+    });
+    expect(asked.length).toBeGreaterThan(before);
+    expect(asked[asked.length - 1]).toEqual({
+      query: "bird watching",
+      mode: "vector",
+      every_word: false,
+    });
+    await waitFor(() => expect(shownIds()).toEqual(["c"]));
+    expect(screen.queryByTestId("kanban-search-error")).toBeNull();
   }, 60_000);
 
   it("never lets an old answer bring back a mode turned off since", async () => {

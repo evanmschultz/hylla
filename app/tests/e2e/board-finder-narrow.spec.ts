@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { judgePage } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -342,6 +343,81 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
     expect(found, "cut, hidden or past the panel").toEqual([]);
     expect(errors, "browser errors").toEqual([]);
   });
+
+  for (const scheme of ["light", "dark"] as const)
+    test(`meaning search getting ready is a quiet status right under the box, ${scheme}`, async ({
+      page,
+    }, testInfo) => {
+      const project = testInfo.project.name;
+      const errors = collectBrowserErrors(page);
+      await page.emulateMedia({ colorScheme: scheme });
+      const viewport = page.viewportSize()?.width ?? 1280;
+      const READY =
+        "Search by meaning is getting ready. Search by words until it is.";
+      // The narrow board panel, and the whole width this project's screen
+      // gives the board: a phone's at the phone project.
+      for (const width of [WIDTHS[2], viewport]) {
+        const panel = await mountFinder(page, {
+          width,
+          filter: { ...NO_FILTER, text: "bird watching" },
+          sort: "best",
+          mode: "vector",
+          error: null,
+          gettingReady: READY,
+        });
+        // Folded, as the person left it: what is seen first is the box.
+        await panel.getByTestId("kanban-filters-toggle").click();
+        const notice = panel.getByTestId("kanban-search-getting-ready");
+        await expect(notice).toHaveText(READY);
+        await expect(notice).toHaveAttribute("role", "status");
+        await expect(notice).not.toHaveAttribute("data-tone", /.*/);
+        await expect(notice).toBeInViewport();
+        await expect(panel.getByRole("alert")).toHaveCount(0);
+        // Neither the error colour nor bold: a passing state.
+        const look = await notice.evaluate((n) => {
+          const probe = document.createElement("span");
+          probe.className = "text-destructive";
+          n.parentElement?.append(probe);
+          const bad = getComputedStyle(probe).color;
+          probe.remove();
+          const s = getComputedStyle(n);
+          return { color: s.color, bad, weight: Number(s.fontWeight) };
+        });
+        expect(look.color).not.toBe(look.bad);
+        expect(look.weight).toBeLessThan(600);
+        // Right under the box, above the search's options.
+        const box = await panel.getByTestId("kanban-search").boundingBox();
+        const said = await notice.boundingBox();
+        const options = await panel
+          .getByTestId("kanban-filters-toggle")
+          .boundingBox();
+        if (box === null || said === null || options === null)
+          throw new Error("the box, the notice or the options are not drawn");
+        expect(said.y).toBeGreaterThanOrEqual(box.y + box.height - 0.5);
+        expect(said.y + said.height).toBeLessThanOrEqual(options.y + 0.5);
+        const [left, right] = await contentEdges(panel);
+        expect(
+          await cuts(panel.getByTestId("kanban-finder"), left, right),
+        ).toEqual([]);
+        // Mounted alone over the live board, which is not what is judged:
+        // hidden, so axe does not give up on contrast where the two overlap.
+        await page.evaluate(() => {
+          for (const el of document.body.children)
+            if (
+              el instanceof HTMLElement &&
+              el.getAttribute("data-testid") !== "finder-panel"
+            )
+              el.style.display = "none";
+        });
+        await judgePage(
+          page,
+          testInfo,
+          `finder-getting-ready-${width}-${scheme}-${project}`,
+          '[data-testid="finder-panel"]',
+        );
+      }
+      expect(errors, "browser errors").toEqual([]);
+    });
 
   test("the live board's finder is whole at every narrow width", async ({
     page,

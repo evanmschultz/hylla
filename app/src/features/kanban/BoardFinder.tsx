@@ -155,6 +155,7 @@ export function BoardFinder({
   modeNotice = null,
   searching = false,
   searchError = null,
+  gettingReady = null,
 }: {
   /**
    * Drawn first in the field's own row: the board's small name, so the search
@@ -188,6 +189,8 @@ export function BoardFinder({
   searching?: boolean;
   /** Why the last search failed, in the person's words. */
   searchError?: PlainWords | null;
+  /** Search by meaning is getting ready, in the person's words. */
+  gettingReady?: string | null;
 }): ReactElement {
   const sortId = useId();
   const modeId = useId();
@@ -269,6 +272,20 @@ export function BoardFinder({
           ) : null}
         </div>
       </div>
+      {/* Right under the box, where the person is looking. A passing state,
+          not a failure, so it is a quiet status. Always mounted: a live
+          region inserted with its text is not announced. */}
+      <p
+        role="status"
+        data-testid="kanban-search-getting-ready"
+        className={
+          gettingReady === null
+            ? "sr-only"
+            : "text-body text-muted-foreground [overflow-wrap:anywhere]"
+        }
+      >
+        {gettingReady}
+      </p>
 
       {/* Its options in ONE fold under the field, folded at first, behind
           the shared arrow, on every size (DL-557, DL-546 item 1). What is

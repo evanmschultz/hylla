@@ -246,45 +246,60 @@ impl SingleFlight {
 enum CatchUp {
     /// `work.db` was held by another writer: try again.
     Held(Box<dyn std::error::Error + Send + Sync>),
-    /// Anything else: left for the next decision, answer or start.
-    Failed(Box<dyn std::error::Error + Send + Sync>),
+    /// Anything else, each failure already logged: left for the next
+    /// decision, answer or start.
+    Failed,
+}
+
+/// Logs a catch-up leg that failed for a reason other than a held lock.
+fn leg_failed(leg: &'static str, e: &dyn std::error::Error) {
+    tracing::warn!(
+        leg,
+        error = %e,
+        "a settings decision is recorded but what it owes work.db could not be written; board \
+         reads show the decision, and the next decision or answer tries again"
+    );
 }
 
 /// One catch-up pass: every recorded decision's answer onto the board, then
-/// the vector index an approved meaning search needs.
+/// the vector index an approved meaning search needs. The two are owed
+/// apart, so the index is made even when an answer could not be written:
+/// meaning search never stays "getting ready" behind an unrelated fault. A
+/// held lock on either leg tries the whole pass again.
 async fn catch_up_once(
     work: &WorkGraph,
     settings: &SettingsDb,
     developer: &Author,
     cascade: &Cascade,
 ) -> Result<(), CatchUp> {
-    let done = hylla_work::settings_request::finish_decided(work, settings, developer)
-        .await
-        .map_err(|e| {
-            if e.is_lock_contention() {
-                CatchUp::Held(Box::new(e))
-            } else {
-                CatchUp::Failed(Box::new(e))
-            }
-        })?;
-    if !done.is_empty() {
-        tracing::info!(
+    let mut failed = false;
+    match hylla_work::settings_request::finish_decided(work, settings, developer).await {
+        Ok(done) if !done.is_empty() => tracing::info!(
             answered = done.len(),
             "settings decisions caught up on the board"
-        );
+        ),
+        Ok(_) => {}
+        Err(e) if e.is_lock_contention() => return Err(CatchUp::Held(Box::new(e))),
+        Err(e) => {
+            leg_failed("answers", &e);
+            failed = true;
+        }
     }
-    let made = hylla_work::ready_declared_board_search(work, settings, Some(cascade))
-        .await
-        .map_err(|e| match &e {
-            hylla_work::BoardSearchRefusal::Work(inner) if inner.is_lock_contention() => {
-                CatchUp::Held(Box::new(e))
-            }
-            _ => CatchUp::Failed(Box::new(e)),
-        })?;
-    if made {
-        tracing::info!("the board's vector index for meaning search is made");
+    match hylla_work::ready_declared_board_search(work, settings, Some(cascade)).await {
+        Ok(true) => tracing::info!("the board's vector index for meaning search is made"),
+        Ok(false) => {}
+        Err(e)
+            if matches!(&e, hylla_work::BoardSearchRefusal::Work(inner)
+                if inner.is_lock_contention()) =>
+        {
+            return Err(CatchUp::Held(Box::new(e)));
+        }
+        Err(e) => {
+            leg_failed("meaning-search index", &e);
+            failed = true;
+        }
     }
-    Ok(())
+    if failed { Err(CatchUp::Failed) } else { Ok(()) }
 }
 
 /// What a caught panic said, when it said it as text.
@@ -389,15 +404,7 @@ impl CardAnswerRunner {
                                 tokio::time::sleep(policy.max_backoff()).await;
                             }
                         }
-                        Err(CatchUp::Failed(e)) => {
-                            tracing::warn!(
-                                error = %e,
-                                "a settings decision is recorded but what it owes work.db could \
-                                 not be written; board reads show the decision, and the next \
-                                 decision or answer tries again"
-                            );
-                            return;
-                        }
+                        Err(CatchUp::Failed) => return,
                     }
                 }
             }

@@ -29,6 +29,8 @@ export interface FinderMount {
   error: PlainWords | null;
   /** Why the mode chosen is no longer the one searched by. */
   notice?: string | null;
+  /** Search by meaning is getting ready. */
+  gettingReady?: string | null;
 }
 
 function Finder({ start }: { start: FinderMount }) {
@@ -50,6 +52,7 @@ function Finder({ start }: { start: FinderMount }) {
       onMode={setMode}
       searchError={start.error}
       modeNotice={start.notice ?? null}
+      gettingReady={start.gettingReady ?? null}
     />
   );
 }

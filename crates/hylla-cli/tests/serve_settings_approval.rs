@@ -1182,6 +1182,69 @@ async fn a_meaning_search_approval_returns_at_once_under_a_held_work_db() {
     serve.finish();
 }
 
+/// The approval's answer cannot reach the board for a reason that is no
+/// lock: the column a decided request moves to is no longer declared. That
+/// failure is logged, and the meaning-search index the same approval owes is
+/// still made, so meaning search does not stay "getting ready" behind a
+/// fault that has nothing to do with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_answer_catch_up_still_makes_the_meaning_search_index() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let (embed, _embed_hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let fixture = Fixture::new(&sink);
+    settings_rows::declare_embedding_at(fixture.path(), &format!("{embed}/v1"));
+    let settings = fixture.settings().await;
+    let mut serve = Serve::spawn(fixture.path());
+    let request = waiting(&serve.call(
+        "hylla_settings_board_search_set",
+        json!({"embeddings": true, "embedding_model": "embed_content",
+               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+    ));
+    serve.finish();
+
+    // The yes reached settings.db and not the board, as a process stopped
+    // between the two writes leaves it; then the column a decided request
+    // moves to stops being declared, so the answer cannot be written.
+    let changes = asked_change(fixture.path(), &request.question).await;
+    settings
+        .settings_request_decide(
+            &request.question,
+            hylla_settings::SettingsDecision::Approve,
+            &changes,
+        )
+        .await
+        .expect("settings.db records the yes");
+    let decided = settings
+        .vocab_event_get(hylla_work::settings_request::DECIDED_EVENT)
+        .await
+        .expect("read")
+        .expect("declared");
+    settings
+        .vocab_event_declare(&decided.name, &decided.scope, None)
+        .await
+        .expect("the decided column is no longer declared");
+    assert!(
+        !has_board_index(fixture.path()),
+        "no index before the start"
+    );
+
+    let started = settings_approval::runner(fixture.path()).await;
+    started.caught_up().await;
+    drop(started);
+
+    let (answers, _, _) = stored(&fixture, &request).await;
+    assert!(
+        answers.is_empty(),
+        "the answer could not be written, so this test reached the failure: {answers:?}"
+    );
+    assert!(
+        has_board_index(fixture.path()),
+        "the index was made though the answer's catch-up failed"
+    );
+}
+
 /// The answer's recipients as `work.db`'s own rows hold them.
 async fn answer_recipients(fixture: &Fixture, request: &Waiting) -> Vec<String> {
     let work = work_graph(fixture.path()).await;

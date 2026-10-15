@@ -15,6 +15,10 @@
  * turned off in Settings. A search refused for that reason, or the window
  * coming back to the front, reads the offer again, and a mode no longer
  * offered is never asked for.
+ *
+ * Meaning search just turned on is "getting ready" until its index is made.
+ * That is a passing state, not a failure: it is said as one, the search is
+ * asked again every little while, and the words go once an answer comes.
  */
 
 import type { BoardSearchMode, HyllaClient, KanbanBoard } from "@/lib/hylla";
@@ -29,6 +33,9 @@ import { type SearchAnswer, searchWords } from "./boardView";
 /** How long typing must pause before the board is searched. */
 export const SEARCH_PAUSE_MS = 200;
 
+/** How often a search by meaning that is getting ready is asked again. */
+export const GETTING_READY_RETRY_MS = 3_000;
+
 export interface BoardSearchState {
   /** The answer for the words in the box; `null` until it comes. */
   answer: SearchAnswer | null;
@@ -38,6 +45,11 @@ export interface BoardSearchState {
   searching: boolean;
   /** Why the last search failed, in the person's words. */
   error: PlainWords | null;
+  /**
+   * Search by meaning is getting ready, in the person's words, while words
+   * are in the box and searched by meaning; `null` once it is ready.
+   */
+  gettingReady: string | null;
 }
 
 const KEYWORD_ONLY: BoardSearchMode[] = ["keyword"];
@@ -64,6 +76,10 @@ export function useBoardSearch(
   const key = words === "" ? "" : `${asking}\n${words}`;
   const [settled, setSettled] = useState<Settled | null>(null);
   const asked = useRef(0);
+  // Kept across words and modes: meaning stays getting ready until a search
+  // by meaning is answered.
+  const [readying, setReadying] = useState<string | null>(null);
+  const [tries, setTries] = useState(0);
 
   // Every answer says what the host offers; only the newest asked counts, so
   // an old answer arriving late cannot bring back a mode since turned off.
@@ -96,7 +112,7 @@ export function useBoardSearch(
     return () => window.removeEventListener("focus", readOffer);
   }, [readOffer]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a board re-read searches again, so text written since is found.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a board re-read searches again, so text written since is found; so does each try while meaning gets ready.
   useEffect(() => {
     const ask = ++asked.current;
     if (key === "") {
@@ -114,6 +130,8 @@ export function useBoardSearch(
         .then(
           (found) => {
             offered(ticket, found.modes);
+            // Any answer by meaning, however late, says it is ready.
+            if (asking !== "keyword") setReadying(null);
             if (ask !== asked.current) return;
             setSettled({
               key,
@@ -127,25 +145,45 @@ export function useBoardSearch(
           (err: unknown) => {
             // Meaning was turned off since the offer was read: read it
             // again, so the board stops asking for it.
-            if (boardSearchRefusal(err)?.kind === "embeddings_off") readOffer();
+            const kind = boardSearchRefusal(err)?.kind;
+            if (kind === "embeddings_off") readOffer();
             if (ask !== asked.current) return;
+            const said = boardSearchWords(err);
+            // Getting ready is no failure: said apart, and asked again.
+            const ready = kind === "getting_ready";
+            if (ready) setReadying(said.said);
             setSettled({
               key,
               answer: NO_ANSWER,
-              error: boardSearchWords(err),
+              error: ready ? null : said,
             });
           },
         );
     }, SEARCH_PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [client, key, words, asking, board, offered, readOffer]);
+  }, [client, key, words, asking, board, offered, readOffer, tries]);
 
   const current = key !== "" && settled?.key === key ? settled : null;
+  const gettingReady =
+    readying !== null && asking !== "keyword" && key !== "" ? readying : null;
+
+  // Asked again a while after each answer that says it is still getting
+  // ready, so the words go by themselves once it is.
+  useEffect(() => {
+    if (gettingReady === null || current === null) return;
+    const timer = setTimeout(
+      () => setTries((t) => t + 1),
+      GETTING_READY_RETRY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [gettingReady, current]);
+
   return {
     answer: current?.answer ?? null,
     modes,
     searching: key !== "" && current === null,
     error: current?.error ?? null,
+    gettingReady,
   };
 }
 

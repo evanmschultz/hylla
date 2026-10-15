@@ -897,6 +897,7 @@ export default function KanbanPage({
                     modeNotice={modeNotice}
                     searching={search.searching}
                     searchError={search.error}
+                    gettingReady={search.gettingReady}
                     lead={
                       // The page title at the section size while the search
                       // shares its row, kept small beside it (DL-578 item 1):
