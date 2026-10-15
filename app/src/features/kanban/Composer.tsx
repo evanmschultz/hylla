@@ -611,6 +611,8 @@ export function wrapsLines(items: readonly HTMLElement[]): boolean {
 interface ToPicker {
   menu: (trigger: ReactElement) => ReactElement;
   said: ReactNode;
+  /** The list is open: the box's area is measured again as it opens or shuts. */
+  open: boolean;
 }
 
 function useToPicker(recipients: ComposerRecipients): ToPicker {
@@ -651,6 +653,7 @@ function useToPicker(recipients: ComposerRecipients): ToPicker {
   // The same list turns to the sessions to take off, in place: a second list
   // beside it would run off a phone's screen.
   const [removing, setRemoving] = useState(false);
+  const [open, setOpen] = useState(false);
   const firstSession = useRef<HTMLDivElement | null>(null);
   const removeEntry = useRef<HTMLDivElement | null>(null);
   const [turned, setTurned] = useState(0);
@@ -667,8 +670,9 @@ function useToPicker(recipients: ComposerRecipients): ToPicker {
   const menu = (trigger: ReactElement) => (
     <DropdownMenu
       modal={false}
-      onOpenChange={(open) => {
-        if (!open) setRemoving(false);
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setRemoving(false);
       }}
     >
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
@@ -742,6 +746,7 @@ function useToPicker(recipients: ComposerRecipients): ToPicker {
 
   return {
     menu,
+    open,
     said:
       said === null ? null : said.error ? (
         <p
@@ -929,10 +934,40 @@ function ToRow({
 }
 
 /**
+ * The most letters of the first name the label line's "To" keeps in sight,
+ * however narrow the line: enough to tell one name from another, and few
+ * enough that "To:", they and "+n" fit the line of the smallest window, 420
+ * px wide with the sidebar open. A shorter name keeps all of it.
+ */
+export const FIRST_NAME_LEAST = 6;
+
+/**
+ * How the first name on the label line's "To" gives way to a narrow line. A
+ * name of `FIRST_NAME_LEAST` letters or fewer never does. A longer one is cut
+ * short, never narrower than that many letters, in `ch`, with half a `ch`
+ * over for letters wider than the digit a `ch` is. Shrunk past it, the name
+ * was cut to nothing and the line read "To: … and 1 more". A least on a short
+ * name stood wider than the name, a gap after it.
+ */
+function firstNameFit(name: string): {
+  className: string;
+  style?: CSSProperties;
+} {
+  if ([...name].length <= FIRST_NAME_LEAST)
+    return { className: "shrink-0 whitespace-pre" };
+  return {
+    // A button centres its words: cut short, they start where the name does.
+    className: "truncate text-left",
+    style: { minWidth: `${FIRST_NAME_LEAST + 0.5}ch` },
+  };
+}
+
+/**
  * The "To" row folded into the box's label line (DL-641): "To: developer ▾",
- * or the first name and how many more, one button that opens the same list
- * as the row, so every name can still be added or taken off from here. Its
- * name says every recipient, never a name cut short unsaid.
+ * or the first name and how many more, "To: orch +1 ▾", one button that
+ * opens the same list as the row, so every name can still be added or taken
+ * off from here. Its name says every recipient, never a name cut short
+ * unsaid.
  */
 function ToLine({
   recipients,
@@ -957,8 +992,13 @@ function ToLine({
       }
       data-testid="composer-to-line"
       data-recipients={JSON.stringify(picked)}
-      // Shrinks to the room the line leaves it, its first name cut short
-      // there; the rest are counted, and every name is in its name.
+      // Every name for a pointer resting on it too.
+      title={picked.length === 0 ? undefined : namesInWords(picked)}
+      // Shrinks to the room the line leaves it, the first name cut short
+      // there, never past its least (`firstNameFit`), the rest counted, every
+      // name in its name. Shrinkable all the way down: a name's whole width
+      // counts in what each box round it needs, cut short or not, and the
+      // line ran past the card.
       className="min-w-0 max-w-full shrink justify-start gap-1 px-2"
     >
       <span className="flex min-w-0">
@@ -966,8 +1006,15 @@ function ToLine({
           <span className="min-w-0 truncate">To: no one yet</span>
         ) : (
           <>
-            <span className="min-w-0 truncate">To: {picked[0]}</span>
-            <span className="shrink-0 whitespace-pre">{andMore(picked)}</span>
+            <span className="shrink-0 whitespace-pre">To: </span>
+            <span data-composer-to-first="" {...firstNameFit(picked[0])}>
+              {picked[0]}
+            </span>
+            {picked.length > 1 && (
+              <span className="shrink-0 whitespace-pre">
+                {` +${picked.length - 1}`}
+              </span>
+            )}
           </>
         )}
       </span>
@@ -1057,6 +1104,12 @@ export interface ComposerProps {
   sendable: boolean;
   /** Send's words, which say a send is on its way. */
   sendLabel: string;
+  /**
+   * Send's words where the "To" row is folded into the label line (DL-641):
+   * there the Rendered / Raw switch shares Send's row, and beside "Send
+   * comment" it ran past the row's end. Send is still named `sendLabel`.
+   */
+  sendLabelShort?: string;
   onSend: () => void;
   /**
    * The box holds text that can no longer be sent: no keys, no files, and
@@ -1119,6 +1172,7 @@ export function Composer({
   sending,
   sendable: callerSendable,
   sendLabel,
+  sendLabelShort,
   onSend,
   closed = false,
   notices,
@@ -1349,7 +1403,13 @@ export function Composer({
   // held leaves it and the box room, or the first frame puts the box out of
   // sight.
   const refusing = Boolean(refused);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as a refusal shows or goes, before it is drawn.
+  // Measured again as writing starts or ends and as who it goes to's list
+  // opens or shuts: folded into the label line, the row is kept there only
+  // while one of them lasts, and nothing is resized as it ends. Unmeasured
+  // then, a fold made while typing stayed after the window grew and the box
+  // was left.
+  const pickerOpen = picker.open;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as a refusal shows or goes, and as writing or the list starts or ends, before it is drawn.
   useLayoutEffect(() => {
     const form = top?.parentElement;
     const area = form?.parentElement;
@@ -1519,7 +1579,7 @@ export function Composer({
     if (bar !== null) observer.observe(bar);
     place();
     return () => observer.disconnect();
-  }, [top, refusing]);
+  }, [top, refusing, writing, pickerOpen]);
   // The thread gets its room back when the refusal goes, and is tried in
   // place again once the window has settled at a new size: a taller one may
   // fit it all. Settled, not as it changes: the app's panes take their new
@@ -1690,6 +1750,9 @@ export function Composer({
   // goes beside Send, so the names are read whole: sharing the line, they
   // were cut to their first letter.
   const lineShown = held === "line" && fold?.folded !== true;
+  // Where the switch shares Send's row: only Send's short words fit beside it.
+  const sendShort =
+    lineShown && shownAs !== false && sendLabelShort !== undefined;
   const headExtra =
     shownAs === false || lineShown ? (
       labelExtra
@@ -1991,12 +2054,17 @@ export function Composer({
                 onMouseDown={(e) => e.preventDefault()}
                 {...tap}
                 onClick={onSendClick}
+                // Named in full where its words are short, so a screen reader
+                // and a spoken "click Send" both still find it.
+                aria-label={sendShort ? sendLabel : undefined}
               >
-                {sendLabel}
+                {sendShort ? sendLabelShort : sendLabel}
               </Button>
               {!filesInFull && addFiles}
+              {/* In the part that never wraps: wrapped under Send, it went
+                  past the pinned area's foot, a sliver of it in sight. */}
+              {lineShown && shownAs}
             </span>
-            {lineShown && shownAs}
             {!filesInFull && (
               // Beside Send where its row has room. Where files go, with the
               // way to change it, takes a line of its own under Send: beside

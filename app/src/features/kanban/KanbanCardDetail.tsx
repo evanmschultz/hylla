@@ -853,6 +853,7 @@ function AnswerForm({
             ? "Sending…"
             : "Send reply"
       }
+      sendLabelShort={sending ? undefined : "Send"}
       onSend={() => void submit()}
       closed={closed}
       previewOf="your reply"
@@ -1474,6 +1475,7 @@ function CommentForm({
       sending={sending}
       sendable={sendable}
       sendLabel={sending ? "Sending…" : "Send comment"}
+      sendLabelShort={sending ? undefined : "Send"}
       onSend={() => void send()}
       previewOf="your comment"
       previewUnder={SECTION_LEVEL}

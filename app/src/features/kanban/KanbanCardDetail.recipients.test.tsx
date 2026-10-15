@@ -14,6 +14,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { namesInWords } from "./Composer";
 import { unfold } from "./cardOpening.test-support";
 import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
@@ -704,7 +705,8 @@ describe("the pinned box's To row on a narrow screen", () => {
    * browser would: jsdom measures nothing and has no ResizeObserver. Each
    * observer is told of a resize as the box opens, as a browser's is.
    */
-  function pinnedAreaOf(room: number): () => void {
+  function pinnedAreaOf(room: number | (() => number)): () => void {
+    const roomNow = typeof room === "number" ? () => room : room;
     const told: (() => void)[] = [];
     vi.stubGlobal(
       "ResizeObserver",
@@ -726,7 +728,7 @@ describe("the pinned box's To row on a narrow screen", () => {
     const client = vi
       .spyOn(HTMLElement.prototype, "clientHeight", "get")
       .mockImplementation(function (this: HTMLElement) {
-        return this.dataset.cardDock === undefined ? 0 : room;
+        return this.dataset.cardDock === undefined ? 0 : roomNow();
       });
     return () => {
       height.mockRestore();
@@ -778,6 +780,14 @@ describe("the pinned box's To row on a narrow screen", () => {
         "To lead. Change who gets this",
       );
       expect(line.textContent).toBe("To: lead");
+      // The Rendered / Raw switch, off the label line, sits beside Send in
+      // the part of its row that never wraps; Send's words are short there,
+      // its name whole.
+      const send = within(form).getByRole("button", { name: "Send comment" });
+      expect(send.textContent).toBe("Send");
+      const shownAs = form.querySelector("fieldset[data-markdown-view]");
+      expect(shownAs?.parentElement).toBe(send.parentElement);
+      expect(top.querySelector("fieldset[data-markdown-view]")).toBeNull();
       // The box keeps its name, from a label no longer drawn on the line.
       expect(within(form).getByRole("textbox", { name: "Comment" })).toBe(
         form.querySelector("textarea"),
@@ -803,13 +813,147 @@ describe("the pinned box's To row on a narrow screen", () => {
           "To lead and builder. Change who gets this",
         ),
       );
-      expect(line.textContent).toBe("To: lead and 1 more");
+      expect(line.textContent).toBe("To: lead +1");
       fireEvent.click(
         within(menu).getByRole("menuitemcheckbox", { name: "lead" }),
       );
       await waitFor(() =>
         expect(line.dataset.recipients).toBe(JSON.stringify(["builder"])),
       );
+    } finally {
+      restore();
+    }
+  });
+
+  // Folded while the box is typed in, the row stays on the label line for as
+  // long as the writing lasts. Ended in a window grown meanwhile, with nothing
+  // resized as it ends, the row must come back: it stuck on the line.
+  it("unfolds the To row from the label line once writing ends in a window grown meanwhile", async () => {
+    const area = { room: 80 };
+    const restore = pinnedAreaOf(() => area.room);
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      const box = within(form).getByRole("textbox", { name: "Comment" });
+      act(() => box.focus());
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      // Grown while it is typed in: kept on the line, as unfolding would take
+      // the room the thread gave the writing.
+      area.room = 600;
+      opened();
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      // Left, with no resize after: the row is back.
+      act(() => box.blur());
+      await waitFor(() =>
+        expect(form.hasAttribute("data-composer-line")).toBe(false),
+      );
+      expect(within(form).getByRole("group", { name: "To" })).toBeTruthy();
+      expect(chips()).toEqual(DEFAULT_TO);
+    } finally {
+      restore();
+    }
+  });
+
+  // The same as the list of who gets it shuts with focus left outside the
+  // box, as a press outside the list leaves it.
+  it("unfolds the To row from the label line once its list shuts in a window grown meanwhile", async () => {
+    const area = { room: 80 };
+    const restore = pinnedAreaOf(() => area.room);
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      const line = within(form).getByTestId("composer-to-line");
+      fireEvent.keyDown(line, { key: "Enter" });
+      await screen.findByRole("menu");
+      area.room = 600;
+      opened();
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      // Shut by a press outside it, focus going nowhere in the box.
+      fireEvent.pointerDown(document.body);
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(form.contains(document.activeElement)).toBe(false);
+      await waitFor(() =>
+        expect(form.hasAttribute("data-composer-line")).toBe(false),
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  // DL-641 item 2: who it goes to stays in sight on the line, the first name
+  // never cut to nothing, however many there are; every name is heard.
+  it.each([
+    [
+      ["orchestrator-of-the-whole-board"],
+      "To: orchestrator-of-the-whole-board",
+    ],
+    [
+      ["orchestrator-of-the-whole-board", "builder-with-a-long-name"],
+      "To: orchestrator-of-the-whole-board +1",
+    ],
+    [
+      [
+        "orchestrator-of-the-whole-board",
+        "builder-with-a-long-name",
+        "planner",
+        "lead",
+      ],
+      "To: orchestrator-of-the-whole-board +3",
+    ],
+  ])("the label line's To keeps the first name of %j in sight", async (names, shown) => {
+    const restore = pinnedAreaOf(80);
+    try {
+      panel(boardCard(), client(), {
+        participants: [
+          "orchestrator-of-the-whole-board",
+          "builder-with-a-long-name",
+        ],
+      });
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      const line = within(form).getByTestId("composer-to-line");
+      fireEvent.keyDown(line, { key: "Enter" });
+      const menu = await screen.findByRole("menu");
+      // Picked in order, the default taken off first.
+      fireEvent.click(
+        within(menu).getByRole("menuitemcheckbox", { name: "lead" }),
+      );
+      for (const name of names)
+        fireEvent.click(within(menu).getByRole("menuitemcheckbox", { name }));
+      await waitFor(() =>
+        expect(line.dataset.recipients).toBe(JSON.stringify(names)),
+      );
+      expect(line.textContent).toBe(shown);
+      // The first name keeps its least width: six letters of a long one.
+      const first = line.querySelector<HTMLElement>("[data-composer-to-first]");
+      expect(first?.textContent).toBe(names[0]);
+      expect(first?.className).toContain("truncate");
+      expect(first?.style.minWidth).toBe("6.5ch");
+      expect(line.getAttribute("aria-label")).toBe(
+        `To ${namesInWords(names)}. Change who gets this`,
+      );
+      expect(line.getAttribute("title")).toBe(namesInWords(names));
+    } finally {
+      restore();
+    }
+  });
+
+  it("the label line's To keeps a short first name whole", async () => {
+    const restore = pinnedAreaOf(80);
+    try {
+      panel(boardCard());
+      opened();
+      const line = within(
+        screen.getByTestId("kanban-comment-form"),
+      ).getByTestId("composer-to-line");
+      const first = line.querySelector<HTMLElement>("[data-composer-to-first]");
+      // "lead" never gives way, so no least stands wider than it.
+      expect(first?.textContent).toBe("lead");
+      expect(first?.className).toContain("shrink-0");
+      expect(first?.className).not.toContain("truncate");
+      expect(first?.style.minWidth).toBe("");
     } finally {
       restore();
     }

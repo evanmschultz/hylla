@@ -1,5 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebDriver } from "./webdriver";
@@ -15,13 +17,68 @@ import { WebDriver } from "./webdriver";
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
  *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
+ *   HYLLA_REALAPP_CLI        the `hylla` binary built from the same tree, and
+ *   HYLLA_REALAPP_DATA_DIR   the app's HYLLA_DATA_DIR: the label line's "To"
+ *                            with several long names needs both
  *
  * The folder the app works in is made a git repository's root, so the file
  * has a declared place to go; the app's data is the lane's throwaway data.
  */
 
+/** WebDriver's keys, as its key actions name them. */
+const ENTER = "";
+const ESCAPE = "";
+const SPACE = "";
+const ARROW_UP = "";
+const ARROW_DOWN = "";
+/** Recipients long enough to be cut short on the label line. */
+const LONG_NAMES = [
+  "builder-with-a-long-name-for-the-line",
+  "planner-with-another-long-name",
+];
+/** AppKit's virtual key for Tab. */
+const KVK_TAB = 48;
+/** Where the app writes AppKit's report on a native key. */
+const NATIVE_REPORT = path.join(
+  tmpdir(),
+  `hylla-compose-native-${process.pid}.json`,
+);
+
 const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
 const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
+const CLI = process.env.HYLLA_REALAPP_CLI;
+const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
+
+/** Runs the CLI on the app's data, failing loud on a refusal. */
+function cli(args: readonly string[]): string {
+  const run = spawnSync(CLI as string, args, {
+    env: { PATH: process.env.PATH ?? "", HYLLA_DATA_DIR: DATA as string },
+    cwd: tmpdir(),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  if (run.status !== 0)
+    throw new Error(`hylla ${args.join(" ")}: ${run.stderr ?? ""}`);
+  return run.stdout;
+}
+
+/** The default recipients `board.recipients` declares now. */
+function recipientsDefault(): string[] {
+  const got = JSON.parse(
+    cli(["--json", "settings", "get", "board.recipients"]),
+  ) as { fields: { key: string; value: unknown }[] };
+  const field = got.fields.find((f) => f.key === "board.recipients.default");
+  return Array.isArray(field?.value) ? (field.value as string[]) : [];
+}
+
+function setRecipientsDefault(names: readonly string[]): void {
+  cli([
+    "settings",
+    "set",
+    "board.recipients",
+    JSON.stringify({ default: names }),
+  ]);
+}
 
 /** A one-pixel PNG, as a person's screenshot would be, only smaller. */
 const PNG_HEX =
@@ -61,13 +118,16 @@ describe.skipIf(WEBDRIVER === undefined)(
       await wd.click(await wd.until(what, () => wd.find(css)));
     }
 
-    /** Marks the button whose words are `words`, so it can be found. */
+    /**
+     * Marks the button named `words`, or whose words they are, so it can be
+     * found: a button whose words are short is named in full.
+     */
     async function button(words: string, within = "body"): Promise<string> {
       return wd.until(`the ${words} button`, () =>
         wd
           .run<boolean>(
             `const b = [...document.querySelectorAll(arguments[0] + " button")]
-               .find((x) => (x.textContent ?? "").trim() === arguments[1]);
+               .find((x) => (x.getAttribute("aria-label") ?? x.textContent ?? "").trim() === arguments[1]);
              document.querySelectorAll("[data-realapp-button]").forEach((x) => x.removeAttribute("data-realapp-button"));
              b?.setAttribute("data-realapp-button", "");
              return b !== undefined;`,
@@ -124,6 +184,19 @@ describe.skipIf(WEBDRIVER === undefined)(
          return true;`,
         css,
       );
+    }
+
+    /**
+     * A real Tab, through AppKit: the driver's own keys are page events,
+     * which never move focus. AppKit's carries no Shift.
+     */
+    async function tab(): Promise<void> {
+      await wd.nativeInput(NATIVE_REPORT, {
+        kind: "key",
+        chars: "\t",
+        key_code: KVK_TAB,
+        window: "main",
+      });
     }
 
     /**
@@ -226,6 +299,14 @@ describe.skipIf(WEBDRIVER === undefined)(
       saidHeight: number;
       sendSeen: number;
       sendHeight: number;
+      /**
+       * The Rendered / Raw switch: how much of it shows, 0 where any of it
+       * runs past the area's sides.
+       */
+      switchSeen: number;
+      switchHeight: number;
+      /** `head` or `send`: the line the switch is on. */
+      switchOn: string;
       scrollTop: number;
       shown: { height: number; maxHeight: string; kind: string };
     }> {
@@ -258,6 +339,10 @@ describe.skipIf(WEBDRIVER === undefined)(
            const title = form.querySelector('[data-composer-alerts] [data-slot="alert-title"]');
            const said = title === null ? { seen: 0, height: 0 } : seen(title);
            const send = seen(form.querySelector('[data-composer-send-row] button[type="submit"]'));
+           const sw = form.querySelector("fieldset[data-markdown-view]");
+           const across = (el) => { const r = el.getBoundingClientRect(); return r.left >= a.left + area.clientLeft - 0.5 && r.right <= a.left + area.clientLeft + area.clientWidth + 0.5; };
+           const swSeen = drawn(sw) && across(sw) ? seen(sw) : { seen: 0, height: drawn(sw) ? sw.getBoundingClientRect().height : 0 };
+           const swOn = sw === null ? "none" : sw.closest("[data-composer-head]") ? "head" : sw.closest("[data-composer-send-row]") ? "send" : "elsewhere";
            const preview = form.querySelector('section[aria-label^="Preview of"]');
            const el = preview ?? form.querySelector("textarea");
            const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top - top), bottom: Math.round(b.bottom - top), height: Math.round(b.height) }; };
@@ -270,12 +355,82 @@ describe.skipIf(WEBDRIVER === undefined)(
              typedSeen: Math.round(typedSeen * 100) / 100, typedHeight: lh,
              saidSeen: said.seen, saidHeight: said.height,
              sendSeen: send.seen, sendHeight: send.height,
+             switchSeen: swSeen.seen, switchHeight: swSeen.height, switchOn: swOn,
              scrollTop: area.scrollTop,
              shown: { height: el.getBoundingClientRect().height, maxHeight: getComputedStyle(el).maxHeight, kind: preview ? "preview" : "box" },
            });
          }));`,
         form,
       );
+    }
+
+    /** Waits for the open list's own animation to end, as it is seen still. */
+    async function menuSettled(): Promise<void> {
+      await wd.until("the list, settled", () =>
+        wd.runAsync<true | null>(
+          `const done = arguments[arguments.length - 1];
+           const menu = document.querySelector('[role="menu"]');
+           if (menu === null) { done(null); return; }
+           Promise.all(menu.getAnimations({ subtree: true }).map((a) => a.finished))
+             .then(() => requestAnimationFrame(() => requestAnimationFrame(() =>
+               done(menu.getAnimations({ subtree: true }).length === 0 ? true : null))))
+             .catch(() => done(null));`,
+        ),
+      );
+    }
+
+    /**
+     * What the label line's "To" shows: its words, how wide its first name is
+     * drawn against its whole width and its least, and whether the line sits
+     * wholly inside the pinned area.
+     */
+    async function lineShows(): Promise<{
+      text: string;
+      first: string;
+      drawn: number;
+      whole: number;
+      least: number;
+      inside: boolean;
+    }> {
+      return wd.run(
+        `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-line"]');
+         const f = b.querySelector("[data-composer-to-first]");
+         const area = b.closest("[data-card-dock]");
+         const a = area.getBoundingClientRect();
+         const r = b.getBoundingClientRect();
+         return {
+           text: b.textContent,
+           first: f.textContent,
+           drawn: f.clientWidth,
+           whole: f.scrollWidth,
+           least: Number.parseFloat(getComputedStyle(f).minWidth) || 0,
+           inside: r.left >= a.left - 0.5 && r.right <= a.right + 0.5 && r.top >= a.top - 0.5 && r.bottom <= a.bottom + 0.5,
+         };`,
+      );
+    }
+
+    /**
+     * The first name is read on the line: whole, or cut short no narrower
+     * than its least; the rest counted as "+n"; the line wholly in sight.
+     */
+    function expectFirstNameSeen(
+      shows: Awaited<ReturnType<typeof lineShows>>,
+      names: readonly string[],
+    ): void {
+      const said = JSON.stringify(shows);
+      expect(shows.first, said).toBe(names[0]);
+      expect(shows.text, said).toBe(
+        `To: ${names[0]}${names.length > 1 ? ` +${names.length - 1}` : ""}`,
+      );
+      // A short name, with no least, is drawn whole; a long one at least to
+      // its least.
+      expect(shows.drawn, said).toBeGreaterThan(0);
+      expect(shows.drawn, said).toBeGreaterThanOrEqual(
+        shows.least === 0
+          ? shows.whole
+          : Math.min(shows.whole, Math.floor(shows.least)),
+      );
+      expect(shows.inside, said).toBe(true);
     }
 
     beforeAll(async () => {
@@ -734,8 +889,10 @@ describe.skipIf(WEBDRIVER === undefined)(
     // whole, the line being typed and Send in sight as the box grows to its
     // most lines, and again on Rendered, which must leave the pinned area
     // where it was, never back at its top. The preview is no taller than the
-    // box at its most: taller, it put Send under the area's foot.
-    it("at 420x280, typing and Rendered keep who it goes to, the typed line and Send in sight, the preview as tall as the box", async () => {
+    // box at its most: taller, it put Send under the area's foot. The switch,
+    // off the label line the names take, stands whole beside Send, and a real
+    // Tab reaches it from Send.
+    it("at 420x280, typing and Rendered keep who it goes to, the typed line, Send and the switch in sight, the preview as tall as the box", async () => {
       const form = '[data-testid="kanban-comment-form"]';
       const was = await wd.size();
       try {
@@ -811,7 +968,22 @@ describe.skipIf(WEBDRIVER === undefined)(
             p.typedHeight,
           );
           expect(p.sendSeen, `Send in sight, ${said}`).toBe(p.sendHeight);
+          // The switch, off the line the names now take, stands whole beside
+          // Send: wrapped under it, it went past the area's foot.
+          expect(p.switchOn, said).toBe("send");
+          expect(p.switchHeight, said).toBeGreaterThan(0);
+          expect(p.switchSeen, `the switch wholly in sight, ${said}`).toBe(
+            p.switchHeight,
+          );
         }
+        // Send's words are short there, its name whole.
+        expect(
+          await wd.run<[string, string | null]>(
+            `const b = document.querySelector(arguments[0] + ' [data-composer-send-row] button[type="submit"]');
+             return [b.textContent.trim(), b.getAttribute("aria-label")];`,
+            form,
+          ),
+        ).toEqual(["Send", "Send comment"]);
         // Grown to its most, so the preview of the same lines is too.
         expect(typing.shown.height).toBeLessThan(
           await wd.run<number>(
@@ -843,7 +1015,31 @@ describe.skipIf(WEBDRIVER === undefined)(
         expect(rendered.toSeen, "who it goes to in sight on Rendered").toBe(
           rendered.toHeight,
         );
+        expect(rendered.switchSeen, "the switch in sight on Rendered").toBe(
+          rendered.switchHeight,
+        );
         expect(await axe(form)).toEqual([]);
+
+        // The keyboard's way to it: real Tabs from Send pass the "+" and land
+        // on the switch.
+        await wd.run(
+          "document.querySelector(arguments[0] + ' [data-composer-send-row] button[type=\"submit\"]').focus(); return true;",
+          form,
+        );
+        const reached: string[] = [];
+        for (let i = 0; i < 3; i += 1) {
+          await tab();
+          const at = await wd.run<string>(
+            `const a = document.activeElement;
+             return a.closest("fieldset[data-markdown-view]") ? "switch:" + a.getAttribute("aria-label") : (a.getAttribute("aria-label") ?? a.textContent.trim());`,
+          );
+          reached.push(at);
+          if (at.startsWith("switch:")) break;
+        }
+        note("compose-10b-tab-to-switch", reached);
+        expect(reached.at(-1), JSON.stringify(reached)).toMatch(
+          /^switch:(Rendered|Raw)$/,
+        );
       } finally {
         await leaveBox(form);
         await wd.setSize(was.width, was.height);
@@ -851,40 +1047,12 @@ describe.skipIf(WEBDRIVER === undefined)(
       await press("Back", '[data-testid="kanban-card-back"]');
     }, 120_000);
 
-    // DL-641 item 2: folded into the label line, who it goes to keeps the
-    // whole list. From the keyboard, as a person without a mouse reaches it,
-    // a name is added and taken off again; the line's name says every name.
-    // Seen light and dark, for the developer to read.
-    it("at 420x280, the label line's To opens the whole list by keyboard: a name added and taken off, named in full, axe clean, light and dark", async () => {
+    // DL-641: folded into the label line while the box is typed in, the row
+    // stays there only while the writing lasts. Grown to 800x600 meanwhile and
+    // then left, with no resize after, the row must come back: it stuck.
+    it("folded at 420x280 while typing, then grown to 800x600 and left, the To row comes back", async () => {
       const form = '[data-testid="kanban-comment-form"]';
-      const line = `${form} [data-testid="composer-to-line"]`;
       const was = await wd.size();
-      // The theme the window had, put back after: a setting the window hears
-      // as from another window, never saved.
-      const stored = await wd.run<string | null>(
-        "return window.localStorage.getItem('hylla-ui-theme-shadow');",
-      );
-      const theme = async (mode: string) => {
-        const sent = await wd.invoke("plugin:event|emit", {
-          event: "hylla://prefs-changed",
-          payload: { key: "theme", value: mode },
-        });
-        if (!("ok" in sent)) throw new Error(`theme ${mode}: ${sent.err}`);
-        if (mode === "system") return;
-        await wd.until(`the ${mode} theme`, async () =>
-          (await wd.run<boolean>(
-            "return document.documentElement.classList.contains(arguments[0]);",
-            mode,
-          ))
-            ? true
-            : null,
-        );
-      };
-      const picked = () =>
-        wd.run<string[]>(
-          "return JSON.parse(document.querySelector(arguments[0])?.getAttribute('data-recipients') ?? 'null');",
-          line,
-        );
       try {
         await wd.setSize(420, 280);
         await openMadeCard();
@@ -894,97 +1062,254 @@ describe.skipIf(WEBDRIVER === undefined)(
         );
         await wd.run(
           "document.execCommand('insertText', false, arguments[0]); return true;",
-          "Who gets this?",
+          "Typed while small.",
         );
-        await wd.until("the To line in the label line", () => wd.find(line));
-        const sight = await pinnedSight(form);
-        expect(sight.toWho).toBe("line");
-        expect(sight.toSeen).toBe(sight.toHeight);
-        for (const mode of ["light", "dark"]) {
-          await theme(mode);
-          await settled(form);
-          await shot(`compose-11-to-line-420x280-${mode}`);
-        }
-        const before = await picked();
-        expect(before.length).toBeGreaterThan(0);
-        expect(
-          await wd.run<string | null>(
-            "return document.querySelector(arguments[0]).getAttribute('aria-label');",
-            line,
-          ),
-        ).toBe(
-          `To ${before.join(", ").replace(/, ([^,]*)$/, " and $1")}. Change who gets this`,
+        const small = await pinnedSight(form);
+        expect(small.toWho, JSON.stringify(small)).toBe("line");
+        await wd.setSize(800, 600);
+        const grown = await pinnedSight(form);
+        // Left, focus going out of the box and nothing resized after. Not a
+        // press on the thread: that lands on whatever is under it there.
+        await wd.run(
+          "document.querySelector(arguments[0] + ' textarea').blur(); return true;",
+          form,
         );
-
-        // Reached by the keyboard: a tab stop, then Enter opens the list.
-        expect(
-          await wd.run<boolean>(
-            `const b = document.querySelector(arguments[0]);
-             b.focus();
-             return document.activeElement === b && b.tabIndex >= 0 && !b.disabled;`,
-            line,
-          ),
-        ).toBe(true);
-        await wd.press("");
-        await wd.until("the list, open", () =>
-          wd.find('[role="menu"] [role="menuitemcheckbox"]'),
-        );
-        // Focus is on the list's first name. Space takes it off where it is
-        // picked, or picks it where not; Space again puts it back as it was.
-        const first = await wd.until("the first name, focused", () =>
-          wd.run<{ name: string; checked: string } | null>(
-            `const a = document.activeElement;
-             return a?.getAttribute("role") === "menuitemcheckbox"
-               ? { name: a.textContent.trim(), checked: a.getAttribute("aria-checked") }
-               : null;`,
-          ),
-        );
-        const toggled =
-          first.checked === "true"
-            ? before.filter((n) => n !== first.name)
-            : [...before, first.name];
-        await wd.press("");
-        await wd.until(`${first.name} toggled`, async () =>
-          JSON.stringify(await picked()) === JSON.stringify(toggled)
-            ? true
-            : null,
-        );
-        // The line says the change, and every name, or that no one is picked.
-        expect(
-          await wd.run<string | null>(
-            "return document.querySelector(arguments[0]).getAttribute('aria-label');",
-            line,
-          ),
-        ).toBe(
-          toggled.length === 0
-            ? "To: no one yet. Pick who gets this, or type @name."
-            : `To ${toggled.join(", ").replace(/, ([^,]*)$/, " and $1")}. Change who gets this`,
-        );
-        await shot("compose-12-to-line-list-420x280");
-        expect(await axe(form)).toEqual([]);
-        await wd.press("");
-        await wd.until(`${first.name} back as it was`, async () =>
-          JSON.stringify(await picked()) === JSON.stringify(before)
-            ? true
-            : null,
-        );
-        // Escape closes the list and gives focus back to the line.
-        await wd.press("");
-        await wd.until("the list closed, focus on the line", async () =>
+        await wd.until("focus out of the box", async () =>
           (await wd.run<boolean>(
-            "return document.querySelector('[role=\"menu\"]') === null && document.activeElement === document.querySelector(arguments[0]);",
-            line,
+            "return !document.querySelector(arguments[0]).contains(document.activeElement);",
+            form,
           ))
             ? true
             : null,
         );
-        expect(await axe(form)).toEqual([]);
+        const left = await pinnedSight(form);
+        await shot("compose-13-left-at-800x600");
+        note("compose-13-left-at-800x600", { small, grown, left });
+        expect(left.toWho, JSON.stringify(left)).toBe("row");
+        expect(left.toSeen).toBe(left.toHeight);
+        expect(
+          await wd.run<boolean>(
+            "return document.querySelector(arguments[0]).hasAttribute('data-composer-line');",
+            form,
+          ),
+        ).toBe(false);
       } finally {
-        await theme(stored ?? "system");
         await leaveBox(form);
         await wd.setSize(was.width, was.height);
       }
       await press("Back", '[data-testid="kanban-card-back"]');
     }, 120_000);
+
+    // DL-641 item 2: folded into the label line, who it goes to keeps the
+    // whole list, and the first name stays read however many there are and
+    // however long. From the keyboard, as a person without a mouse reaches
+    // it, names are taken off, and a different one added and taken off
+    // again; the line's name says every name. Seen light and dark, for the
+    // developer to read. Four default recipients, a long name first, are
+    // declared through the CLI, so it needs one.
+    it.skipIf(CLI === undefined || DATA === undefined)(
+      "at 420x280, the label line's To keeps 4, 2 and 1 long names read and opens the whole list by keyboard: names taken off, a different one added and taken off, named in full, axe clean, light and dark",
+      async () => {
+        const form = '[data-testid="kanban-comment-form"]';
+        const line = `${form} [data-testid="composer-to-line"]`;
+        const was = await wd.size();
+        const declared = recipientsDefault();
+        // The theme the window had, put back after: a setting the window hears
+        // as from another window, never saved.
+        const stored = await wd.run<string | null>(
+          "return window.localStorage.getItem('hylla-ui-theme-shadow');",
+        );
+        const theme = async (mode: string) => {
+          const sent = await wd.invoke("plugin:event|emit", {
+            event: "hylla://prefs-changed",
+            payload: { key: "theme", value: mode },
+          });
+          if (!("ok" in sent)) throw new Error(`theme ${mode}: ${sent.err}`);
+          if (mode === "system") return;
+          await wd.until(`the ${mode} theme`, async () =>
+            (await wd.run<boolean>(
+              "return document.documentElement.classList.contains(arguments[0]);",
+              mode,
+            ))
+              ? true
+              : null,
+          );
+        };
+        const picked = () =>
+          wd.run<string[]>(
+            "return JSON.parse(document.querySelector(arguments[0])?.getAttribute('data-recipients') ?? 'null');",
+            line,
+          );
+        const focused = () =>
+          wd.run<{ name: string; checked: string } | null>(
+            `const a = document.activeElement;
+             return a?.getAttribute("role") === "menuitemcheckbox"
+               ? { name: a.textContent.trim(), checked: a.getAttribute("aria-checked") }
+               : null;`,
+          );
+        const named = (names: readonly string[]) =>
+          `To ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}. Change who gets this`;
+        const lineName = () =>
+          wd.run<string | null>(
+            "return document.querySelector(arguments[0]).getAttribute('aria-label');",
+            line,
+          );
+        try {
+          await wd.setSize(420, 280);
+          // A long name first, then the declared ones, a long one and a short.
+          setRecipientsDefault([
+            LONG_NAMES[0],
+            ...declared.filter((n) => !LONG_NAMES.includes(n)),
+            LONG_NAMES[1],
+            "reviewer",
+          ]);
+          await openMadeCard();
+          await leaveBox(form);
+          await wd.click(
+            await wd.until("the comment box", () =>
+              wd.find(`${form} textarea`),
+            ),
+          );
+          await wd.run(
+            "document.execCommand('insertText', false, arguments[0]); return true;",
+            "Who gets this?",
+          );
+          await wd.until("the To line in the label line", () => wd.find(line));
+          const sight = await pinnedSight(form);
+          expect(sight.toWho).toBe("line");
+          expect(sight.toSeen).toBe(sight.toHeight);
+          const all = await wd.until("four names on the line", async () => {
+            const now = await picked();
+            return now !== null && now.length === 4 ? now : null;
+          });
+          expect(all[0]).toBe(LONG_NAMES[0]);
+          const four = await lineShows();
+          note("compose-11-to-line-4-420x280", { all, four });
+          expectFirstNameSeen(four, all);
+          for (const mode of ["light", "dark"]) {
+            await theme(mode);
+            await settled(form);
+            await shot(`compose-11-to-line-4-420x280-${mode}`);
+          }
+          expect(await lineName()).toBe(named(all));
+
+          // Reached by the keyboard: a real Tab from the bar the line sits
+          // on, the stop before it (`tab`), then Enter opens the list.
+          await wd.run(
+            "document.querySelector(arguments[0] + ' [data-testid=\"composer-fold\"]').focus(); return true;",
+            form,
+          );
+          await tab();
+          await wd.until("the line, reached by Tab", async () =>
+            (await wd.run<boolean>(
+              "return document.activeElement === document.querySelector(arguments[0]);",
+              line,
+            ))
+              ? true
+              : null,
+          );
+          await wd.press(ENTER);
+          await wd.until("the list, open", () =>
+            wd.find('[role="menu"] [role="menuitemcheckbox"]'),
+          );
+          await menuSettled();
+          expect(await axe('[role="menu"]'), "the open list").toEqual([]);
+          // Down the list, Space taking off every name but the first.
+          const items = await wd.run<number>(
+            'return document.querySelectorAll(\'[role="menu"] [role="menuitemcheckbox"]\').length;',
+          );
+          for (let i = 0; i < items; i += 1) {
+            const at = await wd.until("a name, focused", focused);
+            if (at.checked === "true" && at.name !== all[0]) {
+              const left = (await picked()).filter((n) => n !== at.name);
+              await wd.press(SPACE);
+              await wd.until(`${at.name} taken off`, async () =>
+                JSON.stringify(await picked()) === JSON.stringify(left)
+                  ? true
+                  : null,
+              );
+            }
+            if (i < items - 1) await wd.press(ARROW_DOWN);
+          }
+          const before = await picked();
+          expect(before).toEqual([all[0]]);
+          expect(await lineName()).toBe(named(before));
+          await menuSettled();
+          const one = await lineShows();
+          note("compose-11-to-line-1-420x280", { before, one });
+          expectFirstNameSeen(one, before);
+          for (const mode of ["light", "dark"]) {
+            await theme(mode);
+            await menuSettled();
+            await shot(`compose-11-to-line-1-list-420x280-${mode}`);
+          }
+          // Up the list past the name just taken off, to another not picked:
+          // Space picks it, a second name beside the first; Space again takes
+          // it off. Arrows only: the driver sends Home as a letter, which the
+          // list takes as typing to find a name, and swallows the Space after.
+          await wd.press(ARROW_UP);
+          for (let step = 0; ; step += 1) {
+            const at = await wd.until("a name, focused", focused);
+            if (at.checked === "false") break;
+            if (step > 20) throw new Error("no name in the list is unpicked");
+            await wd.press(ARROW_UP);
+          }
+          const first = await wd.until("an unpicked name, focused", focused);
+          expect(first.checked).toBe("false");
+          expect(before).not.toContain(first.name);
+          const toggled = [...before, first.name];
+          await wd.press(SPACE);
+          await wd.until(`${first.name} picked`, async () =>
+            JSON.stringify(await picked()) === JSON.stringify(toggled)
+              ? true
+              : null,
+          );
+          // The line says the change, and every name.
+          expect(await lineName()).toBe(named(toggled));
+          // Two names: the first still read on the line, the rest counted.
+          await menuSettled();
+          const two = await lineShows();
+          note("compose-12-to-line-2-420x280", { toggled, two });
+          expectFirstNameSeen(two, toggled);
+          for (const mode of ["light", "dark"]) {
+            await theme(mode);
+            await menuSettled();
+            await shot(`compose-12-to-line-2-list-420x280-${mode}`);
+          }
+          expect(await axe('[role="menu"]'), "the open list").toEqual([]);
+          expect(await axe(form)).toEqual([]);
+          await wd.press(SPACE);
+          await wd.until(`${first.name} taken off again`, async () =>
+            JSON.stringify(await picked()) === JSON.stringify(before)
+              ? true
+              : null,
+          );
+          // Escape closes the list and gives focus back to the line.
+          await wd.press(ESCAPE);
+          await wd.until("the list closed, focus on the line", async () =>
+            (await wd.run<boolean>(
+              "return document.querySelector('[role=\"menu\"]') === null && document.activeElement === document.querySelector(arguments[0]);",
+              line,
+            ))
+              ? true
+              : null,
+          );
+          await settled(form);
+          for (const mode of ["light", "dark"]) {
+            await theme(mode);
+            await settled(form);
+            await shot(`compose-12-to-line-1-420x280-${mode}`);
+          }
+          expect(await axe(form)).toEqual([]);
+        } finally {
+          setRecipientsDefault(declared);
+          await theme(stored ?? "system");
+          await leaveBox(form);
+          await wd.setSize(was.width, was.height);
+        }
+        await press("Back", '[data-testid="kanban-card-back"]');
+      },
+      120_000,
+    );
   },
 );
