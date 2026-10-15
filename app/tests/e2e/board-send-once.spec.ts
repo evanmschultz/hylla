@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
@@ -203,6 +204,60 @@ test.describe("one press of Send sends, once (live devserver)", () => {
     await sentOnce(page, detail, card, sends, LONG);
     await page.screenshot({
       path: testInfo.outputPath(`send-once-mouse-${testInfo.project.name}.png`),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  // The box is held, read-only, while its text is sent. axe judges a
+  // read-only box as it would any text, so its words keep AA contrast for
+  // the whole send, not only once it lands.
+  test("while a reply is being sent, the held box's text keeps AA contrast", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const card = mint(testInfo.project.name, "held-contrast");
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    await page.route("**/card_answer", async (route) => {
+      await released;
+      await route.continue();
+    });
+    const phone = !/1280x800/.test(testInfo.project.name);
+    const { detail, box } = await openCard(page, card, phone);
+    const words = "Yes. Ship it today.";
+    await page.keyboard.type(words);
+    const send = detail.getByRole("button", { name: "Send reply" });
+    await expect(send).toBeEnabled();
+    if (phone) await tapNoClick(send);
+    else await send.click();
+    await expect(box).toHaveAttribute("aria-busy", "true");
+    await expect(box).toHaveValue(words);
+    const scan = await new AxeBuilder({ page })
+      .include("[data-composer-box]")
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `send-held-contrast-${testInfo.project.name}.png`,
+      ),
+    });
+    // The scan ran against the held box, not one already sent and cleared.
+    await expect(box).toHaveAttribute("aria-busy", "true");
+    expect(scan.violations, JSON.stringify(scan.violations, null, 2)).toEqual(
+      [],
+    );
+    // And it judged the box's own text: a scan that read nothing passes too.
+    const boxId = `#${await box.getAttribute("id")}`;
+    const judged = [...scan.passes, ...scan.violations]
+      .filter((r) => r.id === "color-contrast")
+      .flatMap((r) => r.nodes.map((n) => String(n.target[0])));
+    expect(judged, "axe judged no contrast for the held box").toContain(boxId);
+    release();
+    const item = detail.locator(`[data-question-id="${card.questionId}"]`);
+    await expect(item.getByTestId("kanban-answer-sent")).toHaveText(SENT, {
+      timeout: 15_000,
     });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

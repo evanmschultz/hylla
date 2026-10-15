@@ -1716,7 +1716,9 @@ export function Composer({
             // Wider than the box's own sides: its rounded ends would otherwise
             // run the first and last letters into the curve of the border.
             // Brought into view clear of the pinned label line and "To" row.
-            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:opacity-50"
+            // Held, its words are not faded: they stay readable at AA while
+            // they send, and Send's own label already says it is sending.
+            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:cursor-progress"
             hidden={previewing}
           />
           {previewing && (
