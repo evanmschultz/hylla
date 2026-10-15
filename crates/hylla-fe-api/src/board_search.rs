@@ -110,6 +110,39 @@ impl From<BoardSearchRefusal> for BoardSearchRefusalWire {
     }
 }
 
+/// A refusal of reading or saving the `board.search` setting. Saving is no
+/// search, so a failure on the host is not said as a search that could not
+/// finish: Settings shows the host's own words for it.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct BoardSearchSettingsRefusal(pub BoardSearchRefusal);
+
+impl From<BoardSearchRefusal> for BoardSearchSettingsRefusal {
+    fn from(e: BoardSearchRefusal) -> Self {
+        Self(e)
+    }
+}
+
+impl From<&BoardSearchSettingsRefusal> for BoardSearchRefusalWire {
+    fn from(e: &BoardSearchSettingsRefusal) -> Self {
+        let wire = Self::from(&e.0);
+        match e.0 {
+            BoardSearchRefusal::Work(_) => Self {
+                refusal: BoardSearchRefusalKind::Other,
+                cause: None,
+                ..wire
+            },
+            _ => wire,
+        }
+    }
+}
+
+impl From<BoardSearchSettingsRefusal> for BoardSearchRefusalWire {
+    fn from(e: BoardSearchSettingsRefusal) -> Self {
+        Self::from(&e)
+    }
+}
+
 /// Runs one board search under the declared setting.
 ///
 /// # Errors
@@ -158,8 +191,8 @@ pub async fn board_search_hosted(
 /// A settings.db failure or a corrupt row.
 pub async fn board_search_settings(
     settings: &SettingsDb,
-) -> Result<Option<BoardSearchSettings>, BoardSearchRefusal> {
-    hylla_work::board_search_setting(Some(settings)).await
+) -> Result<Option<BoardSearchSettings>, BoardSearchSettingsRefusal> {
+    Ok(hylla_work::board_search_setting(Some(settings)).await?)
 }
 
 /// Declares the setting. Turning embeddings on resolves the named model and
@@ -172,8 +205,8 @@ pub async fn board_search_settings_set(
     settings: &SettingsDb,
     cascade: Option<&Cascade>,
     declared: BoardSearchSettings,
-) -> Result<BoardSearchSettings, BoardSearchRefusal> {
-    hylla_work::declare_board_search(work, settings, cascade, declared).await
+) -> Result<BoardSearchSettings, BoardSearchSettingsRefusal> {
+    Ok(hylla_work::declare_board_search(work, settings, cascade, declared).await?)
 }
 
 #[cfg(test)]
@@ -340,6 +373,14 @@ mod tests {
                 "cause": "model",
             })
         );
+        // The same failure saving the setting is no search, and keeps the
+        // refusal the setting's path always gave it.
+        let saving = BoardSearchSettingsRefusal(err);
+        let wire = serde_json::to_value(BoardSearchRefusalWire::from(&saving)).expect("json");
+        assert_eq!(
+            wire,
+            serde_json::json!({ "error": saving.to_string(), "refusal": "other" })
+        );
         // A limit of zero is the caller's, not a failure of the host's.
         let wire =
             serde_json::to_value(BoardSearchRefusalWire::from(&BoardSearchRefusal::ZeroLimit))
@@ -377,7 +418,10 @@ mod tests {
         )
         .await
         .expect_err("no model settings");
-        assert!(matches!(err, BoardSearchRefusal::ModelsNotWired), "{err:?}");
+        assert!(
+            matches!(err.0, BoardSearchRefusal::ModelsNotWired),
+            "{err:?}"
+        );
         assert_eq!(
             BoardSearchRefusalWire::from(&err).refusal,
             BoardSearchRefusalKind::ModelsNotWired

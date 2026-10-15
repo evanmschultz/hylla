@@ -238,7 +238,7 @@ describe.skipIf(
         ).toEqual([]);
         expect(
           await wd.run<string>(
-            `return document.querySelector('[data-testid="kanban-search-getting-ready"]')?.textContent ?? "";`,
+            `return document.querySelector('[data-testid="kanban-search-status"]')?.textContent ?? "";`,
           ),
         ).toBe("");
         // The pause before searching, the search, and a frame: never the

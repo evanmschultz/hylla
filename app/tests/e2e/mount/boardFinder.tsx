@@ -7,10 +7,7 @@
  *
  * Served by Vite as source, as `compose.tsx` is.
  */
-import {
-  BoardFinder,
-  BoardSearchNotices,
-} from "@/features/kanban/BoardFinder";
+import { BoardFinder } from "@/features/kanban/BoardFinder";
 import type { BoardFilter, ShownSort } from "@/features/kanban/boardView";
 import type { BoardSearchMode, KanbanColumn } from "@/lib/hylla";
 import type { PlainWords } from "@/lib/hylla/boardSearchWords";
@@ -44,7 +41,7 @@ export interface FinderMount {
 export type FinderNotices = Pick<
   FinderMount,
   "gettingReady" | "meaningFailed" | "searching"
->;
+> & { error?: PlainWords | null };
 
 declare global {
   interface Window {
@@ -63,13 +60,11 @@ function Finder({ start }: { start: FinderMount }) {
     gettingReady: start.gettingReady ?? null,
     meaningFailed: start.meaningFailed ?? null,
     searching: start.searching ?? false,
+    error: start.error,
   });
   window.setFinderNotices = setNotices;
   return (
-    // Positioned and at least the panel's height, its box reaching the
-    // panel's sides and foot past the gutter, as the board page's does, so
-    // the notices lie over the panel's foot as they do on the board.
-    <div className="relative -mx-4 flex min-h-full flex-col px-4">
+    <div className="flex min-h-full flex-col">
       <BoardFinder
         sort={sort}
         onSort={setSort}
@@ -83,14 +78,15 @@ function Finder({ start }: { start: FinderMount }) {
         modes={["keyword", "vector", "mixed"]}
         onMode={setMode}
         searching={notices.searching ?? false}
-      />
-      <BoardSearchNotices
-        searchError={start.error}
-        modeNotice={start.notice ?? null}
-        gettingReady={notices.gettingReady ?? null}
-        meaningFailed={notices.meaningFailed ?? null}
-        onRetryMeaning={() => {
-          window.finderRetries = (window.finderRetries ?? 0) + 1;
+        line={mode !== "keyword"}
+        news={{
+          searchError: notices.error ?? null,
+          modeNotice: start.notice ?? null,
+          gettingReady: notices.gettingReady ?? null,
+          meaningFailed: notices.meaningFailed ?? null,
+          onRetryMeaning: () => {
+            window.finderRetries = (window.finderRetries ?? 0) + 1;
+          },
         }}
       />
       {/* What follows the finder on the board: a column and its first card,

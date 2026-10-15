@@ -815,20 +815,33 @@ impl From<crate::board_search::BoardSearchRefusal> for SettingsHttpError {
 /// A board search refusal on the devserver: the status the settings routes
 /// give it, and the body every host sends for it
 /// ([`crate::board_search::BoardSearchRefusalWire`]), so the front end reads
-/// one shape on every host.
-struct BoardSearchHttpError(crate::board_search::BoardSearchRefusal);
+/// one shape on every host. A refusal of the setting itself keeps the body
+/// its own path gives it.
+struct BoardSearchHttpError {
+    refusal: crate::board_search::BoardSearchRefusal,
+    wire: crate::board_search::BoardSearchRefusalWire,
+}
 
 impl From<crate::board_search::BoardSearchRefusal> for BoardSearchHttpError {
-    fn from(e: crate::board_search::BoardSearchRefusal) -> Self {
-        Self(e)
+    fn from(refusal: crate::board_search::BoardSearchRefusal) -> Self {
+        let wire = crate::board_search::BoardSearchRefusalWire::from(&refusal);
+        Self { refusal, wire }
+    }
+}
+
+impl From<crate::board_search::BoardSearchSettingsRefusal> for BoardSearchHttpError {
+    fn from(e: crate::board_search::BoardSearchSettingsRefusal) -> Self {
+        let wire = crate::board_search::BoardSearchRefusalWire::from(&e);
+        Self { refusal: e.0, wire }
     }
 }
 
 impl IntoResponse for BoardSearchHttpError {
     fn into_response(self) -> Response {
-        let wire = crate::board_search::BoardSearchRefusalWire::from(&self.0);
-        let (parts, _) = SettingsHttpError::from(self.0).into_response().into_parts();
-        (parts, Json(wire)).into_response()
+        let (parts, _) = SettingsHttpError::from(self.refusal)
+            .into_response()
+            .into_parts();
+        (parts, Json(self.wire)).into_response()
     }
 }
 

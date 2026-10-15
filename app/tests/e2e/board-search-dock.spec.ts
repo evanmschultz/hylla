@@ -14,14 +14,16 @@ import embeddingDeclaration from "./fixtures/embedding-declaration.json" with {
 };
 
 /**
- * The search's notices on the REAL board page, against a real devserver whose
- * meaning model is down (finding R15): the board's own layout, not a mount.
+ * The search's line on the REAL board page, against a real devserver whose
+ * meaning model goes down and comes back: the board's own layout, not a
+ * mount.
  *
- * - Every card shown can be scrolled clear of the notices, which lie over the
- *   board's foot out of its flow.
- * - At rest the notices never lie over the search's options or the count.
- * - A search the model failed is said in plain words, the provider's own
- *   under "More".
+ * - A card's place never changes while the line's news comes and goes, the
+ *   words emptied and typed again between.
+ * - No card is ever covered, and the line's words are whole on one line.
+ * - A search the model failed is said short on the line; Details opens the
+ *   plain words, why, and the provider's own under "More". Escape gives
+ *   focus back to Details.
  * - Nothing asks the model again by itself once a search failed.
  *
  * The run's shared devserver ships meaning search off and other specs read
@@ -40,9 +42,12 @@ const SIZES = [
   { name: "phone 375x667", width: 375, height: 667 },
 ] as const;
 
-/** One card holds this word; the search for it shows that card alone. */
+/**
+ * One card holds this word; the search for it shows that card alone, by
+ * words and by meaning alike, so its place is the line's doing only.
+ */
 const ONE = "kestrel";
-/** Many cards hold this word, so the board scrolls under the notices. */
+/** Other cards, so the board is not one card. */
 const MANY = "heron";
 const MANY_CARDS = 7;
 
@@ -100,12 +105,23 @@ async function startModel(): Promise<Model> {
           input: string | string[];
         }
       ).input;
-      const count = Array.isArray(input) ? input.length : 1;
+      // Near the search for ONE only where ONE is in the text: the meaning
+      // answer is the same one card the words find.
+      const texts = Array.isArray(input) ? input : [input];
       reply(200, {
         object: "list",
-        data: Array.from({ length: count }, () => ({
+        data: texts.map((text, index) => ({
           object: "embedding",
-          embedding: new Array(DIM).fill(0.5),
+          index,
+          embedding: Array.from({ length: DIM }, (_, i) =>
+            i === 0
+              ? text.toLowerCase().includes(ONE)
+                ? 1
+                : 0
+              : i === 1
+                ? 1
+                : 0,
+          ),
         })),
       });
     });
@@ -232,7 +248,8 @@ async function startBackend(model: Model): Promise<Backend> {
     body: JSON.stringify({
       embeddings: true,
       embedding_model: "embed_content",
-      similarity_threshold: 0.1,
+      // Only a card holding ONE is this near the search for it.
+      similarity_threshold: 0.9,
       keyword_weight: 1,
       vector_weight: 1,
     }),
@@ -272,63 +289,76 @@ async function searchByMeaning(page: Page, words: string): Promise<void> {
   await page.getByTestId("kanban-search").fill(words);
 }
 
-/** Where `testid` is on screen; throws if it is not drawn. */
-async function box(page: Page, testid: string) {
-  const at = await page.getByTestId(testid).boundingBox();
-  if (at === null) throw new Error(`${testid} is not drawn`);
-  return at;
+/** Empties the search box and types `words` again, key by key. */
+async function retype(page: Page, words: string): Promise<void> {
+  const field = page.getByTestId("kanban-search");
+  await field.fill("");
+  await field.pressSequentially(words);
 }
 
 /**
- * Each card shown, scrolled as far as it needs to clear the notices: what is
- * still under them, or above the board's held header, then.
+ * Where the one card shown sits, the line's box, and what is wrong with
+ * either: a card covered at its middle, or the line's words on more than one
+ * line or outside it.
  */
-async function cardsLeftUnder(page: Page): Promise<string[]> {
-  return page.evaluate(async () => {
+async function look(page: Page) {
+  return page.evaluate(() => {
     const SLACK = 0.5;
-    const frame = () =>
-      new Promise((done) => requestAnimationFrame(() => done(null)));
-    const dock = document.querySelector(
-      '[data-testid="kanban-search-notices"]',
-    );
-    const header = document.querySelector("[data-board-header]");
-    if (dock === null || header === null) return ["no notices or no header"];
-    const under: string[] = [];
+    window.scrollTo(0, 0);
+    const wrong: string[] = [];
     const cards = [
       ...document.querySelectorAll<HTMLElement>(
         "[data-column] [data-board-card-id]",
       ),
     ];
-    if (cards.length === 0) return ["no card is shown"];
+    const line = document.querySelector('[data-testid="kanban-search-line"]');
+    if (line === null) return { card: null, line: null, wrong: ["no line"] };
+    const l = line.getBoundingClientRect();
     for (const card of cards) {
-      const name = card.getAttribute("data-board-card-id") ?? "?";
-      // From the top, then down by what the card needs.
-      window.scrollTo(0, 0);
-      await frame();
-      const need =
-        card.getBoundingClientRect().bottom - dock.getBoundingClientRect().top;
-      if (need > 0) window.scrollBy(0, need + 1);
-      await frame();
-      const c = card.getBoundingClientRect();
-      const d = dock.getBoundingClientRect();
-      const h = header.getBoundingClientRect();
-      const held = header.hasAttribute("data-sticky");
-      if (c.bottom > d.top + SLACK)
-        under.push(
-          `${name}: its foot ${Math.round(c.bottom)} is under the notices at ${Math.round(d.top)} (scrolled ${Math.round(window.scrollY)} of ${document.documentElement.scrollHeight - innerHeight})`,
+      const r = card.getBoundingClientRect();
+      const at = document.elementFromPoint(
+        r.left + r.width / 2,
+        Math.min(r.top + r.height / 2, innerHeight - 1),
+      );
+      if (at !== null && !card.contains(at))
+        wrong.push(
+          `${card.getAttribute("data-board-card-id")} is covered by ${at.outerHTML.slice(0, 80)}`,
         );
-      else if (held && c.top < h.bottom - SLACK && c.height < d.top - h.bottom)
-        under.push(
-          `${name}: its top ${Math.round(c.top)} is under the header at ${Math.round(h.bottom)}`,
-        );
+      if (r.top < l.bottom - SLACK && r.bottom > l.top + SLACK)
+        wrong.push(`${card.getAttribute("data-board-card-id")} meets the line`);
     }
-    window.scrollTo(0, 0);
-    await frame();
-    return under;
+    const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t !== null; t = walk.nextNode()) {
+      const words = (t.textContent ?? "").trim();
+      if (words === "") continue;
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+      if (new Set(rects.map((r) => Math.round(r.top))).size > 1)
+        wrong.push(`"${words}" takes more than one line`);
+      for (const r of rects)
+        if (
+          r.left < l.left - SLACK ||
+          r.right > l.right + SLACK ||
+          r.top < l.top - SLACK ||
+          r.bottom > l.bottom + SLACK ||
+          r.right > innerWidth + SLACK
+        )
+          wrong.push(`"${words}" is outside the line or the view`);
+    }
+    const first = cards[0]?.getBoundingClientRect();
+    return {
+      card:
+        first === undefined
+          ? null
+          : [Math.round(first.x), Math.round(first.y)].join(","),
+      line: [l.x, l.y, l.width, l.height].map(Math.round).join(","),
+      wrong,
+    };
   });
 }
 
-test.describe("the search's notices on the real board page", () => {
+test.describe("the search's line on the real board page", () => {
   let model: Model;
   let backend: Backend;
 
@@ -347,102 +377,93 @@ test.describe("the search's notices on the real board page", () => {
     await model?.close();
   });
 
-  test("never hide a card or the search's options, say the model's failure plainly, and ask it nothing more", async ({
+  test("keep every card in its place and uncovered as the line's news comes and goes, and say the model's failure plainly", async ({
     page,
   }, testInfo) => {
     test.setTimeout(240_000);
     const errors = collectBrowserErrors(page);
     await carryTo(page, backend);
-    model.down = true;
     const found: string[] = [];
+    const failed = page.getByTestId("kanban-search-error");
+    const status = page.getByTestId("kanban-search-status");
+    const shown = page.locator("[data-column] [data-board-card-id]");
     for (const size of SIZES) {
       await page.setViewportSize({ width: size.width, height: size.height });
-      for (const [words, shown] of [
-        [ONE, 1],
-        [MANY, MANY_CARDS],
-      ] as const) {
-        const at = `${size.name}, "${words}"`;
-        await searchByMeaning(page, words);
-        const alert = page.getByTestId("kanban-search-error");
-        await expect(alert, at).toBeVisible({ timeout: 20_000 });
-        await expect(
-          page.locator("[data-column] [data-board-card-id]"),
-          at,
-        ).toHaveCount(shown);
-
-        // Plain words; the provider's own only on asking.
-        await expect(alert.locator("p").first()).toHaveText(
-          "The search could not finish. Cards that hold your words still show.",
-        );
-        await expect(page.getByTestId("kanban-search-error-why")).toHaveText(
-          "Why: The meaning model did not answer, or could not be used.",
-        );
-        await expect(alert.getByText(/503|down/)).toBeHidden();
-        await expect(
-          alert.getByRole("button", { name: "Show more" }),
-        ).toHaveAttribute("aria-expanded", "false");
-        await expect(
-          page.getByTestId("kanban-search-getting-ready"),
-        ).toHaveText("");
-
-        /** At rest, under the search's options and the count. */
-        const atRest = async (how: string) => {
-          await page.evaluate(() => window.scrollTo(0, 0));
-          const dock = await box(page, "kanban-search-notices");
-          for (const id of ["kanban-filters-toggle", "kanban-shown"]) {
-            const over = await box(page, id);
-            if (dock.y < over.y + over.height - 0.5)
-              found.push(
-                `${at}, ${how}: the notices at ${Math.round(dock.y)} lie over ${id}, whose foot is at ${Math.round(over.y + over.height)}`,
-              );
-          }
-          await page.screenshot({
-            path: testInfo.outputPath(
-              `dock-rest-${size.width}x${size.height}-${words}-${how}.png`,
-            ),
-          });
-        };
-        await atRest("folded");
-
-        // Every card shown can be scrolled clear of them.
-        for (const left of await cardsLeftUnder(page))
-          found.push(`${at}, folded: ${left}`);
-
-        // The provider's words asked for: taller, and still clear.
-        await alert.getByRole("button", { name: "Show more" }).click();
-        await expect(alert.getByText(/503|down/)).toBeVisible();
-        await atRest("more");
-        for (const left of await cardsLeftUnder(page))
-          found.push(`${at}, more: ${left}`);
-        await alert.getByRole("button", { name: "Hide more" }).click();
-
-        // The search's options open: the header is tallest.
-        await page.getByTestId("kanban-filters-toggle").click();
-        await expect(page.getByTestId("kanban-sort")).toBeVisible();
-        await atRest("options-open");
-        for (const left of await cardsLeftUnder(page))
-          found.push(`${at}, options open: ${left}`);
-        // Both: the tallest header under the tallest notice.
-        await alert.getByRole("button", { name: "Show more" }).click();
-        await expect(alert.getByText(/503|down/)).toBeVisible();
-        await atRest("options-open-more");
-        for (const left of await cardsLeftUnder(page))
-          found.push(`${at}, options open, more: ${left}`);
-        await alert.getByRole("button", { name: "Hide more" }).click();
-        await page.getByTestId("kanban-filters-toggle").click();
-
-        if (words === MANY) {
-          await page.evaluate(() =>
-            window.scrollTo(0, document.documentElement.scrollHeight),
+      const at = size.name;
+      // The model up: an answer, and the line kept, empty.
+      model.down = false;
+      await searchByMeaning(page, ONE);
+      await expect(page.getByTestId("kanban-shown"), at).toHaveText(
+        `1 of ${MANY_CARDS + 5} cards`,
+        { timeout: 20_000 },
+      );
+      await expect(status, at).toHaveText("");
+      await expect(failed, at).toHaveCount(0);
+      await expect(shown, at).toHaveCount(1);
+      const before = await look(page);
+      found.push(...before.wrong.map((w) => `${at}, answered: ${w}`));
+      /** The card and the line are where they were, and all is whole. */
+      const still = async (step: string) => {
+        const now = await look(page);
+        found.push(...now.wrong.map((w) => `${at}, ${step}: ${w}`));
+        if (now.card !== before.card || now.line !== before.line)
+          found.push(
+            `${at}, ${step}: card ${now.card} line ${now.line}, was card ${before.card} line ${before.line}`,
           );
-          await page.screenshot({
-            path: testInfo.outputPath(
-              `dock-end-${size.width}x${size.height}-${words}.png`,
-            ),
-          });
-          await page.evaluate(() => window.scrollTo(0, 0));
-        }
-      }
+      };
+
+      // The model down; the words emptied and typed again: it fails.
+      model.down = true;
+      await retype(page, ONE);
+      await expect(failed, at).toHaveText("Search failed.", {
+        timeout: 20_000,
+      });
+      await expect(shown, at).toHaveCount(1);
+      await still("failed");
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `line-failed-${size.width}x${size.height}.png`,
+        ),
+      });
+
+      // Details: the plain words, why, and the provider's own on asking.
+      const details = page.getByRole("button", { name: "Details" });
+      await details.click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toContainText(
+        "The search could not finish. Cards that hold your words still show.",
+      );
+      await expect(dialog.getByTestId("kanban-search-details-why")).toHaveText(
+        "Why: The meaning model did not answer, or could not be used.",
+      );
+      await expect(dialog.getByText(/503|down/)).toBeHidden();
+      await dialog.getByRole("button", { name: "Show more" }).click();
+      await expect(dialog.getByText(/503|down/)).toBeVisible();
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `line-details-${size.width}x${size.height}.png`,
+        ),
+      });
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await expect(details, `${at}: focus back on Details`).toBeFocused();
+      await still("details closed");
+
+      // The model back; emptied and typed again: the news goes.
+      model.down = false;
+      await retype(page, ONE);
+      await expect(failed, at).toHaveCount(0, { timeout: 20_000 });
+      await expect(page.getByTestId("kanban-shown")).toHaveText(
+        `1 of ${MANY_CARDS + 5} cards`,
+      );
+      await still("answered again");
+      // And down again, once more.
+      model.down = true;
+      await retype(page, ONE);
+      await expect(failed, at).toHaveText("Search failed.", {
+        timeout: 20_000,
+      });
+      await still("failed again");
     }
 
     // Failed, nothing asks the model again by itself.
@@ -453,7 +474,7 @@ test.describe("the search's notices on the real board page", () => {
       "requests to the model that is down, 10 s after the search failed",
     ).toBe(0);
 
-    expect(found, "hidden by the notices").toEqual([]);
+    expect(found, "moved, covered or cut").toEqual([]);
     // Each failed search is a failed request the browser logs; nothing else.
     expect(
       errors.filter((e) => !/status of 5\d\d/.test(e)),

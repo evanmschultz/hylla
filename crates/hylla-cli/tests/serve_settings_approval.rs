@@ -1351,6 +1351,55 @@ async fn a_meaning_search_index_that_cannot_be_made_is_said_with_its_reason_and_
     );
 }
 
+/// Saving the setting is no search: when turning meaning search on fails on
+/// the host, work.db here being unwritable, Settings is told the host's own
+/// words as before, never the search's "could not finish". Nothing is saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_meaning_search_on_when_the_host_fails_keeps_the_settings_own_refusal() {
+    use hylla_fe_api::board_search::{
+        BoardSearchRefusalWire, board_search_settings, board_search_settings_set,
+    };
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let (embed, _embed_hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let fixture = Fixture::new(&sink);
+    settings_rows::declare_embedding_at(fixture.path(), &format!("{embed}/v1"));
+    let settings = fixture.settings().await;
+    let work = work_graph(fixture.path()).await;
+    let cascade = settings_approval::app_cascade(fixture.path(), &settings).await;
+    let work_db = fixture.path().join("work.db");
+
+    read_only(&work_db, true);
+    let err = board_search_settings_set(
+        &work,
+        &settings,
+        Some(&cascade),
+        hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_content".to_owned()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+        },
+    )
+    .await
+    .expect_err("work.db cannot be written");
+    read_only(&work_db, false);
+    assert!(err.to_string().contains("readonly"), "{err}");
+    let wire = serde_json::to_value(BoardSearchRefusalWire::from(&err)).expect("json");
+    assert_eq!(
+        wire,
+        json!({ "error": err.to_string(), "refusal": "other" }),
+        "{wire}"
+    );
+    let stored = board_search_settings(&settings).await.expect("read");
+    assert!(
+        !stored.as_ref().is_some_and(|s| s.embeddings),
+        "a refused save writes nothing: {stored:?}"
+    );
+}
+
 /// `hylla serve` makes meaning search's index once, at its start, and nothing
 /// on it tries again. When that try fails for a reason that is no lock, its
 /// meaning search says it could not get ready, with the kind of failure and

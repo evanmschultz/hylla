@@ -226,12 +226,12 @@ export function useBoardSearch(
   }, [client]);
 
   // Asked again a while after each answer that says it is still getting
-  // ready, so the words go by themselves once it is. Never after a failure:
-  // each search by meaning asks the model, and one that failed is asked
-  // again only when the person types or tries again.
+  // ready, so the words go by themselves once it is. A failed search clears
+  // getting ready, so it is never asked again by itself: each search by
+  // meaning asks the model, and one that failed is asked again only when the
+  // person types or tries again.
   useEffect(() => {
-    if (gettingReady === null || current === null || current.error !== null)
-      return;
+    if (gettingReady === null || current === null) return;
     const timer = setTimeout(
       () => setTries((t) => t + 1),
       GETTING_READY_RETRY_MS,

@@ -67,7 +67,7 @@ import {
 } from "react";
 import { ArchivedLane } from "./ArchivedLane";
 import { BoardColumns } from "./BoardColumns";
-import { BoardFinder, BoardSearchNotices } from "./BoardFinder";
+import { BoardFinder } from "./BoardFinder";
 import {
   columnLabel,
   isBoardCard,
@@ -106,7 +106,7 @@ import {
 import { useBoardSearch } from "./useBoardSearch";
 import { useBoardSort } from "./useBoardSort";
 import type { MoveOutcome } from "./useCardMover";
-import { useFitsSticky, useNoticeFit } from "./useFitsSticky";
+import { useFitsSticky } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 import { WRITES_OFF, WritesOffNote } from "./WritesOff";
@@ -463,6 +463,10 @@ export default function KanbanPage({
   const search = useBoardSearch(seam, filter.text, searchMode, board);
   // Said when a mode the person chose stops being offered.
   const [modeNotice, setModeNotice] = useState<string | null>(null);
+  // The person chose to search by meaning, so the finder keeps a line for
+  // what that has to say. Only the person's own choice adds or takes it away,
+  // so nothing below moves when news comes or goes.
+  const [meaningChosen, setMeaningChosen] = useState(false);
   // A mode the host stopped offering, such as meaning turned off in Settings,
   // falls back to words, and the person is told why.
   useEffect(() => {
@@ -486,10 +490,6 @@ export default function KanbanPage({
   const shownSort: ShownSort = searchOn ? searchSort : sort;
   const [headerBar, setHeaderBar] = useState<HTMLElement | null>(null);
   const headerSticks = useFitsSticky(headerBar);
-  // The search's notices lie over the board's foot, never over its header,
-  // and the board's scroll end gets as much room as they take.
-  const noticeFit = useNoticeFit(headerBar);
-  const [noticeHeight, setNoticeHeight] = useState(0);
   const chooseSort = (next: ShownSort): void => {
     if (searchOn) setSearchSort(next);
     else if (next !== "best") setSort(next);
@@ -850,8 +850,7 @@ export default function KanbanPage({
         // and leave a gap under the card.
         // A card shown takes the whole place, edge to edge, under its own one
         // bar (DL-605 item 1, DL-607): no padding or gap round it.
-        // Positioned, so the search's notices can lie over its foot.
-        className={`relative flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col ${
+        className={`flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col ${
           cardShown ? "" : "gap-4 p-4 @min-[48rem]:p-6"
         }`}
       >
@@ -898,8 +897,17 @@ export default function KanbanPage({
                     onMode={(next) => {
                       setModeNotice(null);
                       setSearchMode(next);
+                      setMeaningChosen(next !== "keyword");
                     }}
                     searching={search.searching}
+                    line={meaningChosen}
+                    news={{
+                      modeNotice,
+                      searchError: search.error,
+                      gettingReady: search.gettingReady,
+                      meaningFailed: search.meaningFailed,
+                      onRetryMeaning: search.retryMeaning,
+                    }}
                     lead={
                       // The page title at the section size while the search
                       // shares its row, kept small beside it (DL-578 item 1):
@@ -944,20 +952,6 @@ export default function KanbanPage({
               </div>
             </div>
           </header>
-        )}
-        {/* Straight after the search in the keyboard's order, but out of the
-            page's flow, over the board's foot: a notice coming or going moves
-            no card. */}
-        {!cardShown && searching && board !== null && view !== null && (
-          <BoardSearchNotices
-            modeNotice={modeNotice}
-            searchError={search.error}
-            gettingReady={search.gettingReady}
-            meaningFailed={search.meaningFailed}
-            onRetryMeaning={search.retryMeaning}
-            fit={noticeFit}
-            onHeight={setNoticeHeight}
-          />
         )}
 
         {sortedRuns.length > 0 && (
@@ -1323,17 +1317,6 @@ export default function KanbanPage({
           feedFailed={feedDown}
           writesOff={writesOff}
         />
-        {/* Room at the scroll end as tall as the search's notices, while
-            they show, so every card can be scrolled clear of them. Last, so
-            it coming or going moves no card. */}
-        {!cardShown && searching && noticeHeight > 0 && (
-          <div
-            aria-hidden="true"
-            data-board-notice-room=""
-            className="shrink-0"
-            style={{ height: noticeHeight }}
-          />
-        )}
       </div>
     </BoardSessionsContext.Provider>
   );

@@ -61,7 +61,21 @@ const APP_WORDS = [
   "Created by:",
   "Try again",
   "More",
+  // The line under the count, each whole on one line.
+  "Getting ready…",
+  "Not ready.",
+  "Search failed.",
+  "Meaning off.",
+  "Details",
 ];
+
+/** What the line under the count says, as `LINE_WORDS` in the finder. */
+const LINE = {
+  gettingReady: "Getting ready…",
+  meaningFailed: "Not ready.",
+  searchFailed: "Search failed.",
+  meaningOff: "Meaning off.",
+} as const;
 
 interface Look {
   zoom: number;
@@ -207,19 +221,44 @@ async function cuts(root: Locator, left: number, right: number) {
 }
 
 /**
- * [`cuts`] for each notice the search shows over the panel's foot. Their bar
- * runs edge to edge, as a bar does, so only what is in it is judged.
+ * What the line under the count draws outside its own box, or on more lines
+ * than it keeps: it holds its height whatever it says, so anything past it
+ * would lie over what follows.
  */
-async function noticeCuts(
-  panel: Locator,
-  left: number,
-  right: number,
-): Promise<string[]> {
-  const out: string[] = [];
-  const dock = panel.getByTestId("kanban-search-notices");
-  for (const notice of await dock.locator(":scope > *").all())
-    out.push(...(await cuts(notice, left, right)));
-  return out;
+async function lineSpills(panel: Locator): Promise<string[]> {
+  const line = panel.getByTestId("kanban-search-line");
+  if ((await line.count()) === 0) return [];
+  return line.evaluate((el) => {
+    const SLACK = 0.5;
+    const box = el.getBoundingClientRect();
+    const out: string[] = [];
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t !== null; t = walk.nextNode()) {
+      const words = (t.textContent ?? "").trim();
+      if (words === "") continue;
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+      if (new Set(rects.map((r) => Math.round(r.top))).size > 1)
+        out.push(`"${words}" takes more than one line`);
+      for (const r of rects)
+        if (
+          r.top < box.top - SLACK ||
+          r.bottom > box.bottom + SLACK ||
+          r.left < box.left - SLACK ||
+          r.right > box.right + SLACK
+        )
+          out.push(
+            `"${words}" at ${Math.round(r.left)},${Math.round(r.top)}..${Math.round(r.right)},${Math.round(r.bottom)} is outside the line ${Math.round(box.left)},${Math.round(box.top)}..${Math.round(box.right)},${Math.round(box.bottom)}`,
+          );
+    }
+    for (const c of el.querySelectorAll("button")) {
+      const r = c.getBoundingClientRect();
+      if (r.bottom > box.bottom + SLACK || r.right > box.right + SLACK)
+        out.push(`${c.textContent} lies past the line`);
+    }
+    return out;
+  });
 }
 
 async function setLook(page: Page, look: Look): Promise<void> {
@@ -330,18 +369,11 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
       const panel = await mountFinder(page, { ...state, width: WIDTHS[0] });
       const finder = panel.getByTestId("kanban-finder");
       await expect(panel.getByTestId("kanban-filter-column")).toBeVisible();
-      // Opened as a person opening it would leave it. The panel is fixed to
-      // the top of the page, so in a short viewport its foot cannot be
-      // scrolled to and clicked; what is measured is its layout.
-      if (state.error?.detail) {
-        const error = panel.getByTestId("kanban-search-error");
-        const more = error.getByRole("button", { name: "Show more" });
-        await more.evaluate((b) => (b as HTMLButtonElement).click());
-        await expect(
-          error.getByRole("button", { name: "Hide more" }),
-        ).toHaveAttribute("aria-expanded", "true");
-        await expect(panel.getByText(state.error.detail)).toBeVisible();
-      }
+      // A failed search says so on its line, the rest under Details.
+      if (state.error !== null)
+        await expect(panel.getByTestId("kanban-search-error")).toHaveText(
+          LINE.searchFailed,
+        );
       for (const { width, look } of looks()) {
         await setLook(page, look);
         await panel.evaluate((p, w) => {
@@ -350,7 +382,7 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         const [left, right] = await contentEdges(panel);
         for (const cut of [
           ...(await cuts(finder, left, right)),
-          ...(await noticeCuts(panel, left, right)),
+          ...(await lineSpills(panel)),
         ])
           found.push(`${state.key}, ${said(width, look)}: ${cut}`);
         if (look.zoom === 1 && look.text === 1 && [120, 240].includes(width))
@@ -366,7 +398,7 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
   });
 
   for (const scheme of ["light", "dark"] as const)
-    test(`meaning search getting ready is a quiet status over the panel's foot, ${scheme}`, async ({
+    test(`meaning search getting ready is a quiet status on the line under the count, ${scheme}`, async ({
       page,
     }, testInfo) => {
       const project = testInfo.project.name;
@@ -375,9 +407,9 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
       const viewport = page.viewportSize()?.width ?? 1280;
       const READY =
         "Search by meaning is getting ready. Search by words until it is.";
-      // The narrow board panel, and the whole width this project's screen
-      // gives the board: a phone's at the phone project.
-      for (const width of [WIDTHS[2], viewport]) {
+      // The narrowest and a narrow board panel, and the whole width this
+      // project's screen gives the board: a phone's at the phone project.
+      for (const width of [WIDTHS[0], WIDTHS[2], viewport]) {
         const panel = await mountFinder(page, {
           width,
           filter: { ...NO_FILTER, text: "bird watching" },
@@ -388,8 +420,8 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         });
         // Folded, as the person left it: what is seen first is the box.
         await panel.getByTestId("kanban-filters-toggle").click();
-        const notice = panel.getByTestId("kanban-search-getting-ready");
-        await expect(notice).toHaveText(READY);
+        const notice = panel.getByTestId("kanban-search-status");
+        await expect(notice).toHaveText(LINE.gettingReady);
         await expect(notice).toHaveAttribute("role", "status");
         await expect(notice).not.toHaveAttribute("data-tone", /.*/);
         await expect(notice).toBeInViewport();
@@ -406,40 +438,41 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         });
         expect(look.color).not.toBe(look.bad);
         expect(look.weight).toBeLessThan(600);
-        // Over the panel's foot, below the search's options and the count,
-        // and never over the search box.
+        // In the finder's flow, under the search's options and the count,
+        // before what follows.
         const said = await notice.boundingBox();
         const options = await panel
           .getByTestId("kanban-filters-toggle")
           .boundingBox();
         const count = await panel.getByTestId("kanban-shown").boundingBox();
-        const box = await panel.getByTestId("kanban-search").boundingBox();
-        const dock = await panel
-          .getByTestId("kanban-search-notices")
+        const line = await panel
+          .getByTestId("kanban-search-line")
           .boundingBox();
-        const foot = page.viewportSize()?.height ?? 0;
+        const card = await panel.getByTestId("finder-follower").boundingBox();
         if (
           said === null ||
           options === null ||
           count === null ||
-          box === null ||
-          dock === null
+          line === null ||
+          card === null
         )
-          throw new Error("the notice, the options or the count are not drawn");
+          throw new Error("the line, the options or the count are not drawn");
         expect(said.y).toBeGreaterThanOrEqual(options.y + options.height - 0.5);
-        expect(said.y).toBeGreaterThanOrEqual(count.y + count.height - 0.5);
-        expect(dock.y, "clear of the search box").toBeGreaterThanOrEqual(
-          box.y + box.height - 0.5,
+        expect(line.y).toBeGreaterThanOrEqual(count.y + count.height - 0.5);
+        expect(card.y, "the card below is clear of the line").toBeGreaterThan(
+          line.y + line.height - 0.5,
         );
-        expect(
-          Math.abs(dock.y + dock.height - foot),
-          "at the panel's foot",
-        ).toBeLessThanOrEqual(1);
         const [left, right] = await contentEdges(panel);
         expect([
           ...(await cuts(panel.getByTestId("kanban-finder"), left, right)),
-          ...(await noticeCuts(panel, left, right)),
+          ...(await lineSpills(panel)),
         ]).toEqual([]);
+        if (width === WIDTHS[0])
+          await panel.screenshot({
+            path: testInfo.outputPath(
+              `finder-getting-ready-${width}-${scheme}-${project}.png`,
+            ),
+          });
         // Mounted alone over the live board, which is not what is judged:
         // hidden, so axe does not give up on contrast where the two overlap.
         await page.evaluate(() => {
@@ -450,17 +483,20 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
             )
               el.style.display = "none";
         });
-        await judgePage(
-          page,
-          testInfo,
-          `finder-getting-ready-${width}-${scheme}-${project}`,
-          '[data-testid="finder-panel"]',
-        );
+        // At the narrowest panel the box's own clear mark lies over the box,
+        // which axe cannot see past, whatever the line does.
+        if (width !== WIDTHS[0])
+          await judgePage(
+            page,
+            testInfo,
+            `finder-getting-ready-${width}-${scheme}-${project}`,
+            '[data-testid="finder-panel"]',
+          );
       }
       expect(errors, "browser errors").toEqual([]);
     });
 
-  test("no control moves when meaning search's notice comes or goes", async ({
+  test("no control and no card moves when meaning search's news comes or goes", async ({
     page,
   }, testInfo) => {
     // Six mounts, each walked through every notice and a retyping.
@@ -489,6 +525,7 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         "kanban-filter-waiting",
         "kanban-filters-clear",
         "kanban-shown",
+        "kanban-search-line",
       ]) {
         const at = panel.getByTestId(id);
         if ((await at.count()) === 0) continue;
@@ -531,40 +568,40 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
             below,
           );
         };
-        /** Over the panel's foot, clear of the search box, Try again in view. */
-        const docked = async (step: string) => {
-          const dock = await panel
-            .getByTestId("kanban-search-notices")
-            .boundingBox();
-          const box = await panel.getByTestId("kanban-search").boundingBox();
-          if (dock === null || box === null)
-            throw new Error(`${step}: the notices or the box are not drawn`);
-          expect(dock.y, `${step}: clear of the box`).toBeGreaterThanOrEqual(
-            box.y + box.height - 0.5,
-          );
-          const retry = panel.getByTestId("kanban-search-meaning-retry");
-          if ((await retry.count()) > 0)
-            await expect(retry, `${step}: Try again in view`).toBeInViewport();
+        /** The line's words whole, and nothing over the card below. */
+        const whole = async (step: string) => {
+          expect(await lineSpills(panel), `${step}, ${width}px`).toEqual([]);
+          const covered = await panel
+            .getByTestId("finder-follower")
+            .evaluate((c) => {
+              const r = c.getBoundingClientRect();
+              const at = document.elementFromPoint(
+                r.left + r.width / 2,
+                r.top + r.height / 2,
+              );
+              return at === null || c.contains(at)
+                ? null
+                : at.outerHTML.slice(0, 80);
+            });
+          expect(covered, `${step}: the card below is covered`).toBeNull();
         };
         // Getting ready, then ready.
         await set({ gettingReady: READY, meaningFailed: null });
-        await expect(
-          panel.getByTestId("kanban-search-getting-ready"),
-        ).toHaveText(READY);
+        await expect(panel.getByTestId("kanban-search-status")).toHaveText(
+          LINE.gettingReady,
+        );
         await still("getting ready");
-        await docked("getting ready");
+        await whole("getting ready");
         await set({ gettingReady: null, meaningFailed: null });
-        await expect(
-          panel.getByTestId("kanban-search-getting-ready"),
-        ).toHaveText("");
+        await expect(panel.getByTestId("kanban-search-status")).toHaveText("");
         await still("ready");
         // Could not get ready, then trying again, then ready.
         await set({ gettingReady: null, meaningFailed: FAILED });
         await expect(
           panel.getByTestId("kanban-search-meaning-failed"),
-        ).toBeVisible();
+        ).toHaveText(LINE.meaningFailed);
         await still("failed");
-        await docked("failed");
+        await whole("failed");
         if (!folded && [WIDTHS[0], viewport].includes(width))
           await panel.screenshot({
             path: testInfo.outputPath(`finder-no-jump-${width}-${project}.png`),
@@ -573,9 +610,20 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         await still("trying again");
         await set({ gettingReady: null, meaningFailed: null });
         await still("ready again");
+        // A search that failed, and its going.
+        await set({ gettingReady: null, meaningFailed: null, error: FAILED });
+        await expect(panel.getByTestId("kanban-search-error")).toHaveText(
+          LINE.searchFailed,
+        );
+        await still("search failed");
+        await whole("search failed");
+        await set({ gettingReady: null, meaningFailed: null });
+        await still("search failure gone");
         // The words emptied and typed again: nothing held from before
-        // comes back as a gap, and nothing a notice takes moves the card.
+        // comes back as a gap, and nothing the line says moves the card.
         const field = panel.getByTestId("kanban-search");
+        // Emptied, the sort offers no "Best match" and its own words change,
+        // which is the sort's doing: judged once the words are back.
         await field.fill("");
         await field.pressSequentially("bird watching");
         await still("typed again");
@@ -686,38 +734,19 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
           meaningFailed: FAILED,
         });
         await panel.getByTestId("kanban-filters-toggle").click();
+        await page.evaluate(() => {
+          window.finderRetries = 0;
+        });
         const alert = panel.getByTestId("kanban-search-meaning-failed");
         await expect(alert).toHaveAttribute("role", "alert");
         await expect(alert).toHaveAttribute("data-tone", "error");
-        await expect(alert).toContainText(FAILED.said);
-        // Why in plain words; the storage's own words only on asking.
-        await expect(
-          panel.getByTestId("kanban-search-meaning-failed-why"),
-        ).toHaveText(`Why: ${FAILED.why}`);
-        const raw = alert.getByText(FAILED.detail);
-        await expect(raw).toBeHidden();
-        const ask = alert.getByRole("button", { name: "Show more" });
-        await expect(ask).toHaveAttribute("aria-expanded", "false");
-        const retry = panel.getByRole("button", { name: "Try again" });
-        await expect(retry).toBeVisible();
-        // A full touch target, as tall as the search box.
-        const target = await retry.boundingBox();
-        const box = await panel.getByTestId("kanban-search").boundingBox();
-        if (target === null || box === null)
-          throw new Error("Try again or the box is not drawn");
-        expect(target.height).toBeGreaterThanOrEqual(box.height - 0.5);
-        // By keyboard, as by pointer.
-        await retry.focus();
-        await page.keyboard.press("Enter");
-        expect(await page.evaluate(() => window.finderRetries)).toBe(1);
-        // Asked for, the storage's own words show, whole, in the panel.
-        await ask.click();
-        await expect(raw).toBeVisible();
+        await expect(alert).toHaveText(LINE.meaningFailed);
         const [left, right] = await contentEdges(panel);
         expect([
           ...(await cuts(panel.getByTestId("kanban-finder"), left, right)),
-          ...(await noticeCuts(panel, left, right)),
+          ...(await lineSpills(panel)),
         ]).toEqual([]);
+        // The words fail AA nowhere: bold body text on the page's own colour.
         await page.evaluate(() => {
           for (const el of document.body.children)
             if (
@@ -741,6 +770,71 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
             `finder-meaning-failed-${width}-${scheme}-${project}`,
             '[data-testid="finder-panel"]',
           );
+
+        // Details, by keyboard: the rest, in a dialog.
+        const details = panel.getByRole("button", { name: "Details" });
+        const target = await details.boundingBox();
+        const box = await panel.getByTestId("kanban-search").boundingBox();
+        if (target === null || box === null)
+          throw new Error("Details or the box is not drawn");
+        // A full touch target, as tall as the search box.
+        expect(target.height).toBeGreaterThanOrEqual(box.height - 0.5);
+        await details.focus();
+        await page.keyboard.press("Enter");
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toBeVisible();
+        await expect(dialog).toContainText(FAILED.said);
+        // Its opening drawn to the end, so what is judged is the dialog at
+        // rest, not mid-zoom over its overlay.
+        await page.evaluate(() =>
+          Promise.all(document.getAnimations().map((a) => a.finished)),
+        );
+        // Why in plain words; the storage's own words only on asking.
+        await expect(
+          dialog.getByTestId("kanban-search-details-why"),
+        ).toHaveText(`Why: ${FAILED.why}`);
+        const raw = dialog.getByText(FAILED.detail);
+        await expect(raw).toBeHidden();
+        await dialog.getByRole("button", { name: "Show more" }).click();
+        await expect(raw).toBeVisible();
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `finder-meaning-details-${width}-${scheme}-${project}.png`,
+          ),
+        });
+        // The mounted panel is fixed at its own layer, which on a phone's
+        // width runs under the dialog where the board would not: hidden for
+        // the scan, so axe judges the dialog over its overlay alone.
+        if (width !== WIDTHS[0]) {
+          await panel.evaluate((p) => {
+            p.style.visibility = "hidden";
+          });
+          await judgePage(
+            page,
+            testInfo,
+            `finder-meaning-details-${width}-${scheme}-${project}`,
+            '[role="dialog"]',
+          );
+          await panel.evaluate((p) => {
+            p.style.visibility = "";
+          });
+        }
+        // Escape gives focus back to Details.
+        await page.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+        await expect(details).toBeFocused();
+        // Try again, by keyboard, from the dialog: asked once, and it
+        // closes.
+        await page.keyboard.press("Enter");
+        await expect(dialog).toBeVisible();
+        const retry = dialog.getByRole("button", { name: "Try again" });
+        await retry.focus();
+        await page.keyboard.press("Enter");
+        expect(await page.evaluate(() => window.finderRetries)).toBe(1);
+        await expect(dialog).toBeHidden();
+        // The failure still stands in this mount, so Details is still there
+        // to take focus back.
+        await expect(details).toBeFocused();
       }
       expect(errors, "browser errors").toEqual([]);
     });

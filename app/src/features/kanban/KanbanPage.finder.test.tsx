@@ -531,12 +531,18 @@ describe("the search box asks the one board search (DL-531)", () => {
   const OFF_NOW =
     "Search by meaning is off now, so the board searches by words. Turn it on in Settings › General › Board.";
 
+  /** Opens the line's Details; returns the dialog. */
+  async function details(): Promise<HTMLElement> {
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    return screen.findByTestId("kanban-search-details");
+  }
+
   it("searches by words, and says why, once meaning is turned off while the board is open", async () => {
     let on = true;
     meaningWhile(() => on);
     page();
     await chooseMeaning();
-    const notice = screen.getByTestId("kanban-search-notice");
+    const notice = screen.getByTestId("kanban-search-status");
     expect(notice.getAttribute("role")).toBe("status");
     expect(notice.textContent).toBe("");
 
@@ -554,9 +560,16 @@ describe("the search box asks the one board search (DL-531)", () => {
       every_word: true,
     });
     expect(screen.queryByTestId("kanban-search-mode")).toBeNull();
-    expect(notice.textContent).toBe(OFF_NOW);
+    // Said short on its line, the whole of it under Details.
+    expect(notice.textContent).toBe("Meaning off.");
     expect(screen.queryByTestId("kanban-search-error")).toBeNull();
     expect(screen.getByTestId("kanban-shown").textContent).toBe("1 of 5 cards");
+    const dialog = await details();
+    expect(dialog.textContent).toContain(OFF_NOW);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-search-details")).toBeNull(),
+    );
 
     // Never asked by meaning again.
     const before = asked.length;
@@ -578,7 +591,7 @@ describe("the search box asks the one board search (DL-531)", () => {
     meaningWhile(() => on);
     page();
     await chooseMeaning();
-    const notice = screen.getByTestId("kanban-search-notice");
+    const notice = screen.getByTestId("kanban-search-status");
 
     // Off in the Settings window, then back to this one: words, said why,
     // before any search is refused.
@@ -587,7 +600,14 @@ describe("the search box asks the one board search (DL-531)", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("kanban-search-mode")).toBeNull(),
     );
-    expect(notice.textContent).toBe(OFF_NOW);
+    expect(notice.textContent).toBe("Meaning off.");
+    expect((await details()).textContent).toContain(OFF_NOW);
+    fireEvent.keyDown(screen.getByTestId("kanban-search-details"), {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-search-details")).toBeNull(),
+    );
     expect(asked.filter((r) => r.query !== undefined)).toEqual([]);
 
     // On again: offered again, and the notice no longer holds.
@@ -617,15 +637,11 @@ describe("the search box asks the one board search (DL-531)", () => {
     };
     page();
     await chooseMeaning();
-    const notice = screen.getByTestId("kanban-search-getting-ready");
+    const notice = screen.getByTestId("kanban-search-status");
     expect(notice.textContent).toBe("");
     const box = screen.getByRole("searchbox", { name: "Search cards" });
     fireEvent.change(box, { target: { value: "bird watching" } });
-    await waitFor(() =>
-      expect(notice.textContent).toBe(
-        "Search by meaning is getting ready. Search by words until it is.",
-      ),
-    );
+    await waitFor(() => expect(notice.textContent).toBe("Getting ready…"));
     // A quiet status, never an error.
     expect(notice.getAttribute("role")).toBe("status");
     expect(notice.hasAttribute("data-tone")).toBe(false);
@@ -680,21 +696,22 @@ describe("the search box asks the one board search (DL-531)", () => {
     const failed = await screen.findByTestId("kanban-search-meaning-failed");
     expect(failed.getAttribute("role")).toBe("alert");
     expect(failed.getAttribute("data-tone")).toBe("error");
-    expect(failed.textContent).toContain(
+    expect(failed.textContent).toBe("Not ready.");
+    // The rest under Details: what failed, why in plain words, and the
+    // storage's own words only on asking.
+    const dialog = await details();
+    expect(dialog.textContent).toContain(
       "Search by meaning could not get ready. Try again, or search by words.",
     );
-    // Why, in plain words; the storage's own words only on asking.
     expect(
-      screen.getByTestId("kanban-search-meaning-failed-why").textContent,
+      within(dialog).getByTestId("kanban-search-details-why").textContent,
     ).toBe("Why: Hylla is not allowed to change the board's file.");
-    const detail = within(failed).getByText(/readonly/);
+    const detail = within(dialog).getByText(/readonly/);
     expect(detail.closest("[hidden]")).not.toBeNull();
-    fireEvent.click(within(failed).getByRole("button", { name: "Show more" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Show more" }));
     await waitFor(() => expect(detail.closest("[hidden]")).toBeNull());
     // Not getting ready, and not the search's own error.
-    expect(screen.getByTestId("kanban-search-getting-ready").textContent).toBe(
-      "",
-    );
+    expect(screen.getByTestId("kanban-search-status").textContent).toBe("");
     expect(screen.queryByTestId("kanban-search-error")).toBeNull();
 
     // Nothing is trying on the host, so nothing is asked again by itself.
@@ -704,16 +721,20 @@ describe("the search box asks the one board search (DL-531)", () => {
     expect(retries).toBe(0);
 
     // Try again: asked of the host, said as getting ready, searched again.
+    // The dialog closes, and focus goes to the search box, Details being
+    // gone with the failure.
     state = "ready";
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
     expect(retries).toBe(1);
     await waitFor(() =>
       expect(screen.queryByTestId("kanban-search-meaning-failed")).toBeNull(),
     );
-    await waitFor(() => expect(shownIds()).toEqual(["c"]));
-    expect(screen.getByTestId("kanban-search-getting-ready").textContent).toBe(
-      "",
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-search-details")).toBeNull(),
     );
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await waitFor(() => expect(shownIds()).toEqual(["c"]));
+    expect(screen.getByTestId("kanban-search-status").textContent).toBe("");
     expect(asked.length).toBeGreaterThan(settled);
   }, 60_000);
 
@@ -739,15 +760,11 @@ describe("the search box asks the one board search (DL-531)", () => {
     };
     page();
     await chooseMeaning();
-    const notice = screen.getByTestId("kanban-search-getting-ready");
+    const notice = screen.getByTestId("kanban-search-status");
     fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
       target: { value: "bird watching" },
     });
-    await waitFor(() =>
-      expect(notice.textContent).toBe(
-        "Search by meaning is getting ready. Search by words until it is.",
-      ),
-    );
+    await waitFor(() => expect(notice.textContent).toBe("Getting ready…"));
 
     // Ready, and the board asks again by itself: the search fails.
     ready = true;
@@ -759,15 +776,31 @@ describe("the search box asks the one board search (DL-531)", () => {
     // What failed is what is said, alone: never beside getting ready.
     expect(notice.textContent).toBe("");
     expect(screen.getAllByRole("alert")).toEqual([alert]);
+    expect(alert.textContent).toBe("Search failed.");
     // In plain words; the provider's own only on asking.
-    expect(alert.textContent).toContain(
+    const dialog = await details();
+    expect(dialog.textContent).toContain(
       "The search could not finish. Cards that hold your words still show.",
     );
-    expect(screen.getByTestId("kanban-search-error-why").textContent).toBe(
-      "Why: The meaning model did not answer, or could not be used.",
-    );
-    const raw = within(alert).getByText(/llm transport error/);
+    expect(
+      within(dialog).getByTestId("kanban-search-details-why").textContent,
+    ).toBe("Why: The meaning model did not answer, or could not be used.");
+    const raw = within(dialog).getByText(/llm transport error/);
     expect(raw.closest("[hidden]")).not.toBeNull();
+    // No Try again: nothing on the host is getting ready.
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBe(
+      null,
+    );
+    // Escape gives focus back to Details.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-search-details")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Details" }),
+      ),
+    );
 
     // Nothing asks the host again by itself: each search by meaning embeds
     // the words against the model that is down.
@@ -811,16 +844,18 @@ describe("the search box asks the one board search (DL-531)", () => {
     const box = screen.getByRole("searchbox", { name: "Search cards" });
     fireEvent.change(box, { target: { value: "bird watching" } });
     await screen.findByTestId("kanban-search-meaning-failed");
-    const ready = screen.getByTestId("kanban-search-getting-ready");
+    const ready = screen.getByTestId("kanban-search-status");
 
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(
+      within(await details()).getByRole("button", { name: "Try again" }),
+    );
     expect(retries).toBe(1);
     const said = `${REFUSED.charAt(0).toUpperCase()}${REFUSED.slice(1)}`;
+    await screen.findByTestId("kanban-search-meaning-failed");
     await waitFor(() =>
-      expect(
-        screen.getByTestId("kanban-search-meaning-failed").textContent,
-      ).toContain(said),
+      expect(screen.queryByTestId("kanban-search-details")).toBeNull(),
     );
+    expect((await details()).textContent).toContain(said);
     expect(ready.textContent).toBe("");
 
     // The board reads again and searches again; the host still says the
@@ -830,11 +865,12 @@ describe("the search box asks the one board search (DL-531)", () => {
       timeout: GETTING_READY_RETRY_MS * 4,
     });
     await new Promise((r) => setTimeout(r, 50));
-    expect(
-      screen.getByTestId("kanban-search-meaning-failed").textContent,
-    ).toContain(said);
+    expect(screen.getByTestId("kanban-search-details").textContent).toContain(
+      said,
+    );
     expect(ready.textContent).toBe("");
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    // The open dialog hides the page from readers, so counted by role here.
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
   }, 60_000);
 
   it("never lets an old answer bring back a mode turned off since", async () => {
@@ -913,13 +949,21 @@ describe("the search box asks the one board search (DL-531)", () => {
     const alert = await screen.findByTestId("kanban-search-error");
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.querySelector("p")?.textContent).toBe(
-      "The search could not finish. Cards that hold your words still show.",
-    );
-    const raw = within(alert).getByText(
+    expect(alert.textContent).toBe("Search failed.");
+    const dialog = await details();
+    expect(
+      within(dialog).getByText(
+        "The search could not finish. Cards that hold your words still show.",
+      ),
+    ).toBeTruthy();
+    const raw = within(dialog).getByText(
       "Settings.db write stayed locked for 8 attempts (SQLite code 5)",
     );
     expect(raw.closest("[hidden]")).not.toBeNull();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-search-details")).toBeNull(),
+    );
     expect(shownIds()).toEqual([]);
     // A card whose own text holds the words still shows: the failure adds
     // nothing, and takes nothing away.

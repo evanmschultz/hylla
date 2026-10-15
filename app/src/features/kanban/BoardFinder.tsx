@@ -4,9 +4,9 @@
  * and the filters are the search's options, in one fold under the field
  * (DL-557). Each says what it does: "Sort: <order>". Every filter that is on
  * shows as a chip that takes it off again, folded or not, so what narrows the
- * board is always on screen. The count says how many cards show. What the
- * search has to say beyond that lies over the board's foot, in
- * `BoardSearchNotices`.
+ * board is always on screen. The count says how many cards show. While the
+ * person searches by meaning, one line under it says what that search has to
+ * say, and its Details open the rest in a dialog.
  *
  * Cards whose own text holds the words show as they are typed; the board
  * search the MCP runs too (DL-531) then adds those it finds in comments,
@@ -20,6 +20,13 @@
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Fold } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
@@ -44,10 +51,10 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   type ReactNode,
-  useEffect,
+  type RefObject,
   useId,
-  useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import { columnLabel } from "./board";
 import {
@@ -162,7 +169,17 @@ export function BoardFinder({
   modes = ["keyword"],
   onMode,
   searching = false,
+  line = false,
+  news = NO_NEWS,
 }: {
+  /**
+   * Keep the line for what a search by meaning has to say, said or not, so
+   * nothing below moves when news comes or goes. Set by the person's own
+   * choice of mode only.
+   */
+  line?: boolean;
+  /** What the search has to say. A failed search is said even with no line kept. */
+  news?: SearchNews;
   /**
    * Drawn first in the field's own row: the board's small name, so the search
    * opened in the board's header row keeps "Board" in view (DL-578 item 1).
@@ -201,6 +218,7 @@ export function BoardFinder({
   const on = filtersOn(filter);
   const chips = onFilters(filter, columns);
   const set = (part: Partial<BoardFilter>) => onFilter({ ...filter, ...part });
+  const searchBox = useRef<HTMLInputElement>(null);
 
   return (
     <section
@@ -217,6 +235,7 @@ export function BoardFinder({
         <div className="flex min-w-0 max-w-md flex-[1_1_14rem] flex-wrap items-center justify-end gap-1">
           <div className="relative min-w-[5.25rem] flex-[1_1_5.25rem]">
             <Input
+              ref={searchBox}
               type="search"
               // Opened by a tap on the magnifier, which asked to type.
               autoFocus={onClose !== undefined}
@@ -473,6 +492,9 @@ export function BoardFinder({
           </Button>
         )}
       </div>
+      {(line || news.searchError !== null) && (
+        <SearchLine news={news} searchBox={searchBox} />
+      )}
     </section>
   );
 }
@@ -530,185 +552,183 @@ function Count({
   );
 }
 
-/**
- * What the board's search has to say: the mode it fell back to, why a search
- * failed, and whether search by meaning is getting ready or could not.
- *
- * Out of the page's flow, so a notice coming or going moves nothing on the
- * board and leaves no gap: it lies over the foot of the board panel and stays
- * there while the board scrolls under it. Its parent must be positioned; it
- * fills that parent and pins itself to the foot of whatever scrolls it. It
- * lies under the board's held header, so it never covers the search box, and
- * it is never taller than the room under that header at rest, nor than part
- * of the view, scrolling inside itself past that, so Try again is always in
- * reach and the search's options and count are never under it. The board
- * gives its scroll end as much room as it takes, so every card can be
- * scrolled clear of it.
- *
- * Put straight after the search in the page's order, so the keyboard reaches
- * Try again and More from the search box, before the cards.
- */
-export function BoardSearchNotices({
-  modeNotice = null,
-  searchError = null,
-  gettingReady = null,
-  meaningFailed = null,
-  onRetryMeaning,
-  fit = null,
-  onHeight,
-}: {
-  /**
-   * The most it may be tall, in px: the room the board's view has under the
-   * board's header at rest, so it never lies over the search, its options or
-   * the count. Unset, part of the view.
-   */
-  fit?: number | null;
-  /**
-   * Told how tall it is whenever that changes, 0 while it says nothing, so
-   * the board can give its scroll end that much room and every card can be
-   * scrolled clear of it.
-   */
-  onHeight?: (px: number) => void;
+/** What the board's search has to say, for its line. */
+export interface SearchNews {
   /** Why the mode chosen is no longer the one searched by. */
-  modeNotice?: string | null;
+  modeNotice: string | null;
   /** Why the last search failed, in the person's words. */
-  searchError?: PlainWords | null;
+  searchError: PlainWords | null;
   /** Search by meaning is getting ready, in the person's words. */
-  gettingReady?: string | null;
+  gettingReady: string | null;
   /** Search by meaning could not get ready: what to say, and why. */
-  meaningFailed?: PlainWords | null;
+  meaningFailed: PlainWords | null;
   /** Asks the host to try again to get search by meaning ready. */
   onRetryMeaning?: () => void;
+}
+
+const NO_NEWS: SearchNews = {
+  modeNotice: null,
+  searchError: null,
+  gettingReady: null,
+  meaningFailed: null,
+};
+
+/**
+ * The line's words. Short, so each is whole on one line beside its Details
+ * in the narrowest finder; Details says the rest.
+ */
+export const LINE_WORDS = {
+  gettingReady: "Getting ready…",
+  meaningFailed: "Not ready.",
+  searchFailed: "Search failed.",
+  meaningOff: "Meaning off.",
+} as const;
+
+/**
+ * One line, always the same height, saying what the search has to say: that
+ * meaning is getting ready, that it is off, or that a search failed, with
+ * Details beside the last two. It takes its place only when the person
+ * chooses to search by meaning, never when news comes, so no card below ever
+ * moves for it. Details opens the rest, the reason, the host's own words and
+ * Try again where it applies, in a dialog the person opens, which gives focus
+ * back to Details when closed.
+ */
+function SearchLine({
+  news,
+  searchBox,
+}: {
+  news: SearchNews;
+  /** Where focus goes once the dialog closes with Details gone. */
+  searchBox: RefObject<HTMLInputElement | null>;
 }): ReactElement {
-  const showing =
-    modeNotice !== null ||
-    searchError !== null ||
-    gettingReady !== null ||
-    meaningFailed !== null;
-  const dock = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = dock.current;
-    if (onHeight === undefined || el === null) return;
-    const tell = () => onHeight(showing ? el.offsetHeight : 0);
-    tell();
-    const sizes =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(tell);
-    sizes?.observe(el);
-    return () => sizes?.disconnect();
-  }, [onHeight, showing]);
-  // Gone, it takes no room.
-  useEffect(() => () => onHeight?.(0), [onHeight]);
-  return (
-    // Invisible itself, so the page it lies over is still what is seen and
-    // touched there; only the notices are drawn.
-    <div
-      data-board-search-notices=""
-      className="pointer-events-none invisible absolute inset-0 z-[5] flex flex-col justify-end"
-    >
-      <div
-        ref={dock}
-        data-testid="kanban-search-notices"
-        data-showing={showing ? "" : undefined}
-        // Never taller than the room under the board's header, nor than a
-        // little of the view; past that it scrolls inside itself, so Try
-        // again stays in reach.
-        style={
-          showing && fit !== null
-            ? { maxHeight: `max(3rem, ${Math.floor(fit)}px)` }
-            : undefined
+  const [open, setOpen] = useState(false);
+  const details = useRef<HTMLButtonElement>(null);
+  const failure =
+    news.meaningFailed !== null
+      ? {
+          title: "Search by meaning is not ready",
+          line: LINE_WORDS.meaningFailed,
+          testId: "kanban-search-meaning-failed",
+          words: news.meaningFailed,
+          retry: news.onRetryMeaning,
         }
-        // Its parts keep their size when it is full and scrolls.
-        className={`pointer-events-auto visible sticky bottom-0 flex flex-col gap-2 *:shrink-0 ${
-          showing
-            ? `${fit === null ? "max-h-[40dvh]" : ""} overflow-y-auto border-t bg-background px-4 py-3 shadow-md @min-[48rem]:px-6`
-            : ""
-        }`}
+      : news.searchError !== null
+        ? {
+            title: "The search failed",
+            line: LINE_WORDS.searchFailed,
+            testId: "kanban-search-error",
+            words: news.searchError,
+            retry: undefined,
+          }
+        : null;
+  const ready = failure === null ? news.gettingReady : null;
+  const off = failure === null && ready === null ? news.modeNotice : null;
+  const told =
+    failure ??
+    (off === null
+      ? null
+      : {
+          title: "Search by meaning is off",
+          words: { said: off, detail: null },
+          retry: undefined,
+        });
+  const said: PlainWords | null = told?.words ?? null;
+  const detailsButton = (
+    <Button
+      ref={details}
+      variant="outline"
+      size="touch"
+      aria-haspopup="dialog"
+      data-testid="kanban-search-details-open"
+      className={NARROW_PAD}
+      onClick={() => setOpen(true)}
+    >
+      Details
+    </Button>
+  );
+  return (
+    <div
+      data-testid="kanban-search-line"
+      data-news={told !== null || ready !== null ? "" : undefined}
+      // One line, one touch target tall, whatever it says or not. A finder
+      // too narrow for the words and Details side by side keeps two, always,
+      // so Details drops under the words rather than either being cut.
+      className="flex h-(--touch-target) min-w-0 flex-wrap content-start items-center gap-x-1 whitespace-nowrap text-body *:min-h-(--touch-target) @max-[10rem]:h-[calc(2*var(--touch-target))]"
+    >
+      {/* Always there while the line is: a live region inserted with its text
+          is not announced. */}
+      <p
+        role="status"
+        data-testid="kanban-search-status"
+        // Empty, it takes back the gap after it, so what follows starts at
+        // the line's edge.
+        className={`flex items-center empty:-me-1 ${ready !== null ? "text-muted-foreground" : ""}`}
       >
-        {/* Always mounted: a live region inserted with its text is not
-            announced. */}
+        {ready !== null
+          ? LINE_WORDS.gettingReady
+          : off !== null
+            ? LINE_WORDS.meaningOff
+            : ""}
+      </p>
+      {failure !== null && (
+        // Inserted with its words, so a new failure is announced, once.
         <p
-          role="status"
-          data-testid="kanban-search-notice"
-          className={
-            modeNotice === null
-              ? "sr-only"
-              : "text-body [overflow-wrap:anywhere]"
-          }
+          key={failure.testId}
+          role="alert"
+          data-tone="error"
+          data-testid={failure.testId}
+          className="flex items-center font-bold"
         >
-          {modeNotice}
+          {failure.line}
         </p>
-        {/* A passing state, not a failure, so a quiet status. */}
-        <p
-          role="status"
-          data-testid="kanban-search-getting-ready"
-          className={
-            gettingReady === null
-              ? "sr-only"
-              : "text-body text-muted-foreground [overflow-wrap:anywhere]"
-          }
+      )}
+      {told !== null && detailsButton}
+      <Dialog open={open && told !== null} onOpenChange={setOpen}>
+        <DialogContent
+          data-testid="kanban-search-details"
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            (details.current?.isConnected
+              ? details.current
+              : searchBox.current
+            )?.focus();
+          }}
         >
-          {gettingReady}
-        </p>
-        {meaningFailed !== null && (
-          <div
-            role="alert"
-            data-tone="error"
-            data-testid="kanban-search-meaning-failed"
-            className="flex flex-col items-start gap-1 text-body [overflow-wrap:anywhere]"
-          >
-            <p className="font-bold text-destructive">{meaningFailed.said}</p>
-            {/* Straight under what it answers, so it is in view however
-                much the reason below takes. */}
-            {onRetryMeaning !== undefined && (
-              <Button
-                variant="outline"
-                size="touch"
-                data-testid="kanban-search-meaning-retry"
-                className={WRAPS}
-                onClick={onRetryMeaning}
-              >
-                Try again
-              </Button>
-            )}
-            {meaningFailed.why != null && (
-              <p data-testid="kanban-search-meaning-failed-why">
-                {`Why: ${meaningFailed.why}`}
-              </p>
-            )}
-            {meaningFailed.detail !== null && (
-              // The storage's own words, for whoever needs them. One short
-              // word on the bar, so it stays whole in the narrowest panel.
-              <div className="w-full">
-                <More title="More">{meaningFailed.detail}</More>
-              </div>
-            )}
-          </div>
-        )}
-        {searchError !== null && (
-          <div
-            role="alert"
-            data-tone="error"
-            data-testid="kanban-search-error"
-            // The host's own words can hold one long name; it breaks rather
-            // than runs past a narrow panel.
-            className="flex flex-col items-start gap-1 text-body [overflow-wrap:anywhere]"
-          >
-            <p className="font-bold text-destructive">{searchError.said}</p>
-            {searchError.why != null && (
-              <p data-testid="kanban-search-error-why">
-                {`Why: ${searchError.why}`}
-              </p>
-            )}
-            {searchError.detail !== null && (
-              // The provider's or the storage's own words, for whoever needs
-              // them, as the index failure keeps its own.
-              <div className="w-full">
-                <More title="More">{searchError.detail}</More>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+          {told !== null && said !== null && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{told.title}</DialogTitle>
+                <DialogDescription className="text-foreground">
+                  {said.said}
+                </DialogDescription>
+              </DialogHeader>
+              {said.why != null && (
+                <p data-testid="kanban-search-details-why">{`Why: ${said.why}`}</p>
+              )}
+              {said.detail !== null && (
+                // The host's own words, for whoever needs them.
+                <div className="w-full min-w-0">
+                  <More title="More">{said.detail}</More>
+                </div>
+              )}
+              {told.retry !== undefined && (
+                <Button
+                  variant="outline"
+                  size="touch"
+                  data-testid="kanban-search-meaning-retry"
+                  className={`${WRAPS} justify-self-start`}
+                  onClick={() => {
+                    setOpen(false);
+                    told.retry?.();
+                  }}
+                >
+                  Try again
+                </Button>
+              )}
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

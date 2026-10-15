@@ -242,6 +242,28 @@ describe("search by meaning, in Settings", () => {
     expect(more.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("says a save the desktop failed in its own words, never as a search", async () => {
+    // As the desktop sends a work.db it cannot write while turning meaning
+    // on: the setting's path keeps the refusal it always gave.
+    const words =
+      "storage backend error: sqlite backend error: attempt to write a readonly database";
+    const d = desk(
+      { ...OFF, embedding_model: "embed_board", similarity_threshold: 0.3 },
+      (s) => (s.embeddings ? { error: words, refusal: "other" } : null),
+    );
+    await mount(d);
+    await waitFor(() => expect(meaning().hasAttribute("disabled")).toBe(false));
+    await act(async () => {
+      fireEvent.click(meaning());
+    });
+    const alert = await screen.findByRole("alert");
+    expect(screen.getByText(/^Not saved\./).textContent).toBe(
+      `Not saved. S${words.slice(1)}`,
+    );
+    expect(alert.textContent).not.toMatch(/search could not finish/i);
+    expect(d.stored.current?.embeddings).toBe(false);
+  });
+
   it("refuses words that are not a number before asking the desktop", async () => {
     const d = desk({ ...OFF, embedding_model: "embed_board" });
     await mount(d);
