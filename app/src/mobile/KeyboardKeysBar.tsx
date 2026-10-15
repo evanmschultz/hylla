@@ -89,10 +89,10 @@ function useTypingField(): HTMLElement | null {
     const onFocusOut = () => {
       if (pending === null) pending = setTimeout(read, 0);
     };
-    // A field typed into can stop raising the keyboard where it stands, as a
-    // box locked while its text is sent, or one taken off the screen, and
-    // start again where it stands, as that box unlocked with focus still in
-    // it: no focus moves either way, so no focus event says so.
+    // A field typed into can stop raising the keyboard where it stands, as one
+    // made read-only or taken off the screen, and start again where it
+    // stands, as that field made writable with focus still in it: no focus
+    // moves either way, so no focus event says so.
     const onChange = () => {
       const active = document.activeElement;
       setField(holdsBar(active) && active.isConnected ? active : null);

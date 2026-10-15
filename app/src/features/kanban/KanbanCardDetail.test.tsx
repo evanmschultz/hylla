@@ -1697,9 +1697,12 @@ describe("an answer that fails", () => {
     expect(screen.getByTestId("kanban-answer-checking").textContent).toContain(
       "Checking",
     );
-    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).disabled).toBe(
-      true,
-    );
+    // Held while it is checked, never disabled: disabled, WebKit takes focus
+    // and the phone's keyboard from it.
+    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+    expect(box.getAttribute("aria-busy")).toBe("true");
+    expect(box.getAttribute("aria-readonly")).toBe("true");
+    expect(box.disabled).toBe(false);
   });
 
   it("a refusal the board then shows answered leaves no error behind", async () => {

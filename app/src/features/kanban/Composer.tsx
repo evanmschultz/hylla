@@ -1108,10 +1108,16 @@ export function Composer({
     setPreviewing(next === "preview");
   };
   // A send that landed empties the box: what comes next is written, not
-  // previewed. One that did not keeps the text, and the preview with it.
+  // previewed, and focus the preview held goes to the box, or it would go to
+  // the page with the preview, and the phone's bar with it. One that did not
+  // land keeps the text, and the preview with it.
   const wasSending = useRef(sending);
   useEffect(() => {
-    if (wasSending.current && !sending && text === "") setPreviewing(false);
+    if (wasSending.current && !sending && text === "") {
+      if (preview.current?.contains(document.activeElement))
+        focusNext.current = "box";
+      setPreviewing(false);
+    }
     wasSending.current = sending;
   }, [sending, text]);
   const mark = (m: MarkdownMark) => (): void => {
@@ -1237,19 +1243,38 @@ export function Composer({
         rowRoom.current = row.offsetHeight > 0 ? row.offsetHeight + gap : 0;
       const box = form.querySelector("textarea");
       if (box !== null && box.offsetHeight > 0) {
-        boxRoom.current = Math.min(boxRoom.current, box.offsetHeight + gap);
+        // One line from its own line and edges, as well as the least it was
+        // seen at: a box first laid out holding text, as a kept draft is
+        // when the card opens, was never seen at one line, and a refusal
+        // then found no room to take from it.
+        const line = px(getComputedStyle(box).lineHeight);
+        const oneLine =
+          line > 0
+            ? Math.ceil(line + edgeAt(box, "Top") + edgeAt(box, "Bottom"))
+            : Number.POSITIVE_INFINITY;
+        boxRoom.current = Math.min(
+          boxRoom.current,
+          box.offsetHeight + gap,
+          oneLine + gap,
+        );
         // Short of its cap, it is as tall as its text asks.
         if (boxCap.current === null || box.offsetHeight < boxCap.current)
           boxTall.current = box.offsetHeight;
       }
+      // The preview stands in the box's place, and is fitted as the box is:
+      // measured as nothing, the box let a refusal's fit go while previewed.
+      const shown =
+        box !== null && box.offsetHeight > 0
+          ? box
+          : form.querySelector<HTMLElement>("[data-composer-box] > section");
       const said = form.querySelector<HTMLElement>("[data-composer-alerts]");
       // Empty, it is hidden and takes no room.
       const saying =
         said !== null &&
         said.childElementCount > 0 &&
         said.offsetHeight > 0 &&
-        box !== null &&
-        box.offsetHeight > 0;
+        shown !== null &&
+        shown.offsetHeight > 0;
       const headLine = top.querySelector<HTMLElement>("[data-composer-head]");
       // Held, a sticky line sits inside the area's top padding. What the
       // phone's tab bar is drawn over is no room.
@@ -1302,7 +1327,7 @@ export function Composer({
               ? edgeTop + titleFoot + gap + lastBottom + edgeBottom
               : whoRoom,
           ),
-          box: Math.max(box.offsetHeight, boxTall.current),
+          box: Math.max(box?.offsetHeight ?? 0, boxTall.current),
           boxLeast: boxRoom.current - gap,
           send: sendFoot(form, gap),
         });
@@ -1422,6 +1447,26 @@ export function Composer({
       observer?.disconnect();
     };
   }, [pinned, top, sendRow, held, heldHeight]);
+  // The preview stands where the box was, and its rendering can be taller or
+  // shorter than the text: its foot and Send under it stay in sight as the
+  // box's do while it is written in. Nothing else brings them back: on a
+  // sideways phone Send was left under the bar over the keyboard, and the
+  // area moves no more than it must, so switching never jumps it to its top.
+  // Not while a refusal shows: there its words come first (`revealRefusal`).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again as what is held changes, which moves where the preview must show.
+  useLayoutEffect(() => {
+    const shown = preview.current;
+    const area = top?.parentElement?.parentElement;
+    if (!pinned || !previewing || refusing || shown === null || area == null)
+      return;
+    const keep = () => revealTyping(shown, sendRow, area);
+    keep();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keep);
+    observer?.observe(shown);
+    observer?.observe(area);
+    return () => observer?.disconnect();
+  }, [pinned, previewing, refusing, top, sendRow, held, heldHeight]);
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
   // as either changes size, as the refusal's own lines settle.
@@ -1645,9 +1690,18 @@ export function Composer({
               namedBy === undefined ? undefined : `${boxId}-to ${namedBy.id}`
             }
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            // Held while its text is sent, never disabled: WebKit moves focus
+            // off a focused box that is disabled, to the page, and enabling
+            // it again brings none back, so on the phone the keyboard and the
+            // bar over it went with every send. Held, focus stays in it, and
+            // what is typed meanwhile is not taken, as the text being sent is
+            // what the box shows until it lands.
+            onChange={(e) => {
+              if (!sending) setText(e.target.value);
+            }}
             onKeyDown={onKeyDown}
-            disabled={sending}
+            aria-readonly={sending || undefined}
+            aria-busy={sending || undefined}
             aria-describedby={
               [
                 recipients !== undefined && !closed && `${boxId}-recipients`,
@@ -1662,7 +1716,7 @@ export function Composer({
             // Wider than the box's own sides: its rounded ends would otherwise
             // run the first and last letters into the curve of the border.
             // Brought into view clear of the pinned label line and "To" row.
-            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4"
+            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:opacity-50"
             hidden={previewing}
           />
           {previewing && (

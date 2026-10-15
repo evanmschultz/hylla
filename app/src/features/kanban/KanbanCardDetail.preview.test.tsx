@@ -74,16 +74,24 @@ function boardCard(): KanbanFreeCard {
 type Sent = { text: string; to: string[] };
 
 /**
- * The desktop's comment command, handed what the client sent. Held until
- * `land` is called, so a test sees the box while the send is on its way.
+ * The desktop's comment command, handed what the client sent. With `hold`,
+ * held until `land` is called, so a test sees the box while the send is on
+ * its way; with `refuse`, refused, as a send that did not land.
  */
-function commentDesk(hold = false) {
+function commentDesk({
+  hold = false,
+  refuse = false,
+}: {
+  hold?: boolean;
+  refuse?: boolean;
+} = {}) {
   const sent: Sent[] = [];
   let land: () => void = () => {};
   const d = replyDesktop(vi.fn(), undefined, {
     hylla_card_comment: ({ request }) => {
       const r = request as { text: string; to: string[] };
       sent.push({ text: r.text, to: r.to });
+      if (refuse) throw { error: "The comment was refused." };
       const made = {
         node_id: "hylla.work@main/comment/new",
         card_id: CARD,
@@ -97,6 +105,34 @@ function commentDesk(hold = false) {
     },
   });
   return { client: d.client, sent, land: () => land() };
+}
+
+/**
+ * WebKit's rule for a focused box that is disabled, which jsdom does not
+ * keep: focus goes to the page, and enabling the box again brings none back.
+ * Measured on the phone's simulator, where the keyboard and the bar over it
+ * went with every send. Kept here, so a box disabled while it holds focus
+ * loses it in the test as it does on the phone, and counted, so a test can
+ * say it never was.
+ */
+function webkitDisabledFocus(box: HTMLTextAreaElement): {
+  readonly lost: number;
+  stop: () => void;
+} {
+  let lost = 0;
+  const watch = new MutationObserver(() => {
+    if (box.disabled && document.activeElement === box) {
+      lost += 1;
+      box.blur();
+    }
+  });
+  watch.observe(box, { attributes: true, attributeFilter: ["disabled"] });
+  return {
+    get lost() {
+      return lost;
+    },
+    stop: () => watch.disconnect(),
+  };
 }
 
 function open(desk = commentDesk(), withBar = false) {
@@ -256,6 +292,63 @@ describe("on the desktop, a Rendered / Raw switch on the comment box", () => {
     expect(choice(form, "Raw").getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("a send that did not land keeps the text and the preview the person sent from", async () => {
+    const { form, box, desk } = open(commentDesk({ refuse: true }));
+    fireEvent.change(box, { target: { value: AT_SIGNS } });
+    fireEvent.click(choice(form, "Rendered"));
+    await act(async () => {
+      fireEvent.click(sendButton(form));
+    });
+    await within(form).findByText("Comment not saved");
+    expect(desk.sent).toEqual([{ text: AT_SIGNS, to: DEFAULT_TO }]);
+    expect(previewOf()).not.toBeNull();
+    expect(box.hidden).toBe(true);
+    expect(choice(form, "Rendered").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(choice(form, "Raw"));
+    expect(box.value).toBe(AT_SIGNS);
+  });
+
+  it("is not on a folded box's line: only the label shows there", () => {
+    const { form } = open();
+    expect(theSwitch(form)).toBeTruthy();
+    const fold = within(form).getByTestId("composer-fold");
+    fireEvent.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      within(form).queryByRole("group", { name: "Show your comment as" }),
+    ).toBeNull();
+    fireEvent.click(fold);
+    expect(theSwitch(form)).toBeTruthy();
+  });
+
+  it("Ctrl+Enter sends with focus kept in the box, never disabled under it", async () => {
+    const { form, box, desk } = open(commentDesk({ hold: true }));
+    const webkit = webkitDisabledFocus(box);
+    try {
+      act(() => box.focus());
+      fireEvent.change(box, { target: { value: "Sent by keys." } });
+      await act(async () => {
+        fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+      });
+      expect(desk.sent).toEqual([{ text: "Sent by keys.", to: DEFAULT_TO }]);
+      // Held while it goes: said, and what is typed meanwhile is not taken.
+      expect(sendButton(form).disabled).toBe(true);
+      expect(box.getAttribute("aria-busy")).toBe("true");
+      expect(box.getAttribute("aria-readonly")).toBe("true");
+      fireEvent.change(box, { target: { value: "Sent by keys. More" } });
+      expect(box.value).toBe("Sent by keys.");
+      await act(async () => desk.land());
+      expect(webkit.lost).toBe(0);
+      expect(document.activeElement).toBe(box);
+      expect(box.value).toBe("");
+      expect(box.hasAttribute("aria-busy")).toBe(false);
+      fireEvent.change(box, { target: { value: "Next." } });
+      expect(box.value).toBe("Next.");
+    } finally {
+      webkit.stop();
+    }
+  });
+
   it("with nobody picked, an email or code holding an at-sign addresses no one, so Send waits, previewed or not", () => {
     const { form, box } = open();
     fireEvent.click(within(form).getByRole("button", { name: "Remove lead" }));
@@ -299,19 +392,49 @@ describe("on the phone", () => {
     expect(desk.sent).toEqual([{ text: AT_SIGNS, to: DEFAULT_TO }]);
   });
 
-  it("the bar comes back once the comment is sent, with focus still in the box, without a second tap", async () => {
-    const { form, box, desk } = open(commentDesk(true), true);
+  // Under WebKit's rule (`webkitDisabledFocus`): a box disabled for the send
+  // gave its focus to the page, so the keyboard and the bar went, and the
+  // person had to tap the box again to write the next one.
+  it("focus and the keyboard stay in the box through a send, and the bar is back with Write on once it lands", async () => {
+    const { form, box, desk } = open(commentDesk({ hold: true }), true);
+    const webkit = webkitDisabledFocus(box);
+    try {
+      act(() => box.focus());
+      fireEvent.change(box, { target: { value: "First." } });
+      expect(bar()).not.toBeNull();
+      await act(async () => {
+        tapNoClick(sendButton(form));
+      });
+      expect(desk.sent).toEqual([{ text: "First.", to: DEFAULT_TO }]);
+      // Held while it is sent, with focus in it, so the keyboard stays up;
+      // the bar, whose keys have nothing to act on, stands aside meanwhile.
+      expect(box.getAttribute("aria-busy")).toBe("true");
+      expect(document.activeElement).toBe(box);
+      expect(bar()).toBeNull();
+      await act(async () => desk.land());
+      expect(webkit.lost).toBe(0);
+      expect(document.activeElement).toBe(box);
+      expect(box.value).toBe("");
+      expect(bar()).not.toBeNull();
+      expect(key("Write").getAttribute("aria-pressed")).toBe("true");
+      expect(key("Bold")).toHaveProperty("disabled", false);
+    } finally {
+      webkit.stop();
+    }
+  });
+
+  it("a send from the preview that lands brings Write back, focus in the box", async () => {
+    const { form, box, desk } = open(commentDesk({ hold: true }), true);
     act(() => box.focus());
-    fireEvent.change(box, { target: { value: "First." } });
-    expect(bar()).not.toBeNull();
+    fireEvent.change(box, { target: { value: "From the preview." } });
+    tapNoClick(key("Preview"));
+    expect(document.activeElement).toBe(previewOf());
     await act(async () => {
       tapNoClick(sendButton(form));
     });
-    // Locked while it is sent: no keyboard is up for it.
-    expect(box.disabled).toBe(true);
-    expect(bar()).toBeNull();
     await act(async () => desk.land());
-    expect(box.disabled).toBe(false);
+    expect(previewOf()).toBeNull();
+    expect(box.hidden).toBe(false);
     expect(document.activeElement).toBe(box);
     expect(bar()).not.toBeNull();
     expect(key("Write").getAttribute("aria-pressed")).toBe("true");

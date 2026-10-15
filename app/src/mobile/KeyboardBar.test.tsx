@@ -297,14 +297,16 @@ describe("the bar above the keyboard", () => {
     expect(bar()).toBeNull();
   });
 
-  it("goes while the box it is for is locked, and comes back when the box unlocks with focus still in it", () => {
+  // Read-only, not disabled: a read-only box keeps focus in every engine,
+  // where WebKit moves it off a disabled one, so focus staying is real here.
+  it("goes while the box it is for is read-only, and comes back when it is writable again with focus still in it", () => {
     function Card({ locked }: { locked: boolean }) {
       const declare = useKeyboardKeys([
         { id: "write", label: "Write", run: () => {} },
       ]);
       return (
         <form ref={declare}>
-          <textarea aria-label="Comment" disabled={locked} />
+          <textarea aria-label="Comment" readOnly={locked} />
         </form>
       );
     }
@@ -331,6 +333,43 @@ describe("the bar above the keyboard", () => {
       </>,
     );
     // No focus event comes: focus never left the box.
+    expect(document.activeElement).toBe(field);
+    expect(bar()).not.toBeNull();
+  });
+
+  it("stands aside while the box's text is sent, and comes back with focus still in it", () => {
+    function Card({ sending }: { sending: boolean }) {
+      const declare = useKeyboardKeys([
+        { id: "write", label: "Write", run: () => {} },
+      ]);
+      return (
+        <form ref={declare}>
+          <textarea aria-label="Comment" aria-busy={sending || undefined} />
+        </form>
+      );
+    }
+    const { rerender } = render(
+      <>
+        <KeyboardBar />
+        <Card sending={false} />
+      </>,
+    );
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    act(() => field.focus());
+    expect(bar()).not.toBeNull();
+    rerender(
+      <>
+        <KeyboardBar />
+        <Card sending />
+      </>,
+    );
+    expect(bar()).toBeNull();
+    rerender(
+      <>
+        <KeyboardBar />
+        <Card sending={false} />
+      </>,
+    );
     expect(document.activeElement).toBe(field);
     expect(bar()).not.toBeNull();
   });

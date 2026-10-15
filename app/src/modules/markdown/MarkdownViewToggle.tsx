@@ -78,6 +78,11 @@ export function MarkdownViewToggle({
         placement === "overlay"
           ? "absolute right-3 top-3 z-10 bg-card/85 text-label shadow-sm backdrop-blur"
           : "shrink-0 text-label",
+        // No frame round the choices, and laid out no taller than the words
+        // beside it, the choices' own size reaching into the room round the
+        // line: taller, the line pushed a new card's box down from the label
+        // naming it. The chosen one's fill still says which it is.
+        compact && "-my-1 border-0 p-0",
       )}
     >
       <legend className="sr-only">{label}</legend>
