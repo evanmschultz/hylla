@@ -168,6 +168,16 @@ def recorded_slot(job, root=None):
     return _read_slot(path)
 
 
+def _no_hook(stage):
+    """What `app_slot` calls at each SLOT_HOOK stage when no test replaced it: nothing."""
+
+
+# Called by `app_slot` with "locking" just before it takes SLOTS_LOCK, and "chosen" once it has read
+# the held slots and picked one, before writing it. Only a test replaces it, to force the interleaving
+# of lanes started together that the lock exists to serialize.
+SLOT_HOOK = _no_hook
+
+
 def app_slot(job, root=None):
     """`job`'s slot: the one its test dir holds, else the lowest no minted test dir holds."""
     import fcntl
@@ -176,6 +186,7 @@ def app_slot(job, root=None):
     lock = os.path.join(root, SLOTS_LOCK)
     reap._confine(lock)
     with open(lock, "a", encoding="utf-8") as fh:
+        SLOT_HOOK("locking")
         fcntl.flock(fh, fcntl.LOCK_EX)
         mine = _read_slot(path)
         if mine is not None:
@@ -184,6 +195,7 @@ def app_slot(job, root=None):
         slot = 1
         while slot in held:
             slot += 1
+        SLOT_HOOK("chosen")
         tmp = os.path.join(path, SLOT + ".tmp")
         with open(tmp, "w", encoding="utf-8") as out:
             out.write(f"{slot}\n")

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +18,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const harness = join(here, "self-pair.sh");
 const declareSuite = join(here, "../../../.claude/tools/lanes_declare_test.py");
 const pairSuite = join(here, "../../../.claude/tools/lanes_pair_test.py");
+const reapTool = join(here, "../../../.claude/tools/reap.py");
 
 const roots: string[] = [];
 afterEach(() => {
@@ -40,6 +42,15 @@ function scratchEnv(root: string): NodeJS.ProcessEnv {
 function stubbedRoot(): { root: string; bin: string } {
   const root = mkdtempSync(join(tmpdir(), "self-pair-"));
   roots.push(root);
+  // The desktop's slot is taken in a test dir under the declared scratch root,
+  // which must be one deliberately initialised: an empty dir, made so first.
+  const init = spawnSync("python3", ["-B", reapTool, "init-root", root], {
+    encoding: "utf8",
+  });
+  expect({ status: init.status, stderr: init.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
   const stub = (name: string, body: string) => {
@@ -95,11 +106,18 @@ describe("self-pair.sh", () => {
 
   // Built as `app.hylla`, the desktop would read and write the installed
   // app's own state outside HYLLA_DATA_DIR, which macOS keys by identifier.
-  it("builds the desktop as a lane test app named after the tag, never app.hylla", () => {
+  // `lanes.py pair` accepts only the slot the tag's test dir holds, so the
+  // desktop is built as that slot, and the slot is recorded before the build.
+  it("builds the desktop as the tag's lane slot, never app.hylla", () => {
     const { run, root } = runHarness(["stub"]);
     expect(run.stderr).toContain("the signed phone build failed or refused");
     const config = JSON.parse(readFileSync(join(root, "tauri-config"), "utf8"));
-    expect(config.identifier).toBe("app.hylla.test.stub");
+    expect(config).toEqual({
+      identifier: "app.hylla.test.slot1",
+      productName: "Hylla Test slot1",
+    });
+    const testDir = join(realpathSync(root), "hylla-lanetest-stub");
+    expect(readFileSync(join(testDir, "slot"), "utf8").trim()).toBe("1");
   }, 30_000);
 
   it("refuses a tag a test identifier cannot carry, before building anything", () => {
@@ -125,16 +143,41 @@ describe("self-pair.sh", () => {
   }, 30_000);
 });
 
+/**
+ * Every SKIP line but the real-desktop tier's. That tier needs a wdio lane
+ * build and the machine's scratch root, which this run withholds so the suite
+ * never reaches the developer's real one; the tool-suites gate runs it.
+ */
+function skipsBesidesTheRealDesktop(stdout: string): string[] {
+  return stdout
+    .split("\n")
+    .filter(
+      (line) =>
+        line.includes("SKIP") &&
+        !line.startsWith("SKIP the real-desktop tier ("),
+    );
+}
+
+/** The suites' environment, without what would lead them to a real root or build. */
+function suiteEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of [
+    "CASCADE_SCRATCH_ROOT",
+    "CARGO_TARGET_DIR",
+    "LANES_REAL_DESKTOP",
+  ])
+    delete env[key];
+  return env;
+}
+
 // `lanes.py declare` is the one implementation self-pair.sh calls. Its cases
 // live in a Python suite beside it; this runs that suite, so the gate that ran
-// the old declare.sh cases keeps running every refusal and the one declaration.
+// the old declare.sh cases keeps running every refusal.
 describe("lanes.py declare", () => {
-  it("passes its suite against a fake desktop and the real lsof", () => {
-    const env = { ...process.env };
-    delete env.CASCADE_SCRATCH_ROOT;
+  it("passes its suite against the real lsof", () => {
     const run = spawnSync("python3", ["-B", declareSuite], {
       encoding: "utf8",
-      env,
+      env: suiteEnv(),
     });
     expect({ status: run.status, out: run.stdout + run.stderr }).toEqual({
       status: 0,
@@ -142,24 +185,22 @@ describe("lanes.py declare", () => {
         /lanes_declare: \d+ case\(s\), 0 failure\(s\)/,
       ),
     });
-    expect(run.stdout).not.toContain("SKIP");
+    expect(skipsBesidesTheRealDesktop(run.stdout)).toEqual([]);
   }, 300_000);
 });
 
 // `lanes.py pair` is the pairing self-pair.sh calls; its suite drives it
-// against a fake desktop, the real lsof, and stand-in idb and xcrun.
+// against the real lsof and stand-in idb and xcrun.
 describe("lanes.py pair", () => {
-  it("passes its suite against a fake desktop and stand-in device tools", () => {
-    const env = { ...process.env };
-    delete env.CASCADE_SCRATCH_ROOT;
+  it("passes its suite against stand-in device tools", () => {
     const run = spawnSync("python3", ["-B", pairSuite], {
       encoding: "utf8",
-      env,
+      env: suiteEnv(),
     });
     expect({ status: run.status, out: run.stdout + run.stderr }).toEqual({
       status: 0,
       out: expect.stringMatching(/lanes_pair: \d+ case\(s\), 0 failure\(s\)/),
     });
-    expect(run.stdout).not.toContain("SKIP");
+    expect(skipsBesidesTheRealDesktop(run.stdout)).toEqual([]);
   }, 300_000);
 });

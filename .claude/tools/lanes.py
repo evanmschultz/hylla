@@ -1500,6 +1500,18 @@ def app_identity(job, root=None):
     return ident, product
 
 
+def desktop_identity(job, root=None):
+    """(identifier, product name, data dir) of `job`'s lane desktop, its slot taken and the
+    identifier recorded so `release` clears what macOS keeps under it. Every desktop `declare` and
+    `pair` must accept, `app`'s and self-pair.sh's alike, is named through here: a desktop named any
+    other way answers an identity those verbs refuse."""
+    root = reap._root(root)
+    _, data = lanetest.ensure(job, root)
+    ident, product = app_identity(job, root)
+    lanetest.record_identifier(job, ident, root)
+    return ident, product, data
+
+
 def lane_identity(job, root):
     """`job`'s lane app identifier, read only: None when its test dir holds no slot."""
     slot = lanetest.recorded_slot(job, root)
@@ -1516,10 +1528,12 @@ def write_override(job, root=None, platform="desktop"):
     """The Tauri `--config` file for this lane, in its test dir: identity, name, and a free port."""
     root = reap._root(root)
     path, data = lanetest.ensure(job, root)
-    ident, product = app_identity(job, root)
     if platform == "mobile":
+        ident, product = app_identity(job, root)
         ident = ident.replace("app.hylla.test.", "io.hylla.mobile.test.")
-    lanetest.record_identifier(job, ident, root)
+        lanetest.record_identifier(job, ident, root)
+    else:
+        ident, product, data = desktop_identity(job, root)
     port = _free_port()
     conf = {"identifier": ident, "productName": product, "mainBinaryName": product,
             "build": {"devUrl": f"http://localhost:{port}" + ("/mobile.html" if platform == "mobile"

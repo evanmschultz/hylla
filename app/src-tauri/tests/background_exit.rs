@@ -145,6 +145,98 @@ fn the_same_test_from_two_build_dirs_takes_turns() {
     );
 }
 
+/// The app binary [`launch_probe`] launches; set only by the test that runs it.
+const PROBE_BIN: &str = "HYLLA_TEST_LAUNCH_PROBE_BIN";
+/// The line [`launch_probe`] reports what `launch` minted on.
+const PROBE_LINE: &str = "LAUNCH-PROBE";
+
+/// What `launch` itself gives one test in one build dir, printed for
+/// [`one_test_launches_as_one_app_from_any_build_dir`], which runs this in a
+/// copy of this suite's binary per build dir.
+#[test]
+#[ignore = "a child of one_test_launches_as_one_app_from_any_build_dir, run only by it"]
+fn launch_probe() {
+    let bin = std::env::var_os(PROBE_BIN).expect("run only by its parent, which names the app");
+    let data = tempfile::tempdir().expect("a temp data root");
+    let path = data.path().to_str().expect("a utf-8 temp dir").to_owned();
+    let app = background::launch(Path::new(&bin), &[("HYLLA_DATA_DIR", path)], None);
+    let id = app.bundle_id().expect("a background launch has an id");
+    let wrapper = app
+        .wrapper_path()
+        .expect("a background launch has a wrapper");
+    println!("{PROBE_LINE}\t{id}\t{}", wrapper.display());
+}
+
+/// One test is one app whichever build dir runs it: the Dock keeps a tile per
+/// bundle id, so an id or a wrapper folder taken from the build dir gives every
+/// lane a tile set of its own. Asked of `launch` itself, run from this suite's
+/// binary in two build dirs, each launching its own copy of the app.
+#[test]
+fn one_test_launches_as_one_app_from_any_build_dir() {
+    let bin = Path::new(env!("CARGO_BIN_EXE_hylla-app"));
+    let suite = std::env::current_exe().expect("this suite's binary");
+    let deps = suite.parent().expect("a suite sits in <profile>/deps");
+    let profile = deps.parent().expect("deps sits in a profile dir");
+    // A second build dir laid out as cargo lays one out, on the same volume.
+    let other = tempfile::Builder::new()
+        .prefix("other-build-dir")
+        .tempdir_in(profile)
+        .expect("a second build dir");
+    let other_profile = other.path().join("debug");
+    std::fs::create_dir_all(other_profile.join("deps")).expect("the second deps dir");
+    let other_bin = other_profile.join("hylla-app");
+    std::fs::copy(bin, &other_bin).expect("the app in the second build dir");
+    let other_suite = other_profile
+        .join("deps")
+        .join(suite.file_name().expect("a suite file name"));
+    std::fs::copy(&suite, &other_suite).expect("this suite in the second build dir");
+
+    let probe = |suite: &Path, app: &Path| -> (String, std::path::PathBuf) {
+        let out = background::run_ignored_test(suite, "launch_probe", &[(PROBE_BIN, app)]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "the probe in {} failed: {}\n{text}\n{}",
+            suite.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let line = text
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix(PROBE_LINE)
+                    .and_then(|l| l.strip_prefix('\t'))
+            })
+            .unwrap_or_else(|| panic!("the probe in {} said nothing:\n{text}", suite.display()));
+        let (id, wrapper) = line.split_once('\t').expect("an id and a wrapper");
+        (id.to_owned(), std::path::PathBuf::from(wrapper))
+    };
+    let here = probe(&suite, bin);
+    let there = probe(&other_suite, &other_bin);
+    assert_eq!(
+        here, there,
+        "one test launched as two apps, one per build dir"
+    );
+    let (id, wrapper) = here;
+    assert!(background::is_launch_id(&id), "{id}");
+    assert_eq!(
+        wrapper.parent(),
+        Some(background::shared_dir()),
+        "the wrapper is not in the folder every build dir shares"
+    );
+    let target = profile
+        .parent()
+        .expect("a profile dir sits in a target dir");
+    for build in [target, other.path()] {
+        assert!(
+            !wrapper.starts_with(build),
+            "the wrapper {} is inside the build dir {}",
+            wrapper.display(),
+            build.display()
+        );
+    }
+}
+
 fn alive(pid: u32) -> bool {
     let pid = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
     // SAFETY: kill(2) with signal 0 only checks the pid; it touches no memory.

@@ -1,15 +1,22 @@
-"""`lanes.py pair` against a fake desktop in THIS process and stand-in `idb` and `xcrun`.
+"""`lanes.py pair` against the REAL desktop up to the phone, and stand-in `idb` and `xcrun`.
 
-The desktop is `lanes_declare_test.FakeDesktop`, taught the pairing commands: this process listens
-on its port and holds the lane's settings.db open, so the real `lsof` the verb runs sees it. The
-stand-ins sit first on the child's PATH, answer from a device list and a label map this suite
-writes, and append every call they get to one event log the fake desktop appends to as well, so
-the ORDER of steps across desktop and phone is read from what each side received. The keeper that
-owns the simulator is a real `sleep` lanetest spawns and records, as `lanes.py sim` does.
+The real-desktop case runs the wdio lane build the declare suite finds (`real_desktop`), named and
+launched as self-pair.sh does, and shows `pair` accepts it and refuses its pre-slot name. It stops
+at the acceptance: past it, pairing opens the link on this machine's networks and needs the signed
+phone app answering on a simulator, which no stand-in may play.
 
-Every case runs the real CLI in a child process, so exit codes are the ones an agent sees. Every
-scratch root is under the declare suite's BOX, and CASCADE_REAP_CONFINE_ROOT makes any path
-outside it raise. No cargo, no app, no simulator.
+Every other case needs a desktop that answers as a phone pairs with it, which the real app does
+only when a real phone pairs: `PairDesktop` (the declare suite's stand-in, taught the pairing
+commands). This process listens on its port and holds the lane's settings.db open, so the real
+`lsof` the verb runs sees it. The phone stand-ins sit first on the child's PATH, answer from a
+device list and a label map this suite writes, and append every call they get to one event log the
+stand-in desktop appends to as well, so the ORDER of steps across desktop and phone is read from
+what each side received. The keeper that owns the simulator is a real `sleep` lanetest spawns and
+records, as `lanes.py sim` does.
+
+Every case but the real one's acceptance runs the real CLI in a child process, so exit codes are
+the ones an agent sees. Every scratch root is under the declare suite's BOX, and
+CASCADE_REAP_CONFINE_ROOT makes any path outside it raise. No simulator.
 
     python3 -B .claude/tools/lanes_pair_test.py
 """
@@ -161,59 +168,128 @@ class PairDesktop(dt.FakeDesktop):
 
 
 @contextlib.contextmanager
+def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None):
+    """The stand-in `idb` and `xcrun` and a recorded keeper for `job` in `root`. Yields a dict
+    with the keeper, env, the event log's path and reader, and a work dir."""
+    work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
+    log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
+    open(log, "w").close()
+    bindir = os.path.join(work, "bin")
+    os.makedirs(bindir)
+    for who in ("idb", "xcrun"):
+        exe = os.path.join(bindir, who)
+        with open(exe, "w", encoding="utf-8") as fh:
+            fh.write(STUB.format(python=sys.executable, conf=CONF_VAR, log=LOG_VAR))
+        os.chmod(exe, 0o755)
+    kpid = lanetest.spawn_keeper(job, 300, root) if keeper else None
+    if devices is None:
+        devices = [("cas-sim-%s-{keeper}" % job, LANE_UDID, "Booted")]
+    entries = [{"name": n.replace("{keeper}", str(kpid)), "udid": u, "state": s,
+                "isAvailable": True} for n, u, s in devices]
+    with open(conf, "w", encoding="utf-8") as fh:
+        json.dump({"devices": {RUNTIME: entries},
+                   "labels": LABELS if labels is None else labels, "screen": SCREEN,
+                   "text_fails": text_fails}, fh)
+    env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
+           CONF_VAR: conf}
+
+    def events():
+        with open(log, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+    try:
+        yield {"keeper": kpid, "env": env, "events": events, "log": log, "work": work}
+    finally:
+        if kpid:
+            with contextlib.suppress(ProcessLookupError, ChildProcessError):
+                os.kill(kpid, signal.SIGTERM)
+                os.waitpid(kpid, 0)
+
+
+@contextlib.contextmanager
 def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, labels=None,
         connected=False, **lane_kw):
-    """A lane test dir, a fake desktop holding its settings.db, a recorded keeper, the stand-ins.
+    """A lane test dir, a stand-in desktop holding its settings.db, a recorded keeper, the
+    stand-in phone tools.
 
     `devices` is the simulator list: a list of (name, udid, state), where "{keeper}" in a name is
     the keeper's pid. `labels` replaces the phone's label map; `connected` puts the phone on the
     link once enrolled. Yields a dict with the desktop, root, keeper, env and a reader of the
     log."""
-    with dt.lane(job, **lane_kw) as root:
-        work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
-        log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
-        open(log, "w").close()
-        bindir = os.path.join(work, "bin")
-        os.makedirs(bindir)
-        for who in ("idb", "xcrun"):
-            exe = os.path.join(bindir, who)
-            with open(exe, "w", encoding="utf-8") as fh:
-                fh.write(STUB.format(python=sys.executable, conf=CONF_VAR, log=LOG_VAR))
-            os.chmod(exe, 0o755)
-        kpid = lanetest.spawn_keeper(job, 300, root) if keeper else None
-        if devices is None:
-            devices = [("cas-sim-%s-{keeper}" % job, LANE_UDID, "Booted")]
-        entries = [{"name": n.replace("{keeper}", str(kpid)), "udid": u, "state": s,
-                    "isAvailable": True} for n, u, s in devices]
-        with open(conf, "w", encoding="utf-8") as fh:
-            json.dump({"devices": {RUNTIME: entries},
-                       "labels": LABELS if labels is None else labels, "screen": SCREEN,
-                       "text_fails": text_fails}, fh)
-        env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
-               CONF_VAR: conf}
+    with dt.lane(job, **lane_kw) as root, \
+            phone(job, root, devices, keeper, text_fails, labels) as p:
         # The fresh root's first lane holds slot 1 (`dt.lane`).
-        d = PairDesktop("app.hylla.test.slot1" if identifier is None else identifier, log,
+        d = PairDesktop("app.hylla.test.slot1" if identifier is None else identifier, p["log"],
                         connected=connected)
-
-        def events():
-            with open(log, encoding="utf-8") as fh:
-                return [json.loads(line) for line in fh if line.strip()]
         try:
-            yield {"desktop": d, "root": root, "keeper": kpid, "env": env, "events": events,
-                   "work": work}
+            yield {"desktop": d, "root": root, **p}
         finally:
             d.close()
-            if kpid:
-                with contextlib.suppress(ProcessLookupError, ChildProcessError):
-                    os.kill(kpid, signal.SIGTERM)
-                    os.waitpid(kpid, 0)
 
 
-def pair(r, *argv):
-    p = subprocess.run([sys.executable, "-B", LANES, "pair", "x", "--port",
-                        str(r["desktop"].port), *argv], capture_output=True, text=True,
-                       timeout=300, env=r["env"])
+def pair(r, *argv, port=None):
+    port = r["desktop"].port if port is None else port
+    p = subprocess.run([sys.executable, "-B", LANES, "pair", "x", "--port", str(port), *argv],
+                       capture_output=True, text=True, timeout=300, env=r["env"])
     return p.returncode, p.stdout, p.stderr
+
+
+class AcceptedDesktop(Exception):
+    """Raised from `pair`'s first report, which it makes only once the desktop is accepted."""
+
+
+@case
+def pair_accepts_the_real_desktop_self_pair_names_and_refuses_its_old_name():
+    """self-pair.sh names its desktop through `lanes.desktop_identity` and launches it by `focus`
+    alone, on that job's data; `pair` must accept that real desktop. The first thing `pair` says,
+    and only once the desktop passed every check, is which desktop it took; the run is stopped
+    there, before the link is turned on, since the pairing that follows opens the link on this
+    machine's networks and needs the signed phone app on a simulator. The name self-pair.sh gave
+    before slots (an identifier recorded, no slot taken) is refused by the CLI before anything."""
+    real = dt.real_desktop()
+    if real is None:
+        return dt.skip_real("pair")
+    bundle, ident, slot = real
+    print(f"real-desktop tier: {bundle} ({ident})")
+    with dt.real_lane("x", bundle, ident, slot, recorded=False) as r, \
+            phone("x", r["root"]) as p:
+        port, root = r["port"], r["root"]
+        before = dt.ask(port, "remote_link_settings_show").get("settings")
+        slot_file = os.path.join(lanetest.testdir("x", root), lanetest.SLOT)
+        os.rename(slot_file, slot_file + ".away")
+        lanetest.record_identifier("x", "app.hylla.test.x", root)
+        got = pair(p, port=port)
+        expect("real desktop, named as self-pair.sh named it before slots", got, 3,
+               "no lane test app was built for x")
+        if phone_calls(p):
+            fail(f"real desktop, old name: acted on a device: {phone_calls(p)}")
+        os.rename(slot_file + ".away", slot_file)
+
+        import lanes
+        said = []
+
+        def first_report(msg):
+            said.append(msg)
+            raise AcceptedDesktop(msg)
+        saved_env = dict(os.environ)
+        os.environ.update({k: p["env"][k] for k in ("PATH", LOG_VAR, CONF_VAR)})
+        try:
+            lanes.pair(reap.REPO, "x", port, root=root, out=first_report)
+            fail("pair on the real desktop said nothing")
+        except AcceptedDesktop:
+            pass
+        except lanes.LaneError as e:
+            fail(f"pair refused the real desktop self-pair.sh names: {e}")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved_env)
+        want = f"ok desktop {ident} (pid {r['pid']}, {os.path.realpath(r['data'])})"
+        if not said or not said[0].startswith(want):
+            fail(f"pair took {said}, not the real desktop {want}")
+        if phone_calls(p):
+            fail(f"pair acted on a device before the desktop was taken: {phone_calls(p)}")
+        after = dt.ask(port, "remote_link_settings_show").get("settings")
+        if after != before:
+            fail(f"pair changed the real desktop's link before it was stopped: {before} -> {after}")
 
 
 def expect(label, got, want_code, *needles):

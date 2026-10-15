@@ -84,6 +84,11 @@ impl Reaped {
         self.wrapper.as_ref().map(|(_, id)| id.as_str())
     }
 
+    /// The `.app` this launch ran, when it ran one.
+    pub fn wrapper_path(&self) -> Option<&Path> {
+        self.wrapper.as_ref().map(|(path, _)| path.as_path())
+    }
+
     /// Ends the app and waits for it, leaving what it wrote in place until
     /// the drop.
     pub fn stop(&mut self) {
@@ -427,6 +432,21 @@ pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
         .set_len(0)
         .and_then(|()| write!(file, "pid {} from {}", std::process::id(), exe.display()));
     Ok(Claim { file })
+}
+
+/// The output of the ignored test `test` of the suite binary `suite`, run
+/// alone with `env` on top of this process's: how a test asks a copy of its
+/// own suite, placed in another build dir, what [`launch`] mints there. It
+/// runs a test binary, never the app.
+pub fn run_ignored_test(suite: &Path, test: &str, env: &[(&str, &Path)]) -> std::process::Output {
+    let mut command = Command::new(suite);
+    command.args([test, "--exact", "--ignored", "--nocapture"]);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command
+        .output()
+        .unwrap_or_else(|e| panic!("run {}: {e}", suite.display()))
 }
 
 /// The [`Site`] of the launch this call makes.

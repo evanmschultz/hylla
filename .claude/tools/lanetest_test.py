@@ -834,20 +834,60 @@ def app_slots_are_reused_never_shared():
     for job in ("slot1", "slot12"):
         if lt.valid_job(job):
             fail(f"valid_job accepted {job!r}, which reads as a slot's identifier tail")
-    # Lanes started together take slots under one lock: never the same one.
-    jobs = [f"race-{i}" for i in range(6)]
-    code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import lanetest; "
-            "print(lanetest.app_slot(sys.argv[2], sys.argv[3]))")
+    slots_race(new_root("slots-race"))
+
+
+# How long a lane that has picked its slot waits for the others to pick theirs. Without the lock
+# they all pick within moments of passing the start line together; with it, the others are blocked
+# on the lock, so each lane waits this long once.
+RACE_GRACE_S = 4
+RACE_LANES = 3
+# Each racer replaces lanetest's SLOT_HOOK with a barrier in a shared folder: every lane reaches the
+# lock together ("locking"), then a lane that has picked a slot waits for every other lane to have
+# picked one ("chosen") before writing its own. With the lock, at most one lane is past it, so the
+# barrier times out and each writes in turn; without it, every lane picks before any writes, so they
+# all pick the same slot, every time.
+RACER = r"""
+import os, sys, time
+tools, gate, n, grace, job, root = sys.argv[1:7]
+sys.path.insert(0, tools)
+import lanetest
+
+
+def barrier(stage):
+    open(os.path.join(gate, f"{stage}-{job}"), "w").close()
+    deadline = time.monotonic() + (60 if stage == "locking" else float(grace))
+    while time.monotonic() < deadline:
+        if sum(name.startswith(stage + "-") for name in os.listdir(gate)) >= int(n):
+            return
+        time.sleep(0.02)
+    if stage == "locking":
+        sys.exit(f"{job}: the other racers never reached the lock")
+
+
+lanetest.SLOT_HOOK = barrier
+print(lanetest.app_slot(job, root))
+"""
+
+
+def slots_race(root):
+    """Lanes started together take slots under one lock: never the same one."""
+    gate = tempfile.mkdtemp(dir=BOX, prefix="slots-gate-")
     tools = os.path.dirname(os.path.abspath(__file__))
-    procs = [subprocess.Popen([sys.executable, "-B", "-c", code, tools, job, root],
+    procs = [subprocess.Popen([sys.executable, "-B", "-c", RACER, tools, gate, str(RACE_LANES),
+                               str(RACE_GRACE_S), f"race-{i}", root],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-             for job in jobs]
+             for i in range(RACE_LANES)]
     got = []
     for p in procs:
-        out, err = p.communicate(timeout=60)
+        out, err = p.communicate(timeout=120)
         if p.returncode:
             fail(f"a concurrent app_slot failed: {err.strip()}")
         got.append(out.strip())
+    chosen = sorted(n for n in os.listdir(gate) if n.startswith("chosen-"))
+    if len(chosen) != RACE_LANES:
+        fail(f"control: not every racer reached the chosen stage, so the race was never run: "
+             f"{chosen}")
     if len(set(got)) != len(got):
         fail(f"lanes started together share slots: {got}")
 

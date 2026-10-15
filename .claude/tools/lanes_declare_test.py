@@ -1,32 +1,48 @@
-"""`lanes.py declare` against a fake desktop that runs in THIS process.
+"""`lanes.py declare` against the REAL desktop, and against the real `lsof` for every refusal.
 
-The fake answers WebDriver the way the wdio build does, from a thread here, and this process holds
-the settings.db each case names open. So the real `lsof` the verb runs finds this process listening
-on the port and sees what it holds: only the app's answers are stood in for, never the checks that
-read the process. Every case runs the real CLI in a child process, so exit codes are the ones an
-agent sees.
+Three kinds of case, each the narrowest that can see what it checks:
 
-No cargo, no app, no simulator: it runs anywhere `lsof` does. Every scratch root is under BOX, and
-CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
+- The real-desktop tier runs a wdio build of the desktop as `lanes.py app <job> --wdio` builds it
+  (`real_desktop`), launched as `lanes.py app` launches it, on a lane test dir holding the build's
+  slot. Every declaration, the refusals that need the app's own answers (its identity, its whole-app
+  list) and what the app saved are read from that app. SKIP, loudly, where no such build exists.
+- A refusal that must come before the app is asked anything needs only a port something listens on
+  (`Listener`): any connection to it is the failure.
+- `FakeDesktop` stays only for answers the real app cannot give, or must never be built to give:
+  the installed (`app.hylla`) or dev (`app.hylla.dev`) identity, which would share the developer's
+  own app state macOS keys by identifier; a phone, lookalike, empty or error answer; and a save
+  that does not hold.
+
+Every case runs the real CLI in a child process, so exit codes are the ones an agent sees. Every
+scratch root is under BOX, and CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 
     python3 -B .claude/tools/lanes_declare_test.py
 """
 
 import atexit
 import contextlib
+import glob
 import json
+import mmap
 import os
+import plistlib
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
+import focus  # noqa: E402
+import lanes  # noqa: E402
 import lanetest  # noqa: E402
 import reap  # noqa: E402
 
@@ -38,11 +54,20 @@ SEED = os.path.join(reap.REPO, SEED_REL)
 with open(SEED, encoding="utf-8") as _fh:
     SHIPPED = json.load(_fh)
 
+# The real scratch root, read before any case points the variable at its own: where this
+# checkout's lane builds its desktop. None where none is declared.
+try:
+    REAL_ROOT = reap.scratch_root()
+except reap.ReapError:
+    REAL_ROOT = None
+
 BOX = os.path.realpath(tempfile.mkdtemp(prefix="lanes-declare-test-box-"))
 atexit.register(shutil.rmtree, BOX, True)
 os.environ[reap.CONFINE_VAR] = BOX
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
+# A release here deletes app state under this Library, never the developer's.
+lanetest.LIBRARY = os.path.join(BOX, "Library")
 
 failures = []
 ran = []
@@ -69,12 +94,56 @@ def fail(msg):
     failures.append(msg)
 
 
-class FakeDesktop:
-    """A desktop answering on a WebDriver port. `identifier` is what `plugin:app|identifier`
-    answers: a string, or a dict such as {"error": ...}. `save` is how a save behaves: "holds",
-    "drops" (the list never reaches the row) or "stops" (the link stops listening)."""
+class Listener:
+    """Something listening on a port and answering nothing. A case that must refuse before the
+    app is asked anything holds the port with this; any connection to it is that case failing."""
 
-    def __init__(self, identifier, full_app=None, save="holds", reuse_port=False):
+    def __init__(self, reuse_port=False):
+        self.sock = socket.socket()
+        if reuse_port:
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen()
+        self.sock.settimeout(0.1)
+        self.port = self.sock.getsockname()[1]
+        self.contacted = []
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._accept, daemon=True)
+        self.thread.start()
+
+    def _accept(self):
+        while not self.done.is_set():
+            try:
+                conn, addr = self.sock.accept()
+            except (TimeoutError, socket.timeout):
+                continue
+            except OSError:
+                return
+            self.contacted.append(addr)
+            conn.close()
+
+    def close(self):
+        self.done.set()
+        self.thread.join(5)
+        self.sock.close()
+
+
+@contextlib.contextmanager
+def listener(**kw):
+    held = Listener(**kw)
+    try:
+        yield held
+    finally:
+        held.close()
+
+
+class FakeDesktop:
+    """A desktop answering on a WebDriver port with what the real app never answers (module
+    docstring). `identifier` is what `plugin:app|identifier` answers: a string, or a dict such as
+    {"error": ...}. `save` is how a save behaves: "holds", "drops" (the list never reaches the
+    row) or "stops" (the link stops listening)."""
+
+    def __init__(self, identifier, full_app=None, save="holds"):
         self.identifier, self.save = identifier, save
         self.full_app = SHIPPED if full_app is None else full_app
         self.invoked, self.opened, self.closed = [], [], []
@@ -117,11 +186,6 @@ class FakeDesktop:
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True
-
-            def server_bind(self):
-                if reuse_port:
-                    self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-                super().server_bind()
 
         self.server = Server(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
@@ -167,39 +231,215 @@ def desktop(*a, **kw):
 
 
 @contextlib.contextmanager
+def scratch_root():
+    """A fresh scratch root under BOX, declared for the case and restored after. Yields it."""
+    root = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="root-"))
+    reap.init_root(root, repo=reap.REPO)
+    saved = os.environ.get(reap.SCRATCH_VAR)
+    os.environ[reap.SCRATCH_VAR] = root
+    try:
+        yield root
+    finally:
+        if saved is None:
+            os.environ.pop(reap.SCRATCH_VAR, None)
+        else:
+            os.environ[reap.SCRATCH_VAR] = saved
+
+
+@contextlib.contextmanager
 def lane(job, minted=True, marker=None, held=("data",), slotted=True):
     """A scratch root holding `hylla-lanetest-<job>` as lanetest mints it (or not), holding the
     root's first slot as `lanes.py app` takes it (or none, `slotted`), and this process holding
     open a settings.db at each place `held` names: "data" (the lane's data dir), "elsewhere" (a
     dir outside it). Yields the root."""
-    root = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="root-"))
-    reap.init_root(root, repo=reap.REPO)
-    saved = os.environ.get(reap.SCRATCH_VAR)
-    os.environ[reap.SCRATCH_VAR] = root
-    data = os.path.join(root, lanetest.TESTDIR_PREFIX + job, lanetest.DATA)
-    if minted:
-        _, data = lanetest.ensure(job, root)
-        if slotted and lanetest.app_slot(job, root) != 1:
-            raise AssertionError("a fresh root's first lane did not take slot 1")
-        if marker is not None:
-            with open(os.path.join(os.path.dirname(data), lanetest.MARKER), "w") as fh:
-                fh.write(marker + "\n")
-    fds = []
+    with scratch_root() as root:
+        data = os.path.join(root, lanetest.TESTDIR_PREFIX + job, lanetest.DATA)
+        if minted:
+            _, data = lanetest.ensure(job, root)
+            if slotted and lanetest.app_slot(job, root) != 1:
+                raise AssertionError("a fresh root's first lane did not take slot 1")
+            if marker is not None:
+                with open(os.path.join(os.path.dirname(data), lanetest.MARKER), "w") as fh:
+                    fh.write(marker + "\n")
+        fds = []
+        try:
+            for where in held:
+                d = data if where == "data" else os.path.join(root, "elsewhere")
+                os.makedirs(d, exist_ok=True)
+                db = os.path.join(d, "settings.db")
+                open(db, "a").close()
+                fds.append(os.open(db, os.O_RDONLY))
+            yield root
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+
+# ------------------------------------------------------------------ the real desktop
+
+REAL_VAR = "LANES_REAL_DESKTOP"
+# What only a build with the in-app WebDriver server carries: the variable naming its port.
+WDIO_MARK = b"TAURI_WEBDRIVER_PORT"
+REAL_WAIT_S = 90
+
+
+def _is_wdio(bundle):
+    """True when `bundle`'s executable carries the in-app WebDriver server."""
+    exe = os.path.join(bundle, "Contents", "MacOS", os.path.basename(bundle)[:-len(".app")])
     try:
-        for where in held:
-            d = data if where == "data" else os.path.join(root, "elsewhere")
-            os.makedirs(d, exist_ok=True)
-            db = os.path.join(d, "settings.db")
-            open(db, "a").close()
-            fds.append(os.open(db, os.O_RDONLY))
-        yield root
+        with open(exe, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            return m.find(WDIO_MARK) != -1
+    except (OSError, ValueError):
+        return False
+
+
+def _bundle_identity(bundle):
+    """(identifier, slot) the build was compiled as, or None when it is no lane slot's."""
+    try:
+        with open(os.path.join(bundle, "Contents", "Info.plist"), "rb") as fh:
+            ident = plistlib.load(fh).get("CFBundleIdentifier")
+    except (OSError, plistlib.InvalidFileException):
+        return None
+    tail = ident.rsplit(".", 1)[-1] if isinstance(ident, str) else ""
+    m = lanetest.SLOT_TAIL.fullmatch(tail)
+    if not m or ident != lanetest.slot_identity(int(m.group(1)))[0]:
+        return None
+    return ident, int(m.group(1))
+
+
+def real_desktop():
+    """(bundle, identifier, slot) of the real wdio lane desktop this run drives, or None. The one
+    REAL_VAR names, else this checkout's own lane build (`lanes.py app <job> --wdio`, in the
+    tauri dir beside CARGO_TARGET_DIR as the gate passes it, else the lane's own under the
+    declared scratch root). Another lane's build carries that lane's unlanded behaviour, so it is
+    never taken."""
+    named = os.environ.get(REAL_VAR)
+    if named:
+        found = _bundle_identity(named)
+        if found is None or not _is_wdio(named):
+            raise AssertionError(f"{REAL_VAR}={named} is not a wdio lane slot build")
+        return (named, *found)
+    dirs = []
+    target = os.environ.get("CARGO_TARGET_DIR")
+    if target:
+        dirs.append(target.rstrip(os.sep) + reap.TAURI)
+    checkout = os.path.basename(os.path.dirname(os.path.dirname(TOOLS)))
+    if REAL_ROOT and checkout.startswith("wt-"):
+        dirs.append(lanes.lane_target(REAL_ROOT, checkout[len("wt-"):], "tauri"))
+    for d in dirs:
+        for bundle in sorted(glob.glob(os.path.join(d, "debug", "bundle", "macos",
+                                                    "Hylla Test slot*.app"))):
+            found = _bundle_identity(bundle)
+            if found is not None and _is_wdio(bundle):
+                return (bundle, *found)
+    return None
+
+
+def skip_real(case_name):
+    print(f"SKIP the real-desktop tier ({case_name}): no wdio lane build found; build one with "
+          f"`lanes.py app <job> --wdio --no-launch`, or name its .app in {REAL_VAR}")
+
+
+def wd(port, method, path, body=None):
+    """The `value` of one W3C WebDriver call on the app at 127.0.0.1:`port`."""
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method,
+                                 headers={"content-type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=60) as r:
+        return json.loads(r.read() or b"{}").get("value")
+
+
+def ask(port, cmd, args=None):
+    """What the app's Tauri command `cmd` answers, on a session of this suite's own."""
+    sid = wd(port, "POST", "/session",
+             {"capabilities": {"alwaysMatch": {}, "firstMatch": [{}]}})["sessionId"]
+    try:
+        got = wd(port, "POST", f"/session/{sid}/execute/async", {
+            "script": "const d=arguments[arguments.length-1];window.__TAURI_INTERNALS__"
+                      ".invoke(arguments[0],arguments[1]).then(v=>d({view:v}))"
+                      ".catch(e=>d({error:e}));",
+            "args": [cmd, args or {}]})
     finally:
-        for fd in fds:
-            os.close(fd)
-        if saved is None:
-            os.environ.pop(reap.SCRATCH_VAR, None)
-        else:
-            os.environ[reap.SCRATCH_VAR] = saved
+        wd(port, "DELETE", f"/session/{sid}")
+    if not isinstance(got, dict) or "view" not in got:
+        raise AssertionError(f"{cmd} on the real desktop answered {got!r}")
+    return got["view"]
+
+
+def _wait_webdriver(port, pid):
+    deadline = time.monotonic() + REAL_WAIT_S
+    while True:
+        try:
+            wd(port, "GET", "/status")
+            return
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        if lanetest.identity(pid) is None:
+            raise AssertionError(f"the real desktop pid {pid} ended before its WebDriver answered")
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"the real desktop's WebDriver on {port} never answered in "
+                                 f"{REAL_WAIT_S}s")
+        time.sleep(0.5)
+
+
+def _end_ours(pid, bundle, path):
+    """TERM `pid`, then whatever the bundle's own executable left holding the test dir `path`
+    (the app's terminal-sessions daemon detaches and outlives it), each only while it is still
+    a process of this bundle."""
+    exe_dir = os.path.realpath(os.path.join(bundle, "Contents", "MacOS")) + os.sep
+
+    def ours(p):
+        now = lanetest.identity(p) if p > 1 and p != os.getpid() else None
+        return now is not None and os.path.realpath(now[1]).startswith(exe_dir)
+    out = subprocess.run(["lsof", "-nP", "-Fpn", "+D", path], capture_output=True, text=True,
+                         timeout=60).stdout
+    mine = [p for p in sorted({pid} | lanetest._holders(out, path)) if ours(p)]
+    for p in mine:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(p, signal.SIGTERM)
+    deadline = time.monotonic() + 30
+    while any(ours(p) for p in mine):
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"the real desktop's processes {mine} outlived TERM")
+        time.sleep(0.25)
+
+
+@contextlib.contextmanager
+def real_lane(job, bundle, ident, slot, recorded=True):
+    """A scratch root where `job` holds the real build's slot, named by `lanes.desktop_identity`
+    (as `lanes.py app` and self-pair.sh name a desktop), with the real desktop running on that
+    job's data and a WebDriver port. `recorded` launches it as `lanes.py app` does
+    (`lanes.launch_app`, which records it as the job's app); otherwise as self-pair.sh does, by
+    `focus` alone. Yields {"root", "port", "pid", "data"}."""
+    with scratch_root() as root:
+        # Lanes holding the slots below: a fresh root's lane takes the lowest free slot.
+        for n in range(1, slot):
+            lanetest.app_slot(f"below-{n}", root)
+        got, _, data = lanes.desktop_identity(job, root)
+        if got != ident:
+            raise AssertionError(f"{job} took {got}, not the build's {ident}")
+        port = lanes._free_port()
+        env = {"TAURI_WEBDRIVER_PORT": str(port)}
+        path = lanetest.testdir(job, root)
+        pid = None
+        try:
+            if recorded:
+                pid, verdict, _ = lanes.launch_app(job, bundle, {"identifier": ident}, data,
+                                                   root, env=env)
+                if focus.failed(verdict):
+                    fail(f"the real desktop took the front: {focus.describe(verdict)}")
+            else:
+                app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **env}, root)
+                pid = focus.launch(bundle, app_env, os.path.join(path, "app.log"), args=args)
+            _wait_webdriver(port, pid)
+            yield {"root": root, "port": port, "pid": pid, "data": data}
+        finally:
+            if pid is not None:
+                _end_ours(pid, bundle, path)
+            report = lanetest.release(job, root, sims=False)
+            if report["failed"] or report["kept"]:
+                fail(f"the real desktop's lane was not released: {report}")
 
 
 def declare(*argv, env=None, lane=LANE):
@@ -226,13 +466,75 @@ def case(fn):
 
 
 @case
+def declares_on_the_real_desktop_and_only_on_its_own_lane():
+    """The real wdio desktop, named and launched as `lanes.py app` does. Each refusal is read off
+    the app's own answers and saves nothing; then the declaration saves the shipped list, keeps
+    the rest of the row, and says what it declared, on which pid and data."""
+    real = real_desktop()
+    if real is None:
+        return skip_real("declare")
+    bundle, ident, slot = real
+    print(f"real-desktop tier: {bundle} ({ident})")
+    with real_lane("x", bundle, ident, slot) as r:
+        port, root = r["port"], r["root"]
+        before = ask(port, "remote_link_settings_show")
+        base = before.get("settings") or before.get("shipped")
+        if before.get("fullAppCommands") != SHIPPED:
+            return fail(f"control: the real desktop does not ship {SEED}: {before}")
+        slot_file = os.path.join(lanetest.testdir("x", root), lanetest.SLOT)
+        # What self-pair.sh recorded before it took a slot: the identifier alone.
+        os.rename(slot_file, slot_file + ".away")
+        lanetest.record_identifier("x", "app.hylla.test.x", root)
+        expect("real app, x holds no slot", declare("x", "full-app", "--port", str(port)), 3,
+               "no lane test app was built for x")
+        os.rename(slot_file + ".away", slot_file)
+        # The app is another slot's build than the one x holds.
+        other = lanetest.slot_identity(slot + 1)[0]
+        with open(slot_file, "w", encoding="utf-8") as fh:
+            fh.write(f"{slot + 1}\n")
+        expect("real app, x holds another slot", declare("x", "full-app", "--port", str(port)),
+               3, f"'{ident}'", f"not the lane test app {other}")
+        with open(slot_file, "w", encoding="utf-8") as fh:
+            fh.write(f"{slot}\n")
+        # Job y's lane, while the app holds x's data.
+        lanetest.app_slot("y", root)
+        expect("real app declared for y", declare("y", "full-app", "--port", str(port)), 3,
+               "outside")
+        # Read from the lane named, never the running checkout, whose list the app ships.
+        longer = lane_checkout(LONGER)
+        expect("real app, a lane shipping one command more",
+               declare("x", "full-app", "--port", str(port), lane=longer), 1,
+               "phone_link_full_app.json")
+        after = ask(port, "remote_link_settings_show")
+        if after.get("settings") != before.get("settings"):
+            fail(f"a refused declaration changed the real row: {before.get('settings')} -> "
+                 f"{after.get('settings')}")
+
+        code, out, err = declare("x", "full-app", "--port", str(port))
+        if (code, err) != (0, ""):
+            return fail(f"declare on the real {ident}: exit {code}\nstdout: {out}\nstderr: {err}")
+        head = f"declared full-app on {ident}: {len(SHIPPED)} commands (pid {r['pid']}"
+        if head not in out or r["data"] not in out:
+            fail(f"declare did not say what it declared, on which pid and data: {out}")
+        printed = [line[2:] for line in out.splitlines() if line.startswith("  ")]
+        if printed != SHIPPED:
+            fail(f"declare printed {printed}, not every command of the seed")
+        row = (ask(port, "remote_link_settings_show").get("settings") or {})
+        if row.get("commands") != SHIPPED:
+            fail(f"the real desktop's row holds {row.get('commands')}, not the seed's")
+        kept = {k: v for k, v in base.items() if k != "commands"}
+        if {k: row.get(k) for k in kept} != kept:
+            fail(f"declare did not keep the rest of the real row: {base} -> {row}")
+
+
+@case
 def refuses_every_app_but_the_jobs_lane_test_app():
-    """The installed app, the dev app, a phone test app, a lookalike, another job's lane app, an
-    empty answer and no answer: refused, nothing saved, and the session it opened is ended."""
+    """Answers the real app never gives: the installed app, the dev app, a phone test app, a
+    lookalike, the per-job name lanes ran as before slots, an empty answer and no answer. Refused,
+    nothing saved, and the session it opened is ended."""
     for ident, shown in (("app.hylla", "'app.hylla'"), ("app.hylla.dev", "'app.hylla.dev'"),
                          ("io.hylla.mobile.test.x", "'io.hylla.mobile.test.x'"),
                          ("app.hylla.test.slot1.extra", "'app.hylla.test.slot1.extra'"),
-                         ("app.hylla.test.slot2", "'app.hylla.test.slot2'"),
                          ("app.hylla.test.x", "'app.hylla.test.x'"), ("", "'unknown'"),
                          ({"error": "denied"}, "'unknown'")):
         with lane("x"), desktop(ident) as d:
@@ -247,79 +549,74 @@ def refuses_every_app_but_the_jobs_lane_test_app():
 @case
 def refuses_a_lane_that_never_built_its_app_and_never_asks_it():
     """A test dir holding no slot never had `lanes.py app` run for it: no identity to accept."""
-    with lane("x", slotted=False), desktop("app.hylla.test.slot1") as d:
-        expect("no slot", declare("x", "full-app", "--port", str(d.port)), 3,
+    with lane("x", slotted=False), listener() as port:
+        expect("no slot", declare("x", "full-app", "--port", str(port.port)), 3,
                "no lane test app was built for x")
-        if d.opened or d.invoked:
-            fail(f"no slot: the app was asked anyway: {d.opened} {d.invoked}")
+        if port.contacted:
+            fail(f"no slot: the app was asked anyway: {port.contacted}")
 
 
 @case
 def refuses_without_a_lane_test_dir_and_never_asks_the_app():
-    with lane("x", minted=False, held=("elsewhere",)), desktop("app.hylla.test.slot1") as d:
-        expect("no lane test dir", declare("x", "full-app", "--port", str(d.port)), 3,
+    with lane("x", minted=False, held=("elsewhere",)), listener() as port:
+        expect("no lane test dir", declare("x", "full-app", "--port", str(port.port)), 3,
                "hylla-lanetest-x", "does not exist")
-        if d.opened or d.invoked:
-            fail(f"no lane test dir: the app was asked anyway: {d.opened} {d.invoked}")
+        if port.contacted:
+            fail(f"no lane test dir: the app was asked anyway: {port.contacted}")
 
 
 @case
 def refuses_a_lane_test_dir_lanetest_did_not_mint_for_the_job():
-    with lane("x", marker="y"), desktop("app.hylla.test.slot1") as d:
-        expect("marker names y", declare("x", "full-app", "--port", str(d.port)), 3, "names 'y'")
-        if d.opened or d.saves():
-            fail(f"marker names y: the app was asked or saved: {d.opened} {d.saves()}")
+    with lane("x", marker="y"), listener() as port:
+        expect("marker names y", declare("x", "full-app", "--port", str(port.port)), 3,
+               "names 'y'")
+        if port.contacted:
+            fail(f"marker names y: the app was asked: {port.contacted}")
 
 
 @case
 def refuses_a_listener_holding_a_settings_db_outside_the_lane():
     for held in (("elsewhere",), ("data", "elsewhere")):
-        with lane("x", held=held), desktop("app.hylla.test.slot1") as d:
-            expect(f"held {held}", declare("x", "full-app", "--port", str(d.port)), 3, "outside")
-            if d.opened or d.saves():
-                fail(f"held {held}: the app was asked or saved: {d.opened} {d.saves()}")
+        with lane("x", held=held), listener() as port:
+            expect(f"held {held}", declare("x", "full-app", "--port", str(port.port)), 3,
+                   "outside")
+            if port.contacted:
+                fail(f"held {held}: the app was asked: {port.contacted}")
 
 
 @case
 def refuses_another_jobs_app_holding_its_own_lane():
     """Job y's lane app, holding y's data, is never declared for x, though x's lane exists."""
-    root = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="root-"))
-    reap.init_root(root, repo=reap.REPO)
-    saved = os.environ.get(reap.SCRATCH_VAR)
-    os.environ[reap.SCRATCH_VAR] = root
-    fd = None
-    try:
+    with scratch_root() as root:
         lanetest.ensure("x", root)
+        lanetest.app_slot("x", root)
         _, ydata = lanetest.ensure("y", root)
         db = os.path.join(ydata, "settings.db")
         open(db, "a").close()
         fd = os.open(db, os.O_RDONLY)
-        with desktop("app.hylla.test.y") as d:
-            expect("y's app for x", declare("x", "full-app", "--port", str(d.port)), 3, "outside")
-            if d.saves():
-                fail(f"y's app for x: saved {d.saves()}")
-    finally:
-        if fd is not None:
+        try:
+            with listener() as port:
+                expect("y's app for x", declare("x", "full-app", "--port", str(port.port)), 3,
+                       "outside")
+                if port.contacted:
+                    fail(f"y's app for x: the app was asked: {port.contacted}")
+        finally:
             os.close(fd)
-        if saved is None:
-            os.environ.pop(reap.SCRATCH_VAR, None)
-        else:
-            os.environ[reap.SCRATCH_VAR] = saved
 
 
 @case
 def refuses_a_listener_holding_no_settings_db():
-    with lane("x", held=()), desktop("app.hylla.test.slot1") as d:
-        expect("holds none", declare("x", "full-app", "--port", str(d.port)), 3,
+    with lane("x", held=()), listener() as port:
+        expect("holds none", declare("x", "full-app", "--port", str(port.port)), 3,
                "holds no settings.db")
 
 
 @case
 def refuses_when_nothing_listens():
     with lane("x"):
-        d = FakeDesktop("app.hylla.test.slot1")
-        d.close()
-        expect("nothing listens", declare("x", "full-app", "--port", str(d.port)), 3,
+        held = Listener()
+        held.close()
+        expect("nothing listens", declare("x", "full-app", "--port", str(held.port)), 3,
                "no process listens")
 
 
@@ -328,21 +625,21 @@ def refuses_two_listeners_on_the_port():
     if not hasattr(socket, "SO_REUSEPORT"):
         print("SKIP refuses_two_listeners_on_the_port: no SO_REUSEPORT here")
         return
-    with lane("x"), desktop("app.hylla.test.slot1", reuse_port=True) as d:
+    with lane("x"), listener(reuse_port=True) as port:
         other = subprocess.Popen(
             [sys.executable, "-c",
              "import socket,sys,time\ns=socket.socket()\n"
              "s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1)\n"
              "s.bind(('127.0.0.1',int(sys.argv[1])))\ns.listen()\nprint('up',flush=True)\n"
-             "time.sleep(120)\n", str(d.port)],
+             "time.sleep(120)\n", str(port.port)],
             stdout=subprocess.PIPE, text=True)
         try:
             if other.stdout.readline().strip() != "up":
                 return fail("control: the second listener never came up")
-            expect("two listeners", declare("x", "full-app", "--port", str(d.port)), 3,
+            expect("two listeners", declare("x", "full-app", "--port", str(port.port)), 3,
                    "more than one process listens")
-            if d.opened or d.saves():
-                fail(f"two listeners: the app was asked or saved: {d.opened} {d.saves()}")
+            if port.contacted:
+                fail(f"two listeners: the app was asked: {port.contacted}")
         finally:
             other.kill()
             other.wait()
@@ -350,14 +647,14 @@ def refuses_two_listeners_on_the_port():
 
 @case
 def refuses_a_list_that_does_not_ship_before_anything_else():
-    with lane("x"), desktop("app.hylla.test.slot1") as d:
+    with lane("x"), listener() as port:
         for name in ("board", "files", ""):
-            expect(f"list {name!r}", declare("x", name, "--port", str(d.port)), 3,
+            expect(f"list {name!r}", declare("x", name, "--port", str(port.port)), 3,
                    "the one that ships is full-app")
             expect(f"--check {name!r}", declare("x", name, "--check"), 3,
                    "the one that ships is full-app")
-        if d.opened or d.invoked:
-            fail(f"a list that does not ship still asked the app: {d.opened} {d.invoked}")
+        if port.contacted:
+            fail(f"a list that does not ship still asked the app: {port.contacted}")
 
 
 @case
@@ -371,88 +668,35 @@ def check_reads_nothing_but_the_job_and_the_list():
     code, _, err = declare("x", "full-app", env=env)
     if code != 2 or "--port" not in err:
         fail(f"a declaration with no --port did not ask for one: exit {code} {err}")
-
-
-@case
-def refuses_a_desktop_whose_whole_app_list_is_not_this_checkouts():
-    with lane("x"), desktop("app.hylla.test.slot1", full_app=SHIPPED[1:]) as d:
-        expect("other list", declare("x", "full-app", "--port", str(d.port)), 1,
-               "phone_link_full_app.json")
-        if d.saves():
-            fail(f"other list: saved {d.saves()}")
-        if d.opened != d.closed:
-            fail(f"other list: sessions opened {d.opened}, ended {d.closed}")
+    longer = lane_checkout(LONGER)
+    code, out, err = declare("x", "full-app", "--check", lane=longer, env=env)
+    if code != 0 or f"full-app ships {len(LONGER)} commands ({longer}" not in out:
+        fail(f"--check on a lane shipping a longer list: exit {code}\n{out}{err}")
 
 
 @case
 def fails_loud_when_the_save_does_not_hold():
+    """A save the real app always holds: only a stand-in can drop the list or stop listening."""
     for mode, needle in (("drops", "did not hold"), ("stops", "stopped listening")):
         with lane("x"), desktop("app.hylla.test.slot1", save=mode) as d:
             expect(f"save {mode}", declare("x", "full-app", "--port", str(d.port)), 1, needle)
 
 
 @case
-def declares_the_shipped_list_on_the_jobs_lane_test_app():
-    with lane("x") as root, desktop("app.hylla.test.slot1") as d:
-        code, out, err = declare("x", "full-app", "--port", str(d.port))
-        if (code, err) != (0, ""):
-            return fail(f"declare on app.hylla.test.slot1: exit {code}\nstdout: {out}\nstderr: {err}")
-        saved = d.saves()
-        if len(saved) != 1:
-            return fail(f"declare saved {len(saved)} times: {saved}")
-        if saved[0]["commands"] != SHIPPED:
-            fail(f"declare saved commands {saved[0]['commands']}, not the seed's")
-        if [saved[0]["enabled"], saved[0]["listen"]] != [True, "127.0.0.1:4973"]:
-            fail(f"declare did not keep enabled/listen: {saved[0]}")
-        if saved[0]["tuning"] != {"settings_recheck_ms": 1000}:
-            fail(f"declare did not keep the rest of the row: {saved[0]}")
-        if d.opened != ["s1"] or d.closed != ["s1"]:
-            fail(f"declare did not open and end one session: {d.opened} {d.closed}")
-        data = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", lanetest.DATA)
-        head = f"declared full-app on app.hylla.test.slot1: {len(SHIPPED)} commands (pid {os.getpid()}"
-        if head not in out or data not in out:
-            fail(f"declare did not say what it declared, on which pid and data: {out}")
-        printed = [line[2:] for line in out.splitlines() if line.startswith("  ")]
-        if printed != SHIPPED:
-            fail(f"declare printed {printed}, not every command of the seed")
-
-
-@case
-def declares_the_list_the_lane_ships_not_the_running_checkouts():
-    """Run from main, a lane that adds a phone command is declared with ITS list: the app was built
-    from the lane, so the lane's list is the one the app's own must equal."""
-    longer = lane_checkout(LONGER)
-    with lane("x"), desktop("app.hylla.test.slot1", full_app=LONGER) as d:
-        code, out, err = declare("x", "full-app", "--port", str(d.port), lane=longer)
-        if (code, err) != (0, ""):
-            return fail(f"a lane shipping a longer list: exit {code}\nstdout: {out}\n"
-                        f"stderr: {err}")
-        saved = d.saves()
-        if len(saved) != 1 or saved[0]["commands"] != LONGER:
-            fail(f"a lane shipping a longer list saved {saved}, not the lane's list")
-        if os.path.join(longer, SEED_REL) not in out:
-            fail(f"declare did not name the lane's list it declared: {out}")
-    code, out, err = declare("x", "full-app", "--check", lane=longer)
-    if code != 0 or f"full-app ships {len(LONGER)} commands ({longer}" not in out:
-        fail(f"--check on a lane shipping a longer list: exit {code}\n{out}{err}")
-
-
-@case
 def with_no_lane_named_reads_the_jobs_own_worktree_and_refuses_when_it_is_absent():
     """No --lane: the list is read from the job's worktree, never from the checkout running the
     tool. Job x has none here, so it is refused before the app is asked."""
-    with lane("x"), desktop("app.hylla.test.slot1") as d:
-        for argv in (("--port", str(d.port)), ("--check",)):
+    with lane("x"), listener() as port:
+        for argv in (("--port", str(port.port)), ("--check",)):
             expect(f"no lane checkout {argv}", declare("x", "full-app", *argv, lane=None), 3,
                    "no lane checkout", f"{os.sep}wt-x")
-        if d.opened or d.invoked:
-            fail(f"no lane checkout: the app was asked anyway: {d.opened} {d.invoked}")
+        if port.contacted:
+            fail(f"no lane checkout: the app was asked anyway: {port.contacted}")
 
 
 @case
 def the_default_lane_checkout_is_the_worktree_the_app_is_built_from():
     """In-process: with no --lane, the checkout is `_lane_path(repo, job)`, where `app` builds."""
-    import lanes
     repo = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="repo-"))
     subprocess.run(["git", "init", "-q", repo], check=True)
     want = lanes._lane_path(repo, "x")
