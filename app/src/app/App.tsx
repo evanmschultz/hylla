@@ -858,7 +858,8 @@ export default function App() {
   } = useTabCloseGuards({ tabs, disposeTab });
 
   const { pendingAppClose, confirmAppClose, cancelAppClose } =
-    useAppCloseGuard(tabsRef);
+    // The phone has no quit to ask about: iOS ends the app without asking.
+    useAppCloseGuard(tabsRef, { enabled: !isPhoneBuild() });
 
   // A file closed with unsaved changes is saved, or reverted (DL-456 item
   // 4). Revert drops the copy the phone keeps until a save or a revert.

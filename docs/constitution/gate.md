@@ -278,6 +278,9 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `real_app_update_keeps_shells` opens a terminal, asks the app to update now, makes its
 # executables new files, relaunches it, and needs the same shell running in the new daemon; its
 # twin kills the daemon in between and needs that check to fail.
+# `real_app_every_quit_asks` sends Cmd-Q, the menu's Quit, the Dock's quit event and the window's
+# close through AppKit, needs "Quit Hylla?" for each with the app still running, and needs its
+# Quit to end the app with the terminal service and its shell still running.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
@@ -286,7 +289,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_update_keeps_shells)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then

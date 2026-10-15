@@ -3,17 +3,19 @@ refuse an app it cannot ask to quit, and never signal anything.
 
 Everything runs in a folder of the test's own. The installed and new bundles are folders laid out
 as bundles; their daemon program is a stand-in script that answers `identify`, `list` and
-`handover` from a state file, as the real `hylla-sessions` answers from its socket. The shells
-are real processes of the test's own. The running app is a stand-in that listens on the update
-socket as the real app does, checks the token, answers and exits. Nothing of the developer's is
-read, signalled or launched (`--no-launch`).
+`handover` from a state file, as the real `hylla-sessions` answers from its socket. The daemon's
+pid and every shell are real processes of the test's own that write down every signal they can
+catch; after every case each must have heard none and still be running, so a signal sent any way
+at all fails it. The running app is a stand-in that listens on the update socket as the real app
+does, checks the token, answers and exits. Nothing of the developer's is read, signalled or
+launched (`--no-launch`).
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -89,6 +91,48 @@ while True:
 '''
 
 
+# A process that writes down every signal it can catch and otherwise waits: the daemon and each
+# shell. SIGKILL and SIGSTOP cannot be caught; a process gone or stopped afterwards shows those.
+RECORDER = r'''
+import os, signal, sys
+out, ready = sys.argv[1], sys.argv[2]
+def heard(number, _frame):
+    with open(out, "a") as fh:
+        fh.write(f"{number}\n")
+for sig in signal.valid_signals():
+    if sig in (signal.SIGKILL, signal.SIGSTOP):
+        continue
+    try:
+        signal.signal(sig, heard)
+    except (OSError, ValueError):
+        pass
+open(ready, "w").close()
+while True:
+    signal.pause()
+'''
+
+
+OLD_APP_C = r'''
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <unistd.h>
+static int out;
+static void heard(int sig) {
+    char line[16];
+    int n = snprintf(line, sizeof line, "%d\n", sig);
+    write(out, line, n);
+}
+int main(int argc, char **argv) {
+    out = open(argv[1], O_WRONLY | O_CREAT | O_APPEND, 0600);
+    for (int sig = 1; sig < NSIG; sig++)
+        if (sig != SIGKILL && sig != SIGSTOP) signal(sig, heard);
+    close(open(argv[2], O_WRONLY | O_CREAT, 0600));
+    for (;;) pause();
+}
+'''
+
+
 class World:
     """One install, laid out in a folder of the test's own."""
 
@@ -100,6 +144,7 @@ class World:
         self.data.mkdir()
         self.state = root / "state.json"
         self.procs: list[subprocess.Popen] = []
+        self.recorders: list[tuple[subprocess.Popen, Path]] = []
         for bundle, marker in ((self.app, "old"), (self.new, "new")):
             macos = bundle / "Contents" / "MacOS"
             macos.mkdir(parents=True)
@@ -110,9 +155,34 @@ class World:
             (bundle / "marker").write_text(marker)
 
     def sleeper(self) -> int:
-        proc = subprocess.Popen(["sleep", "300"])
+        """A recorder of the test's own, in a session of its own so no terminal's signal reaches
+        it; returns its pid."""
+        n = len(self.recorders)
+        heard, ready = self.root / f"signals-{n}.txt", self.root / f"ready-{n}"
+        proc = subprocess.Popen([sys.executable, "-B", "-c", RECORDER, str(heard), str(ready)],
+                                start_new_session=True)
         self.procs.append(proc)
+        deadline = time.monotonic() + 10
+        while not ready.exists():
+            assert time.monotonic() < deadline, "a recorder never started"
+            time.sleep(0.02)
+        self.recorders.append((proc, heard))
         return proc.pid
+
+    def signalled(self) -> list[str]:
+        """Every daemon and shell this world made that heard a signal, stopped or died."""
+        found = []
+        for proc, heard in self.recorders:
+            if heard.exists() and heard.read_text().strip():
+                found.append(f"pid {proc.pid} heard signal(s) {heard.read_text().split()}")
+            if proc.poll() is not None:
+                found.append(f"pid {proc.pid} is gone ({proc.returncode})")
+            else:
+                state = subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)],
+                                       capture_output=True, text=True).stdout.strip()
+                if state.startswith("T"):
+                    found.append(f"pid {proc.pid} was stopped")
+        return found
 
     def daemon(self, *, as_app: bool = False, handover: str = "ok", shells=("desktop-1",)):
         exe = self.app / "Contents" / "MacOS" / ("Hylla" if as_app else "hylla-sessions")
@@ -141,14 +211,20 @@ class World:
         return proc
 
     def old_build_running(self) -> subprocess.Popen:
-        """A process listed as the installed app's own executable, with no update socket."""
+        """A process listed as the installed app's own executable, with no update socket; it
+        writes down every signal it can catch, as the recorders do."""
         exe = self.app / "Contents" / "MacOS" / "Hylla"
         source = self.root / "wait.c"
-        source.write_text("#include <unistd.h>\nint main(void) { for (;;) pause(); }\n")
+        source.write_text(OLD_APP_C)
         subprocess.run(["cc", "-o", str(exe), str(source)], check=True, timeout=120)
-        proc = subprocess.Popen([str(exe)])
+        heard, ready = self.root / "signals-old-app.txt", self.root / "ready-old-app"
+        proc = subprocess.Popen([str(exe), str(heard), str(ready)], start_new_session=True)
         self.procs.append(proc)
-        time.sleep(0.3)
+        deadline = time.monotonic() + 10
+        while not ready.exists():
+            assert time.monotonic() < deadline, "the old build never started"
+            time.sleep(0.02)
+        self.recorders.append((proc, heard))
         return proc
 
     def run(self, *extra: str) -> subprocess.CompletedProcess:
@@ -179,10 +255,15 @@ def _plist(executable: str) -> bytes:
 
 
 def case(failures: list[str], name: str, body) -> None:
+    """Runs `body`, then checks the tool signalled nothing it could reach: the daemon, every
+    shell, and an older app left running all wrote down every signal they heard."""
     with tempfile.TemporaryDirectory(prefix="si") as tmp:
         world = World(Path(tmp))
         try:
             body(world)
+            signalled = world.signalled()
+            if signalled:
+                failures.append(f"{name}: the tool signalled: {signalled}")
         except AssertionError as e:
             failures.append(f"{name}: {e}")
         finally:
@@ -260,15 +341,26 @@ def a_new_build_without_a_daemon_program_is_refused(w: World):
     assert (w.app / "marker").read_text() == "old"
 
 
-def the_tool_never_signals(failures: list[str]) -> None:
-    """Its only signal is 0, which delivers nothing, and it names no signalling program."""
-    text = TOOL.read_text()
-    kills = re.findall(r"os\.kill\(([^)]*)\)", text)
-    if kills != ["pid, 0"]:
-        failures.append(f"the tool calls os.kill other than with 0: {kills}")
-    for word in ("killpg", "SIGTERM", "SIGKILL", '"kill"', '"pkill"', '"killall"', "launchctl"):
-        if word in text:
-            failures.append(f"the tool names {word}")
+def the_recorders_hear_a_signal(failures: list[str]) -> None:
+    """The check itself: a recorder sent SIGTERM says so, and one sent SIGKILL reads as gone.
+    Without this, a recorder that heard nothing would pass every case."""
+    with tempfile.TemporaryDirectory(prefix="si") as tmp:
+        world = World(Path(tmp))
+        try:
+            termed, killed = world.sleeper(), world.sleeper()
+            os.kill(termed, signal.SIGTERM)
+            os.kill(killed, signal.SIGKILL)
+            deadline = time.monotonic() + 10
+            while len(world.signalled()) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            found = world.signalled()
+            if not any(f"pid {termed} heard signal(s) ['{int(signal.SIGTERM)}']" in f
+                       for f in found):
+                failures.append(f"a recorder sent SIGTERM did not say so: {found}")
+            if not any(f"pid {killed} is gone" in f for f in found):
+                failures.append(f"a recorder sent SIGKILL did not read as gone: {found}")
+        finally:
+            world.close()
 
 
 def main() -> int:
@@ -279,7 +371,7 @@ def main() -> int:
              no_app_and_no_daemon_installs, a_new_build_without_a_daemon_program_is_refused]
     for body in cases:
         case(failures, body.__name__, body)
-    the_tool_never_signals(failures)
+    the_recorders_hear_a_signal(failures)
     for line in failures:
         print(line)
     print(f"stable_install: {len(cases) + 1} cases, {len(failures)} failure(s)")

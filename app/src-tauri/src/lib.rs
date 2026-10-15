@@ -11,6 +11,7 @@ pub mod modules;
 pub mod notices;
 pub mod pair_approval;
 pub mod phone_link;
+pub mod quit_guard;
 pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
@@ -2020,6 +2021,19 @@ fn app_updating_shown() {
     update_now::shown();
 }
 
+/// The page in this window asks before every quit from now on; until it says
+/// so, a quit goes through, as nobody could be asked.
+#[tauri::command]
+fn app_quit_guard_ready(window: tauri::Window) {
+    quit_guard::listening(window.label());
+}
+
+/// The person answered Quit to "Quit Hylla?".
+#[tauri::command]
+fn app_quit(app: tauri::AppHandle) {
+    quit_guard::quit_now(&app);
+}
+
 /// Why the phone link is not working right now, or `null`. The launch's own
 /// fault is announced before any window listens, so a window reads it here.
 #[tauri::command]
@@ -2446,6 +2460,12 @@ pub fn run() {
                 log::error!("agent notifications: {failure}");
             }
             notices::install(_app.handle());
+            // Not a refusal: without it the window's close still asks, and
+            // the log says Cmd-Q and the Dock's Quit do not.
+            #[cfg(target_os = "macos")]
+            if let Err(e) = quit_guard::install(_app.handle()) {
+                log::error!("quit: Cmd-Q, the menu's Quit and the Dock's Quit will not ask: {e}");
+            }
             // productName is the one source: the dev overlay renames the build, a
             // compiled title would not follow it.
             if let Some(main) = _app.get_webview_window("main") {
@@ -2507,11 +2527,13 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 forget_pairing_page(window.app_handle(), window.label());
+                quit_guard::page_gone(window.label());
             }
         })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 forget_pairing_page(webview.app_handle(), webview.label());
+                quit_guard::page_gone(webview.label());
             }
         })
         .manage(shell::ShellState::default())
@@ -2617,6 +2639,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_service_notice,
         pty::pty_reattach,
         pty::pty_idle,
+        pty::pty_quit_ends,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
         pty::pty_cwd,
@@ -2708,6 +2731,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_link_network_check_save,
         remote_link_fault,
         app_updating_shown,
+        app_quit_guard_ready,
+        app_quit,
         remote_connections,
         terminal_owner,
         terminal_take,

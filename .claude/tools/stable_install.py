@@ -315,7 +315,8 @@ def parse(argv):
     p.add_argument("--new", required=True, help="the new bundle to install")
     p.add_argument("--data-dir", required=True, help="the installed app's data directory")
     p.add_argument("--notice-ms", type=int, default=3000,
-                   help="how long the app may wait to show its notice")
+                   help="how long the app may wait to show its notice; the app refuses more "
+                        "than 10000 (`NOTICE_MAX_MS` in update_now.rs)")
     p.add_argument("--ask-ms", type=int, default=5000, help="the bound on each question")
     p.add_argument("--move-ms", type=int, default=30000, help="the bound on the handover")
     p.add_argument("--quit-timeout-s", type=float, default=60, help="the bound on the quit")

@@ -130,6 +130,59 @@ fn listed_name(pid: u32) -> String {
     String::from_utf8_lossy(&buf[..n as usize]).into_owned()
 }
 
+/// The kernel's short name for `pid`, as `ps -o comm` and Activity Monitor
+/// list it.
+fn comm(pid: u32) -> String {
+    let mut buf = [0u8; 64];
+    // SAFETY: `buf` is a live buffer of the length passed.
+    let n = unsafe { libc::proc_name(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    assert!(n > 0, "pid {pid} has no name");
+    String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+}
+
+/// The pid of the daemon `app` says it started, from its own log line.
+fn started_daemon(app: &background::Reaped) -> u32 {
+    const SAID: &str = "terminal sessions: started daemon pid ";
+    until(
+        "the app to say which daemon it started",
+        Duration::from_secs(30),
+        || {
+            let out = app.output();
+            let at = out.find(SAID)? + SAID.len();
+            out[at..]
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        },
+    )
+}
+
+/// The daemon a fresh data directory's first launch starts runs as its own
+/// program from the start: the one serving is the very one the app started,
+/// so no handover hid a daemon started as the app, and the kernel names it
+/// `hylla-sessions`.
+fn first_start_is_its_own_program(app: &background::Reaped, serving: u32) {
+    let started = started_daemon(app);
+    assert_eq!(
+        serving,
+        started,
+        "the app started daemon pid {started}, but pid {serving} serves: a handover replaced the \
+         first daemon. The app wrote:\n{}",
+        app.output()
+    );
+    let out = app.output();
+    assert!(
+        !out.contains("moved every terminal"),
+        "a fresh launch moved its terminals:\n{out}"
+    );
+    assert_eq!(
+        comm(started),
+        background::DAEMON_PROGRAM,
+        "the first daemon is not its own program"
+    );
+}
+
 /// Whether the shell `before` lived through the update: the relaunched app's
 /// daemon runs the new daemon program and holds that very shell, running.
 fn shell_moved(socket: &Path, program: &Path, before: &Listed) -> Result<String, String> {
@@ -204,6 +257,7 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, String> {
     let app_pid = first.pid.expect("the app's pid");
     let before = desktop_shell(&socket, &first);
     let old = identify(&socket, ASK).expect("the daemon");
+    first_start_is_its_own_program(&first, old.pid);
     let program = PathBuf::from(old.exe.clone().expect("the daemon's program"));
     assert!(
         program.ends_with(Path::new("Contents/MacOS").join(background::DAEMON_PROGRAM)),

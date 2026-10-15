@@ -14,9 +14,12 @@ WHAT IS PROTECTED, by name and by live pid:
   older build's daemon, which ran the app's own executable).
 
 WHAT IS REFUSED:
-- `kill` of a pid that is one of those now, of a process group or every process (`0`, `-1`, a
-  negative pid), or of a pid this cannot read (`$PID`, `$(pgrep ...)`, input from `xargs`) on a
-  line that names Hylla or a session daemon anywhere;
+- `kill` of a pid that is one of those now, or of a process group or every process (`0`, `-1`, a
+  negative pid);
+- `kill` of a pid this cannot read as a number (`$PID`, `$(...)`, a loop variable, input from
+  `xargs`), and any command whose program this cannot read on a line that signals, whenever a
+  Hylla process runs or the line names Hylla: the target cannot be shown not to be one. The
+  refusal says to write the pid out, checked first;
 - `pkill`, and `pgrep` feeding a kill, with a pattern that matches one of those names or command
   lines, live or as they are spelled in an install (`-f`, `-i`, `-x` and `-v` honoured), or a
   pattern this cannot read;
@@ -25,8 +28,11 @@ WHAT IS REFUSED:
 - `osascript` telling a Hylla app to quit.
 
 Each is found where the shell runs it: in command position, behind launchers (`env`, `command`,
-`exec`, `nohup`, `nice`, `time`, `timeout`, `xargs`, `sudo`), inside `sh -c`, `eval`,
-`$(...)`, backticks and `find -exec`.
+`exec`, `nohup`, `nice`, `time`, `timeout`, `xargs`, `sudo`), inside a subshell's parentheses,
+`sh -c`, `eval`, `$(...)`, backticks and `find -exec`.
+
+Input this cannot read, and any failure of its own, refuse: a hook that crashes or exits other
+than with a decision lets the call run.
 
 KNOWN OPEN, looked for and never a proof there are no others: a signal sent from inline code
 (`python3 -c 'os.kill(...)'`, `perl -e kill`), from a script file, or by a program this does not
@@ -42,8 +48,8 @@ import shlex
 import subprocess
 import sys
 
-from shell_words import (_mask_substitutions, _prerender, _redirection_span, split_segments,
-                         split_tokens)
+from shell_words import (SUBST, _has_unquoted_paren, _mask_substitutions, _prerender,
+                         _redirection_span, _word_break, split_segments, split_tokens)
 
 # Program names that are Hylla's own.
 PROTECTED_NAME = re.compile(
@@ -94,6 +100,13 @@ class Refused(Exception):
     """Carries the reason the denial prints."""
 
 
+def _unread(what: str, line: str, live: "Live") -> None:
+    """Refuses a target this cannot read when it could be Hylla's: a Hylla process runs, or the
+    line names Hylla."""
+    if live.pids or HYLLA_WORD.search(line):
+        raise Refused(_UNREAD.format(what=what, running=live.summary()))
+
+
 def _running() -> list[tuple[int, str, str]]:
     """Every process as (pid, program path, command line)."""
     # `-A -ww` reads the same on macOS and on Linux's procps.
@@ -136,6 +149,12 @@ class Live:
             if p == pid:
                 return comm
         return "?"
+
+    def summary(self) -> str:
+        if not self.rows:
+            return "none runs now, but the line names Hylla"
+        return ", ".join(f"pid {p} ({os.path.basename(c)})" for p, c, _ in self.rows[:5]) + (
+            f" and {len(self.rows) - 5} more" if len(self.rows) > 5 else "")
 
 
 def _opaque(word: str) -> bool:
@@ -233,7 +252,7 @@ def _kill_hit(args: list[str], fed: bool, line: str, live: Live) -> str | None:
             continue
         operands.append(a)
         i += 1
-    unread = fed
+    unread = ["pids `xargs` reads from its input"] if fed else []
     for op in operands:
         if op.startswith("%"):
             continue
@@ -244,9 +263,9 @@ def _kill_hit(args: list[str], fed: bool, line: str, live: Live) -> str | None:
             if pid in live.pids:
                 return f"pid {pid}, which is {live.name_of(pid)}"
             continue
-        unread = True
-    if unread and HYLLA_WORD.search(line):
-        return "a pid this cannot read, on a line that names Hylla"
+        unread.append(f"`{op.replace(SUBST, '$(...)')}`")
+    if unread:
+        _unread(f"kill of {', '.join(unread)}", line, live)
     return None
 
 
@@ -313,6 +332,10 @@ def _segment(tokens: list[str], line: str, live: Live, depth: int):
     k, fed = _command(tokens, 0)
     if k is None:
         return
+    if "$" in tokens[k] or SUBST in tokens[k]:
+        # The shell runs a program this cannot name, on a line that signals.
+        _unread(f"the program `{tokens[k].replace(SUBST, '$(...)')}`", line, live)
+        return
     name = os.path.basename(tokens[k])
     args = tokens[k + 1:]
     if name in SHELLS:
@@ -373,12 +396,23 @@ def _analyze(command: str, line: str, live: Live, depth: int):
     for seg in split_segments(masked):
         tokens = split_tokens(seg.strip())
         if tokens is None:
-            if re.search(r"(?<![\w-])(?:kill|pkill|killall)(?![\w-])", seg) and HYLLA_WORD.search(
-                    seg):
-                raise Refused(_REFUSED.format(what="a line this cannot read"))
+            if re.search(r"(?<![\w-])(?:kill|pkill|killall)(?![\w-])", seg):
+                _unread("a command this cannot split into words", line, live)
             continue
-        if tokens:
-            _segment(tokens, line, live, depth)
+        # A subshell's parentheses open a command of their own: `(kill 4101)` runs kill.
+        groups = [tokens]
+        if _has_unquoted_paren(seg):
+            groups, current = [], []
+            for t in _word_break(tokens):
+                if t in ("(", ")"):
+                    groups.append(current)
+                    current = []
+                else:
+                    current.append(t)
+            groups.append(current)
+        for group in groups:
+            if group:
+                _segment(group, line, live, depth)
 
 
 def refusal(command: str, rows=None) -> str | None:
@@ -402,25 +436,44 @@ _REFUSED = ("Refused: this would signal a Hylla app or its terminal-session daem
             "`python3 -B .claude/tools/stable_install.py`; a lane's own test app is started and "
             "stopped with `lanes.py`.")
 
+_UNREAD = ("Refused: this signals a target this guard cannot read ({what}), and Hylla processes "
+           "are running ({running}), so it cannot be shown not to be one of them. Signalling the "
+           "terminal-session daemon ends every open terminal. To signal a process of your own, "
+           "look it up first (`ps -o pid,comm -p <pid>`) and write its pid out as a number: "
+           "`kill <pid>`. To update an installed Hylla, run "
+           "`python3 -B .claude/tools/stable_install.py`; a lane's own test app is started and "
+           "stopped with `lanes.py`.")
 
-def main() -> int:
-    try:
-        event = json.load(sys.stdin)
-    except Exception:
-        return 0
-    if event.get("tool_name") != "Bash":
-        return 0
-    command = (event.get("tool_input") or {}).get("command", "")
-    if not isinstance(command, str) or not command:
-        return 0
-    reason = refusal(command)
-    if reason is None:
-        return 0
+
+def _deny(reason: str) -> None:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
         "permissionDecisionReason": reason,
     }}))
+
+
+def main() -> int:
+    # Every way this cannot judge a call denies it: Claude Code runs a call whose hook crashes or
+    # exits with anything but a decision.
+    try:
+        event = json.load(sys.stdin)
+        if not isinstance(event, dict):
+            raise ValueError("the hook input is not a JSON object")
+        if event.get("tool_name") != "Bash":
+            return 0
+        command = (event.get("tool_input") or {}).get("command", "")
+        if not isinstance(command, str):
+            raise ValueError("the command is not text")
+        if not command:
+            return 0
+        reason = refusal(command)
+    except Exception as e:  # noqa: BLE001 - any failure to judge refuses
+        _deny(f"Refused: the signal guard could not judge this call ({type(e).__name__}: {e}), "
+              "so it cannot be shown not to signal a Hylla process. Report the exact command.")
+        return 0
+    if reason is not None:
+        _deny(reason)
     return 0
 
 

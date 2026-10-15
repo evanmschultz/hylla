@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+
+import type { Tab } from "@/modules/tabs";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type QuitClient, useAppCloseGuard } from "./useAppCloseGuard";
+
+afterEach(cleanup);
+
+const DIRTY: Tab = {
+  id: 3,
+  kind: "editor",
+  title: "a.md",
+  path: "/w/a.md",
+  dirty: true,
+  preview: false,
+  spaceId: "default",
+};
+
+/** A desktop whose asks the test raises, recording what the page told it. */
+function desktop(ending: () => Promise<number>) {
+  const told: string[] = [];
+  const asks: Record<string, () => void> = {};
+  const client: QuitClient = {
+    onCloseRequested: async (ask) => {
+      asks.close = ask;
+      told.push("listen close");
+      return () => told.push("unlisten close");
+    },
+    onQuitAsked: async (ask) => {
+      asks.quit = ask;
+      told.push("listen quit");
+      return () => told.push("unlisten quit");
+    },
+    ready: async () => {
+      told.push("ready");
+    },
+    endingTerminals: ending,
+    quit: vi.fn(async () => {
+      told.push("quit");
+    }),
+  };
+  return { client, told, asks };
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+describe("useAppCloseGuard", () => {
+  it("tells the app it asks only once both the close and the quit are heard", async () => {
+    const { client, told } = desktop(async () => 0);
+    const { unmount } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    await settle();
+    expect(told).toEqual(["listen close", "listen quit", "ready"]);
+    expect(document.documentElement.dataset.quitGuard).toBe("armed");
+    unmount();
+    expect(document.documentElement.dataset.quitGuard).toBeUndefined();
+  });
+
+  it("asks on a window close and on a quit, every time, and Quit quits", async () => {
+    const { client, told, asks } = desktop(async () => 1);
+    const tabs = { current: [DIRTY] };
+    const { result } = renderHook(() => useAppCloseGuard(tabs, { client }));
+    await settle();
+    for (const way of ["close", "quit"]) {
+      await act(async () => asks[way]());
+      expect(result.current.pendingAppClose).toEqual({
+        dirtyEditors: 1,
+        endingTerminals: 1,
+        countError: undefined,
+      });
+      act(() => result.current.cancelAppClose());
+      expect(result.current.pendingAppClose).toBeNull();
+    }
+    // Nothing dirty, nothing ending: still asked.
+    tabs.current = [];
+    const quiet = desktop(async () => 0);
+    const second = renderHook(() =>
+      useAppCloseGuard(tabs, { client: quiet.client }),
+    );
+    await settle();
+    await act(async () => quiet.asks.quit());
+    expect(second.result.current.pendingAppClose).toEqual({
+      dirtyEditors: 0,
+      endingTerminals: 0,
+      countError: undefined,
+    });
+    await act(async () => second.result.current.confirmAppClose());
+    expect(quiet.told).toContain("quit");
+    expect(second.result.current.pendingAppClose).toBeNull();
+    expect(told).not.toContain("quit");
+  });
+
+  it("still asks when the terminal count fails, and says why", async () => {
+    const { client, asks } = desktop(async () => {
+      throw new Error("no daemon");
+    });
+    const { result } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    await settle();
+    await act(async () => asks.quit());
+    expect(result.current.pendingAppClose).toEqual({
+      dirtyEditors: 0,
+      endingTerminals: null,
+      countError: "Error: no daemon",
+    });
+  });
+
+  it("listens to nothing and arms nothing where it is off", async () => {
+    const { client, told } = desktop(async () => 0);
+    renderHook(() =>
+      useAppCloseGuard({ current: [] }, { enabled: false, client }),
+    );
+    await settle();
+    expect(told).toEqual([]);
+    expect(document.documentElement.dataset.quitGuard).toBeUndefined();
+  });
+});

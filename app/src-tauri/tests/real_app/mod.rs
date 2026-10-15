@@ -130,6 +130,31 @@ impl RealApp {
         answer["value"].clone()
     }
 
+    /// [`Self::run_async_with`], with a WebDriver that stops answering
+    /// reported, not panicked on: for a script that may end the app.
+    pub async fn try_run_async_with(
+        &self,
+        script: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let url = format!("{}/session/{}/execute/async", self.base, self.session);
+        let sent = self
+            .client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(serde_json::json!({ "script": script, "args": args }).to_string())
+            .send()
+            .await
+            .map_err(|e| format!("POST {url}: {e}"))?;
+        let text = sent
+            .text()
+            .await
+            .map_err(|e| format!("POST {url} body: {e}"))?;
+        let answer: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("POST {url} -> {text}: {e}"))?;
+        Ok(answer["value"].clone())
+    }
+
     /// Re-runs `script` until its answer carries `"ok": true`, or panics with
     /// the last answer once `within` has passed.
     pub async fn until_ok(&self, what: &str, within: Duration, script: &str) -> serde_json::Value {

@@ -9,6 +9,8 @@ hook on its pid, and end it from Python; nothing of the developer's is signalled
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -90,6 +92,21 @@ DENIED = [
     "kill `pgrep Hylla`",
     "kill $(pgrep -f sess)",
     "PID=$(cat /x/hylla.pid); kill $PID",
+    # A subshell's parentheses, with and without spaces.
+    f"(kill {DAEMON})",
+    f"( kill -9 {DAEMON} )",
+    f"echo a; (kill {APP}); echo b",
+    f"f() {{ kill {DAEMON}; }}; f",
+    # A pid this cannot read while a Hylla process runs: it may be one.
+    "kill $PID",
+    f"echo {DAEMON} | xargs kill",
+    f"P={DAEMON}; kill $P",
+    f"for p in {DAEMON}; do kill $p; done",
+    f"kill $(echo {DAEMON})",
+    f"kill `echo {DAEMON}`",
+    f"kill \"${{P}}\"",
+    "K=kill; $K 4101",
+    "$(echo kill) 4101",
     "launchctl kill SIGTERM gui/501/app.hylla",
     "launchctl stop app.hylla.sessions",
     "launchctl bootout gui/501/io.hylla.app",
@@ -102,7 +119,8 @@ ALLOWED = [
     f"kill -9 {OTHER} 5002",
     "kill %1",
     "kill -l",
-    "kill $PID",
+    f"(kill {OTHER})",
+    "echo '(kill 4101)'",
     "pkill node",
     "pkill -f 'cargo nextest'",
     "pkill -x sleep",
@@ -122,8 +140,109 @@ ALLOWED = [
 ]
 
 
-def judge(command: str) -> str:
-    return "deny" if signal_guard.refusal(command, ROWS) else "allow"
+# With no Hylla process running and none named, a pid this cannot read can be no Hylla process.
+NOBODY = [row for row in ROWS if row[0] in (OTHER, 5002)]
+ALLOWED_WITH_NO_HYLLA = [
+    "kill $PID",
+    "echo 5001 | xargs kill",
+    "for p in 5001; do kill $p; done",
+    "kill $(pgrep node)",
+]
+# ...but one that names Hylla is still refused.
+DENIED_WITH_NO_HYLLA = [
+    "kill $(cat /x/hylla.pid)",
+    "pgrep -f hylla-sessions | xargs kill",
+]
+
+FAIL_CLOSED = HERE / "fail_closed.py"
+SETTINGS = HERE.parent / "settings.json"
+
+
+def judge(command: str, rows=ROWS) -> str:
+    return "deny" if signal_guard.refusal(command, rows) else "allow"
+
+
+def raw_hook(stdin: str, env: dict | None = None) -> str:
+    """The real hook given `stdin` as is: its verdict, or how it failed to give one."""
+    run = subprocess.run([sys.executable, "-B", str(GUARD)], input=stdin, capture_output=True,
+                         text=True, timeout=60, env=env)
+    if run.returncode != 0:
+        return f"error (exit {run.returncode}: {run.stderr.strip()[-200:]})"
+    if not run.stdout.strip():
+        return "allow"
+    decision = json.loads(run.stdout)["hookSpecificOutput"]
+    return "deny" if decision.get("permissionDecision") == "deny" else f"other: {decision}"
+
+
+def through_fail_closed(command: str, guards: list[str]) -> str:
+    """The verdict `guards` give under fail_closed.py, as the settings line runs them."""
+    event = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+    run = subprocess.run([sys.executable, "-B", str(FAIL_CLOSED), *guards], input=event,
+                         capture_output=True, text=True, timeout=60)
+    if run.returncode == 2:
+        return f"deny (exit 2: {run.stderr.strip()[-200:]})"
+    if run.returncode == 0 and '"deny"' in run.stdout:
+        return "deny"
+    if run.returncode == 0 and not run.stdout.strip():
+        return "allow"
+    return f"other ({run.returncode}: {run.stdout.strip()[:200]} {run.stderr.strip()[-200:]})"
+
+
+def settings_guards() -> list[str] | None:
+    """The guards the settings line runs for Bash, or None when no line does."""
+    if not SETTINGS.exists():
+        return None
+    settings = json.loads(SETTINGS.read_text())
+    for entry in settings.get("hooks", {}).get("PreToolUse", []):
+        if entry.get("matcher") == "Bash":
+            line = entry["hooks"][0]["command"]
+            if "fail_closed.py" in line:
+                return re.findall(r"\b(\w+\.py)\b", line.split("fail_closed.py", 1)[1])
+    return None
+
+
+def fail_closed_cases(failures: list[str]) -> int:
+    """A call the guard cannot judge is refused, alone and through the wired chain."""
+    cases = 0
+    for stdin, what in (("not json", "unparsable input"), ("[1]", "input that is no object"),
+                        (json.dumps({"tool_name": "Bash", "tool_input": {"command": 7}}),
+                         "a command that is not text")):
+        cases += 1
+        got = raw_hook(stdin)
+        if got != "deny":
+            failures.append(f"alone: {what} should DENY -> {got}")
+    # A process table it cannot read: no `ps` on PATH.
+    cases += 1
+    env = {k: v for k, v in os.environ.items() if k != "PATH"}
+    env["PATH"] = "/nonexistent"
+    event = json.dumps({"tool_name": "Bash", "tool_input": {"command": "kill 5001"}})
+    got = raw_hook(event, env=env)
+    if got != "deny":
+        failures.append(f"alone: an unreadable process table should DENY -> {got}")
+    return cases
+
+
+def chain_cases(failures: list[str], protected_pid: int, plain_pid: int) -> int:
+    """The guard under fail_closed.py, as it runs once wired; and through the settings line too,
+    when that line runs it."""
+    chains = [["signal_guard.py"]]
+    wired = settings_guards()
+    if wired is not None and "signal_guard.py" in wired:
+        chains.append(wired)
+    else:
+        print("signal_guard: NOTE settings.json does not run signal_guard.py yet; the chain is "
+              "checked as fail_closed.py runs it alone")
+    cases = 0
+    for guards in chains:
+        for command, want in ((f"kill {protected_pid}", "deny"),
+                              (f"(kill {protected_pid})", "deny"),
+                              (f"echo {protected_pid} | xargs kill", "deny"),
+                              (f"kill {plain_pid}", "allow")):
+            cases += 1
+            got = through_fail_closed(command, guards)
+            if not got.startswith(want):
+                failures.append(f"chain {guards}: {command!r} should {want.upper()} -> {got}")
+    return cases
 
 
 def run_hook(command: str, tool: str = "Bash") -> str:
@@ -182,13 +301,14 @@ def live_cases(failures: list[str]) -> int:
             got = run_hook(f"kill {daemon.pid}", tool="Read")
             if got != "allow":
                 failures.append(f"live: a non-Bash call should pass -> {got}")
+            chained = chain_cases(failures, daemon.pid, plain.pid)
             if daemon.poll() is not None:
                 failures.append("live: the protected stand-in died during the checks")
         finally:
             for proc in (daemon, plain):
                 proc.kill()
                 proc.wait()
-    return 7
+    return 7 + chained
 
 
 def main() -> int:
@@ -199,13 +319,25 @@ def main() -> int:
     for command in ALLOWED:
         if judge(command) != "allow":
             failures.append(f"should ALLOW: {command!r} ({signal_guard.refusal(command, ROWS)})")
+    for command in ALLOWED_WITH_NO_HYLLA:
+        if judge(command, NOBODY) != "allow":
+            failures.append(f"should ALLOW with no Hylla running: {command!r} "
+                            f"({signal_guard.refusal(command, NOBODY)})")
+    for command in DENIED_WITH_NO_HYLLA:
+        if judge(command, NOBODY) != "deny":
+            failures.append(f"should DENY with no Hylla running: {command!r}")
     said = signal_guard.refusal(f"kill {DAEMON}", ROWS) or ""
     if "stable_install.py" not in said or "lanes.py" not in said:
         failures.append(f"the refusal should name what to do instead: {said!r}")
-    live = live_cases(failures)
+    said = signal_guard.refusal("kill $PID", ROWS) or ""
+    if "`kill <pid>`" not in said or "ps -o pid,comm -p" not in said or f"pid {DAEMON}" not in said:
+        failures.append(f"an unread target's refusal should name the safe way and what runs: "
+                        f"{said!r}")
+    cases = (len(DENIED) + len(ALLOWED) + len(ALLOWED_WITH_NO_HYLLA) + len(DENIED_WITH_NO_HYLLA)
+             + fail_closed_cases(failures) + live_cases(failures))
     for line in failures:
         print(line)
-    print(f"signal_guard: {len(DENIED) + len(ALLOWED) + live} cases, {len(failures)} failure(s)")
+    print(f"signal_guard: {cases} cases, {len(failures)} failure(s)")
     return 1 if failures else 0
 
 

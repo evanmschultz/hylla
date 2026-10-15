@@ -364,16 +364,13 @@ impl Link {
 
     fn say(&self, e: ClientError) -> String {
         match e {
-            // Read by the person at the terminal, who can act on it.
-            ClientError::ProtocolMismatch {
-                daemon,
-                client,
-                pid,
-            } => format!(
+            // Read by the person at the terminal, who can act on it. It never
+            // names the service's process: ending it ends every shell in it.
+            ClientError::ProtocolMismatch { daemon, client, .. } => format!(
                 "Hylla's terminal service is from another version of Hylla (it speaks version \
                  {daemon}, this app speaks {client}), so new terminals cannot open. Terminals \
-                 already running in it keep running. To use this version, quit Hylla and end \
-                 process {pid}; its terminals end with it."
+                 already running in it keep running. To use this version, quit Hylla and open \
+                 it again: your terminals move over to this version and keep running."
             ),
             e => format!("terminal sessions on {}: {e}", self.socket.display()),
         }
@@ -773,9 +770,10 @@ mod tests {
 
     /// The person at the terminal reads these words, so they are the whole
     /// of what is checked: the version each side speaks, that running
-    /// terminals are safe, and the process to end.
+    /// terminals are safe, and that quitting and reopening moves them. The
+    /// service's pid is never offered, as ending it ends every shell.
     #[test]
-    fn a_daemon_of_another_version_is_named_in_plain_words_with_the_process_to_end() {
+    fn a_daemon_of_another_version_is_named_in_plain_words_and_never_offers_its_pid() {
         let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
         let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
         let link = test_support::starting(
@@ -800,11 +798,12 @@ mod tests {
             format!(
                 "Hylla's terminal service is from another version of Hylla (it speaks version \
                  {}, this app speaks {ours}), so new terminals cannot open. Terminals already \
-                 running in it keep running. To use this version, quit Hylla and end process \
-                 4242; its terminals end with it.",
+                 running in it keep running. To use this version, quit Hylla and open it \
+                 again: your terminals move over to this version and keep running.",
                 ours + 1
             )
         );
+        assert!(!err.contains("4242"), "the service's pid is offered: {err}");
     }
 
     fn identity_of(exe: &Path, can_hand_over: bool) -> hylla_sessions::Identity {

@@ -1383,11 +1383,32 @@ pub fn quit_sessions() -> usize {
     quit(&LIVE)
 }
 
+/// How many terminals a quit now would end, for the question that asks
+/// before it: every one [`quit_sessions`] does not keep.
+#[tauri::command]
+pub fn pty_quit_ends() -> usize {
+    quit_ends(&LIVE)
+}
+
+fn quit_ends(sessions: &Sessions) -> usize {
+    sessions
+        .read()
+        .unwrap()
+        .values()
+        .filter(|s| !kept_on_quit(s))
+        .count()
+}
+
+/// A desktop terminal the daemon holds lives on into the next launch.
+fn kept_on_quit(s: &Session) -> bool {
+    s.owner == Owner::Desktop && s.outlives_app()
+}
+
 fn quit(sessions: &Sessions) -> usize {
     let drained: Vec<(u32, Arc<Session>)> = sessions.write().unwrap().drain().collect();
     let mut ended = 0;
     for (id, s) in drained {
-        if s.owner == Owner::Desktop && s.outlives_app() {
+        if kept_on_quit(&s) {
             s.release();
             continue;
         }
@@ -2111,6 +2132,7 @@ mod tests {
         let desktop = spawn_in(map.clone(), 51, Owner::Desktop, cat(), data, exit);
         let (data, exit) = quiet();
         let phone = spawn_in(map.clone(), 52, PHONE, cat(), data, exit);
+        assert_eq!(quit_ends(&map), 2, "both are told as ending");
         assert_eq!(quit(&map), 2);
         wait_for("both shells to end", || !desktop.alive() && !phone.alive());
     }
@@ -2728,6 +2750,8 @@ mod tests {
             let phone = open_in(link, &map, 8, PHONE, data, exit);
             let (desktop_pid, phone_pid) = (desktop.shell_pid, phone.shell_pid);
             drop((desktop, phone));
+            // The question before a quit tells the count the quit then ends.
+            assert_eq!(quit_ends(&map), 1, "the phone's shell is told as ending");
             assert_eq!(quit(&map), 1, "only the phone's shell ends");
             wait_for("the phone's shell to end", || !alive(phone_pid));
             wait_for("the daemon to forget the phone's", || {

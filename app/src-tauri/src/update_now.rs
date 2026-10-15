@@ -7,6 +7,9 @@
 //! quits. The terminal-session daemon is left running, so every shell lives
 //! on into the updated app.
 //!
+//! A request that is refused, however it fails, quits nothing and leaves one
+//! audit line.
+//!
 //! WHO CAN ASK: the socket and the token file are the user's alone (0600, in
 //! the user's own data directory), and the peer must be the same user, checked
 //! by the kernel's own credentials. So the boundary is "a process of this
@@ -41,6 +44,9 @@ pub const UPDATE_NOW: &str = "update_now";
 
 /// A request is one line of JSON; a longer one is refused, never read on.
 const LINE_MAX: u64 = 4096;
+/// The longest an asker may hold the quit for the notice. The quit holds the
+/// listener's one thread; a longer wait is refused, never shortened.
+pub const NOTICE_MAX_MS: u64 = 10_000;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,7 +98,8 @@ struct Record<'a> {
     outcome: &'a str,
     why: Option<&'a str>,
     requester: Option<&'a str>,
-    peer: &'a Peer,
+    /// `None` when the kernel could not name the asker.
+    peer: Option<&'a Peer>,
     notice_shown: Option<bool>,
 }
 
@@ -154,8 +161,14 @@ impl Gate {
             Verdict::Quit { requester, .. } => ("accepted", None, Some(requester.as_str())),
             Verdict::Refused(why) => ("refused", Some(why.as_str()), None),
         };
-        self.record(outcome, why, requester, peer, None);
+        self.record(outcome, why, requester, Some(peer), None);
         verdict
+    }
+
+    /// Refuses a request that never reached [`Self::judge`], recording it.
+    fn refuse(&self, why: String, peer: Option<&Peer>) -> Verdict {
+        self.record("refused", Some(&why), None, peer, None);
+        Verdict::Refused(why)
     }
 
     fn decide(&self, line: &str, peer: &Peer) -> Verdict {
@@ -183,6 +196,12 @@ impl Gate {
         if request.requester.trim().is_empty() {
             return Verdict::Refused("the request names no requester".into());
         }
+        if request.notice_ms > NOTICE_MAX_MS {
+            return Verdict::Refused(format!(
+                "notice_ms {} is longer than an update may hold the quit, {NOTICE_MAX_MS} ms",
+                request.notice_ms
+            ));
+        }
         Verdict::Quit {
             notice: Duration::from_millis(request.notice_ms),
             requester: request.requester,
@@ -196,7 +215,7 @@ impl Gate {
         outcome: &str,
         why: Option<&str>,
         requester: Option<&str>,
-        peer: &Peer,
+        peer: Option<&Peer>,
         notice_shown: Option<bool>,
     ) {
         let record = Record {
@@ -305,7 +324,8 @@ fn program_of(_pid: u32) -> Option<String> {
 /// Set once an update is quitting the app.
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
-/// Whether an update is quitting the app now.
+/// Whether an update is quitting the app now: a quit meanwhile, Cmd-Q or the
+/// Dock's, goes through without asking (`quit_guard`).
 pub fn updating() -> bool {
     UPDATING.load(Ordering::SeqCst)
 }
@@ -340,6 +360,35 @@ pub fn install<R: tauri::Runtime>(
     data_root: &Path,
     io: Duration,
 ) -> Result<(), String> {
+    listen(data_root, io, TauriQuit(app.clone()))
+}
+
+/// What an honoured request does to the app: everything else about a request
+/// is decided before either runs.
+pub trait Quit: Send + 'static {
+    /// Tells every window an update, asked by `requester`, quits the app.
+    fn announce(&self, requester: &str);
+    /// Ends the app.
+    fn exit(&self);
+}
+
+struct TauriQuit<R: tauri::Runtime>(tauri::AppHandle<R>);
+
+impl<R: tauri::Runtime> Quit for TauriQuit<R> {
+    fn announce(&self, requester: &str) {
+        if let Err(e) = self.0.emit(UPDATING_EVENT, requester) {
+            log::error!("update now: the windows were not told: {e}");
+        }
+    }
+
+    fn exit(&self) {
+        self.0.exit(0);
+    }
+}
+
+/// Listens on the socket in `data_root` from a thread of its own until one
+/// request is honoured, which `quit` then carries out.
+fn listen(data_root: &Path, io: Duration, quit: impl Quit) -> Result<(), String> {
     let gate = Gate::new(data_root)?;
     let socket = data_root.join(SOCKET_FILE);
     // A socket left by an earlier launch of this data directory, which this
@@ -358,14 +407,13 @@ pub fn install<R: tauri::Runtime>(
         .map_err(|e| format!("the update socket {}: {e}", socket.display()))?;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("the update socket {}: {e}", socket.display()))?;
-    let app = app.clone();
     std::thread::Builder::new()
         .name("hylla-update-now".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        if serve(&app, &gate, stream, io) {
+                        if serve(&quit, &gate, stream, io) {
                             return;
                         }
                     }
@@ -378,12 +426,7 @@ pub fn install<R: tauri::Runtime>(
 }
 
 /// Answers one asker; true once the app is quitting.
-fn serve<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    gate: &Gate,
-    mut stream: UnixStream,
-    io: Duration,
-) -> bool {
+fn serve(quit: &impl Quit, gate: &Gate, mut stream: UnixStream, io: Duration) -> bool {
     let answer = |stream: &mut UnixStream, reply: &Reply| {
         let sent = serde_json::to_string(reply)
             .map_err(std::io::Error::other)
@@ -402,7 +445,7 @@ fn serve<R: tauri::Runtime>(
     let peer = match peer(&stream) {
         Ok(peer) => peer,
         Err(why) => {
-            log::warn!("update now: {why}");
+            gate.refuse(why.clone(), None);
             answer(&mut stream, &Reply::refused(why));
             return false;
         }
@@ -416,11 +459,12 @@ fn serve<R: tauri::Runtime>(
         Err(e) => Err(e.to_string()),
     };
     let verdict = match read {
-        Ok(_) if !line.ends_with('\n') => Verdict::Refused(format!(
-            "a request is one line of JSON under {LINE_MAX} bytes, ended by a newline"
-        )),
+        Ok(_) if !line.ends_with('\n') => gate.refuse(
+            format!("a request is one line of JSON under {LINE_MAX} bytes, ended by a newline"),
+            Some(&peer),
+        ),
         Ok(_) => gate.judge(line.trim_end(), &peer),
-        Err(e) => Verdict::Refused(format!("the request could not be read: {e}")),
+        Err(e) => gate.refuse(format!("the request could not be read: {e}"), Some(&peer)),
     };
     let (notice, requester) = match verdict {
         Verdict::Quit { notice, requester } => (notice, requester),
@@ -430,11 +474,9 @@ fn serve<R: tauri::Runtime>(
         }
     };
     UPDATING.store(true, Ordering::SeqCst);
-    if let Err(e) = app.emit(UPDATING_EVENT, &requester) {
-        log::error!("update now: the windows were not told: {e}");
-    }
+    quit.announce(&requester);
     let shown = wait_shown(notice);
-    gate.record("quitting", None, Some(&requester), &peer, Some(shown));
+    gate.record("quitting", None, Some(&requester), Some(&peer), Some(shown));
     answer(
         &mut stream,
         &Reply {
@@ -444,7 +486,7 @@ fn serve<R: tauri::Runtime>(
             error: None,
         },
     );
-    app.exit(0);
+    quit.exit();
     true
 }
 
@@ -549,6 +591,123 @@ mod tests {
         );
         let text = std::fs::read_to_string(dir.path().join(AUDIT_FILE)).expect("audit");
         assert!(!text.contains(&token), "the token reached the audit file");
+    }
+
+    /// What a quit did, for a test to read: who was announced, and whether
+    /// the app was ended.
+    #[derive(Clone, Default)]
+    struct Recorded(std::sync::Arc<Mutex<Vec<String>>>);
+
+    impl Quit for Recorded {
+        fn announce(&self, requester: &str) {
+            self.0
+                .lock()
+                .expect("record")
+                .push(format!("announce {requester}"));
+        }
+
+        fn exit(&self) {
+            self.0.lock().expect("record").push("exit".into());
+        }
+    }
+
+    impl Recorded {
+        fn seen(&self) -> Vec<String> {
+            self.0.lock().expect("record").clone()
+        }
+    }
+
+    /// Sends `bytes` over the real socket in `dir`, then closes the sending
+    /// side, and reads the one-line answer. The send runs on its own thread:
+    /// a line too long is refused before it is all read, and the send may
+    /// then fail, which is the listener's doing and not the test's concern.
+    fn ask(dir: &Path, bytes: Vec<u8>) -> Reply {
+        let stream = UnixStream::connect(dir.join(SOCKET_FILE)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("bound the read");
+        let mut sending = stream.try_clone().expect("clone");
+        let sender = std::thread::spawn(move || {
+            let sent = sending.write_all(&bytes);
+            // The listener reads to a newline or the end; the end is this.
+            let _ = sending.shutdown(std::net::Shutdown::Write);
+            sent
+        });
+        let mut line = String::new();
+        BufReader::new(stream)
+            .read_line(&mut line)
+            .expect("an answer");
+        let _ = sender.join().expect("the sender");
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{line:?}: {e}"))
+    }
+
+    /// Over the real socket: a bad token, a wrong action, malformed JSON, a
+    /// line too long, a line never ended and a notice too long each quit
+    /// nothing and leave one refused audit line. Then the one good request
+    /// quits, so a listener that quit on nothing could not pass either.
+    #[test]
+    fn every_bad_request_over_the_real_socket_quits_nothing_and_is_recorded() {
+        let dir = tempfile::Builder::new()
+            .prefix("un")
+            .tempdir()
+            .expect("tempdir");
+        let quit = Recorded::default();
+        listen(dir.path(), Duration::from_secs(5), quit.clone()).expect("listening");
+        let token = std::fs::read_to_string(dir.path().join(TOKEN_FILE)).expect("the token");
+        let good = |notice_ms: u64| {
+            serde_json::json!({
+                "action": UPDATE_NOW,
+                "token": token,
+                "requester": "socket test",
+                "notice_ms": notice_ms,
+            })
+            .to_string()
+        };
+        let line = |s: String| format!("{s}\n").into_bytes();
+        let bad: [(&str, Vec<u8>); 6] = [
+            (
+                "a bad token",
+                line(good(50).replace(&token, &"f".repeat(64))),
+            ),
+            (
+                "a wrong action",
+                line(good(50).replace(UPDATE_NOW, "quit_now")),
+            ),
+            ("malformed JSON", line(good(50).replacen('}', "", 1))),
+            (
+                "a line too long",
+                line(format!("{}{}", good(50), " ".repeat(LINE_MAX as usize))),
+            ),
+            ("a line never ended", good(50).into_bytes()),
+            ("a notice too long", line(good(NOTICE_MAX_MS + 1))),
+        ];
+        for (what, bytes) in bad {
+            let reply = ask(dir.path(), bytes);
+            assert!(!reply.ok && reply.pid.is_none(), "{what}: {reply:?}");
+            assert!(reply.error.is_some(), "{what}: no reason given");
+        }
+        assert_eq!(quit.seen(), Vec::<String>::new(), "a bad request quit");
+        let lines = audit(dir.path());
+        let outcomes: Vec<&str> = lines
+            .iter()
+            .map(|l| l["outcome"].as_str().expect("an outcome"))
+            .collect();
+        assert_eq!(outcomes, ["refused"; 6], "{lines:#?}");
+        assert!(
+            lines.iter().all(|l| l["peer"]["pid"] == std::process::id()),
+            "each refusal names its asker: {lines:#?}"
+        );
+
+        let reply = ask(dir.path(), line(good(50)));
+        assert!(reply.ok, "{reply:?}");
+        assert_eq!(reply.pid, Some(std::process::id()));
+        assert_eq!(quit.seen(), ["announce socket test", "exit"]);
+        let outcomes: Vec<String> = audit(dir.path())
+            .iter()
+            .skip(6)
+            .map(|l| l["outcome"].as_str().expect("an outcome").to_owned())
+            .collect();
+        assert_eq!(outcomes, ["accepted", "quitting"]);
     }
 
     /// The kernel names the asker: this process, by its uid, pid and program.

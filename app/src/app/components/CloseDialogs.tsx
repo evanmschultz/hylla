@@ -31,18 +31,34 @@ type Props = {
   onConfirmAppClose: () => void;
 };
 
-function appCloseMessage(blocker: AppCloseBlocker): string {
-  const dirty =
-    blocker.dirtyEditors === 1
-      ? "1 file has unsaved changes"
-      : `${blocker.dirtyEditors} files have unsaved changes`;
-  if (blocker.dirtyEditors > 0 && blocker.busyTerminal) {
-    return `A process is still running and ${dirty}. Quitting will terminate it and discard the changes.`;
+/**
+ * What a quit does, one line each: desktop terminals live on in the
+ * terminal service; what it cannot keep, and unsaved files, are said.
+ */
+export function appCloseLines(blocker: AppCloseBlocker): string[] {
+  const lines = [
+    "Your terminals keep running in the background.",
+    "They come back when you open Hylla again.",
+  ];
+  const ending = blocker.endingTerminals;
+  if (ending === 1) lines.push("1 terminal cannot keep running, and ends.");
+  if (ending !== null && ending > 1) {
+    lines.push(`${ending} terminals cannot keep running, and end.`);
   }
-  if (blocker.dirtyEditors > 0) {
-    return `${dirty.charAt(0).toUpperCase()}${dirty.slice(1)}. Quitting will discard them.`;
+  if (blocker.countError !== undefined) {
+    lines.push(
+      `Hylla could not check which terminals keep running: ${blocker.countError}`,
+    );
   }
-  return "A process is still running in a terminal. Quitting will terminate it.";
+  if (blocker.dirtyEditors === 1) {
+    lines.push("1 file has unsaved changes. Quitting drops them.");
+  }
+  if (blocker.dirtyEditors > 1) {
+    lines.push(
+      `${blocker.dirtyEditors} files have unsaved changes. Quitting drops them.`,
+    );
+  }
+  return lines;
 }
 
 /** Confirmation dialogs for closing dirty editors and terminals with live processes. */
@@ -69,6 +85,12 @@ export function CloseDialogs({
     lastTitle.current = tabs.find((t) => t.id === pendingCloseTab)?.title;
   }
   const closingTitle = lastTitle.current;
+  // Held for the same reason while the quit question fades out.
+  const lastAppClose = useRef<AppCloseBlocker | null>(null);
+  if (pendingAppClose !== null) lastAppClose.current = pendingAppClose;
+  const quitLines = lastAppClose.current
+    ? appCloseLines(lastAppClose.current)
+    : [];
   const [saving, setSaving] = useState(false);
   return (
     <>
@@ -170,11 +192,15 @@ export function CloseDialogs({
         open={pendingAppClose !== null}
         onOpenChange={(open) => !open && onCancelAppClose()}
       >
-        <AlertDialogContent>
+        <AlertDialogContent data-testid="quit-ask">
           <AlertDialogHeader>
             <AlertDialogTitle>Quit Hylla?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingAppClose ? appCloseMessage(pendingAppClose) : ""}
+            <AlertDialogDescription asChild>
+              <div>
+                {quitLines.map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+              </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -182,7 +208,7 @@ export function CloseDialogs({
               Cancel
             </AlertDialogCancel>
             <AlertDialogAction onClick={onConfirmAppClose}>
-              Quit Anyway
+              Quit
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

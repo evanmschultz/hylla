@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { AppCloseBlocker } from "@/app/hooks/useAppCloseGuard";
 import type { Tab } from "@/modules/tabs";
 import {
   act,
@@ -45,6 +46,92 @@ function ask(onSaveClose: () => Promise<void>) {
   );
   return { ...told, dialog: screen.getByRole("alertdialog") };
 }
+
+function askQuit(blocker: AppCloseBlocker) {
+  const told = { onCancelAppClose: vi.fn(), onConfirmAppClose: vi.fn() };
+  render(
+    <CloseDialogs
+      tabs={[]}
+      pendingCloseTab={null}
+      onCancelClose={vi.fn()}
+      onConfirmClose={vi.fn()}
+      onSaveClose={vi.fn(async () => {})}
+      pendingTerminalCloseTab={null}
+      onCancelTerminalClose={vi.fn()}
+      onConfirmTerminalClose={vi.fn()}
+      pendingDeleteTabs={null}
+      onCancelDeleteClose={vi.fn()}
+      onConfirmDeleteClose={vi.fn()}
+      pendingAppClose={blocker}
+      {...told}
+    />,
+  );
+  const dialog = screen.getByRole("alertdialog");
+  const description = document.getElementById(
+    dialog.getAttribute("aria-describedby") ?? "",
+  );
+  return {
+    ...told,
+    dialog,
+    lines: [...(description?.querySelectorAll("p") ?? [])].map(
+      (p) => p.textContent,
+    ),
+  };
+}
+
+const KEEP = [
+  "Your terminals keep running in the background.",
+  "They come back when you open Hylla again.",
+];
+
+describe("quitting Hylla", () => {
+  it("says the terminals keep running, and offers Cancel or Quit", () => {
+    const { dialog, lines, onConfirmAppClose } = askQuit({
+      dirtyEditors: 0,
+      endingTerminals: 0,
+    });
+    expect({
+      title: within(dialog).getByRole("heading").textContent,
+      lines,
+      buttons: within(dialog)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    }).toEqual({
+      title: "Quit Hylla?",
+      lines: KEEP,
+      buttons: ["Cancel", "Quit"],
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Quit" }));
+    expect(onConfirmAppClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("says what ends: terminals it cannot keep, and unsaved files", () => {
+    expect(askQuit({ dirtyEditors: 1, endingTerminals: 1 }).lines).toEqual([
+      ...KEEP,
+      "1 terminal cannot keep running, and ends.",
+      "1 file has unsaved changes. Quitting drops them.",
+    ]);
+    cleanup();
+    expect(askQuit({ dirtyEditors: 3, endingTerminals: 2 }).lines).toEqual([
+      ...KEEP,
+      "2 terminals cannot keep running, and end.",
+      "3 files have unsaved changes. Quitting drops them.",
+    ]);
+  });
+
+  it("says so when it could not check the terminals", () => {
+    expect(
+      askQuit({
+        dirtyEditors: 0,
+        endingTerminals: null,
+        countError: "no daemon",
+      }).lines,
+    ).toEqual([
+      ...KEEP,
+      "Hylla could not check which terminals keep running: no daemon",
+    ]);
+  });
+});
 
 describe("closing a file with unsaved changes (DL-456 item 4)", () => {
   it("asks to save or revert, in short words", () => {

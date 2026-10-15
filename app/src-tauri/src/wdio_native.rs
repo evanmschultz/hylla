@@ -92,6 +92,14 @@ enum Input {
     /// the key window, and an inactive app has none, so that step is taken
     /// here, to the responder the key window would have had.
     MenuItem { chars: String },
+    /// The main menu's Quit, chosen as a click on it chooses it: the menu
+    /// holding it performs it, sending `terminate:` up the responder chain.
+    QuitMenuItem,
+    /// The quit Apple Event the Dock's Quit sends, addressed to this process
+    /// by its pid and queued as one from the Dock is.
+    QuitAppleEvent,
+    /// The main window's close button pressed, as a click on it presses it.
+    CloseWindow,
     /// One step of a primary-button drag at a point given in the page's CSS
     /// pixels: the button going down, the mouse moving with it held, or the
     /// button coming up. Each step is its own request, so the page handles one
@@ -738,6 +746,113 @@ unsafe fn menu_item(menu: *mut AnyObject, chars: &str) -> Option<(String, Sel, *
     None
 }
 
+/// The item in `menu`, or any menu under it, whose action is `action`: the
+/// menu holding it, its index there, and its title.
+///
+/// # Safety
+/// Main thread only; `menu` is a live `NSMenu` or null.
+unsafe fn item_with_action(
+    menu: *mut AnyObject,
+    action: Sel,
+) -> Option<(*mut AnyObject, isize, String)> {
+    if menu.is_null() {
+        return None;
+    }
+    let count: isize = msg_send![menu, numberOfItems];
+    for i in 0..count {
+        let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+        let its: Option<Sel> = msg_send![item, action];
+        if its == Some(action) {
+            let title: *mut NSString = msg_send![item, title];
+            let title = if title.is_null() {
+                String::new()
+            } else {
+                (*title).to_string()
+            };
+            return Some((menu, i, title));
+        }
+        let sub: *mut AnyObject = msg_send![item, submenu];
+        if let Some(found) = item_with_action(sub, action) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+extern "C" {
+    static _dispatch_main_q: std::ffi::c_void;
+    fn dispatch_async_f(
+        queue: *const std::ffi::c_void,
+        context: *mut std::ffi::c_void,
+        work: extern "C" fn(*mut std::ffi::c_void),
+    );
+}
+
+/// A menu and the index of the item to click in it.
+struct Click(*mut AnyObject, isize);
+
+extern "C" fn click(context: *mut std::ffi::c_void) {
+    // SAFETY: `context` is the box `click_later` leaked, taken back once, on
+    // the main queue, where the menu (held by the main menu) is still live.
+    unsafe {
+        let Click(menu, index) = *Box::from_raw(context.cast::<Click>());
+        let _: () = msg_send![menu, performActionForItemAtIndex: index];
+    }
+}
+
+/// Clicks item `index` of `menu` once the main queue next runs.
+///
+/// # Safety
+/// `menu` is a live `NSMenu` the main menu holds.
+unsafe fn click_later(menu: *mut AnyObject, index: isize) {
+    let context = Box::into_raw(Box::new(Click(menu, index))).cast();
+    dispatch_async_f(&raw const _dispatch_main_q, context, click);
+}
+
+/// AppKit's `kAENoReply`: the sender does not wait, as the Dock does not.
+const AE_NO_REPLY: usize = 1;
+
+/// Queues the core `quit` Apple Event to this process by its pid.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn send_quit_event() -> serde_json::Value {
+    let descriptor = class(c"NSAppleEventDescriptor");
+    let pid = libc::getpid();
+    let target: *mut AnyObject = msg_send![descriptor, descriptorWithProcessIdentifier: pid];
+    if target.is_null() {
+        return serde_json::json!({ "error": "no descriptor for this process" });
+    }
+    let event: *mut AnyObject = msg_send![
+        descriptor,
+        appleEventWithEventClass: u32::from_be_bytes(*b"aevt"),
+        eventID: u32::from_be_bytes(*b"quit"),
+        targetDescriptor: target,
+        returnID: -1i16,
+        transactionID: 0i32
+    ];
+    if event.is_null() {
+        return serde_json::json!({ "error": "the quit event could not be made" });
+    }
+    let mut error: *mut AnyObject = std::ptr::null_mut();
+    let _reply: *mut AnyObject = msg_send![
+        event,
+        sendEventWithOptions: AE_NO_REPLY,
+        timeout: 5.0f64,
+        error: &mut error
+    ];
+    if !error.is_null() {
+        let why: *mut NSString = msg_send![error, localizedDescription];
+        let why = if why.is_null() {
+            "no reason given".to_owned()
+        } else {
+            (*why).to_string()
+        };
+        return serde_json::json!({ "error": format!("the quit event was not sent: {why}") });
+    }
+    serde_json::json!({ "sent": "aevt/quit", "to_pid": pid })
+}
+
 /// A secondary click at (`x`, `y`) in the page's CSS pixels, handed to `window`.
 ///
 /// # Safety
@@ -881,6 +996,23 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     "responder": class_name,
                     "sent": sent.as_bool(),
                 });
+            }
+            Input::QuitMenuItem => {
+                let menu: *mut AnyObject = msg_send![ns_app, mainMenu];
+                let Some((holder, index, title)) = item_with_action(menu, sel!(terminate:)) else {
+                    return serde_json::json!({ "error": "no menu item quits the app" });
+                };
+                // Clicked from the main queue, as AppKit's own menu tracking
+                // runs it, and not inside this event callback: a quit that
+                // goes through ends this process there, and the asker
+                // watches the pid.
+                click_later(holder, index);
+                return serde_json::json!({ "app_active": active.as_bool(), "item": title });
+            }
+            Input::QuitAppleEvent => return send_quit_event(),
+            Input::CloseWindow => {
+                let _: () = msg_send![window, performClose: std::ptr::null_mut::<AnyObject>()];
+                return serde_json::json!({ "app_active": active.as_bool(), "pressed": "close" });
             }
             Input::CommandKey { chars, key_code } => {
                 let event = |kind: usize| command_key(kind, chars, *key_code, uptime, number);

@@ -1,5 +1,6 @@
 import type { Tab } from "@/modules/tabs";
-import { leafHasForegroundProcess, leafIds } from "@/modules/terminal";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   type RefObject,
@@ -8,60 +9,116 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 
-async function anyTerminalBusy(tabs: Tab[]): Promise<boolean> {
-  const leaves = tabs.flatMap((t) =>
-    t.kind === "terminal" ? leafIds(t.paneTree) : [],
-  );
-  if (leaves.length === 0) return false;
-  const checks = await Promise.all(leaves.map(leafHasForegroundProcess));
-  return checks.some(Boolean);
-}
+/** `ASK_EVENT` in `src-tauri/src/quit_guard.rs`. */
+export const QUIT_ASK_EVENT = "hylla:quit-asked";
 
+/** What "Quit Hylla?" tells the person. */
 export type AppCloseBlocker = {
   dirtyEditors: number;
-  busyTerminal: boolean;
+  /** Terminals the quit ends; `null` when the app could not say. */
+  endingTerminals: number | null;
+  /** Why the app could not say, when it could not. */
+  countError?: string;
 };
 
-export function useAppCloseGuard(tabsRef: RefObject<Tab[]>) {
+/** How the page reaches the app to ask before a quit. */
+export interface QuitClient {
+  /** Closing the window; the close is held, never carried out here. */
+  onCloseRequested(ask: () => void): Promise<() => void>;
+  /** Cmd-Q, the menu's Quit or the Dock's Quit, held by the app. */
+  onQuitAsked(ask: () => void): Promise<() => void>;
+  /** Tells the app this page asks from now on. */
+  ready(): Promise<void>;
+  /** How many terminals a quit now would end. */
+  endingTerminals(): Promise<number>;
+  /** Quits, the person having said so. */
+  quit(): Promise<void>;
+}
+
+export const tauriQuitClient: QuitClient = {
+  onCloseRequested: (ask) =>
+    getCurrentWindow().onCloseRequested((event) => {
+      event.preventDefault();
+      ask();
+    }),
+  onQuitAsked: (ask) => listen(QUIT_ASK_EVENT, () => ask()),
+  ready: () => invoke<void>("app_quit_guard_ready"),
+  endingTerminals: () => invoke<number>("pty_quit_ends"),
+  quit: () => invoke<void>("app_quit"),
+};
+
+/**
+ * Asks before every quit a person starts: closing the window, Cmd-Q, the
+ * menu's Quit, the Dock's Quit. Off where there is no quit to ask about.
+ */
+export function useAppCloseGuard(
+  tabsRef: RefObject<Tab[]>,
+  { enabled = true, client = tauriQuitClient } = {},
+) {
   const [pendingAppClose, setPendingAppClose] =
     useState<AppCloseBlocker | null>(null);
-  const forceClose = useRef(false);
+  const live = useRef(true);
+
+  const ask = useCallback(async () => {
+    let endingTerminals: number | null = null;
+    let countError: string | undefined;
+    try {
+      endingTerminals = await client.endingTerminals();
+    } catch (e) {
+      countError = String(e);
+    }
+    // Counted after the await so edits made during it are seen.
+    const dirtyEditors = tabsRef.current.filter(
+      (t) => t.kind === "editor" && t.dirty,
+    ).length;
+    if (live.current) {
+      setPendingAppClose({ dirtyEditors, endingTerminals, countError });
+    }
+  }, [client, tabsRef]);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-    void getCurrentWindow()
-      .onCloseRequested(async (event) => {
-        if (forceClose.current) return;
-        event.preventDefault();
-        const busyTerminal = await anyTerminalBusy(tabsRef.current);
-        // Count after the await so edits made during the IPC check are seen.
-        const dirtyEditors = tabsRef.current.filter(
-          (t) => t.kind === "editor" && t.dirty,
-        ).length;
-        if (dirtyEditors > 0 || busyTerminal) {
-          setPendingAppClose({ dirtyEditors, busyTerminal });
-        } else {
-          forceClose.current = true;
-          void getCurrentWindow().close();
+    if (!enabled) return;
+    live.current = true;
+    const asking = () => void ask();
+    const stops = [client.onCloseRequested(asking), client.onQuitAsked(asking)];
+    // Only once both listen does the app hold a quit for this page to ask.
+    void Promise.all(stops).then(
+      async () => {
+        if (!live.current) return;
+        try {
+          await client.ready();
+          // Read by the real-app suite: a quit sent before this goes through.
+          document.documentElement.dataset.quitGuard = "armed";
+        } catch (e) {
+          console.error("quit question not armed:", e);
+          toast.error("Quitting will not ask first", {
+            description: String(e),
+          });
         }
-      })
-      .then((un) => {
-        if (disposed) un();
-        else unlisten = un;
-      });
+      },
+      (e) => console.error("quit question not listening:", e),
+    );
     return () => {
-      disposed = true;
-      unlisten?.();
+      live.current = false;
+      delete document.documentElement.dataset.quitGuard;
+      for (const stop of stops) {
+        stop.then(
+          (unlisten) => unlisten(),
+          () => {},
+        );
+      }
     };
-  }, [tabsRef]);
+  }, [enabled, client, ask]);
 
   const confirmAppClose = useCallback(() => {
     setPendingAppClose(null);
-    forceClose.current = true;
-    void getCurrentWindow().close();
-  }, []);
+    client.quit().catch((e) => {
+      console.error("quit failed:", e);
+      toast.error("Hylla did not quit", { description: String(e) });
+    });
+  }, [client]);
 
   const cancelAppClose = useCallback(() => setPendingAppClose(null), []);
 
