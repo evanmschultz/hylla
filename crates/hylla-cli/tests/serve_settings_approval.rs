@@ -1354,7 +1354,8 @@ async fn a_meaning_search_index_that_cannot_be_made_is_said_with_its_reason_and_
 /// `hylla serve` makes meaning search's index once, at its start, and nothing
 /// on it tries again. When that try fails for a reason that is no lock, its
 /// meaning search says it could not get ready, with the kind of failure and
-/// the reason, as the desktop's does, rather than "getting ready" for ever.
+/// the reason, rather than "getting ready" for ever, and offers what works
+/// there: search by keyword, or restart the serve once the cause is fixed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_whose_own_index_build_failed_says_so_rather_than_getting_ready() {
     let (sink, _pushes) =
@@ -1389,11 +1390,22 @@ async fn a_serve_whose_own_index_build_failed_says_so_rather_than_getting_ready(
             "{answer}"
         );
         assert_eq!(data["cause"], json!("read_only"), "{answer}");
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
         assert!(
-            answer["error"]["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("readonly")),
+            message.contains("readonly"),
             "the reason rides along: {answer}"
+        );
+        // The cause in plain words, and only what works on a serve: nothing
+        // here tries again, so it is never offered.
+        assert!(
+            message.contains("Hylla is not allowed to change the board's file, work.db"),
+            "{message}"
+        );
+        assert!(message.contains("Search by keyword"), "{message}");
+        assert!(message.contains("restart `hylla serve`"), "{message}");
+        assert!(
+            !message.to_lowercase().contains("try again"),
+            "a serve that never retries offers no Try again: {message}"
         );
     }
     serve.finish();

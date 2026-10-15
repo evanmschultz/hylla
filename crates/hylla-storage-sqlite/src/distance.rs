@@ -252,6 +252,46 @@ mod tests {
         assert!((orthogonal - 1.0).abs() < 1e-12, "{orthogonal}");
     }
 
+    /// Cosine worked wholly in `f32`: the formula a second, drifting copy
+    /// would most likely be. It exists so the test below can show its inputs
+    /// tell such a copy apart from the store's own.
+    #[allow(clippy::cast_possible_truncation)]
+    fn f32_score(query: &[f32], piece: &[f32]) -> f32 {
+        let (mut dot, mut left, mut right) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for (l, r) in query.iter().zip(piece) {
+            dot += l * r;
+            left += l * l;
+            right += r * r;
+        }
+        dot / (left.sqrt() * right.sqrt())
+    }
+
+    /// A score worked in hand is the scan's own, bit for bit, on vectors whose
+    /// cosine comes out differently in `f32` arithmetic: a second formula that
+    /// drifted from the store's would fail here.
+    #[test]
+    fn a_score_in_hand_is_the_scans_own_bit_for_bit() {
+        let conn = conn();
+        for (query, piece) in [
+            (vec![0.0_f32, 0.0, 1.0], vec![1.0_f32, 1.0, 2.0]),
+            (vec![0.0_f32, 0.0, 1.0], vec![2.0_f32, 1.0, 1.0]),
+            (vec![1.0_f32, 1.0, 1.0, 0.0], vec![0.0_f32, 2.0, 1.0, 1.0]),
+        ] {
+            let scan = score_of(sql_distance(&conn, &query, &piece));
+            let in_hand = vector_score(&query, &piece).expect("one width");
+            assert_ne!(
+                f32_score(&query, &piece).to_bits(),
+                scan.to_bits(),
+                "precondition: {query:?} and {piece:?} score differently in f32 arithmetic"
+            );
+            assert_eq!(
+                in_hand.to_bits(),
+                scan.to_bits(),
+                "{query:?} against {piece:?}: in hand {in_hand}, scan {scan}"
+            );
+        }
+    }
+
     #[test]
     fn a_malformed_vector_is_refused_by_type() {
         let one = bytes(&[1.0]);

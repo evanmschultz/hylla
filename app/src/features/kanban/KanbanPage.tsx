@@ -67,7 +67,7 @@ import {
 } from "react";
 import { ArchivedLane } from "./ArchivedLane";
 import { BoardColumns } from "./BoardColumns";
-import { BoardFinder } from "./BoardFinder";
+import { BoardFinder, BoardSearchNotices } from "./BoardFinder";
 import {
   columnLabel,
   isBoardCard,
@@ -846,7 +846,8 @@ export default function KanbanPage({
         // and leave a gap under the card.
         // A card shown takes the whole place, edge to edge, under its own one
         // bar (DL-605 item 1, DL-607): no padding or gap round it.
-        className={`flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col ${
+        // Positioned, so the search's notices can lie over its foot.
+        className={`relative flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col ${
           cardShown ? "" : "gap-4 p-4 @min-[48rem]:p-6"
         }`}
       >
@@ -894,12 +895,7 @@ export default function KanbanPage({
                       setModeNotice(null);
                       setSearchMode(next);
                     }}
-                    modeNotice={modeNotice}
                     searching={search.searching}
-                    searchError={search.error}
-                    gettingReady={search.gettingReady}
-                    meaningFailed={search.meaningFailed}
-                    onRetryMeaning={search.retryMeaning}
                     lead={
                       // The page title at the section size while the search
                       // shares its row, kept small beside it (DL-578 item 1):
@@ -944,6 +940,18 @@ export default function KanbanPage({
               </div>
             </div>
           </header>
+        )}
+        {/* Straight after the search in the keyboard's order, but out of the
+            page's flow, over the board's foot: a notice coming or going moves
+            no card. */}
+        {!cardShown && searching && board !== null && view !== null && (
+          <BoardSearchNotices
+            modeNotice={modeNotice}
+            searchError={search.error}
+            gettingReady={search.gettingReady}
+            meaningFailed={search.meaningFailed}
+            onRetryMeaning={search.retryMeaning}
+          />
         )}
 
         {sortedRuns.length > 0 && (

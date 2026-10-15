@@ -272,6 +272,19 @@ pub(crate) enum BoardSearchToolError {
     /// The serve is pinned to a card; the board is the orchestrator's.
     #[error("`{TOOL}` is orchestrator-only; this serve is pinned to card `{pinned}`")]
     OrchOnly { pinned: String },
+    /// This serve's own try, at its start, to make the board's vector index
+    /// failed. Nothing on a serve tries again, so this says what does work
+    /// rather than "try again".
+    #[error(
+        "`{TOOL}`: {} board search could not get ready on this serve: {}. Search by keyword (mode \"keyword\") meanwhile, or fix that and restart `hylla serve`, which makes the index as it starts. What failed: {reason}",
+        mode.as_str(),
+        cause.plain()
+    )]
+    ServeIndexFailed {
+        mode: SearchMode,
+        cause: hylla_work::IndexFailCause,
+        reason: String,
+    },
     /// The shared board search refused or failed.
     #[error("`{TOOL}`: {0}")]
     Search(#[from] BoardSearchRefusal),
@@ -289,7 +302,9 @@ impl BoardSearchToolError {
             Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
             Self::Search(R::ModelsNotWired) => "board-models-not-wired",
             Self::Search(R::GettingReady { .. }) => "board-search-getting-ready",
-            Self::Search(R::IndexFailed { .. }) => "board-search-index-failed",
+            Self::ServeIndexFailed { .. } | Self::Search(R::IndexFailed { .. }) => {
+                "board-search-index-failed"
+            }
             Self::Search(R::Model(_)) => "board-embedding-model-invalid",
             Self::Search(R::Weights(_)) => "board-ranking-weights-invalid",
             Self::Search(R::ZeroLimit) => "limit-invalid",
@@ -335,7 +350,7 @@ impl BoardSearchToolError {
 
     fn is_internal(&self) -> bool {
         match self {
-            Self::WorkNotConfigured | Self::Settings(_) => true,
+            Self::WorkNotConfigured | Self::Settings(_) | Self::ServeIndexFailed { .. } => true,
             Self::Search(refusal) => !refusal.is_caller_error(),
             Self::OrchOnly { .. } => false,
         }
@@ -359,7 +374,9 @@ impl From<BoardSearchToolError> for rmcp::ErrorData {
         if let Some(field) = err.field() {
             data["field"] = serde_json::Value::String(field.to_owned());
         }
-        if let BoardSearchToolError::Search(BoardSearchRefusal::IndexFailed { cause, .. }) = &err {
+        if let BoardSearchToolError::ServeIndexFailed { cause, .. }
+        | BoardSearchToolError::Search(BoardSearchRefusal::IndexFailed { cause, .. }) = &err
+        {
             data["cause"] = serde_json::json!(cause);
         }
         if err.is_internal() {
@@ -570,16 +587,16 @@ impl HyllaServer {
 
     /// An index not made yet, on a serve whose own try to make it failed, is
     /// that failure: nothing here is getting it ready.
-    fn naming_index_failure(&self, refusal: BoardSearchRefusal) -> BoardSearchRefusal {
+    fn naming_index_failure(&self, refusal: BoardSearchRefusal) -> BoardSearchToolError {
         match (refusal, self.board_index_failure()) {
             (BoardSearchRefusal::GettingReady { mode }, Some((cause, reason))) => {
-                BoardSearchRefusal::IndexFailed {
+                BoardSearchToolError::ServeIndexFailed {
                     mode,
                     cause: *cause,
                     reason: reason.clone(),
                 }
             }
-            (other, _) => other,
+            (other, _) => other.into(),
         }
     }
 

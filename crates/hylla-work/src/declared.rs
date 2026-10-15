@@ -195,6 +195,21 @@ impl IndexFailCause {
             _ => Self::Other,
         }
     }
+
+    /// What is wrong, in plain words, for a reader who should not have to
+    /// read the storage's own message to know what to fix.
+    #[must_use]
+    pub fn plain(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "Hylla is not allowed to change the board's file, work.db",
+            Self::DiskFull => "the disk is full",
+            Self::CannotOpen => "Hylla could not open the board's file, work.db",
+            Self::Damaged => "the board's file, work.db, is damaged",
+            Self::Disk => "reading or writing the disk failed",
+            Self::Model => "the meaning model could not be used",
+            Self::Other => "something went wrong while making it",
+        }
+    }
 }
 
 impl BoardSearchRefusal {

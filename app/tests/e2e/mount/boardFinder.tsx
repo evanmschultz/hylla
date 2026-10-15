@@ -7,7 +7,10 @@
  *
  * Served by Vite as source, as `compose.tsx` is.
  */
-import { BoardFinder } from "@/features/kanban/BoardFinder";
+import {
+  BoardFinder,
+  BoardSearchNotices,
+} from "@/features/kanban/BoardFinder";
 import type { BoardFilter, ShownSort } from "@/features/kanban/boardView";
 import type { BoardSearchMode, KanbanColumn } from "@/lib/hylla";
 import type { PlainWords } from "@/lib/hylla/boardSearchWords";
@@ -33,10 +36,15 @@ export interface FinderMount {
   gettingReady?: string | null;
   /** Search by meaning could not get ready. */
   meaningFailed?: PlainWords | null;
+  /** A search for the box's words is on its way. */
+  searching?: boolean;
 }
 
 /** What a spec may change after mounting, as the board's search would. */
-export type FinderNotices = Pick<FinderMount, "gettingReady" | "meaningFailed">;
+export type FinderNotices = Pick<
+  FinderMount,
+  "gettingReady" | "meaningFailed" | "searching"
+>;
 
 declare global {
   interface Window {
@@ -54,29 +62,36 @@ function Finder({ start }: { start: FinderMount }) {
   const [notices, setNotices] = useState<FinderNotices>({
     gettingReady: start.gettingReady ?? null,
     meaningFailed: start.meaningFailed ?? null,
+    searching: start.searching ?? false,
   });
   window.setFinderNotices = setNotices;
   return (
-    <>
+    // Positioned and at least the panel's height, its box reaching the
+    // panel's sides and foot past the gutter, as the board page's does, so
+    // the notices lie over the panel's foot as they do on the board.
+    <div className="relative -mx-4 flex min-h-full flex-col px-4">
       <BoardFinder
-      sort={sort}
-      onSort={setSort}
-      filter={filter}
-      onFilter={setFilter}
-      columns={COLUMNS}
-      authors={["orchestrator", "evan"]}
-      shown={3}
-      total={300}
-      mode={mode}
-      modes={["keyword", "vector", "mixed"]}
-      onMode={setMode}
-      searchError={start.error}
-      modeNotice={start.notice ?? null}
-      gettingReady={notices.gettingReady ?? null}
-      meaningFailed={notices.meaningFailed ?? null}
-      onRetryMeaning={() => {
-        window.finderRetries = (window.finderRetries ?? 0) + 1;
-      }}
+        sort={sort}
+        onSort={setSort}
+        filter={filter}
+        onFilter={setFilter}
+        columns={COLUMNS}
+        authors={["orchestrator", "evan"]}
+        shown={3}
+        total={300}
+        mode={mode}
+        modes={["keyword", "vector", "mixed"]}
+        onMode={setMode}
+        searching={notices.searching ?? false}
+      />
+      <BoardSearchNotices
+        searchError={start.error}
+        modeNotice={start.notice ?? null}
+        gettingReady={notices.gettingReady ?? null}
+        meaningFailed={notices.meaningFailed ?? null}
+        onRetryMeaning={() => {
+          window.finderRetries = (window.finderRetries ?? 0) + 1;
+        }}
       />
       {/* What follows the finder on the board: a column and its first card,
           in the same flow, so a spec sees whatever the finder pushes. */}
@@ -89,22 +104,27 @@ function Finder({ start }: { start: FinderMount }) {
           A card below the search
         </article>
       </section>
-    </>
+    </div>
   );
 }
 
 export function mountBoardFinder(start: FinderMount): void {
   const host = document.createElement("div");
   host.setAttribute("data-testid", "finder-panel");
-  // The board's own side gutter (`px-4`), at the panel's width.
+  // The board's own side gutter (`px-4`), at the panel's width, and the
+  // view's height, scrolling as the board's panel does.
   Object.assign(host.style, {
     position: "fixed",
     top: "0",
     left: "0",
     zIndex: "40",
     width: `${start.width}px`,
+    height: "100vh",
+    overflowY: "auto",
+    // No bar taking from the panel's width, which the specs measure.
+    scrollbarWidth: "none",
     boxSizing: "border-box",
-    padding: "8px 16px",
+    padding: "8px 16px 0",
     background: "var(--background)",
   });
   document.body.append(host);

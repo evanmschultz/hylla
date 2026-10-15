@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WEIGHTS_DEFAULTS_TOML};
 use hylla_settings::{BoardSearchSettings, SettingsDb};
-use hylla_test_support::fixture_server::{BagOfWordsServer, spawn_bag_of_words_embeddings_server};
+use hylla_test_support::fixture_server::{
+    BagOfWordsServer, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
+};
 use hylla_test_support::lock::HeldWriteLock;
 use hylla_work::{
     Author, BoardSearchRequest, DeclaredColumns, NewCard, SearchMode, WorkGraph,
@@ -170,6 +172,20 @@ async fn a_meaning_search_answers_at_once_while_work_db_is_held() {
     lock.release();
 }
 
+/// Cosine worked wholly in `f32`, the likeliest form of a second formula
+/// drifting from the store's; here only to show the card below tells the two
+/// apart.
+#[allow(clippy::cast_possible_truncation)]
+fn f32_score(query: &[f32], piece: &[f32]) -> f32 {
+    let (mut dot, mut left, mut right) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for (l, r) in query.iter().zip(piece) {
+        dot += l * r;
+        left += l * l;
+        right += r * r;
+    }
+    dot / (left.sqrt() * right.sqrt())
+}
+
 /// A card added since the last search by meaning has no saved vector. Under
 /// a held lock the search still answers at once and finds it: its vector is
 /// made and scored now, and saved by a later search once the lock is gone.
@@ -177,7 +193,10 @@ async fn a_meaning_search_answers_at_once_while_work_db_is_held() {
 async fn a_card_with_no_saved_vector_is_found_at_once_while_work_db_is_held() {
     let w = world().await;
     timed(&w, SearchMode::Vector, "plover").await;
-    card(&w.work, "fresh", "plover chick").await;
+    // Words whose cosine against "chick" comes out differently in `f32`
+    // arithmetic, so the score check below fails on a second formula.
+    const FRESH: &str = "plover chick chick";
+    card(&w.work, "fresh", FRESH).await;
     let lock = HeldWriteLock::take(&w.work_db);
     for mode in [SearchMode::Vector, SearchMode::Mixed] {
         let (keys, took) = timed(&w, mode, "chick").await;
@@ -217,6 +236,15 @@ async fn a_card_with_no_saved_vector_is_found_at_once_while_work_db_is_held() {
             .and_then(|c| c.score)
             .expect("fresh is found")
     };
+    let (query, piece) = (
+        bag_of_words_vector("chick", DIM as usize),
+        bag_of_words_vector(&format!("bird\n\n{FRESH}"), DIM as usize),
+    );
+    assert_ne!(
+        f64::from(f32_score(&query, &piece)).to_bits(),
+        score(&saved).to_bits(),
+        "precondition: the scan's score for the fresh card differs from f32 arithmetic's"
+    );
     assert_eq!(
         score(&in_hand).to_bits(),
         score(&saved).to_bits(),

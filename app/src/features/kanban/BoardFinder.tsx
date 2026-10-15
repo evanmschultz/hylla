@@ -4,7 +4,9 @@
  * and the filters are the search's options, in one fold under the field
  * (DL-557). Each says what it does: "Sort: <order>". Every filter that is on
  * shows as a chip that takes it off again, folded or not, so what narrows the
- * board is always on screen. The count says how many cards show.
+ * board is always on screen. The count says how many cards show. What the
+ * search has to say beyond that lies over the board's foot, in
+ * `BoardSearchNotices`.
  *
  * Cards whose own text holds the words show as they are typed; the board
  * search the MCP runs too (DL-531) then adds those it finds in comments,
@@ -39,14 +41,7 @@ import {
   Sorting05Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  type ReactElement,
-  type ReactNode,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactElement, type ReactNode, useId } from "react";
 import { columnLabel } from "./board";
 import {
   BOARD_SORTS,
@@ -159,12 +154,7 @@ export function BoardFinder({
   mode = "keyword",
   modes = ["keyword"],
   onMode,
-  modeNotice = null,
   searching = false,
-  searchError = null,
-  gettingReady = null,
-  meaningFailed = null,
-  onRetryMeaning,
 }: {
   /**
    * Drawn first in the field's own row: the board's small name, so the search
@@ -192,18 +182,8 @@ export function BoardFinder({
   /** The modes the host offers; "Search by" shows only for more than one. */
   modes?: readonly BoardSearchMode[];
   onMode?: (mode: BoardSearchMode) => void;
-  /** Why the mode chosen is no longer the one searched by. */
-  modeNotice?: string | null;
   /** A search for the box's words is on its way. */
   searching?: boolean;
-  /** Why the last search failed, in the person's words. */
-  searchError?: PlainWords | null;
-  /** Search by meaning is getting ready, in the person's words. */
-  gettingReady?: string | null;
-  /** Search by meaning could not get ready: what to say, and why. */
-  meaningFailed?: PlainWords | null;
-  /** Asks the host to try again to get search by meaning ready. */
-  onRetryMeaning?: () => void;
 }): ReactElement {
   const sortId = useId();
   const modeId = useId();
@@ -473,21 +453,7 @@ export function BoardFinder({
             ))}
           </ul>
         )}
-        <p
-          role="status"
-          data-testid="kanban-shown"
-          data-empty={shown === 0 ? "" : undefined}
-          aria-busy={searching}
-          className={
-            shown === 0
-              ? "text-body text-foreground"
-              : "text-body text-muted-foreground"
-          }
-        >
-          {/* The count is the cards on screen now, never held for the
-              deeper search (DL-560), which only adds to it. */}
-          {`${shown === 0 && !searching ? "No cards match. " : ""}${shown} of ${total} card${total === 1 ? "" : "s"}${searching ? ". Searching more…" : ""}`}
-        </p>
+        <Count shown={shown} total={total} searching={searching} />
         {isFiltered(filter) && (
           <Button
             variant="ghost"
@@ -500,24 +466,132 @@ export function BoardFinder({
           </Button>
         )}
       </div>
-      {/* Always mounted: a live region inserted with its text is not
-          announced. */}
+    </section>
+  );
+}
+
+/**
+ * How many cards show, as one status. Every form it can take is laid out in
+ * the same place, all but the one said kept invisible, so it is as tall and
+ * as wide whichever it says: the words "Searching more…" coming and going
+ * never move the board below. In a panel too narrow for the longest form on
+ * one line, every form takes the same lines rather than one being cut.
+ */
+function Count({
+  shown,
+  total,
+  searching,
+}: {
+  shown: number;
+  total: number;
+  searching: boolean;
+}): ReactElement {
+  const counted = `${shown} of ${total} card${total === 1 ? "" : "s"}`;
+  // The count is the cards on screen now, never held for the deeper search
+  // (DL-560), which only adds to it.
+  const busy = `${counted}. Searching more…`;
+  const none = `No cards match. ${counted}`;
+  const said = searching ? busy : shown === 0 ? none : counted;
+  return (
+    <div className="grid min-w-0">
       <p
         role="status"
-        data-testid="kanban-search-notice"
-        className={
-          modeNotice === null ? "sr-only" : "text-body [overflow-wrap:anywhere]"
-        }
+        data-testid="kanban-shown"
+        data-empty={shown === 0 ? "" : undefined}
+        aria-busy={searching}
+        className={`col-start-1 row-start-1 ${
+          shown === 0
+            ? "text-body text-foreground"
+            : "text-body text-muted-foreground"
+        }`}
       >
-        {modeNotice}
+        {said}
       </p>
-      {/* Last in the finder, so that when they clear no control above them
-          moves under the pointer; and they keep the room they took while the
-          search is on, so nothing below, the board's columns and cards,
-          moves either. */}
-      <KeptRoom keep={filter.text.trim() !== "" && mode !== "keyword"}>
-        {/* A passing state, not a failure, so a quiet status. Always
-            mounted: a live region inserted with its text is not announced. */}
+      {[busy, none]
+        .filter((form) => form !== said)
+        .map((form) => (
+          <span
+            key={form}
+            aria-hidden="true"
+            data-count-form=""
+            className="invisible col-start-1 row-start-1 text-body"
+          >
+            {form}
+          </span>
+        ))}
+    </div>
+  );
+}
+
+/**
+ * What the board's search has to say: the mode it fell back to, why a search
+ * failed, and whether search by meaning is getting ready or could not.
+ *
+ * Out of the page's flow, so a notice coming or going moves nothing on the
+ * board and leaves no gap: it lies over the foot of the board panel and stays
+ * there while the board scrolls under it. Its parent must be positioned; it
+ * fills that parent and pins itself to the foot of whatever scrolls it. It
+ * lies under the board's held header, so it never covers the search box, and
+ * it is never more than part of the panel tall, scrolling inside itself past
+ * that, so Try again is always in reach.
+ *
+ * Put straight after the search in the page's order, so the keyboard reaches
+ * Try again and More from the search box, before the cards.
+ */
+export function BoardSearchNotices({
+  modeNotice = null,
+  searchError = null,
+  gettingReady = null,
+  meaningFailed = null,
+  onRetryMeaning,
+}: {
+  /** Why the mode chosen is no longer the one searched by. */
+  modeNotice?: string | null;
+  /** Why the last search failed, in the person's words. */
+  searchError?: PlainWords | null;
+  /** Search by meaning is getting ready, in the person's words. */
+  gettingReady?: string | null;
+  /** Search by meaning could not get ready: what to say, and why. */
+  meaningFailed?: PlainWords | null;
+  /** Asks the host to try again to get search by meaning ready. */
+  onRetryMeaning?: () => void;
+}): ReactElement {
+  const showing =
+    modeNotice !== null ||
+    searchError !== null ||
+    gettingReady !== null ||
+    meaningFailed !== null;
+  return (
+    // Invisible itself, so the page it lies over is still what is seen and
+    // touched there; only the notices are drawn.
+    <div
+      data-board-search-notices=""
+      className="pointer-events-none invisible absolute inset-0 z-[5] flex flex-col justify-end"
+    >
+      <div
+        data-testid="kanban-search-notices"
+        data-showing={showing ? "" : undefined}
+        // Its parts keep their size when it is full and scrolls.
+        className={`pointer-events-auto visible sticky bottom-0 flex flex-col gap-2 *:shrink-0 ${
+          showing
+            ? "max-h-[40dvh] overflow-y-auto border-t bg-background px-4 py-3 shadow-md @min-[48rem]:px-6"
+            : ""
+        }`}
+      >
+        {/* Always mounted: a live region inserted with its text is not
+            announced. */}
+        <p
+          role="status"
+          data-testid="kanban-search-notice"
+          className={
+            modeNotice === null
+              ? "sr-only"
+              : "text-body [overflow-wrap:anywhere]"
+          }
+        >
+          {modeNotice}
+        </p>
+        {/* A passing state, not a failure, so a quiet status. */}
         <p
           role="status"
           data-testid="kanban-search-getting-ready"
@@ -537,6 +611,19 @@ export function BoardFinder({
             className="flex flex-col items-start gap-1 text-body [overflow-wrap:anywhere]"
           >
             <p className="font-bold text-destructive">{meaningFailed.said}</p>
+            {/* Straight under what it answers, so it is in view however
+                much the reason below takes. */}
+            {onRetryMeaning !== undefined && (
+              <Button
+                variant="outline"
+                size="touch"
+                data-testid="kanban-search-meaning-retry"
+                className={WRAPS}
+                onClick={onRetryMeaning}
+              >
+                Try again
+              </Button>
+            )}
             {meaningFailed.why != null && (
               <p data-testid="kanban-search-meaning-failed-why">
                 {`Why: ${meaningFailed.why}`}
@@ -549,87 +636,27 @@ export function BoardFinder({
                 <More title="More">{meaningFailed.detail}</More>
               </div>
             )}
-            {onRetryMeaning !== undefined && (
-              <Button
-                variant="outline"
-                size="touch"
-                data-testid="kanban-search-meaning-retry"
-                className={WRAPS}
-                onClick={onRetryMeaning}
-              >
-                Try again
-              </Button>
+          </div>
+        )}
+        {searchError !== null && (
+          <div
+            role="alert"
+            data-tone="error"
+            data-testid="kanban-search-error"
+            // The host's own words can hold one long name; it breaks rather
+            // than runs past a narrow panel.
+            className="flex flex-col gap-1 text-body font-bold text-destructive [overflow-wrap:anywhere]"
+          >
+            <p>{searchError.said}</p>
+            {searchError.detail !== null && (
+              // Set in a little: the fold's bar reaches left of its words,
+              // and the panel is narrow enough that it has no edge to spare.
+              <div className="pl-2 font-normal">
+                <More title="What Hylla said">{searchError.detail}</More>
+              </div>
             )}
           </div>
         )}
-      </KeptRoom>
-      {searchError !== null && (
-        <div
-          role="alert"
-          data-tone="error"
-          data-testid="kanban-search-error"
-          // The host's own words can hold one long name; it breaks rather
-          // than runs past a narrow panel.
-          className="flex flex-col gap-1 text-body font-bold text-destructive [overflow-wrap:anywhere]"
-        >
-          <p>{searchError.said}</p>
-          {searchError.detail !== null && (
-            // Set in a little: the fold's bar reaches left of its words, and
-            // the panel is narrow enough that it has no edge to spare.
-            <div className="pl-2 font-normal">
-              <More title="What Hylla said">{searchError.detail}</More>
-            </div>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/**
- * Holds the most room its notices have taken while `keep` holds, so a notice
- * clearing moves nothing that follows. The room is given back only when
- * `keep` ends, which is the person changing what is searched: the board
- * changes then anyway.
- */
-function KeptRoom({
-  keep,
-  children,
-}: {
-  keep: boolean;
-  children: ReactNode;
-}): ReactElement {
-  const inner = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState(0);
-  const [kept, setKept] = useState(keep);
-  if (kept !== keep) {
-    setKept(keep);
-    if (!keep) setRoom(0);
-  }
-  // Measured after every render, before it is painted, so a notice that
-  // grows is held at once; and on every change of size, such as text
-  // wrapping in a panel made narrower.
-  useLayoutEffect(() => {
-    const el = inner.current;
-    if (el === null || !keep) return;
-    const measure = () => {
-      const now = el.offsetHeight;
-      setRoom((was) => (now > was ? now : was));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(measure);
-    watch.observe(el);
-    return () => watch.disconnect();
-  });
-  return (
-    // With nothing shown yet it takes no room, not even the finder's gap.
-    <div
-      className={keep && room > 0 ? undefined : "-mt-2"}
-      style={keep && room > 0 ? { minHeight: room } : undefined}
-    >
-      <div ref={inner} className="flex flex-col gap-2">
-        {children}
       </div>
     </div>
   );
