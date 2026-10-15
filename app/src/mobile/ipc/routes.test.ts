@@ -96,6 +96,10 @@ describe("mobile invoke routing", () => {
     expect(logged.mock.calls.map(([line]) => String(line))).toEqual(
       refused.map((cmd) => expect.stringContaining(`never runs \`${cmd}\``)),
     );
+    // A phone calls the far end "the computer", in every reason it gives.
+    for (const [line] of logged.mock.calls) {
+      expect(String(line)).not.toMatch(/\bdesktop\b/i);
+    }
     logged.mockRestore();
     expect(desktop.sent).toEqual([]);
     expect(local).toEqual([]);

@@ -27,8 +27,11 @@ It refuses (exit 3, nothing done) unless the desktop passes every `declare`
 check below AND the simulator is `cas-sim-<job>-<pid>`, booted, minted by
 `lanes.py sim <job>`. Any other simulator, the developer's own above all, is
 never driven. Then it prints one line per step: link on (127.0.0.1, a free port),
-link minted, typed into the phone, allowed on the desktop, a new device
-enrolled, unlocked. It never prints the link. `--shot <png>` screenshots the
+link minted, the code counted as shown (the desktop listens for a pairing only
+then), typed into the phone, allowed on the desktop, a new device enrolled, the
+code no longer shown (cleared on a failure too), unlocked. A phone paired again
+in a launch already unlocked shows no Unlock: pairing sees it on the link and
+says "already unlocked". It never prints the link. `--shot <png>` screenshots the
 phone at the end. Tests: `.claude/tools/lanes_pair_test.py`.
 
 ## Letting the phone start the whole-app list

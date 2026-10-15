@@ -685,6 +685,8 @@ describe("the phone reconnects by itself", () => {
       connecting: null,
       dials: 0,
     });
+    // No link exists, nor will one: what reads through it does not wait.
+    expect(linkStatus()).toBe("lost");
   });
 
   // The ruling: once removed, nothing on the screen promises the link comes
@@ -1110,10 +1112,10 @@ describe("the phone reconnects by itself", () => {
 
   /**
    * A spent budget that is never handed back is a phone that redials `attempts`
-   * times per install and then never again. The three acts below are the only
-   * ones that may hand it back, and each is observable the same way: with the
-   * desktop still away, a fresh budget is a whole backoff and a spent one is a
-   * single dial.
+   * times per install and then never again. A link coming back and a resume
+   * are the only acts that may hand it back, and each is observable the same
+   * way: with the desktop still away, a fresh budget is a whole backoff and a
+   * spent one is a single dial. The band's Try again is one dial, not a budget.
    */
   async function spendTheBudget(): Promise<number> {
     await live();
@@ -1138,14 +1140,86 @@ describe("the phone reconnects by itself", () => {
     expect(button(/try again/i)).not.toBe(null);
   }
 
-  it("the tap that asks hands back the whole declared budget", async () => {
+  // The ruling: a tap is one bounded try, then the band again. Handing back
+  // the declared redials took the band down for minutes, with nothing on the
+  // screen saying a try was running or how to pair elsewhere meanwhile.
+  it("one Try again is one dial, then the band again, with no redials behind it", async () => {
     boot();
     const spent = await spendTheBudget();
 
-    // Still away, so what follows is the budget and nothing else.
-    fireEvent.click(button(/try again/i) as HTMLElement);
+    // Still away, so what follows is the tap's own dial and nothing else.
+    fireEvent.click(button(/^try again$/i) as HTMLElement);
 
-    await expectDeclaredRedials(spent + 1);
+    await waitFor(() => expect(desktop.dials).toBe(spent + 1));
+    await waitFor(() => expect(button(/^try again$/i)).not.toBe(null));
+    await sleep(POLICY.maxMs * 4);
+    expect({
+      dials: desktop.dials,
+      title: bands().includes("Can't reach the computer"),
+      tryAgain: button(/^try again$/i) !== null,
+    }).toEqual({ dials: spent + 1, title: true, tryAgain: true });
+    expectStopped();
+  });
+
+  it("while the tapped try runs, the band stays, says it is trying, keeps Pair again, and a second tap adds no dial", async () => {
+    desktop.link.unreachable = true;
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Stub}
+        savedBoard={async () => true}
+        onForget={() => {}}
+      />,
+    );
+    await waitFor(expectStopped, { timeout: 2000 });
+    const spent = desktop.dials;
+    dialMs = 200;
+
+    fireEvent.click(button(/^try again$/i) as HTMLElement);
+    const trying = await screen.findByRole("button", {
+      name: /^trying again…$/i,
+    });
+    // Sampled right through the dial, not only once it has settled.
+    for (let i = 0; i < 4; i += 1) {
+      expect({
+        title: bands().includes("Can't reach the computer"),
+        trying: button(/^trying again…$/i)?.getAttribute("aria-disabled"),
+        pairAgain: button(/^pair again$/i) !== null,
+      }).toEqual({ title: true, trying: "true", pairAgain: true });
+      fireEvent.click(trying);
+      await sleep(40);
+    }
+
+    await waitFor(() => expect(button(/^try again$/i)).not.toBe(null));
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(spent + 1);
+    expect(button(/^pair again$/i)).not.toBe(null);
+    expectStopped();
+  });
+
+  // A stop that spent no redials, here a cause the native side could not
+  // place, still gets one try for a tap: the redials it never ran are not
+  // the tap's to start.
+  it("a Try again after a stop that spent no redials is still one dial", async () => {
+    desktop.link.refuseOpen = {
+      kind: "unknown",
+      message: "sealed record failed: record failed to open",
+    };
+    boot();
+    await waitFor(() => expect(bands()).toContain("The link stopped"));
+    expect(desktop.dials).toBe(1);
+    desktop.link.refuseOpen = null;
+    desktop.link.unreachable = true;
+
+    fireEvent.click(button(/^try again$/i) as HTMLElement);
+
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await waitFor(() => expect(button(/^try again$/i)).not.toBe(null));
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(2);
+    expect(bands()).toContain("Can't reach the computer");
+    expectStopped();
   });
 
   // A link that came back proves the desktop is there, so the next outage is a

@@ -40,7 +40,12 @@ import {
   settleQuestion,
   useLinkedQuestion,
 } from "@/lib/questionLink";
-import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  linkRemoved,
+  linkStatus,
+  onLinkRemoved,
+  onLinkStatus,
+} from "@/lib/remote/linkStatus";
 import { VIEW_NAME } from "@/lib/viewNames";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import {
@@ -93,7 +98,7 @@ import {
   refusalReason,
 } from "./KanbanCardDetail";
 import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
-import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
+import { BOARD_DOWN, FEED_DOWN, LINK_REMOVED, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
 import {
@@ -272,8 +277,11 @@ export default function KanbanPage({
     onLinkStatus,
     () => linkStatus() === "lost",
   );
-  const boardDown = linkDown ? null : boardError;
-  const feedDown = linkDown ? null : feedError;
+  // Removed by the computer, no read lands again and none is coming: the
+  // views say so in place of a failure that promises a retry.
+  const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
+  const boardDown = removed ? LINK_REMOVED : linkDown ? null : boardError;
+  const feedDown = removed ? LINK_REMOVED : linkDown ? null : feedError;
   // The desktop is the only truth and nothing is queued: with no way to reach
   // it, every change is off, and says why, rather than failing on a press.
   const writesOff =

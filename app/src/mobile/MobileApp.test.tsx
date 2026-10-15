@@ -557,6 +557,30 @@ describe("mobile entry", () => {
     ]);
   });
 
+  // The ruling: the lock does not offer to reach a computer that removed this
+  // device. It says what happened, and what the unlock is for now.
+  it("removed, the lock screen says the computer removed this device and never offers to reach it", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.lock = { locked: true, enabled: true };
+    mockPhoneShell({
+      files: { [PHONE_STORE]: { "link.removed_by": PINNED.fingerprint } },
+      link,
+      answer: (cmd) => {
+        if (cmd === "plugin:app|name") return "Hylla Dev";
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    render(<App />);
+
+    await screen.findByRole("heading", { name: /hylla is locked/i });
+    expect(document.body.textContent).toContain(
+      `The computer at ${PINNED.host} removed this device. Unlock to pair again.`,
+    );
+    expect(screen.queryByText(/unlock to reach/i)).toBeNull();
+  });
+
   it("removes a pairing link an older build left in the store", async () => {
     const disk: Record<string, unknown> = { pairing: { link: V1_LINK } };
     mockPhone(disk);
@@ -1254,7 +1278,7 @@ describe("phone boot", () => {
     await waitFor(
       () =>
         expect(document.body.textContent).toContain(
-          "Closed “Terminal 5”: the desktop no longer has that terminal.",
+          "Closed “Terminal 5”: the computer no longer has that terminal.",
         ),
       { timeout: 20_000 },
     );
@@ -1280,7 +1304,7 @@ describe("phone boot", () => {
     await waitFor(
       () =>
         expect(document.body.textContent).toMatch(
-          /Closed “[^”]+”: the desktop no longer has that terminal\./,
+          /Closed “[^”]+”: the computer no longer has that terminal\./,
         ),
       { timeout: 20_000 },
     );

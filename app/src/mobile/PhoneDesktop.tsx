@@ -76,9 +76,17 @@ type Link =
   /**
    * Stopped trying by itself. `trying` marks a dial running on top of that: the
    * banner and its button stay on screen, since an attempt nobody asked for
-   * must never take away the one certain route back while it runs.
+   * must never take away the one certain route back while it runs. `asked`
+   * marks that dial as the one a person asked for with Try again, which the
+   * band then says is running.
    */
-  | { kind: "lost"; reason: string; stopped: Stopped; trying?: boolean };
+  | {
+      kind: "lost";
+      reason: string;
+      stopped: Stopped;
+      trying?: boolean;
+      asked?: boolean;
+    };
 
 type Props = {
   /** The pinned desktop; the native link dials it, this side only names it. */
@@ -353,9 +361,33 @@ export function PhoneDesktop({
     reconnect();
   }, [reconnect]);
 
+  // A dial the band's Try again asked for is in flight. It is one try: the
+  // phone already spent its declared redials, or was told to stop, and a tap
+  // that quietly started minutes of them would take the band, and the way to
+  // pair elsewhere, off the screen for all that time.
+  const asked = React.useRef(false);
+  const tryAgain = React.useCallback(() => {
+    if (asked.current) return;
+    asked.current = true;
+    const now = stateRef.current;
+    // A dial a hint started is already running: it becomes the asked one,
+    // since restarting it would throw away a handshake half done.
+    if (now.kind === "lost" && now.trying === true) {
+      setState({ ...now, asked: true });
+      return;
+    }
+    reconnect();
+  }, [reconnect]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: generation is the reconnect trigger.
   React.useEffect(() => {
+    if (removedRef.current || paused || lockedRef.current) {
+      asked.current = false;
+    }
     if (removedRef.current) {
+      // No link exists, nor will one: what reads through it must not wait
+      // for one, as it would on a phone that has not dialled yet.
+      setLinkStatus("lost");
       setState((prev) =>
         prev.kind === "lost" && prev.stopped === "removed" ? prev : REMOVED,
       );
@@ -381,7 +413,7 @@ export function PhoneDesktop({
     // nearly the whole pause: the screen goes on saying paused through it.
     setState((prev) =>
       prev.kind === "lost"
-        ? { ...prev, trying: true }
+        ? { ...prev, trying: true, asked: asked.current }
         : prev.kind === "awaiting"
           ? prev
           : { kind: "connecting" },
@@ -394,6 +426,9 @@ export function PhoneDesktop({
     ) => {
       if (!live) return;
       if (client.current === dialled) client.current = null;
+      // A Try again is spent by the one dial it asked for, whatever ends it.
+      const once = asked.current;
+      asked.current = false;
       const cause = phone ? faultOfPhone(phone.kind) : faultOf(close);
       // The desktop's no is uniform on the wire: a revoked phone, a busy
       // handshake gate, a handshake slower than the desktop's bound and a
@@ -486,7 +521,9 @@ export function PhoneDesktop({
           });
           return;
         }
-        const wait = retryDelay(retry.policy, now.tries);
+        // The person asked for one try, not for the declared redials again:
+        // it failed, so the band comes back at once with its way out.
+        const wait = once ? null : retryDelay(retry.policy, now.tries);
         if (wait === null) {
           if (allRefused) noteFault(cause);
           setState({
@@ -523,6 +560,7 @@ export function PhoneDesktop({
         setApp(() => DesktopApp);
       }
       if (live && !link.closed) {
+        asked.current = false;
         run.current = FRESH_RUN;
         noteFault(null);
         setBlocked(false);
@@ -907,8 +945,16 @@ export function PhoneDesktop({
               </Button>
             ) : null
           ) : (
-            <Button size="touch" onClick={dialNow}>
-              Try again
+            // Kept mounted through its own try, so focus stays where the
+            // person tapped, and said to be running so a second tap is not
+            // wondered about.
+            <Button
+              size="touch"
+              onClick={tryAgain}
+              aria-disabled={state.asked === true ? true : undefined}
+              className="aria-disabled:opacity-60"
+            >
+              {state.asked === true ? "Trying again…" : "Try again"}
             </Button>
           )}
           {/* A computer that removed this phone while it was away cannot say

@@ -5,7 +5,7 @@ import { applyChanges } from "@/lib/boardSync";
 import { TEST_BOARD_SYNC, wholeChanges } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard } from "@/lib/hylla";
-import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { setLinkRemoved, setLinkStatus } from "@/lib/remote/linkStatus";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -41,7 +41,87 @@ afterEach(() => {
   cleanup();
   clearMocks();
   setLinkStatus("connecting");
+  setLinkRemoved(false);
   vi.unstubAllGlobals();
+});
+
+/** A computer the phone cannot reach: every read fails on the link. */
+function unreachable() {
+  const away = (cmd: string) => () => {
+    throw new RemoteNotConnected(cmd);
+  };
+  desktop({
+    hylla_kanban_board: away("hylla_kanban_board"),
+    hylla_kanban_board_mark: away("hylla_kanban_board_mark"),
+    hylla_kanban_board_since: away("hylla_kanban_board_since"),
+    hylla_board_sync_settings: away("hylla_board_sync_settings"),
+    hylla_workflow_events: away("hylla_workflow_events"),
+  });
+}
+
+/**
+ * The ruling: under the removed band nothing says "retrying". No read will
+ * land again, so the board and the feed say what the band says: the computer
+ * removed this device.
+ */
+describe("KanbanPage on a phone the computer removed", () => {
+  it("the board and the feed say the computer removed this device, and promise no retry", async () => {
+    unreachable();
+    act(() => {
+      setLinkStatus("lost");
+      setLinkRemoved(true);
+    });
+    render(<KanbanPage />);
+
+    const board = await screen.findByTestId("kanban-error");
+    const feed = screen.getByTestId("kanban-feed-error");
+    for (const said of [board, feed]) {
+      expect(said.getAttribute("role")).toBe("alert");
+      expect(said.textContent).toContain("This computer removed this device");
+    }
+    expect(document.body.textContent).not.toMatch(/retrying/i);
+    expect(document.body.textContent).not.toMatch(/not declared/i);
+  });
+
+  it("with a card open, the card says it too, and no retry", async () => {
+    const d = goingDown();
+    render(<KanbanPage client={d.client} />);
+    const body = await openCard();
+    d.down();
+    act(() => {
+      setLinkStatus("lost");
+      setLinkRemoved(true);
+    });
+
+    for (const id of ["kanban-card-load-error", "kanban-card-feed-error"]) {
+      expect(within(body).getByTestId(id).textContent).toContain(
+        "This computer removed this device",
+      );
+    }
+    expect(document.body.textContent).not.toMatch(/retrying/i);
+  });
+});
+
+/**
+ * The link was not up yet, so no declaration was ever asked: the feed's
+ * failure is the link's, and it says so in the link's words.
+ */
+describe("KanbanPage before the phone's first link", () => {
+  it("the workflow feed names the link as the cause, never a missing declaration", async () => {
+    unreachable();
+    render(<KanbanPage />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-feed-error").textContent).toContain(
+        "Can't reach the computer",
+      ),
+    );
+    // Both reads have settled: the declaration's failure had its chance.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByTestId("kanban-feed-error").textContent).not.toMatch(
+      /not declared/i,
+    );
+  });
 });
 
 const BOARD_DOWN = "the board's store is locked";
