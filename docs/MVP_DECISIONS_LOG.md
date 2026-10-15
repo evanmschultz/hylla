@@ -19539,9 +19539,12 @@ Hylla-built string is parsed back to decide retry, failure or routing.
 2. **The parse has no authority over delivery.** Only the structured recipients field decides who
    gets an entry. Nothing the parse finds, known name or unknown, adds a recipient or refuses a
    write.
-3. **Its valuable uses are not yet recorded.** The developer's list of them was lost to the
-   refusal this entry rules out, and nobody may fill it in by guessing. They are recorded when he
-   restates them.
+3. **Its value, in the developer's recovered text (card 2adbf359, posted for him):** parsing that
+   makes "more options like deep linking without a new dep"; a person "tagged" sees "the exact spot
+   deemed relevant to them" and can still scroll up and down; an agent knows its name and sees a
+   count of where it was tagged as it reads. A tag is offered only for someone already among the
+   entry's recipients. Agents send links and tags in JSON; people use a picker. The syntax, trigger
+   keys and agent payload are not ruled; they wait for the design talk on card 5055f69e.
 
 Broken if: the parse is removed; a parsed name adds a recipient; any text in a body (an email, code,
 an at-sign before a quote mark) refuses a write.
