@@ -550,13 +550,23 @@ pub async fn hylla_board_search(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::board_search::BoardSearchRequest,
 ) -> Result<hylla_fe_api::board_search::BoardSearchAnswer, BoardSearchRefusalWire> {
-    Ok(hylla_fe_api::board_search::board_search(
+    Ok(hylla_fe_api::board_search::board_search_hosted(
         state.work(),
         state.settings(),
         Some(state.cascade()),
+        state.card_answer(),
         request,
     )
     .await?)
+}
+
+/// The Tauri leg of the devserver's `POST /board_search_retry`: the person's
+/// "Try again" after meaning search failed to get ready. Returns at once; the
+/// index is tried in the background, and the next search says how it went.
+#[tauri::command]
+pub async fn hylla_board_search_retry(state: State<'_, HyllaState>) -> Result<(), String> {
+    state.card_answer().retry_meaning_index();
+    Ok(())
 }
 
 /// The Tauri leg of the devserver's `GET /board_search_settings`: the declared

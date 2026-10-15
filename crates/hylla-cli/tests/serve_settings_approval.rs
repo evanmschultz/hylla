@@ -1245,6 +1245,106 @@ async fn a_failed_answer_catch_up_still_makes_the_meaning_search_index() {
     );
 }
 
+/// `path`'s file made read-only, or writable again.
+fn read_only(path: &Path, on: bool) {
+    let mut perms = std::fs::metadata(path).expect("work.db").permissions();
+    perms.set_readonly(on);
+    std::fs::set_permissions(path, perms).expect("set work.db's permissions");
+}
+
+/// Making meaning search's index fails for a reason that is no lock: work.db
+/// cannot be written. The desktop's meaning search then says it could not
+/// get ready, with the reason, rather than "getting ready" for ever, and
+/// nothing tries again by itself. The person's Try again, once work.db can
+/// be written, makes the index, and the search no longer refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_meaning_search_index_that_cannot_be_made_is_said_with_its_reason_and_tried_on_asking() {
+    use hylla_fe_api::board_search::{
+        BoardSearchRefusal, BoardSearchRefusalKind, BoardSearchRefusalWire, BoardSearchRequest,
+        board_search_hosted,
+    };
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let (embed, _embed_hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let fixture = Fixture::new(&sink);
+    settings_rows::declare_embedding_at(fixture.path(), &format!("{embed}/v1"));
+    let settings = fixture.settings().await;
+    let runner = settings_approval::runner(fixture.path()).await;
+    runner.caught_up().await;
+    let work = work_graph(fixture.path()).await;
+    let cascade = settings_approval::app_cascade(fixture.path(), &settings).await;
+    let work_db = fixture.path().join("work.db");
+
+    read_only(&work_db, true);
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_content".to_owned()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+        })
+        .await
+        .expect("meaning search on");
+    let search = || {
+        board_search_hosted(
+            &work,
+            &settings,
+            Some(&cascade),
+            &runner,
+            BoardSearchRequest {
+                query: Some("herons".to_owned()),
+                mode: Some(hylla_work::SearchMode::Vector),
+                ..BoardSearchRequest::default()
+            },
+        )
+    };
+
+    // Nothing was making the index: the search sees a try started.
+    let first = search().await;
+    assert!(
+        matches!(first, Err(BoardSearchRefusal::GettingReady { .. })),
+        "{first:?}"
+    );
+    runner.caught_up().await;
+    assert!(
+        !has_board_index(fixture.path()),
+        "work.db cannot be written"
+    );
+
+    for _ in 0..2 {
+        let failed = search().await.expect_err("not ready");
+        let BoardSearchRefusal::IndexFailed { ref reason, .. } = failed else {
+            panic!("{failed:?}");
+        };
+        assert!(reason.contains("readonly"), "{reason}");
+        assert!(!failed.is_caller_error(), "the host failed, not the asker");
+        let wire = serde_json::to_value(BoardSearchRefusalWire::from(&failed)).expect("json");
+        assert_eq!(wire["refusal"], json!("index_failed"), "{wire}");
+        assert_eq!(wire["reason"], json!(reason), "{wire}");
+        assert_eq!(
+            BoardSearchRefusalWire::from(&failed).refusal,
+            BoardSearchRefusalKind::IndexFailed
+        );
+        // Said, and not tried again by itself.
+        runner.caught_up().await;
+    }
+
+    read_only(&work_db, false);
+    runner.retry_meaning_index();
+    runner.caught_up().await;
+    assert!(has_board_index(fixture.path()), "Try again made the index");
+    let ready = search().await;
+    assert!(
+        !matches!(
+            ready,
+            Err(BoardSearchRefusal::GettingReady { .. } | BoardSearchRefusal::IndexFailed { .. })
+        ),
+        "ready once the index is made: {ready:?}"
+    );
+}
+
 /// The answer's recipients as `work.db`'s own rows hold them.
 async fn answer_recipients(fixture: &Fixture, request: &Waiting) -> Vec<String> {
     let work = work_graph(fixture.path()).await;

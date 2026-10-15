@@ -2264,6 +2264,91 @@ impl WorkGraph {
         Ok(graph)
     }
 
+    /// A second handle on this graph's `work.db` for searching the vector
+    /// index it already holds, `dim` wide. Opening it writes nothing, so it
+    /// never waits on another writer's lock: this graph made the schema when
+    /// it opened the file, and making the index is
+    /// [`with_vectors`](Self::with_vectors)'s.
+    ///
+    /// # Errors
+    /// [`WorkError::VectorsNeedAFile`] for a graph opened from storage alone;
+    /// [`WorkError::VectorIndexAbsent`] when the file holds no index;
+    /// [`WorkError::VectorWidthMismatch`] when it holds one of another
+    /// width; or as [`open_sqlite_at`].
+    pub async fn reading_vectors(
+        &self,
+        cascade: &Cascade,
+        dim: NonZeroU32,
+    ) -> Result<Self, WorkError> {
+        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
+        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
+        self.over_held_index(storage, dim).await
+    }
+
+    /// A handle on this graph's `work.db` index, `dim` wide, whose writes
+    /// try once and never wait: for saving what a read already holds in
+    /// hand, which a held lock leaves for a later try rather than holding
+    /// the person's wait.
+    ///
+    /// # Errors
+    /// As [`reading_vectors`](Self::reading_vectors).
+    pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
+        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
+        let storage = SqliteStorage::open_local(path.as_std_path())
+            .await
+            .map_err(StorageError::from)?;
+        // One attempt with no in-statement wait: the try is the whole point,
+        // so there is nothing here a declaration could tune.
+        let once = WriteContention::new(
+            std::time::Duration::ZERO,
+            NonZeroU32::MIN,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        )
+        .map_err(StorageError::from)?;
+        storage
+            .configure_write_contention(once)
+            .await
+            .map_err(StorageError::from)?;
+        self.over_held_index(Arc::new(storage), dim).await
+    }
+
+    /// This graph over `storage`, a fresh handle on the same file, carrying
+    /// the index the file already holds at `dim`. The schema is not ensured
+    /// again: that is a write, and this graph ensured it on open.
+    async fn over_held_index(
+        &self,
+        storage: Arc<SqliteStorage>,
+        dim: NonZeroU32,
+    ) -> Result<Self, WorkError> {
+        let stored = storage
+            .stored_vector_width()
+            .await
+            .map_err(StorageError::from)?
+            .and_then(|w| u32::try_from(w).ok())
+            .and_then(NonZeroU32::new)
+            .ok_or(WorkError::VectorIndexAbsent)?;
+        if stored != dim {
+            return Err(WorkError::VectorWidthMismatch {
+                index: stored,
+                model: dim,
+            });
+        }
+        storage
+            .configure_embedding_dim(dim)
+            .map_err(StorageError::from)?;
+        Ok(Self {
+            storage: Arc::clone(&storage) as Arc<dyn Storage>,
+            artifact: self.artifact.clone(),
+            scope: self.scope.clone(),
+            hylla_data: self.hylla_data.clone(),
+            path: self.path.clone(),
+            author_ids: self.author_ids.clone(),
+            lock: storage.write_contention(),
+            file: Some(storage),
+        })
+    }
+
     /// The same graph, writing each writer's id from `settings`: every node
     /// written from then on stores the id its writer's name means.
     #[must_use]

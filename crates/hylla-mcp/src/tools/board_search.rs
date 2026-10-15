@@ -289,6 +289,7 @@ impl BoardSearchToolError {
             Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
             Self::Search(R::ModelsNotWired) => "board-models-not-wired",
             Self::Search(R::GettingReady { .. }) => "board-search-getting-ready",
+            Self::Search(R::IndexFailed { .. }) => "board-search-index-failed",
             Self::Search(R::Model(_)) => "board-embedding-model-invalid",
             Self::Search(R::Weights(_)) => "board-ranking-weights-invalid",
             Self::Search(R::ZeroLimit) => "limit-invalid",

@@ -101,6 +101,23 @@ describe("a refused board search in the person's words", () => {
     });
   });
 
+  it("says meaning search could not get ready, with the reason alone", async () => {
+    const reason =
+      "the board's vector index could not be made: attempt to write a readonly database";
+    const err = await refused({
+      error: `vector board search could not get ready: ${reason}. Try again, or search by keyword.`,
+      refusal: "index_failed",
+      reason,
+    });
+    expect(boardSearchRefusal(err)?.kind).toBe("index_failed");
+    expect(boardSearchRefusal(err)?.reason).toBe(reason);
+    expect(boardSearchWords(err)).toEqual({
+      said: "Search by meaning could not get ready. Try again, or search by words.",
+      detail:
+        "The board's vector index could not be made: attempt to write a readonly database",
+    });
+  });
+
   it("says a failure of no known kind in the desktop's own words", async () => {
     for (const refusal of [
       { error: "limit must be greater than zero", refusal: "other" },

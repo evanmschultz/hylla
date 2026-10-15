@@ -107,6 +107,19 @@ pub enum BoardSearchRefusal {
         /// The refused mode.
         mode: SearchMode,
     },
+    /// Meaning search is on, and the host's last try to make the board's
+    /// vector index failed for a reason other than another writer's lock.
+    /// Nothing is trying again until asked.
+    #[error(
+        "{} board search could not get ready: the board's vector index could not be made: {reason}. Try again, or search by keyword.",
+        mode.as_str()
+    )]
+    IndexFailed {
+        /// The refused mode.
+        mode: SearchMode,
+        /// Why the index could not be made, in the failure's own words.
+        reason: String,
+    },
     /// A limit of zero.
     #[error("limit must be greater than zero")]
     ZeroLimit,
@@ -163,7 +176,7 @@ impl BoardSearchRefusal {
                 e.is_declaration_refusal()
                     || matches!(**e, SettingsError::UnreadableBoardSearch { .. })
             }
-            Self::ModelsNotWired | Self::Weights(_) => false,
+            Self::ModelsNotWired | Self::Weights(_) | Self::IndexFailed { .. } => false,
         }
     }
 }
@@ -217,7 +230,7 @@ async fn vectors(
     if work.vector_index_width().await?.is_none() {
         return Err(BoardSearchRefusal::GettingReady { mode });
     }
-    Ok(BoardVectors::open(work, cascade, embedder, min_similarity).await?)
+    Ok(BoardVectors::reading(work, cascade, embedder, min_similarity).await?)
 }
 
 /// Mixed search's weights: the setting's leg weights on the corpus's

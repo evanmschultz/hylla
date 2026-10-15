@@ -84,13 +84,7 @@ pub async fn runner_under(data_dir: &Path, last: Option<Layer>) -> CardAnswerRun
     let settings = SettingsDb::open_with_lock_budget(&dirs.settings_db.path, budget)
         .await
         .expect("open settings.db");
-    // The desktop's governing cascade: shipped definitions, then the rows the
-    // file declares, so an approved setting is made ready under the same
-    // model declarations the app then uses it by.
-    let mut cascade = Cascade::new();
-    hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
-    cascade.push(settings.declared_layer().await.expect("declared rows"));
-    cascade.push(data_dir_layer());
+    let mut cascade = app_cascade(data_dir, &settings).await;
     if let Some(last) = last {
         cascade.push(last);
     }
@@ -110,6 +104,23 @@ pub async fn runner_under(data_dir: &Path, last: Option<Layer>) -> CardAnswerRun
     )
     .await
     .expect("open the desktop's answer runner")
+}
+
+/// The desktop's governing cascade over `data_dir`: shipped definitions,
+/// then the rows `settings` declares, so an approved setting is made ready,
+/// and searched, under the same model declarations the app uses it by.
+pub async fn app_cascade(data_dir: &Path, settings: &SettingsDb) -> Cascade {
+    let mut cascade = Cascade::new();
+    hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
+    cascade.push(settings.declared_layer().await.expect("declared rows"));
+    cascade.push(
+        Layer::defaults(&format!(
+            "data_dir = {:?}\n",
+            data_dir.to_str().expect("utf8 data dir")
+        ))
+        .expect("data dir layer"),
+    );
+    cascade
 }
 
 /// The person's `decision` on `waiting`, with `text` their words.

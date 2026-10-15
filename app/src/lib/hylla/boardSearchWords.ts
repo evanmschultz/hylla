@@ -10,12 +10,17 @@ import { HyllaClientError } from "./transport";
 /** Where search by meaning is turned on and off. */
 export const MEANING_SETTING_PLACE = "Settings › General › Board";
 
+/** What the person is told while search by meaning gets ready. */
+export const GETTING_READY_WORDS =
+  "Search by meaning is getting ready. Search by words until it is.";
+
 /** Mirror of `hylla_fe_api::board_search::BoardSearchRefusalKind`. */
 export type BoardSearchRefusalKind =
   | "embeddings_off"
   | "setting"
   | "models_not_wired"
   | "getting_ready"
+  | "index_failed"
   | "model"
   | "other";
 
@@ -24,6 +29,8 @@ export interface BoardSearchRefusal {
   kind: BoardSearchRefusalKind;
   /** The setting field at fault, for a `setting` refusal. */
   field: string | null;
+  /** Why search by meaning could not get ready, for `index_failed`. */
+  reason: string | null;
   /** The desktop's own words. */
   words: string;
 }
@@ -33,6 +40,7 @@ const KINDS: readonly string[] = [
   "setting",
   "models_not_wired",
   "getting_ready",
+  "index_failed",
   "model",
   "other",
 ];
@@ -40,11 +48,12 @@ const KINDS: readonly string[] = [
 /** The typed refusal `err` carries, or `null` when it carries none. */
 export function boardSearchRefusal(err: unknown): BoardSearchRefusal | null {
   if (!(err instanceof HyllaClientError) || err.body === undefined) return null;
-  const { refusal, field } = err.body;
+  const { refusal, field, reason } = err.body;
   if (typeof refusal !== "string" || !KINDS.includes(refusal)) return null;
   return {
     kind: refusal as BoardSearchRefusalKind,
     field: typeof field === "string" ? field : null,
+    reason: typeof reason === "string" ? reason : null,
     words: err.body.error,
   };
 }
@@ -95,9 +104,11 @@ export function boardSearchWords(err: unknown): PlainWords {
         detail: null,
       };
     case "getting_ready":
+      return { said: GETTING_READY_WORDS, detail: null };
+    case "index_failed":
       return {
-        said: "Search by meaning is getting ready. Search by words until it is.",
-        detail: null,
+        said: "Search by meaning could not get ready. Try again, or search by words.",
+        detail: hostWords(refusal.reason ?? refusal.words),
       };
     case "model":
       return {

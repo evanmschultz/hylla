@@ -203,6 +203,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_archived("request"),
         settings_cmds::hylla_board_sync_settings(),
         settings_cmds::hylla_board_search("request"),
+        settings_cmds::hylla_board_search_retry(),
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_card_move("request"),
         settings_cmds::hylla_card_archive("request"),
@@ -1484,6 +1485,12 @@ mod tests {
             "vector is refused naming the setting: {refused}"
         );
         pairs.push(("hylla_board_search(vector)", r, d));
+        // "Try again" for meaning search reaches the desktop's runner from
+        // the phone as from the desktop.
+        let r = p.call("hylla_board_search_retry", json!({})).await;
+        let d = seen(settings_cmds::hylla_board_search_retry(st()).await);
+        assert!(r.is_ok(), "{r:?}");
+        pairs.push(("hylla_board_search_retry", r, d));
         let gone = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "card_version": "",

@@ -31,12 +31,31 @@ export interface FinderMount {
   notice?: string | null;
   /** Search by meaning is getting ready. */
   gettingReady?: string | null;
+  /** Search by meaning could not get ready. */
+  meaningFailed?: PlainWords | null;
+}
+
+/** What a spec may change after mounting, as the board's search would. */
+export type FinderNotices = Pick<FinderMount, "gettingReady" | "meaningFailed">;
+
+declare global {
+  interface Window {
+    /** Changes the mounted finder's meaning-search notices. */
+    setFinderNotices?: (next: FinderNotices) => void;
+    /** How many times the mounted finder's "Try again" was pressed. */
+    finderRetries?: number;
+  }
 }
 
 function Finder({ start }: { start: FinderMount }) {
   const [filter, setFilter] = useState(start.filter);
   const [sort, setSort] = useState(start.sort);
   const [mode, setMode] = useState(start.mode);
+  const [notices, setNotices] = useState<FinderNotices>({
+    gettingReady: start.gettingReady ?? null,
+    meaningFailed: start.meaningFailed ?? null,
+  });
+  window.setFinderNotices = setNotices;
   return (
     <BoardFinder
       sort={sort}
@@ -52,7 +71,11 @@ function Finder({ start }: { start: FinderMount }) {
       onMode={setMode}
       searchError={start.error}
       modeNotice={start.notice ?? null}
-      gettingReady={start.gettingReady ?? null}
+      gettingReady={notices.gettingReady ?? null}
+      meaningFailed={notices.meaningFailed ?? null}
+      onRetryMeaning={() => {
+        window.finderRetries = (window.finderRetries ?? 0) + 1;
+      }}
     />
   );
 }

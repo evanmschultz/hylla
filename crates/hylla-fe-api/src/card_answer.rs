@@ -162,6 +162,17 @@ pub struct CardAnswerRunner {
     /// The one catch-up this host may have running, which nothing waits on
     /// but [`caught_up`](Self::caught_up).
     catching_up: SingleFlight,
+    /// Why the last try to make meaning search's index failed, if it did.
+    meaning_index: MeaningIndex,
+}
+
+/// Where meaning search stands while its index is not made yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeaningIndexState {
+    /// Being made, or about to be.
+    GettingReady,
+    /// The last try failed for this reason, and nothing is trying now.
+    Failed(String),
 }
 
 /// A job that runs at most once at a time. Asked for while it runs, it runs
@@ -227,6 +238,11 @@ impl SingleFlight {
         }));
     }
 
+    /// Whether a run is under way or owed.
+    fn running(&self) -> bool {
+        Self::flight(&self.state).running
+    }
+
     /// Waits until no run is under way or owed.
     async fn idle(&self) {
         loop {
@@ -239,6 +255,32 @@ impl SingleFlight {
             }
             ended.await;
         }
+    }
+}
+
+/// Why the board's vector index for meaning search could not be made, kept
+/// so a meaning search says so rather than "getting ready" for ever. Cleared
+/// by a pass that makes it, finds it made, or is asked to try again.
+#[derive(Clone, Default)]
+struct MeaningIndex(Arc<Mutex<Option<String>>>);
+
+impl MeaningIndex {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn failed(&self, reason: String) {
+        *self.slot() = Some(reason);
+    }
+
+    fn clear(&self) {
+        *self.slot() = None;
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.slot().clone()
     }
 }
 
@@ -271,6 +313,7 @@ async fn catch_up_once(
     settings: &SettingsDb,
     developer: &Author,
     cascade: &Cascade,
+    index: &MeaningIndex,
 ) -> Result<(), CatchUp> {
     let mut failed = false;
     match hylla_work::settings_request::finish_decided(work, settings, developer).await {
@@ -286,8 +329,12 @@ async fn catch_up_once(
         }
     }
     match hylla_work::ready_declared_board_search(work, settings, Some(cascade)).await {
-        Ok(true) => tracing::info!("the board's vector index for meaning search is made"),
-        Ok(false) => {}
+        Ok(made) => {
+            index.clear();
+            if made {
+                tracing::info!("the board's vector index for meaning search is made");
+            }
+        }
         Err(e)
             if matches!(&e, hylla_work::BoardSearchRefusal::Work(inner)
                 if inner.is_lock_contention()) =>
@@ -296,6 +343,7 @@ async fn catch_up_once(
         }
         Err(e) => {
             leg_failed("meaning-search index", &e);
+            index.failed(e.to_string());
             failed = true;
         }
     }
@@ -355,6 +403,7 @@ impl CardAnswerRunner {
             cascade,
             undeclared,
             catching_up: SingleFlight::default(),
+            meaning_index: MeaningIndex::default(),
         };
         runner.catch_up();
         Ok(runner)
@@ -379,16 +428,18 @@ impl CardAnswerRunner {
         let settings = self.settings.clone();
         let developer = self.developer.clone();
         let cascade = Arc::new(self.cascade.clone());
+        let index = self.meaning_index.clone();
         self.catching_up.request(move || {
-            let (work, settings, developer, cascade) = (
+            let (work, settings, developer, cascade, index) = (
                 Arc::clone(&work),
                 settings.clone(),
                 developer.clone(),
                 Arc::clone(&cascade),
+                index.clone(),
             );
             async move {
                 loop {
-                    match catch_up_once(&work, &settings, &developer, &cascade).await {
+                    match catch_up_once(&work, &settings, &developer, &cascade, &index).await {
                         Ok(()) => return,
                         Err(CatchUp::Held(e)) => {
                             tracing::warn!(
@@ -416,6 +467,32 @@ impl CardAnswerRunner {
     /// does.
     pub async fn caught_up(&self) {
         self.catching_up.idle().await;
+    }
+
+    /// Where meaning search stands while a search found its index not made:
+    /// failed, with the reason, when the last try failed and none is under
+    /// way; otherwise getting ready, and a try is asked for when none is
+    /// under way, so "getting ready" always has something making it.
+    #[must_use]
+    pub fn meaning_index_state(&self) -> MeaningIndexState {
+        if self.catching_up.running() {
+            return MeaningIndexState::GettingReady;
+        }
+        match self.meaning_index.failure() {
+            Some(reason) => MeaningIndexState::Failed(reason),
+            None => {
+                self.catch_up();
+                MeaningIndexState::GettingReady
+            }
+        }
+    }
+
+    /// The person's "Try again" after meaning search failed to get ready:
+    /// the failure is set aside and the index is tried again, in the
+    /// background like every catch-up.
+    pub fn retry_meaning_index(&self) {
+        self.meaning_index.clear();
+        self.catch_up();
     }
 
     /// Records the developer's `text` as the answer to `question_id` on `card_id`, addressed to

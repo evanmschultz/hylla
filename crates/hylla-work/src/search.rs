@@ -339,6 +339,32 @@ fn refuse_foreign(artifact: &ArtifactRef, id: &NodeId) -> Result<(), WorkError> 
 /// One vector scan's hits, refused when any is foreign or when they fill all
 /// `k` slots. Scope is checked first: a scan that ignored the scope also
 /// overfills, and the leak is the fault to name.
+/// One vector hit as the ranking reads it.
+struct Found {
+    id: NodeId,
+    score: f32,
+}
+
+/// The score the index's exact scan gives `piece` against `query`, worked
+/// the same way: cosine similarity in `f64`, and 0 where either vector has
+/// no length.
+fn cosine_score(query: &[f32], piece: &[f32]) -> f32 {
+    let (mut dot, mut q_norm, mut p_norm) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (q, p) in query.iter().zip(piece) {
+        let (q, p) = (f64::from(*q), f64::from(*p));
+        dot += q * p;
+        q_norm += q * q;
+        p_norm += p * p;
+    }
+    if q_norm == 0.0 || p_norm == 0.0 {
+        return 0.0;
+    }
+    let distance = 1.0 - dot / (q_norm * p_norm).sqrt();
+    #[allow(clippy::cast_possible_truncation)]
+    let score = (1.0 - distance) as f32;
+    score
+}
+
 fn checked_scan(
     artifact: &ArtifactRef,
     hits: Vec<SearchHit>,
@@ -926,7 +952,7 @@ impl WorkGraph {
             .await?;
             checked_scan(&self.artifact, hits, k, rows)
         };
-        let mut hits = scan().await?;
+        let hits = scan().await?;
 
         let have: HashSet<&NodeId> = hits.iter().map(|h| &h.id).collect();
         let mut missing: Vec<(&NodeId, &str)> = Vec::new();
@@ -940,10 +966,12 @@ impl WorkGraph {
             missing.push((id, text));
         }
         missing.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        let mut scored: Vec<(NodeId, f32)> = hits.into_iter().map(|h| (h.id, h.score)).collect();
         if !missing.is_empty() {
             let texts: Vec<&str> = missing.iter().map(|(_, t)| *t).collect();
             let outcomes = vectors.embedder().embed(&texts).await?;
             let mut writes = Vec::with_capacity(outcomes.len());
+            let mut in_hand: Vec<(NodeId, f32)> = Vec::new();
             for ((id, _), outcome) in missing.iter().zip(outcomes) {
                 let row = head.row_of(id)?;
                 writes.push(EmbeddingWrite {
@@ -954,19 +982,26 @@ impl WorkGraph {
                     outcome: match outcome {
                         EmbedOutcome::Embedded(v) => {
                             report.embedded_now += 1;
+                            in_hand.push(((*id).clone(), cosine_score(&query, &v)));
                             EmbeddingOutcome::Embedded(v)
                         }
                         EmbedOutcome::TooLong { .. } => EmbeddingOutcome::RejectedOverCap,
                     },
                 });
             }
-            hylla_search::vector::apply_embedding_outcomes(store, &self.scope, writes).await?;
-            hits = scan().await?;
+            if vectors.save(&self.scope, writes).await? {
+                scored = scan().await?.into_iter().map(|h| (h.id, h.score)).collect();
+            } else {
+                // Another writer holds work.db: the vectors just made are
+                // scored as they are, and saved by a later search.
+                scored.extend(in_hand);
+            }
         }
 
         let mut ranked = Ranked::default();
         let mut embedded: HashSet<NodeId> = HashSet::new();
-        for found in hits {
+        for (id, score) in scored {
+            let found = Found { id, score };
             let Some(piece) = board.pieces.get(&found.id) else {
                 if head.row_of(&found.id).is_err() {
                     report.newer_than_view += 1;

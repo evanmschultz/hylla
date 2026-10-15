@@ -19,12 +19,16 @@
  * Meaning search just turned on is "getting ready" until its index is made.
  * That is a passing state, not a failure: it is said as one, the search is
  * asked again every little while, and the words go once an answer comes.
+ * If the host could not make the index, that is said with its reason and is
+ * not asked again by itself: nothing on the host is trying until the person
+ * asks it to try again.
  */
 
 import type { BoardSearchMode, HyllaClient, KanbanBoard } from "@/lib/hylla";
 import {
   boardSearchRefusal,
   boardSearchWords,
+  GETTING_READY_WORDS,
   type PlainWords,
 } from "@/lib/hylla/boardSearchWords";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -50,6 +54,14 @@ export interface BoardSearchState {
    * are in the box and searched by meaning; `null` once it is ready.
    */
   gettingReady: string | null;
+  /**
+   * Search by meaning could not get ready, in the person's words with the
+   * reason, while words are in the box and searched by meaning; nothing
+   * tries again until {@link BoardSearchState.retryMeaning}.
+   */
+  meaningFailed: PlainWords | null;
+  /** Asks the host to try again to get search by meaning ready. */
+  retryMeaning: () => void;
 }
 
 const KEYWORD_ONLY: BoardSearchMode[] = ["keyword"];
@@ -79,6 +91,9 @@ export function useBoardSearch(
   // Kept across words and modes: meaning stays getting ready until a search
   // by meaning is answered.
   const [readying, setReadying] = useState<string | null>(null);
+  // Kept the same way: failed until a search by meaning is answered, or the
+  // person asks to try again.
+  const [failed, setFailed] = useState<PlainWords | null>(null);
   const [tries, setTries] = useState(0);
 
   // Every answer says what the host offers; only the newest asked counts, so
@@ -131,7 +146,10 @@ export function useBoardSearch(
           (found) => {
             offered(ticket, found.modes);
             // Any answer by meaning, however late, says it is ready.
-            if (asking !== "keyword") setReadying(null);
+            if (asking !== "keyword") {
+              setReadying(null);
+              setFailed(null);
+            }
             if (ask !== asked.current) return;
             setSettled({
               key,
@@ -149,13 +167,22 @@ export function useBoardSearch(
             if (kind === "embeddings_off") readOffer();
             if (ask !== asked.current) return;
             const said = boardSearchWords(err);
-            // Getting ready is no failure: said apart, and asked again.
+            // Getting ready is no failure: said apart, and asked again. Not
+            // getting ready is said apart too, with a way to try again.
             const ready = kind === "getting_ready";
-            if (ready) setReadying(said.said);
+            const notReady = kind === "index_failed";
+            if (ready) {
+              setReadying(said.said);
+              setFailed(null);
+            }
+            if (notReady) {
+              setFailed(said);
+              setReadying(null);
+            }
             setSettled({
               key,
               answer: NO_ANSWER,
-              error: ready ? null : said,
+              error: ready || notReady ? null : said,
             });
           },
         );
@@ -164,8 +191,20 @@ export function useBoardSearch(
   }, [client, key, words, asking, board, offered, readOffer, tries]);
 
   const current = key !== "" && settled?.key === key ? settled : null;
-  const gettingReady =
-    readying !== null && asking !== "keyword" && key !== "" ? readying : null;
+  const meaningAsked = asking !== "keyword" && key !== "";
+  const gettingReady = readying !== null && meaningAsked ? readying : null;
+  const meaningFailed = failed !== null && meaningAsked ? failed : null;
+
+  // Said as getting ready at once, so the person sees the try start; the
+  // search is asked again, and the host's answer says how the try went.
+  const retryMeaning = useCallback(() => {
+    setFailed(null);
+    setReadying(GETTING_READY_WORDS);
+    client.boardSearchRetry().then(
+      () => setTries((t) => t + 1),
+      (err: unknown) => setFailed(boardSearchWords(err)),
+    );
+  }, [client]);
 
   // Asked again a while after each answer that says it is still getting
   // ready, so the words go by themselves once it is.
@@ -184,6 +223,8 @@ export function useBoardSearch(
     searching: key !== "" && current === null,
     error: current?.error ?? null,
     gettingReady,
+    meaningFailed,
+    retryMeaning,
   };
 }
 

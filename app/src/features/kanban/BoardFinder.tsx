@@ -156,6 +156,8 @@ export function BoardFinder({
   searching = false,
   searchError = null,
   gettingReady = null,
+  meaningFailed = null,
+  onRetryMeaning,
 }: {
   /**
    * Drawn first in the field's own row: the board's small name, so the search
@@ -191,6 +193,10 @@ export function BoardFinder({
   searchError?: PlainWords | null;
   /** Search by meaning is getting ready, in the person's words. */
   gettingReady?: string | null;
+  /** Search by meaning could not get ready: what to say, and why. */
+  meaningFailed?: PlainWords | null;
+  /** Asks the host to try again to get search by meaning ready. */
+  onRetryMeaning?: () => void;
 }): ReactElement {
   const sortId = useId();
   const modeId = useId();
@@ -272,21 +278,6 @@ export function BoardFinder({
           ) : null}
         </div>
       </div>
-      {/* Right under the box, where the person is looking. A passing state,
-          not a failure, so it is a quiet status. Always mounted: a live
-          region inserted with its text is not announced. */}
-      <p
-        role="status"
-        data-testid="kanban-search-getting-ready"
-        className={
-          gettingReady === null
-            ? "sr-only"
-            : "text-body text-muted-foreground [overflow-wrap:anywhere]"
-        }
-      >
-        {gettingReady}
-      </p>
-
       {/* Its options in ONE fold under the field, folded at first, behind
           the shared arrow, on every size (DL-557, DL-546 item 1). What is
           on still shows below as chips while it is folded. */}
@@ -513,6 +504,47 @@ export function BoardFinder({
       >
         {modeNotice}
       </p>
+      {/* Last in the finder, so that when it clears no control above it
+          moves under the pointer. A passing state, not a failure, so it is a
+          quiet status. Always mounted: a live region inserted with its text
+          is not announced. */}
+      <p
+        role="status"
+        data-testid="kanban-search-getting-ready"
+        className={
+          gettingReady === null
+            ? "sr-only"
+            : "text-body text-muted-foreground [overflow-wrap:anywhere]"
+        }
+      >
+        {gettingReady}
+      </p>
+      {meaningFailed !== null && (
+        <div
+          role="alert"
+          data-tone="error"
+          data-testid="kanban-search-meaning-failed"
+          className="flex flex-col items-start gap-1 text-body [overflow-wrap:anywhere]"
+        >
+          <p className="font-bold text-destructive">{meaningFailed.said}</p>
+          {meaningFailed.detail !== null && (
+            <p data-testid="kanban-search-meaning-failed-why">
+              {`Why: ${meaningFailed.detail}`}
+            </p>
+          )}
+          {onRetryMeaning !== undefined && (
+            <Button
+              variant="outline"
+              size="touch"
+              data-testid="kanban-search-meaning-retry"
+              className={WRAPS}
+              onClick={onRetryMeaning}
+            >
+              Try again
+            </Button>
+          )}
+        </div>
+      )}
       {searchError !== null && (
         <div
           role="alert"

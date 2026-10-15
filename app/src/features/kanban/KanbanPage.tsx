@@ -898,6 +898,8 @@ export default function KanbanPage({
                     searching={search.searching}
                     searchError={search.error}
                     gettingReady={search.gettingReady}
+                    meaningFailed={search.meaningFailed}
+                    onRetryMeaning={search.retryMeaning}
                     lead={
                       // The page title at the section size while the search
                       // shares its row, kept small beside it (DL-578 item 1):

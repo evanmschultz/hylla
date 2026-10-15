@@ -810,6 +810,11 @@ export interface HyllaClient {
    * a mode it does not offer is refused naming the `board.search` setting.
    */
   boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer>;
+  /**
+   * The person's "Try again" after search by meaning failed to get ready.
+   * Resolves at once; the next search says how the try went.
+   */
+  boardSearchRetry(): Promise<void>;
   /** The declared `board.search` setting; `null` when none is declared. */
   boardSearchSettingsGet(): Promise<BoardSearchSettings | null>;
   /**
@@ -1650,6 +1655,15 @@ class HyllaTransportClient implements HyllaClient {
           : httpRequest(t.baseUrl, "/board_search", { body: request }),
       ),
     );
+  }
+
+  async boardSearchRetry(): Promise<void> {
+    const t = this.transport;
+    await (t.kind === "tauri"
+      ? tauriInvoke<void>("hylla_board_search_retry")
+      : httpRequest<unknown>(t.baseUrl, "/board_search_retry", {
+          method: "POST",
+        }));
   }
 
   async boardSearchSettingsGet(): Promise<BoardSearchSettings | null> {

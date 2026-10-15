@@ -11,6 +11,8 @@ use hylla_config::Cascade;
 use hylla_settings::{BoardSearchSettings, SettingsDb, SettingsError};
 use hylla_work::WorkGraph;
 pub use hylla_work::{BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest};
+
+use crate::card_answer::{CardAnswerRunner, MeaningIndexState};
 use serde::Serialize;
 
 /// What kind of refusal a [`BoardSearchRefusalWire`] carries, so a screen can
@@ -28,6 +30,9 @@ pub enum BoardSearchRefusalKind {
     ModelsNotWired,
     /// Meaning search was just turned on and its index is still being made.
     GettingReady,
+    /// Meaning search could not get ready: making its index failed, and it
+    /// is tried again only when the person asks.
+    IndexFailed,
     /// The named embedding model can't be used.
     Model,
     /// Anything else; the message says what.
@@ -47,16 +52,25 @@ pub struct BoardSearchRefusalWire {
     /// The setting field at fault, for [`BoardSearchRefusalKind::Setting`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<&'static str>,
+    /// Why meaning search could not get ready, alone, for
+    /// [`BoardSearchRefusalKind::IndexFailed`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
     fn from(e: &BoardSearchRefusal) -> Self {
+        let reason = match e {
+            BoardSearchRefusal::IndexFailed { reason, .. } => Some(reason.clone()),
+            _ => None,
+        };
         let (refusal, field) = match e {
             BoardSearchRefusal::EmbeddingsOff { .. } => {
                 (BoardSearchRefusalKind::EmbeddingsOff, None)
             }
             BoardSearchRefusal::ModelsNotWired => (BoardSearchRefusalKind::ModelsNotWired, None),
             BoardSearchRefusal::GettingReady { .. } => (BoardSearchRefusalKind::GettingReady, None),
+            BoardSearchRefusal::IndexFailed { .. } => (BoardSearchRefusalKind::IndexFailed, None),
             BoardSearchRefusal::Model(_) => (BoardSearchRefusalKind::Model, None),
             BoardSearchRefusal::Settings(inner) => match **inner {
                 SettingsError::InvalidBoardSearch { field, .. } => {
@@ -72,6 +86,7 @@ impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
             error: e.to_string(),
             refusal,
             field,
+            reason,
         }
     }
 }
@@ -93,6 +108,33 @@ pub async fn board_search(
     req: BoardSearchRequest,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     hylla_work::search_board_as_declared(work, Some(settings), cascade, req).await
+}
+
+/// [`board_search`] on a host that makes meaning search's index, as the
+/// desktop and the devserver do through their answer runner: a meaning
+/// search that finds the index not made says why when the host's last try
+/// failed, rather than "getting ready" for ever, and otherwise sees that a
+/// try is under way.
+///
+/// # Errors
+/// As [`board_search`]; [`BoardSearchRefusal::IndexFailed`] with the
+/// failure's reason.
+pub async fn board_search_hosted(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+    host: &CardAnswerRunner,
+    req: BoardSearchRequest,
+) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
+    match board_search(work, settings, cascade, req).await {
+        Err(BoardSearchRefusal::GettingReady { mode }) => match host.meaning_index_state() {
+            MeaningIndexState::GettingReady => Err(BoardSearchRefusal::GettingReady { mode }),
+            MeaningIndexState::Failed(reason) => {
+                Err(BoardSearchRefusal::IndexFailed { mode, reason })
+            }
+        },
+        other => other,
+    }
 }
 
 /// The declared setting, `None` when undeclared.

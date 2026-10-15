@@ -317,6 +317,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
         .route("/board_search", post(board_search_route))
+        .route("/board_search_retry", post(board_search_retry_route))
         .route(
             "/board_search_settings",
             get(board_search_settings_get).post(board_search_settings_set),
@@ -737,15 +738,37 @@ async fn board_search_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<crate::board_search::BoardSearchRequest>,
 ) -> Result<Json<crate::board_search::BoardSearchAnswer>, BoardSearchHttpError> {
-    Ok(Json(
-        crate::board_search::board_search(
-            &state.work,
-            &state.settings,
-            state.board_cascade.as_deref(),
-            req,
-        )
-        .await?,
-    ))
+    let cascade = state.board_cascade.as_deref();
+    Ok(Json(match &state.card_answer {
+        CardAnswerHost::Hosted(runner) => {
+            crate::board_search::board_search_hosted(
+                &state.work,
+                &state.settings,
+                cascade,
+                runner,
+                req,
+            )
+            .await?
+        }
+        CardAnswerHost::NotHosted(_) => {
+            crate::board_search::board_search(&state.work, &state.settings, cascade, req).await?
+        }
+    }))
+}
+
+/// `POST /board_search_retry`: the person's "Try again" after meaning search
+/// failed to get ready. Answers at once; the index is tried in the
+/// background, and the next search says how it went.
+async fn board_search_retry_route(
+    State(state): State<RouterState>,
+) -> Result<Json<serde_json::Value>, SettingsHttpError> {
+    match &state.card_answer {
+        CardAnswerHost::Hosted(runner) => {
+            runner.retry_meaning_index();
+            Ok(Json(serde_json::json!({ "retrying": true })))
+        }
+        CardAnswerHost::NotHosted(why) => Err(SettingsHttpError::NotHosted(why.to_string())),
+    }
 }
 
 /// `GET /board_search_settings`: `{ "settings": { … } | null }`.
@@ -5458,6 +5481,40 @@ mod tests {
                 serde_json::json!({"card_id": "c", "question_id": "q", "text": "t", "to": ["o"]})
                     .to_string(),
             ))
+            .expect("request");
+        let response = oneshot(app, request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("runs no workflows")),
+            "{body}"
+        );
+    }
+
+    /// "Try again" for meaning search on a host that makes no index, having no answer runner, is
+    /// a typed 501 naming why, never a 200 that tries nothing.
+    #[tokio::test]
+    async fn board_search_retry_without_a_runner_is_refused_as_not_hosted() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let request = axum::http::Request::post("/board_search_retry")
+            .body(Body::empty())
             .expect("request");
         let response = oneshot(app, request).await.expect("infallible");
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
