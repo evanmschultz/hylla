@@ -19551,3 +19551,28 @@ Hylla-built string is parsed back to decide retry, failure or routing.
 
 Broken if: the parse is removed; a parsed name adds a recipient or escalates; any text in a body
 (an email, code, an at-sign before a quote mark) refuses a write.
+
+## DL-640 · SIX INGEST CALLS: MOVES, SCOPED SERVERS, WAL, ABORTED ROWS, A SPEED GOAL, VERSIONS SHOWN WHEN COMPLETE; OLD VERSIONS ALWAYS SEARCHABLE (dev-ruled 2026-10-15, card 2adbf359, answer to calls 1, 5, 6, 7, 8, 9)
+
+1. **Code that only moved, its text unchanged, is not a change for its dependants.** Qualified: "if
+   full enrichment, it needs its _ends updated and the other version needs to have its _ends
+   closed, or we expand fields such that we can search and filter to different “summaries” and so on
+   on version, git, or snapshot versions". Which of the two is a design question for the DL-629
+   talk.
+2. **On an update, the language servers are asked only about changed files and the files that link
+   into them**, proven by a parity test against a full run. Qualified: "we need other means to make
+   sure we get all _ends updated. the question is if we make new nodes or “pointers” or like
+   symlinks … efficient with space, but make sure look up is fast, and all at scale". That choice is
+   open, for the DL-629 talk.
+3. **The corpus database uses SQLite's write-ahead log, with full disk sync kept.**
+4. **Rows of an aborted, never-published version may be deleted.**
+5. **A recorded speed goal, shown on every run and never failing one:** after a fresh ingest with
+   full enrichment, an edit across "a fair amount of things" is re-ingested and enriched in under
+   3 min, with agents limited by lagom and their tools culled. A single-file GDD edit should be
+   much faster than that.
+6. **A new version shows as current only once its content embeddings are in; summaries never hold
+   it back (DL-625).** Old versions ALWAYS stay searchable through a version, git or snapshot query
+   (HYLLA.md §1 versioning), unless the user declares that closed windows be culled.
+
+Broken if: a moved-only unit re-summarises its dependants; a closed version is not searchable by a
+temporal query; a half-made version is served as current; an aborted version's rows outlive it.
