@@ -33,15 +33,21 @@ variables are expanded from this process's environment, `..` is folded, `/var` i
 
 UNDECIDABLE IS REFUSED ONLY WHEN IT COULD LAND IN THE REFUSED SET. A word built from a value this
 cannot evaluate (`$(...)`, an unset variable, a glob, a brace list) is read as its known prefix plus
-anything. A pattern character is text, not a glob, in two places only. One is a `[` with no `]`
-after it (the `[` builtin). The other is a quoted pattern (an XPath, a regex) handed straight to
+anything. A pattern character is text, not a glob, in two places only. One is the exact word `[`
+as a program (the test builtin); any other `[` is a glob, since its `]` can come from a
+substitution or a variable. The other is a quoted pattern (an XPath, a regex) handed straight to
 `rg`, `grep`, `ugrep`, a `python3`/`python` script FILE, or find's `-name`/`-path`/`-regex`
 family, when every spelling of that word on the line quotes it: those programs neither glob it nor
-give it to a shell. Anywhere else a quoted pattern is still a glob, since a shell, `eval`, an
-assignment, a `for` list, xargs or an unknown program can glob it later; and a line that turns on
-zsh's glob substitution (`${~X}`, `$~X`, GLOB_SUBST, `emulate`) or defines a function or alias
-gets no exemption at all. A walk root is read as a glob either way. A walk whose root could be a
-refused folder is refused: `du -sh /Volumes/Scratch/*`
+give it to a shell. That holds only on a line that is ONE simple command, or one `|` pipeline whose
+every stage is one of those programs or a `head`/`tail`/`cut`/`wc` with no file operand, each
+written as its bare name first. Nothing else may stand on that line: no `;`, `&&`, `||`, `&`,
+newline or backslash, no subshell, group or brace, no `$` or backtick (in or out of double
+quotes), no assignment, no redirect but `>`/`>>` from fd 1 or 2 to a plain file name or `&1`/`&2`,
+and no word naming a shell, `eval`, xargs or parallel. A second command could rename the program,
+glob the same text, or source a script; this asks for the shape, not the spelling. A python script
+must be a literal `.py` path with no `-i`/`-c`/`-m` and no `-`/`-c`/`-m` among its words. Anywhere
+else a quoted pattern is a glob. A walk root is read as a glob either way. A walk whose root could
+be a refused folder is refused: `du -sh /Volumes/Scratch/*`
 passes, `du -sh "$(pwd)"` does not. A word whose unknown part could be a home folder and whose
 known tail names a privacy folder (`$X/Downloads`) is refused. A program name built at run time is
 refused, since it could be sudo. A top-level `for NAME in WORDS` variable is read as each of its
@@ -70,6 +76,8 @@ KNOWN OPEN — looked for, never a proof there are no others:
   `--config`;
 - a program in the argv-inert list that runs a bare argument after all;
 - a python script FILE that globs a quoted pattern it is handed: this reads that text as text;
+- an allowed program name or a script replaced on disk by an EARLIER tool call (a file written
+  into a PATH folder, a `.py` rewritten): each call is judged alone, so this cannot see it;
 - Claude Code's own Read, Glob, Grep and LS tools: this guard sees only Bash.
 """
 
@@ -369,7 +377,7 @@ def _pin_scratch_roots(command: str) -> str:
 def _parts(word: str, globs: bool = True) -> list[tuple[str, str]]:
     """`word` as ('lit', text) and ('unk', 'glob'|'var') parts, with `~` and plain variables taken
     from this process's environment. `globs=False` reads pattern characters as the literal text a
-    quoted word hands its program. A `[` with no `]` after it matches only itself, so it is text."""
+    quoted word hands its program."""
     parts: list[tuple[str, str]] = []
 
     def lit(text):
@@ -421,7 +429,7 @@ def _parts(word: str, globs: bool = True) -> list[tuple[str, str]]:
             lit("$")
             i += 1
             continue
-        if globs and (c in "*?" or c == "[" and "]" in word[i + 1:]):
+        if globs and c in "*?[":
             parts.append(("unk", "glob"))
             i += 1
             continue
@@ -500,6 +508,10 @@ def _judge_token(token: str, cwds: list, walk: bool, globs: bool = True) -> str 
 def _program(word: str) -> str | None:
     """The program a command word names (its file name), or None when it cannot be told."""
     word = word[1:] if word.startswith("=") and len(word) > 1 else word
+    # The test builtin. A `]` that closes a glob can come from a substitution or a variable, so
+    # only this exact word is read as text; every other `[` is a glob.
+    if word == "[":
+        return "["
     parts = _parts(word)
     if all(kind == "lit" for kind, _ in parts):
         return posixpath.basename("".join(value for _, value in parts))
@@ -523,6 +535,8 @@ class Context:
         self.heredocs: dict[int, tuple[bool, str]] = {}
         # Top-level `for NAME in WORDS` variables nothing else on the line can change.
         self.loops: dict[str, list[str]] = {}
+        # Quoted pattern words read as text, set only for a line `_exempt_line` admits.
+        self.literal: frozenset = frozenset()
 
     def add_cwd(self, cwd):
         if cwd not in self.cwds:
@@ -991,12 +1005,12 @@ def _escalator_handed(name: str, args: list[str]) -> bool:
     return True
 
 
-def _quoted_patterns(segment: str) -> set[str]:
-    """Tokens of `segment` whose every spelling in it quotes all its pattern characters, so the
+def _quoted_patterns(line: str) -> set[str]:
+    """Tokens of `line` whose every spelling in it quotes all its pattern characters, so the
     shell hands the program those characters as text and matches no path with them. A token one
     word spells unquoted, or that no single word spells, is left out."""
     quoted, bare = set(), set()
-    for raw in _raw_words(segment):
+    for raw in _raw_words(line):
         try:
             words = shlex.split(raw)
         except ValueError:
@@ -1013,13 +1027,127 @@ def _quoted_patterns(segment: str) -> set[str]:
 TEXT_PATTERN_PROGRAMS = frozenset({"rg", "grep", "ugrep"})
 # find's operands that are patterns find matches itself, never paths.
 FIND_PATTERN_OPTS = frozenset({"-name", "-iname", "-path", "-ipath", "-regex", "-iregex"})
-# zsh globs a value it substitutes under `${~X}`, `$~X` or the GLOB_SUBST option (which
-# `emulate sh`/`ksh` turn on); a function or alias defined on the line can rename an allowed program.
-_GLOB_SUBST = re.compile(r"\$\{[^}]*~|\$~|globsubst|emulate", re.IGNORECASE)
-_DEFINER_WORDS = re.compile(r"\balias\b|\bfunction\b")
-# zsh takes a quoted function name (`"rg"() {...}`), but never quoted parens.
-_DEFINER_PARENS = re.compile(r"\(\s*\)")
-_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+# Filters a pipeline may carry between those programs, each with the options whose value is the
+# next word. They take no file operand there, so they read only the pipe.
+PIPE_FILTERS = {"head": frozenset({"-n", "-c"}), "tail": frozenset({"-n", "-c"}),
+                "cut": frozenset({"-b", "-c", "-d", "-f"}), "wc": frozenset()}
+# Words that run a string or a list of words as commands, where a quoted pattern is globbed later.
+_RUNNERS = SHELLS | {"eval", "xargs", "parallel"}
+# `>`/`>>` from stdout or stderr, the only redirect such a line may carry.
+_OUT_REDIRECT = re.compile(r"^[12]?>>?")
+_PLAIN_FILE = re.compile(r"^[A-Za-z0-9_./+-]+$")
+# Python options that run code other than a script file, or read the script from stdin.
+_PYTHON_INLINE_OPT = re.compile(r"^-[A-Za-z]*[icm]")
+# Python options whose value is the next word.
+_PYTHON_VALUE_OPTS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+
+
+def _one_pipeline(line: str) -> bool:
+    """True when nothing outside single quotes on `line` can start a second command, substitute a
+    value, group or define anything, or redirect other than `>`/`>&1`/`>&2`."""
+    if "\n" in line or "`" in line:
+        return False
+    quote, i, n = "", 0, len(line)
+    while i < n:
+        c = line[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif quote == '"':
+            if c == "$":
+                return False
+            if c == "\\":
+                i += 1
+            quote = "" if c == '"' else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "|":
+            if line[i + 1:i + 2] in ("|", "&") or line[i - 1:i] == ">":
+                return False
+        elif c == "&":
+            if not (line[i - 1:i] == ">" and line[i + 1:i + 2] in ("1", "2")
+                    and line[i + 2:i + 3] in ("", " ", "\t", "|")):
+                return False
+        elif c in ";(){}$<\\":
+            return False
+        i += 1
+    return quote == ""
+
+
+def _stage_ok(stage: str) -> bool:
+    """True when one pipeline stage is an allowed program, written as its bare name first, with
+    only plain words and stdout/stderr redirects to a plain file."""
+    raws = _raw_words(stage)
+    words, i = [], 0
+    while i < len(raws):
+        raw = raws[i]
+        m = _OUT_REDIRECT.match(raw)
+        if m:
+            rest = raw[m.end():]
+            if not rest:
+                i += 1
+                rest = raws[i] if i < len(raws) else ""
+            elif rest in ("&1", "&2"):
+                i += 1
+                continue
+            if not _PLAIN_FILE.match(rest):
+                return False
+            i += 1
+            continue
+        if _has_unquoted(raw, ">"):
+            return False
+        try:
+            split = shlex.split(raw)
+        except ValueError:
+            return False
+        if len(split) != 1:
+            return False
+        if i == 0 and split[0] != raw:
+            return False
+        words.append(split[0])
+        i += 1
+    if not words or any(posixpath.basename(w) in _RUNNERS for w in words):
+        return False
+    name, args = words[0], words[1:]
+    if name in TEXT_PATTERN_PROGRAMS or name in ("python", "python3", "find"):
+        return True
+    value_opts = PIPE_FILTERS.get(name)
+    if value_opts is None:
+        return False
+    j = 0
+    while j < len(args):
+        a = args[j]
+        if not a.startswith("-") or a == "-" or a.startswith("--files0"):
+            return False
+        j += 2 if a in value_opts else 1
+    return True
+
+
+def _exempt_line(line: str) -> bool:
+    """True when `line` is one simple command or one `|` pipeline of allowed programs, the only
+    shape in which a quoted pattern handed to them stays text."""
+    return _one_pipeline(line) and all(_stage_ok(s) for s in split_segments(line))
+
+
+def _python_script_file(tokens: list[str], at: list[int]) -> bool:
+    """True when the python command whose arguments sit at `at` runs a script FILE written as a
+    plain literal `.py` path, with no option that runs other code or drops into a prompt."""
+    j = 0
+    while j < len(at):
+        a = tokens[at[j]]
+        if a == "--":
+            j += 1
+            break
+        if not a.startswith("-") or a == "-":
+            break
+        if _PYTHON_INLINE_OPT.match(a):
+            return False
+        j += 2 if a in _PYTHON_VALUE_OPTS else 1
+    if j >= len(at):
+        return False
+    script = tokens[at[j]]
+    if not script.endswith(".py") or not all(kind == "lit" for kind, _ in _parts(script)):
+        return False
+    return not any(INTERPRETER_INLINE["python3"].match(tokens[i]) for i in at)
 
 
 def _arg_indices(tokens: list[str], k: int) -> list[int]:
@@ -1035,39 +1163,23 @@ def _arg_indices(tokens: list[str], k: int) -> list[int]:
     return out
 
 
-def _text_positions(tokens: list[str], ctx: Context) -> set[int]:
-    """Positions of `tokens` where a program from the short list above receives the word as text.
-    Empty when anything on the line could glob a value or redefine a program."""
-    unquoted = re.sub(r"[\"'\\]", "", ctx.raw)
-    if (_GLOB_SUBST.search(unquoted.replace("_", "")) or _DEFINER_WORDS.search(unquoted)
-            or _DEFINER_PARENS.search(_QUOTED.sub("", ctx.raw))):
-        return set()
-    try:
-        words = list(_command_words(tokens))
-    except Refused:
-        return set()
-    out: set[int] = set()
-    for k, fed in words:
-        if fed or any(_program(t) in WRAPPER_GRAMMARS or _program(t) == "xargs"
-                      for t in tokens[:k]):
-            continue
-        name = _program(tokens[k])
-        at = _arg_indices(tokens, k)
-        if name in TEXT_PATTERN_PROGRAMS:
-            out.update(at)
-        elif name in ("python", "python3"):
-            args = [tokens[j] for j in at]
-            if args and not any(INTERPRETER_INLINE[name].match(a) for a in args):
-                out.update(at)
-        elif name == "find":
-            out.update(j for j in at if tokens[j - 1] in FIND_PATTERN_OPTS)
-    return out
+def _text_positions(tokens: list[str]) -> set[int]:
+    """Positions of `tokens`, one stage of an exempt line, where its program receives the word as
+    text."""
+    name, at = tokens[0], _arg_indices(tokens, 0)
+    if name in TEXT_PATTERN_PROGRAMS:
+        return set(at)
+    if name in ("python", "python3"):
+        return set(at) if _python_script_file(tokens, at) else set()
+    if name == "find":
+        return {j for j in at if tokens[j - 1] in FIND_PATTERN_OPTS}
+    return set()
 
 
-def _segment(tokens: list[str], ctx: Context, depth: int, literal: frozenset = frozenset()):
-    text_at = _text_positions(tokens, ctx) if literal else set()
+def _segment(tokens: list[str], ctx: Context, depth: int):
+    text_at = _text_positions(tokens) if ctx.literal else set()
     for j, t in enumerate(tokens):
-        hit = _judge_token(t, ctx.cwds, walk=False, globs=not (t in literal and j in text_at))
+        hit = _judge_token(t, ctx.cwds, walk=False, globs=not (t in ctx.literal and j in text_at))
         if hit:
             raise Refused(_PRIVACY.format(word=t, target=hit))
     for line in _env_split_strings(tokens):
@@ -1176,7 +1288,7 @@ def _analyze(command: str, ctx: Context, depth: int):
         if depth == 0:
             ctx.line_tokens.extend(tokens)
         if tokens:
-            _segment(tokens, ctx, depth, frozenset(_quoted_patterns(raw_segment.strip())))
+            _segment(tokens, ctx, depth)
 
 
 def refusal(command: str, cwd) -> str | None:
@@ -1191,6 +1303,8 @@ def refusal(command: str, cwd) -> str | None:
         texts.append(expanded)
     for text in texts:
         ctx = Context(cwd, text)
+        if _exempt_line(text):
+            ctx.literal = frozenset(_quoted_patterns(text))
         try:
             # Every word on the line first, so `xargs` can be judged against what feeds it,
             # here-document bodies included, since xargs reads them as its arguments.

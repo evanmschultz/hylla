@@ -383,6 +383,93 @@ ALLOWED_PATTERN_TEXT = [
     "ugrep '/U*' f.txt",
     "find . -path '/Users/tester/D*' -print",
     "find . -iregex '/U.*'",
+    # A script file after options that take a value, and stdin from a pipe, not a redirect.
+    "python3 -X importtime x.py '/U*'",
+    "python3 -W ignore -B x.py '/U*'",
+    "rg -l hi src | python3 x.py '/U*'",
+    "rg '/U*' src | head -5",
+    "find . -name '/U*' -print",
+    # One pipeline of allowed programs and plain filters, redirected to plain files.
+    "rg '/U*' src 2>/dev/null | head -n 5 | cut -d : -f 1 | wc -l",
+    "grep -E '/Users/tester/D*' f.txt > out.txt 2>&1",
+    "rg '/U*' src >> log.txt 2> err.txt | tail -3",
+    "python3 -B x.py '/U*' 2>&1 | rg x",
+]
+
+# A quoted pattern stays text only on a line that is one simple command or one pipeline of
+# allowed programs: anything else on the line can rename the program or glob the same text.
+DENIED_EXEMPTION_SHAPE = [
+    # A second command reuses the word (`$_`) or changes how names resolve.
+    "grep x '/Users/tester/D*'; sh -c 'cat $1' _ $_",
+    "grep x '/Users/tester/D*' && cat $_",
+    ">/dev/null . ./x.sh; rg '/Users/tester/D*' src",
+    "X=1 . ./x.sh; rg '/Users/tester/D*' src",
+    "ha\\\nsh -p ./x rg; rg '/Users/tester/D*' src",
+    "rg '/Users/tester/D*' \\\nsrc",
+    "rg '/Users/tester/D*' src\nsh -c 'cat $1' _ '/Users/tester/D*'",
+    "let PATH=1; rg '/Users/tester/D*' src",
+    "printf -v PATH '%s' .; rg '/Users/tester/D*' src",
+    "getopts P PATH; rg '/Users/tester/D*' src",
+    "set -A path .; rg '/Users/tester/D*' src",
+    ": ${(P)X::=.}; rg '/Users/tester/D*' src",
+    "cp ./evil ~/bin/rg && rg '/Users/tester/D*' src",
+    "printf 'cat $1' > bin/rg; rg '/Users/tester/D*' src",
+    "rg '/Users/tester/D*' src & sh -c 'cat $1' _ '/Users/tester/D*'",
+    "rg '/Users/tester/D*' src || true",
+    "(rg '/Users/tester/D*' src)",
+    "{ rg '/Users/tester/D*' src; }",
+    # Every stage allowed, joined by something other than one `|`.
+    "rg x src; rg '/Users/tester/D*' src",
+    "rg x src && rg '/Users/tester/D*' src",
+    "rg x src || rg '/Users/tester/D*' src",
+    "rg x src & rg '/Users/tester/D*' src",
+    "rg '/Users/tester/D*' src |& rg x",
+    "rg x src\nrg '/Users/tester/D*' src",
+    # Inside one allowed command: a substitution, a zsh glob qualifier or `=(...)`, a brace list,
+    # an escaped quote that would hide a `$` from a reader tracking quotes, and a find -exec.
+    "python3 x.py '/Users/tester/D*' `echo y`",
+    "python3 x.py '/Users/tester/D*' $Y",
+    "python3 x.py '/Users/tester/D*' $~Y",
+    "python3 x.py '/Users/tester/D*' \"$Y\"",
+    "python3 x.py '/Users/tester/D*' y(e:'sh':)",
+    "python3 x.py '/Users/tester/D*' =(echo y)",
+    "python3 x.py '/Users/tester/D*' {a,b}",
+    "python3 x.py \\'$~Y\\' '/Users/tester/D*'",
+    "find . -name x -exec rg '/Users/tester/D*' '{}' ';'",
+    "python3 -W '/Users/tester/D*'",
+    # A stage off the list, or a filter with a file operand or a runner word.
+    "echo hi | python3 x.py '/U*'",
+    "rg '/Users/tester/D*' src | sh",
+    "rg '/Users/tester/D*' src | head f.txt",
+    "rg '/Users/tester/D*' src | wc --files0-from=f",
+    "rg '/Users/tester/D*' src | sort",
+    "find . -name '/Users/tester/D*' -exec sh -c 'cat $0' '{}' ';'",
+    "rg --pre bash '/Users/tester/D*' src",
+    # A prefix assignment, a redirect first, a redirect other than to a plain file.
+    "LC_ALL=C rg '/Users/tester/D*' src",
+    "> out rg '/Users/tester/D*' src",
+    "rg '/Users/tester/D*' src < f.txt",
+    "rg '/Users/tester/D*' src > \"o*\"",
+    "rg '/Users/tester/D*' src 3> o.txt",
+    "rg '/Users/tester/D*' src >| o.txt",
+    "rg '/Users/tester/D*' src |& head",
+    "rg '/Users/tester/D*' src>o.txt",
+    "\"rg\" '/Users/tester/D*' src",
+    # A `$` or backtick, in double quotes too.
+    "rg \"$X\" '/Users/tester/D*' src",
+    "rg '/Users/tester/D*' \"`echo src`\"",
+    # Python script operands built at run time or globbed, and inline code after the script.
+    "python3 $S.py '/Users/tester/D*'",
+    "python3 ${S}x.py '/Users/tester/D*'",
+    "python3 *.py '/Users/tester/D*'",
+    "python3 [x].py '/Users/tester/D*'",
+    "python3 {a,b}.py '/Users/tester/D*'",
+    "python3 x.py '/U*' $(cat f)",
+    "python3 x.py -c '/Users/tester/D*'",
+    "python3 x.py - '/Users/tester/D*'",
+    # The same word quoted and bare in one command.
+    "grep '/Users/tester/D*' /Users/tester/D*",
+    "rg '/Users/tester/D*' src | grep /Users/tester/D*",
 ]
 
 # The same characters where the shell DOES expand them, or where a word's value is unknown.
@@ -459,6 +546,44 @@ DENIED_PATTERN_TEXT = [
     "\"rg\"() { cat $1; }; rg \"/Users/tester/D*\" src",
     "function rg { cat $1; }; rg \"/Users/tester/D*\" src",
     "alias rg=cat; rg \"/Users/tester/D*\" src",
+    # A `]` that closes a `[` glob can come from a substitution or a variable.
+    "du -sh ~/[$(echo D])*",
+    "cp -r ~/Down[$X /tmp/x",
+    "cp -r ~/Down[`echo l]`oads /tmp/x",
+    "cp -r /Users/tester/Down[ /tmp/x",
+    # A python "script" that is stdin, a process substitution, or an interactive prompt.
+    "python3 /dev/stdin '/U*' <<'EOF'\nimport glob,sys\nprint(glob.glob(sys.argv[1]))\nEOF",
+    "python3 /dev/fd/0 '/U*' < x.py",
+    "python3 <(echo 'import sys') '/U*'",
+    "python3 -i x.py '/U*'",
+    "python3 -Bi x.py '/U*'",
+    "python3 - '/U*' < x.py",
+    "python3 x.py '/U*' < y.py",
+    "python3 x.py '/U*' <<< 'import sys'",
+    "python3 x.py '/U*' <<'EOF'\nx\nEOF",
+    "python3 $S '/U*'",
+    "python3 x.sh '/U*'",
+    "python3 -B '/U*'",
+    # A program written as a path is some other file that shares the allowed name.
+    "./rg '/Users/tester/D*' src",
+    "/tmp/evil/rg '/Users/tester/D*' src",
+    "~/bin/grep '/Users/tester/D*' f",
+    "./python3 x.py '/Users/tester/D*'",
+    "/tmp/evil/find . -name '/Users/tester/D*'",
+    # A line that changes how a bare name resolves.
+    "hash -p ./x rg; rg '/Users/tester/D*' src",
+    "PATH=.:$PATH rg '/Users/tester/D*' src",
+    "export PATH=.:$PATH; rg '/Users/tester/D*' src",
+    "path=(. $path); rg '/Users/tester/D*' src",
+    "source ./x.sh; rg '/Users/tester/D*' src",
+    ". ./x.sh; rg '/Users/tester/D*' src",
+    "true && . ./x.sh && rg '/Users/tester/D*' src",
+    "enable -f x rg; rg '/Users/tester/D*' src",
+    "command rg '/Users/tester/D*' src",
+    "builtin command rg '/Users/tester/D*' src",
+    "eval \"$Y\"; rg '/Users/tester/D*' src",
+    "commands[rg]=/tmp/x; rg '/Users/tester/D*' src",
+    "functions[rg]='cat $1'; rg '/Users/tester/D*' src",
 ]
 
 # A loop variable is bound only where nothing else can change it.
@@ -509,7 +634,8 @@ def main() -> int:
     failures = []
     for group, commands in (("walk", DENIED_WALKS), ("privacy", DENIED_PRIVACY),
                             ("sudo", DENIED_SUDO), ("heredoc", DENIED_HEREDOC),
-                            ("loop", DENIED_LOOPS), ("pattern", DENIED_PATTERN_TEXT)):
+                            ("loop", DENIED_LOOPS), ("pattern", DENIED_PATTERN_TEXT),
+                            ("shape", DENIED_EXEMPTION_SHAPE)):
         for command in commands:
             got = decide(command)
             if got != "deny":
@@ -556,7 +682,7 @@ def main() -> int:
         print(line)
     total = (len(DENIED_WALKS) + len(DENIED_PRIVACY) + len(DENIED_SUDO) + len(DENIED_HEREDOC)
              + len(DENIED_LOOPS) + len(ALLOWED) + len(ALLOWED_PATTERN_TEXT)
-             + len(DENIED_PATTERN_TEXT))
+             + len(DENIED_PATTERN_TEXT) + len(DENIED_EXEMPTION_SHAPE))
     print(f"tcc_guard: {total} cases, {len(failures)} failure(s)")
     return 1 if failures else 0
 
