@@ -682,6 +682,14 @@ check("keep: a test app whose pid cannot be read raises inside a sweep, never gu
 got, err = attempt(lambda: focus.running_test_apps(FakeApps(None)))
 check("keep: reads this host's `lsappinfo list` records: the test app and nothing else",
       err is None and got == {LANE_PID: LANE_ID}, f"{got} {err}")
+parked_ids = ("app.hylla.test.slot1", "app.hylla.test.bg-x-1", "app.hylla.test.slot1.extra",
+              "io.hylla.mobile.test.x")
+never_ids = ("app.hylla", "app.hylla.dev", "io.hylla.mobile", "io.hylla.mobile.dev",
+             "app.hylla.testfoo", "app.hylla.test.", "app.hylla.test..x")
+check("keep: every test identity a suite launches is parked, the developer's apps never",
+      all(focus.TEST_APP_ID.fullmatch(i) for i in parked_ids)
+      and not any(focus.TEST_APP_ID.fullmatch(i) for i in never_ids),
+      str([(i, bool(focus.TEST_APP_ID.fullmatch(i))) for i in parked_ids + never_ids]))
 
 hook = Hook(DEV_WINDOWS)
 fake = FakeApps(hook)

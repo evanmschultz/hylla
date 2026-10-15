@@ -45,17 +45,30 @@ pub struct RealApp {
 
 impl RealApp {
     /// Starts `bin` on `data_dir` and opens a session once its WebDriver answers.
+    /// The app gets a home of its own, removed when it stops.
     pub async fn launch(bin: &str, data_dir: &Path) -> Self {
+        Self::launch_with(bin, data_dir, None).await
+    }
+
+    /// [`Self::launch`] with `home` as the app's HOME, which the caller owns
+    /// and which outlives the app. A relaunch on the same data dir needs it:
+    /// the app restores its saved tabs, whose folders are in the first
+    /// launch's home, and a home made per launch is gone by then.
+    pub async fn launch_in_home(bin: &str, data_dir: &Path, home: &Path) -> Self {
+        Self::launch_with(bin, data_dir, Some(home)).await
+    }
+
+    async fn launch_with(bin: &str, data_dir: &Path, home: Option<&Path>) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
-        let mut app = background::launch(
-            Path::new(bin),
-            &[
-                ("TAURI_WEBDRIVER_PORT", port.to_string()),
-                ("HYLLA_DATA_DIR", data_dir.display().to_string()),
-            ],
-            None,
-        );
+        let mut env = vec![
+            ("TAURI_WEBDRIVER_PORT", port.to_string()),
+            ("HYLLA_DATA_DIR", data_dir.display().to_string()),
+        ];
+        if let Some(home) = home {
+            env.push(("HOME", home.display().to_string()));
+        }
+        let mut app = background::launch(Path::new(bin), &env, None);
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(5))
@@ -184,14 +197,29 @@ impl RealApp {
             .and_then(|n| n.to_str())
             .expect("a named folder")
             .to_owned();
-        // The terminal works in `dir`: the window is titled after it.
+        // The terminal works in `dir`: the window is titled after its name,
+        // and the tab the app saves names its whole path. The name alone
+        // matched a restored tab whose folder, of the same name, was gone.
         self.until_ok(
             "the terminal works in the folder",
             Duration::from_secs(30),
             &format!(
                 "const done = arguments[arguments.length - 1];
-                 done({{ ok: document.title.startsWith({}), title: document.title }});",
-                serde_json::to_string(&name).expect("json")
+                 const name = {};
+                 const want = {};
+                 window.__TAURI_INTERNALS__.invoke('hylla_app_store_entries', {{ store: 'spaces' }}).then((entries) => {{
+                   const saved = new Map(entries);
+                   const state = saved.get('state:' + saved.get('activeId'));
+                   const tabs = (state?.tabs ?? []).filter((t) => t.kind === 'terminal');
+                   const tab = state?.tabs?.[state.activeTabIndex]?.kind === 'terminal'
+                     ? state.tabs[state.activeTabIndex] : tabs[0];
+                   const leaves = (node) => node?.kind === 'leaf' ? [node] : (node?.children ?? []).flatMap(leaves);
+                   const all = leaves(tab?.tree);
+                   const cwd = (all.find((l) => l.active) ?? all[0])?.cwd ?? null;
+                   done({{ ok: document.title.startsWith(name) && cwd === want, title: document.title, cwd }});
+                 }}, (e) => done({{ ok: false, error: String(e) }}));",
+                serde_json::to_string(&name).expect("json"),
+                serde_json::to_string(&want).expect("json")
             ),
         )
         .await;
@@ -220,6 +248,13 @@ impl RealApp {
             )
             .await;
         assert_eq!(raised["ok"], serde_json::Value::Bool(true), "{raised}");
+        self.until_project(dir, "the window came back").await;
+    }
+
+    /// Panics unless the app has `dir` open as its project within 20 s;
+    /// `after` says what should have opened it.
+    pub async fn until_project(&self, dir: &Path, after: &str) {
+        let want = dir.display().to_string();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let open = self.opened_project().await;
@@ -228,7 +263,7 @@ impl RealApp {
             }
             assert!(
                 Instant::now() < deadline,
-                "the window came back and {want} is not the project: {open:?}"
+                "{after} and {want} is not the project: {open:?}"
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }

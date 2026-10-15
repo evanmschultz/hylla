@@ -759,9 +759,11 @@ def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S
         sleep(0.25)
 
 
-# Every lane test app: a lane's own (`app.hylla.test.<job>`) and the Tauri suites' background
-# launches (`app.hylla.test.bg-<test>-<hash>-<n>`). The developer's Hylla and Hylla Dev never match.
-TEST_APP_ID = re.compile(r"^app\.hylla\.test\.[a-z0-9-]+$")
+# Every lane test app: a lane slot's (`app.hylla.test.slot<k>`), the Tauri suites' background
+# launches (`app.hylla.test.bg-<test>-<hash>-<n>`), and the desktop builds the declare suite runs
+# under the identities it must refuse (`io.hylla.mobile.test.x`, `app.hylla.test.slot1.extra`). The
+# same identifiers `lanetest.TEST_ID` records; the developer's Hylla and Hylla Dev never match.
+TEST_APP_ID = lanetest.TEST_ID
 # How often the watcher calls the hook. At 0.25 s a stray window sits where the developer works for
 # about a third of a second; each poll is one `lsappinfo list` (measured at 70 ms) and one hook call
 # per running test app.
@@ -905,7 +907,8 @@ def watch_parked(alive, served, runner=None, say=print, environ=None, **kw):
     if hook is None:
         return f"{_stamp()} {no_hook('keep parked')}"
     poll_s = kw.get("poll_s", PARK_POLL_S)
-    say(f"{_stamp()} calling {hook} for every app.hylla.test.* app every {poll_s:g}s while "
+    say(f"{_stamp()} calling {hook} for every test app (app.hylla.test.*, io.hylla.mobile.test.*) "
+        f"every {poll_s:g}s while "
         f"{served} runs", flush=True)
     total = keep_parked(alive, hook, runner, say, **kw)
     return f"{_stamp()} {served} ended; the hook reported {total} action(s)"
@@ -999,7 +1002,8 @@ def main(argv):
     o.add_argument("--log")
     o.add_argument("--env", action="append")
     o.add_argument("--seconds", type=float, default=WATCH_S)
-    k = sub.add_parser("keep-parked", help=f"park every app.hylla.test.* app through "
+    k = sub.add_parser("keep-parked", help=f"park every test app (app.hylla.test.*, "
+                                           f"io.hylla.mobile.test.*) through "
                                            f"${PARK_HOOK_VAR} while a lane's apps, or one app, run")
     serves = k.add_mutually_exclusive_group(required=True)
     serves.add_argument("--job", help="serve while any app recorded for this lane runs")

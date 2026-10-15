@@ -21,7 +21,8 @@
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
     python3 -B lanes.py app <job> [--no-launch] [--wdio] [--backend auto|main|lane] [--env K=V]...
                                   [--env-from NAME]...
-                                                       build + launch the lane's desktop app (a
+                                                       build + launch the lane's desktop app as
+                                                       its slot, `Hylla Test slot<k>` (a
                                                        front-end-only lane: main's shared build,
                                                        no Rust compiled);
                                                        --env-from copies NAME (an API key) from
@@ -177,7 +178,8 @@ the list ships in the LANE's checkout, the job's worktree the app is built from 
 another), never the checkout running this tool, whose list a lane adding a phone command outgrows;
 `hylla-lanetest-<job>` is a dir lanetest minted for <job>; exactly one process listens on the
 port, and every settings.db it holds open is inside that dir's data;
-only then is the app asked, and it must say it is `app.hylla.test.<job>`. The installed app
+only then is the app asked, and it must say it is the slot identity that dir holds
+(`app.hylla.test.slot<k>`, `lanetest.app_slot`). The installed app
 (`app.hylla`) and the dev app (`app.hylla.dev`) can never match. The port comes from `app --wdio`
 or self-pair.sh, which print it and record it nowhere, so it is required; the verb opens its own
 WebDriver session and ends it. A refusal exits 3 with nothing saved; a save that did not hold
@@ -1485,17 +1487,35 @@ def _step(set_name, name):
     raise LaneError(f"no {set_name} step {name}")
 
 
-def app_identity(job):
-    """(identifier, product name) no other lane, stable (`app.hylla`) or dev shares.
-
-    The job IS the identifier's tail, never a slug of it: a slug maps several jobs to one id, and
-    release deletes OS state by id.
+def app_identity(job, root=None):
+    """(identifier, product name) of `job`'s lane app: its SLOT's (`lanetest.app_slot`), taken
+    when the lane has none. No other live lane, stable (`app.hylla`) or dev shares it, and a
+    released lane's slot is the next lane's, so the Dock keeps one tile per slot, never one per
+    job ever run.
     """
     lanetest.check_job(job)
-    ident = f"app.hylla.test.{job}"
+    ident, product = lanetest.slot_identity(lanetest.app_slot(job, root))
     if not lanetest.TEST_ID.fullmatch(ident):
-        raise LaneError(f"job {job!r} does not make a valid test identifier; refusing")
-    return ident, f"Hylla Test {job}"
+        raise LaneError(f"slot identity {ident!r} is not a valid test identifier; refusing")
+    return ident, product
+
+
+def desktop_identity(job, root=None):
+    """(identifier, product name, data dir) of `job`'s lane desktop, its slot taken and the
+    identifier recorded so `release` clears what macOS keeps under it. Every desktop `declare` and
+    `pair` must accept, `app`'s and self-pair.sh's alike, is named through here: a desktop named any
+    other way answers an identity those verbs refuse."""
+    root = reap._root(root)
+    _, data = lanetest.ensure(job, root)
+    ident, product = app_identity(job, root)
+    lanetest.record_identifier(job, ident, root)
+    return ident, product, data
+
+
+def lane_identity(job, root):
+    """`job`'s lane app identifier, read only: None when its test dir holds no slot."""
+    slot = lanetest.recorded_slot(job, root)
+    return None if slot is None else lanetest.slot_identity(slot)[0]
 
 
 def _free_port():
@@ -1508,10 +1528,12 @@ def write_override(job, root=None, platform="desktop"):
     """The Tauri `--config` file for this lane, in its test dir: identity, name, and a free port."""
     root = reap._root(root)
     path, data = lanetest.ensure(job, root)
-    ident, product = app_identity(job)
     if platform == "mobile":
+        ident, product = app_identity(job, root)
         ident = ident.replace("app.hylla.test.", "io.hylla.mobile.test.")
-    lanetest.record_identifier(job, ident, root)
+        lanetest.record_identifier(job, ident, root)
+    else:
+        ident, product, data = desktop_identity(job, root)
     port = _free_port()
     conf = {"identifier": ident, "productName": product, "mainBinaryName": product,
             "build": {"devUrl": f"http://localhost:{port}" + ("/mobile.html" if platform == "mobile"
@@ -1541,15 +1563,99 @@ def build_app(repo, job, root=None, wdio=False):
     lane = _lane_path(repo, job)
     target = lane_target(root, job, "tauri")
     override, conf, data, port = write_override(job, root)
+    bundle, secs = build_desktop(lane, target, override, conf["productName"], wdio, port,
+                                 os.path.join(os.path.dirname(override), "app-build.log"))
+    return bundle, conf, data, secs
+
+
+def build_desktop(checkout, target, override, product, wdio=False, port=None, log=None):
+    """`tauri build --debug --bundles app` of `checkout`'s desktop into `target`, under the
+    `--config` file `override` (identity, name), as `app` builds a lane's. Returns (.app, seconds).
+    """
     # The seed's own argv, so the dependency build is Fresh; only the bundle step is added.
     argv, rel = _argv("tauri", _step("tauri", "app-wdio" if wdio else "app"), override)
     argv = [x for a in argv for x in (["--bundles", "app"] if a == "--no-bundle" else [a])]
-    secs = _run(argv, os.path.join(lane, rel), cargo_env(target, {"HYLLA_VITE_PORT": str(port)}),
-                log=os.path.join(os.path.dirname(override), "app-build.log"))
-    bundle = os.path.join(target, "debug", "bundle", "macos", conf["productName"] + ".app")
+    secs = _run(argv, os.path.join(checkout, rel),
+                cargo_env(target, {"HYLLA_VITE_PORT": str(port or _free_port())}), log=log)
+    bundle = os.path.join(target, "debug", "bundle", "macos", product + ".app")
     if not os.path.isdir(bundle):
         raise LaneError(f"tauri build reported success but left no bundle at {bundle}")
-    return bundle, conf, data, secs
+    return bundle, secs
+
+
+# The cargo target dir, inside a checkout's tauri build dir, where `desktop_builds` compiles the
+# desktop once per identity. Its own dir, because the identity is compiled into the binary
+# (`tauri::generate_context!` embeds the config), so each identity rebuilds the app crate, and in
+# the tauri dir itself that would also rebuild every unit the gate's plain-cargo tiers share with
+# the CLI's build (STEPS). Inside the tauri dir, so `cargo clean` of it, `land` and the sweep
+# take it with the rest.
+DESKTOPS = "desktops"
+
+
+def desktops_target(tauri_target):
+    return os.path.join(tauri_target, DESKTOPS)
+
+
+def _seed_desktops(tauri_target, target):
+    """First use: `target` starts as an APFS clone of the tauri dir's `debug`, taken under cargo's
+    own build lock so no build is writing it, with its baked paths moved (`rewrite_baked`). With no
+    tauri build to clone, cargo builds it cold."""
+    os.makedirs(tauri_target, exist_ok=True)
+    reap.write_cargo_tag(tauri_target)
+    src = os.path.join(tauri_target, "debug")
+    if not os.path.isdir(src):
+        os.makedirs(target)
+        reap.write_cargo_tag(target)
+        return
+    tmp = f"{target}.tmp-{os.getpid()}"
+    os.makedirs(tmp)
+    try:
+        with open(os.path.join(src, ".cargo-lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            p = subprocess.run(["cp", "-c", "-p", "-R", src, os.path.join(tmp, "debug")],
+                               capture_output=True, text=True)
+        if p.returncode:
+            raise LaneError(f"cp -c -p -R {src}: {(p.stderr or p.stdout).strip()}")
+        info = os.path.join(tauri_target, ".rustc_info.json")
+        if os.path.isfile(info):
+            shutil.copy2(info, tmp)
+        reap.write_cargo_tag(tmp)
+        os.rename(tmp, target)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    # Only a dir that holds a tauri build script run has paths to move.
+    if any(True for _ in _baked_units(target, "tauri")):
+        rewrite_baked(target, "tauri")
+
+
+def desktop_builds(checkout, tauri_target, identities, wdio=True, log_dir=None):
+    """`checkout`'s desktop built once per identity, each its own bundle, in `tauri_target`'s
+    DESKTOPS dir. `identities` is [(bundle identifier, product name)]; each product name must be
+    its own, since it names the bundle. The front end is built once and every build embeds it.
+    The caller holds `_dir_lock(desktops_target(...), exclusive=True)` while it builds and while it
+    runs what it built: a second caller would rebuild under it. Returns {identifier: .app}."""
+    target = desktops_target(tauri_target)
+    products = [p for _, p in identities]
+    if len(set(products)) != len(products):
+        raise LaneError(f"two identities share a product name, so one bundle: {identities}")
+    if not os.path.isdir(target):
+        _seed_desktops(tauri_target, target)
+    log_dir = log_dir or target
+    log = os.path.join(log_dir, "desktop-builds.log")
+    app_dir = os.path.join(checkout, TOOL_DIR["tauri"])
+    _run(["pnpm", "build"], app_dir, cargo_env(os.devnull), log=log)
+    out = {}
+    for ident, product in identities:
+        override = os.path.join(log_dir, f"tauri.{ident}.json")
+        # The front end was built above, so the config's own build of it does nothing (as a seed's).
+        conf = {"identifier": ident, "productName": product, "mainBinaryName": product,
+                "build": {"beforeBuildCommand": "true"}}
+        with open(override, "w", encoding="utf-8") as fh:
+            json.dump(conf, fh, indent=1)
+        out[ident], secs = build_desktop(checkout, target, override, product, wdio, log=log)
+        _say(f"ok desktop {ident} built in {secs:.0f}s -> {out[ident]}")
+    return out
 
 
 # ------------------------------------------------------------------ the shared desktop build
@@ -1874,23 +1980,31 @@ def shared_bundle(repo, job, root=None, wdio=False, base="main"):
     lane = _lane_path(repo, job)
     target, name = shared_app(repo, wdio, root, base)
     override, conf, data, port = write_override(job, root)
+    app_dir = os.path.join(lane, TOOL_DIR["tauri"])
+    _run(["pnpm", "build"], app_dir, cargo_env(os.devnull))
+    dest = bundle_shared(app_dir, target, name, override, conf, wdio, os.path.dirname(override))
+    pid = lanetest.spawn(job, server_argv(app_dir, port), "frontend", root, cwd=app_dir)
+    _wait_port(port, pid)
+    return dest, conf, data, {DEV_URL_VAR: conf["build"]["devUrl"]}
+
+
+def bundle_shared(app_dir, target, name, override, conf, wdio, dest_dir):
+    """The shared binary `name` in `target` bundled by `tauri bundle`, no compile, under `conf`'s
+    identity (written to `override`, its binary named), then moved into `dest_dir`. The binary
+    keeps the identity it was compiled with (SHARED_IDENTITY); the bundle's is `conf`'s. Returns
+    the .app."""
     conf["mainBinaryName"] = name
     with open(override, "w", encoding="utf-8") as fh:
         json.dump(conf, fh, indent=1)
-    app_dir = os.path.join(lane, TOOL_DIR["tauri"])
-    _run(["pnpm", "build"], app_dir, cargo_env(os.devnull))
-    features = SHARED_VARIANTS[wdio][1]
-    dest = os.path.join(os.path.dirname(override), conf["productName"] + ".app")
-    with _shared_lock(root, exclusive=False):
+    dest = os.path.join(dest_dir, conf["productName"] + ".app")
+    with _dir_lock(target, exclusive=False):
         _run(["pnpm", "tauri", "bundle", "--debug", "--bundles", "app", "--config", override,
-              *features], app_dir, cargo_env(target))
+              *SHARED_VARIANTS[wdio][1]], app_dir, cargo_env(target))
         built = os.path.join(target, "debug", "bundle", "macos", conf["productName"] + ".app")
         if os.path.lexists(dest):
             shutil.rmtree(dest)
         os.rename(built, dest)
-    pid = lanetest.spawn(job, server_argv(app_dir, port), "frontend", root, cwd=app_dir)
-    _wait_port(port, pid)
-    return dest, conf, data, {DEV_URL_VAR: conf["build"]["devUrl"]}
+    return dest
 
 
 def app_backend(repo, job, choice="auto", base="main"):
@@ -2294,11 +2408,16 @@ def recorded_app(job, root, pid):
                for rec in lanetest.records(lanetest.testdir(job, root)))
 
 
-def lane_identities(job, root, pid):
-    """The identifiers the job's desktop on `pid` may answer with. The shared build is compiled
-    under one identity for every lane, so it names the job only through the process: it is taken
-    from the app `lanes.py app <job>` recorded, never from any other process."""
-    ident, _ = app_identity(job)
+def lane_identities(job, root, pid, refused=None):
+    """The identifiers the job's desktop on `pid` may answer with, its own slot's first. The shared
+    build is compiled under one identity for every lane, so it names the job only through the
+    process: it is taken from the app `lanes.py app <job>` recorded, never from any other process.
+    A lane whose test dir holds no slot never built an app, and is refused."""
+    ident = lane_identity(job, root)
+    if ident is None:
+        raise (refused or DeclareRefused)(
+            f"no lane test app was built for {job}: its test dir holds no slot. Run "
+            f"`lanes.py app {job}` first")
     if recorded_app(job, root, pid):
         return (ident, SHARED_IDENTITY["identifier"])
     return (ident,)
@@ -2338,11 +2457,12 @@ def declare(checkout, job, name, port, root=None):
     except (lanetest.LaneTestError, reap.ReapError) as e:
         raise DeclareRefused(str(e)) from None
     seed, want = shipped_list(checkout, name)
-    ident, _ = app_identity(job)
     root = reap._root(root)
     data = _lane_data(job, root)
     pid = lane_listener(port, data)
-    wd = lane_session(port, lane_identities(job, root, pid))
+    accepted = lane_identities(job, root, pid)
+    ident = accepted[0]
+    wd = lane_session(port, accepted)
     try:
         view = wd.invoke("remote_link_settings_show")
         if not isinstance(view, dict) or view.get("fullAppCommands") != want:
@@ -2560,11 +2680,12 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
         except DeclareRefused as e:
             raise PairRefused(str(e)) from None
     root = reap._root(root)
-    ident, _ = app_identity(job)
     data = _lane_data(job, root, PairRefused)
     sim = lane_sim(job, root, udid)
     pid = lane_listener(port, data, PairRefused)
-    wd = lane_session(port, lane_identities(job, root, pid), PairRefused)
+    accepted = lane_identities(job, root, pid, PairRefused)
+    ident = accepted[0]
+    wd = lane_session(port, accepted, PairRefused)
     out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
     phone = Phone(sim["udid"], sleep=sleep)
     link = None

@@ -695,12 +695,14 @@ describe("KanbanCardDetail", () => {
     const answer = vi.fn();
     renderPanel(answer);
     const send = screen.getByRole("button", { name: "Send reply" });
-    expect((send as HTMLButtonElement).disabled).toBe(true);
+    expect(send.getAttribute("aria-disabled")).toBe("true");
     await act(async () => {
       fireEvent.keyDown(screen.getByLabelText(BOX), {
         key: "Enter",
         ctrlKey: true,
       });
+      // Pressed, it says it cannot send, and sends nothing.
+      fireEvent.click(send);
     });
     expect(answer).not.toHaveBeenCalled();
   });
@@ -735,8 +737,9 @@ describe("an unsent answer is kept", () => {
     renderPanel(vi.fn(), boardCard());
     expect(value(Q_BOX)).toBe("Fjord, because");
     expect(
-      (screen.getByRole("button", { name: "Send reply" }) as HTMLButtonElement)
-        .disabled,
+      screen
+        .getByRole("button", { name: "Send reply" })
+        .hasAttribute("aria-disabled"),
     ).toBe(false);
     replyTo("Show it in the title bar?");
     expect(value(FOLLOW_BOX)).toBe("yes");
@@ -1712,8 +1715,9 @@ describe("an answer that fails", () => {
     expect(box.value).toBe("late");
     expect(box.disabled).toBe(false);
     expect(
-      (screen.getByRole("button", { name: "Send reply" }) as HTMLButtonElement)
-        .disabled,
+      screen
+        .getByRole("button", { name: "Send reply" })
+        .hasAttribute("aria-disabled"),
     ).toBe(false);
   });
 
@@ -1728,9 +1732,12 @@ describe("an answer that fails", () => {
     expect(screen.getByTestId("kanban-answer-checking").textContent).toContain(
       "Checking",
     );
-    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).disabled).toBe(
-      true,
-    );
+    // Held while it is checked, never disabled: disabled, WebKit takes focus
+    // and the phone's keyboard from it.
+    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+    expect(box.getAttribute("aria-busy")).toBe("true");
+    expect(box.getAttribute("aria-readonly")).toBe("true");
+    expect(box.disabled).toBe(false);
   });
 
   it("a refusal the board then shows answered leaves no error behind", async () => {
@@ -2179,9 +2186,11 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
 
   it("a press on a control still reaches it", async () => {
     const { panel } = await typing("mobile");
+    // Not Send: its own press keeps focus in the box being written in, so it
+    // prevents its press itself.
     expect(
       fireEvent.mouseDown(
-        within(panel).getAllByRole("button", { name: "Send reply" })[0],
+        within(panel).getAllByRole("button", { name: "Add recipient" })[0],
       ),
     ).toBe(true);
     expect(

@@ -377,7 +377,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
                    return;
                  }
                  const approve = byText(form, 'Approve');
-                 if (approve && !approve.disabled && !window.__approvedOnce) {
+                 if (approve && approve.getAttribute('aria-disabled') !== 'true' && !window.__approvedOnce) {
                    window.__approvedOnce = true;
                    approve.click();
                  }
@@ -529,7 +529,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
                    return;
                  }
                  const deny = byText(form, 'Deny');
-                 if (deny && !deny.disabled && !window.__deniedOnce) {
+                 if (deny && deny.getAttribute('aria-disabled') !== 'true' && !window.__deniedOnce) {
                    window.__deniedOnce = true;
                    deny.click();
                  }
@@ -658,7 +658,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
                    return;
                  }
                  const approve = byText(form, 'Approve');
-                 if (approve && !approve.disabled && !window.__heldApproved) {
+                 if (approve && approve.getAttribute('aria-disabled') !== 'true' && !window.__heldApproved) {
                    window.__heldApproved = true;
                    approve.click();
                  }

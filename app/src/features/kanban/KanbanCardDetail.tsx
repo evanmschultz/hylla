@@ -172,6 +172,7 @@ import {
   type Aliases,
   currentName,
   defaultRecipients,
+  nextAfterSend,
   recipientChoices,
   replyRecipients,
   respondAllDiffers,
@@ -965,6 +966,9 @@ function AnswerForm({
               ? "Sending…"
               : "Send reply"
       }
+      // Deny says what it does at every width: "Send" would hide that it
+      // refuses the change.
+      sendLabelShort={sending || asks ? undefined : "Send"}
       onSend={() => void submit(asks ? "deny" : undefined)}
       // Approve is the main action and Deny the other; Ctrl+Enter only
       // ever denies, which changes nothing.
@@ -974,7 +978,11 @@ function AnswerForm({
           <Button
             type="button"
             data-testid="kanban-settings-approve"
-            disabled={!sendable || closed}
+            // As Send beside it (`Composer`): never natively disabled, so a
+            // second tap never falls through to what is under it, and a press
+            // keeps focus in the box. `submit` acts only while sendable.
+            aria-disabled={!sendable || closed || undefined}
+            onMouseDown={(e) => e.preventDefault()}
             {...approveTap}
           >
             {state.kind === "sending" && deciding === "approve"
@@ -1551,8 +1559,8 @@ function CommentForm({
 }: {
   cardId: string;
   client: HyllaClient;
-  /** The comment landed, as this node, so the board is stale. */
-  onSaved: (nodeId: string) => void;
+  /** The comment landed, as this node, to `sentTo`, so the board is stale. */
+  onSaved: (nodeId: string, sentTo: readonly string[]) => void;
   /**
    * A send started: what was said about the last one no longer holds, and
    * "Comment saved." above a refusal would say the opposite of what happened.
@@ -1584,19 +1592,20 @@ function CommentForm({
     setSending(true);
     setFailure(null);
     onSending();
+    const sentTo = [...to];
     try {
       const made = await client.kanbanCardComment(
         cardId,
         key,
         text,
-        [...to],
+        sentTo,
         files.map((f) => f.path),
       );
       draftSent();
       setText("");
       setFiles([]);
       setKey(newKey());
-      onSaved(made.node_id);
+      onSaved(made.node_id, sentTo);
     } catch (err) {
       setFailure(sendFailure(err));
     } finally {
@@ -1623,6 +1632,7 @@ function CommentForm({
       sending={sending}
       sendable={sendable}
       sendLabel={sending ? "Sending…" : "Send comment"}
+      sendLabelShort={sending ? undefined : "Send"}
       onSend={() => void send()}
       previewOf="your comment"
       previewUnder={SECTION_LEVEL}
@@ -3251,8 +3261,11 @@ export function KanbanCardDetail({
             // item 2); anything else that comes first keeps a little.
             // The floor gives way too while a refusal in the box needs the
             // room to show with who it was for, the kept text and Send
-            // (`fitPinned`), until it is dismissed or sent.
-            className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0"
+            // (`fitPinned`), until it is dismissed or sent, and while the box
+            // whose "To" row is folded into its label line is written in or
+            // its list is open (DL-641): who it goes to, the line being typed
+            // and Send then all need the room.
+            className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
           >
             {isBoardCard(card) && card.body.trim() !== "" && (
               <More
@@ -3525,9 +3538,13 @@ export function KanbanCardDetail({
                   setTo={(names) => setCommentTo(card.id, names)}
                   choices={choices}
                   onSending={() => setSaved(null)}
-                  onSaved={(nodeId) => {
-                    // The next comment starts from the default again.
-                    setCommentTo(card.id, null);
+                  onSaved={(nodeId, sentTo) => {
+                    // The next comment starts from the defaults again, in
+                    // the order the person put them in.
+                    setCommentTo(
+                      card.id,
+                      nextAfterSend(defaultRecipients(names, person), sentTo),
+                    );
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.

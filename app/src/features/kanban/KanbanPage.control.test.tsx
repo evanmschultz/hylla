@@ -656,8 +656,9 @@ describe("moving cards on the board", () => {
     board.free_cards = [];
     page();
     const lane = await screen.findByRole("region", { name: "Archived" });
+    // The lane is drawn before its archived cards are read.
     expect(
-      within(lane).getByRole("button", { name: "Restore Card z" }),
+      await within(lane).findByRole("button", { name: "Restore Card z" }),
     ).toBeTruthy();
   });
 

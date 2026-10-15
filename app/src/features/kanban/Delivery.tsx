@@ -41,19 +41,6 @@ const ICON: Readonly<Record<Delivery, IconSvgElement>> = {
   received: TickDouble01Icon,
 };
 
-/** The fewest characters of a name a delivery line keeps in view. */
-const FIRST_NAME_MIN_CHARS = 10;
-
-/**
- * How narrow a delivery line's first name may be cut: a short name whole, a
- * long one to its first letters, so the line always names someone; in a
- * line narrower than that, the whole line.
- */
-function firstNameMin(name: string | undefined): string {
-  const chars = Math.min([...(name ?? "")].length, FIRST_NAME_MIN_CHARS);
-  return `min(${chars}ch, 100%)`;
-}
-
 /** A recorded time in the reader's own zone and words. */
 function When({ at }: { at: string }): ReactElement {
   const date = new Date(at);
@@ -97,27 +84,29 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
                     className="size-3.5"
                   />
                 </span>
-                <span className="flex min-w-0 flex-1 flex-wrap gap-x-1">
+                {/* One sentence that wraps as words do: each line it runs on
+                    to starts at the line's left, never under the name. */}
+                <span className="min-w-0 flex-1">
                   <span className="whitespace-nowrap">
                     {DELIVERY_LINE[g.state]}
                   </span>{" "}
-                  {/* Cut short, never to nothing: the name keeps its first
-                      letters, and "and N more" goes under it where both do
-                      not fit on one line. */}
-                  <span className="flex min-w-0 max-w-full flex-wrap gap-x-1">
-                    <span
-                      data-delivery-first=""
-                      className="max-w-max flex-[1_1_0%] truncate"
-                      style={{ minWidth: firstNameMin(g.names[0]) }}
-                    >
-                      {g.names[0]}
-                    </span>
-                    {g.names.length > 1 && (
-                      <span className="whitespace-nowrap">
-                        {andMore(g.names)}
-                      </span>
-                    )}
+                  {/* Whole where a line holds it, else on a line of its own,
+                      cut short only where that line is narrower: never cut
+                      to nothing. */}
+                  <span
+                    data-delivery-first=""
+                    className="inline-block max-w-full truncate align-top"
+                  >
+                    {g.names[0]}
                   </span>
+                  {g.names.length > 1 && (
+                    <>
+                      {" "}
+                      <span className="whitespace-nowrap">
+                        {andMore(g.names).trimStart()}
+                      </span>
+                    </>
+                  )}
                 </span>
               </li>
             ))}

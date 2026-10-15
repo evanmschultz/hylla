@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
-import { openCardHeader } from "./card-box";
+import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite, workWrites } from "./work-writes";
 
@@ -258,6 +259,113 @@ test.describe("card text as Markdown (live devserver)", () => {
     ).toBeVisible();
 
     expect(fetched, fetched.join("\n")).toEqual([]);
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  // The comment box's own switch. The desktop app's window,
+  // kept behind the developer's work, never matches :focus-visible, so the
+  // ring is seen here, in a focused browser, reached by the keyboard alone.
+  test("the comment box's Rendered / Raw switch is reached by the keyboard, shows its focus ring, and switches in place", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    const key = `e2e-markdown-switch-${project}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: `Compose switch ${project}`,
+      body: "Plain.",
+    }) as { node_id: string };
+
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await openPinnedBox(detail);
+    const form = detail.getByTestId("kanban-comment-form");
+    const box = form.getByRole("textbox");
+    await box.click();
+    await page.keyboard.type("Mail **evan@example.com** about `@Override`.");
+
+    // Back from the box, key by key, to the switch on the label's line.
+    const theSwitch = form.getByRole("group", { name: "Show your comment as" });
+    const raw = theSwitch.getByRole("button", { name: "Raw" });
+    const rendered = theSwitch.getByRole("button", { name: "Rendered" });
+    for (let i = 0; i < 20; i += 1) {
+      if (await raw.evaluate((el) => el === document.activeElement)) break;
+      await page.keyboard.press("Shift+Tab");
+    }
+    await expect(raw).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(rendered).toBeFocused();
+    await transitionsDone(page);
+
+    const ring = await rendered.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        visible: el.matches(":focus-visible"),
+        style: s.outlineStyle,
+        width: Number.parseFloat(s.outlineWidth),
+        color: s.outlineColor,
+        background: getComputedStyle(document.body).backgroundColor,
+      };
+    });
+    expect(ring.visible).toBe(true);
+    expect(ring.style).toBe("solid");
+    expect(ring.width).toBeGreaterThanOrEqual(2);
+    expect(ring.color).not.toBe(ring.background);
+    expect(ring.color).not.toMatch(/rgba\(0, 0, 0, 0\)|transparent/);
+    await theSwitch.screenshot({
+      path: testInfo.outputPath(`markdown-4-switch-focus-${project}.png`),
+      animations: "disabled",
+    });
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-comment-form"]')
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+
+    // Pressed from the keyboard: the rendering in place, focus kept on the
+    // switch, and back to the words as written.
+    await page.keyboard.press("Space");
+    await expect(rendered).toHaveAttribute("aria-pressed", "true");
+    await expect(rendered).toBeFocused();
+    const preview = form.getByRole("region", {
+      name: "Preview of your comment",
+    });
+    await expect(preview).toBeVisible();
+    await expect(
+      preview.locator('[data-streamdown="strong"]', {
+        hasText: "evan@example.com",
+      }),
+    ).toBeVisible();
+    await expect(box).toBeHidden();
+    await form.screenshot({
+      path: testInfo.outputPath(`markdown-5-switch-rendered-${project}.png`),
+      animations: "disabled",
+    });
+    const axeRendered = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-comment-form"]')
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(
+      axeRendered.violations,
+      JSON.stringify(axeRendered.violations, null, 2),
+    ).toEqual([]);
+    await page.keyboard.press("Tab");
+    await expect(raw).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(raw).toHaveAttribute("aria-pressed", "true");
+    await expect(box).toHaveValue(
+      "Mail **evan@example.com** about `@Override`.",
+    );
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
