@@ -81,6 +81,7 @@ import {
   type KanbanQuestion,
   type SavedAttachment,
 } from "@/lib/hylla";
+import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
@@ -111,6 +112,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -2821,6 +2823,9 @@ export function KanbanCardDetail({
   // The board list is light: a card opened from it shows its thread once the
   // card's own read lands, and a named question is in that thread.
   const threadHeld = card?.thread_held !== false;
+  // Removed by the computer, no read of the thread is coming: a thread this
+  // phone never saved stays unsaved, so waiting for it would never end.
+  const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
   // biome-ignore lint/correctness/useExhaustiveDependencies: lands once per card; `focusQuestionId` is read as it was then.
   useEffect(() => {
     if (panel === null || cardId === null) {
@@ -3060,9 +3065,12 @@ export function KanbanCardDetail({
               role="status"
               tabIndex={-1}
               data-testid="kanban-answer-status"
-              // It can name an agent, whose id is often one long word.
-              className={`text-body wrap-break-word text-foreground focus-visible:outline-2 focus-visible:outline-ring ${
-                (actionUnderway ?? savedText) === null ? "" : "pb-2"
+              // It can name an agent, whose id is often one long word. Focus
+              // lands here, so its ring is drawn inside room the line keeps at
+              // its sides and above and below: on the box's edge it hugged
+              // the words and crossed the rule into the heading under it.
+              className={`-mx-2 px-2 text-body wrap-break-word text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
+                (actionUnderway ?? savedText) === null ? "" : "mb-2 py-1.5"
               }`}
             >
               {actionUnderway ?? savedText}
@@ -3190,7 +3198,15 @@ export function KanbanCardDetail({
             {/* The board list carries no thread texts (the phone holds the
               light list only); the thread is read when the card opens, and
               until it arrives nothing blank stands in for it. */}
-            {card.thread_held === false ? (
+            {card.thread_held === false && removed ? (
+              <p
+                role="status"
+                data-testid="kanban-thread-unsaved"
+                className="text-muted-foreground"
+              >
+                This card's thread wasn't saved on this device.
+              </p>
+            ) : card.thread_held === false ? (
               <p
                 role="status"
                 data-testid="kanban-thread-loading"

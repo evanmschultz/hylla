@@ -1,8 +1,11 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Fold } from "@/components/ui/fold-bar";
+import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
+import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   checkPermissions,
   Format,
@@ -34,9 +37,16 @@ type Props = {
   /** Ends a pairing still waiting for the computer's Allow. */
   onCancel: () => void;
   error: string | null;
+  /** The cause behind `error`, folded under it: a reader acts on the line, not on this. */
+  errorDetail?: string | null;
   /** Shown while waiting; the computer's Allow card carries the same code. */
   matchCode?: string | null;
   scanner?: Scanner;
+  /**
+   * The way back to the pairing this screen was opened from, still in place
+   * until a new one starts; `label` names where it goes.
+   */
+  back?: { label: string; onBack: () => void };
 };
 
 function message(e: unknown): string {
@@ -50,14 +60,17 @@ export function PairScreen({
   onPair,
   onCancel,
   error,
+  errorDetail = null,
   matchCode = null,
   scanner = camera,
+  back,
 }: Props): React.ReactElement {
   const [code, setCode] = React.useState("");
   // The computer asks the owner about the phone by this name.
   const [label, setLabel] = React.useState(thisDevice);
   const [waiting, setWaiting] = React.useState(false);
   const [scanProblem, setScanProblem] = React.useState<ScanProblem>(null);
+  const [moreOpen, setMoreOpen] = React.useState(false);
   const trimmed = code.trim();
   const name = label.trim() || thisDevice();
 
@@ -94,6 +107,10 @@ export function PairScreen({
     e.preventDefault();
     if (!trimmed || waiting) return;
     await pair(trimmed);
+    // The link is spent whichever way it went. Left in the dotted field, the
+    // next link, inserted by a keyboard rather than pasted, would run on after
+    // it into one no computer made.
+    setCode("");
   }
 
   // The live region wraps the heading rather than replacing its role: a heading
@@ -134,6 +151,20 @@ export function PairScreen({
 
   return (
     <main className="flex flex-1 flex-col gap-5 overflow-y-auto p-5 pt-8">
+      {/* First in reading order, where a back sits on every phone screen, and
+          named for where it goes rather than a bare arrow. */}
+      {back ? (
+        <Button
+          variant="outline"
+          size="touch"
+          className="self-start"
+          data-testid="pair-back"
+          onClick={back.onBack}
+        >
+          <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
+          {back.label}
+        </Button>
+      ) : null}
       <h1 className="text-page">Pair with your computer</h1>
       <p className="text-body">On the computer: Settings, then Pairing.</p>
 
@@ -164,11 +195,25 @@ export function PairScreen({
 
       {error ? (
         <Alert variant="destructive" data-tone="error">
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription className="flex flex-col gap-2">
+            <span>{error}</span>
+            {errorDetail ? (
+              <More title="Details" testId="pair-error-detail">
+                {errorDetail}
+              </More>
+            ) : null}
+          </AlertDescription>
         </Alert>
       ) : null}
 
-      <Fold title="More" className="text-body" testId="pair-more">
+      {/* Kept open across a try, so a refused link is replaced where it was typed. */}
+      <Fold
+        title="More"
+        className="text-body"
+        testId="pair-more"
+        folded={!moreOpen}
+        onFoldedChange={(folded) => setMoreOpen(!folded)}
+      >
         <div className="flex flex-col gap-5 pt-2">
           {/* Prefilled, so it is a thing to change rather than a thing to do. */}
           <div className="flex flex-col gap-2">

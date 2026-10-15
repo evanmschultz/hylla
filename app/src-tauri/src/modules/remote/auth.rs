@@ -11,7 +11,7 @@ pub(super) const CLOSE_REJECTED: u16 = 4000;
 pub(super) const REJECTED_REASON: &str = "rejected";
 /// Bounds the whole handshake, CONFIRM included, so an unadmitted socket
 /// cannot hold a slot.
-pub(super) const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Exact-match Origin allow-list. Never `Origin == Host`: a DNS-rebound page
 /// satisfies that by construction.

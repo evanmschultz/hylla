@@ -5,12 +5,14 @@ import type { CloseInfo } from "@/lib/remote/frames";
  * thing beside the device in its own settings (`FaultKind::name`, `pairing.rs`),
  * so one vocabulary answers "why will this device not connect" on both screens.
  *
- * The desktop's pre-admission refusal is deliberately uniform on the wire, so a
- * phone cannot tell a revoked key from any other no — and must not pretend to.
- * `refused` says the desktop answered no and points at the screen that knows why.
+ * The desktop's refusal is deliberately uniform on the wire, so a phone cannot
+ * tell most noes apart — and must not pretend to. `refused` says the desktop
+ * answered no and points at the screen that knows why. The one exception is
+ * `removed`: told only to a phone that proved its key, after it was unpaired.
  */
 export type FaultKind =
   | "refused"
+  | "removed"
   | "desktopPaused"
   | "networkLost"
   | "phoneLocked"
@@ -22,6 +24,8 @@ export function faultOf(close: CloseInfo | undefined): FaultKind {
   switch (close?.kind) {
     case "rejected":
       return "refused";
+    case "device-removed":
+      return "removed";
     case "desktop-paused":
       return "desktopPaused";
     default:
@@ -52,11 +56,15 @@ export function faultOfPhone(kind: string): FaultKind {
 
 /** Short label, because it sits under a status line that already said WHAT. */
 const SAID: Record<FaultKind, string> = {
-  refused: "Why: the desktop refused this device. Check its settings.",
-  desktopPaused: "Why: the desktop was holding every device off.",
-  networkLost: "Why: this device could not reach the desktop.",
+  refused: "Why: the computer refused this device. Check its settings.",
+  removed: "Why: this computer removed this device. Pair again.",
+  desktopPaused: "Why: the computer was holding every device off.",
+  // A computer with no paired device left listens nowhere, so a phone it
+  // removed while away cannot be told so and lands here.
+  networkLost:
+    "Why: this device could not reach the computer. If this computer removed this device, pair again.",
   phoneLocked: "Why: this device is locked.",
-  notPaired: "Why: this device is not paired with a desktop.",
+  notPaired: "Why: this device is not paired with a computer.",
   phoneFault: "Why: this device could not start the link.",
   unknown: "Why: this device could not tell what went wrong.",
 };

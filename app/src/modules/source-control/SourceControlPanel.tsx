@@ -35,6 +35,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { IS_MAC } from "@/lib/platform";
+import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { cn } from "@/lib/utils";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import type {
@@ -81,6 +82,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
 import type {
@@ -403,6 +405,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   onNavigateToPath,
 }: Props) {
   const scm = useSourceControlPanel(open, sourceControl, onOpenDiff);
+  const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
   const refreshAnimationRef = useRef<number | null>(null);
   const [refreshAnimating, setRefreshAnimating] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -830,18 +833,23 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           </button>
         ) : null}
 
-        {scm.panelState === "loading" ? (
+        {/* The computer removed this phone: no read reaches the repository,
+          so a "no repository" or an error would give the wrong reason. The
+          phone's band says why, once; this says only its effect. */}
+        {removed ? <PanelCenter title="Source control is off." /> : null}
+
+        {!removed && scm.panelState === "loading" ? (
           <PanelCenter title="Loading repository" />
         ) : null}
 
-        {scm.panelState === "no-repo" ? (
+        {!removed && scm.panelState === "no-repo" ? (
           <PanelCenter
             title="No repository"
             body="The active workspace is not inside a Git repository."
           />
         ) : null}
 
-        {scm.panelState === "error" ? (
+        {!removed && scm.panelState === "error" ? (
           <PanelCenter
             title="Source control error"
             body={scm.statusError ?? "Unknown source control error"}
@@ -853,7 +861,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           />
         ) : null}
 
-        {scm.panelState === "ready" && scm.status ? (
+        {!removed && scm.panelState === "ready" && scm.status ? (
           <>
             <div className="relative shrink-0 space-y-2 border-b border-border/40 bg-gradient-to-b from-card/65 to-card/30 px-2.5 pb-2.5 pt-2.5">
               <div

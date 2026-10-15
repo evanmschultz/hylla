@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { setLinkRemoved, setLinkStatus } from "@/lib/remote/linkStatus";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
@@ -411,6 +411,93 @@ describe("the phone's terminal list", () => {
     }
     setLinkStatus("connecting");
     vi.restoreAllMocks();
+  });
+
+  // The computer removed this phone: no listing is coming and none will. The
+  // band says why, once; the list says only its effect, never that the
+  // computer will connect, and offers no Refresh that cannot work.
+  it("removed, the list says only that terminals are off, with no Refresh", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    computer.sessions = new RemoteNotConnected("remote_sessions");
+    setLinkStatus("lost");
+    setLinkRemoved(true);
+    try {
+      render(
+        <TerminalsList
+          terminals={[showing(2, 2, 200)]}
+          activeId={2}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      const off = await screen.findByTestId("terminals-off");
+      await new Promise((r) => setTimeout(r, 20));
+      expect({
+        said: off.textContent,
+        connects: /connects|connect/i.test(document.body.textContent ?? ""),
+        cause: /removed|pair again/i.test(document.body.textContent ?? ""),
+        refresh: screen.queryByRole("button", { name: /^refresh$/i }),
+        // Nothing can start a terminal, so nothing offers to.
+        start: screen.queryByRole("button", { name: /new/i }),
+        alert: screen.queryByRole("alert"),
+      }).toEqual({
+        said: "Terminals are off.",
+        connects: false,
+        cause: false,
+        refresh: null,
+        start: null,
+        alert: null,
+      });
+      // The same list, the mark lifted: New is back.
+      act(() => setLinkRemoved(false));
+      expect(
+        screen.getByRole("button", { name: "New terminal" }).textContent,
+      ).toBe("New");
+    } finally {
+      setLinkRemoved(false);
+      setLinkStatus("connecting");
+      vi.restoreAllMocks();
+    }
+  });
+
+  // Removed, a row is only the last screen the phone kept of a terminal. A
+  // tab whose shell never started read "New terminal", which looks like the
+  // action that starts one.
+  it("removed, names each row as the last screen of its terminal, never as New", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    computer.sessions = new RemoteNotConnected("remote_sessions");
+    setLinkStatus("lost");
+    try {
+      render(
+        <TerminalsList
+          terminals={[started(9), showing(2, 2, 200)]}
+          activeId={2}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      // Control: on a phone still paired, the unstarted one is "New terminal".
+      await waitFor(() => expect(allLines()).toHaveLength(2));
+      const before = allLines().map((l) => l[0]);
+      act(() => setLinkRemoved(true));
+      expect({
+        before,
+        after: allLines().map((l) => l[0]),
+        anyNew: screen.queryAllByRole("button", { name: /new/i }).length,
+      }).toEqual({
+        before: ["Terminal 2", "New terminal"],
+        after: ["Last screen of Terminal 2", "Last screen of a terminal"],
+        anyNew: 0,
+      });
+    } finally {
+      setLinkRemoved(false);
+      setLinkStatus("connecting");
+      vi.restoreAllMocks();
+    }
   });
 
   // The computer says nothing when a terminal opens or closes there. A list

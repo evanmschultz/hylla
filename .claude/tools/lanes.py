@@ -2524,6 +2524,27 @@ def _device_ids(view):
     return {d.get("id") for d in (view.get("devices") or []) if isinstance(d, dict)}
 
 
+def _unlock_at(wd, phone, new_ids, sleep=time.sleep, clock=time.monotonic):
+    """Where the phone's Unlock button is, or None when a phone in `new_ids` is already on the
+    link. The app asks for its unlock once a launch, so a phone paired again in a launch that was
+    unlocked draws no Unlock and dials at once; waiting for the button would fail a pairing that
+    worked. Bounded by PAIR_WAIT_S: neither is a failure, never a wait."""
+    deadline = clock() + PAIR_WAIT_S
+    while True:
+        live = wd.invoke("remote_connections")
+        if not isinstance(live, list):
+            raise LaneError(f"remote_connections answered {live!r}, not a list")
+        if any(isinstance(c, dict) and c.get("deviceId") in new_ids for c in live):
+            return None
+        at = phone.find(UNLOCK_BUTTON)
+        if at is not None:
+            return at
+        if clock() >= deadline:
+            raise LaneError(f"the paired phone neither showed '{UNLOCK_BUTTON}' nor connected "
+                            f"within {PAIR_WAIT_S}s")
+        sleep(1)
+
+
 def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None, out=_say,
          sleep=time.sleep):
     """Pair `job`'s lane simulator to `job`'s lane test desktop (module docstring), then, with
@@ -2547,6 +2568,9 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
     out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
     phone = Phone(sim["udid"], sleep=sleep)
     link = None
+    # Whether the desktop was told a code is shown and not yet told it stopped: left set, it
+    # listens on the pairing networks for as long as the app runs.
+    offered = False
     try:
         view = wd.invoke("remote_link_settings_show")
         base = (view.get("settings") or view.get("shipped")) if isinstance(view, dict) else None
@@ -2571,6 +2595,11 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
             raise LaneError(f"the desktop minted no pairing link (state {shown.get('state')!r})")
         before = _device_ids(shown)
         out(f"ok pairing link minted (fingerprint {shown.get('fingerprint')})")
+        # The desktop listens on the next pairing's networks only while a code is on screen, as
+        # the Pairing panel says once it draws one; nothing else opens them.
+        offered = True
+        wd.invoke("remote_pairing_offering", {"shown": True})
+        out("ok the code counts as shown: the desktop listens for the phone")
 
         for label in PAIR_LABELS:
             phone.wait_tap(label)
@@ -2596,13 +2625,21 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
                        lambda: wd.invoke("remote_pairing_show"),
                        lambda v: isinstance(v, dict) and bool(_device_ids(v) - before), sleep)
         out(f"ok paired: {len(_device_ids(paired) - before)} new device(s) on the desktop")
+        # Paired, the panel stops showing the code; the phone keeps its own networks.
+        wd.invoke("remote_pairing_offering", {"shown": False})
+        offered = False
+        out("ok the code no longer counts as shown")
 
         phone.notify("-s", FACEID_ENROLLED, "1")
         phone.notify("-p", FACEID_ENROLLED)
-        phone.wait_tap(UNLOCK_BUTTON)
-        sleep(UNLOCK_SETTLE_S)
-        phone.notify("-p", FACEID_MATCH)
-        out("ok unlocked (simulated Face ID: enrolled, then a match)")
+        at = _unlock_at(wd, phone, _device_ids(paired) - before, sleep, phone.clock)
+        if at is None:
+            out("ok already unlocked: the phone is on the link with no Unlock to tap")
+        else:
+            phone.tap(at)
+            sleep(UNLOCK_SETTLE_S)
+            phone.notify("-p", FACEID_MATCH)
+            out("ok unlocked (simulated Face ID: enrolled, then a match)")
         if shot:
             sleep(SHOT_SETTLE_S)
             shot = os.path.abspath(shot)
@@ -2611,7 +2648,15 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
     except LaneError as e:
         raise LaneError(_redact(str(e), link) if link else str(e)) from None
     finally:
-        _end_session(wd, port)
+        try:
+            if offered:
+                try:
+                    wd.invoke("remote_pairing_offering", {"shown": False})
+                except LaneError as e:
+                    print(f"lanes: WARN the desktop on port {port} may still listen for a "
+                          f"pairing: clearing the shown code failed: {e}", file=sys.stderr)
+        finally:
+            _end_session(wd, port)
     declared = None
     if declare_list is not None:
         # The one implementation, which proves the desktop again on its own session.

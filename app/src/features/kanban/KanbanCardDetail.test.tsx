@@ -8,6 +8,7 @@ import type {
   KanbanFreeCard,
 } from "@/lib/hylla";
 import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
+import { setLinkRemoved } from "@/lib/remote/linkStatus";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
@@ -31,6 +32,7 @@ import {
   type DeleteDesk,
   replyDesktop,
 } from "./desktop.test-support";
+import { hasBlockRoom, ringOf } from "./focusRing.test-support";
 import {
   answerDraftKey,
   answeredMessage,
@@ -1213,6 +1215,35 @@ describe("KanbanCardDetail on a board card", () => {
     expect(status.textContent).toBe("Reply saved.");
     expect(document.activeElement).toBe(status);
   });
+
+  // Focus lands on "Reply saved.", so its ring is seen. Drawn on the box's
+  // edge it hugged the words and crossed the header's rule into the heading
+  // under it. Inside the box, with room at its sides and above and below, it
+  // clears both. The compiler says what each class draws.
+  it("rings the saved line clear of its words and of the heading under it", async () => {
+    const answer = vi.fn().mockResolvedValue(boardOutcome);
+    renderPanel(answer, boardCard());
+    fireEvent.change(
+      screen.getByLabelText(
+        "Your reply to: Which name should the release use?",
+      ),
+      { target: { value: "Fjord" } },
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+    });
+    const status = screen.getByTestId("kanban-answer-status");
+    expect(status.textContent).toBe("Reply saved.");
+    expect({
+      ...(await ringOf(status)),
+      blockRoom: await hasBlockRoom(status),
+    }).toEqual({
+      ring: true,
+      offset: "inside",
+      sideRoom: true,
+      blockRoom: true,
+    });
+  }, 60_000);
 });
 
 describe("deleting a card", () => {
@@ -2340,6 +2371,48 @@ describe("a card opened on a named question from the light board list", () => {
     rerender(<KanbanCardDetail card={card()} {...props} />);
     const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
     await waitFor(() => expect(document.activeElement).toBe(box));
+  });
+
+  // Removed by the computer, no read of the thread is coming: a line that
+  // says it is loading would wait for ever. The phone's band says why, once.
+  it("on a phone the computer removed, says the thread was not saved here instead of loading for ever", () => {
+    const light = {
+      ...card(),
+      thread_held: false,
+      questions: card().questions.map((q) => ({ ...q, body: "" })),
+    };
+    try {
+      render(
+        <KanbanCardDetail
+          card={light}
+          client={clientWith(vi.fn())}
+          onAnswered={vi.fn()}
+          onClose={vi.fn()}
+          onDeleted={vi.fn()}
+          onArchived={vi.fn()}
+          onMoved={vi.fn()}
+        />,
+      );
+      // Control: before the removal, the thread is on its way.
+      const before = screen.queryByText(/Loading this card's thread/) !== null;
+      act(() => setLinkRemoved(true));
+      expect({
+        before,
+        loading: screen.queryByText(/Loading this card's thread/),
+        unsaved:
+          screen
+            .queryByText("This card's thread wasn't saved on this device.")
+            ?.getAttribute("role") ?? null,
+        cause: /removed|pair again/i.test(document.body.textContent ?? ""),
+      }).toEqual({
+        before: true,
+        loading: null,
+        unsaved: "status",
+        cause: false,
+      });
+    } finally {
+      setLinkRemoved(false);
+    }
   });
 });
 

@@ -12,9 +12,14 @@ import {
   onLinkStatus,
   requestRedial,
   sayLinkNotice,
+  setLinkStatus,
 } from "@/lib/remote/linkStatus";
 import { PhoneLinkSection } from "@/lib/remote/PhoneLinkSection";
 import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
+import {
+  LinkLiveCover,
+  NOT_LIVE_AFTER_MS,
+} from "@/modules/terminal/MirrorNotLive";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -27,9 +32,13 @@ import {
 } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PhoneDesktop } from "./PhoneDesktop";
-import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
-import { ALIVE_KEY, RETRY_KEYS, type RetryPolicy } from "./reconnect";
+import { PhoneDesktop, resetPushDismissal } from "./PhoneDesktop";
+import {
+  mockPhoneShell,
+  PHONE_STORE,
+  type ShellCall,
+} from "./phoneShell.test-support";
+import { ALIVE_KEY, PATH_KEY, RETRY_KEYS, type RetryPolicy } from "./reconnect";
 
 const PINNED = { host: "127.0.0.1:4953", fingerprint: "ab12-cd34" };
 
@@ -41,16 +50,41 @@ const REFUSED = {
   reason: "rejected",
 };
 
+/**
+ * `link_open` as the native side reports a paused desktop: it held the proven
+ * dial, then said it is still paused (`park` in
+ * `src-tauri/src/modules/remote/server.rs`).
+ */
+const PAUSED = {
+  kind: "refused",
+  message: 'desktop refused the link: 4006 "desktop_paused"',
+  code: CLOSE.PAUSED,
+  reason: "desktop_paused",
+};
+
+/**
+ * `link_open` as the native side reports a desktop that unpaired this phone:
+ * the phone proved its key, and was told so.
+ */
+const REMOVED = {
+  kind: "refused",
+  message: 'desktop refused the link: 4011 "device_removed"',
+  code: CLOSE.REMOVED,
+  reason: "device_removed",
+};
+
 /** Small, so a whole backoff runs in real time inside one spec. */
 const POLICY: RetryPolicy = { firstMs: 20, maxMs: 40, attempts: 3 };
 const ALIVE_MS = 150;
+const PATH_MS = 25;
 
-/** The phone's own store holding both halves of the link declaration. */
+/** The phone's own store holding every part of the link declaration. */
 const WHOLE_STORE: Record<string, unknown> = {
   [RETRY_KEYS.firstMs]: POLICY.firstMs,
   [RETRY_KEYS.maxMs]: POLICY.maxMs,
   [RETRY_KEYS.attempts]: POLICY.attempts,
   [ALIVE_KEY]: ALIVE_MS,
+  [PATH_KEY]: PATH_MS,
 };
 
 /** `WHOLE_STORE` with `changes` laid over it; a key set to undefined is not held. */
@@ -186,6 +220,13 @@ let dialMs = 0;
 let pushToken: () => Promise<unknown> = () =>
   Promise.reject({ kind: "unsupported", message: "not an iPhone" });
 
+/**
+ * Every command the phone sent its shell, as it was sent: a dial shows here
+ * the moment it starts, before `dialMs` lets the desktop count it.
+ */
+let shellCalls: ShellCall[] = [];
+const dialsAsked = () => shellCalls.filter((c) => c.cmd === "link_open").length;
+
 function setVisibility(state: DocumentVisibilityState): void {
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
@@ -209,13 +250,17 @@ function tapDot(): void {
 }
 
 beforeEach(() => {
+  // Module scope outlives a spec: one that ended lost would hand the next a
+  // "lost" it never said, and a spec reading it would pass on that alone.
+  setLinkStatus("connecting");
+  resetPushDismissal();
   desktop = new FakeDesktop();
   dialMs = 0;
   storeDown = false;
   declare();
   pushToken = () =>
     Promise.reject({ kind: "unsupported", message: "not an iPhone" });
-  mockPhoneShell({
+  shellCalls = mockPhoneShell({
     files: { [PHONE_STORE]: phoneFile },
     delayMs: (cmd) => (cmd === "link_open" ? dialMs : 0),
     answer: (cmd, args) => {
@@ -326,6 +371,43 @@ describe("Apple push registration", () => {
     expect(touchSized(within(hint).getByRole("button"))).toBe(true);
   });
 
+  // Every link registers again, and pairing again mounts a new screen: a
+  // notice the person put away stays away through both. A different notice
+  // is new news, and shows.
+  it("a dismissed notice stays away through a relink and a new screen, and a new one still shows", async () => {
+    pushToken = () => Promise.reject({ kind: "denied", message: "no" });
+    const first = boot();
+    await live();
+    const hint = await screen.findByRole("status", { name: "Notifications" });
+    fireEvent.click(within(hint).getByRole("button", { name: /dismiss/i }));
+
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+    await sleep(20);
+    const afterRelink = screen.queryByRole("status", { name: "Notifications" });
+
+    first.unmount();
+    render(phone(false));
+    await live();
+    await sleep(20);
+    const afterRepair = screen.queryByRole("status", { name: "Notifications" });
+
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    pushToken = () => Promise.reject({ kind: "refused", message: "new news" });
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    const failed = await screen.findByRole("alert", { name: "Notifications" });
+    expect({
+      afterRelink,
+      afterRepair,
+      failed: failed.textContent?.includes("Why: new news"),
+    }).toEqual({ afterRelink: null, afterRepair: null, failed: true });
+  });
+
   it("a shell with no push side sends the desktop nothing and leaves the link up", async () => {
     boot();
     await live();
@@ -368,7 +450,7 @@ describe("the phone reconnects by itself", () => {
     // The first dial, then one per declared attempt, then nothing more.
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     expect(desktop.dials).toBe(1 + POLICY.attempts);
@@ -386,7 +468,7 @@ describe("the phone reconnects by itself", () => {
   /**
    * The shipped count, on waits made small so it runs in real time. Ten
    * redials is a count a desktop restart outlasted on a real phone: past it,
-   * the desktop came back and the phone sat on "Can't reach the desktop".
+   * the desktop came back and the phone sat on "Can't reach the computer".
    */
   it("a desktop away for longer than ten redials is relinked with no tap when it comes back", async () => {
     const shippedAttempts = JSON.parse(
@@ -443,7 +525,7 @@ describe("the phone reconnects by itself", () => {
         ),
       );
       const said = screen.getByRole("alert").textContent ?? "";
-      expect(said).toContain("Can't reach the desktop");
+      expect(said).toContain("Can't reach the computer");
       expect(said).not.toMatch(/iPhone/);
     } finally {
       platform.mockRestore();
@@ -461,9 +543,10 @@ describe("the phone reconnects by itself", () => {
     expect(screen.queryByRole("alert")).toBe(null);
   });
 
-  it("a desktop that paused the link is not redialled until someone asks", async () => {
+  it("a desktop that paused the link is waited on, and its Resume brings the link back with nothing tapped", async () => {
     boot();
     await live();
+    desktop.link.refusing = PAUSED;
 
     act(() =>
       desktop.link.end({
@@ -473,10 +556,330 @@ describe("the phone reconnects by itself", () => {
       }),
     );
 
+    await waitFor(() => expect(dot()).toContain("Paused on computer"));
+    expect(screen.queryByRole("alert")).toBe(null);
+    expect(button(/try again/i)).toBe(null);
+    // A dial goes back to wait on the paused computer.
+    await waitFor(() => expect(desktop.dials).toBeGreaterThanOrEqual(3));
+
+    desktop.link.refusing = null;
+    await live();
+    expect(screen.queryByRole("alert")).toBe(null);
+  });
+
+  // The computer holds each dial while it is paused, so a dial is in flight
+  // almost all of the time: the phone must go on saying it is paused through
+  // each one, never "Reconnecting", which would promise a link that is not coming.
+  it("paused on the computer, the phone says so through every held dial, never Reconnecting", async () => {
+    boot();
+    await live();
+    desktop.link.refusing = PAUSED;
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.PAUSED,
+        reason: "desktop_paused",
+      }),
+    );
+    await waitFor(() => expect(dot()).toContain("Paused on computer"));
+    dialMs = 120;
+    const said = new Set<string>();
+    const start = desktop.dials;
+    while (desktop.dials < start + 3) {
+      said.add(dot());
+      await sleep(10);
+    }
+    expect([...said]).toEqual(["Paused on computer"]);
+    dialMs = 0;
+    desktop.link.refusing = null;
+    await live();
+  });
+
+  // The ruling: a phone unpaired on the computer is told so, stops dialling at
+  // once, and says plainly what happened and the one way back.
+  it("unpaired on the computer while live, the phone stops dialling, says it was removed, and offers Pair again", async () => {
+    const forget = vi.fn();
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={forget}
+        loadApp={async () => Stub}
+      />,
+    );
+    await live();
+    desktop.link.refusing = REMOVED;
+
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.REMOVED,
+        reason: "device_removed",
+      }),
+    );
+
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The desktop paused this link",
+        "This computer removed this device",
       ),
+    );
+    expectStopped();
+    expect(button(/try again/i)).toBe(null);
+    expect(screen.queryByText(/refused/i)).toBe(null);
+    // A hint that the app came back to the front dials nothing either.
+    setVisibility("visible");
+    window.dispatchEvent(new Event("online"));
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(1);
+    expect(detail()).toContain(
+      "Why: this computer removed this device. Pair again.",
+    );
+
+    const again = button(/^pair again$/i);
+    expect(again).not.toBe(null);
+    expect(touchSized(again as HTMLElement)).toBe(true);
+    // Kept on the phone, saved, for the relaunch that follows.
+    await waitFor(() =>
+      expect(phoneFile["link.removed_by"]).toBe(PINNED.fingerprint),
+    );
+    expect(bandTexts().join(" ")).not.toMatch(/desktop/i);
+    fireEvent.click(again as HTMLElement);
+    expect(forget).toHaveBeenCalledTimes(1);
+  });
+
+  // Pair again opens the pair screen with a way back; only Forget forgets.
+  it("given a Pair again of its own, the band's Pair again calls it and forgets nothing", async () => {
+    const forget = vi.fn();
+    const pairAgain = vi.fn();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={forget}
+        onPairAgain={pairAgain}
+        removed
+        loadApp={async () => Stub}
+      />,
+    );
+    fireEvent.click(
+      (await waitFor(() => {
+        const again = button(/^pair again$/i);
+        expect(again).not.toBe(null);
+        return again;
+      })) as HTMLElement,
+    );
+    expect({
+      pairAgain: pairAgain.mock.calls.length,
+      forget: forget.mock.calls.length,
+    }).toEqual({ pairAgain: 1, forget: 0 });
+  });
+
+  // Told while live, the answer holds for the life of this pairing. An unlock
+  // and a terminal's Reconnect are both a person's word, and neither may dial:
+  // the computer would answer the same, or, if it accepts, a removed phone is
+  // back on a link it was taken off. The computer here would accept, so a dial
+  // that slipped through would show as live.
+  it("removed while live, a later unlock and a Reconnect request dial nothing and the band stays", async () => {
+    declare();
+    const view = render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={() => {}}
+        locked={false}
+        loadApp={async () => Stub}
+      />,
+    );
+    await live();
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.REMOVED,
+        reason: "device_removed",
+      }),
+    );
+    await waitFor(() =>
+      expect(bands()).toContain("This computer removed this device"),
+    );
+    expect(desktop.dials).toBe(1);
+
+    for (const locked of [true, false]) {
+      view.rerender(
+        <PhoneDesktop
+          desktop={PINNED}
+          onForget={() => {}}
+          locked={locked}
+          loadApp={async () => Stub}
+        />,
+      );
+    }
+    act(() => requestRedial());
+    await sleep(POLICY.maxMs * 4);
+
+    expect({
+      dials: desktop.dials,
+      band: bands().includes("This computer removed this device"),
+      pairAgain: button(/^pair again$/i) !== null,
+      tryAgain: button(/try again/i),
+    }).toEqual({ dials: 1, band: true, pairAgain: true, tryAgain: null });
+    expectStopped();
+  });
+
+  // Told on an earlier launch, the phone starts on the removed screen. Nothing
+  // dials it: not the unlock, not the app coming to the front, not the network.
+  it("removed on an earlier launch, the phone says so at once and no unlock or hint dials", async () => {
+    const view = render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={() => {}}
+        locked
+        removed
+        loadApp={async () => Stub}
+      />,
+    );
+    view.rerender(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={() => {}}
+        locked={false}
+        removed
+        loadApp={async () => Stub}
+      />,
+    );
+    setVisibility("visible");
+    window.dispatchEvent(new Event("online"));
+    act(() => requestRedial());
+    await sleep(POLICY.maxMs * 4);
+
+    expect({
+      title: bands().includes("This computer removed this device"),
+      why: detail().includes("Why: this computer removed this device."),
+      pairAgain: button(/^pair again$/i) !== null,
+      tryAgain: button(/try again/i),
+      connecting: screen.queryByText(/connecting/i),
+      dials: desktop.dials,
+    }).toEqual({
+      title: true,
+      why: true,
+      pairAgain: true,
+      tryAgain: null,
+      connecting: null,
+      dials: 0,
+    });
+    // No link exists, nor will one: what reads through it does not wait.
+    expect(linkStatus()).toBe("lost");
+  });
+
+  // The rulings: once removed, nothing on the screen promises the link comes
+  // back, and the cause is said once, on the band with Pair again. A
+  // terminal's cover says only that it is not live, holds no Reconnect, and
+  // leaves the cause and the way back to the band; the sidebar's link row
+  // names the removal, never a link that dropped.
+  it("removed, a terminal's cover says only it is not live, and the sidebar row names the removal", async () => {
+    const Terminal = () => (
+      <div data-testid="desktop-app">
+        <PhoneLinkSection />
+        <LinkLiveCover>
+          <span>terminal</span>
+        </LinkLiveCover>
+      </div>
+    );
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={() => {}}
+        loadApp={async () => Terminal}
+      />,
+    );
+    await live();
+    desktop.link.refusing = REMOVED;
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.REMOVED,
+        reason: "device_removed",
+      }),
+    );
+
+    const cover = await screen.findByTestId(
+      "mirror-not-live",
+      {},
+      { timeout: NOT_LIVE_AFTER_MS * 4 },
+    );
+    const said = cover.textContent ?? "";
+    const row = screen.getByTestId("phone-drawer-link").textContent ?? "";
+    expect({
+      notLive: said.startsWith("Not live."),
+      cause: /removed|pair again/i.test(said),
+      promise: /once it is back|until it is back|reconnect/i.test(said),
+      buttons: within(cover).queryAllByRole("button").length,
+      pairAgain: button(/^pair again$/i) !== null,
+      row: row.includes("Removed"),
+      dropped: /disconnected/i.test(row),
+    }).toEqual({
+      notLive: true,
+      cause: false,
+      promise: false,
+      buttons: 0,
+      pairAgain: true,
+      row: true,
+      dropped: false,
+    });
+  });
+
+  // A paused computer answers each dial with "paused" (after holding it, on
+  // the real desktop), and the phone dials again no sooner than its declared
+  // first wait. Unpaired meanwhile, the computer tells the held dial so, and
+  // the redials stop at once.
+  it("paused, the phone redials once per first wait; unpaired meanwhile, the redials stop", async () => {
+    boot();
+    await live();
+    desktop.link.refusing = PAUSED;
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.PAUSED,
+        reason: "desktop_paused",
+      }),
+    );
+    const started = Date.now();
+    await waitFor(() => expect(desktop.dials).toBeGreaterThanOrEqual(6));
+    const waited = (Date.now() - started) / (desktop.dials - 2);
+    console.info(
+      `MEASURED phone paused redial interval: ${waited.toFixed(1)} ms (first wait ${POLICY.firstMs} ms, instant desktop)`,
+    );
+
+    desktop.link.refusing = REMOVED;
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "This computer removed this device",
+      ),
+    );
+    const stopped = desktop.dials;
+    await sleep(POLICY.maxMs * 4);
+    expect({
+      notSooner: waited >= POLICY.firstMs,
+      after: desktop.dials,
+    }).toEqual({ notSooner: true, after: stopped });
+  });
+
+  it("with no redial budget declared, a desktop pause stops and waits for a person", async () => {
+    boot(stored(NO_RETRY));
+    await live();
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.PAUSED,
+        reason: "desktop_paused",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole("alert")
+          .some((b) =>
+            b.textContent?.includes("The computer paused this link"),
+          ),
+      ).toBe(true),
     );
     await sleep(POLICY.maxMs * 4);
     expect(desktop.dials).toBe(1);
@@ -526,7 +929,7 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The desktop refused this device",
+        "The computer refused this device",
       ),
     );
     expect(desktop.dials).toBe(1 + POLICY.attempts);
@@ -560,7 +963,7 @@ describe("the phone reconnects by itself", () => {
     await waitFor(
       () =>
         expect(screen.getByRole("alert").textContent).toContain(
-          "Can't reach the desktop",
+          "Can't reach the computer",
         ),
       { timeout: 2000 },
     );
@@ -594,7 +997,7 @@ describe("the phone reconnects by itself", () => {
     await waitFor(
       () =>
         expect(screen.getByRole("alert").textContent).toContain(
-          "Can't reach the desktop",
+          "Can't reach the computer",
         ),
       { timeout: 2000 },
     );
@@ -626,7 +1029,7 @@ describe("the phone reconnects by itself", () => {
     boot();
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The desktop refused this device",
+        "The computer refused this device",
       ),
     );
     act(() => {
@@ -648,9 +1051,10 @@ describe("the phone reconnects by itself", () => {
     expect(detail()).not.toMatch(/refused this device/);
   });
 
-  it("PROBE the network coming back does not redial a desktop that paused", async () => {
+  it("PROBE a computer that answers paused at once is asked at most once per declared first wait, whatever hints fire", async () => {
     boot();
     await live();
+    desktop.link.refusing = PAUSED;
     act(() =>
       desktop.link.end({
         kind: "close",
@@ -658,14 +1062,20 @@ describe("the phone reconnects by itself", () => {
         reason: "desktop_paused",
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain("paused"),
+    await waitFor(() => expect(dot()).toContain("Paused on computer"));
+    const before = desktop.dials;
+    const started = Date.now();
+    for (let i = 0; i < 10; i++) {
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+        setVisibility("visible");
+      });
+      await sleep(POLICY.firstMs);
+    }
+    const window_ = Date.now() - started;
+    expect(desktop.dials - before).toBeLessThanOrEqual(
+      Math.ceil(window_ / POLICY.firstMs) + 1,
     );
-    act(() => {
-      window.dispatchEvent(new Event("online"));
-    });
-    await sleep(POLICY.maxMs * 4);
-    expect(desktop.dials).toBe(1);
   });
 
   it("coming back to the front redials a link that looks up but no longer answers", async () => {
@@ -745,7 +1155,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     const spent = desktop.dials;
@@ -775,7 +1185,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     const spent = desktop.dials;
@@ -795,10 +1205,10 @@ describe("the phone reconnects by itself", () => {
 
   /**
    * A spent budget that is never handed back is a phone that redials `attempts`
-   * times per install and then never again. The three acts below are the only
-   * ones that may hand it back, and each is observable the same way: with the
-   * desktop still away, a fresh budget is a whole backoff and a spent one is a
-   * single dial.
+   * times per install and then never again. A link coming back and a resume
+   * are the only acts that may hand it back, and each is observable the same
+   * way: with the desktop still away, a fresh budget is a whole backoff and a
+   * spent one is a single dial. The band's Try again is one dial, not a budget.
    */
   async function spendTheBudget(): Promise<number> {
     await live();
@@ -806,7 +1216,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     expect(desktop.dials).toBe(1 + POLICY.attempts);
@@ -823,14 +1233,129 @@ describe("the phone reconnects by itself", () => {
     expect(button(/try again/i)).not.toBe(null);
   }
 
-  it("the tap that asks hands back the whole declared budget", async () => {
+  // The ruling: a tap is one bounded try, then the band again. Handing back
+  // the declared redials took the band down for minutes, with nothing on the
+  // screen saying a try was running or how to pair elsewhere meanwhile.
+  it("one Try again is one dial, then the band again, with no redials behind it", async () => {
     boot();
     const spent = await spendTheBudget();
 
-    // Still away, so what follows is the budget and nothing else.
-    fireEvent.click(button(/try again/i) as HTMLElement);
+    // Still away, so what follows is the tap's own dial and nothing else.
+    fireEvent.click(button(/^try again$/i) as HTMLElement);
 
-    await expectDeclaredRedials(spent + 1);
+    await waitFor(() => expect(desktop.dials).toBe(spent + 1));
+    await waitFor(() => expect(button(/^try again$/i)).not.toBe(null));
+    await sleep(POLICY.maxMs * 4);
+    expect({
+      dials: desktop.dials,
+      title: bands().includes("Can't reach the computer"),
+      tryAgain: button(/^try again$/i) !== null,
+    }).toEqual({ dials: spent + 1, title: true, tryAgain: true });
+    expectStopped();
+  });
+
+  it("while the tapped try runs, the band stays, says it is trying, keeps Pair again, and a second tap adds no dial", async () => {
+    desktop.link.unreachable = true;
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Stub}
+        savedBoard={async () => true}
+        onForget={() => {}}
+      />,
+    );
+    await waitFor(expectStopped, { timeout: 2000 });
+    const spent = desktop.dials;
+    dialMs = 200;
+
+    fireEvent.click(button(/^try again$/i) as HTMLElement);
+    const trying = await screen.findByRole("button", {
+      name: /^trying again…$/i,
+    });
+    // Sampled right through the dial, not only once it has settled.
+    for (let i = 0; i < 4; i += 1) {
+      expect({
+        title: bands().includes("Can't reach the computer"),
+        trying: button(/^trying again…$/i)?.getAttribute("aria-disabled"),
+        pairAgain: button(/^pair again$/i) !== null,
+      }).toEqual({ title: true, trying: "true", pairAgain: true });
+      fireEvent.click(trying);
+      await sleep(40);
+    }
+
+    await waitFor(() => expect(button(/^try again$/i)).not.toBe(null));
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(spent + 1);
+    expect(button(/^pair again$/i)).not.toBe(null);
+    expectStopped();
+  });
+
+  // The window the tap's own mark closes: the first tap has rendered and its
+  // dial has started, but the render saying the dial runs is still queued.
+  // The screen read then shows no dial, so only the mark stops a second.
+  it("a double tap whose second lands after the dial starts, before the screen says so, adds no dial", async () => {
+    desktop.link.unreachable = true;
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Stub}
+        onForget={() => {}}
+      />,
+    );
+    await waitFor(expectStopped, { timeout: 2000 });
+    const spent = desktop.dials;
+    const asked = dialsAsked();
+    dialMs = 100;
+
+    const again = button(/^try again$/i) as HTMLElement;
+    // Outside act, as a real tap is: React renders it in a microtask and
+    // queues the effect's own update behind a task.
+    again.click();
+    // Microtasks only: the queued render is a task, so it cannot run here.
+    for (let i = 0; i < 500 && dialsAsked() === asked; i += 1) {
+      await new Promise<void>((r) => queueMicrotask(r));
+    }
+    const between = {
+      dialStarted: dialsAsked() === asked + 1,
+      screenSaysRunning: button(/^trying again…$/i) !== null,
+    };
+    again.click();
+
+    await waitFor(() => expect(button(/^try again$/i)).not.toBe(null), {
+      timeout: 2000,
+    });
+    await sleep(POLICY.maxMs * 4);
+    expect({ between, asked: dialsAsked(), dials: desktop.dials }).toEqual({
+      between: { dialStarted: true, screenSaysRunning: false },
+      asked: asked + 1,
+      dials: spent + 1,
+    });
+  });
+
+  // A stop that spent no redials, here a cause the native side could not
+  // place, still gets one try for a tap: the redials it never ran are not
+  // the tap's to start.
+  it("a Try again after a stop that spent no redials is still one dial", async () => {
+    desktop.link.refuseOpen = {
+      kind: "unknown",
+      message: "sealed record failed: record failed to open",
+    };
+    boot();
+    await waitFor(() => expect(bands()).toContain("The link stopped"));
+    expect(desktop.dials).toBe(1);
+    desktop.link.refuseOpen = null;
+    desktop.link.unreachable = true;
+
+    fireEvent.click(button(/^try again$/i) as HTMLElement);
+
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await waitFor(() => expect(button(/^try again$/i)).not.toBe(null));
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(2);
+    expect(bands()).toContain("Can't reach the computer");
+    expectStopped();
   });
 
   // A link that came back proves the desktop is there, so the next outage is a
@@ -899,7 +1424,7 @@ describe("the phone reconnects by itself", () => {
     await waitFor(
       () =>
         expect(screen.getByRole("alert").textContent).toContain(
-          "Can't reach the desktop",
+          "Can't reach the computer",
         ),
       { timeout: 6000 },
     );
@@ -927,7 +1452,7 @@ describe("the phone reconnects by itself", () => {
     // Sampled right through the dial, not only once it has settled.
     for (let i = 0; i < 5; i += 1) {
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       );
       expect(button(/try again/i)).not.toBe(null);
       await sleep(50);
@@ -968,7 +1493,9 @@ describe("the phone reconnects by itself", () => {
     desktop.link.unreachable = true;
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() => expect(button(/try again/i)).not.toBe(null));
-    expect(detail()).toContain("Why: this device could not reach the desktop.");
+    expect(detail()).toContain(
+      "Why: this device could not reach the computer. If this computer removed this device, pair again.",
+    );
 
     // And it goes the moment the phone proves itself again.
     desktop.link.unreachable = false;
@@ -980,6 +1507,7 @@ describe("the phone reconnects by itself", () => {
   it("says the desktop paused every phone rather than that it lost the network", async () => {
     boot();
     await live();
+    desktop.link.refusing = PAUSED;
     act(() =>
       desktop.link.end({
         kind: "close",
@@ -987,8 +1515,12 @@ describe("the phone reconnects by itself", () => {
         reason: "desktop_paused",
       }),
     );
-    await waitFor(expectStopped);
-    expect(detail()).toContain("holding every device off");
+    await waitFor(() => expect(dot()).toContain("Paused on computer"));
+    expect(dotTone()).toBe("off");
+    const said = detail();
+    expect(said).toContain("holding every device off");
+    expect(said).toContain("comes back by itself when you resume it there");
+    expect(said).not.toMatch(/network/i);
   });
 
   it("says the desktop refused this device, and points at the screen that knows why", async () => {
@@ -996,7 +1528,7 @@ describe("the phone reconnects by itself", () => {
     boot();
     await waitFor(expectStopped);
     expect(detail()).toContain(
-      "Why: the desktop refused this device. Check its settings.",
+      "Why: the computer refused this device. Check its settings.",
     );
   });
 
@@ -1012,7 +1544,7 @@ describe("the phone reconnects by itself", () => {
       ),
     );
     expect(detail()).toContain("Why: this device is locked.");
-    expect(detail()).not.toContain("could not reach the desktop");
+    expect(detail()).not.toContain("could not reach the computer");
     // No network event unlocks a phone, so none may redial it.
     act(() => {
       window.dispatchEvent(new Event("online"));
@@ -1034,7 +1566,7 @@ describe("the phone reconnects by itself", () => {
       ),
     );
     expect(detail()).toContain(
-      "Why: this device is not paired with a desktop.",
+      "Why: this device is not paired with a computer.",
     );
     expect(detail()).toContain("The link said: no desktop is paired");
     await sleep(POLICY.maxMs * 4);
@@ -1057,7 +1589,7 @@ describe("the phone reconnects by itself", () => {
       ),
     );
     expect(detail()).toContain("Why: this device could not start the link.");
-    expect(detail()).not.toContain("could not reach the desktop");
+    expect(detail()).not.toContain("could not reach the computer");
     expect(detail()).toContain("stored desktop pin is 3 bytes");
     await sleep(POLICY.maxMs * 4);
     expect(desktop.dials).toBe(1);
@@ -1070,10 +1602,12 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
-    expect(detail()).toContain("Why: this device could not reach the desktop.");
+    expect(detail()).toContain(
+      "Why: this device could not reach the computer. If this computer removed this device, pair again.",
+    );
     expect(desktop.dials).toBe(1 + POLICY.attempts);
   });
 
@@ -1098,7 +1632,7 @@ describe("the phone reconnects by itself", () => {
     );
     expect(await screen.findByTestId("desktop-app")).toBeTruthy();
     expect(linkStatus()).toBe("lost");
-    expect(screen.queryByText("Connecting to desktop...")).toBeNull();
+    expect(screen.queryByText("Connecting to the computer…")).toBeNull();
 
     const seen: string[] = [];
     const off = onLinkStatus((s) => seen.push(s));
@@ -1108,6 +1642,47 @@ describe("the phone reconnects by itself", () => {
     off();
     expect(seen).toEqual(["live"]);
     expect(mounts).toBe(1);
+  });
+
+  // A computer that removed this phone while it was away listens nowhere, so
+  // the phone can only find it out of reach. The Why line then names pairing
+  // again; with a saved board on screen the button must say the same, since
+  // nothing live sits under the band for it to be the wrong reach.
+  it("started with the computer away and a board saved, the unreachable band offers Pair again beside Try again", async () => {
+    desktop.link.unreachable = true;
+    declare();
+    const forget = vi.fn();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Stub}
+        savedBoard={async () => true}
+        onForget={forget}
+      />,
+    );
+    expect(await screen.findByTestId("desktop-app")).toBeTruthy();
+    await waitFor(expectStopped, { timeout: 2000 });
+    expect(desktop.dials).toBe(1 + POLICY.attempts);
+
+    const again = button(/^pair again$/i);
+    expect({
+      title: bands().includes("Can't reach the computer"),
+      pairAgain: again !== null,
+      tryAgain: button(/try again/i) !== null,
+      app: screen.queryByTestId("desktop-app") !== null,
+      why: detail().includes(
+        "If this computer removed this device, pair again.",
+      ),
+    }).toEqual({
+      title: true,
+      pairAgain: true,
+      tryAgain: true,
+      app: true,
+      why: true,
+    });
+    expect(touchSized(again as HTMLElement)).toBe(true);
+    fireEvent.click(again as HTMLElement);
+    expect(forget).toHaveBeenCalledTimes(1);
   });
 
   it("started with the desktop away and no board saved, waits for the desktop", async () => {
@@ -1274,7 +1849,7 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() => expect(button(/try again/i)).not.toBe(null));
     expectStopped();
-    expect(bands()).toContain("Lost the desktop");
+    expect(bands()).toContain("Lost the computer");
     expect(detail()).toContain(
       "The link said: desktop sent OK_JSON for id 999, which has no call in flight",
     );
@@ -1463,7 +2038,7 @@ describe("the phone reconnects by itself", () => {
     expect(detail()).toContain(
       "Why: this device could not tell what went wrong.",
     );
-    expect(detail()).not.toContain("could not reach the desktop");
+    expect(detail()).not.toContain("could not reach the computer");
     expect(detail()).not.toContain("could not start the link");
     expect(detail()).toContain("sealed record failed");
     await sleep(POLICY.maxMs * 4);
@@ -1576,7 +2151,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     const spent = desktop.dials;
@@ -1616,10 +2191,10 @@ describe("the phone reconnects by itself", () => {
   });
 
   // Pairing elsewhere is the way out of a desktop that will never answer. It
-  // belongs on the banner only while nothing is mounted: with the desktop's own
-  // App on screen the banner sits over live tabs, and a destructive button
-  // beside "Try again" is the wrong one to reach for.
-  it("offers pairing elsewhere only while no desktop app is mounted", async () => {
+  // stays off the banner once a live link brought the App up this launch: the
+  // banner then sits over live tabs, and a destructive button beside "Try
+  // again" is the wrong one to reach for.
+  it("offers pairing elsewhere only while no live link has brought the app up", async () => {
     declare(stored(NO_RETRY));
     render(
       <PhoneDesktop
@@ -1635,7 +2210,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
 
     await waitFor(() => expect(button(/try again/i)).not.toBe(null));
-    expect(button(/pair with a different desktop/i)).toBe(null);
+    expect(button(/^pair again$/i)).toBe(null);
   });
 
   // The dot's panel is the only place a paired phone can unpair from. Dropping
@@ -1650,12 +2225,12 @@ describe("the phone reconnects by itself", () => {
     );
     await live();
 
-    expect(detail()).toMatch(/forget desktop/i);
+    expect(detail()).toMatch(/forget computer/i);
   });
 
   // A finger needs 44 pt on the glass. The dot, its panel's actions and the
   // lost band's buttons are what a dropped link leaves to tap.
-  it("sizes the dot, Pause, Forget desktop and the lost band's Try again for a finger", async () => {
+  it("sizes the dot, Pause, Forget computer and the lost band's Try again for a finger", async () => {
     render(
       <PhoneDesktop
         desktop={PINNED}
@@ -1667,7 +2242,7 @@ describe("the phone reconnects by itself", () => {
     const trigger = within(place()).getAllByRole("button")[0];
     tapDot();
     const pause = screen.getByRole("button", { name: /^pause$/i });
-    const forget = screen.getByRole("button", { name: /forget desktop/i });
+    const forget = screen.getByRole("button", { name: /forget computer/i });
     const sized = {
       dot: touchSized(trigger),
       pause: touchSized(pause),
@@ -1686,7 +2261,7 @@ describe("the phone reconnects by itself", () => {
     }).toEqual({ dot: true, pause: true, forget: true, again: true });
   });
 
-  it("sizes Pair with a different desktop for a finger", async () => {
+  it("sizes the stopped band's Pair again for a finger", async () => {
     desktop.link.unreachable = true;
     render(
       <PhoneDesktop
@@ -1695,13 +2270,10 @@ describe("the phone reconnects by itself", () => {
         onForget={() => {}}
       />,
     );
-    await waitFor(
-      () => expect(button(/pair with a different desktop/i)).not.toBe(null),
-      { timeout: 2000 },
-    );
-    expect(
-      touchSized(button(/pair with a different desktop/i) as HTMLElement),
-    ).toBe(true);
+    await waitFor(() => expect(button(/^pair again$/i)).not.toBe(null), {
+      timeout: 2000,
+    });
+    expect(touchSized(button(/^pair again$/i) as HTMLElement)).toBe(true);
   });
 
   // A check belongs to the link it was asked about. The app returning to the
@@ -1754,7 +2326,7 @@ describe("the phone reconnects by itself", () => {
 // user waiting on work that will never finish.
 describe("a held link says what is true, and what to do about it", () => {
   const UNLOCK = "Unlock this device to connect.";
-  const DIALLING = "Connecting to desktop...";
+  const DIALLING = "Connecting to the computer…";
 
   it("a phone held by its lock says it is locked, not that it is connecting", async () => {
     render(phone(true));
@@ -1895,7 +2467,7 @@ describe("nothing over the screen while connected (B3)", () => {
     expect(panel).toContain(PINNED.fingerprint);
     expect(screen.getByRole("button", { name: /^pause$/i })).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: /forget desktop/i }),
+      screen.getByRole("button", { name: /forget computer/i }),
     ).toBeTruthy();
   });
 
@@ -1909,13 +2481,15 @@ describe("nothing over the screen while connected (B3)", () => {
 
     const alerts = screen.getAllByRole("alert");
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].textContent).toContain("Can't reach the desktop");
+    expect(alerts[0].textContent).toContain("Can't reach the computer");
     // Said once: no row over the band saying Disconnected as well.
     expect(document.querySelector("[data-link-row]")).toBeNull();
     // A terminal's own Reconnect stands down while the band shows.
     expect(linkBandShown()).toBe(true);
     // The band's words are its dot: a tap opens the same detail in place.
-    expect(detail()).toContain("Why: this device could not reach the desktop.");
+    expect(detail()).toContain(
+      "Why: this device could not reach the computer. If this computer removed this device, pair again.",
+    );
 
     desktop.link.unreachable = false;
     fireEvent.click(button(/try again/i) as HTMLElement);
@@ -1923,5 +2497,177 @@ describe("nothing over the screen while connected (B3)", () => {
     expect(linkBandShown()).toBe(false);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.querySelector("[data-link-row]")).toBeNull();
+  });
+});
+
+describe("the fastest network wins, and a change of network switches", () => {
+  it("the dot says which network the link runs over, in plain words", async () => {
+    desktop.link.route = "lan";
+    boot();
+    await waitFor(() => expect(dot()).toContain("Connected · Wi-Fi"));
+    expect(detail()).toContain("On your home Wi-Fi.");
+
+    desktop.link.route = "tailscale";
+    act(() => desktop.link.end({ kind: "error", message: "left home" }));
+    await waitFor(() => expect(dot()).toContain("Connected · Tailscale"));
+  });
+
+  it("each link pins where the desktop now lists this device, and a desktop that lists nothing changes nothing", async () => {
+    desktop.routes = ["192.168.1.20:4953", "100.64.0.9:4953"];
+    boot();
+    await live();
+    await waitFor(() =>
+      expect(desktop.link.repins).toEqual([
+        ["192.168.1.20:4953", "100.64.0.9:4953"],
+      ]),
+    );
+    expect(desktop.linkCalls.map((c) => c.cmd)).toContain("rpc_routes");
+
+    desktop.routes = [];
+    act(() => desktop.link.end({ kind: "error", message: "drop" }));
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+    await sleep(20);
+    expect(desktop.link.repins).toHaveLength(1);
+  });
+
+  it("leaving Wi-Fi redials at once, with no tap and no band", async () => {
+    boot();
+    await live();
+    await sleep(PATH_MS * 3);
+    expect(desktop.dials).toBe(1);
+
+    desktop.link.path = "192.168.1.20:4953 from 10.20.30.40";
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+    expect(screen.queryByRole("alert")).toBe(null);
+    // Settled on the new network: no further redial while it stays.
+    await sleep(PATH_MS * 4);
+    expect(desktop.dials).toBe(2);
+  });
+
+  it("a network change while redialling dials at once, without waiting out the backoff", async () => {
+    boot(stored({ [RETRY_KEYS.firstMs]: 5_000, [RETRY_KEYS.maxMs]: 5_000 }));
+    await live();
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "wifi dropped" }));
+    await waitFor(() => expect(dot()).toContain("Reconnecting"));
+    const waiting = desktop.dials;
+
+    desktop.link.unreachable = false;
+    desktop.link.path = "100.64.0.9:4953 from 100.101.102.103";
+    await live();
+    expect(desktop.dials).toBe(waiting + 1);
+  });
+
+  it("a phone that cannot read its networks says switching is off, in words", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    desktop.link.refusePath = {
+      kind: "not-paired",
+      message: "no desktop is paired",
+    };
+    boot();
+    await live();
+    await waitFor(() =>
+      expect(bandTexts().join(" ")).toContain(
+        "Switching between Wi-Fi and Tailscale is off: no desktop is paired.",
+      ),
+    );
+  });
+
+  it("an undeclared network check says so in words, never by its key", async () => {
+    boot(stored({ [PATH_KEY]: undefined }));
+    await live();
+    const said = bandTexts().join(" ");
+    expect(said).toContain(
+      "Switching between Wi-Fi and Tailscale is off: the time between network checks is not set.",
+    );
+    expect(RAW_KEY.test(said)).toBe(false);
+  });
+});
+
+/**
+ * The device's own light/dark switch, as the webview reports it: `flip` is
+ * the person switching in Control Centre, heard by every listener.
+ */
+function switchableSystem(dark: boolean) {
+  const state = { dark };
+  // Each listener with its query, handed the event the webview sends.
+  type Heard = (e: { matches: boolean; media: string }) => void;
+  const heard = new Map<Heard, string>();
+  const answer = (query: string) =>
+    query.includes("dark") ? state.dark : false;
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return answer(query);
+    },
+    media: query,
+    addEventListener: (_: string, fn: Heard) => heard.set(fn, query),
+    removeEventListener: (_: string, fn: Heard) => heard.delete(fn),
+  }));
+  const kept = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+    removeItem: (k: string) => void kept.delete(k),
+    clear: () => kept.clear(),
+  });
+  return (next: boolean) => {
+    state.dark = next;
+    for (const [fn, media] of [...heard]) fn({ matches: answer(media), media });
+  };
+}
+
+const painted = () =>
+  ["dark", "light"].filter((m) =>
+    document.documentElement.classList.contains(m),
+  );
+
+// The screens before the app draw with nothing else following the device:
+// painted once, a lock or pair screen stays dark under a light status bar,
+// whose black clock then sits on black.
+describe("the screen before the app follows the device's light and dark", () => {
+  beforeEach(() => {
+    document.documentElement.className = "";
+    document.documentElement.removeAttribute("style");
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.documentElement.className = "";
+    document.documentElement.removeAttribute("style");
+  });
+
+  it("repaints on a switch while no app is up, both ways", async () => {
+    const flip = switchableSystem(true);
+    declare();
+    // The app never arrives: this is the screen before it.
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        removed
+        loadApp={() => new Promise(() => {})}
+      />,
+    );
+    await waitFor(() => expect(painted()).toEqual(["dark"]));
+    expect(screen.queryByTestId("desktop-app")).toBeNull();
+
+    act(() => flip(false));
+    const toLight = painted();
+    act(() => flip(true));
+    expect({ toLight, back: painted() }).toEqual({
+      toLight: ["light"],
+      back: ["dark"],
+    });
+  });
+
+  it("leaves a switch to the app once the app is up", async () => {
+    const flip = switchableSystem(true);
+    boot();
+    await live();
+    await screen.findByTestId("desktop-app");
+    expect(painted()).toEqual(["dark"]);
+    // The stand-in app follows nothing, so a repaint here is the screen's own.
+    act(() => flip(false));
+    expect(painted()).toEqual(["dark"]);
   });
 });

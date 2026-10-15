@@ -1303,7 +1303,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *Why:* b: all three debaters chose it; a stays a blob nothing in Rust can read. Tillsyn kept each project as a database row with a name, colour and icon; its folder paths sat in a separate local file. Note: the Tillsyn comparison itself leaned towards building on terax's space with an id added; the debaters went further.
 - **Tillsyn:** a DB row with slug, paths, colour, icon (Tillsyn D2).
 - **Your answer so far:** No answer recorded yet.
-- **Missing to decide:** Which space fields move and which stay, and the explicit one-time import of the phone file. Desktop authority is ruled (card caa15152); phone views load lazily while open and linked.
+- **Missing to decide:** Which space fields move and which stay, and the explicit one-time import of the phone file. Desktop authority is ruled (card caa15152). DL-635 requires a full local board copy by default, change-only sync while open, and queued offline Send; per-device exclusions and lazy loading are options, while files and photos sync only by opt-in.
 - **Card:** `8b5adad3` (earlier draft's P1), `d53ad635`.
 - **Unblocks:** Wave 2, the one data step: the projects table that boards, people, agents and applets hang on.
 - **Depends on:** [P6](#p6) — P6 b ('you meant something else') may change where a project lives.
@@ -2350,7 +2350,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **In short:** one combined recipient change, checked in small internal steps; no interim name-based release or routing-only patch (DL-636, DL-637). Recipients are structured data, separate from the Markdown body.
   - The picker, MCP tools and workflows use one shared live-recipient source and the same permission checks. JSON/key-value is the boundary analogy, not a mandate for a literal SQL column.
   - People use the app's picker. Agents use the explicit `to` field. Only those recipients receive the entry.
-  - An at-sign in prose, an email, a quote or a code example is text. It must neither route nor refuse an entry.
+  - Keep the at-sign parse (DL-639), but give it no delivery authority. A known or unknown name in prose, an email, a quote or code must neither add recipients nor refuse an entry.
+  - A section tag or deep link is separate from recipient membership and from an execution prerequisite. A person must already be connected to the relevant card or entry before the tag picker offers them; adding them is an explicit recipient action, never a body-derived side effect.
   - Show **To:** from the stored recipient field, without requiring a duplicate line in the body.
 - **Identity:** each recipient has a stable id and a reusable readable name. A rename changes the label, never who received past entries. Audit keeps the actual id, not only the name.
   - Retired names leave the picker. A stale selection fails plainly and offers a refresh; it never redirects silently.
@@ -2367,7 +2368,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - Done and archive are possible declared resolutions, never universal release rules. Card grouping alone does not create a wait; [B10](#b10) keeps that choice separate.
 - **Delivery:** at once through the MCP channel, never typed into a terminal. Receipts distinguish handed to the connection from acknowledged by the agent (DL-439). Respond / Respond all use actual stored recipients (DL-554, DL-636).
 - **Evidence boundary:** the board communication test exercised explicit MCP recipients. Cards `7c063522` and `5055f69e` record the defect and combined replacement. DL-636 and DL-637 are requirements, not proof they shipped; orch's storage recommendation remains subject to implementation checks across app, MCP, phone, workflow and audit paths.
-- **Acceptance owed:** plain text cannot send or reject; rename cannot move old entries; stale picks cannot redirect; forbidden recovery escalates without changing identity; declared dependent work cannot proceed before resolution; restart cannot release the block. Prove the permitted recovery and resolution paths too.
+- **Acceptance owed:** parsing stays useful without delivery authority: known and unknown body names cannot send or reject. Rename cannot move old entries; stale picks cannot redirect; forbidden recovery escalates without changing identity; declared dependent work cannot proceed before resolution; restart cannot release the block. Prove the permitted recovery and resolution paths too.
   - Prove the real picker excludes the stale `planner-oai` recipient while preserving historical attribution. Removing past writers from one source is not sufficient evidence.
   - Prove owner exit versus lock release, connection loss without exit, same-session resume, workflow run end and the remote limit. Prove the provisional default can change through declaration without recompiling.
 - **Card:** `5055f69e`, `7c063522`, `0c9b28da`.
@@ -2971,7 +2972,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *Why:* recipients are explicit, and half-typed text stays away from agents, embeddings and search by construction, not by a filter.
 - **Card:** `192b5d09`.
 - **Answered (DL-636, DL-637, superseding DL-534 item 6's typed addressing):** one send may address several recipients, never an unintended one.
-  - The app's picker and agents' `to` field are the only routing inputs. An at-sign name in Markdown is plain text, not a second addressing route.
+  - The app's picker and agents' `to` field are the only routing inputs. Parsing remains (DL-639); an at-sign name in Markdown is not a second addressing route and cannot refuse a write.
+  - Links and section tags need structured JSON for agents and a picker for people. A short key sequence should open file/card/person/agent choices; continuing normal typing dismisses it without colliding with natural Markdown or link syntax. The keys, syntax and package choice remain open.
+  - Agent presentation remains open: the developer leans toward full received content with name/tag markers and a count, rather than a snippet alone. Parent-card or board context is fetched only when needed and authorized; this does not settle a payload API.
   - Store stable recipient ids; show To: and Respond / Respond all from that data. Reusable names do not transfer past entries or unresolved work to a new agent.
   - b2: agents never see text you saved but did not send.
   - c1: an answer closes a question; a comment does not.
@@ -3753,6 +3756,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *Designers*: four planning agents, one per storage option, then a skeptic that checked them against the code, then a judge (2026-10-12).
 - **Ruled:** two links never do one job (DL-467); a wait is never the up/down axis (DL-469); the card is the container, the thread holds the flow, and an agent never works from a mixed card (DL-584 items 1-3); no nested-box look (DL-534 item 4, DL-521 item 11); every entry carries its kind, label and notify flag (DL-582); new activity moves a card to the top (DL-616, DL-619 item 2); you declare policy, Hylla owns how the graph is built (DL-402); a data change is proven on a copy of your data, run once, then deleted (DL-601).
 - **Ruled since:** an open question or unsent draft is never folded when a card opens (DL-625 item 2). An agent can search within one card, MVP ([B15](#b15); your words on the TALK card, DL pending).
+- **Linking design to settle (card `5055f69e`):** link to an exact file section, card, sub-card, comment or nested reply, once nesting is settled. Offer a Mac-first quick preview; opening goes to the target with surrounding content still scrollable. Access checks still apply. Linking, recipient membership ([I4](#i4)) and execution prerequisites stay separate.
+  - The trigger keys, target representation, nesting schema and local-cache versus server resolution remain open. Files may load lazily; that must not replace DL-635's default local board copy. No dependency or implementation choice is approved by this requirement.
 - **Code:**
   - `admits` ([lib.rs](crates/hylla-work/src/lib.rs)): `on` joins a comment, question or outcome to a card only; `child_of` joins a card to a card.
   - `insert_card`: a parent must be a board card with a column, and no depth limit is set there, so sub-cards already nest at any depth. Not proven: that no other depth limit exists in the crate.
@@ -5914,7 +5919,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Debaters:** Path and Person: a, plus `Mac: ● bage [Go]` on the phone. Foundation switched to that. The earlier draft had c.
 - **Rec: a + the hint.** Each device keeps its own project, and nothing switches by itself. A switch moves that device's whole app: board, graph, explorer, search, terminals. The phone shows a line saying which project the Mac is in, with one tap to follow it (the hint).
   - *Why:* Nothing ever changes project on its own, so you always know where you are, and the hint still tells you where the Mac is. Path and Person argued a plus the hint; Foundation switched to it; the earlier draft had c.
-- **Ruled, card caa15152:** The desktop owns the authoritative project data. The phone requests project views lazily while open and linked; per-device navigation does not make a second project-data authority.
+- **Ruled, card caa15152 and DL-635:** The desktop owns the authoritative project data; each device's navigation stays its own. The phone keeps a full local board copy by default and syncs only changes while open; offline Send queues until reconnection. Per-device exclusions and lazy loading are options, not the default. Files and photos sync only by opt-in; omitted data needs a connection. This is not a requirement to replicate raw source or the corpus graph.
 - **Card:** `8b5adad3`, `d53ad635`.
 - **Unblocks:** Wave 3, front end: the projects panel, and each device's own active project.
 - **Shapes:** [S2](#s2), [S4](#s4), [T5](#t5), [I6](#i6), [B11](#b11)

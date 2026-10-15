@@ -31,7 +31,15 @@ export interface WebSocketLike {
    * null before then. Absent on a socket that is not the sealed link.
    */
   readonly maxFrame?: number | null;
+  /**
+   * Once open, which of the desktop's networks the link runs over; null
+   * before then. Absent on a socket that is not the sealed link.
+   */
+  readonly route?: LinkRoute | null;
 }
+
+/** `LinkOpened.route` in `mobile/src-tauri/src/link_commands.rs`. */
+export type LinkRoute = "lan" | "tailscale" | "other";
 
 /** The desktop's terminal endpoint; the sealed handshake binds it. */
 export const TERMINAL_PATH = "/ws";
