@@ -34,13 +34,16 @@ variables are expanded from this process's environment, `..` is folded, `/var` i
 UNDECIDABLE IS REFUSED ONLY WHEN IT COULD LAND IN THE REFUSED SET. A word built from a value this
 cannot evaluate (`$(...)`, an unset variable, a glob, a brace list) is read as its known prefix plus
 anything. A pattern character is text, not a glob, in two places only. One is the exact
-unquoted word `[` as a program (the test builtin), on a line where no `[` is quoted or escaped
-and nothing can rebind the name: no function definition, `function`, `alias`, `enable`,
-`disable`, `hash`, `unhash`, `builtin`, `command`, or `PATH`/`path` assignment. Any other `[` is a
-glob, since its `]` can come from a substitution or a variable. The other is a quoted pattern (an
+unquoted word `[` as a program (the test builtin), on a line whose every command word, in every
+substitution too, is one of BRACKET_LINE_WORDS written bare, or a plain lowercase assignment of a
+plain value: an allowlist, so nothing on the line can define, alias, disable or look up the name
+`[`. The line may hold no subshell, group, here-document, comment, `${...}` other than `${NAME}`,
+subscript, or arithmetic that assigns. Any other `[` is a glob, since its `]` can come from a
+substitution or a variable. The other is a quoted pattern (an
 XPath, a regex) handed straight to `rg`, `grep`, `ugrep`, a `python3`/`python` script FILE, or
 find's `-name`/`-path`/`-regex` family, when every spelling of that word on the line quotes it:
-those programs neither glob it nor give it to a shell. That holds only on a line that is ONE
+those programs neither glob it nor give it to a shell. An option with which rg or ugrep runs
+another program (RUNS_PROGRAM_OPTS) turns that off. That holds only on a line that is ONE
 simple command, or one `|` pipeline whose every stage is one of those programs or a
 `head`/`tail`/`cut`/`wc` with options only, each written as its bare name first. A python stage
 must run a literal `.py` script with no `-i`/`-c`/`-m` and no `-`/`-c`/`-m` among its words; a
@@ -98,8 +101,8 @@ from shell_words import (CMD_POS_PUNCT, ENV_ASSIGN, KEYWORDS_BEFORE_WORDS,
                          KEYWORDS_NAME_THEN_COMMAND, COMPOUND_OPENERS, SHELL_KEYWORDS, SUBST,
                          WRAPPER_GRAMMARS, _PATTERN_CHARS, _backtick_body, _has_unquoted,
                          _mask_substitutions, _prerender, _raw_words, _redirection_span,
-                         _segment_tokens, _skip_wrapper, _substitution_body, bound_expansion,
-                         split_segments)
+                         _segment_tokens, _shell_set, _skip_wrapper, _substitution_body,
+                         bound_expansion, split_segments)
 
 HOME_LEAVES = ("downloads", "documents", "desktop", "music", "movies", "pictures")
 LIBRARY_LEAVES = ("mail", "messages", "safari", "calendars", "photos")
@@ -1090,6 +1093,30 @@ def _one_pipeline(line: str) -> bool:
     return quote == ""
 
 
+# Options with which a pattern program runs another program on what it searches: (long options,
+# short option letters). `grep` here may be ugrep, so it takes ugrep's. A long option is matched
+# by any prefix too, since a getopt-style reader accepts one.
+RUNS_PROGRAM_OPTS = {
+    "rg": (frozenset({"--pre", "--pre-glob", "--search-zip"}), "z"),
+    "ugrep": (frozenset({"--filter", "--query", "--pager", "--decompress"}), "Qz"),
+}
+RUNS_PROGRAM_OPTS["grep"] = RUNS_PROGRAM_OPTS["ugrep"]
+
+
+def _runs_program(name: str, args: list[str]) -> bool:
+    """True when `args` carries an option with which `name` runs another program. Any word that
+    looks like one counts, an option's value included: that only refuses more."""
+    longs, shorts = RUNS_PROGRAM_OPTS.get(name, (frozenset(), ""))
+    for a in args:
+        if a.startswith("--"):
+            flag = a.split("=", 1)[0]
+            if len(flag) > 2 and any(opt.startswith(flag) for opt in longs):
+                return True
+        elif a.startswith("-") and any(ch in a[1:] for ch in shorts):
+            return True
+    return False
+
+
 def _stage_ok(stage: str) -> bool:
     """True when one pipeline stage is an allowed program, written as its bare name first, with
     only plain words and stdout/stderr redirects to a plain file."""
@@ -1126,7 +1153,7 @@ def _stage_ok(stage: str) -> bool:
         return False
     name, args = words[0], words[1:]
     if name in TEXT_PATTERN_PROGRAMS:
-        return True
+        return not _runs_program(name, args)
     if name in ("python", "python3"):
         return _python_script_file(words, list(range(1, len(words))))
     if name == "find":
@@ -1143,24 +1170,311 @@ def _stage_ok(stage: str) -> bool:
     return True
 
 
-# A `[` with a quote or backslash beside it: the only ways a word that comes out as `[` can be
-# written other than as the bare word.
-_SPELLED_BRACKET = re.compile(r"[\\'\"]\[|\[[\\'\"]|\\\r?\n\[")
-# Words and shapes that can rebind what the name `[` runs: a function, an alias, a builtin switched
-# off or looked up another way, a hashed path, or a changed PATH.
-_REBINDS_BRACKET = re.compile(
-    r"(?<![\w.-])(?:function|alias|enable|disable|hash|unhash|builtin|command)(?![\w.-])"
-    r"|\(\s*\)"
-    r"|(?<![\w$])(?:PATH|path)(?:\[[^\]]*\])?(?:\+|::?)?=")
+# The only command words a line may hold for `[` to be the test builtin, each written exactly so.
+# None of them can define, alias, disable, source or look up a command, so nothing on such a line
+# can make the name `[` run anything else. An allowlist: a spelling nobody thought of is refused.
+BRACKET_LINE_WORDS = frozenset({
+    "[", "test", "while", "until", "do", "done", "if", "then", "elif", "else", "fi", "for", "in",
+    "case", "esac", "true", "false", "echo", "printf", "sleep", "break", "continue", "exit", "gh"})
+# Reserved words after which a command word follows.
+_BRACKET_OPENERS = frozenset({"while", "until", "do", "if", "then", "elif", "else"})
+# zsh's lowercase special parameters: assigning one changes the shell, not just a value.
+_ZSH_SPECIALS = frozenset({
+    "aliases", "galiases", "saliases", "dis_aliases", "dis_galiases", "dis_saliases", "functions",
+    "functions_source", "dis_functions", "dis_functions_source", "builtins", "dis_builtins",
+    "commands", "reswords", "dis_reswords", "options", "parameters", "modules", "nameddirs",
+    "userdirs", "usergroups", "jobdirs", "jobstates", "jobtexts", "history", "historywords",
+    "widgets", "keymaps", "termcap", "terminfo", "errnos", "sysparams", "patchars",
+    "dis_patchars", "histchars", "prompt", "fignore", "mailpath", "langinfo", "zsh_eval_context",
+    "zsh_scheduled_events", "epochtime", "precmd_functions", "preexec_functions",
+    "chpwd_functions", "periodic_functions", "zshaddhistory_functions", "zshexit_functions"})
+# An assignment value with nothing in it that runs, globs, splits or evaluates to an assignment:
+# plain characters, `$NAME`, `${NAME}`, double quotes, and `0` where a checked `$((...))` stood.
+_BRACKET_VALUE = re.compile(
+    r"(?:[A-Za-z0-9_./@%+,:\"-]|\$[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_\[])"
+    r"|\$\{[A-Za-z_][A-Za-z0-9_]*\})*")
+_ARITH_TOKEN = re.compile(r"\s+|\$?[A-Za-z_][A-Za-z0-9_]*|\d+|[=!<>]=|&&|\|\||<<|>>|.", re.S)
+_ARITH_OPERAND = re.compile(r"\$?[A-Za-z_][A-Za-z0-9_]*|\d+")
+_ARITH_OPERATORS = frozenset({"==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "+", "-", "*", "/",
+                              "%", "<", ">", "!", "&", "|", "^", "~"})
+_BRACKET_OPS = (";;&", ";;", ";&", ";", "&&", "||", "|&", "|", "&", "(", ")", "\n")
+_BRACKET_REDIR = re.compile(r">>|>\||>&|>|<<<|<<|<&|<>|<")
 
 
-def _bracket_is_test(command: str) -> bool:
-    """True when every `[` command word on `command` is the bare word `[`, the test builtin, and
-    nothing on the line can rebind that name. Otherwise `[` is read as a glob, as everywhere."""
-    for text in (command, _prerender(command)):
-        if _SPELLED_BRACKET.search(text) or _REBINDS_BRACKET.search(text):
+def _plain_name(name: str) -> bool:
+    """A lowercase variable name the shell gives no meaning of its own."""
+    return (bool(re.fullmatch(r"[a-z_][a-z0-9_]*", name)) and not _shell_set(name)
+            and name not in _ZSH_SPECIALS)
+
+
+def _arith_ok(body: str) -> bool:
+    """True when `body` is arithmetic that assigns nothing: names, numbers, parentheses and
+    operators other than `=`, `++`, `--` and the compound assignments."""
+    prev_operand, prev_op, depth, operands = False, "", 0, 0
+    for t in _ARITH_TOKEN.findall(body):
+        if t.isspace():
+            continue
+        if _ARITH_OPERAND.fullmatch(t):
+            if prev_operand:
+                return False
+            prev_operand, prev_op, operands = True, "", operands + 1
+        elif t == "(":
+            if prev_operand:
+                return False
+            depth, prev_op = depth + 1, ""
+        elif t == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+            prev_operand = True
+        elif t in _ARITH_OPERATORS:
+            if t in "+-" and prev_op in ("+", "-"):
+                return False
+            prev_operand, prev_op = False, t
+        else:
             return False
+    return depth == 0 and operands > 0
+
+
+def _fold_arithmetic(text: str) -> str:
+    """`text` with every `$((...))` that `_arith_ok` admits replaced by `0`. Anything else is left
+    for the substitution reader, which reads it as a command."""
+    out, i = [], 0
+    while True:
+        j = text.find("$((", i)
+        if j < 0:
+            out.append(text[i:])
+            return "".join(out)
+        k, depth, end = j + 3, 0, None
+        while k < len(text):
+            c = text[k]
+            if c in "'\"`\\" or text.startswith("$(", k):
+                break
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                if depth == 0:
+                    end = k if text[k + 1:k + 2] == ")" else None
+                    break
+                depth -= 1
+            k += 1
+        if end is not None and _arith_ok(text[j + 3:end]):
+            out.append(text[i:j] + "0")
+            i = end + 2
+        else:
+            out.append(text[i:j + 1])
+            i = j + 1
+
+
+def _expansions_plain(text: str) -> bool:
+    """True when every `$` outside single quotes is `$NAME` with no subscript, `${NAME}`, or a
+    special parameter: no expansion that assigns, subscripts or evaluates."""
+    quote, i, n = "", 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        elif c == "$":
+            rest = text[i + 1:]
+            if rest.startswith("{"):
+                if not re.match(r"\{[A-Za-z_][A-Za-z0-9_]*\}", rest):
+                    return False
+            elif rest.startswith("["):
+                return False
+            else:
+                name = re.match(r"[A-Za-z_][A-Za-z0-9_]*", rest)
+                if name and rest[name.end():name.end() + 1] == "[":
+                    return False
+        i += 1
     return True
+
+
+def _bracket_lex(text: str):
+    """`text` as ('word', raw), ('op', operator) and ('redir', operator) tokens, quotes and
+    backslashes kept in each word, or None for text this does not read: an unclosed quote, a
+    carriage return, a comment, or a here-document."""
+    toks, word, started, i, n = [], [], False, 0, len(text)
+
+    def flush():
+        nonlocal word, started
+        if started:
+            toks.append(("word", "".join(word)))
+        word, started = [], False
+
+    while i < n:
+        c = text[i]
+        if c in " \t":
+            flush()
+            i += 1
+        elif c == "\r" or (c == "#" and not started):
+            return None
+        elif c == "'":
+            j = text.find("'", i + 1)
+            if j < 0:
+                return None
+            word.append(text[i:j + 1])
+            started, i = True, j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                return None
+            word.append(text[i:j + 1])
+            started, i = True, j + 1
+        elif c == "\\":
+            word.append(text[i:i + 2])
+            started, i = True, i + 2
+        elif c in "<>":
+            if started and "".join(word).isdigit():
+                word, started = [], False
+            flush()
+            op = _BRACKET_REDIR.match(text, i).group(0)
+            if op in ("<<", "<<<"):
+                return None
+            toks.append(("redir", op))
+            i += len(op)
+        elif text.startswith("&>", i):
+            flush()
+            op = "&>>" if text.startswith("&>>", i) else "&>"
+            toks.append(("redir", op))
+            i += len(op)
+        else:
+            op = next((o for o in _BRACKET_OPS if text.startswith(o, i)), None)
+            if op is None:
+                word.append(c)
+                started, i = True, i + 1
+            else:
+                flush()
+                toks.append(("op", op))
+                i += len(op)
+    flush()
+    return toks
+
+
+def _bracket_args_ok(cmd: str | None, args: list[str]) -> bool:
+    """Arguments that cannot assign: `printf -v` assigns a variable, and a test's `-v`/`-R` or a
+    subscript evaluates arithmetic that can."""
+    if cmd in ("[", "test"):
+        return not any("[" in a or a in ("-v", "-R") for a in args)
+    if cmd == "printf" and args:
+        first = args[0]
+        if "$" in first or "`" in first or SUBST in first:
+            return False
+        try:
+            value = shlex.split(first)
+        except ValueError:
+            return False
+        return not (value and value[0].startswith("-"))
+    return True
+
+
+def _bracket_walk(toks) -> bool:
+    """True when every command word in `toks` is in BRACKET_LINE_WORDS, every assignment is a
+    plain name given a plain value, and `for`/`case` headers read as written."""
+    cases: list[str] = []
+    expect, at_cmd, cmd, args = None, True, None, []
+    i = 0
+    while i < len(toks):
+        kind, v = toks[i]
+        i += 1
+        if cases and cases[-1] == "pattern":
+            if kind == "op" and v in ("\n", "(", "|"):
+                continue
+            if kind == "op" and v == ")":
+                cases[-1], at_cmd = "body", True
+                continue
+            if kind == "word":
+                if v == "esac":
+                    cases.pop()
+                    at_cmd = False
+                continue
+            return False
+        if expect:
+            if kind == "op" and v == "\n" and expect == "case_in":
+                continue
+            if kind != "word":
+                return False
+            if expect == "for_name":
+                if not _plain_name(v):
+                    return False
+                expect = "for_in"
+            elif expect == "for_in":
+                if v != "in":
+                    return False
+                expect, at_cmd = None, False
+            elif expect == "case_subject":
+                expect = "case_in"
+            else:
+                if v != "in":
+                    return False
+                expect = None
+                cases.append("pattern")
+            continue
+        if kind == "redir":
+            if i >= len(toks) or toks[i][0] != "word":
+                return False
+            i += 1
+            continue
+        if kind == "op":
+            if v in ("(", ")"):
+                return False
+            if not _bracket_args_ok(cmd, args):
+                return False
+            cmd, args, at_cmd = None, [], True
+            if v in (";;", ";&", ";;&"):
+                if not cases or cases[-1] != "body":
+                    return False
+                cases[-1] = "pattern"
+            continue
+        if not at_cmd:
+            args.append(v)
+            continue
+        assign = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", v, re.S)
+        if assign:
+            if not (_plain_name(assign.group(1)) and _BRACKET_VALUE.fullmatch(assign.group(2))):
+                return False
+            continue
+        if v not in BRACKET_LINE_WORDS or v == "in":
+            return False
+        if v in _BRACKET_OPENERS:
+            continue
+        if v in ("done", "fi"):
+            at_cmd = False
+        elif v == "esac":
+            if not cases:
+                return False
+            cases.pop()
+            at_cmd = False
+        elif v == "for":
+            expect = "for_name"
+        elif v == "case":
+            expect = "case_subject"
+        else:
+            cmd, args, at_cmd = v, [], False
+    return _bracket_args_ok(cmd, args) and not cases and expect is None
+
+
+def _bracket_is_test(command: str, depth: int = 0) -> bool:
+    """True when `command`, and every substitution in it, holds only the command words in
+    BRACKET_LINE_WORDS, written bare, and plain assignments: then nothing on the line can make the
+    bare word `[` anything but the test builtin. Otherwise `[` is read as a glob, as everywhere."""
+    if depth > MAX_DEPTH:
+        return False
+    masked, bodies = _mask_substitutions(_fold_arithmetic(command))
+    if not all(_bracket_is_test(body, depth + 1) for body in bodies):
+        return False
+    if not _expansions_plain(masked):
+        return False
+    toks = _bracket_lex(masked)
+    return toks is not None and _bracket_walk(toks)
 
 
 def _exempt_line(line: str) -> bool:

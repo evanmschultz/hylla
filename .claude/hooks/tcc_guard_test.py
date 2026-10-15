@@ -369,11 +369,16 @@ ALLOWED_PATTERN_TEXT = [
     "rg --files app .claude | rg -e '/[^/]*(graphproto|compact)[^/]*$|/graphproto/|vite[^/]*config'",
     "rg -n '/(src|tests)/[a-z_]*\\.rs$' crates",
     "python3 x.py --path '/U*'",
-    # `[` with no `]` after it matches only itself: the test builtin, written out.
-    "n=0; while [ $n -lt 6 ]; do if pgrep -x cargo >/dev/null; then n=0; else n=$((n+1)); fi; "
+    # `[` is the test builtin on a line of allowlisted command words only. The reported loop ran
+    # `pgrep`, which is not on the list; this is its shape with `gh` in that place.
+    "n=0; while [ $n -lt 6 ]; do if gh run view 1 >/dev/null; then n=0; else n=$((n+1)); fi; "
     "sleep 10; done; echo quiet",
     "[ -f x ] && echo y",
     "if [ \"$a\" = b ]; then echo y; fi",
+    "for i in 1 2 3; do s=$(gh run view 1 --json status -q .status 2>/dev/null); "
+    "case \"$s\" in completed) echo \"$s\"; exit 0;; esac; sleep 30; done",
+    "i=0; until [ $i -ge 3 ]; do i=$(( (i + 1) - 0 )); test -n \"$i\" || break; done",
+    "[ -d src ] && printf '%s\\n' ok > out.txt 2>&1",
     "ls /Volumes/Scratch/x[",
     "grep -E '/Users/tester/D*' f.txt",
     "rg '/Users/tester/D*' src",
@@ -401,6 +406,11 @@ ALLOWED_PATTERN_TEXT = [
     "rg '/U*' src > sub/out.txt",
     "python3 x.py '/U*' 2>>err.log",
     "find . -name '/U*' -type f -print | wc -l",
+    # find options that run nothing.
+    "find -L . -name '/U*' -print",
+    "find . -name '/U*' -ls",
+    "find . -name '/U*' -printf '%p\\n'",
+    "find . -name '/U*' -quit",
 ]
 
 # Ruled shapes that turn the exemption off: each stays refused as on main.
@@ -470,6 +480,122 @@ DENIED_BRACKET = [
     "path+=(/tmp/x); [ -f x ]",
     "path[1]=/tmp/x; [ -f x ]",
     ": ${PATH:=/tmp/x}; [ -f x ]",
+    # Round 5's spellings a list of rebinding words missed; an allowlist refuses each.
+    "functions[[]='ls -la'; [ -f x ]",
+    "aliases[[]=ls; [ -f x ]",
+    "autoload -Uz [; [ -f x ]",
+    "a''lias [=ls; [ -f x ]",
+    "al\\ias [=ls; [ -f x ]",
+    "PA''TH=/tmp/x; [ -f x ]",
+    "source ./x.zsh; [ -f x ]",
+    "trap 'alias [=ls' DEBUG; [ -f x ]",
+]
+
+# Lines where `[` must NOT be read as the test builtin: any command word off the allowlist, or a
+# shape that can assign a name. Asked of `_bracket_is_test` directly, and each must also deny.
+BRACKET_NOT_TEST = DENIED_BRACKET + [
+    # The reported loop as first written: `pgrep` is a program off the allowlist.
+    "n=0; while [ $n -lt 6 ]; do if pgrep -x cargo >/dev/null; then n=0; else n=$((n+1)); fi; "
+    "sleep 10; done; echo quiet",
+    "ls; [ -f x ]",
+    "[ -f x ] && cat y",
+    "[ -f x ] | rg y",
+    "echo $(ls); [ -f x ]",
+    "echo `ls`; [ -f x ]",
+    "echo <(ls); [ -f x ]",
+    "x=$(gh api y); [ $((x)) -eq 0 ]",
+    "x=$(echo y); [ -f x ]",
+    # Assignments: a special or uppercase name, a subscript, an append, an array, a value that
+    # runs, globs or carries `=`.
+    "PATH=/tmp/x; [ -f x ]",
+    "N=1; [ -f x ]",
+    "path=/tmp/x; [ -f x ]",
+    "aliases=x; [ -f x ]",
+    "functions=x; [ -f x ]",
+    "IFS=x; [ -f x ]",
+    "_=x; [ -f x ]",
+    "a[1]=x; [ -f x ]",
+    "a+=x; [ -f x ]",
+    "a=(x); [ -f x ]",
+    "a='x=y'; [ $((a)) -eq 0 ]",
+    "a=x=y; [ -f x ]",
+    "a=*; [ -f x ]",
+    "a=~; [ -f x ]",
+    "a=\\x; [ -f x ]",
+    # Arithmetic and expansions that assign.
+    "n=$((PATH=1)); [ -f x ]",
+    "n=$((n++)); [ -f x ]",
+    "n=$((n+=1)); [ -f x ]",
+    "echo $((aliases[x]=1)); [ -f x ]",
+    "echo $((echo hi) ); [ -f x ]",
+    "echo $[n+1]; [ -f x ]",
+    "echo ${PATH:=/tmp/x}; [ -f x ]",
+    "echo ${x=y}; [ -f x ]",
+    "echo ${(P)x}; [ -f x ]",
+    "echo $x[PATH=1]; [ -f x ]",
+    "echo \"${x:=y}\"; [ -f x ]",
+    "((n=1)); [ -f x ]",
+    "[ -v 'a[PATH=1]' ]",
+    "[ -v x ]",
+    "test 'a[i=1]' -eq 1 && [ -f x ]",
+    "test -v x && [ -f x ]",
+    "printf -v PATH x; [ -f x ]",
+    "printf \"-v\" PATH x; [ -f x ]",
+    "printf $f PATH x; [ -f x ]",
+    # Headers that bind a name, and shapes this does not read.
+    "for PATH in /tmp/x; do [ -f x ]; done",
+    "for path in /tmp/x; do [ -f x ]; done",
+    "for a b in x y; do [ -f x ]; done",
+    "for x (a b) [ -f x ]",
+    "for ((i=0; i<2; i++)); do [ -f x ]; done",
+    "case x in a) [ -f x ];; esac; esac",
+    "case x in a) [ -f x ];;",
+    "case x foo a) [ -f x ];; esac",
+    "[ -f x ];; echo",
+    "( [ -f x ] )",
+    "{ [ -f x ]; }",
+    "! [ -f x ]",
+    "f() { [ -f x ]; }",
+    "[ -f x ] # alias",
+    "[ -f x ] <<EOF\nx\nEOF",
+    "[ -f x ] <<< y",
+    "[ -f x ]\r",
+    "echo *(e:'alias [=ls':); [ -f x ]",
+    "echo =(ls); [ -f x ]",
+    "while [ 1 ]; do pgrep x; done",
+    "[ -f x ] && \\\necho y",
+    "e\\cho y; [ -f x ]",
+    "\"echo\" y; [ -f x ]",
+    "$'echo' y; [ -f x ]",
+    "eval 'alias [=ls'; [ -f x ]",
+    "enable -n test; [ -f x ]",
+    "exec 3>x; [ -f x ]",
+    "read n; [ -f x ]",
+    "export n=1; [ -f x ]",
+    "unalias [; [ -f x ]",
+    "zmodload zsh/parameter; [ -f x ]",
+]
+
+# Options with which rg or ugrep runs another program turn the pattern exemption off.
+DENIED_RUNS_PROGRAM = [
+    "rg --pre ./x.sh '/Users/tester/D*' src",
+    "rg --pre=./x.sh '/Users/tester/D*' src",
+    "rg --pre-glob '*.gz' '/Users/tester/D*' src",
+    "rg --search-zip '/Users/tester/D*' src",
+    "rg -z '/Users/tester/D*' src",
+    "rg -iz '/Users/tester/D*' src",
+    "rg x src | rg -z '/Users/tester/D*'",
+    "ugrep --filter='*:cat %' '/Users/tester/D*' src",
+    "ugrep --filter '*:cat %' '/Users/tester/D*' src",
+    "ugrep --filt='*:cat %' '/Users/tester/D*' src",
+    "ugrep -Q '/Users/tester/D*' src",
+    "ugrep --query '/Users/tester/D*' src",
+    "ugrep --pager=less '/Users/tester/D*' src",
+    "ugrep -z '/Users/tester/D*' src",
+    "ugrep -rz '/Users/tester/D*' src",
+    "ugrep --decompress '/Users/tester/D*' src",
+    "grep --filter='*:cat %' '/Users/tester/D*' f.txt",
+    "grep -Q '/Users/tester/D*' f.txt",
 ]
 
 # A quoted pattern stays text only on a line that is one simple command or one pipeline of
@@ -712,11 +838,20 @@ def main() -> int:
                             ("sudo", DENIED_SUDO), ("heredoc", DENIED_HEREDOC),
                             ("loop", DENIED_LOOPS), ("pattern", DENIED_PATTERN_TEXT),
                             ("shape", DENIED_EXEMPTION_SHAPE), ("ruled", DENIED_RULED_SHAPE),
-                            ("bracket", DENIED_BRACKET)):
+                            ("bracket", BRACKET_NOT_TEST), ("runs", DENIED_RUNS_PROGRAM)):
         for command in commands:
             got = decide(command)
             if got != "deny":
                 failures.append(f"should DENY ({group}): {command!r} -> {got}")
+    # The bracket rule itself, so a deny for another reason cannot stand in for it.
+    sys.path.insert(0, str(HERE))
+    import tcc_guard
+    for command in BRACKET_NOT_TEST:
+        if tcc_guard._bracket_is_test(command):
+            failures.append(f"`[` should NOT be the test builtin: {command!r}")
+    for command in ALLOWED + ALLOWED_PATTERN_TEXT:
+        if re.search(r"(?:^|[;&|\s])\[\s", command) and not tcc_guard._bracket_is_test(command):
+            failures.append(f"`[` should be the test builtin: {command!r}")
     for command in ALLOWED + ALLOWED_PATTERN_TEXT:
         got = decide(command)
         if got != "allow":
@@ -760,7 +895,7 @@ def main() -> int:
     total = (len(DENIED_WALKS) + len(DENIED_PRIVACY) + len(DENIED_SUDO) + len(DENIED_HEREDOC)
              + len(DENIED_LOOPS) + len(ALLOWED) + len(ALLOWED_PATTERN_TEXT)
              + len(DENIED_PATTERN_TEXT) + len(DENIED_EXEMPTION_SHAPE) + len(DENIED_RULED_SHAPE)
-             + len(DENIED_BRACKET))
+             + len(BRACKET_NOT_TEST) * 2 + len(DENIED_RUNS_PROGRAM))
     print(f"tcc_guard: {total} cases, {len(failures)} failure(s)")
     return 1 if failures else 0
 
