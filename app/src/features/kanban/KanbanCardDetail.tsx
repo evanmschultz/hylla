@@ -170,6 +170,7 @@ import {
   type Aliases,
   currentName,
   defaultRecipients,
+  nextAfterSend,
   recipientChoices,
   replyRecipients,
   respondAllDiffers,
@@ -1405,8 +1406,8 @@ function CommentForm({
 }: {
   cardId: string;
   client: HyllaClient;
-  /** The comment landed, as this node, so the board is stale. */
-  onSaved: (nodeId: string) => void;
+  /** The comment landed, as this node, to `sentTo`, so the board is stale. */
+  onSaved: (nodeId: string, sentTo: readonly string[]) => void;
   /**
    * A send started: what was said about the last one no longer holds, and
    * "Comment saved." above a refusal would say the opposite of what happened.
@@ -1438,19 +1439,20 @@ function CommentForm({
     setSending(true);
     setFailure(null);
     onSending();
+    const sentTo = [...to];
     try {
       const made = await client.kanbanCardComment(
         cardId,
         key,
         text,
-        [...to],
+        sentTo,
         files.map((f) => f.path),
       );
       draftSent();
       setText("");
       setFiles([]);
       setKey(newKey());
-      onSaved(made.node_id);
+      onSaved(made.node_id, sentTo);
     } catch (err) {
       setFailure(sendFailure(err));
     } finally {
@@ -3382,9 +3384,13 @@ export function KanbanCardDetail({
                   setTo={(names) => setCommentTo(card.id, names)}
                   choices={choices}
                   onSending={() => setSaved(null)}
-                  onSaved={(nodeId) => {
-                    // The next comment starts from the default again.
-                    setCommentTo(card.id, null);
+                  onSaved={(nodeId, sentTo) => {
+                    // The next comment starts from the defaults again, in
+                    // the order the person put them in.
+                    setCommentTo(
+                      card.id,
+                      nextAfterSend(defaultRecipients(names, person), sentTo),
+                    );
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.

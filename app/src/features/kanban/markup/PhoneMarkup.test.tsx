@@ -181,7 +181,7 @@ describe("marking up a file from a card on the phone", () => {
     });
 
     const send = within(sheet).getByRole("button", { name: "Send" });
-    expect(send.hasAttribute("disabled")).toBe(true);
+    expect(send.hasAttribute("aria-disabled")).toBe(true);
     fireEvent.change(within(sheet).getByRole("textbox"), {
       target: { value: "The title is cut off here" },
     });

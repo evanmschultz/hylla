@@ -362,9 +362,9 @@ describe("on the desktop, a Rendered / Raw switch on the comment box", () => {
     fireEvent.change(box, {
       target: { value: "Mail evan@example.com about `@Override`." },
     });
-    expect(sendButton(form).disabled).toBe(true);
+    expect(sendButton(form).getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(choice(form, "Rendered"));
-    expect(sendButton(form).disabled).toBe(true);
+    expect(sendButton(form).getAttribute("aria-disabled")).toBe("true");
     expect(chips(form)).toEqual([]);
   });
 });
@@ -430,7 +430,10 @@ describe("on the phone", () => {
     }
   });
 
-  it("a send from the preview that lands brings Write back, focus in the box", async () => {
+  // iOS raises no keyboard for focus given once a send lands, outside any
+  // press: a box focused then drew its ring with no keyboard, took no
+  // typing, and held the bar in the tab bar's place.
+  it("a send from the preview that lands brings Write back with nothing claiming focus, and the bar gives way", async () => {
     const { form, box, desk } = open(commentDesk({ hold: true }), true);
     act(() => box.focus());
     fireEvent.change(box, { target: { value: "From the preview." } });
@@ -442,8 +445,52 @@ describe("on the phone", () => {
     await act(async () => desk.land());
     expect(previewOf()).toBeNull();
     expect(box.hidden).toBe(false);
-    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("");
+    // Nothing in the form claims focus: no ring on the box, and the form is
+    // not written in.
+    expect(form.contains(document.activeElement)).toBe(false);
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(form.hasAttribute("data-composer-writing")).toBe(false);
+    expect(bar()).toBeNull();
+    // A tap on the box writes the next one, Write on.
+    act(() => box.focus());
     expect(bar()).not.toBeNull();
     expect(key("Write").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  // A quick double tap: the first sends, the send lands before the second,
+  // and the second found Send `disabled`, so the press went through to the
+  // page under it, which took focus, and the keyboard, from the box.
+  it("a second tap on Send once the send has landed keeps focus in the box and sends nothing", async () => {
+    const { form, box, desk } = open(commentDesk(), true);
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: "Once." } });
+    await act(async () => {
+      tapNoClick(sendButton(form));
+    });
+    expect(desk.sent).toEqual([{ text: "Once.", to: DEFAULT_TO }]);
+    expect(box.value).toBe("");
+    const send = sendButton(form);
+    // Says it cannot send, and still takes the press.
+    expect(send.disabled).toBe(false);
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    // The press moves no focus: neither its pointer's press nor its lift.
+    expect(fireEvent.mouseDown(send)).toBe(false);
+    const touch = { pointerType: "touch", isPrimary: true, pointerId: 9 };
+    const at = { clientX: 30, clientY: 30 };
+    await act(async () => {
+      fireEvent.pointerDown(send, { ...touch, ...at });
+      fireEvent.pointerUp(send, { ...touch, ...at });
+      expect(
+        fireEvent.touchEnd(send, { touches: [], changedTouches: [at] }),
+      ).toBe(false);
+      fireEvent.click(send);
+    });
+    expect(desk.sent).toHaveLength(1);
+    expect(document.activeElement).toBe(box);
+    expect(bar()).not.toBeNull();
   });
 });

@@ -8,6 +8,7 @@ import {
   defaultRecipients,
   deliveryGroups,
   deliveryOf,
+  nextAfterSend,
   receiptAt,
   recipientChoices,
   replyRecipients,
@@ -48,6 +49,32 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     ]);
     // A reply to the person's own question goes to the defaults alone.
     expect(replyRecipients(ME, only(["lead"]), ME)).toEqual(["lead"]);
+  });
+
+  it("once a comment is sent, the next goes to the defaults again, in the order the person put them", () => {
+    const defaults = ["orch", "reviewer", "planner"];
+    // Reordered by the person: kept so.
+    expect(nextAfterSend(defaults, ["reviewer", "planner", "orch"])).toEqual([
+      "reviewer",
+      "planner",
+      "orch",
+    ]);
+    // One left off comes back, after those they ordered.
+    expect(nextAfterSend(defaults, ["planner", "orch"])).toEqual([
+      "planner",
+      "orch",
+      "reviewer",
+    ]);
+    // Someone picked beyond the defaults is not carried on.
+    expect(nextAfterSend(defaults, ["builder", "reviewer"])).toEqual([
+      "reviewer",
+      "orch",
+      "planner",
+    ]);
+    // The defaults' own order, or none of them: start from the defaults.
+    expect(nextAfterSend(defaults, defaults)).toBeNull();
+    expect(nextAfterSend(defaults, ["builder"])).toBeNull();
+    expect(nextAfterSend([], ["builder"])).toBeNull();
   });
 
   it("Respond is the entry's author and nobody else", () => {

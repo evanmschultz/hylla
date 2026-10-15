@@ -119,6 +119,23 @@ export function defaultRecipients(
 }
 
 /**
+ * Who the next comment goes to once one is sent to `sent`: the defaults
+ * again, in the order the person put them in, so a send never shuffles the
+ * names under them. Defaults they had left off follow, in their own order.
+ * `null` where that is the defaults' own order, so the next starts from them.
+ */
+export function nextAfterSend(
+  defaults: readonly string[],
+  sent: readonly string[],
+): string[] | null {
+  const next = [
+    ...sent.filter((n) => defaults.includes(n)),
+    ...defaults.filter((n) => !sent.includes(n)),
+  ];
+  return next.every((n, i) => n === defaults[i]) ? null : next;
+}
+
+/**
  * Who a reply goes to when the person picks no one else: whoever asked, then
  * the declared default recipients, who receive everything (DL-554 item 1).
  */

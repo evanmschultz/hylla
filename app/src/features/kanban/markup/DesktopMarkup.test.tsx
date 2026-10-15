@@ -134,13 +134,13 @@ describe("marking up a file on the desktop", () => {
       target: { value: "Cut off here" },
     });
     const send = within(sheet).getByRole("button", { name: "Send" });
-    expect(send.hasAttribute("disabled")).toBe(true);
+    expect(send.hasAttribute("aria-disabled")).toBe(true);
 
     d.markup.saveInPreview(COPY, INKED);
     await within(sheet).findByText("Saved. Ready to send.", undefined, {
       timeout: 4000,
     });
-    expect(send.hasAttribute("disabled")).toBe(false);
+    expect(send.hasAttribute("aria-disabled")).toBe(false);
     fireEvent.click(send);
     await waitFor(() =>
       expect(d.calls("hylla_card_comment")).toEqual([

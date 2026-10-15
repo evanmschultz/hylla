@@ -122,13 +122,14 @@ function panel(
   known: {
     participants?: readonly string[];
     aliases?: Record<string, string>;
+    defaults?: readonly string[];
   } = {},
 ) {
   render(
     <KanbanCardDetail
       card={card}
       person={ME}
-      recipientsDefault={DEFAULT_TO}
+      recipientsDefault={known.defaults ?? DEFAULT_TO}
       participants={known.participants}
       aliases={known.aliases}
       client={c.client}
@@ -334,6 +335,137 @@ describe("the comment box's recipients", () => {
       }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Respond all/ })).toBeNull();
+  });
+
+  it("keep the order the person put them in once a comment is sent", async () => {
+    const c = panel(boardCard(), client(), {
+      defaults: ["lead", "builder", "planner"],
+    });
+    expect(chips()).toEqual(["lead", "builder", "planner"]);
+    // Taken off and put back: last now.
+    fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
+      key: "Enter",
+    });
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(
+      within(menu).getByRole("menuitemcheckbox", { name: "lead" }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(chips()).toEqual(["builder", "planner", "lead"]);
+    await sendComment("In my order.");
+    expect(c.comment).toHaveBeenCalledWith(
+      CARD,
+      expect.any(String),
+      "In my order.",
+      ["builder", "planner", "lead"],
+      [],
+    );
+    expect(chips()).toEqual(["builder", "planner", "lead"]);
+  });
+});
+
+describe("the list of who gets it, opened while writing (card aeab5a86)", () => {
+  /** The box, focused and written in, and its list opened without moving focus, as a press does. */
+  async function openFromBox() {
+    const form = screen.getByTestId("kanban-comment-form");
+    const box = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: "Half written" } });
+    // A press opens the list before focus could leave the box; a key on the
+    // button, sent without moving focus, opens it the same way here.
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    const menu = await screen.findByRole("menu");
+    await waitFor(() =>
+      expect(menu.contains(document.activeElement)).toBe(true),
+    );
+    // Radix listens for a press outside from the next tick on.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    return { form, box, menu };
+  }
+
+  it("Escape shuts it and gives focus back to the box at once, in the key's own handling", async () => {
+    panel(boardCard());
+    const { box } = await openFromBox();
+    act(() => {
+      fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    });
+    // At once: iOS raises the keyboard only for focus given in the key's
+    // own handling.
+    expect(document.activeElement).toBe(box);
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    // And Radix, shutting it, takes it nowhere else afterwards.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(document.activeElement).toBe(box);
+    expect(box.selectionStart).toBe(box.value.length);
+  });
+
+  it("a finger's tap outside shuts it, and focus goes back to the box as the finger lifts", async () => {
+    panel(boardCard());
+    const { box } = await openFromBox();
+    const at = { clientX: 5, clientY: 5 };
+    fireEvent.pointerDown(document.body, {
+      pointerType: "touch",
+      pointerId: 3,
+      button: 0,
+      ...at,
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    // Not before the lift: given then, iOS draws the box focused with no
+    // keyboard.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(document.activeElement).not.toBe(box);
+    fireEvent.touchEnd(document.body, { changedTouches: [at] });
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("a tap outside on another field leaves focus in that field", async () => {
+    panel(boardCard());
+    const other = document.createElement("input");
+    document.body.append(other);
+    try {
+      await openFromBox();
+      fireEvent.pointerDown(other, { pointerType: "touch", button: 0 });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      // The tap puts focus in the field before it lifts.
+      act(() => other.focus());
+      fireEvent.touchEnd(other);
+      expect(document.activeElement).toBe(other);
+    } finally {
+      other.remove();
+    }
+  });
+
+  it("a mouse's press outside shuts it, and focus goes back to the box", async () => {
+    panel(boardCard());
+    const { box } = await openFromBox();
+    fireEvent.pointerDown(document.body, { pointerType: "mouse", button: 0 });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(box));
+  });
+
+  it("opened from its button by a key, Escape gives focus back to the button", async () => {
+    panel(boardCard());
+    const add = screen.getByRole("button", { name: "Add recipient" });
+    act(() => add.focus());
+    fireEvent.keyDown(add, { key: "Enter" });
+    const menu = await screen.findByRole("menu");
+    await waitFor(() =>
+      expect(menu.contains(document.activeElement)).toBe(true),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(add));
   });
 });
 
@@ -919,13 +1051,16 @@ describe("the pinned box's To row on a narrow screen", () => {
       panel(boardCard());
       opened();
       const form = screen.getByTestId("kanban-comment-form");
-      // Typed in first, then the list opened from the line: focus goes into
-      // the list, drawn outside the form, so the form is no longer written
-      // in, and the list's own shutting is all that changes after.
+      // Typed in first, then the list opened from the line by its key: focus
+      // goes into the list, drawn outside the form, so the form is no longer
+      // written in, and the list's own shutting is all that changes after.
+      // Opened from the line, not from writing, so a press outside gives
+      // focus to nothing in the box.
       const box = within(form).getByRole("textbox", { name: "Comment" });
       act(() => box.focus());
       expect(form.hasAttribute("data-composer-writing")).toBe(true);
       const line = within(form).getByTestId("composer-to-line");
+      act(() => line.focus());
       fireEvent.keyDown(line, { key: "Enter" });
       const menu = await screen.findByRole("menu");
       await waitFor(() =>

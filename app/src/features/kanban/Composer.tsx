@@ -67,6 +67,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -615,8 +616,20 @@ interface ToPicker {
   open: boolean;
 }
 
-function useToPicker(recipients: ComposerRecipients): ToPicker {
+function useToPicker(
+  recipients: ComposerRecipients,
+  box: RefObject<HTMLTextAreaElement | null>,
+): ToPicker {
   const { picked, choices, onChange } = recipients;
+  // The list was opened from writing in the box: shut, by Escape or a press
+  // outside it, focus goes back there, and the text goes on from where it
+  // stopped. Opened from its button by a key, it goes back to the button.
+  const fromBox = useRef(false);
+  // What outside the list shut it: a finger's tap, any other press or focus
+  // moving out, or nothing, as Escape. After either press Radix gives its
+  // button no focus: focus is where the press put it, or the box's.
+  const outside = useRef<"none" | "press" | "touch">("none");
+  const content = useRef<HTMLDivElement | null>(null);
   // Who was picked as the list opened.
   const [pickedAtOpen, setPickedAtOpen] = useState<readonly string[]>([]);
   // A name picked by a button stays offered, so it can be taken off here too,
@@ -676,17 +689,81 @@ function useToPicker(recipients: ComposerRecipients): ToPicker {
     setRemoving(to);
     setTurned((n) => n + 1);
   };
+  const onOpenChange = (next: boolean): void => {
+    // A press opens the list before it could move focus: the box still has
+    // it here when the list is opened from writing.
+    if (next) {
+      fromBox.current =
+        box.current !== null && document.activeElement === box.current;
+      outside.current = "none";
+    }
+    setOpen(next);
+    setPickedAtOpen(next ? picked : []);
+    if (!next) setRemoving(false);
+  };
+  // Focus is in no place of its own: on the page, or in the list going away.
+  const nowhere = (): boolean => {
+    const at = document.activeElement;
+    return (
+      at === null ||
+      at === document.body ||
+      !at.isConnected ||
+      content.current?.contains(at) === true
+    );
+  };
+  // Given back while the key or the finger that shut the list is still being
+  // handled where it can be: iOS raises the keyboard only for focus given
+  // then, and a box given focus later drew its ring with no keyboard and
+  // took no typing.
+  const giveBack = (): void => {
+    const b = box.current;
+    if (b?.isConnected && !b.hidden && nowhere()) focusComposerBox(b);
+  };
+  const backToBox = (): void => {
+    if (fromBox.current) giveBack();
+  };
   const menu = (trigger: ReactElement) => (
-    <DropdownMenu
-      modal={false}
-      onOpenChange={(next) => {
-        setOpen(next);
-        setPickedAtOpen(next ? picked : []);
-        if (!next) setRemoving(false);
-      }}
-    >
+    <DropdownMenu modal={false} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-auto">
+      <DropdownMenuContent
+        ref={content}
+        align="start"
+        className="w-auto"
+        onEscapeKeyDown={backToBox}
+        // Escape in a list opened from writing goes back to the box even
+        // where another layer opened after it is the one Radix gives Escape
+        // to: focus leaving the list shuts it.
+        onKeyDown={(e) => {
+          if (e.key === "Escape") backToBox();
+        }}
+        onPointerDownOutside={(e) => {
+          const type = e.detail.originalEvent.pointerType;
+          if (type !== "touch" && type !== "pen") return;
+          outside.current = "touch";
+          // The list shuts as the finger goes down, before the tap puts
+          // focus anywhere: where it put focus is known as it lifts.
+          if (fromBox.current)
+            document.addEventListener("touchend", giveBack, {
+              capture: true,
+              once: true,
+            });
+        }}
+        onInteractOutside={() => {
+          if (outside.current === "none") outside.current = "press";
+        }}
+        onCloseAutoFocus={(e) => {
+          if (!fromBox.current) return;
+          const how = outside.current;
+          fromBox.current = false;
+          outside.current = "none";
+          // Shut from inside, as by Escape: never to the list's button.
+          // After a press outside, Radix already leaves its button be.
+          if (how === "none") e.preventDefault();
+          // A finger's tap gives it back as it lifts, not now: iOS would
+          // draw the box focused with no keyboard.
+          if (how !== "touch") giveBack();
+        }}
+      >
         {removing ? (
           <>
             <DropdownMenuLabel>Take off the list</DropdownMenuLabel>
@@ -1294,18 +1371,25 @@ export function Composer({
     setPreviewing(next === "preview");
   };
   // A send that landed empties the box: what comes next is written, not
-  // previewed, and focus the preview held goes to the box, or it would go to
-  // the page with the preview, and the phone's bar with it. One that did not
-  // land keeps the text, and the preview with it.
+  // previewed. On the desktop focus the preview held goes to the box. On the
+  // phone it goes nowhere: iOS raises no keyboard for focus given outside a
+  // press, so a box focused here drew its ring with no keyboard, took no
+  // typing, and held the bar over the keyboard in the tab bar's place. The
+  // preview is blurred before it goes, so the bar hears focus leave: an
+  // element taken off the page lets its focus go with no event. One that did
+  // not land keeps the text, and the preview with it.
   const wasSending = useRef(sending);
   useEffect(() => {
     if (wasSending.current && !sending && text === "") {
-      if (preview.current?.contains(document.activeElement))
-        focusNext.current = "box";
+      const held = document.activeElement;
+      if (held instanceof HTMLElement && preview.current?.contains(held)) {
+        if (phone) held.blur();
+        else focusNext.current = "box";
+      }
       setPreviewing(false);
     }
     wasSending.current = sending;
-  }, [sending, text]);
+  }, [sending, text, phone]);
   const mark = (m: MarkdownMark) => (): void => {
     if (box.current !== null) setText(applyMark(box.current, m));
   };
@@ -1369,7 +1453,7 @@ export function Composer({
   );
 
   const pinned = fold !== undefined;
-  const picker = useToPicker(recipients ?? NO_RECIPIENTS);
+  const picker = useToPicker(recipients ?? NO_RECIPIENTS, box);
   const toRow = recipients !== undefined && !closed && (
     <ToRow
       recipients={recipients}
@@ -2064,13 +2148,13 @@ export function Composer({
               <Button
                 ref={setSendButton}
                 type="submit"
-                // While its text is sent it only says so, never disabled: a
-                // disabled button lets a press through to what is under it,
-                // and a second tap there took focus out of the box, and the
-                // phone's keyboard with it. The press acts on nothing then
-                // (`onSend` waits on `sendable`).
-                disabled={!sendable && !sending}
-                aria-disabled={sending || undefined}
+                // Whenever it cannot send, as while its text is sent or once
+                // it has landed and the box is empty, it only says so, never
+                // disabled: a disabled button lets a press through to what is
+                // under it, and a second tap of a quick double tap there took
+                // focus out of the box, and the phone's keyboard with it. The
+                // press acts on nothing then (`onSend` waits on `sendable`).
+                aria-disabled={!sendable || undefined}
                 // A press keeps focus where it is, in the box being written
                 // in: taken, the bar over the keyboard went from under the
                 // pointer, the page moved, and the release missed Send.
