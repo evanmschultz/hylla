@@ -7,6 +7,7 @@ pub mod declaration;
 pub mod link_commands;
 pub mod link_identity;
 pub mod link_retry;
+pub mod link_route;
 pub mod markup;
 #[cfg(test)]
 mod markup_contract;
@@ -31,6 +32,7 @@ fn boot<R: tauri::Runtime>(
     let mut writes = phone_lock::seed(|key| store.get(key))?;
     writes.extend(link_retry::seed(|key| store.get(key))?);
     writes.extend(link_retry::lift(|key| store.get(key))?);
+    writes.extend(link_route::seed(|key| store.get(key))?);
     writes.extend(offline::seed(|key| store.get(key))?);
     for (key, value) in &writes {
         store.set(*key, value.clone());
@@ -76,6 +78,8 @@ fn shipped<R: tauri::Runtime>(
             link_commands::link_pair,
             link_commands::link_pair_cancel,
             link_commands::link_open,
+            link_commands::link_path,
+            link_commands::link_repin,
             link_commands::link_send,
             link_commands::link_close,
             link_commands::link_forget,
@@ -230,6 +234,7 @@ mod tests {
         for (keys, default) in [
             (phone_lock::KEYS.as_slice(), phone_lock::SHIPPED_DEFAULT),
             (link_retry::KEYS.as_slice(), link_retry::SHIPPED_DEFAULT),
+            (link_route::KEYS.as_slice(), link_route::SHIPPED_DEFAULT),
             (offline::KEYS.as_slice(), offline::SHIPPED_DEFAULT),
         ] {
             let want = defaults(default);
@@ -267,6 +272,29 @@ mod tests {
             "the user's own lock declaration was overwritten"
         );
         assert!(!saved.contains_key(phone_lock::KEY_KEYCHAIN_POLICY));
+    }
+
+    /// A phone that already holds its redial bounds still gets the route look, which a later
+    /// build added: seeded with them, it would never reach a phone set up before it.
+    #[test]
+    fn a_store_holding_the_redial_bounds_still_gets_the_route_look() {
+        let scratch = Scratch::new("boot-route");
+        let held = defaults(link_retry::SHIPPED_DEFAULT);
+        std::fs::write(
+            &scratch.0,
+            serde_json::to_string(&held).expect("the held store"),
+        )
+        .expect("seed the held store");
+
+        let app = app();
+        boot(app.handle(), scratch.file()).expect("boot");
+
+        let saved = scratch.saved();
+        let want = defaults(link_route::SHIPPED_DEFAULT);
+        assert_eq!(
+            saved.get(link_route::KEY_PATH_CHECK_MS),
+            want.get(link_route::KEY_PATH_CHECK_MS)
+        );
     }
 
     /// A phone paired under a retired retry count still holds it, and gives up before a
@@ -388,6 +416,7 @@ mod tests {
         for (keys, default) in [
             (phone_lock::KEYS.as_slice(), phone_lock::SHIPPED_DEFAULT),
             (link_retry::KEYS.as_slice(), link_retry::SHIPPED_DEFAULT),
+            (link_route::KEYS.as_slice(), link_route::SHIPPED_DEFAULT),
             (offline::KEYS.as_slice(), offline::SHIPPED_DEFAULT),
         ] {
             let want = defaults(default);
@@ -483,7 +512,7 @@ mod tests {
     /// handler list is a macro, so a name can only be checked against a second
     /// copy — which at least makes dropping one a two-site edit rather than the
     /// silent deletion of a screen's only route to the phone.
-    const COMMANDS: [&str; 17] = [
+    const COMMANDS: [&str; 19] = [
         "markup_stage",
         "markup_open",
         "markup_pending",
@@ -493,6 +522,8 @@ mod tests {
         "link_pair",
         "link_pair_cancel",
         "link_open",
+        "link_path",
+        "link_repin",
         "link_send",
         "link_close",
         "link_forget",

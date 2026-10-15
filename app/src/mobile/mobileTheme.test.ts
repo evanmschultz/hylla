@@ -4,8 +4,14 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGACY_LOCAL_KEYS, LOCAL_KEYS } from "@/lib/storageNames";
 import { FIRST_RUN_MODE } from "@/modules/theme/fastPath";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { applyMobileTheme, resolveMobileMode } from "./mobileTheme";
+import { THEME_SWAP_ATTR } from "@/modules/theme/withoutTransitions";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  applyMobileTheme,
+  resolveMobileMode,
+  useFollowSystemTheme,
+} from "./mobileTheme";
 
 const MODE_KEY = LOCAL_KEYS.themeMode;
 const THEME_ID_KEY = LOCAL_KEYS.themeId;
@@ -135,6 +141,115 @@ describe("applyMobileTheme", () => {
     expect(
       document.documentElement.style.getPropertyValue("--background"),
     ).not.toBe(adopted);
+  });
+});
+
+/**
+ * The device's own switch, as the webview reports it: `matches` reads the
+ * mode now, and `flip` is the device switching, heard by every listener.
+ */
+function switchableSystem(dark: boolean) {
+  const state = { dark };
+  // Handed the event the webview sends, as a listener reads it.
+  type Heard = (e: { matches: boolean }) => void;
+  const heard = new Set<Heard>();
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => ({
+      get matches() {
+        return state.dark;
+      },
+      addEventListener: (_: string, fn: Heard) => heard.add(fn),
+      removeEventListener: (_: string, fn: Heard) => heard.delete(fn),
+    })),
+  );
+  return {
+    flip(next: boolean) {
+      state.dark = next;
+      for (const fn of [...heard]) fn({ matches: next });
+    },
+    listening: () => heard.size,
+  };
+}
+
+describe("useFollowSystemTheme", () => {
+  beforeEach(() => {
+    fakeStorage();
+    document.documentElement.className = "";
+    document.documentElement.removeAttribute("style");
+  });
+  afterEach(async () => {
+    cleanup();
+    // The swap's sheet comes out on the next turn; none outlives a case.
+    await new Promise((r) => setTimeout(r, 0));
+    vi.unstubAllGlobals();
+  });
+
+  // A device switch that lets buttons fade shows, part-way, every control
+  // half in the old mode. Each change to the mode class or the painted
+  // palette must land while the swap's no-transition sheet is in.
+  it("repaints a device switch with every transition off, then turns them back on", async () => {
+    const system = switchableSystem(true);
+    renderHook(() => useFollowSystemTheme(true));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    // One observer sees the paint and the sheet, so its records come in the
+    // order they happened. Whether the sheet was in is replayed from them at
+    // each paint: read when the callback runs, a sheet added after the paint
+    // would already be there and pass.
+    const isSheet = (n: Node) =>
+      n instanceof Element && n.hasAttribute(THEME_SWAP_ATTR);
+    const records: MutationRecord[] = [];
+    const seen = new MutationObserver((delivered) => {
+      records.push(...delivered);
+    });
+    seen.observe(document.documentElement, {
+      attributeFilter: ["class", "style"],
+    });
+    seen.observe(document.head, { childList: true });
+    act(() => system.flip(false));
+    // Long enough for the sheet to come out, so its removal is replayed too.
+    await new Promise((r) => setTimeout(r, 5));
+    records.push(...seen.takeRecords());
+    seen.disconnect();
+
+    let sheets = 0;
+    const events: string[] = [];
+    for (const r of records) {
+      if (r.type === "childList") {
+        const added = [...r.addedNodes].filter(isSheet).length;
+        const removed = [...r.removedNodes].filter(isSheet).length;
+        if (added) events.push("sheet in");
+        if (removed) events.push("sheet out");
+        sheets += added - removed;
+      } else {
+        events.push(`${r.attributeName} ${sheets > 0 ? "covered" : "bare"}`);
+      }
+    }
+
+    expect(document.documentElement.classList.contains("light")).toBe(true);
+    expect(document.documentElement.style.colorScheme).toBe("light");
+    expect(events[0]).toBe("sheet in");
+    expect(events[events.length - 1]).toBe("sheet out");
+    expect(events).toContain("class covered");
+    expect(events).toContain("style covered");
+    expect(events.filter((e) => e.endsWith("bare"))).toEqual([]);
+    expect(document.head.querySelector(`[${THEME_SWAP_ATTR}]`)).toBeNull();
+  });
+
+  it("stops following once the app holds the theme", () => {
+    const system = switchableSystem(true);
+    const { rerender } = renderHook(({ on }) => useFollowSystemTheme(on), {
+      initialProps: { on: true },
+    });
+    expect(system.listening()).toBe(1);
+    rerender({ on: false });
+    expect(system.listening()).toBe(0);
+    system.flip(false);
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 });
 

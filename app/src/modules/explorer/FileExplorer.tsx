@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { nextBackOrder, pushBack } from "@/lib/back";
+import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { cn } from "@/lib/utils";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import type { GitStatusSnapshot } from "@/modules/ai/lib/native";
@@ -42,6 +43,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
 import { InlineInput } from "./InlineInput";
@@ -993,6 +995,24 @@ export const FileExplorer = memo(
         searchRef.current?.focus();
       },
     });
+
+    // The computer removed this phone: no listing reaches its files, so "no
+    // current directory", an error or an empty folder would give the wrong
+    // reason. The phone's band says why, once; this says only its effect.
+    const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
+    if (removed) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+          <p
+            role="status"
+            data-testid="explorer-off"
+            className="text-body text-muted-foreground"
+          >
+            Files are off.
+          </p>
+        </div>
+      );
+    }
 
     if (!rootPath) {
       return (

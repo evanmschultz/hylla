@@ -860,6 +860,33 @@ describe("TerminalKeyBar", { timeout: 60_000 }, () => {
     expect(screen.getByRole("toolbar", { name: "Terminal keys" })).toBeTruthy();
   });
 
+  // The ruling: a phone the computer removed shows no "+", Keys or Compose;
+  // Pair again, on the link's band, is the one way back. Paired again, the
+  // bar returns.
+  it("a removed phone hides +, Keys and Compose until it pairs again", async () => {
+    const leafId = await liveLeaf();
+    const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
+    const { setLinkRemoved } = await import("@/lib/remote/linkStatus");
+    const bar = () => screen.queryByRole("toolbar", { name: "Terminal keys" });
+    render(
+      <ActiveTerminalKeyBar tabs={tabsFor(leafId)} activeId={1} compact />,
+    );
+    const before = bar() !== null;
+    act(() => setLinkRemoved(true));
+    const removed = {
+      bar: bar(),
+      keys: screen.queryByRole("button", { name: "Keys" }),
+      compose: screen.queryByRole("button", { name: "Compose" }),
+      add: screen.queryByTestId("terminal-keys-strip"),
+    };
+    act(() => setLinkRemoved(false));
+    expect({ before, removed, after: bar() !== null }).toEqual({
+      before: true,
+      removed: { bar: null, keys: null, compose: null, add: null },
+      after: true,
+    });
+  });
+
   /**
    * A standing row of fourteen keys took two rows from every terminal, and a
    * full-screen program's prompt and status lines were what it pushed out.

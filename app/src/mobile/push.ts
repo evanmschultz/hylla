@@ -57,7 +57,7 @@ export async function registerPush(
     console.error("hylla: the desktop did not keep this device's token:", e);
     return {
       kind: "failed",
-      why: `the desktop did not keep it: ${reasonOf(e)}`,
+      why: `the computer did not keep it: ${reasonOf(e)}`,
     };
   }
 }

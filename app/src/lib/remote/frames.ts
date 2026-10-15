@@ -34,6 +34,11 @@ export const CLOSE = {
    * Enrolment stands, and the phone dials again by itself.
    */
   RESTARTING: 4010,
+  /**
+   * The desktop unpaired this phone, told only to a phone that proved its key.
+   * Redialling cannot change it: only pairing again does.
+   */
+  REMOVED: 4011,
   SESSION_ENDED: 1001,
   UNSUPPORTED: 1003,
 } as const;
@@ -71,6 +76,7 @@ export type CloseKind =
   | "unknown-session"
   | "desktop-paused"
   | "desktop-restarting"
+  | "device-removed"
   | "session-ended"
   | "unsupported"
   | "normal"
@@ -334,6 +340,8 @@ export function decodeClose(code: number, reason: string): CloseInfo {
         return "desktop-paused";
       case CLOSE.RESTARTING:
         return "desktop-restarting";
+      case CLOSE.REMOVED:
+        return "device-removed";
       case CLOSE.SESSION_ENDED:
         return "session-ended";
       case CLOSE.UNSUPPORTED:

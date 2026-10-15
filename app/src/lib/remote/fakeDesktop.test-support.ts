@@ -71,25 +71,31 @@ export class FakeDesktop {
   readonly linkCalls: PhoneFrame[] = [];
   /** The part size `rpc_split_accept` answers, as `phone_link.json` ships it. */
   partBytes = 262_144;
+  /** What `rpc_routes` lists for this phone; empty keeps its pin as it is. */
+  routes: string[] = [];
 
   constructor() {
     this.link.onSend = (frame) => {
       const call = decodePhoneFrame(frame, this.link.maxFrame);
-      const own = call.cmd === "rpc_split_accept";
+      const own = call.cmd === "rpc_split_accept" || call.cmd === "rpc_routes";
       (own ? this.linkCalls : this.calls).push(call);
       if (this.silent) return;
-      // `register_parts` in `src-tauri/src/modules/remote/rpc.rs`. This fake's
-      // answers are all small, so none is ever split.
-      const answer: DesktopFrame = own
-        ? {
-            kind: "OK_JSON",
-            id: call.id,
-            value: {
-              part_bytes: this.partBytes,
-              max_frame: this.link.maxFrame,
-            },
-          }
-        : this.answer(call);
+      // `register_parts` and `register_routes` in
+      // `src-tauri/src/modules/remote/rpc.rs`. This fake's answers are all
+      // small, so none is ever split.
+      const answer: DesktopFrame =
+        call.cmd === "rpc_split_accept"
+          ? {
+              kind: "OK_JSON",
+              id: call.id,
+              value: {
+                part_bytes: this.partBytes,
+                max_frame: this.link.maxFrame,
+              },
+            }
+          : call.cmd === "rpc_routes"
+            ? { kind: "OK_JSON", id: call.id, value: { addrs: this.routes } }
+            : this.answer(call);
       const reply = encodeDesktopFrame(answer, this.link.maxFrame);
       queueMicrotask(() => {
         if (this.link.live) this.link.deliver(reply);

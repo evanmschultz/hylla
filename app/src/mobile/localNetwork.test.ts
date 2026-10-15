@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
 import { deviceKind } from "@/lib/deviceKind";
+import { describe, expect, it } from "vitest";
 import { localNetworkFix } from "./localNetwork";
 
 describe("the Local Network fix", () => {

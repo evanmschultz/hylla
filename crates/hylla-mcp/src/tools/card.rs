@@ -481,7 +481,7 @@ pub(crate) enum CardToolError {
 /// write is an agent's, so none is written as theirs. A name holding any
 /// character outside [`hylla_work::AUTHOR_NAME_CHARS`] is refused too, so no
 /// look-alike or invisible character passes one writer off as another.
-fn writer(tool: &'static str, name: impl Into<String>) -> Result<Author, CardToolError> {
+pub(crate) fn writer(tool: &'static str, name: impl Into<String>) -> Result<Author, CardToolError> {
     let name = name.into();
     if name.trim().eq_ignore_ascii_case(hylla_work::DEVELOPER) {
         return Err(CardToolError::AsThePerson { tool, author: name });
@@ -701,7 +701,7 @@ impl CardToolError {
     }
 
     /// A board-control refusal or failure, as the card tools report one.
-    fn board(tool: &'static str, source: BoardControlError) -> Self {
+    pub(crate) fn board(tool: &'static str, source: BoardControlError) -> Self {
         match source {
             BoardControlError::Work(e) => Self::refused_or_work(tool, *e),
             BoardControlError::Settings(e) => Self::settings(tool, *e),
@@ -2941,7 +2941,7 @@ impl HyllaServer {
     }
 
     /// The board this serve controls: its work graph and its declarations.
-    fn board_for(&self, tool: &'static str) -> Result<Board<'_>, CardToolError> {
+    pub(crate) fn board_for(&self, tool: &'static str) -> Result<Board<'_>, CardToolError> {
         let work = self.work_for(tool)?;
         let db = self
             .settings_db()
@@ -8722,6 +8722,359 @@ mod tests {
         assert!(
             said.contains("escalation") && said.contains("Note"),
             "{said}"
+        );
+    }
+
+    /// The ruling (DL-631 item 2): the phone link's network check changes over
+    /// MCP only with the person's yes to that exact value. A question is no
+    /// yes; a no comes back with its reason; a yes to another value approves
+    /// nothing; 0 is refused without spending the yes; a yes is used once.
+    #[tokio::test]
+    async fn the_network_check_changes_over_mcp_only_with_the_persons_yes_to_that_value() {
+        use crate::tools::admin_phone_link::AdminPhoneLinkNetworkCheckSetParams as Set;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "net", "Phone link").await;
+        let work = orch.work_graph().expect("work");
+        let ask = |title: &'static str| async {
+            let asked = orch
+                .run_question_ask(QuestionAskParams {
+                    card_id: "net".into(),
+                    author: "orchestrator".into(),
+                    title: title.into(),
+                    body: "It decides how soon a new network is seen.".into(),
+                    refs: Vec::new(),
+                    work_refs: Vec::new(),
+                    attachments: Vec::new(),
+                    to: Vec::new(),
+                })
+                .await
+                .expect("ask");
+            let id = super::super::search::parse_node_id(asked.node_id.clone());
+            (asked.node_id, work.node(&id).await.expect("question"))
+        };
+        let answer = |question: hylla_work::WorkNode, said: &'static str| async move {
+            work.answer(
+                &question,
+                Author::new(hylla_work::DEVELOPER).expect("author"),
+                said,
+            )
+            .await
+            .expect("answer")
+            .id
+            .to_string()
+        };
+        let set = |every_ms: u64, approved_by: String| {
+            orch.run_admin_phone_link_network_check_set(Set {
+                every_ms,
+                approved_by,
+                author: "orchestrator".into(),
+            })
+        };
+        let code = |e: super::super::admin_phone_link::PhoneLinkToolError| {
+            let wire = rmcp::ErrorData::from(e);
+            (
+                wire.data
+                    .as_ref()
+                    .and_then(|d| d["hylla_error"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                wire.message.to_string(),
+            )
+        };
+        let stored = || async {
+            orch.run_admin_phone_link_network_check_get()
+                .await
+                .expect("get")
+                .every_ms
+        };
+
+        let (question_id, q1) = ask("May I set phone_link_network_check to 500?").await;
+        let unanswered = code(set(500, question_id).await.expect_err("no answer"));
+        let no = answer(q1, "no, keep it as it is").await;
+        let refused = code(set(500, no).await.expect_err("a no"));
+        let (_, q2) = ask("May I set phone_link_network_check to 250?").await;
+        let other = answer(q2, "yes").await;
+        let wrong_value = code(set(500, other).await.expect_err("another value"));
+        let before = stored().await;
+        let (_, q3) = ask("May I set phone_link_network_check to 500?").await;
+        let yes = answer(q3, "yes").await;
+        let zero = code(set(0, yes.clone()).await.expect_err("0"));
+        let landed = set(500, yes.clone()).await.expect("approved").every_ms;
+        let again = code(set(500, yes).await.expect_err("used once"));
+
+        assert_eq!(
+            (
+                unanswered.0,
+                (refused.0, refused.1.contains("no, keep it as it is")),
+                (wrong_value.0, wrong_value.1.contains("“500”")),
+                before,
+                zero.0,
+                landed,
+                stored().await,
+                again.0,
+            ),
+            (
+                "not-approved".to_owned(),
+                ("not-approved".to_owned(), true),
+                ("not-approved".to_owned(), true),
+                None,
+                "invalid-phone-link".to_owned(),
+                Some(500),
+                Some(500),
+                "approval-used".to_owned(),
+            )
+        );
+        assert!(
+            HyllaServer::combined_tool_router()
+                .list_all()
+                .iter()
+                .any(|t| t.name.as_ref() == "hylla_admin_phone_link_network_check_set"),
+            "the tool is served"
+        );
+    }
+
+    /// The ruling (DL-631 item 2): the phone link's row changes over MCP only
+    /// with the person's yes to exactly the fields it changes and their new
+    /// values. A question is no yes; a no comes back with its reason; a yes
+    /// naming another value approves nothing and writes nothing; an every-
+    /// network address is refused without spending the yes; a yes is used once.
+    #[tokio::test]
+    async fn the_phone_link_row_changes_over_mcp_only_with_the_persons_yes_to_its_changes() {
+        use crate::tools::admin_phone_link::{
+            AdminPhoneLinkSetParams as Set, PhoneLinkDto, PhoneLinkToolError,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "link", "Phone link").await;
+        let orch = &orch;
+        let work = &orch.work_graph().expect("work");
+        let ask = |key: &'static str, title: &'static str| async move {
+            let asked = orch
+                .run_question_ask(QuestionAskParams {
+                    card_id: "link".into(),
+                    author: "orchestrator".into(),
+                    title: title.into(),
+                    body: format!("Question {key}."),
+                    refs: Vec::new(),
+                    work_refs: Vec::new(),
+                    attachments: Vec::new(),
+                    to: Vec::new(),
+                })
+                .await
+                .expect("ask");
+            let id = super::super::search::parse_node_id(asked.node_id.clone());
+            (asked.node_id, work.node(&id).await.expect("question"))
+        };
+        let answer = |question: hylla_work::WorkNode, said: &'static str| async move {
+            work.answer(
+                &question,
+                Author::new(hylla_work::DEVELOPER).expect("author"),
+                said,
+            )
+            .await
+            .expect("answer")
+            .id
+            .to_string()
+        };
+        let on = |listen: &str| -> PhoneLinkDto {
+            let mut link: PhoneLinkDto = hylla_settings::shipped_phone_link().expect("seed").into();
+            link.enabled = true;
+            link.listen = Some(listen.to_owned());
+            link
+        };
+        let set = |phone_link: PhoneLinkDto, approved_by: String| {
+            orch.run_admin_phone_link_set(Set {
+                phone_link,
+                approved_by,
+                author: "orchestrator".into(),
+            })
+        };
+        let code = |e: PhoneLinkToolError| {
+            let wire = rmcp::ErrorData::from(e);
+            (
+                wire.data
+                    .as_ref()
+                    .and_then(|d| d["hylla_error"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                wire.message.to_string(),
+            )
+        };
+        let stored = || async {
+            orch.settings_db()
+                .expect("settings")
+                .phone_link()
+                .await
+                .expect("read")
+                .map(|l| PhoneLinkDto::from(l).listen)
+        };
+        let wanted = "May I set phone_link enabled true listen 127.0.0.1:4960?";
+
+        let (question_id, q1) = ask("q1", wanted).await;
+        let unanswered = code(
+            set(on("127.0.0.1:4960"), question_id)
+                .await
+                .expect_err("no answer"),
+        );
+        let no = answer(q1, "no, not on this machine").await;
+        let refused = code(set(on("127.0.0.1:4960"), no).await.expect_err("a no"));
+        let (_, q2) = ask(
+            "q2",
+            "May I set phone_link enabled true listen 127.0.0.1:5000?",
+        )
+        .await;
+        let other = answer(q2, "yes").await;
+        let wrong_value = code(
+            set(on("127.0.0.1:4960"), other)
+                .await
+                .expect_err("another value"),
+        );
+        let before = stored().await;
+        let (_, q3) = ask("q3", wanted).await;
+        let yes = answer(q3, "yes").await;
+        let every_network = code(
+            set(on("0.0.0.0:4960"), yes.clone())
+                .await
+                .expect_err("0.0.0.0"),
+        );
+        let landed = set(on("127.0.0.1:4960"), yes.clone())
+            .await
+            .expect("approved")
+            .phone_link
+            .listen;
+        let again = code(set(on("127.0.0.1:4960"), yes).await.expect_err("used once"));
+
+        assert_eq!(
+            (
+                unanswered.0,
+                (refused.0, refused.1.contains("no, not on this machine")),
+                (wrong_value.0, wrong_value.1.contains("“127.0.0.1:4960”")),
+                before,
+                every_network.0,
+                landed,
+                stored().await,
+                again.0,
+            ),
+            (
+                "not-approved".to_owned(),
+                ("not-approved".to_owned(), true),
+                ("not-approved".to_owned(), true),
+                None,
+                "invalid-phone-link".to_owned(),
+                Some("127.0.0.1:4960".to_owned()),
+                Some(Some("127.0.0.1:4960".to_owned())),
+                "approval-used".to_owned(),
+            )
+        );
+    }
+
+    /// The ruling: the MCP set changes only what the person approved. A
+    /// desktop save landing between the read and the write is never
+    /// overwritten: the write fails by type, nothing lands, and the yes it
+    /// spent is gone, so the same answer cannot be replayed onto the new row.
+    #[tokio::test]
+    async fn a_desktop_save_after_the_read_is_never_overwritten_by_the_approved_change() {
+        use crate::tools::admin_phone_link::{
+            AdminPhoneLinkSetParams as Set, PhoneLinkDto, PhoneLinkToolError,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "race", "Phone link").await;
+        let work = orch.work_graph().expect("work");
+        let db = orch.settings_db().expect("settings");
+        let on = |listen: &str| hylla_settings::PhoneLink {
+            enabled: true,
+            listen: Some(listen.to_owned()),
+            ..hylla_settings::shipped_phone_link().expect("seed")
+        };
+        db.phone_link_set(&on("127.0.0.1:4960"))
+            .await
+            .expect("the desktop's first save");
+
+        let asked = orch
+            .run_question_ask(QuestionAskParams {
+                card_id: "race".into(),
+                author: "orchestrator".into(),
+                title: "May I set phone_link commands zsh?".into(),
+                body: "So the phone can start a shell.".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                attachments: Vec::new(),
+                to: Vec::new(),
+            })
+            .await
+            .expect("ask");
+        let question = work
+            .node(&super::super::search::parse_node_id(asked.node_id))
+            .await
+            .expect("question");
+        let yes = work
+            .answer(
+                &question,
+                Author::new(hylla_work::DEVELOPER).expect("author"),
+                "yes",
+            )
+            .await
+            .expect("answer")
+            .id
+            .to_string();
+        let mut wanted: PhoneLinkDto = on("127.0.0.1:4960").into();
+        wanted.commands = vec!["zsh".to_owned()];
+        let set = |approved_by: String| Set {
+            phone_link: wanted.clone(),
+            approved_by,
+            author: "orchestrator".into(),
+        };
+        let code = |e: PhoneLinkToolError| {
+            let wire = rmcp::ErrorData::from(e);
+            (
+                wire.data
+                    .as_ref()
+                    .and_then(|d| d["hylla_error"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                wire.message.to_string(),
+            )
+        };
+
+        let read = orch.phone_link_read_for_change().await.expect("read");
+        // The person saves on the desktop while the change is in flight.
+        db.phone_link_set(&on("127.0.0.1:5000"))
+            .await
+            .expect("the desktop's save");
+        let raced = code(
+            orch.phone_link_set_against(read, set(yes.clone()))
+                .await
+                .expect_err("the row moved"),
+        );
+        let after = db.phone_link().await.expect("read").expect("a row");
+        // Even with the row put back as it was read, the answer does not
+        // approve the change a second time: the failed write spent it.
+        db.phone_link_set(&on("127.0.0.1:4960"))
+            .await
+            .expect("the desktop puts it back");
+        let replayed = code(
+            orch.run_admin_phone_link_set(set(yes))
+                .await
+                .expect_err("the yes is spent"),
+        );
+
+        assert_eq!(
+            (
+                raced.0,
+                raced.1.contains("spent"),
+                after.listen.as_deref(),
+                after.commands.len(),
+                replayed.0,
+            ),
+            (
+                "phone-link-changed".to_owned(),
+                true,
+                Some("127.0.0.1:5000"),
+                0,
+                "approval-used".to_owned(),
+            )
         );
     }
 

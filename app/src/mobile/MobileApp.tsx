@@ -1,6 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { keepBoardCopiesIn } from "@/lib/boardReader";
+import { hasSavedBoard, keepBoardCopiesIn } from "@/lib/boardReader";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -12,9 +12,11 @@ import { forgetSavedBoard, phoneBoardCopyStore } from "./boardCache";
 import { RPC_PATH } from "./desktopLink";
 import { LockScreen, PrivacyCover } from "./LockScreen";
 import { localNetworkFix } from "./localNetwork";
+import { useFollowSystemTheme } from "./mobileTheme";
 import { PairScreen } from "./PairScreen";
 import { PhoneDesktop } from "./PhoneDesktop";
 import { phoneStore } from "./phoneStore";
+import { clearRemoved, removedBy } from "./removedMark";
 
 /**
  * The pinned desktop as the phone's native link reports it (`Paired` in
@@ -27,7 +29,7 @@ export type Paired = { host: string; fingerprint: string };
 const LEGACY_PAIRING_KEY = "pairing";
 
 export const V1_LINK_MESSAGE =
-  "This pairing link is from an older Hylla desktop. Update Hylla on the desktop, then copy the new pairing link.";
+  "This pairing link is from an older Hylla. Update Hylla on the computer, then copy the new pairing link.";
 
 /** Saved explicitly: autoSave is off, and a removed secret must not reappear on relaunch. */
 async function dropLegacyPairing(): Promise<void> {
@@ -70,10 +72,19 @@ async function linkStatus(): Promise<Paired | null> {
 
 type State =
   | { kind: "loading" }
-  | { kind: "unpaired"; error: string | null }
-  | { kind: "paired"; desktop: Paired }
+  /**
+   * `back`: the pairing this screen was opened from with Pair again. It is
+   * still pinned, and its saved board still kept, until a new pairing starts,
+   * so the screen offers the way back to it.
+   */
+  | { kind: "unpaired"; error: string | null; detail?: string; back?: Back }
+  /** `removed`: this computer told the phone it was removed, on an earlier launch. */
+  | { kind: "paired"; desktop: Paired; removed: boolean }
   /** `stuck`: the forget offered as the way out did not land either. */
   | { kind: "failed"; stuck: boolean };
+
+/** The pairing Pair again left in place, and whether a board of it is saved here. */
+type Back = { desktop: Paired; saved: boolean };
 
 /**
  * The stored pairing itself is what failed, so the fault text names internals
@@ -187,10 +198,14 @@ function gateOf(state: LockState): Gate {
  */
 function PairedPhone({
   desktop,
+  removed,
   onForget,
+  onPairAgain,
 }: {
   desktop: Paired;
+  removed: boolean;
   onForget: () => void;
+  onPairAgain: () => void;
 }): React.ReactElement {
   const [gate, setGate] = React.useState<Gate>({ kind: "checking" });
   const [covered, setCovered] = React.useState(
@@ -226,6 +241,8 @@ function PairedPhone({
   React.useEffect(() => {
     if (open) setShown(true);
   }, [open]);
+  // The lock screen draws before anything that follows the device's mode.
+  useFollowSystemTheme(!shown);
 
   async function unlock(): Promise<void> {
     setGate({ kind: "locked", error: null, busy: true });
@@ -248,7 +265,13 @@ function PairedPhone({
           inert={hideTerminal}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <PhoneDesktop desktop={desktop} onForget={onForget} locked={!open} />
+          <PhoneDesktop
+            desktop={desktop}
+            onForget={onForget}
+            onPairAgain={onPairAgain}
+            locked={!open}
+            removed={removed}
+          />
         </div>
       ) : null}
       {covered ? (
@@ -258,6 +281,7 @@ function PairedPhone({
           host={desktop.host}
           error={gate.error}
           busy={gate.busy}
+          removed={removed}
           onUnlock={() => void unlock()}
         />
       ) : gate.kind === "checking" ? (
@@ -297,9 +321,29 @@ function keepBoardOf(desktop: Paired | null): void {
   }
 }
 
+/**
+ * Forgets the pinned desktop and what this phone kept of it. Throws when the
+ * native forget fails, which leaves the pairing in place.
+ */
+async function dropPairing(desktop: Paired | null): Promise<void> {
+  await invoke("link_forget");
+  // After, never before: a forget that failed leaves the pairing, and the
+  // typing it lost is still the reader's to see.
+  endPairing();
+  // The saved board was that desktop's; it goes with the pairing.
+  keepBoardOf(null);
+  if (desktop !== null) {
+    await forgetSavedBoard(desktop).catch((e: unknown) => {
+      console.error("hylla: the saved board could not be deleted:", e);
+    });
+  }
+}
+
 export function MobileApp(): React.ReactElement {
   usePhoneZoom();
   const [state, setState] = React.useState<State>({ kind: "loading" });
+  // Pairing and its failures draw with no app behind them to follow the mode.
+  useFollowSystemTheme(state.kind !== "paired");
   /** What this phone shows while it waits; the computer lists it under the same code. */
   const [matchCode, setMatchCode] = React.useState<string | null>(null);
 
@@ -311,10 +355,13 @@ export function MobileApp(): React.ReactElement {
         // keeps of that desktop's board, so a saved one shows at once,
         // labelled as saved.
         keepBoardOf(desktop);
+        // Before the first paint of the paired screen, so a removed phone
+        // never shows "Connecting" on the way to saying so.
+        const removed = desktop ? await removedBy(desktop.fingerprint) : false;
         if (!live) return;
         setState(
           desktop
-            ? { kind: "paired", desktop }
+            ? { kind: "paired", desktop, removed }
             : { kind: "unpaired", error: null },
         );
       },
@@ -332,6 +379,46 @@ export function MobileApp(): React.ReactElement {
       setState({ kind: "unpaired", error: V1_LINK_MESSAGE });
       return;
     }
+    // Opened with Pair again, the old pairing is let go only now, as the new
+    // one starts: until then Back reached it, its board and all. First, so a
+    // drop that fails leaves that pairing still marked removed: unmarked, it
+    // would dial a computer that already said no, and say "Connecting".
+    const back = state.kind === "unpaired" ? state.back : undefined;
+    if (back !== undefined) {
+      try {
+        await dropPairing(back.desktop);
+      } catch (e) {
+        // The old pairing is still pinned and readable, so this is no damaged
+        // link: the pair screen stays, Back still reaches it, and a retry
+        // drops it again.
+        console.error("hylla: the old pairing could not be let go:", e);
+        setState({
+          kind: "unpaired",
+          error: "Couldn't let go of the old pairing. Try pairing again.",
+          detail: message(e),
+          back,
+        });
+        return;
+      }
+    }
+    // A removal an old pairing was told is not the next one's answer, even
+    // from the same computer. Cleared before pairing, never after: a mark
+    // that will not clear stops the pairing here, while nothing is paired,
+    // rather than calling a new pairing removed on the next launch. A mark
+    // left behind with nothing pinned is never read: a launch with no pinned
+    // computer dials nothing and shows only the pair screen.
+    try {
+      await clearRemoved();
+    } catch (e) {
+      console.error("hylla: an old removal could not be cleared:", e);
+      setState({
+        kind: "unpaired",
+        error: "Couldn't start pairing. Try again.",
+        detail: `This device could not clear that its last computer removed it. ${message(e)}`,
+      });
+      return;
+    }
+    if (back !== undefined) setState({ kind: "unpaired", error: null });
     const onCode = new Channel<string>();
     onCode.onmessage = setMatchCode;
     setMatchCode(null);
@@ -352,7 +439,7 @@ export function MobileApp(): React.ReactElement {
       // pairing, and would read as this one's.
       endPairing();
       keepBoardOf(desktop);
-      setState({ kind: "paired", desktop });
+      setState({ kind: "paired", desktop, removed: false });
     } catch (e) {
       setState({ kind: "unpaired", error: pairFailure(e, await appName()) });
     } finally {
@@ -368,21 +455,31 @@ export function MobileApp(): React.ReactElement {
 
   async function forget(): Promise<void> {
     try {
-      await invoke("link_forget");
-      // After, never before: a forget that failed leaves the pairing, and the
-      // typing it lost is still the reader's to see.
-      endPairing();
-      // The saved board was that desktop's; it goes with the pairing.
-      keepBoardOf(null);
-      if (state.kind === "paired") {
-        await forgetSavedBoard(state.desktop).catch((e: unknown) => {
-          console.error("hylla: the saved board could not be deleted:", e);
-        });
-      }
+      await dropPairing(state.kind === "paired" ? state.desktop : null);
       setState({ kind: "unpaired", error: null });
     } catch (e) {
       setState(failed(e, true));
     }
+  }
+
+  /**
+   * Pair again: the pair screen, with the way back to this pairing. Nothing
+   * is forgotten yet; that waits for a new pairing to start.
+   */
+  async function pairAgain(): Promise<void> {
+    if (state.kind !== "paired") return;
+    const desktop = state.desktop;
+    const saved = await hasSavedBoard().catch(() => false);
+    setState({ kind: "unpaired", error: null, back: { desktop, saved } });
+  }
+
+  async function goBack(back: Back): Promise<void> {
+    // Read again rather than carried: a removal said after this pairing's
+    // screen was mounted is in the mark, not in the state that opened it.
+    const removed = await removedBy(back.desktop.fingerprint).catch(
+      () => false,
+    );
+    setState({ kind: "paired", desktop: back.desktop, removed });
   }
 
   switch (state.kind) {
@@ -398,11 +495,29 @@ export function MobileApp(): React.ReactElement {
           onPair={pair}
           onCancel={cancelPair}
           error={state.error}
+          errorDetail={state.detail}
           matchCode={matchCode}
+          back={
+            state.back === undefined
+              ? undefined
+              : {
+                  label: state.back.saved ? "Back to saved board" : "Back",
+                  onBack: () => {
+                    if (state.back) void goBack(state.back);
+                  },
+                }
+          }
         />
       );
     case "paired":
-      return <PairedPhone desktop={state.desktop} onForget={forget} />;
+      return (
+        <PairedPhone
+          desktop={state.desktop}
+          removed={state.removed}
+          onForget={forget}
+          onPairAgain={() => void pairAgain()}
+        />
+      );
   }
 }
 
@@ -426,8 +541,8 @@ function UnreadablePairing({
       <Alert variant="destructive" data-tone="error">
         <AlertTitle>Hylla can't read this device's pairing</AlertTitle>
         <AlertDescription>
-          The saved link to your desktop is damaged. Forget it and pair again
-          from the desktop's pairing panel.
+          The saved link to your computer is damaged. Forget it and pair again
+          from the computer's pairing panel.
         </AlertDescription>
       </Alert>
       {stuck ? (

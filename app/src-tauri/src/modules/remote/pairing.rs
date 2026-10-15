@@ -33,6 +33,10 @@ pub enum PairingError {
     /// The link does not fit a QR code; the panel would otherwise show a link
     /// with no code beside it.
     Qr(QrError),
+    /// An address asked for that nothing here listens on.
+    NotServed(SocketAddr),
+    /// No network to offer at all.
+    NoAddress,
 }
 
 impl fmt::Display for PairingError {
@@ -46,6 +50,13 @@ impl fmt::Display for PairingError {
             ),
             Self::Fingerprint(e) => write!(f, "no key fingerprint to show: {e}"),
             Self::Qr(e) => write!(f, "no pairing QR code to show: {e}"),
+            Self::NotServed(addr) => write!(
+                f,
+                "Pairing would send your phone to {addr}, which this computer is not listening on."
+            ),
+            Self::NoAddress => f.write_str(
+                "None of the networks picked for pairing is on this computer now. Join Wi-Fi or start Tailscale.",
+            ),
         }
     }
 }
@@ -56,7 +67,11 @@ impl PairingError {
     pub fn is_state(&self) -> bool {
         match self {
             Self::Store(e) => e.is_state(),
-            Self::UnspecifiedHost(_) | Self::Link(_) | Self::Qr(_) => false,
+            Self::UnspecifiedHost(_)
+            | Self::Link(_)
+            | Self::Qr(_)
+            | Self::NotServed(_)
+            | Self::NoAddress => false,
             Self::Fingerprint(_) => true,
         }
     }
@@ -69,7 +84,7 @@ impl std::error::Error for PairingError {
             Self::Fingerprint(e) => Some(e),
             Self::Link(e) => Some(e),
             Self::Qr(e) => Some(e),
-            Self::UnspecifiedHost(_) => None,
+            Self::UnspecifiedHost(_) | Self::NotServed(_) | Self::NoAddress => None,
         }
     }
 }

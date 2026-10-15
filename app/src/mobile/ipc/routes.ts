@@ -11,7 +11,7 @@ export class RemoteNotConnected extends Error {
   readonly command: string;
 
   constructor(command: string) {
-    super(`not connected to the desktop: cannot run \`${command}\``);
+    super(`not connected to the computer: cannot run \`${command}\``);
     this.name = "RemoteNotConnected";
     this.command = command;
   }
@@ -35,6 +35,8 @@ const LOCAL_COMMANDS = new Set([
   "link_pair",
   "link_pair_cancel",
   "link_open",
+  "link_path",
+  "link_repin",
   "link_send",
   "link_close",
   "link_forget",
@@ -236,13 +238,13 @@ export class PhoneRefused extends Error {
 // The desktop page's own reload lifecycle: from the phone each would cut or end
 // the desktop's terminals.
 const NEVER_SENT = new Map([
-  ["pty_detach_all", "it cuts every desktop terminal off its window"],
-  ["pty_reap_unclaimed", "it closes desktop terminals"],
-  ["pty_reattach", "it takes a desktop terminal from its window"],
+  ["pty_detach_all", "it cuts every terminal on the computer off its window"],
+  ["pty_reap_unclaimed", "it closes terminals on the computer"],
+  ["pty_reattach", "it takes a terminal on the computer from its window"],
 ]);
 // Hylla's AI runs as harness agents; the API chat's keys and streams never cross the phone link.
 const NEVER_SENT_PREFIXES = [
-  ["secrets_", "provider keys never leave the desktop"],
+  ["secrets_", "provider keys never leave the computer"],
   ["ai_http_", "the API chat is not part of the mobile build"],
 ] as const;
 

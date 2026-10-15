@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { clearLinkNotices, linkNotices, sayLinkNotice } from "./linkStatus";
 
-const GONE = "Closed “desktop 1”: the desktop no longer has that terminal.";
+const GONE = "Closed “Terminal 1”: the computer no longer has that terminal.";
 
 afterEach(() => clearLinkNotices());
 
@@ -17,7 +17,7 @@ describe("link notices", () => {
 
   it("still shows different words from different sources", () => {
     const other =
-      "Closed “desktop 2”: the desktop no longer has that terminal.";
+      "Closed “Terminal 2”: the computer no longer has that terminal.";
     sayLinkNotice("gone:4", GONE);
     sayLinkNotice("gone:5", other);
     expect(linkNotices()).toEqual([GONE, other]);
