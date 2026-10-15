@@ -59,6 +59,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
+  type ComponentProps,
   type CSSProperties,
   type Dispatch,
   type FormEvent,
@@ -168,9 +169,14 @@ export function coveredFoot(area: HTMLElement): number {
  *
  * Decided by the stylesheet, so `markTightPanel` measures with the row in
  * place and the row comes back in the frame focus moves.
+ *
+ * Never on a phone, known by its tab bar: there the "To" row folds into the
+ * label line to leave Send its room (DL-641), and that fold is decided with
+ * Send's row drawn. Taken away from an empty box only, the row unfolded and
+ * the box looked one way empty and another written in.
  */
 const SEND_ROW_AWAY_AT_REST =
-  "[[data-card-tight]_[data-card-dock]:not(:focus-within):not(:has([aria-haspopup=menu][aria-expanded=true]))_[data-composer-empty]_&]:hidden";
+  "[html:not(:has([data-phone-tab-bar]))_[data-card-tight]_[data-card-dock]:not(:focus-within):not(:has([aria-haspopup=menu][aria-expanded=true]))_[data-composer-empty]_&]:hidden";
 
 /** The bar's Markdown keys over a composer, in the order they show. */
 const MARKDOWN_KEYS: readonly {
@@ -629,15 +635,139 @@ export function wrapsLines(items: readonly HTMLElement[]): boolean {
   return items.some((el) => el !== first && el.offsetTop >= firstBottom);
 }
 
+/** How long the rest of a press may still come: past WebKit's double-tap wait. */
+const PRESS_REST_MS = 1000;
+
+/** What ends a press's rest: the next press or key. */
+const ENDS = ["pointerdown", "keydown"] as const;
+
+/**
+ * Keeps the rest of a press already stopped as it went down, its lift and
+ * the click after, from everything on the page: the press shut a list, and
+ * what lies under it must not act. `onLift` runs as a finger lifts, where iOS
+ * still lets focus raise the keyboard. Ends at the click, at the next press
+ * or key, at a cancelled press, as a scroll is, or once no click can still
+ * come: a key's click, or a later press's, is never taken.
+ */
+function swallowPress(finger: boolean, onLift: () => void): void {
+  const stop = (e: Event): void => {
+    e.stopPropagation();
+    if (e.cancelable) e.preventDefault();
+  };
+  const lift = (e: Event): void => {
+    stop(e);
+    if (finger) onLift();
+  };
+  const click = (e: Event): void => {
+    stop(e);
+    end();
+  };
+  const kinds: [string, (e: Event) => void][] = [
+    ["pointerup", stop],
+    ["mousedown", stop],
+    ["mouseup", stop],
+    ["touchend", lift],
+    ["click", click],
+  ];
+  let next = 0;
+  const end = (): void => {
+    window.clearTimeout(timer);
+    window.clearTimeout(next);
+    for (const [kind, on] of kinds)
+      document.removeEventListener(kind, on, true);
+    for (const kind of ENDS) document.removeEventListener(kind, end, true);
+    document.removeEventListener("pointercancel", end, true);
+  };
+  for (const [kind, on] of kinds) document.addEventListener(kind, on, true);
+  // Added once this press is over, so only the next one ends it.
+  next = window.setTimeout(() => {
+    for (const kind of ENDS) document.addEventListener(kind, end, true);
+  }, 0);
+  document.addEventListener("pointercancel", end, true);
+  const timer = window.setTimeout(end, PRESS_REST_MS);
+}
+
+/**
+ * A menu a press outside only shuts: what is under the press never hears
+ * it, its lift or its click, so a tap meant to shut the list never acts on
+ * the page beneath, as it folded the card's thread on the phone. Heard
+ * before the page's own handlers, while the list is open. Each opens and
+ * shuts on its own, as a second one drawn hidden for a narrower layout must
+ * not open with it.
+ */
+function OutsideOnlyShuts({
+  trigger,
+  onOpenChange,
+  onPressOutside,
+  contentRef,
+  children,
+  ...content
+}: {
+  trigger: ReactElement;
+  onOpenChange: (open: boolean) => void;
+  /** A press outside shut it; `touch` where a finger or pen made it. */
+  onPressOutside: (touch: boolean) => void;
+  contentRef: RefObject<HTMLDivElement | null>;
+} & Omit<ComponentProps<typeof DropdownMenuContent>, "ref">): ReactElement {
+  const [open, setOpen] = useState(false);
+  const list = useRef<HTMLDivElement | null>(null);
+  const change = (next: boolean): void => {
+    setOpen(next);
+    onOpenChange(next);
+  };
+  const latest = useRef({ change, onPressOutside });
+  latest.current = { change, onPressOutside };
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent): void => {
+      const at = e.target;
+      const shown = list.current;
+      if (!(at instanceof Node) || shown === null || shown.contains(at)) return;
+      // Its own button opens and shuts it as it always does.
+      if (
+        at instanceof Element &&
+        shown.id !== "" &&
+        at.closest(`[aria-controls="${CSS.escape(shown.id)}"]`) !== null
+      )
+        return;
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+      latest.current.onPressOutside(
+        e.pointerType === "touch" || e.pointerType === "pen",
+      );
+      latest.current.change(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [open]);
+  return (
+    <DropdownMenu modal={false} open={open} onOpenChange={change}>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <DropdownMenuContent
+        ref={(el) => {
+          // Cleared only where it still names this list, not another's.
+          if (el !== null || contentRef.current === list.current)
+            contentRef.current = el;
+          list.current = el;
+        }}
+        {...content}
+      >
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /**
  * The list of who gets it, opened from the "To" row or from the box's label
  * line where that row is folded into it (DL-641): one list, so the label
  * line keeps every action the row has. `menu` wraps the button that opens
- * it; `said` is what taking a session off the list said, shown under the
- * row or the line.
+ * it, the list lined up with the button's `edge` that stays put as the names
+ * on it change; `said` is what taking a session off the list said, shown
+ * under the row or the line.
  */
 interface ToPicker {
-  menu: (trigger: ReactElement) => ReactElement;
+  menu: (trigger: ReactElement, edge?: "start" | "end") => ReactElement;
   said: ReactNode;
   /** The list is open: the box's area is measured again as it opens or shuts. */
   open: boolean;
@@ -749,107 +879,102 @@ function useToPicker(
   const backToBox = (): void => {
     if (fromBox.current) giveBack();
   };
-  const menu = (trigger: ReactElement) => (
-    <DropdownMenu modal={false} onOpenChange={onOpenChange}>
-      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent
-        ref={content}
-        align="start"
-        className="w-auto"
-        onEscapeKeyDown={backToBox}
-        onPointerDownOutside={(e) => {
-          const type = e.detail.originalEvent.pointerType;
-          if (type !== "touch" && type !== "pen") return;
-          outside.current = "touch";
-          // The list shuts as the finger goes down, before the tap puts
-          // focus anywhere: where it put focus is known as it lifts.
-          if (fromBox.current)
-            document.addEventListener("touchend", giveBack, {
-              capture: true,
-              once: true,
-            });
-        }}
-        onInteractOutside={() => {
-          if (outside.current === "none") outside.current = "press";
-        }}
-        onCloseAutoFocus={(e) => {
-          if (!fromBox.current) return;
-          const how = outside.current;
-          fromBox.current = false;
-          outside.current = "none";
-          // Shut from inside, as by Escape: never to the list's button.
-          // After a press outside, Radix already leaves its button be.
-          if (how === "none") e.preventDefault();
-          // A finger's tap gives it back as it lifts, not now: iOS would
-          // draw the box focused with no keyboard.
-          if (how !== "touch") giveBack();
-        }}
-      >
-        {removing ? (
-          <>
-            <DropdownMenuLabel>Take off the list</DropdownMenuLabel>
-            {removable.map((name, i) => (
-              <DropdownMenuItem
-                key={name}
-                ref={i === 0 ? firstSession : undefined}
-                data-session-remove={name}
-                aria-label={`Take ${name} off the list`}
-                onSelect={() => takeOff(name)}
-              >
-                {name}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
+  // A press outside the list: it shuts, and the finger's lift gives focus
+  // back to the box where the list was opened from writing.
+  const pressedOutside = (touch: boolean): void => {
+    outside.current = touch ? "touch" : "press";
+    swallowPress(touch && fromBox.current, giveBack);
+  };
+  const menu = (trigger: ReactElement, edge: "start" | "end" = "start") => (
+    <OutsideOnlyShuts
+      onOpenChange={onOpenChange}
+      onPressOutside={pressedOutside}
+      trigger={trigger}
+      contentRef={content}
+      align={edge}
+      className="w-auto"
+      onEscapeKeyDown={backToBox}
+      onInteractOutside={() => {
+        if (outside.current === "none") outside.current = "press";
+      }}
+      onCloseAutoFocus={(e) => {
+        const how = outside.current;
+        const back = fromBox.current;
+        fromBox.current = false;
+        outside.current = "none";
+        // Never to the list's button after a press outside: focus is where
+        // the press left it, or the box's. Nor from writing at all: shut
+        // from inside, as by Escape, it goes back to the box.
+        if (how !== "none" || back) e.preventDefault();
+        // A finger's tap gives it back as it lifts, not now: iOS would
+        // draw the box focused with no keyboard.
+        if (back && how !== "touch") giveBack();
+      }}
+    >
+      {removing ? (
+        <>
+          <DropdownMenuLabel>Take off the list</DropdownMenuLabel>
+          {removable.map((name, i) => (
             <DropdownMenuItem
-              data-session-remove-back=""
-              onSelect={(e) => {
-                e.preventDefault();
-                turn(false);
-              }}
+              key={name}
+              ref={i === 0 ? firstSession : undefined}
+              data-session-remove={name}
+              aria-label={`Take ${name} off the list`}
+              onSelect={() => takeOff(name)}
             >
-              Back to who gets this
+              {name}
             </DropdownMenuItem>
-          </>
-        ) : (
-          <>
-            {offered.map((name) => (
-              <DropdownMenuCheckboxItem
-                key={name}
-                checked={picked.includes(name)}
-                // Stays open, so several can be picked in one go.
-                onSelect={(e) => e.preventDefault()}
-                onCheckedChange={(on) =>
-                  onChange(
-                    on === true
-                      ? [...picked.filter((n) => n !== name), name]
-                      : picked.filter((n) => n !== name),
-                  )
-                }
-              >
-                {name}
-              </DropdownMenuCheckboxItem>
-            ))}
-            {/* One entry the sessions wait behind, so each name is listed
+          ))}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            data-session-remove-back=""
+            onSelect={(e) => {
+              e.preventDefault();
+              turn(false);
+            }}
+          >
+            Back to who gets this
+          </DropdownMenuItem>
+        </>
+      ) : (
+        <>
+          {offered.map((name) => (
+            <DropdownMenuCheckboxItem
+              key={name}
+              checked={picked.includes(name)}
+              // Stays open, so several can be picked in one go.
+              onSelect={(e) => e.preventDefault()}
+              onCheckedChange={(on) =>
+                onChange(
+                  on === true
+                    ? [...picked.filter((n) => n !== name), name]
+                    : picked.filter((n) => n !== name),
+                )
+              }
+            >
+              {name}
+            </DropdownMenuCheckboxItem>
+          ))}
+          {/* One entry the sessions wait behind, so each name is listed
                 once however many sessions there are. */}
-            {removable.length > 0 && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  ref={removeEntry}
-                  data-session-remove-open=""
-                  onSelect={(e) => {
-                    e.preventDefault();
-                    turn(true);
-                  }}
-                >
-                  Take a session off the list…
-                </DropdownMenuItem>
-              </>
-            )}
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+          {removable.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                ref={removeEntry}
+                data-session-remove-open=""
+                onSelect={(e) => {
+                  e.preventDefault();
+                  turn(true);
+                }}
+              >
+                Take a session off the list…
+              </DropdownMenuItem>
+            </>
+          )}
+        </>
+      )}
+    </OutsideOnlyShuts>
   );
 
   return {
@@ -1084,6 +1209,29 @@ function ToNames({
   picked: readonly string[];
   said: boolean;
 }): ReactElement {
+  const first = picked[0] ?? "";
+  // A name of more letters than the least that is still drawn no wider than
+  // it, as narrow letters are, "planner": a least in `ch`, the width of a
+  // digit, stood wider than the name and left a gap before "+n". Measured,
+  // since only the font knows; such a name never gives way, as a short one.
+  const [narrow, setNarrow] = useState<string | null>(null);
+  const firstRef = useRef<HTMLSpanElement>(null);
+  // Every render: drawn hidden at first, as the label line's is until the row
+  // folds into it, a name has no width to measure until it shows.
+  useLayoutEffect(() => {
+    const el = firstRef.current;
+    if (el === null || narrow === first) return;
+    const least = px(getComputedStyle(el).minWidth);
+    // `scrollWidth` is the name's whole width, cut short or not, and never
+    // less than the least it is drawn at; whole pixels; 0 where nothing is
+    // laid out.
+    if (least > 0 && el.scrollWidth > 0 && el.scrollWidth <= Math.ceil(least))
+      setNarrow(first);
+  });
+  const fit =
+    narrow === first
+      ? { className: "shrink-0 whitespace-pre" }
+      : firstNameFit(first);
   return (
     <span className="flex min-w-0">
       {picked.length === 0 ? (
@@ -1091,7 +1239,7 @@ function ToNames({
       ) : (
         <>
           {said && <span className="shrink-0 whitespace-pre">To: </span>}
-          <span data-composer-to-first="" {...firstNameFit(picked[0])}>
+          <span data-composer-to-first="" ref={firstRef} {...fit}>
             {picked[0]}
           </span>
           {picked.length > 1 && (
@@ -1145,6 +1293,10 @@ function ToLine({
         className="shrink-0"
       />
     </Button>,
+    // At the line's end, after the label: its left edge moves as names are
+    // picked in the open list, and a list lined up with it moved each time,
+    // a frame late ("ResizeObserver loop").
+    "end",
   );
 }
 
@@ -1904,10 +2056,10 @@ export function Composer({
       of={previewOf}
     />
   );
-  // The "To" row folded into the label line (DL-641): the label's words give
-  // the line to who it goes to, and still name the box, unseen. The switch
-  // goes beside Send, so the names are read whole: sharing the line, they
-  // would be cut to their first letter.
+  // The "To" row folded into the label line (DL-641): who it goes to takes
+  // the room it needs first, and the label the rest. The switch goes beside
+  // Send, so the names are read whole: sharing the line, they would be cut to
+  // their first letter.
   const lineShown = held === "line" && fold?.folded !== true;
   // Where the switch shares Send's row: only Send's short words fit beside it.
   const sendShort =
@@ -1921,16 +2073,13 @@ export function Composer({
         {labelExtra}
       </>
     );
-  // Off the line while the "To" row is on it: unseen, and outside the line,
-  // whose parts are all laid out, so it takes none of the names' room.
+  // Drawn the same whichever way who it goes to is shown, as it is beside
+  // the line over a phone's keyboard: no basis of its own, so it takes only
+  // the room the names leave, and gives way to them first.
   const labelLine = (
     <Label
       htmlFor={boxId}
-      className={
-        lineShown
-          ? "sr-only"
-          : "block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
-      }
+      className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
     >
       {label}
     </Label>
@@ -1975,7 +2124,7 @@ export function Composer({
         pressTestId="composer-fold"
         className="flex-nowrap gap-x-2"
       >
-        {!lineShown && labelLine}
+        {labelLine}
         {toSummary}
       </FoldBar>
     );
@@ -2024,7 +2173,6 @@ export function Composer({
             className={`flex flex-col gap-1.5 ${held === "both" || held === "line" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""}`}
           >
             {head}
-            {lineShown && labelLine}
             {/* Folded, only the label line shows. */}
             {held === "both" && !fold.folded && toRow}
             {lineShown && picker.said}

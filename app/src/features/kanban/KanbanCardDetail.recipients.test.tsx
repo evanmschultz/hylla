@@ -444,20 +444,65 @@ describe("the list of who gets it, opened while writing (card aeab5a86)", () => 
     expect(document.activeElement).not.toBe(box);
     fireEvent.touchEnd(document.body, { changedTouches: [at] });
     expect(document.activeElement).toBe(box);
+    // The tap's click, where one still comes, ends what the tap holds back.
+    fireEvent.click(document.body, at);
   });
 
-  it("a tap outside on another field leaves focus in that field", async () => {
+  it("a tap outside on a control only shuts it: the control hears nothing, and focus goes back to the box", async () => {
     panel(boardCard());
-    const other = document.createElement("input");
+    // A control under the finger, as the thread's fold was on the simulator:
+    // the tap that shut the list folded it.
+    const other = document.createElement("button");
+    const heard: string[] = [];
+    for (const kind of ["pointerdown", "pointerup", "touchend", "click"])
+      other.addEventListener(kind, () => heard.push(kind));
     document.body.append(other);
     try {
-      await openFromBox();
-      fireEvent.pointerDown(other, { pointerType: "touch", button: 0 });
+      const { box } = await openFromBox();
+      const at = { clientX: 5, clientY: 5 };
+      fireEvent.pointerDown(other, {
+        pointerType: "touch",
+        pointerId: 4,
+        button: 0,
+        ...at,
+      });
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-      // The tap puts focus in the field before it lifts.
-      act(() => other.focus());
-      fireEvent.touchEnd(other);
-      expect(document.activeElement).toBe(other);
+      fireEvent.pointerUp(other, {
+        pointerType: "touch",
+        pointerId: 4,
+        button: 0,
+        ...at,
+      });
+      fireEvent.touchEnd(other, { changedTouches: [at] });
+      fireEvent.click(other, at);
+      expect(heard).toEqual([]);
+      expect(document.activeElement).toBe(box);
+      // The next press is the page's again.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      fireEvent.pointerDown(other, { pointerType: "touch", button: 0 });
+      fireEvent.click(other);
+      expect(heard).toEqual(["pointerdown", "click"]);
+    } finally {
+      other.remove();
+    }
+  });
+
+  it("a mouse's click outside on a control only shuts it", async () => {
+    panel(boardCard());
+    const other = document.createElement("button");
+    const onClick = vi.fn();
+    other.addEventListener("click", onClick);
+    document.body.append(other);
+    try {
+      const { box } = await openFromBox();
+      fireEvent.pointerDown(other, { pointerType: "mouse", button: 0 });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      fireEvent.pointerUp(other, { pointerType: "mouse", button: 0 });
+      fireEvent.click(other);
+      expect(onClick).not.toHaveBeenCalled();
+      await waitFor(() => expect(document.activeElement).toBe(box));
     } finally {
       other.remove();
     }
@@ -469,6 +514,7 @@ describe("the list of who gets it, opened while writing (card aeab5a86)", () => 
     fireEvent.pointerDown(document.body, { pointerType: "mouse", button: 0 });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(box));
+    fireEvent.click(document.body);
   });
 
   it("opened from its button by a key, Escape gives focus back to the button", async () => {

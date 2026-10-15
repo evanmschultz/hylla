@@ -90,6 +90,60 @@ async function addTheBar(page: Page): Promise<void> {
   await expect(page.getByTestId("keyboard-bar-host")).toBeAttached();
 }
 
+/**
+ * Catches "ResizeObserver loop completed with undelivered notifications": a
+ * layout that settles a frame late and flickers between. It reaches the page
+ * as a window `error` event only (`resize-loop.spec.ts`). Each is named with
+ * the step it came in (`mark`) and the watchers that ran just before it,
+ * where each was made and what it watched.
+ */
+async function catchLoops(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __loops: string[]; __step: string };
+    w.__loops = [];
+    w.__step = "opening";
+    const ran: string[] = [];
+    const Native = window.ResizeObserver;
+    const nameOf = (el: Element) =>
+      `${el.tagName.toLowerCase()}${Object.keys(
+        (el as HTMLElement).dataset ?? {},
+      )
+        .map((k) => `[${k}]`)
+        .join("")}`;
+    window.ResizeObserver = class extends Native {
+      constructor(cb: ResizeObserverCallback) {
+        const made = (new Error().stack ?? "")
+          .split("\n")
+          .slice(1, 3)
+          .join(" < ");
+        super((entries, o) => {
+          ran.push(
+            `${made} :: ${entries.map((e) => `${nameOf(e.target)} ${Math.round(e.contentRect.width)}x${Math.round(e.contentRect.height)}`).join(", ")}`,
+          );
+          if (ran.length > 30) ran.shift();
+          cb(entries, o);
+        });
+      }
+    };
+    window.addEventListener("error", (e) => {
+      if (/ResizeObserver loop/.test(e.message))
+        w.__loops.push(`${w.__step} ## ${ran.slice(-8).join(" || ")}`);
+    });
+  });
+}
+
+async function mark(page: Page, step: string): Promise<void> {
+  await page.evaluate((s) => {
+    (window as unknown as { __step: string }).__step = s;
+  }, step);
+}
+
+async function loopsSeen(page: Page): Promise<string[]> {
+  return page.evaluate(
+    () => (window as unknown as { __loops: string[] }).__loops,
+  );
+}
+
 /** Where the bar stands, in whole pixels. */
 async function barEdges(
   page: Page,
@@ -435,6 +489,7 @@ for (const size of [
 
     await page.setViewportSize(size);
     await page.addInitScript(fakeKeyboard);
+    await catchLoops(page);
     await page.goto("/kanban.html", { waitUntil: "load" });
     const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
     await expect(opener).toBeVisible({ timeout: 30_000 });
@@ -482,6 +537,20 @@ for (const size of [
     });
     await expect(box).toHaveValue("");
 
+    // Empty, the keyboard put away: laid out as it is with text in the box.
+    // On the simulator the "To" row unfolded and Send went under the tab bar.
+    await box.click();
+    await keysBar(page).getByRole("button", { name: "Hide keyboard" }).click();
+    expect(await focusedIn(box)).toBe(false);
+    await expect(keysBar(page)).toHaveCount(0);
+    await expect(tabBar).toBeVisible();
+    await transitionsDone(page);
+    await picture(page, info, `sideways-${size.width}-empty-kbdown`);
+    const emptyAt = await restSight(form, tabBar, send, box, toRow);
+    expect
+      .soft(emptyAt.sight, `empty, keyboard down: ${JSON.stringify(emptyAt)}`)
+      .toEqual({ send: "above the tab bar", box: "under who", head: "" });
+
     // Written, then the keyboard put away: the box lets go, and the bar
     // over the keyboard goes for the tab bar.
     await box.click();
@@ -521,6 +590,15 @@ for (const size of [
     expect
       .soft(await labelLineCut(form), "the label line, whole or gone")
       .toBe("");
+    // The same layout as the empty box's: whether it holds text decides
+    // nothing about where who it goes to, the box and Send are drawn.
+    const writtenAt = await restSight(form, tabBar, send, box, toRow);
+    expect
+      .soft(
+        writtenAt.layout,
+        `written and empty alike: ${JSON.stringify({ writtenAt, emptyAt })}`,
+      )
+      .toBe(emptyAt.layout);
 
     // Preview, the keyboard still down: the bar over the keyboard stands for
     // it, the tab bar steps aside.
@@ -553,7 +631,313 @@ for (const size of [
     ).toBeGreaterThanOrEqual((previewAt.to?.bottom ?? 0) - 0.5);
     // Its words, switch and fold arrow were cut in half at the area's top.
     expect(await labelLineCut(form), "the label line, whole or gone").toBe("");
+    expect(await loopsSeen(page), "ResizeObserver loops").toEqual([]);
   });
+}
+
+/**
+ * A press outside the open list of who gets it only shuts the list: what is
+ * under the press does not act, and focus goes back to the box it was opened
+ * from. On the simulator the tap that shut it also folded the comments.
+ */
+test("card: a press outside the list of who gets it only shuts it, and the box keeps focus", async ({
+  page,
+}, info) => {
+  phoneAndTabletOnly(info);
+  const key = `e2e-bar-outside-${info.project.name}-${Date.now().toString(36)}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: "e2e-orchestrator",
+    column: "backlog",
+    title: "Press outside the list",
+    body: "Minted by phone-keyboard-bar.spec.ts.",
+  }) as { node_id: string };
+  workWrites(
+    [
+      [
+        "hylla_card_comment",
+        { card_id: key, agent_id: "builder", body: "A comment above." },
+      ],
+    ],
+    { cardKey: key, agentId: "builder" },
+  );
+  await page.addInitScript(fakeKeyboard);
+  await page.goto("/kanban.html", { waitUntil: "load" });
+  const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+  await expect(opener).toBeVisible({ timeout: 30_000 });
+  await opener.click();
+  await mountPhoneHandling(page);
+  await addTheBar(page);
+  const detail = page.getByTestId("kanban-card-detail");
+  await openPinnedBox(detail);
+  const form = detail.getByTestId("kanban-comment-form");
+  const box = form.getByRole("textbox");
+  const fold = detail.getByRole("button", { name: /^(Hide|Show) comments$/ });
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+
+  await box.click();
+  await page.keyboard.type("Half written");
+  const who = form
+    .locator(
+      '[data-testid="composer-to-line"], button[aria-label="Add recipient"]',
+    )
+    .filter({ visible: true })
+    .first();
+  await who.click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  // At the fold's left end, clear of the list, which opens under the box.
+  const at = await fold.boundingBox();
+  if (at === null) throw new Error("the comments' fold is not drawn");
+  await page.mouse.click(at.x + 8, at.y + at.height / 2);
+  await expect(menu).toHaveCount(0);
+  await transitionsDone(page);
+  await picture(page, info, "outside-press");
+  await expect(fold, "the press folded nothing").toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue("Half written");
+  // The next press is the page's again.
+  await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+});
+
+/**
+ * Sideways, the keyboard down, with two names: the folded "To" reads
+ * "To: builder +1" with no gap before "+1", the label line keeps its label,
+ * and the sent comment's delivery line reads as one sentence, each line it
+ * runs on to starting at its left. On the simulator "+2" stood a gap away,
+ * and "and 2 more" wrapped to a line starting part way along, under the name.
+ */
+test("card, sideways 874x402, keyboard down: the folded To and the delivery line read whole", async ({
+  page,
+}, info) => {
+  phoneAndTabletOnly(info);
+  const key = `e2e-bar-names-${info.project.name}-${Date.now().toString(36)}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: "e2e-orchestrator",
+    column: "backlog",
+    title: "Two names",
+    body: "Minted by phone-keyboard-bar.spec.ts.",
+  }) as { node_id: string };
+  workWrites(
+    [
+      [
+        "hylla_card_comment",
+        { card_id: key, agent_id: "builder", body: "A comment above." },
+      ],
+    ],
+    { cardKey: key, agentId: "builder" },
+  );
+  await page.setViewportSize({ width: 874, height: 402 });
+  await page.addInitScript(fakeKeyboard);
+  await catchLoops(page);
+  await page.goto("/kanban.html", { waitUntil: "load" });
+  const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+  await expect(opener).toBeVisible({ timeout: 30_000 });
+  await opener.click();
+  await mountPhoneHandling(page);
+  await page.addScriptTag({
+    type: "module",
+    content:
+      'import { mountTabBar } from "/tests/e2e/mount/tabBar.tsx"; mountTabBar(21);',
+  });
+  await addTheBar(page);
+  const detail = page.getByTestId("kanban-card-detail");
+  await openPinnedBox(detail);
+  const form = detail.getByTestId("kanban-comment-form");
+  const box = form.getByRole("textbox");
+  const line = form.getByTestId("composer-to-line");
+
+  // One sent first, as on the simulator: its saved line takes a line of the
+  // card's height, and the "To" row folds into the label line.
+  await mark(page, "first send");
+  await box.click();
+  await page.keyboard.type("Sent first");
+  await page.keyboard.press("Control+Enter");
+  await expect(detail.getByText("Comment saved.")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(box).toHaveValue("");
+
+  // builder first, then the default: "To: builder +1".
+  await mark(page, "typing");
+  await box.click();
+  await page.keyboard.type("To both");
+  await mark(page, "keyboard put away");
+  await keysBar(page).getByRole("button", { name: "Hide keyboard" }).click();
+  await expect(line).toBeVisible();
+  await transitionsDone(page);
+  await mark(page, "picking");
+  await line.click();
+  const menu = page.getByRole("menu");
+  const tick = (name: string) =>
+    menu.getByRole("menuitemcheckbox", { name, exact: true });
+  const first = JSON.parse(
+    (await line.getAttribute("data-recipients")) ?? "[]",
+  ) as string[];
+  for (const name of first) await tick(name).click();
+  await tick("builder").click();
+  for (const name of first) await tick(name).click();
+  await mark(page, "list shut");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await box.blur();
+  await expect(line).toContainText(`To: builder +${first.length}`);
+  await transitionsDone(page);
+  await picture(page, info, "names-folded-to");
+  await mark(page, "sending");
+  const gap = await line.evaluate((b) => {
+    const name = b.querySelector("[data-composer-to-first]") as HTMLElement;
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    return {
+      cut: name.scrollWidth > name.clientWidth,
+      after:
+        name.getBoundingClientRect().right -
+        range.getBoundingClientRect().right,
+    };
+  });
+  expect(gap.cut, JSON.stringify(gap)).toBe(false);
+  expect
+    .soft(gap.after, `room after "builder": ${JSON.stringify(gap)}`)
+    .toBeLessThanOrEqual(1);
+  // The label stays on the line beside who it goes to (DL-641), drawn, not
+  // only read out.
+  const label = await form
+    .locator("[data-composer-head] label")
+    .evaluate((l) => ({
+      text: l.textContent,
+      width: l.getBoundingClientRect().width,
+      clipped:
+        getComputedStyle(l).clipPath !== "none" ||
+        getComputedStyle(l).clip !== "auto",
+    }));
+  expect.soft(label, JSON.stringify(label)).toMatchObject({
+    text: "Comment",
+    clipped: false,
+  });
+  expect.soft(label.width, JSON.stringify(label)).toBeGreaterThan(40);
+
+  await box.click();
+  await page.keyboard.press("Control+Enter");
+  await expect(detail.getByText("Comment saved.")).toBeVisible({
+    timeout: 15_000,
+  });
+  const delivery = detail
+    .locator("[data-entry-id]")
+    .filter({ hasText: "To both" })
+    .locator("[data-delivery-state]");
+  await expect(delivery).toHaveText(
+    `Not delivered to builder and ${first.length} more`,
+    { timeout: 30_000 },
+  );
+  await delivery.scrollIntoViewIfNeeded();
+  await transitionsDone(page);
+  await picture(page, info, "names-delivery-line");
+  const shape = await delivery.evaluate((li) => {
+    const lineHeight = Number.parseFloat(getComputedStyle(li).lineHeight);
+    const words: { top: number; left: number }[] = [];
+    const walk = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
+      if (n.textContent?.trim() === "") continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects())
+        if (r.width > 0) words.push({ top: r.top, left: r.left });
+    }
+    words.sort((a, b) => a.top - b.top);
+    const lefts: number[] = [];
+    let lineTop = Number.NEGATIVE_INFINITY;
+    for (const w of words) {
+      if (w.top - lineTop > lineHeight / 2) {
+        lineTop = w.top;
+        lefts.push(Math.round(w.left));
+      } else
+        lefts[lefts.length - 1] = Math.min(
+          lefts[lefts.length - 1],
+          Math.round(w.left),
+        );
+    }
+    // The whole sentence's width on one line, and the room the line has.
+    const probe = document.createElement("span");
+    probe.textContent = li.textContent ?? "";
+    probe.style.font = getComputedStyle(li).font;
+    probe.style.position = "absolute";
+    probe.style.whiteSpace = "pre";
+    document.body.append(probe);
+    const whole = probe.getBoundingClientRect().width;
+    probe.remove();
+    const words0 = li.lastElementChild?.getBoundingClientRect();
+    return {
+      lefts,
+      whole,
+      room: words0 === undefined ? 0 : words0.width,
+    };
+  });
+  // Where the whole sentence fits its room, it is one line; where it runs on,
+  // each line starts at the same left.
+  if (shape.whole <= shape.room - 1)
+    expect(shape.lefts.length, JSON.stringify(shape)).toBe(1);
+  expect(new Set(shape.lefts).size, JSON.stringify(shape)).toBe(1);
+  // Nothing settled a frame late on the way.
+  expect(await loopsSeen(page), "ResizeObserver loops, by step").toEqual([]);
+});
+
+/**
+ * A pinned box at rest, the keyboard down: whether Send's row is above the
+ * tab bar, the box under who it goes to and the label line whole, and how the
+ * "To" row is laid out (`layout`: on its own row, or folded into the line).
+ */
+async function restSight(
+  form: Locator,
+  tabBar: Locator,
+  send: Locator,
+  box: Locator,
+  to: Locator,
+): Promise<{
+  sight: { send: string; box: string; head: string };
+  layout: string;
+  shown: Record<string, unknown>;
+}> {
+  const sendRow = form.locator("[data-composer-send-row]");
+  const at = {
+    sendRow: await edges(sendRow),
+    send: await edges(send),
+    tabBar: await edges(tabBar),
+    to: await edges(to),
+    box: await edges(box),
+  };
+  const foot = Math.max(at.sendRow?.bottom ?? 0, at.send?.bottom ?? 0);
+  const layout = await form.evaluate((f) =>
+    f.hasAttribute("data-composer-line")
+      ? "folded into the label line"
+      : f.querySelector<HTMLElement>("[data-composer-to]")?.offsetHeight
+        ? "its own row"
+        : "not drawn",
+  );
+  return {
+    sight: {
+      send:
+        at.send === null
+          ? "not drawn"
+          : foot <= (at.tabBar?.top ?? 0) + 0.5
+            ? "above the tab bar"
+            : `under the tab bar by ${Math.round(foot - (at.tabBar?.top ?? 0))}`,
+      box:
+        at.box === null
+          ? "not drawn"
+          : at.box.top >= (at.to?.bottom ?? 0) - 0.5
+            ? "under who"
+            : "over who",
+      head: await labelLineCut(form),
+    },
+    layout,
+    shown: at,
+  };
 }
 
 /**
