@@ -49,12 +49,12 @@ pub enum BoardControlError {
         ids: Vec<NodeId>,
     },
     /// An agent's change named no answer of the person's that says yes to
-    /// exactly this change (DL-574 item 6, DL-631 item 2). Nothing was changed.
+    /// exactly this change (DL-574 item 6). Nothing was changed.
     #[error(
         "the {change} was not made: {missing}. Ask the person with hylla_question_ask, naming the change ({wanted}), and pass the id of their answer as approved_by"
     )]
     NotApproved {
-        /// What was asked for: a column change, a setting change.
+        /// What was asked for, such as a column change.
         change: &'static str,
         /// The id given as the approval.
         approved_by: NodeId,
@@ -68,7 +68,7 @@ pub enum BoardControlError {
         "the answer {answer} already approved a change ({used_by}); ask the person again for this {change}. Nothing was changed"
     )]
     ApprovalUsed {
-        /// What was asked for: a column change, a setting change.
+        /// What was asked for, such as a column change.
         change: &'static str,
         /// The answer named.
         answer: NodeId,
@@ -778,42 +778,6 @@ impl<'a> Board<'a> {
         )
         .await?;
         self.change_column(change, by).await
-    }
-
-    /// Claims the person's yes for one setting change through MCP (DL-631
-    /// item 2): `approved_by` names their answer to a question whose text says
-    /// "set", then names the setting by its `key`, then each of `values` in
-    /// order. One answer approves one change, a setting or a column, and using
-    /// it is a line in that question's card's thread, written before the
-    /// caller writes, so a second use is refused even mid-way. The caller
-    /// writes the setting only once this returns.
-    ///
-    /// # Errors
-    /// [`BoardControlError::NotApproved`] naming what the approval lacks,
-    /// [`BoardControlError::ApprovalUsed`], or a work-graph failure.
-    pub async fn approve_setting_change(
-        &self,
-        key: &str,
-        values: &[String],
-        approved_by: &NodeId,
-        by: &Author,
-    ) -> Result<(), BoardControlError> {
-        let wanted = Wanted {
-            kind: "set",
-            phrases: std::iter::once(vec![key.to_owned()])
-                .chain(values.iter().map(|v| vec![v.clone()]))
-                .collect(),
-        };
-        self.claim_approval(
-            Claim {
-                change: "setting change",
-                done: "Changed a setting",
-            },
-            &wanted,
-            approved_by,
-            by,
-        )
-        .await
     }
 
     /// Checks that `approved_by` is the person's yes to a question naming
