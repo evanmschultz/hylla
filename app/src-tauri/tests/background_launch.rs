@@ -5,6 +5,13 @@
 //! `background::launch`. The others exec it directly, and each is listed below
 //! with why that is safe: measured under `lsappinfo listen +all`, none of them
 //! registered an app with LaunchServices, so there was nothing to activate.
+//!
+//! A suite that launches in the background runs no other program itself but
+//! its own test binary (a copy of it, in another build dir): every
+//! `Command::new` there takes its program through `background::this_suite`,
+//! which panics unless the file is this test binary byte for byte. The text is
+//! what this scan reads; the bytes are what `this_suite` checks, so a suite
+//! that names the app there is refused when it runs.
 
 mod background;
 
@@ -14,6 +21,16 @@ use std::path::{Path, PathBuf};
 const APP_BIN: &str = concat!("CARGO_BIN_EXE_", "hylla-app");
 const LAUNCH: &str = "background::launch(";
 const DIRECT: &str = concat!("Command::", "new(");
+const OWN_BINARY: &str = concat!("background::", "this_suite(");
+
+/// The line of each `Command::new(` in `text` whose program is not taken
+/// through [`OWN_BINARY`].
+fn foreign_execs(text: &str) -> Vec<usize> {
+    text.match_indices(DIRECT)
+        .filter(|(at, m)| !text[at + m.len()..].trim_start().starts_with(OWN_BINARY))
+        .map(|(at, _)| text[..at].matches('\n').count() + 1)
+        .collect()
+}
 
 /// Suites that run the app's event loop, so they must launch in the background.
 const IN_BACKGROUND: &[&str] = &[
@@ -67,9 +84,11 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
                     "{name}: listed as launching in the background, never calls {LAUNCH}"
                 ));
             }
-            if text.contains(DIRECT) {
+            for line in foreign_execs(text) {
                 found.push(format!(
-                    "{name}: launches in the background yet still calls {DIRECT}"
+                    "{name}:{line}: launches in the background yet calls {DIRECT} on a program \
+                     not taken through {OWN_BINARY}: the app goes through {LAUNCH}, and only \
+                     this suite's own binary runs directly"
                 ));
             }
         } else if !headless {
@@ -148,6 +167,72 @@ fn the_scan_fires_on_a_suite_that_execs_the_app_directly() {
         found.iter().any(|v| v.starts_with("startup_migration.rs")),
         "a background suite that also execs directly passed: {found:#?}"
     );
+
+    // The app named by a binding, and a named program: neither is the suite's own.
+    for exec in [
+        format!("let bin = env!(\"{APP_BIN}\");\nlet c = {DIRECT}bin);"),
+        format!("let c = std::process::{DIRECT}\"open\");"),
+    ] {
+        let mut files = suites();
+        for (name, text) in &mut files {
+            if name == "background_exit.rs" {
+                text.push_str(&exec);
+            }
+        }
+        let found = violations(&files);
+        assert!(
+            found.iter().any(|v| v.starts_with("background_exit.rs:")),
+            "a background suite running {exec:?} passed: {found:#?}"
+        );
+    }
+}
+
+/// A background suite running its own binary through `this_suite` passes the
+/// scan, however rustfmt lays the call out; one that also runs anything else
+/// is caught at that line alone.
+#[test]
+fn the_scan_passes_a_suite_that_runs_its_own_binary() {
+    let own = format!(
+        "background::launch(env!(\"{APP_BIN}\"));\n\
+         let a = {DIRECT}background::this_suite(&suite));\n\
+         let b = std::process::{DIRECT}\n    background::this_suite(other))\n    .output();\n"
+    );
+    let mut files = suites();
+    for (name, text) in &mut files {
+        if name == "background_exit.rs" {
+            *text = own.clone();
+        }
+    }
+    let found = violations(&files);
+    assert!(found.is_empty(), "{found:#?}");
+    assert_eq!(foreign_execs(&own), Vec::<usize>::new());
+    let mixed = format!("{own}let c = {DIRECT}bin);\n");
+    assert_eq!(foreign_execs(&mixed), [6], "{mixed}");
+}
+
+/// What the scan cannot read, `this_suite` checks when it runs: this test
+/// binary and a copy of it pass; any other file, the app among them, panics.
+#[test]
+fn this_suite_takes_only_this_test_binary() {
+    let me = std::env::current_exe().expect("this test binary");
+    assert_eq!(background::this_suite(&me), me.as_path());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let copy = dir.path().join("copy-of-this-suite");
+    std::fs::copy(&me, &copy).expect("copy this test binary");
+    assert_eq!(background::this_suite(&copy), copy.as_path());
+
+    let (other, _) = fake_binary(dir.path());
+    let mut bytes = std::fs::read(&me).expect("read this test binary");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    let altered = dir.path().join("altered");
+    std::fs::write(&altered, &bytes).expect("write an altered copy");
+    for wrong in [other, altered, dir.path().join("missing")] {
+        let refused = std::panic::catch_unwind(|| {
+            background::this_suite(&wrong);
+        });
+        assert!(refused.is_err(), "{} passed as this suite", wrong.display());
+    }
 }
 
 /// `lsappinfo info -only pid` before macOS 27: one quoted key per line.

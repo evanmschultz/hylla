@@ -2,16 +2,19 @@
 
 Three kinds of case, each the narrowest that can see what it checks:
 
-- The real-desktop tier runs a wdio build of the desktop as `lanes.py app <job> --wdio` builds it
-  (`real_desktop`), launched as `lanes.py app` launches it, on a lane test dir holding the build's
-  slot. Every declaration, the refusals that need the app's own answers (its identity, its whole-app
-  list) and what the app saved are read from that app. SKIP, loudly, where no such build exists.
+- The real-desktop tier builds this checkout's desktop with the in-app WebDriver server, as
+  `lanes.py app <job> --wdio` builds it (`real_desktops`): once as a slot a holder job takes on the
+  real scratch root, and once under each identity the verbs must refuse (the phone test app's, a
+  lookalike, the per-job name). Each is launched as `lanes.py app` launches it, on a lane test dir.
+  Every declaration, every refusal that needs the app's own answers (its identity, its whole-app
+  list) and what the app saved are read from that app. The gate's tool-suites step requires it
+  (REQUIRE_VAR); elsewhere it SKIPs, loudly, where no scratch root or build dir is declared.
 - A refusal that must come before the app is asked anything needs only a port something listens on
   (`Listener`): any connection to it is the failure.
-- `FakeDesktop` stays only for answers the real app cannot give, or must never be built to give:
-  the installed (`app.hylla`) or dev (`app.hylla.dev`) identity, which would share the developer's
-  own app state macOS keys by identifier; a phone, lookalike, empty or error answer; and a save
-  that does not hold.
+- `FakeDesktop` stays only for answers no real build may give: the installed (`app.hylla`) or dev
+  (`app.hylla.dev`) identity, which would share the developer's own app state macOS keys by
+  identifier; an empty or error answer, which the real app never gives; and a save that does not
+  hold, which the real app never does.
 
 Every case runs the real CLI in a child process, so exit codes are the ones an agent sees. Every
 scratch root is under BOX, and CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
@@ -21,11 +24,8 @@ scratch root is under BOX, and CASCADE_REAP_CONFINE_ROOT makes any path outside 
 
 import atexit
 import contextlib
-import glob
 import json
-import mmap
 import os
-import plistlib
 import re
 import shutil
 import signal
@@ -277,67 +277,111 @@ def lane(job, minted=True, marker=None, held=("data",), slotted=True):
 
 # ------------------------------------------------------------------ the real desktop
 
-REAL_VAR = "LANES_REAL_DESKTOP"
-# What only a build with the in-app WebDriver server carries: the variable naming its port.
-WDIO_MARK = b"TAURI_WEBDRIVER_PORT"
+# Set by `cargo xtask tool-suites` (xtask/src/tool_suites.rs): the gate selected these suites, so
+# the real-desktop tier must run, and a run that cannot build its desktops FAILS instead of SKIPping.
+REQUIRE_VAR = "HYLLA_TOOL_SUITES_REQUIRE_REAL"
 REAL_WAIT_S = 90
+CHECKOUT = os.path.dirname(os.path.dirname(TOOLS))
+# The identities the verbs must refuse, each a real wdio build: the phone test app's, a lookalike
+# of the lane's slot, and the per-job name lane apps ran as before slots. Every one is a test
+# identifier (`lanetest.TEST_ID`), so a build under it shares no state with the developer's apps,
+# and the holder records it, so its release clears what macOS kept under it.
+PHONE_BUILD = ("io.hylla.mobile.test.x", "Hylla Test phone x")
+LOOKALIKE_BUILD = ("app.hylla.test.slot1.extra", "Hylla Test slot1 extra")
+PER_JOB_BUILD = ("app.hylla.test.x", "Hylla Test x")
+REFUSED_BUILDS = (PHONE_BUILD, LOOKALIKE_BUILD, PER_JOB_BUILD)
 
 
-def _is_wdio(bundle):
-    """True when `bundle`'s executable carries the in-app WebDriver server."""
-    exe = os.path.join(bundle, "Contents", "MacOS", os.path.basename(bundle)[:-len(".app")])
-    try:
-        with open(exe, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            return m.find(WDIO_MARK) != -1
-    except (OSError, ValueError):
-        return False
+def holder_job(checkout=CHECKOUT):
+    """The job holding the real slot this checkout's real-desktop tier builds as, on the real
+    scratch root: one per checkout, so two checkouts' runs never share a slot or a release."""
+    slug = re.sub(r"[^a-z0-9]+", "-", os.path.basename(checkout).lower()).strip("-")[:40]
+    return lanetest.check_job(f"suites-{slug or 'checkout'}")
 
 
-def _bundle_identity(bundle):
-    """(identifier, slot) the build was compiled as, or None when it is no lane slot's."""
-    try:
-        with open(os.path.join(bundle, "Contents", "Info.plist"), "rb") as fh:
-            ident = plistlib.load(fh).get("CFBundleIdentifier")
-    except (OSError, plistlib.InvalidFileException):
-        return None
-    tail = ident.rsplit(".", 1)[-1] if isinstance(ident, str) else ""
-    m = lanetest.SLOT_TAIL.fullmatch(tail)
-    if not m or ident != lanetest.slot_identity(int(m.group(1)))[0]:
-        return None
-    return ident, int(m.group(1))
-
-
-def real_desktop():
-    """(bundle, identifier, slot) of the real wdio lane desktop this run drives, or None. The one
-    REAL_VAR names, else this checkout's own lane build (`lanes.py app <job> --wdio`, in the
-    tauri dir beside CARGO_TARGET_DIR as the gate passes it, else the lane's own under the
-    declared scratch root). Another lane's build carries that lane's unlanded behaviour, so it is
-    never taken."""
-    named = os.environ.get(REAL_VAR)
-    if named:
-        found = _bundle_identity(named)
-        if found is None or not _is_wdio(named):
-            raise AssertionError(f"{REAL_VAR}={named} is not a wdio lane slot build")
-        return (named, *found)
-    dirs = []
+def desktops_tauri_target():
+    """The tauri build dir whose DESKTOPS dir the tier builds in: beside CARGO_TARGET_DIR, as the
+    gate passes it, else this lane's own under the real scratch root. None when neither is
+    known."""
     target = os.environ.get("CARGO_TARGET_DIR")
     if target:
-        dirs.append(target.rstrip(os.sep) + reap.TAURI)
-    checkout = os.path.basename(os.path.dirname(os.path.dirname(TOOLS)))
-    if REAL_ROOT and checkout.startswith("wt-"):
-        dirs.append(lanes.lane_target(REAL_ROOT, checkout[len("wt-"):], "tauri"))
-    for d in dirs:
-        for bundle in sorted(glob.glob(os.path.join(d, "debug", "bundle", "macos",
-                                                    "Hylla Test slot*.app"))):
-            found = _bundle_identity(bundle)
-            if found is not None and _is_wdio(bundle):
-                return (bundle, *found)
+        return target.rstrip(os.sep) + reap.TAURI
+    name = os.path.basename(CHECKOUT)
+    if REAL_ROOT and name.startswith("wt-"):
+        return lanes.lane_target(REAL_ROOT, name[len("wt-"):], "tauri")
     return None
 
 
-def skip_real(case_name):
-    print(f"SKIP the real-desktop tier ({case_name}): no wdio lane build found; build one with "
-          f"`lanes.py app <job> --wdio --no-launch`, or name its .app in {REAL_VAR}")
+@contextlib.contextmanager
+def _real_state():
+    """The real scratch root, unconfined, and the real per-user app state, for the holder alone:
+    minting its slot, building, and releasing it (which clears what the real builds left under
+    their identifiers). Every case runs confined to BOX again."""
+    saved = {k: os.environ.get(k) for k in (reap.CONFINE_VAR, reap.SCRATCH_VAR)}
+    lib, dirs = lanetest.LIBRARY, lanetest.USER_DIRS
+    os.environ.pop(reap.CONFINE_VAR, None)
+    os.environ[reap.SCRATCH_VAR] = REAL_ROOT
+    lanetest.LIBRARY, lanetest.USER_DIRS = lanetest.HOME_LIBRARY, None
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        lanetest.LIBRARY, lanetest.USER_DIRS = lib, dirs
+
+
+@contextlib.contextmanager
+def real_desktops(extras=()):
+    """This checkout's desktop built for real, with the in-app WebDriver server, once as the slot
+    the holder takes on the real scratch root and once per identity in `extras`; held under the
+    build dir's lock while the suite runs, then the holder released. Yields {"slot": (bundle,
+    identifier, slot), <identifier>: bundle per extra}, or None: SKIP where no scratch root or
+    build dir is declared (FAIL under REQUIRE_VAR), and a failed build is a failure, never a skip.
+
+    WHY THE HOLDER'S OWN SLOT: a slot is a live lane's app identity; one no lane holds is one no
+    lane app is running as, so `open` starts this build and never brings up a lane's app."""
+    tauri = desktops_tauri_target()
+    if REAL_ROOT is None or tauri is None:
+        why = ("no scratch root declared" if REAL_ROOT is None
+               else "no CARGO_TARGET_DIR and this checkout is no lane")
+        if os.environ.get(REQUIRE_VAR):
+            fail(f"the real-desktop tier must run here ({REQUIRE_VAR} is set), but {why}")
+        else:
+            print(f"SKIP the real-desktop tier (every real case): {why}; run it with the gate's "
+                  "CARGO_TARGET_DIR and a declared scratch root")
+        yield None
+        return
+    holder = holder_job()
+    with _real_state():
+        os.makedirs(tauri, exist_ok=True)
+    target = lanes.desktops_target(tauri)
+    with lanes._dir_lock(target, exclusive=True):
+        built = None
+        try:
+            with _real_state():
+                ident, product, _ = lanes.desktop_identity(holder, REAL_ROOT)
+                slot = lanetest.recorded_slot(holder, REAL_ROOT)
+                for extra, _ in extras:
+                    lanetest.record_identifier(holder, extra, REAL_ROOT)
+                got = lanes.desktop_builds(CHECKOUT, tauri, [(ident, product), *extras])
+            built = {"slot": (got[ident], ident, slot), **{e: got[e] for e, _ in extras}}
+            print(f"real-desktop tier: {got[ident]} ({ident}), holder {holder}")
+        except Exception as e:  # noqa: BLE001 - a build that fails is the tier failing
+            fail(f"the real-desktop tier could not build its desktops: {type(e).__name__}: {e}")
+        try:
+            yield built
+        finally:
+            with _real_state():
+                report = lanetest.release(holder, REAL_ROOT, sims=False)
+            if report["failed"] or report["kept"]:
+                fail(f"the real-desktop holder {holder} was not released: {report}")
+
+
+# What `main` builds for this suite; None until then, and when the tier does not run.
+REAL = None
 
 
 def wd(port, method, path, body=None):
@@ -407,18 +451,19 @@ def _end_ours(pid, bundle, path):
 
 @contextlib.contextmanager
 def real_lane(job, bundle, ident, slot, recorded=True):
-    """A scratch root where `job` holds the real build's slot, named by `lanes.desktop_identity`
-    (as `lanes.py app` and self-pair.sh name a desktop), with the real desktop running on that
-    job's data and a WebDriver port. `recorded` launches it as `lanes.py app` does
-    (`lanes.launch_app`, which records it as the job's app); otherwise as self-pair.sh does, by
-    `focus` alone. Yields {"root", "port", "pid", "data"}."""
+    """A scratch root where `job` holds slot `slot`, named by `lanes.desktop_identity` (as
+    `lanes.py app` and self-pair.sh name a desktop), with the real desktop `bundle`, which answers
+    `ident`, running on that job's data and a WebDriver port. `ident` is the slot's own for the
+    lane's build, another for a build the verbs must refuse. `recorded` launches it as `lanes.py
+    app` does (`lanes.launch_app`, which records it as the job's app); otherwise as self-pair.sh
+    does, by `focus` alone. Yields {"root", "port", "pid", "data"}."""
     with scratch_root() as root:
         # Lanes holding the slots below: a fresh root's lane takes the lowest free slot.
         for n in range(1, slot):
             lanetest.app_slot(f"below-{n}", root)
         got, _, data = lanes.desktop_identity(job, root)
-        if got != ident:
-            raise AssertionError(f"{job} took {got}, not the build's {ident}")
+        if got != lanetest.slot_identity(slot)[0]:
+            raise AssertionError(f"{job} took {got}, not slot {slot}")
         port = lanes._free_port()
         env = {"TAURI_WEBDRIVER_PORT": str(port)}
         path = lanetest.testdir(job, root)
@@ -470,11 +515,9 @@ def declares_on_the_real_desktop_and_only_on_its_own_lane():
     """The real wdio desktop, named and launched as `lanes.py app` does. Each refusal is read off
     the app's own answers and saves nothing; then the declaration saves the shipped list, keeps
     the rest of the row, and says what it declared, on which pid and data."""
-    real = real_desktop()
-    if real is None:
-        return skip_real("declare")
-    bundle, ident, slot = real
-    print(f"real-desktop tier: {bundle} ({ident})")
+    if REAL is None:
+        return
+    bundle, ident, slot = REAL["slot"]
     with real_lane("x", bundle, ident, slot) as r:
         port, root = r["port"], r["root"]
         before = ask(port, "remote_link_settings_show")
@@ -528,15 +571,37 @@ def declares_on_the_real_desktop_and_only_on_its_own_lane():
 
 
 @case
+def refuses_the_real_desktop_built_as_any_other_app():
+    """The real wdio desktop built as the phone test app, as a lookalike of the lane's slot, and
+    as the per-job name lane apps ran as before slots, each launched on x's data as `lanes.py app`
+    launches x's app: refused by name, and the real row is unchanged. The sessions those refusals
+    end are seen only by the stand-in below: the app lists none."""
+    if REAL is None:
+        return
+    for ident, _ in REFUSED_BUILDS:
+        with real_lane("x", REAL[ident], ident, 1) as r:
+            port = r["port"]
+            if ask(port, "plugin:app|identifier") != ident:
+                fail(f"control: the build for {ident} answers "
+                     f"{ask(port, 'plugin:app|identifier')!r}")
+                continue
+            before = ask(port, "remote_link_settings_show").get("settings")
+            expect(f"real app built as {ident}", declare("x", "full-app", "--port", str(port)), 3,
+                   f"'{ident}'", "not the lane test app app.hylla.test.slot1")
+            after = ask(port, "remote_link_settings_show").get("settings")
+            if after != before:
+                fail(f"real app built as {ident}: a refusal changed the row: {before} -> {after}")
+
+
+@case
 def refuses_every_app_but_the_jobs_lane_test_app():
-    """Answers the real app never gives: the installed app, the dev app, a phone test app, a
-    lookalike, the per-job name lanes ran as before slots, an empty answer and no answer. Refused,
-    nothing saved, and the session it opened is ended."""
+    """Answers no real build may give, so a stand-in gives them, each for its own reason. The
+    installed (`app.hylla`) and dev (`app.hylla.dev`) identities: a build under either would share
+    the developer's own app state, which macOS keys by identifier. An empty answer and an error:
+    the real app answers its compiled identifier and nothing else. Refused, nothing saved, and the
+    session it opened is ended."""
     for ident, shown in (("app.hylla", "'app.hylla'"), ("app.hylla.dev", "'app.hylla.dev'"),
-                         ("io.hylla.mobile.test.x", "'io.hylla.mobile.test.x'"),
-                         ("app.hylla.test.slot1.extra", "'app.hylla.test.slot1.extra'"),
-                         ("app.hylla.test.x", "'app.hylla.test.x'"), ("", "'unknown'"),
-                         ({"error": "denied"}, "'unknown'")):
+                         ("", "'unknown'"), ({"error": "denied"}, "'unknown'")):
         with lane("x"), desktop(ident) as d:
             got = declare("x", "full-app", "--port", str(d.port))
             expect(f"identifier {ident!r}", got, 3, shown, "not the lane test app app.hylla.test.slot1")
@@ -709,11 +774,13 @@ def the_default_lane_checkout_is_the_worktree_the_app_is_built_from():
 
 
 def main():
-    for fn in ran:
-        try:
-            fn()
-        except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
-            fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
+    global REAL
+    with real_desktops(REFUSED_BUILDS) as REAL:
+        for fn in ran:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
+                fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
     for f in failures:
         print(f)
     print(f"lanes_declare: {len(ran)} case(s), {len(failures)} failure(s)")

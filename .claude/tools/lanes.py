@@ -1563,15 +1563,99 @@ def build_app(repo, job, root=None, wdio=False):
     lane = _lane_path(repo, job)
     target = lane_target(root, job, "tauri")
     override, conf, data, port = write_override(job, root)
+    bundle, secs = build_desktop(lane, target, override, conf["productName"], wdio, port,
+                                 os.path.join(os.path.dirname(override), "app-build.log"))
+    return bundle, conf, data, secs
+
+
+def build_desktop(checkout, target, override, product, wdio=False, port=None, log=None):
+    """`tauri build --debug --bundles app` of `checkout`'s desktop into `target`, under the
+    `--config` file `override` (identity, name), as `app` builds a lane's. Returns (.app, seconds).
+    """
     # The seed's own argv, so the dependency build is Fresh; only the bundle step is added.
     argv, rel = _argv("tauri", _step("tauri", "app-wdio" if wdio else "app"), override)
     argv = [x for a in argv for x in (["--bundles", "app"] if a == "--no-bundle" else [a])]
-    secs = _run(argv, os.path.join(lane, rel), cargo_env(target, {"HYLLA_VITE_PORT": str(port)}),
-                log=os.path.join(os.path.dirname(override), "app-build.log"))
-    bundle = os.path.join(target, "debug", "bundle", "macos", conf["productName"] + ".app")
+    secs = _run(argv, os.path.join(checkout, rel),
+                cargo_env(target, {"HYLLA_VITE_PORT": str(port or _free_port())}), log=log)
+    bundle = os.path.join(target, "debug", "bundle", "macos", product + ".app")
     if not os.path.isdir(bundle):
         raise LaneError(f"tauri build reported success but left no bundle at {bundle}")
-    return bundle, conf, data, secs
+    return bundle, secs
+
+
+# The cargo target dir, inside a checkout's tauri build dir, where `desktop_builds` compiles the
+# desktop once per identity. Its own dir, because the identity is compiled into the binary
+# (`tauri::generate_context!` embeds the config), so each identity rebuilds the app crate, and in
+# the tauri dir itself that would also rebuild every unit the gate's plain-cargo tiers share with
+# the CLI's build (STEPS). Inside the tauri dir, so `cargo clean` of it, `land` and the sweep
+# take it with the rest.
+DESKTOPS = "desktops"
+
+
+def desktops_target(tauri_target):
+    return os.path.join(tauri_target, DESKTOPS)
+
+
+def _seed_desktops(tauri_target, target):
+    """First use: `target` starts as an APFS clone of the tauri dir's `debug`, taken under cargo's
+    own build lock so no build is writing it, with its baked paths moved (`rewrite_baked`). With no
+    tauri build to clone, cargo builds it cold."""
+    os.makedirs(tauri_target, exist_ok=True)
+    reap.write_cargo_tag(tauri_target)
+    src = os.path.join(tauri_target, "debug")
+    if not os.path.isdir(src):
+        os.makedirs(target)
+        reap.write_cargo_tag(target)
+        return
+    tmp = f"{target}.tmp-{os.getpid()}"
+    os.makedirs(tmp)
+    try:
+        with open(os.path.join(src, ".cargo-lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            p = subprocess.run(["cp", "-c", "-p", "-R", src, os.path.join(tmp, "debug")],
+                               capture_output=True, text=True)
+        if p.returncode:
+            raise LaneError(f"cp -c -p -R {src}: {(p.stderr or p.stdout).strip()}")
+        info = os.path.join(tauri_target, ".rustc_info.json")
+        if os.path.isfile(info):
+            shutil.copy2(info, tmp)
+        reap.write_cargo_tag(tmp)
+        os.rename(tmp, target)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    # Only a dir that holds a tauri build script run has paths to move.
+    if any(True for _ in _baked_units(target, "tauri")):
+        rewrite_baked(target, "tauri")
+
+
+def desktop_builds(checkout, tauri_target, identities, wdio=True, log_dir=None):
+    """`checkout`'s desktop built once per identity, each its own bundle, in `tauri_target`'s
+    DESKTOPS dir. `identities` is [(bundle identifier, product name)]; each product name must be
+    its own, since it names the bundle. The front end is built once and every build embeds it.
+    The caller holds `_dir_lock(desktops_target(...), exclusive=True)` while it builds and while it
+    runs what it built: a second caller would rebuild under it. Returns {identifier: .app}."""
+    target = desktops_target(tauri_target)
+    products = [p for _, p in identities]
+    if len(set(products)) != len(products):
+        raise LaneError(f"two identities share a product name, so one bundle: {identities}")
+    if not os.path.isdir(target):
+        _seed_desktops(tauri_target, target)
+    log_dir = log_dir or target
+    log = os.path.join(log_dir, "desktop-builds.log")
+    app_dir = os.path.join(checkout, TOOL_DIR["tauri"])
+    _run(["pnpm", "build"], app_dir, cargo_env(os.devnull), log=log)
+    out = {}
+    for ident, product in identities:
+        override = os.path.join(log_dir, f"tauri.{ident}.json")
+        # The front end was built above, so the config's own build of it does nothing (as a seed's).
+        conf = {"identifier": ident, "productName": product, "mainBinaryName": product,
+                "build": {"beforeBuildCommand": "true"}}
+        with open(override, "w", encoding="utf-8") as fh:
+            json.dump(conf, fh, indent=1)
+        out[ident], secs = build_desktop(checkout, target, override, product, wdio, log=log)
+        _say(f"ok desktop {ident} built in {secs:.0f}s -> {out[ident]}")
+    return out
 
 
 # ------------------------------------------------------------------ the shared desktop build

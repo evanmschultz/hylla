@@ -344,6 +344,60 @@ def library_state_cleared():
             fail(f"release deleted OS state of {ident}, which is not a lane test app")
 
 
+def user_dir_state_cleared():
+    """What a lane app's WebKit and Metal wrote under its identifier in the per-user temp and cache
+    dirs goes with the lane; another identifier's there, recorded by nobody, stays."""
+    root = new_root("tmpstate")
+    temp, cache = os.path.join(BOX, "user-T"), os.path.join(BOX, "user-C")
+    saved = lt.USER_DIRS
+    lt.USER_DIRS = [temp, cache]
+    try:
+        mine, dotted, other = ("app.hylla.test.slot7", "app.hylla.test.slot7.extra",
+                               "app.hylla.test.slot8")
+        for d in (temp, cache):
+            for ident in (mine, dotted, other, "app.hylla", "app.hylla.dev"):
+                os.makedirs(os.path.join(d, ident, "WebKit"), exist_ok=True)
+        lt.record_identifier("tmpstate", mine, root)
+        lt.record_identifier("tmpstate", dotted, root)
+        rep = lt.release("tmpstate", root, sim_runner=FakeSim([]), lsof=lsof_now)
+        for d in (temp, cache):
+            for ident in (mine, dotted):
+                if os.path.lexists(os.path.join(d, ident)):
+                    fail(f"release left {ident}'s state in {d}: {rep}")
+            for ident in (other, "app.hylla", "app.hylla.dev"):
+                if not os.path.isdir(os.path.join(d, ident, "WebKit")):
+                    fail(f"release deleted {ident}'s state in {d}, which it never recorded")
+        for d in (temp, cache):
+            if os.path.join(d, mine) not in rep["deleted"]:
+                fail(f"release did not report deleting {os.path.join(d, mine)}: {rep}")
+    finally:
+        lt.USER_DIRS = saved
+
+
+def user_dirs_follow_only_the_real_library():
+    """A suite that points LIBRARY into its box and sets no USER_DIRS reaches no per-user dir."""
+    saved = lt.USER_DIRS
+    lt.USER_DIRS = None
+    try:
+        if lt.LIBRARY == lt.HOME_LIBRARY:
+            return fail("control: this suite's LIBRARY is the real one")
+        if lt.user_dirs():
+            fail(f"with LIBRARY redirected, user_dirs() named {lt.user_dirs()}")
+        lt.LIBRARY = lt.HOME_LIBRARY
+        try:
+            got = lt.user_dirs()
+        finally:
+            lt.LIBRARY = os.path.join(BOX, "Library")
+        if sys.platform == "darwin":
+            tmp = os.path.realpath(subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"],
+                                                  capture_output=True, text=True).stdout.strip())
+            if len(got) != 2 or os.path.realpath(got[0]) != tmp:
+                fail(f"beside the real LIBRARY, user_dirs() named {got}, not the temp dir {tmp} "
+                     "and the cache dir")
+    finally:
+        lt.USER_DIRS = saved
+
+
 def job_names_map_one_to_one():
     """F1: only names an identifier carries verbatim; F5: no trailing newline slips through."""
     for bad in ("a.b", "a_b", "A", "A-B", "a-", "a.", "a_", "a--b", "-a", "a\n", "", "a b",
@@ -374,11 +428,13 @@ def identifiers_are_exact():
     """M5b: the prefix itself and a longer word are not test identifiers."""
     root = new_root("ids")
     for bad in ("app.hylla.test", "app.hylla.testfoo", "app.hylla.testfoo.x", "app.hylla.test.x\n",
-                "app.hylla.test.A", "app.hylla", "app.hylla.dev"):
+                "app.hylla.test.A", "app.hylla", "app.hylla.dev", "app.hylla.test.", "app.hylla.test.x.",
+                "app.hylla.test..x", "app.hylla.test.x/../y", "io.hylla.mobile", "io.hylla.mobile.x"):
         if _raises(lambda b=bad: lt.record_identifier("ids", b, root)) is None:
             fail(f"record_identifier accepted {bad!r}")
-    if _raises(lambda: lt.record_identifier("ids", "app.hylla.test.ids", root)) is not None:
-        fail("control: record_identifier refused a real test identifier")
+    for good in ("app.hylla.test.ids", "app.hylla.test.slot1.extra", "io.hylla.mobile.test.x"):
+        if _raises(lambda g=good: lt.record_identifier("ids", g, root)) is not None:
+            fail(f"control: record_identifier refused the test identifier {good!r}")
 
 
 def unusable_pids_refused():
@@ -1015,7 +1071,8 @@ def main():
     for case in (stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
                  one_watcher_per_lane,
                  release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
-                 held_dir_kept, library_state_cleared, keeper_needs_ttl,
+                 held_dir_kept, library_state_cleared, user_dir_state_cleared,
+                 user_dirs_follow_only_the_real_library, keeper_needs_ttl,
                  sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,

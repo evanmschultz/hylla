@@ -434,19 +434,47 @@ pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
     Ok(Claim { file })
 }
 
-/// The output of the ignored test `test` of the suite binary `suite`, run
-/// alone with `env` on top of this process's: how a test asks a copy of its
-/// own suite, placed in another build dir, what [`launch`] mints there. It
-/// runs a test binary, never the app.
-pub fn run_ignored_test(suite: &Path, test: &str, env: &[(&str, &Path)]) -> std::process::Output {
-    let mut command = Command::new(suite);
-    command.args([test, "--exact", "--ignored", "--nocapture"]);
-    for (key, value) in env {
-        command.env(key, value);
+/// `path`, once it is shown to be this test binary or a copy of it, byte for
+/// byte: the one program a background suite may run itself, which
+/// `background_launch.rs`'s scan holds every such suite to. Any other file,
+/// the app binary first among them, panics here before it can run.
+pub fn this_suite(path: &Path) -> &Path {
+    let me = std::env::current_exe().expect("this test binary");
+    assert!(
+        same_bytes(&me, path),
+        "{} is not this test binary ({}) or a copy of it: a background suite runs only its own \
+         binary itself, and the app only through `launch`",
+        path.display(),
+        me.display()
+    );
+    path
+}
+
+/// Whether the files at `a` and `b` hold the same bytes; an unreadable one
+/// does not.
+pub fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read as _;
+    let open = |p: &Path| std::fs::File::open(p).ok();
+    let (Some(fa), Some(fb)) = (open(a), open(b)) else {
+        return false;
+    };
+    let len = |f: &std::fs::File| f.metadata().map(|m| m.len()).ok();
+    if len(&fa).is_none() || len(&fa) != len(&fb) {
+        return false;
     }
-    command
-        .output()
-        .unwrap_or_else(|e| panic!("run {}: {e}", suite.display()))
+    let (mut ra, mut rb) = (std::io::BufReader::new(fa), std::io::BufReader::new(fb));
+    let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+    loop {
+        let Ok(n) = ra.read(&mut ba) else {
+            return false;
+        };
+        if n == 0 {
+            return true;
+        }
+        if rb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
+    }
 }
 
 /// The [`Site`] of the launch this call makes.

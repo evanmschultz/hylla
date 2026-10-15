@@ -64,9 +64,17 @@ IDENTIFIERS = "identifiers.json"
 # caches, logs, preferences, plugin stores. Measured: one 15 s run of a lane app wrote five of
 # these. Deleted only for an identifier this lane RECORDED, and only under a test prefix, so
 # stable (`app.hylla`) and dev (`app.hylla.dev`) state is out of reach by construction.
-LIBRARY = os.path.expanduser("~/Library")
+HOME_LIBRARY = os.path.expanduser("~/Library")
+LIBRARY = HOME_LIBRARY
 LIBRARY_DIRS = ("Application Support", "Caches", "Logs", "WebKit", "HTTPStorages")
-TEST_ID = re.compile(r"^(app\.hylla\.test|io\.hylla\.mobile\.test)\.[a-z0-9-]+$")
+# macOS keys two more dirs by identifier outside ~/Library: the per-user TEMP dir (WebKit's own
+# scratch, `$TMPDIR/<ident>/WebKit`) and the per-user CACHE dir (`<ident>/com.apple.metalfe`).
+# Measured: one real desktop launch wrote both. None reads them from `getconf`; a suite sets a list.
+USER_DIRS = None
+USER_DIR_KEYS = ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")
+# Every segment after a test prefix is [a-z0-9-]: a dotted tail such as `app.hylla.test.slot1.extra`
+# stays under the prefix that only test builds carry, and no segment can be empty or `..`.
+TEST_ID = re.compile(r"^(app\.hylla\.test|io\.hylla\.mobile\.test)(\.[a-z0-9-]+)+$")
 # The simctl runner `release` hands devices.py; None is the real one. Test suites set a recorder.
 SIM_RUNNER = None
 PIDS = "pids.json"
@@ -367,6 +375,33 @@ def _library_targets(ident):
         os.path.join(LIBRARY, "Saved Application State", ident + ".savedState")]
 
 
+def user_dirs():
+    """The per-user temp and cache dirs macOS keys app state by identifier in.
+
+    WHY ONLY BESIDE THE REAL LIBRARY: a suite that points LIBRARY into its own box and forgets
+    USER_DIRS must reach nothing of the developer's, so with LIBRARY redirected and USER_DIRS unset
+    there are none. Off macOS there are none. A `getconf` that cannot answer on macOS raises: a
+    release must not call state it could not find cleared."""
+    if USER_DIRS is not None:
+        return list(USER_DIRS)
+    if LIBRARY != HOME_LIBRARY or sys.platform != "darwin":
+        return []
+    dirs = []
+    for key in USER_DIR_KEYS:
+        p = subprocess.run(["getconf", key], capture_output=True, text=True)
+        path = p.stdout.strip()
+        if p.returncode or not os.path.isabs(path):
+            raise LaneTestError(f"`getconf {key}` gave no absolute dir (exit {p.returncode}): "
+                                f"{(p.stderr or p.stdout).strip()!r}")
+        dirs.append(path)
+    return dirs
+
+
+def _user_targets(ident):
+    """Every path macOS keeps `ident`'s own state at outside LIBRARY."""
+    return [os.path.join(d, ident) for d in user_dirs()]
+
+
 def _remove_library(target, report, dry_run):
     if not os.path.lexists(target):
         return
@@ -388,7 +423,7 @@ def _release_library(path, report, dry_run):
         if not isinstance(ident, str) or not TEST_ID.fullmatch(ident):
             report["kept"].append((f"identifier {ident!r}", "not a lane test identifier"))
             continue
-        for target in _library_targets(ident):
+        for target in _library_targets(ident) + _user_targets(ident):
             _remove_library(target, report, dry_run)
 
 

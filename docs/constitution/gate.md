@@ -232,6 +232,9 @@ runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
 runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask foundation
 
 # The .claude/tools suites: hosted CI does not run them (DL-533 item 5), so this is their only gate.
+# Each runs with HYLLA_TOOL_SUITES_REQUIRE_REAL=1, so a real tier behind a stand-in RUNS or fails: the
+# declare and pair suites build this checkout's wdio desktop per identity in "$GATE_TAURI/desktops"
+# and launch it in the background. Every SKIP line a suite still prints is named again at the end.
 runs tool-suites && step tool-suites env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tool-suites
 # `frontend-static` through the SAME entry point hosted CI calls: tsc over src and e2e, biome lint
 # and format, and `licence lists current`. The vitest steps run each project's binary as

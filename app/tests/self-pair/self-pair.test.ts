@@ -144,9 +144,9 @@ describe("self-pair.sh", () => {
 });
 
 /**
- * Every SKIP line but the real-desktop tier's. That tier needs a wdio lane
- * build and the machine's scratch root, which this run withholds so the suite
- * never reaches the developer's real one; the tool-suites gate runs it.
+ * Every SKIP line but the real-desktop tier's. That tier builds the desktop
+ * under the machine's scratch root, which this run withholds so the suite
+ * never reaches the developer's real one; the tool-suites gate requires it.
  */
 function skipsBesidesTheRealDesktop(stdout: string): string[] {
   return stdout
@@ -158,13 +158,16 @@ function skipsBesidesTheRealDesktop(stdout: string): string[] {
     );
 }
 
-/** The suites' environment, without what would lead them to a real root or build. */
+/**
+ * The suites' environment, without what would lead them to a real root or
+ * build, or require the real tier this run withholds.
+ */
 function suiteEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of [
     "CASCADE_SCRATCH_ROOT",
     "CARGO_TARGET_DIR",
-    "LANES_REAL_DESKTOP",
+    "HYLLA_TOOL_SUITES_REQUIRE_REAL",
   ])
     delete env[key];
   return env;

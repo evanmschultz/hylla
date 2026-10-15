@@ -191,8 +191,14 @@ fn one_test_launches_as_one_app_from_any_build_dir() {
         .join(suite.file_name().expect("a suite file name"));
     std::fs::copy(&suite, &other_suite).expect("this suite in the second build dir");
 
+    // Each copy of this suite runs only its probe, told which app to launch; a
+    // copy of this test binary, never the app, which `this_suite` proves.
     let probe = |suite: &Path, app: &Path| -> (String, std::path::PathBuf) {
-        let out = background::run_ignored_test(suite, "launch_probe", &[(PROBE_BIN, app)]);
+        let out = std::process::Command::new(background::this_suite(suite))
+            .args(["launch_probe", "--exact", "--ignored", "--nocapture"])
+            .env(PROBE_BIN, app)
+            .output()
+            .unwrap_or_else(|e| panic!("run {}: {e}", suite.display()));
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
             out.status.success(),

@@ -1,13 +1,15 @@
 """`lanes.py pair` against the REAL desktop up to the phone, and stand-in `idb` and `xcrun`.
 
-The real-desktop case runs the wdio lane build the declare suite finds (`real_desktop`), named and
-launched as self-pair.sh does, and shows `pair` accepts it and refuses its pre-slot name. It stops
-at the acceptance: past it, pairing opens the link on this machine's networks and needs the signed
-phone app answering on a simulator, which no stand-in may play.
+The real-desktop cases run this checkout's desktop, built for real by the declare suite's
+`real_desktops`, named and launched as self-pair.sh does: `pair` accepts the slot's build and
+refuses its pre-slot name, and refuses the real app built as another slot, as the per-job name and
+as the phone test app. It stops at the acceptance: past it, pairing opens the link on this
+machine's networks and needs the signed phone app answering on a simulator, which no stand-in may
+play.
 
 Every other case needs a desktop that answers as a phone pairs with it, which the real app does
-only when a real phone pairs: `PairDesktop` (the declare suite's stand-in, taught the pairing
-commands). This process listens on its port and holds the lane's settings.db open, so the real
+only when a real phone pairs, or an identity no real build may take (`app.hylla`, `app.hylla.dev`):
+`PairDesktop` (the declare suite's stand-in, taught the pairing commands). This process listens on its port and holds the lane's settings.db open, so the real
 `lsof` the verb runs sees it. The phone stand-ins sit first on the child's PATH, answer from a
 device list and a label map this suite writes, and append every call they get to one event log the
 stand-in desktop appends to as well, so the ORDER of steps across desktop and phone is read from
@@ -55,6 +57,8 @@ SCREEN = {"width": 200, "height": 240}
 
 failures = []
 ran = []
+# What `main` builds for this suite (`dt.real_desktops`); None when the tier does not run.
+REAL = None
 
 STUB = r'''#!{python} -B
 import json, os, sys
@@ -245,11 +249,9 @@ def pair_accepts_the_real_desktop_self_pair_names_and_refuses_its_old_name():
     there, before the link is turned on, since the pairing that follows opens the link on this
     machine's networks and needs the signed phone app on a simulator. The name self-pair.sh gave
     before slots (an identifier recorded, no slot taken) is refused by the CLI before anything."""
-    real = dt.real_desktop()
-    if real is None:
-        return dt.skip_real("pair")
-    bundle, ident, slot = real
-    print(f"real-desktop tier: {bundle} ({ident})")
+    if REAL is None:
+        return
+    bundle, ident, slot = REAL["slot"]
     with dt.real_lane("x", bundle, ident, slot, recorded=False) as r, \
             phone("x", r["root"]) as p:
         port, root = r["port"], r["root"]
@@ -324,9 +326,37 @@ def expect_untouched(label, r, asked=True):
 
 
 @case
+def refuses_the_real_desktop_built_as_any_other_app():
+    """The real wdio desktop as another slot's build (x holds the next slot), as the per-job name
+    lane apps ran as before slots, and as the phone test app, each on x's data and launched as
+    self-pair.sh launches it: refused by name before any device is touched, the real row
+    unchanged."""
+    if REAL is None:
+        return
+    bundle, ident, slot = REAL["slot"]
+    for label, build, answers, holds in (
+            ("another slot's build", bundle, ident, slot + 1),
+            ("the per-job name", REAL[dt.PER_JOB_BUILD[0]], dt.PER_JOB_BUILD[0], 1),
+            ("the phone test app", REAL[dt.PHONE_BUILD[0]], dt.PHONE_BUILD[0], 1)):
+        with dt.real_lane("x", build, answers, holds, recorded=False) as r, \
+                phone("x", r["root"]) as p:
+            port = r["port"]
+            before = dt.ask(port, "remote_link_settings_show").get("settings")
+            own = lanetest.slot_identity(holds)[0]
+            expect(f"real desktop as {label}", pair(p, port=port), 3, f"'{answers}'",
+                   f"not the lane test app {own}")
+            if phone_calls(p):
+                fail(f"real desktop as {label}: acted on a device: {phone_calls(p)}")
+            after = dt.ask(port, "remote_link_settings_show").get("settings")
+            if after != before:
+                fail(f"real desktop as {label}: a refusal changed the row: {before} -> {after}")
+
+
+@case
 def refuses_every_desktop_but_the_jobs_lane_test_app():
-    for ident in ("app.hylla", "app.hylla.dev", "app.hylla.test.slot2", "app.hylla.test.x",
-                  "io.hylla.mobile.test.x"):
+    """Answers no real build may give: the installed and dev identities, whose builds would share
+    the developer's own app state (the declare suite's FakeDesktop says why)."""
+    for ident in ("app.hylla", "app.hylla.dev"):
         with rig(identifier=ident) as r:
             expect(f"identifier {ident}", pair(r), 3, f"'{ident}'",
                    "not the lane test app app.hylla.test.slot1")
@@ -656,11 +686,15 @@ def pair_hands_the_declaration_to_the_one_declare_function():
 
 
 def main():
-    for fn in ran:
-        try:
-            fn()
-        except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
-            fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
+    global REAL
+    with dt.real_desktops((dt.PER_JOB_BUILD, dt.PHONE_BUILD)) as REAL:
+        for fn in ran:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
+                fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
+    # What the declare suite's helpers recorded (the real tier's build and release) is this run's.
+    failures.extend(dt.failures)
     for f in failures:
         print(f)
     print(f"lanes_pair: {len(ran)} case(s), {len(failures)} failure(s)")
