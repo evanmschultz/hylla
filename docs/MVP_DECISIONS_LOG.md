@@ -19576,3 +19576,14 @@ Broken if: the parse is removed; a parsed name adds a recipient or escalates; an
 
 Broken if: a moved-only unit re-summarises its dependants; a closed version is not searchable by a
 temporal query; a half-made version is served as current; an aborted version's rows outlive it.
+
+## DL-641 · AT THE SMALLEST SIZES THE TO ROW FOLDS INTO THE BOX'S LABEL LINE (dev-ruled 2026-10-15, card 1210751c, answer "A")
+
+1. **When the writing area cannot hold the To row, one line of text and Send** (measured at a
+   420x280 window with the sidebar open: 82 px of room for 140 px of need), the To row becomes one
+   compact line inside the box's label line ("To: developer ▾"). Who it goes to, the text and Send
+   all stay in sight while typing.
+2. The compact To line keeps the full picker, keyboard reach, names and roles of the normal row.
+
+Broken if: at any window size, while typing, the recipients, the line being typed or Send leaves
+sight; the compact line loses a picker action or its accessible name.
