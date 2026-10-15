@@ -1,10 +1,16 @@
 import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder, WCAG_TAGS } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import {
+  fakeKeyboard,
+  mountPhoneHandling,
+  showKeyboard,
+} from "./fake-keyboard";
 import { workResults, workWrite, workWrites } from "./work-writes";
 
 /**
@@ -367,7 +373,202 @@ test.describe("a settings request on the board (live devserver)", () => {
 
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
+
+  /**
+   * On a phone, the answer box's folded "To" on its Reason line reads
+   * "To: builder +n" with no gap before "+n", keyboard up and down. That line
+   * is drawn hidden until the keyboard comes up, by a style alone: "builder",
+   * measured while hidden, was never measured again once shown, and kept the
+   * room of a longer name, a gap before "+n" (seen on the simulator).
+   */
+  test("the answer box's folded To reads 'builder +n' with no gap, keyboard up and down", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      /1280x800/.test(testInfo.project.name),
+      "the keyboard's line is judged at the phone and tablet sizes",
+    );
+    const project = testInfo.project.name;
+    const asked = askForDays(40 + (Date.now() % 50));
+    // builder writes on it once, so the board offers builder as a recipient.
+    const cardKey = asked.cardNode.split("/").pop() ?? asked.cardNode;
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          { card_id: cardKey, agent_id: "builder", body: "Asked." },
+        ],
+      ],
+      { cardKey, agentId: "builder" },
+    );
+    const errors = collectBrowserErrors(page);
+    await page.addInitScript(fakeKeyboard);
+    // A width settled a frame late reaches the page as a window error alone.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __loops: string[] };
+      w.__loops = [];
+      window.addEventListener("error", (e) => {
+        if (/ResizeObserver loop/.test(e.message)) w.__loops.push(e.message);
+      });
+    });
+    const seen: Record<string, Room> = {};
+    // Each mode is opened in, not switched to, as the request's own scan.
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      Object.assign(
+        seen,
+        await answerToRoom(page, asked, scheme, testInfo.outputPath(".")),
+      );
+      expect(
+        await page.evaluate(
+          () => (window as unknown as { __loops: string[] }).__loops,
+        ),
+        `${scheme}: no width settled a frame late`,
+      ).toEqual([]);
+    }
+    for (const [at, r] of Object.entries(seen)) {
+      const said = `${project} ${at}: ${JSON.stringify(r)}`;
+      expect.soft(r.name, said).toBe("builder");
+      expect.soft(r.cut, said).toBe(false);
+      expect
+        .soft(r.after, `room after "builder", ${said}`)
+        .toBeLessThanOrEqual(1);
+    }
+    // Seen with the keyboard up in both modes; down, where the line shows.
+    testInfo.annotations.push({
+      type: "measured",
+      description: JSON.stringify(seen),
+    });
+    expect(Object.keys(seen)).toEqual(
+      expect.arrayContaining(["light-up", "dark-up"]),
+    );
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
 });
+
+/** Where the answer box's first name ends, against its box and the "+n". */
+interface Room {
+  name: string | null;
+  more: string;
+  least: string;
+  whole: number;
+  cut: boolean;
+  after: number;
+  toPlus: number;
+}
+
+/**
+ * Opens the request on a phone, picks builder first and the rest after with
+ * the keyboard down, then reads the folded "To" on the Reason line with the
+ * keyboard up, and down where it shows there, each kept as a picture.
+ */
+async function answerToRoom(
+  page: Page,
+  asked: Asked,
+  scheme: "light" | "dark",
+  outDir: string,
+): Promise<Record<string, Room>> {
+  const detail = await openRequest(page, asked);
+  await mountPhoneHandling(page);
+  const lightness = await page.evaluate(() => {
+    const rgb = getComputedStyle(document.body).backgroundColor.match(
+      /\d+(\.\d+)?/g,
+    );
+    return rgb === null
+      ? -1
+      : (Number(rgb[0]) + Number(rgb[1]) + Number(rgb[2])) / 3;
+  });
+  if (scheme === "dark") expect(lightness, "drawn dark").toBeLessThan(80);
+  else expect(lightness, "drawn light").toBeGreaterThan(170);
+  const form = detail.getByTestId("kanban-answer-form");
+  const reason = form.getByRole("textbox");
+
+  // builder first, then the rest, picked with the keyboard down from
+  // whichever way "To" is drawn now.
+  const opener = form
+    .locator(
+      '[data-testid="composer-to-add"], [data-testid="composer-to-line"], [data-testid="composer-to-folded"]',
+    )
+    .filter({ visible: true })
+    .first();
+  const menu = page.getByRole("menu");
+  // At a phone's width a pick can swap the row between its chips and its
+  // folded button, which shuts the list: it is opened again for each pick.
+  const tick = async (name: string) => {
+    if ((await menu.count()) === 0) {
+      await transitionsDone(page);
+      await opener.click();
+    }
+    await menu
+      .getByRole("menuitemcheckbox", { name, exact: true })
+      .click({ timeout: 15_000 });
+  };
+  const before = JSON.parse(
+    (await form
+      .locator("[data-recipients]")
+      .first()
+      .getAttribute("data-recipients")) ?? "[]",
+  ) as string[];
+  const rest = before.filter((n) => n !== "builder");
+  if (rest.length === 0) rest.push(ASKER);
+  for (const name of before) await tick(name);
+  await tick("builder");
+  for (const name of rest) await tick(name);
+  if ((await menu.count()) > 0) await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(form.locator("[data-recipients]").first()).toHaveAttribute(
+    "data-recipients",
+    JSON.stringify(["builder", ...rest]),
+  );
+
+  const line = form.getByTestId("composer-to-line");
+  const room = () =>
+    line.evaluate((b): Room => {
+      const name = b.querySelector("[data-composer-to-first]") as HTMLElement;
+      const more = name.nextElementSibling as HTMLElement | null;
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      const text = range.getBoundingClientRect();
+      const moreRange = document.createRange();
+      if (more !== null) moreRange.selectNodeContents(more);
+      return {
+        name: name.textContent,
+        more: more?.textContent ?? "",
+        least: getComputedStyle(name).minWidth,
+        whole: name.scrollWidth,
+        cut: name.scrollWidth > name.clientWidth,
+        // Past the name's last letter, inside its own box.
+        after: name.getBoundingClientRect().right - text.right,
+        // From the name's last letter to the "+": one space's width.
+        toPlus:
+          more === null
+            ? -1
+            : moreRange.getBoundingClientRect().left - text.right,
+      };
+    });
+
+  const seen: Record<string, Room> = {};
+  await reason.click();
+  await showKeyboard(page, 300);
+  await expect(line).toBeVisible();
+  await expect(line).toContainText(`To: builder +${rest.length}`);
+  await transitionsDone(page);
+  seen[`${scheme}-up`] = await room();
+  await line.screenshot({
+    path: path.join(outDir, `answer-to-${scheme}-up.png`),
+  });
+  await page.screenshot({ path: path.join(outDir, `answer-${scheme}-up.png`) });
+  await showKeyboard(page, 0);
+  await reason.blur();
+  if (await line.isVisible()) {
+    await transitionsDone(page);
+    seen[`${scheme}-down`] = await room();
+    await line.screenshot({
+      path: path.join(outDir, `answer-to-${scheme}-down.png`),
+    });
+  }
+  return seen;
+}
 
 test.describe("a delivery line in a narrow window (live devserver)", () => {
   test("names a 40-character recipient readably at 320 px wide", async ({

@@ -29,7 +29,7 @@ import { FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
 import { Label } from "@/components/ui/label";
 import { RemovableChip } from "@/components/ui/removable-chip";
-import { Textarea } from "@/components/ui/textarea";
+import { GROW_SHARE, Textarea } from "@/components/ui/textarea";
 import { AddFiles } from "@/features/attachments/AddFiles";
 import {
   type HyllaClient,
@@ -38,7 +38,7 @@ import {
 } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
-import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import { KEYBOARD_BAR, useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
 import { PHONE_TAB_BAR } from "@/modules/phoneNav/PhoneTabBar";
@@ -59,6 +59,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
+  type ComponentProps,
   type CSSProperties,
   type Dispatch,
   type FormEvent,
@@ -67,6 +68,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -75,9 +77,10 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { formatSize, LinkMark } from "./Attachments";
 import { useBoardSessions } from "./boardNames";
-import { CardText } from "./CardText";
+import { CardText, ShownAsSwitch } from "./CardText";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -167,9 +170,14 @@ export function coveredFoot(area: HTMLElement): number {
  *
  * Decided by the stylesheet, so `markTightPanel` measures with the row in
  * place and the row comes back in the frame focus moves.
+ *
+ * Never on a phone, known by its tab bar: there the "To" row folds into the
+ * label line to leave Send its room (DL-641), and that fold is decided with
+ * Send's row drawn. Taken away from an empty box only, the row unfolded and
+ * the box looked one way empty and another written in.
  */
 const SEND_ROW_AWAY_AT_REST =
-  "[[data-card-tight]_[data-card-dock]:not(:focus-within):not(:has([aria-haspopup=menu][aria-expanded=true]))_[data-composer-empty]_&]:hidden";
+  "[html:not(:has([data-phone-tab-bar]))_[data-card-tight]_[data-card-dock]:not(:focus-within):not(:has([aria-haspopup=menu][aria-expanded=true]))_[data-composer-empty]_&]:hidden";
 
 /** The bar's Markdown keys over a composer, in the order they show. */
 const MARKDOWN_KEYS: readonly {
@@ -208,6 +216,29 @@ export function heldFoot(box: HTMLElement, area: HTMLElement): number {
 }
 
 /**
+ * Where what is held at the top of a pinned box's area ends once the area
+ * scrolls down under it: stuck at the area's top, inside its top padding as
+ * the browser keeps a sticky box. Drawn lower now, as a "To" row is under a
+ * label line that scrolls away, it rises as the area scrolls, and so does
+ * the line under it: the room the line has is counted from where the row
+ * stops, not from where it is drawn.
+ */
+function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
+  const areaTop = area.getBoundingClientRect().top + area.clientTop;
+  const stuckAt = areaTop + px(getComputedStyle(area).paddingTop);
+  let foot = areaTop;
+  for (const el of box
+    .closest(COMPOSER)
+    ?.querySelectorAll<HTMLElement>("[data-composer-held]") ?? [])
+    if (el.offsetHeight > 0)
+      foot = Math.max(
+        foot,
+        Math.min(el.getBoundingClientRect().bottom, stuckAt + el.offsetHeight),
+      );
+  return foot;
+}
+
+/**
  * Scrolls `area`, and only `area`, so the box's last line, where the caret
  * is as text is typed, shows clear of what is held over the area's top, and
  * `send` shows under it, moving the area as little as it can. Where both do
@@ -235,8 +266,12 @@ export function revealTyping(
     area.clientHeight -
     coveredFoot(area);
   // Down far enough for the foot, never so far the typed line goes under
-  // what is held at the top.
-  if (foot > bottom) area.scrollTop += Math.min(foot - bottom, lineTop - top);
+  // what is held at the top, where it stops as the area scrolls.
+  if (foot > bottom)
+    area.scrollTop += Math.min(
+      foot - bottom,
+      lineTop - stuckHeldFoot(box, area),
+    );
   else if (lineTop < top) area.scrollTop -= top - lineTop;
 }
 
@@ -313,7 +348,8 @@ export interface PinnedParts {
 }
 
 export interface PinnedFit {
-  held: "both" | "row" | "none";
+  /** `line`: the "To" row folded into the label line, which is held. */
+  held: "both" | "row" | "line" | "none";
   /** The most the refusal's words may take; null where they show whole. */
   saidMax: number | null;
   /** The most the box may take; null where it is as tall as its text asks. */
@@ -393,6 +429,28 @@ function sendFoot(form: HTMLElement, gap: number): number {
     foot += gap + part.offsetHeight;
   }
   return 0;
+}
+
+/**
+ * How far the foot of the row Send is on lies below `shown`'s, the box or
+ * its preview, as drawn now, px; 0 where either is not drawn. Measured, not
+ * summed: sideways over a phone's keyboard Send stands beside the box
+ * (`phoneInputs.css`) and takes nothing under it.
+ */
+export function sendBelow(
+  shown: HTMLElement | null,
+  form: HTMLElement,
+): number {
+  const send = form.querySelector<HTMLElement>(
+    '[data-composer-body] button[type="submit"]',
+  );
+  if (shown == null || send == null) return 0;
+  if (shown.offsetHeight === 0 || send.offsetHeight === 0) return 0;
+  const row = send.closest<HTMLElement>("[data-composer-send-row]") ?? send;
+  return Math.max(
+    0,
+    row.getBoundingClientRect().bottom - shown.getBoundingClientRect().bottom,
+  );
 }
 
 /**
@@ -527,6 +585,13 @@ export interface ComposerRecipients {
   onChange: (picked: string[]) => void;
 }
 
+/** A composer with no "To" row still calls the picker's hooks. */
+const NO_RECIPIENTS: ComposerRecipients = {
+  picked: [],
+  choices: [],
+  onChange: () => {},
+};
+
 /**
  * Says, beside the "To" row, why Send waits when no one is picked, and the
  * other way to address it (DL-619 item 1).
@@ -571,30 +636,169 @@ export function wrapsLines(items: readonly HTMLElement[]): boolean {
   return items.some((el) => el !== first && el.offsetTop >= firstBottom);
 }
 
+/** How long the rest of a press may still come: past WebKit's double-tap wait. */
+const PRESS_REST_MS = 1000;
+
+/** What ends a press's rest: the next press or key. */
+const ENDS = ["pointerdown", "keydown"] as const;
+
 /**
- * The "To" row: each recipient a chip that takes them off, and "Add", which
- * offers everyone who may be picked with a tick by each one picked.
- *
- * `oneLine`, for a box pinned under a thread: where the chips would take a
- * second line, the row is one button instead, "orchestrator and 2 more",
- * which opens the same list. A taller row pushed the box out of the pinned
- * area, which then scrolled the "To" and the first names out of sight, so a
- * send could go to someone the person never saw. One name and "Add" can
- * take two lines in a narrow pane too, so one name folds as well.
+ * Keeps the rest of a press already stopped as it went down, its lift and
+ * the click after, from everything on the page: the press shut a list, and
+ * what lies under it must not act. `onLift` runs as a finger lifts, where iOS
+ * still lets focus raise the keyboard. Ends at the click, at the next press
+ * or key, at a cancelled press, as a scroll is, or once no click can still
+ * come: a key's click, or a later press's, is never taken.
  */
-function ToRow({
-  recipients,
-  disabled,
-  oneLine,
+function swallowPress(finger: boolean, onLift: () => void): void {
+  const stop = (e: Event): void => {
+    e.stopPropagation();
+    if (e.cancelable) e.preventDefault();
+  };
+  const lift = (e: Event): void => {
+    stop(e);
+    if (finger) onLift();
+  };
+  const click = (e: Event): void => {
+    stop(e);
+    end();
+  };
+  const kinds: [string, (e: Event) => void][] = [
+    ["pointerup", stop],
+    ["mousedown", stop],
+    ["mouseup", stop],
+    ["touchend", lift],
+    ["click", click],
+  ];
+  let next = 0;
+  const end = (): void => {
+    window.clearTimeout(timer);
+    window.clearTimeout(next);
+    for (const [kind, on] of kinds)
+      document.removeEventListener(kind, on, true);
+    for (const kind of ENDS) document.removeEventListener(kind, end, true);
+    document.removeEventListener("pointercancel", end, true);
+  };
+  for (const [kind, on] of kinds) document.addEventListener(kind, on, true);
+  // Added once this press is over, so only the next one ends it.
+  next = window.setTimeout(() => {
+    for (const kind of ENDS) document.addEventListener(kind, end, true);
+  }, 0);
+  document.addEventListener("pointercancel", end, true);
+  const timer = window.setTimeout(end, PRESS_REST_MS);
+}
+
+/**
+ * A menu a press outside only shuts: what is under the press never hears
+ * it, its lift or its click, so a tap meant to shut the list never acts on
+ * the page beneath, as it folded the card's thread on the phone. Heard
+ * before the page's own handlers, while the list is open. Each opens and
+ * shuts on its own, as a second one drawn hidden for a narrower layout must
+ * not open with it.
+ */
+function OutsideOnlyShuts({
+  trigger,
+  onOpenChange,
+  onPressOutside,
+  contentRef,
+  children,
+  ...content
 }: {
-  recipients: ComposerRecipients;
-  disabled: boolean;
-  oneLine: boolean;
-}): ReactElement {
-  const toId = useId();
+  trigger: ReactElement;
+  onOpenChange: (open: boolean) => void;
+  /** A press outside shut it; `touch` where a finger or pen made it. */
+  onPressOutside: (touch: boolean) => void;
+  contentRef: RefObject<HTMLDivElement | null>;
+} & Omit<ComponentProps<typeof DropdownMenuContent>, "ref">): ReactElement {
+  const [open, setOpen] = useState(false);
+  const list = useRef<HTMLDivElement | null>(null);
+  const change = (next: boolean): void => {
+    setOpen(next);
+    onOpenChange(next);
+  };
+  const latest = useRef({ change, onPressOutside });
+  latest.current = { change, onPressOutside };
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent): void => {
+      const at = e.target;
+      const shown = list.current;
+      if (!(at instanceof Node) || shown === null || shown.contains(at)) return;
+      // Its own button opens and shuts it as it always does.
+      if (
+        at instanceof Element &&
+        shown.id !== "" &&
+        at.closest(`[aria-controls="${CSS.escape(shown.id)}"]`) !== null
+      )
+        return;
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+      latest.current.onPressOutside(
+        e.pointerType === "touch" || e.pointerType === "pen",
+      );
+      latest.current.change(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [open]);
+  return (
+    <DropdownMenu modal={false} open={open} onOpenChange={change}>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <DropdownMenuContent
+        ref={(el) => {
+          // Cleared only where it still names this list, not another's.
+          if (el !== null || contentRef.current === list.current)
+            contentRef.current = el;
+          list.current = el;
+        }}
+        {...content}
+      >
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * The list of who gets it, opened from the "To" row or from the box's label
+ * line where that row is folded into it (DL-641): one list, so the label
+ * line keeps every action the row has. `menu` wraps the button that opens
+ * it, the list lined up with the button's `edge` that stays put as the names
+ * on it change; `said` is what taking a session off the list said, shown
+ * under the row or the line.
+ */
+interface ToPicker {
+  menu: (trigger: ReactElement, edge?: "start" | "end") => ReactElement;
+  said: ReactNode;
+  /** The list is open: the box's area is measured again as it opens or shuts. */
+  open: boolean;
+}
+
+function useToPicker(
+  recipients: ComposerRecipients,
+  box: RefObject<HTMLTextAreaElement | null>,
+): ToPicker {
   const { picked, choices, onChange } = recipients;
-  // A name picked by a button stays offered, so it can be taken off here too.
-  const offered = [...choices, ...picked.filter((n) => !choices.includes(n))];
+  // The list was opened from writing in the box: shut, by Escape or a press
+  // outside it, focus goes back there, and the text goes on from where it
+  // stopped. Opened from its button by a key, it goes back to the button.
+  const fromBox = useRef(false);
+  // What outside the list shut it: a finger's tap, any other press or focus
+  // moving out, or nothing, as Escape. After either press Radix gives its
+  // button no focus: focus is where the press put it, or the box's.
+  const outside = useRef<"none" | "press" | "touch">("none");
+  const content = useRef<HTMLDivElement | null>(null);
+  // Who was picked as the list opened.
+  const [pickedAtOpen, setPickedAtOpen] = useState<readonly string[]>([]);
+  // A name picked by a button stays offered, so it can be taken off here too,
+  // and stays until the list shuts once it is: gone from under the press, a
+  // keyboard's focus would go with it, and a slip could not be put back.
+  const offered = [
+    ...choices,
+    ...[...pickedAtOpen, ...picked].filter(
+      (n, i, all) => !choices.includes(n) && all.indexOf(n) === i,
+    ),
+  ];
   const board = useBoardSessions();
   // Only a session can be taken off the list: the person, the defaults and
   // the card's writers are no session to forget.
@@ -625,6 +829,206 @@ function ToRow({
         }),
     );
   };
+
+  // The same list turns to the sessions to take off, in place: a second list
+  // beside it would run off a phone's screen.
+  const [removing, setRemoving] = useState(false);
+  const [open, setOpen] = useState(false);
+  const firstSession = useRef<HTMLDivElement | null>(null);
+  const removeEntry = useRef<HTMLDivElement | null>(null);
+  const [turned, setTurned] = useState(0);
+  // Focus follows the turn, so a keyboard keeps its place in the list.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs on each turn of the list.
+  useEffect(() => {
+    if (turned === 0) return;
+    (removing ? firstSession : removeEntry).current?.focus();
+  }, [turned]);
+  const turn = (to: boolean) => {
+    setRemoving(to);
+    setTurned((n) => n + 1);
+  };
+  const onOpenChange = (next: boolean): void => {
+    // A press opens the list before it could move focus: the box still has
+    // it here when the list is opened from writing.
+    if (next) {
+      fromBox.current =
+        box.current !== null && document.activeElement === box.current;
+      outside.current = "none";
+    }
+    setOpen(next);
+    setPickedAtOpen(next ? picked : []);
+    if (!next) setRemoving(false);
+  };
+  // Focus is in no place of its own: on the page, or in the list going away.
+  const nowhere = (): boolean => {
+    const at = document.activeElement;
+    return (
+      at === null ||
+      at === document.body ||
+      !at.isConnected ||
+      content.current?.contains(at) === true
+    );
+  };
+  // Given back while the key or the finger that shut the list is still being
+  // handled where it can be: iOS raises the keyboard only for focus given
+  // then, and a box given focus later drew its ring with no keyboard and
+  // took no typing.
+  const giveBack = (): void => {
+    const b = box.current;
+    if (b?.isConnected && !b.hidden && nowhere()) focusComposerBox(b);
+  };
+  const backToBox = (): void => {
+    if (fromBox.current) giveBack();
+  };
+  // A press outside the list: it shuts, and the finger's lift gives focus
+  // back to the box where the list was opened from writing.
+  const pressedOutside = (touch: boolean): void => {
+    outside.current = touch ? "touch" : "press";
+    swallowPress(touch && fromBox.current, giveBack);
+  };
+  const menu = (trigger: ReactElement, edge: "start" | "end" = "start") => (
+    <OutsideOnlyShuts
+      onOpenChange={onOpenChange}
+      onPressOutside={pressedOutside}
+      trigger={trigger}
+      contentRef={content}
+      align={edge}
+      className="w-auto"
+      onEscapeKeyDown={backToBox}
+      onInteractOutside={() => {
+        if (outside.current === "none") outside.current = "press";
+      }}
+      onCloseAutoFocus={(e) => {
+        const how = outside.current;
+        const back = fromBox.current;
+        fromBox.current = false;
+        outside.current = "none";
+        // Never to the list's button after a press outside: focus is where
+        // the press left it, or the box's. Nor from writing at all: shut
+        // from inside, as by Escape, it goes back to the box.
+        if (how !== "none" || back) e.preventDefault();
+        // A finger's tap gives it back as it lifts, not now: iOS would
+        // draw the box focused with no keyboard.
+        if (back && how !== "touch") giveBack();
+      }}
+    >
+      {removing ? (
+        <>
+          <DropdownMenuLabel>Take off the list</DropdownMenuLabel>
+          {removable.map((name, i) => (
+            <DropdownMenuItem
+              key={name}
+              ref={i === 0 ? firstSession : undefined}
+              data-session-remove={name}
+              aria-label={`Take ${name} off the list`}
+              onSelect={() => takeOff(name)}
+            >
+              {name}
+            </DropdownMenuItem>
+          ))}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            data-session-remove-back=""
+            onSelect={(e) => {
+              e.preventDefault();
+              turn(false);
+            }}
+          >
+            Back to who gets this
+          </DropdownMenuItem>
+        </>
+      ) : (
+        <>
+          {offered.map((name) => (
+            <DropdownMenuCheckboxItem
+              key={name}
+              checked={picked.includes(name)}
+              // Stays open, so several can be picked in one go.
+              onSelect={(e) => e.preventDefault()}
+              onCheckedChange={(on) =>
+                onChange(
+                  on === true
+                    ? [...picked.filter((n) => n !== name), name]
+                    : picked.filter((n) => n !== name),
+                )
+              }
+            >
+              {name}
+            </DropdownMenuCheckboxItem>
+          ))}
+          {/* One entry the sessions wait behind, so each name is listed
+                once however many sessions there are. */}
+          {removable.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                ref={removeEntry}
+                data-session-remove-open=""
+                onSelect={(e) => {
+                  e.preventDefault();
+                  turn(true);
+                }}
+              >
+                Take a session off the list…
+              </DropdownMenuItem>
+            </>
+          )}
+        </>
+      )}
+    </OutsideOnlyShuts>
+  );
+
+  return {
+    menu,
+    open,
+    said:
+      said === null ? null : said.error ? (
+        <p
+          role="alert"
+          data-tone="error"
+          data-testid="composer-session-said"
+          className="text-body text-destructive"
+        >
+          {said.text}
+        </p>
+      ) : (
+        <p
+          role="status"
+          data-testid="composer-session-said"
+          className="text-body text-muted-foreground"
+        >
+          {said.text}
+        </p>
+      ),
+  };
+}
+
+/**
+ * The "To" row: each recipient a chip that takes them off, and "Add", which
+ * offers everyone who may be picked with a tick by each one picked.
+ *
+ * `oneLine`, for a box pinned under a thread: where the chips would take a
+ * second line, the row is one button beside its "To" instead, "orchestrator
+ * +2", worded as the label line's (`ToNames`), which opens the same list. A
+ * taller row pushes the box out of the pinned area, which then scrolls the
+ * "To" and the first names out of sight, so a send could go to someone the
+ * person never saw. One name and "Add" can take two lines in a narrow pane
+ * too, so one name folds as well.
+ */
+function ToRow({
+  recipients,
+  picker,
+  disabled,
+  oneLine,
+}: {
+  recipients: ComposerRecipients;
+  picker: ToPicker;
+  disabled: boolean;
+  oneLine: boolean;
+}): ReactElement {
+  const toId = useId();
+  const { picked, onChange } = recipients;
+  const { menu } = picker;
 
   // Folded for this set of names only: a new set is tried in full first.
   const names = picked.join("\n");
@@ -668,98 +1072,6 @@ function ToRow({
     return () => observer.disconnect();
   }, [oneLine]);
 
-  // The same list turns to the sessions to take off, in place: a second list
-  // beside it would run off a phone's screen.
-  const [removing, setRemoving] = useState(false);
-  const firstSession = useRef<HTMLDivElement | null>(null);
-  const removeEntry = useRef<HTMLDivElement | null>(null);
-  const [turned, setTurned] = useState(0);
-  // Focus follows the turn, so a keyboard keeps its place in the list.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs on each turn of the list.
-  useEffect(() => {
-    if (turned === 0) return;
-    (removing ? firstSession : removeEntry).current?.focus();
-  }, [turned]);
-  const turn = (to: boolean) => {
-    setRemoving(to);
-    setTurned((n) => n + 1);
-  };
-  const menu = (trigger: ReactElement) => (
-    <DropdownMenu
-      modal={false}
-      onOpenChange={(open) => {
-        if (!open) setRemoving(false);
-      }}
-    >
-      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-auto">
-        {removing ? (
-          <>
-            <DropdownMenuLabel>Take off the list</DropdownMenuLabel>
-            {removable.map((name, i) => (
-              <DropdownMenuItem
-                key={name}
-                ref={i === 0 ? firstSession : undefined}
-                data-session-remove={name}
-                aria-label={`Take ${name} off the list`}
-                onSelect={() => takeOff(name)}
-              >
-                {name}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              data-session-remove-back=""
-              onSelect={(e) => {
-                e.preventDefault();
-                turn(false);
-              }}
-            >
-              Back to who gets this
-            </DropdownMenuItem>
-          </>
-        ) : (
-          <>
-            {offered.map((name) => (
-              <DropdownMenuCheckboxItem
-                key={name}
-                checked={picked.includes(name)}
-                // Stays open, so several can be picked in one go.
-                onSelect={(e) => e.preventDefault()}
-                onCheckedChange={(on) =>
-                  onChange(
-                    on === true
-                      ? [...picked.filter((n) => n !== name), name]
-                      : picked.filter((n) => n !== name),
-                  )
-                }
-              >
-                {name}
-              </DropdownMenuCheckboxItem>
-            ))}
-            {/* One entry the sessions wait behind, so each name is listed
-                once however many sessions there are. */}
-            {removable.length > 0 && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  ref={removeEntry}
-                  data-session-remove-open=""
-                  onSelect={(e) => {
-                    e.preventDefault();
-                    turn(true);
-                  }}
-                >
-                  Take a session off the list…
-                </DropdownMenuItem>
-              </>
-            )}
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-
   return (
     <>
       {/* Named by its visible "To" rather than a legend, which a flex row
@@ -791,18 +1103,10 @@ function ToRow({
               disabled={disabled}
               aria-label={`${toWords(picked)}. Change who gets this`}
               data-testid="composer-to-folded"
-              // It shrinks to the room beside "To", its first name cut short
-              // there; a button keeps its width otherwise and runs off the edge.
-              className="min-w-0 max-w-full shrink justify-start"
+              title={namesInWords(picked)}
+              className={TO_NAMES_BUTTON}
             >
-              {/* One part of the button, so its gap does not double the space
-                before "and". */}
-              <span className="flex min-w-0">
-                <span className="min-w-0 truncate">{picked[0]}</span>
-                <span className="shrink-0 whitespace-pre">
-                  {andMore(picked)}
-                </span>
-              </span>
+              <ToNames picked={picked} said={false} />
               <HugeiconsIcon
                 icon={ArrowDown01Icon}
                 aria-hidden="true"
@@ -851,26 +1155,176 @@ function ToRow({
           </div>
         )}
       </fieldset>
-      {said !== null &&
-        (said.error ? (
-          <p
-            role="alert"
-            data-tone="error"
-            data-testid="composer-session-said"
-            className="text-body text-destructive"
-          >
-            {said.text}
-          </p>
-        ) : (
-          <p
-            role="status"
-            data-testid="composer-session-said"
-            className="text-body text-muted-foreground"
-          >
-            {said.text}
-          </p>
-        ))}
+      {picker.said}
     </>
+  );
+}
+
+/**
+ * The most letters of the first name a folded "To" keeps in sight, however
+ * narrow the line: enough to tell one name from another, and few enough that
+ * "To:", they and "+n" fit the line of the smallest window, 420 px wide with
+ * the sidebar open. A shorter name keeps all of it.
+ */
+export const FIRST_NAME_LEAST = 6;
+
+/**
+ * How the first name on a folded "To" gives way to a narrow line. A name of
+ * `FIRST_NAME_LEAST` letters or fewer never does: a least wider than the name
+ * would leave a gap after it. A longer one is cut short, never narrower than
+ * that many letters, in `ch`, with half a `ch` over for letters wider than
+ * the digit a `ch` is: with no least, the button's other words keep their
+ * width and the name alone gives way, down to nothing, "To: … +1".
+ */
+function firstNameFit(name: string): {
+  className: string;
+  style?: CSSProperties;
+} {
+  if ([...name].length <= FIRST_NAME_LEAST)
+    return { className: "shrink-0 whitespace-pre" };
+  return {
+    // A button centres its words: cut short, they start where the name does.
+    className: "truncate text-left",
+    style: { minWidth: `${FIRST_NAME_LEAST + 0.5}ch` },
+  };
+}
+
+/**
+ * Whether a first name held to its least (`firstNameFit`) is drawn no wider
+ * than that least, so the least, not the name, decides its width and leaves a
+ * gap before "+n". `scrollWidth` is the name's whole width, cut short or not,
+ * and never less than the least it is drawn at; whole pixels; 0 where nothing
+ * is laid out, as while it is hidden.
+ */
+function drawnNoWiderThanLeast(el: HTMLElement): boolean {
+  const least = px(getComputedStyle(el).minWidth);
+  return least > 0 && el.scrollWidth > 0 && el.scrollWidth <= Math.ceil(least);
+}
+
+/**
+ * A folded "To" button's frame. It shrinks to the room it is left, the first
+ * name cut short there, never past its least (`firstNameFit`), the rest
+ * counted, every name in its name. Shrinkable all the way down: a flex item's
+ * least is otherwise its words' whole width, cut short or not, and a long
+ * name would carry the button past the card's edge.
+ */
+const TO_NAMES_BUTTON = "min-w-0 max-w-full shrink justify-start gap-1 px-2";
+
+/**
+ * What a folded "To" says, on the label line and on the folded row alike:
+ * the first name and how many more, "orch +1". `said` puts "To: " before
+ * them, where no "To" is drawn beside the button, as on the label line.
+ */
+function ToNames({
+  picked,
+  said,
+}: {
+  picked: readonly string[];
+  said: boolean;
+}): ReactElement {
+  const first = picked[0] ?? "";
+  // A name of more letters than the least that is still drawn no wider than
+  // it, as narrow letters are, "planner": a least in `ch`, the width of a
+  // digit, stood wider than the name and left a gap before "+n". Measured,
+  // since only the font knows; such a name never gives way, as a short one.
+  const [narrow, setNarrow] = useState<string | null>(null);
+  const firstRef = useRef<HTMLSpanElement>(null);
+  // Every render: drawn hidden at first, as the label line's is until the row
+  // folds into it, a name has no width to measure until it shows.
+  useLayoutEffect(() => {
+    const el = firstRef.current;
+    if (el !== null && narrow !== first && drawnNoWiderThanLeast(el))
+      setNarrow(first);
+  });
+  // And whenever it is laid out again with no render of its own: the label
+  // line a phone's keyboard shows by a style alone (`phoneInputs.css`), and a
+  // font that loads late. Rendered at once, inside the observer's turn, so
+  // the frame it shows in is painted without the gap; that render lets the
+  // observer go before the name's new width can be observed.
+  useLayoutEffect(() => {
+    const el = firstRef.current;
+    if (
+      el === null ||
+      narrow === first ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+    const observer = new ResizeObserver(() => {
+      if (!drawnNoWiderThanLeast(el)) return;
+      flushSync(() => setNarrow(first));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [first, narrow]);
+  const fit =
+    narrow === first
+      ? { className: "shrink-0 whitespace-pre" }
+      : firstNameFit(first);
+  return (
+    <span className="flex min-w-0">
+      {picked.length === 0 ? (
+        <span className="min-w-0 truncate">To: no one yet</span>
+      ) : (
+        <>
+          {said && <span className="shrink-0 whitespace-pre">To: </span>}
+          <span data-composer-to-first="" ref={firstRef} {...fit}>
+            {picked[0]}
+          </span>
+          {picked.length > 1 && (
+            <span className="shrink-0 whitespace-pre">
+              {` +${picked.length - 1}`}
+            </span>
+          )}
+        </>
+      )}
+    </span>
+  );
+}
+
+/**
+ * The "To" row folded into the box's label line (DL-641): one button that
+ * opens the same list as the row, so every name can still be added or taken
+ * off from here. Its name says every recipient, never a name cut short
+ * unsaid.
+ */
+function ToLine({
+  recipients,
+  picker,
+  disabled,
+}: {
+  recipients: ComposerRecipients;
+  picker: ToPicker;
+  disabled: boolean;
+}): ReactElement {
+  const { picked } = recipients;
+  return picker.menu(
+    <Button
+      type="button"
+      variant="outline"
+      size="touch"
+      disabled={disabled}
+      aria-label={
+        picked.length === 0
+          ? `To: no one yet. ${PICK_RECIPIENT}`
+          : `${toWords(picked)}. Change who gets this`
+      }
+      data-testid="composer-to-line"
+      data-recipients={JSON.stringify(picked)}
+      // Every name for a pointer resting on it too.
+      title={picked.length === 0 ? undefined : namesInWords(picked)}
+      className={TO_NAMES_BUTTON}
+    >
+      <ToNames picked={picked} said />
+      <HugeiconsIcon
+        icon={ArrowDown01Icon}
+        aria-hidden="true"
+        className="shrink-0"
+      />
+    </Button>,
+    // At the line's end, after the label: its left edge moves as names are
+    // picked in the open list, and a list lined up with it moved each time,
+    // a frame late ("ResizeObserver loop").
+    "end",
   );
 }
 
@@ -951,6 +1405,12 @@ export interface ComposerProps {
   sendable: boolean;
   /** Send's words, which say a send is on its way. */
   sendLabel: string;
+  /**
+   * Send's words where the "To" row is folded into the label line (DL-641):
+   * there the Rendered / Raw switch shares Send's row, and beside "Send
+   * comment" it runs past the row's end. Send is still named `sendLabel`.
+   */
+  sendLabelShort?: string;
   onSend: () => void;
   /** Send's look; the default is the page's main action. */
   sendVariant?: "default" | "outline";
@@ -1024,6 +1484,7 @@ export function Composer({
   sending,
   sendable: callerSendable,
   sendLabel,
+  sendLabelShort,
   onSend,
   sendVariant = "default",
   beforeSend,
@@ -1046,15 +1507,19 @@ export function Composer({
   const boxId = useId();
   // A typed @name addresses too (DL-619 item 1); the desktop resolves it and
   // refuses one nobody has, keeping the text.
+  // Never while a send is on its way: Send stays pressable then
+  // (`aria-disabled`), and a second press must send nothing.
   const sendable =
     callerSendable &&
+    !sending &&
     (recipients === undefined ||
       recipients.picked.length > 0 ||
       typesAName(text));
   const workingFolder = useWorkingFolder((s) => s.folder);
   const box = useRef<HTMLTextAreaElement | null>(null);
+  const phone = isPhoneBuild();
   // A keyboard shortcut is no use where there is no keyboard to press it on.
-  const shortcutHint = !isPhoneBuild();
+  const shortcutHint = !phone;
   const attachBox = useCallback(
     (el: HTMLTextAreaElement | null) => {
       box.current = el;
@@ -1094,8 +1559,10 @@ export function Composer({
     }
   };
 
-  // The bar above the phone's keyboard helps write the Markdown and shows it
-  // as the card will. It carries no Send: the form's own is the one Send.
+  // The bar above the phone's keyboard, and on the desktop a switch on the
+  // label's line, show the text as the card will. Neither sends: the form's
+  // own Send is the one Send, and it sends the text as written, to whoever
+  // is picked, whichever way the text is shown.
   const [previewing, setPreviewing] = useState(false);
   const preview = useRef<HTMLElement | null>(null);
   // Where focus goes once the render that shows it has landed.
@@ -1107,10 +1574,38 @@ export function Composer({
     else if (next === "box" && box.current !== null)
       focusComposerBox(box.current);
   });
-  const switchTo = (next: "write" | "preview"): void => {
-    focusNext.current = next === "preview" ? "preview" : "box";
+  // The bar's keys take focus with the switch: the bar stands only while
+  // focus is in the box or its preview. The desktop's switch keeps it, as
+  // the switch on a posted item does, so a keyboard switches back and forth
+  // in place.
+  const switchTo = (next: "write" | "preview", moveFocus = true): void => {
+    focusNext.current = !moveFocus
+      ? null
+      : next === "preview"
+        ? "preview"
+        : "box";
     setPreviewing(next === "preview");
   };
+  // A send that landed empties the box: what comes next is written, not
+  // previewed. On the desktop focus the preview held goes to the box. On the
+  // phone it goes nowhere: iOS raises no keyboard for focus given outside a
+  // press, so a box focused here drew its ring with no keyboard, took no
+  // typing, and held the bar over the keyboard in the tab bar's place. The
+  // preview is blurred before it goes, so the bar hears focus leave: an
+  // element taken off the page lets its focus go with no event. One that did
+  // not land keeps the text, and the preview with it.
+  const wasSending = useRef(sending);
+  useEffect(() => {
+    if (wasSending.current && !sending && text === "") {
+      const held = document.activeElement;
+      if (held instanceof HTMLElement && preview.current?.contains(held)) {
+        if (phone) held.blur();
+        else focusNext.current = "box";
+      }
+      setPreviewing(false);
+    }
+    wasSending.current = sending;
+  }, [sending, text, phone]);
   const mark = (m: MarkdownMark) => (): void => {
     if (box.current !== null) setText(applyMark(box.current, m));
   };
@@ -1174,8 +1669,14 @@ export function Composer({
   );
 
   const pinned = fold !== undefined;
+  const picker = useToPicker(recipients ?? NO_RECIPIENTS, box);
   const toRow = recipients !== undefined && !closed && (
-    <ToRow recipients={recipients} disabled={sending} oneLine={pinned} />
+    <ToRow
+      recipients={recipients}
+      picker={picker}
+      disabled={sending}
+      oneLine={pinned}
+    />
   );
   // Pinned, the label line and the "To" row stay at the top of the pinned
   // area while what is under them scrolls, so who it goes to is always in
@@ -1184,13 +1685,25 @@ export function Composer({
   // Held there only while the box's first line still shows under them. Where
   // both leave it no room, as in a short desktop window, the "To" row alone
   // is held and the label's line scrolls away: who it goes to matters more
-  // than the box's name. Where even the row leaves it none, as on a sideways
-  // phone's strip, nothing is held: held, it would cover the box itself.
+  // than the box's name. Where even the row leaves it none, the row folds
+  // into the label line (`line`, DL-641), which is held: who it goes to, the
+  // line being typed and Send all stay in sight, the thread giving way while
+  // the box is written in (`KanbanCardDetail`). Nothing is held only where
+  // there is no "To" row to fold, or the label line already says who and
+  // still leaves no room, as on a sideways phone's strip.
   const [top, setTop] = useState<HTMLDivElement | null>(null);
   const [heldHeight, setHeldHeight] = useState(0);
   // Laid out in full until measured otherwise, as it is where nothing is laid
   // out to measure.
-  const [held, setHeld] = useState<"both" | "row" | "none">("both");
+  const [held, setHeld] = useState<"both" | "row" | "line" | "none">("both");
+  // As last laid out, and whether there is a "To" row to fold, for the
+  // measure that decides the next.
+  const heldNow = useRef(held);
+  heldNow.current = held;
+  const hasTo = useRef(false);
+  hasTo.current = recipients !== undefined && !closed;
+  // Focus is in the form: the box, or anything beside it, is being used.
+  const [writing, setWriting] = useState(false);
   // The "To" row's height and the gap above it, as last laid out: 0 while the
   // phone's keyboard hides it (`phoneInputs.css`); kept while the box is
   // folded, which takes the row away.
@@ -1213,7 +1726,13 @@ export function Composer({
   // held leaves it and the box room, or the first frame puts the box out of
   // sight.
   const refusing = Boolean(refused);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as a refusal shows or goes, before it is drawn.
+  // Measured again as writing starts or ends and as who it goes to's list
+  // opens or shuts: folded into the label line, the row is kept there only
+  // while one of them lasts, and its end resizes nothing, so no observer
+  // hears it. Unmeasured, a fold made while typing would outlast the writing
+  // in a window grown meanwhile.
+  const pickerOpen = picker.open;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as a refusal shows or goes, and as writing or the list starts or ends, before it is drawn.
   useLayoutEffect(() => {
     const form = top?.parentElement;
     const area = form?.parentElement;
@@ -1234,19 +1753,38 @@ export function Composer({
         rowRoom.current = row.offsetHeight > 0 ? row.offsetHeight + gap : 0;
       const box = form.querySelector("textarea");
       if (box !== null && box.offsetHeight > 0) {
-        boxRoom.current = Math.min(boxRoom.current, box.offsetHeight + gap);
+        // One line from its own line and edges, as well as the least it was
+        // seen at: a box first laid out holding text, as a kept draft is
+        // when the card opens, was never seen at one line, and a refusal
+        // then found no room to take from it.
+        const line = px(getComputedStyle(box).lineHeight);
+        const oneLine =
+          line > 0
+            ? Math.ceil(line + edgeAt(box, "Top") + edgeAt(box, "Bottom"))
+            : Number.POSITIVE_INFINITY;
+        boxRoom.current = Math.min(
+          boxRoom.current,
+          box.offsetHeight + gap,
+          oneLine + gap,
+        );
         // Short of its cap, it is as tall as its text asks.
         if (boxCap.current === null || box.offsetHeight < boxCap.current)
           boxTall.current = box.offsetHeight;
       }
+      // The preview stands in the box's place, and is fitted as the box is:
+      // measured as nothing, the box let a refusal's fit go while previewed.
+      const shown =
+        box !== null && box.offsetHeight > 0
+          ? box
+          : form.querySelector<HTMLElement>("[data-composer-box] > section");
       const said = form.querySelector<HTMLElement>("[data-composer-alerts]");
       // Empty, it is hidden and takes no room.
       const saying =
         said !== null &&
         said.childElementCount > 0 &&
         said.offsetHeight > 0 &&
-        box !== null &&
-        box.offsetHeight > 0;
+        shown !== null &&
+        shown.offsetHeight > 0;
       const headLine = top.querySelector<HTMLElement>("[data-composer-head]");
       // Held, a sticky line sits inside the area's top padding. What the
       // phone's tab bar is drawn over is no room.
@@ -1299,21 +1837,53 @@ export function Composer({
               ? edgeTop + titleFoot + gap + lastBottom + edgeBottom
               : whoRoom,
           ),
-          box: Math.max(box.offsetHeight, boxTall.current),
+          box: Math.max(box?.offsetHeight ?? 0, boxTall.current),
           boxLeast: boxRoom.current - gap,
           send: sendFoot(form, gap),
         });
       } else {
         // The box at its shortest, so a box that grows as text is typed
-        // never moves the "To" about under the person's eyes.
-        const under = Number.isFinite(boxRoom.current) ? boxRoom.current : 0;
+        // never moves the "To" about under the person's eyes, and Send's
+        // row under it: held over a box with no room left for Send, the
+        // label line put Send under a sideways phone's tab bar.
+        const under =
+          (Number.isFinite(boxRoom.current) ? boxRoom.current : 0) +
+          Math.max(0, sendBelow(shown, form) - gap);
+        // Folded into the label line, it stays folded while the box is
+        // written in or its list is open: the thread gives the area its room
+        // then, and unfolding into that room would take it back, folding the
+        // row again under the person's eyes.
+        const writing =
+          form.contains(document.activeElement) ||
+          form.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') !==
+            null;
+        // On a phone, with Send's row drawn, the row alone held left the label
+        // line over it to scroll away as Send was brought into view, and it
+        // scrolled no further than Send needed: cut through, its words, its
+        // switch and its fold arrow half out of sight (874x402 sideways, the
+        // keyboard down). The row folds into the label line instead (DL-641),
+        // which is held whole. Send away, nothing scrolls, and the row alone
+        // is held under the whole line. The phone is known by its own build
+        // or the bars it draws.
+        const onPhone =
+          phone ||
+          document.querySelector(PHONE_TAB_BAR) !== null ||
+          document.querySelector(KEYBOARD_BAR) !== null;
+        const sendDrawn =
+          (form.querySelector<HTMLElement>("[data-composer-send-row]")
+            ?.offsetHeight ?? 0) > 0;
+        const foldsIn = hasTo.current && !lineSaysWho;
         fit = {
           held:
-            room >= restRoom + whoRoom + under
-              ? "both"
-              : room >= whoRoom + under
-                ? "row"
-                : "none",
+            heldNow.current === "line" && writing && !lineSaysWho
+              ? "line"
+              : room >= restRoom + whoRoom + under
+                ? "both"
+                : room >= whoRoom + under && !(onPhone && sendDrawn && foldsIn)
+                  ? "row"
+                  : foldsIn
+                    ? "line"
+                    : "none",
           saidMax: null,
           boxMax: null,
           squeeze: false,
@@ -1331,9 +1901,11 @@ export function Composer({
       setHeldHeight(
         fit.held === "both"
           ? (headLine?.offsetHeight ?? 0) + gap + rowRoom.current
-          : fit.held === "row"
-            ? rowRoom.current
-            : 0,
+          : fit.held === "line"
+            ? (headLine?.offsetHeight ?? 0) + gap
+            : fit.held === "row"
+              ? rowRoom.current
+              : 0,
       );
     };
     const observer = new ResizeObserver(place);
@@ -1346,7 +1918,7 @@ export function Composer({
     if (bar !== null) observer.observe(bar);
     place();
     return () => observer.disconnect();
-  }, [top, refusing]);
+  }, [top, refusing, writing, pickerOpen]);
   // The thread gets its room back when the refusal goes, and is tried in
   // place again once the window has settled at a new size: a taller one may
   // fit it all. Settled, not as it changes: the app's panes take their new
@@ -1388,7 +1960,23 @@ export function Composer({
     const area = top?.parentElement?.parentElement;
     if (!pinned || b === null || area == null) return;
     const keep = () => {
-      if (document.activeElement !== b) return;
+      if (document.activeElement !== b) {
+        // Not written in, as once the phone's keyboard is put away: the box
+        // and Send under it still stay in sight as the area changes size,
+        // as the tab bar coming back shortens it. The preview, and a
+        // refusal, keep their own (below). Nothing moves while the box is
+        // folded or Send is away (`SEND_ROW_AWAY_AT_REST`).
+        if (
+          previewing ||
+          refusing ||
+          b.offsetHeight === 0 ||
+          sendRow === null ||
+          sendRow.offsetHeight === 0
+        )
+          return;
+        revealTyping(b, sendRow, area);
+        return;
+      }
       // Text put in by the page, as a Markdown key does, moves no caret into
       // view inside the box the way a typed key does: with the caret at the
       // end, the box's own text is scrolled to its end.
@@ -1418,7 +2006,27 @@ export function Composer({
       b.removeEventListener("input", typed);
       observer?.disconnect();
     };
-  }, [pinned, top, sendRow, held, heldHeight]);
+  }, [pinned, top, sendRow, held, heldHeight, previewing, refusing]);
+  // The preview stands where the box was, and its rendering can be taller or
+  // shorter than the text: its foot and Send under it stay in sight as the
+  // box's do while it is written in. Nothing else brings them back: on a
+  // sideways phone Send was left under the bar over the keyboard, and the
+  // area moves no more than it must, so switching never jumps it to its top.
+  // Not while a refusal shows: there its words come first (`revealRefusal`).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again as what is held changes, which moves where the preview must show.
+  useLayoutEffect(() => {
+    const shown = preview.current;
+    const area = top?.parentElement?.parentElement;
+    if (!pinned || !previewing || refusing || shown === null || area == null)
+      return;
+    const keep = () => revealTyping(shown, sendRow, area);
+    keep();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keep);
+    observer?.observe(shown);
+    observer?.observe(area);
+    return () => observer?.disconnect();
+  }, [pinned, previewing, refusing, top, sendRow, held, heldHeight]);
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
   // as either changes size, as the refusal's own lines settle.
@@ -1460,6 +2068,42 @@ export function Composer({
       b.scrollTop = b.scrollHeight;
   }, [boxMax]);
 
+  // The desktop's way to see the text as the card will, on the line naming
+  // the box, as a posted item's is beside its author (DL-464). Icons, no
+  // taller than the line and narrow enough to share it with the label at the
+  // smallest window: a second line there takes the room the "To" row, a
+  // refusal, the text and Send are fitted to (`fitPinned`). The phone's is on
+  // the bar over its keyboard, where the thumb already is.
+  const shownAs = !phone && !closed && fold?.folded !== true && (
+    <ShownAsSwitch
+      compact
+      shownAs={previewing ? "rendered" : "raw"}
+      onChange={(next) =>
+        switchTo(next === "rendered" ? "preview" : "write", false)
+      }
+      of={previewOf}
+    />
+  );
+  // The "To" row folded into the label line (DL-641): who it goes to takes
+  // the room it needs first, and the label the rest. The switch goes beside
+  // Send, so the names are read whole: sharing the line, they would be cut to
+  // their first letter.
+  const lineShown = held === "line" && fold?.folded !== true;
+  // Where the switch shares Send's row: only Send's short words fit beside it.
+  const sendShort =
+    lineShown && shownAs !== false && sendLabelShort !== undefined;
+  const headExtra =
+    shownAs === false || lineShown ? (
+      labelExtra
+    ) : (
+      <>
+        {shownAs}
+        {labelExtra}
+      </>
+    );
+  // Drawn the same whichever way who it goes to is shown, as it is beside
+  // the line over a phone's keyboard: no basis of its own, so it takes only
+  // the room the names leave, and gives way to them first.
   const labelLine = (
     <Label
       htmlFor={boxId}
@@ -1469,30 +2113,23 @@ export function Composer({
     </Label>
   );
   const toSummary = recipients !== undefined && !closed && (
-    // Shown in place of the "To" row while the box is typed in above a
-    // phone's keyboard (`phoneInputs.css`): the thread needs that row's
-    // room, and who it goes to is still said, on a line already drawn.
-    // The first name and how many more, never a name cut off unsaid;
-    // every name is the box's description, so a screen reader hears them.
+    // The "To" row on this line: where the area cannot hold the row, and
+    // while the box is typed in above a phone's keyboard (`phoneInputs.css`),
+    // where the thread needs that row's room.
     <span
       data-composer-to-summary=""
-      className="hidden max-w-[55%] min-w-0 shrink text-small text-muted-foreground"
+      className={
+        lineShown ? "flex min-w-0 shrink" : "hidden max-w-[55%] min-w-0 shrink"
+      }
     >
-      <span id={`${boxId}-recipients`} className="sr-only">
-        {toWords(recipients.picked)}
-      </span>
-      <span aria-hidden="true" className="flex min-w-0">
-        {recipients.picked.length === 0 ? (
-          <span className="truncate">{PICK_RECIPIENT}</span>
-        ) : (
-          <>
-            <span className="min-w-0 truncate">To {recipients.picked[0]}</span>
-            <span className="shrink-0 whitespace-pre">
-              {andMore(recipients.picked)}
-            </span>
-          </>
-        )}
-      </span>
+      <ToLine recipients={recipients} picker={picker} disabled={sending} />
+    </span>
+  );
+  // Every name, the box's description, so a screen reader hears who it goes
+  // to from the box whichever way the row is drawn.
+  const recipientsWords = recipients !== undefined && !closed && (
+    <span id={`${boxId}-recipients`} hidden>
+      {toWords(recipients.picked)}
     </span>
   );
   const head =
@@ -1500,7 +2137,7 @@ export function Composer({
       <div data-composer-head="" className="flex min-w-0 items-center gap-2">
         {labelLine}
         {toSummary}
-        {labelExtra}
+        {headExtra}
       </div>
     ) : (
       // The whole label line folds the box (DL-564).
@@ -1511,7 +2148,7 @@ export function Composer({
         what={fold.what}
         foldsTo="bottom"
         bodyId={`${boxId}-body`}
-        controls={labelExtra}
+        controls={headExtra}
         pressTestId="composer-fold"
         className="flex-nowrap gap-x-2"
       >
@@ -1529,6 +2166,21 @@ export function Composer({
       data-composer-empty={text.trim() === "" ? "" : undefined}
       // The card's thread gives its room up to it (`KanbanCardDetail`).
       data-composer-squeezed={squeezed ? "" : undefined}
+      // The "To" row is on the label line: the thread gives way while the box
+      // is written in (`KanbanCardDetail`). Written in while focus is in the
+      // form, as the page says it, not the window: a window behind others
+      // matches no `:focus` and still has the box being typed in.
+      data-composer-line={lineShown ? "" : undefined}
+      data-composer-writing={writing ? "" : undefined}
+      onFocus={() => setWriting(true)}
+      onBlur={(e) => {
+        const form = e.currentTarget;
+        // Where focus went is known once the blur is over; a window going
+        // behind another keeps it in the box.
+        requestAnimationFrame(() =>
+          setWriting(form.contains(document.activeElement)),
+        );
+      }}
       // Positioned: the sign for files dragged over it covers it.
       className={`relative flex flex-col gap-1.5 ${className}`}
       style={
@@ -1543,25 +2195,30 @@ export function Composer({
           <div
             ref={setTop}
             data-composer-top=""
-            data-composer-held={held === "both" ? "" : undefined}
-            className={`flex flex-col gap-1.5 ${held === "both" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""}`}
+            data-composer-held={
+              held === "both" || held === "line" ? "" : undefined
+            }
+            className={`flex flex-col gap-1.5 ${held === "both" || held === "line" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""}`}
           >
             {head}
             {/* Folded, only the label line shows. */}
             {held === "both" && !fold.folded && toRow}
+            {lineShown && picker.said}
           </div>
           {/* A child of the form itself: held, it stays in sight for as long
               as the form scrolls under it. */}
-          {held !== "both" && !fold.folded && toRow !== false && (
-            <div
-              data-composer-held={held === "row" ? "" : undefined}
-              className={
-                held === "row" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""
-              }
-            >
-              {toRow}
-            </div>
-          )}
+          {(held === "row" || held === "none") &&
+            !fold.folded &&
+            toRow !== false && (
+              <div
+                data-composer-held={held === "row" ? "" : undefined}
+                className={
+                  held === "row" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""
+                }
+              >
+                {toRow}
+              </div>
+            )}
         </>
       ) : (
         <>
@@ -1617,9 +2274,18 @@ export function Composer({
               namedBy === undefined ? undefined : `${boxId}-to ${namedBy.id}`
             }
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            // Held while its text is sent, never disabled: WebKit moves focus
+            // off a focused box that is disabled, to the page, and enabling
+            // it again brings none back, so on the phone the keyboard and the
+            // bar over it went with every send. Held, focus stays in it, and
+            // what is typed meanwhile is not taken, as the text being sent is
+            // what the box shows until it lands.
+            onChange={(e) => {
+              if (!sending) setText(e.target.value);
+            }}
             onKeyDown={onKeyDown}
-            disabled={sending}
+            aria-readonly={sending || undefined}
+            aria-busy={sending || undefined}
             aria-describedby={
               [
                 recipients !== undefined && !closed && `${boxId}-recipients`,
@@ -1634,24 +2300,42 @@ export function Composer({
             // Wider than the box's own sides: its rounded ends would otherwise
             // run the first and last letters into the curve of the border.
             // Brought into view clear of the pinned label line and "To" row.
-            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4"
+            // Held, its words are not faded: they stay readable at AA while
+            // they send, and Send's own label already says it is sending.
+            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:cursor-progress"
             hidden={previewing}
           />
           {previewing && (
             // The card's own rendering of the same text, so it shows nothing
-            // the card would not. It holds focus, and with it the bar and its
-            // way back; focus going anywhere else is the reader done with it,
-            // and the text comes back.
+            // the card would not. On the phone it holds focus, and with it
+            // the bar and its way back; focus going anywhere else is the
+            // reader done with it, and the text comes back. On the desktop
+            // the switch stays on screen, so it stays until switched back: a
+            // press on Send would otherwise swap the box in under the
+            // pointer, and the press land beside Send. There it is a tab
+            // stop, so a keyboard can scroll a long one.
             <section
               ref={preview}
               aria-label={`Preview of ${previewOf}`}
-              tabIndex={-1}
+              tabIndex={phone ? -1 : 0}
               data-keeps-keyboard-bar=""
               onBlur={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+                if (
+                  phone &&
+                  !e.currentTarget.contains(e.relatedTarget as Node | null)
+                )
                   setPreviewing(false);
               }}
-              className="max-h-60 overflow-y-auto rounded-md border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring"
+              // No taller than the box grows (`Textarea`): its lines, its
+              // padding and its share of the screen, or the cap a refusal
+              // leaves it. Taller, Send went under the pinned area's foot.
+              style={{
+                maxHeight:
+                  boxMax !== null
+                    ? `${boxMax}px`
+                    : `min(calc(${maxLines}lh + 1.5rem + 2px), ${GROW_SHARE * 100}dvh)`,
+              }}
+              className="overflow-y-auto rounded-2xl border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring"
             >
               {text.trim() === "" ? (
                 <p className="text-muted-foreground">Nothing to preview yet.</p>
@@ -1693,14 +2377,30 @@ export function Composer({
               <Button
                 ref={setSendButton}
                 type="submit"
+                // Whenever it cannot send, as while its text is sent or once
+                // it has landed and the box is empty, it only says so, never
+                // disabled: a disabled button lets a press through to what is
+                // under it, and a second tap of a quick double tap there took
+                // focus out of the box, and the phone's keyboard with it. The
+                // press acts on nothing then (`onSend` waits on `sendable`).
+                aria-disabled={!sendable || undefined}
+                // A press keeps focus where it is, in the box being written
+                // in: taken, the bar over the keyboard went from under the
+                // pointer, the page moved, and the release missed Send.
+                onMouseDown={(e) => e.preventDefault()}
                 variant={sendVariant}
-                disabled={!sendable}
                 {...tap}
                 onClick={onSendClick}
+                // Named in full where its words are short, so a screen reader
+                // and a spoken "click Send" both still find it.
+                aria-label={sendShort ? sendLabel : undefined}
               >
-                {sendLabel}
+                {sendShort ? sendLabelShort : sendLabel}
               </Button>
               {!filesInFull && addFiles}
+              {/* In the part that never wraps: wrapped under Send, it would
+                  sit past the pinned area's foot, a sliver of it in sight. */}
+              {lineShown && shownAs}
             </span>
             {!filesInFull && (
               // Beside Send where its row has room. Where files go, with the
@@ -1727,6 +2427,7 @@ export function Composer({
         {/* Under Send, so Send stays right under the box it sends. */}
         {notices}
       </div>
+      {recipientsWords}
     </form>
   );
 }

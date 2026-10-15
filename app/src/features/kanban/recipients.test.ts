@@ -8,6 +8,7 @@ import {
   defaultRecipients,
   deliveryGroups,
   deliveryOf,
+  nextAfterSend,
   receiptAt,
   recipientChoices,
   replyRecipients,
@@ -49,6 +50,49 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     ]);
     // A reply to the person's own question goes to the defaults alone.
     expect(replyRecipients(ME, only(["lead"]), ME)).toEqual(["lead"]);
+  });
+
+  it("once a comment is sent, the next goes to the defaults again, in the order the person put them", () => {
+    const defaults = ["orch", "reviewer", "planner"];
+    // Reordered by the person: kept so.
+    expect(nextAfterSend(defaults, ["reviewer", "planner", "orch"])).toEqual([
+      "reviewer",
+      "planner",
+      "orch",
+    ]);
+    // One left off comes back, after those they ordered.
+    expect(nextAfterSend(defaults, ["planner", "orch"])).toEqual([
+      "planner",
+      "orch",
+      "reviewer",
+    ]);
+    // Someone picked beyond the defaults is not carried on.
+    expect(nextAfterSend(defaults, ["builder", "reviewer"])).toEqual([
+      "reviewer",
+      "orch",
+      "planner",
+    ]);
+    // The defaults' own order, or none of them: start from the defaults.
+    expect(nextAfterSend(defaults, defaults)).toBeNull();
+    expect(nextAfterSend(defaults, ["builder"])).toBeNull();
+    expect(nextAfterSend([], ["builder"])).toBeNull();
+  });
+
+  it("once a comment is sent, a name given twice keeps its first place and a blank one names no one", () => {
+    // Sent to planner twice: planner leads once, the rest follow.
+    expect(
+      nextAfterSend(
+        ["orch", "reviewer", "planner"],
+        ["planner", "orch", "planner"],
+      ),
+    ).toEqual(["planner", "orch", "reviewer"]);
+    // A default given twice is one default, so its own order still holds.
+    expect(nextAfterSend(["orch", "orch", "reviewer"], ["orch"])).toBeNull();
+    // A blank sent name takes no place ahead of the defaults.
+    expect(nextAfterSend(["orch", "reviewer"], ["", "reviewer"])).toEqual([
+      "reviewer",
+      "orch",
+    ]);
   });
 
   it("Respond is the entry's author and nobody else", () => {
