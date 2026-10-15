@@ -19427,3 +19427,33 @@ disagree on whether an entry notifies.
 Broken if: a sender can stop an entry reaching a person who watches its type; a status entry
 reaches a person whose watches leave status out; a push shows card text that Apple's servers could
 read; a push still shows only fixed words after the encrypted path lands.
+
+## DL-635 · A REMOTE DEVICE KEEPS ITS OWN FULL COPY AND SYNCS ONLY WHAT CHANGED; OFFLINE SEND IS QUEUED; REMOTE HOSTS ARE THE USER'S OWN (dev-ruled 2026-10-14, card 7e976624 answers 1-6; amends DL-342 item 2)
+
+1. **By default a remote device (the phone today) stores everything locally and syncs only what
+   changed since it last connected**, in small packets, while the app is open. Background sync is
+   a setting, off by default. The first fill may trickle; after that only changes cross the link.
+2. **The user chooses per device what is stored**: for example skip Archive, chosen columns,
+   projects or applets. Files and photos sync only when the user opts in. What is not stored
+   needs a connection to view, and says so. **"Lazy" (load on open) is one of these options, not
+   the default.** First-run setup shows the options; choosing the default asks the user to accept
+   that it may use a fair amount of storage.
+3. **Offline, the user can write and press Send.** The entry is queued, sent as soon as the link
+   is back, and a push says it went. The same holds for every remote, including a remote
+   development host.
+4. **A remote development host is always one the user owns or rents and controls. Hylla, the
+   organisation, never runs a server for users to run Hylla on.** Docs say so wherever remotes
+   are described.
+5. **Live typing between devices** (a draft on one seen on the other) is built as its own lane.
+6. **An edit made on an out-of-date view is refused** with "changed on the other device", and the
+   typed text is kept.
+7. **The stored copy on the phone is readable only after the phone is unlocked.**
+8. **Phone and desktop speak a versioned link protocol (Hylla versions, not OS updates).**
+   Pre-MVP, a mismatch is refused by name, telling the user which device to update. At MVP each
+   side also accepts the previous protocol version, so updating one device never breaks the other.
+
+Broken if: a reconnect re-sends data the device already holds unchanged; a device stores something
+its per-device choice excludes, or skips something it includes; background sync runs without the
+setting; an offline Send is lost, or sent with no push saying so; a doc offers a Hylla-run remote
+server; an out-of-date edit overwrites silently or drops the typed text; the stored copy is
+readable before unlock; at MVP, a one-version gap between phone and desktop fails.
