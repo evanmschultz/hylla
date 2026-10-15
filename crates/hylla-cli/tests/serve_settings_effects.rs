@@ -1051,6 +1051,10 @@ fn acting_witnesses(phone_link: Value) -> Vec<Call> {
             }}),
         ),
         Call::acting("hylla_admin_phone_link_set", json!({"phone_link": link})),
+        Call::acting(
+            "hylla_admin_phone_link_network_check_set",
+            json!({"every_ms": 750}),
+        ),
     ]
 }
 
