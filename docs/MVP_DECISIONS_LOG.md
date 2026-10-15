@@ -19658,3 +19658,12 @@ the card's attachments; an agent's tool description does not say how to link.
 Broken if: any terminal, wherever it was started, ends when the app quits or updates; an update closes
 Hylla without naming who asked; an agent sends update-now outside the install tool; shutdown quits
 Hylla without asking.
+
+## DL-646 · THE "SENT" NOTICE FOR AN OFFLINE-QUEUED MESSAGE HAS NO SWITCH (dev-ruled 2026-10-15, card c2bb8575, answer "No switch"; narrows DL-633 for this one notice, under DL-635 item 3)
+
+1. When a message queued offline is delivered, the phone is always told by a push. It is a receipt
+   for the person's own action, not news, so the notifications settings carry no switch for it.
+2. If iOS notifications are off for Hylla, the message's row in the app shows "sent" instead.
+
+Broken if: a delivered offline message produces no push and no "sent" row; a settings switch turns the
+receipt off.
