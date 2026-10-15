@@ -19613,3 +19613,29 @@ object beside its comment, or its text shows twice.
 
 Broken if: a recipients release ships with a flat, all-one-level list; a sibling or upward agent is
 reachable through the recipients field.
+
+## DL-644 · LINKS: `[[` PICKER, STRUCTURED REFS, LINE RANGES PINNED TO A COMMIT, SPACE PREVIEWS LIKE FINDER, A LINKED FILE BECOMES AN ATTACHMENT (dev-ruled 2026-10-15, card 6d2d4f68, answer "Yes"; answers the five tag/link questions on card 5055f69e)
+
+1. **Who can be tagged:** anyone already on the card (1A).
+2. **Tags and links are data:** a structured `refs` field beside the body; the Markdown text only
+   displays them and is never parsed back (2A, DL-638 item 3).
+3. **`[[` opens the picker** for a file, card, comment, person or agent (3A). Picking writes a plain
+   Markdown link.
+4. **A file link carries a start and end line, pinned to the git commit it was made at**, so it never
+   drifts; if the file has changed since, the link says so. His words: "linking should allow line
+   nums start and end".
+5. **The at-sign parse highlights a name on the card, display only** (5A, with DL-639).
+6. **Space previews like Finder** on the desktop: over a hovered or focused link, Space opens a
+   preview scrolled to the lines and highlighted; Space or Esc closes; Return or a click opens the
+   real thing. **Opening a link jumps to the exact card, comment, or file and lines.** Mac first; the
+   phone opens the same full screen.
+7. **Linking a file adds it to the card's attachments** — a pointer, never a duplicate, except a file
+   outside the project, which is copied as attaching already does, and the picker says so first. His
+   words: "so I am thinking picker adds the attachment".
+8. **The MCP tools explain linking** so agents use it: the tool descriptions say how to make a link
+   and that it attaches the file.
+9. **Links do not wait for projects and levels** (DL-643): they target ids that already exist.
+
+Broken if: a link or tag is read back out of the text; a file link drifts to other lines; Space does
+not preview a hovered link; opening a link lands anywhere but the exact spot; a linked file is not in
+the card's attachments; an agent's tool description does not say how to link.
