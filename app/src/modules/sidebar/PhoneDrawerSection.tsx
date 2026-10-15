@@ -39,7 +39,17 @@ export function terminalRows(
   terminals: readonly Tab[],
   sessions: readonly DesktopSessionInfo[],
   ptyOf: (leafId: number) => number | null,
+  /**
+   * The computer removed this device: no terminal runs for it any more, so a
+   * row is what it now is, the last screen the phone kept of one. "New
+   * terminal" read as an action that starts one.
+   */
+  removed = false,
 ): TerminalRow[] {
+  const named = (name: string | null): string =>
+    removed
+      ? `Last screen of ${name ?? "a terminal"}`
+      : (name ?? "New terminal");
   const rows: TerminalRow[] = [];
   const shown = new Set<DesktopSessionInfo>();
   for (const t of terminals) {
@@ -53,9 +63,10 @@ export function terminalRows(
       if (listed) shown.add(listed);
       rows.push({
         key: `tab-${t.id}`,
-        name:
+        name: named(
           givenTitle(t.customTitle, t.remote.sessionId) ??
-          sessionName(t.remote.sessionId),
+            sessionName(t.remote.sessionId),
+        ),
         sessionId: t.remote.sessionId,
         tabId: t.id,
         session: null,
@@ -66,7 +77,7 @@ export function terminalRows(
     const pty = ptyOf(t.activeLeafId);
     rows.push({
       key: `tab-${t.id}`,
-      name: ownName(t, pty),
+      name: named(ownName(t, pty)),
       sessionId: pty,
       tabId: t.id,
       session: null,
@@ -77,7 +88,7 @@ export function terminalRows(
     if (shown.has(s)) continue;
     rows.push({
       key: `session-${s.id}-${s.shell_pid}`,
-      name: sessionName(s.id),
+      name: named(sessionName(s.id)),
       sessionId: s.id,
       tabId: null,
       session: s,
@@ -92,10 +103,13 @@ export function terminalRows(
   );
 }
 
-/** A terminal this phone started: the reader's name for it, else its number. */
-function ownName(tab: TerminalTab, pty: number | null): string {
+/**
+ * A terminal this phone started: the reader's name for it, else its number,
+ * or null before its shell has one.
+ */
+function ownName(tab: TerminalTab, pty: number | null): string | null {
   if (tab.customTitle) return tab.customTitle;
-  return pty === null ? "New terminal" : sessionName(pty);
+  return pty === null ? null : sessionName(pty);
 }
 
 type Props = {

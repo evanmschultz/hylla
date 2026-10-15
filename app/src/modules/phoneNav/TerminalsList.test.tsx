@@ -462,6 +462,44 @@ describe("the phone's terminal list", () => {
     }
   });
 
+  // Removed, a row is only the last screen the phone kept of a terminal. A
+  // tab whose shell never started read "New terminal", which looks like the
+  // action that starts one.
+  it("removed, names each row as the last screen of its terminal, never as New", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    computer.sessions = new RemoteNotConnected("remote_sessions");
+    setLinkStatus("lost");
+    try {
+      render(
+        <TerminalsList
+          terminals={[started(9), showing(2, 2, 200)]}
+          activeId={2}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      // Control: on a phone still paired, the unstarted one is "New terminal".
+      await waitFor(() => expect(allLines()).toHaveLength(2));
+      const before = allLines().map((l) => l[0]);
+      act(() => setLinkRemoved(true));
+      expect({
+        before,
+        after: allLines().map((l) => l[0]),
+        anyNew: screen.queryAllByRole("button", { name: /new/i }).length,
+      }).toEqual({
+        before: ["Terminal 2", "New terminal"],
+        after: ["Last screen of Terminal 2", "Last screen of a terminal"],
+        anyNew: 0,
+      });
+    } finally {
+      setLinkRemoved(false);
+      setLinkStatus("connecting");
+      vi.restoreAllMocks();
+    }
+  });
+
   // The computer says nothing when a terminal opens or closes there. A list
   // left open showed last minute's terminals until Refresh was tapped.
   it("an open list finds a terminal opened on the computer, and loses one closed there", async () => {

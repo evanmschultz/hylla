@@ -12,7 +12,6 @@ import {
   type KanbanBoard,
   type KanbanFreeCard,
 } from "@/lib/hylla";
-import { loadAppDesign } from "@/styles/tailwindDesign";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -23,6 +22,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ringOf } from "./focusRing.test-support";
 import KanbanPage from "./KanbanPage";
 
 // The page, its board and Hylla's own client run for real; only the desktop
@@ -164,51 +164,6 @@ function page() {
 
 const calls = (cmd: string) =>
   sent.filter((s) => s.cmd === cmd).map((s) => s.args);
-
-let design: ReturnType<typeof loadAppDesign> | null = null;
-
-/** Each of an element's classes and what it draws, as the app's Tailwind compiles it. */
-async function drawnBy(
-  el: HTMLElement,
-): Promise<{ token: string; css: string }[]> {
-  design ??= loadAppDesign();
-  const d = await design;
-  return el.className
-    .split(/\s+/)
-    .filter((t) => t !== "")
-    .map((token) => ({ token, css: d.candidatesToCss([token])[0] ?? "" }));
-}
-
-/**
- * The element's focus ring as drawn: whether there is one, whether it sits
- * outside the box or inside it, and whether the box keeps room at its sides
- * at every width.
- */
-async function ringOf(el: HTMLElement) {
-  const drawn = await drawnBy(el);
-  const onFocus = drawn.filter((d) => d.css.includes("&:focus-visible"));
-  const offsets = onFocus.flatMap(
-    (d) => d.css.match(/outline-offset:\s*([^;]+);/)?.slice(1) ?? [],
-  );
-  const offset =
-    offsets.length !== 1
-      ? `${offsets.length} offsets`
-      : /^-|\*\s*-1\)$/.test(offsets[0])
-        ? "inside"
-        : /^[1-9]/.test(offsets[0])
-          ? "outside"
-          : offsets[0];
-  return {
-    ring: onFocus.some((d) => /outline-width:\s*[1-9]/.test(d.css)),
-    offset,
-    // A class with no variant pads at every width, not only past a breakpoint.
-    sideRoom: drawn.some(
-      (d) =>
-        !d.token.includes(":") &&
-        /padding-inline:\s*calc\(var\(--spacing\) \* [1-9]/.test(d.css),
-    ),
-  };
-}
 
 describe("moving cards on the board", () => {
   it("shows cards in the board's own order by default", async () => {

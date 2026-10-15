@@ -57,7 +57,8 @@ export function TerminalsList({
   desktop,
   shells,
 }: TerminalsListProps) {
-  const { computer, listing, refresh, rows } = useTerminalRows({
+  // Removed: the phone's band says why, once; the list says its effect.
+  const { computer, listing, refresh, rows, removed } = useTerminalRows({
     terminals,
     desktop,
     shells,
@@ -67,9 +68,6 @@ export function TerminalsList({
     onLinkStatus,
     () => linkStatus() === "lost",
   );
-  // The computer removed this device: no listing is coming and no refresh
-  // brings one. The phone's band says why, once; the list says its effect.
-  const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
 
   return (
     <section
@@ -191,12 +189,16 @@ export function useTerminalRows({
     desktop !== null,
     `${terminals.length}|${bound}`,
   );
+  // The computer removed this device: no listing is coming and no refresh
+  // brings one, and each row is only the last screen the phone kept.
+  const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
   const rows = terminalRows(
     terminals,
     listing.kind === "ready" ? listing.sessions : [],
     shells.of,
+    removed,
   );
-  return { computer, listing, refresh, rows };
+  return { computer, listing, refresh, rows, removed };
 }
 
 /**

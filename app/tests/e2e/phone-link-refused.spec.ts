@@ -390,6 +390,73 @@ for (const scheme of ["light", "dark"] as const) {
     expect(await dials()).toBe(0);
   });
 
+  // The band says why, once; each surface says only its effect, and offers
+  // nothing that could only fail. The phone's page shows these only over a
+  // board saved from a paired computer, so each is mounted as it is drawn.
+  test(`a removed device's graph says only that it is off, with no ingest form, ${scheme}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/kanban.html", { waitUntil: "load" });
+    await page.addScriptTag({
+      type: "module",
+      content: `import { mountGraphOff } from "/tests/e2e/mount/removedSurfaces.tsx"; mountGraphOff();`,
+    });
+    const host = page.getByTestId("graph-host");
+    await expect(host.getByTestId("graph-off")).toHaveText("Graph is off.");
+    await expect(host.getByText(/unavailable|blocked|reach/i)).toHaveCount(0);
+    await expect(host.getByTestId("ingest-repo-input")).toHaveCount(0);
+    await page.screenshot({
+      path: testInfo.outputPath(`removed-graph-${scheme}-375x667.png`),
+    });
+  });
+
+  test(`a removed device names each terminal row as its last screen, never New, ${scheme}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/kanban.html", { waitUntil: "load" });
+    await page.addScriptTag({
+      type: "module",
+      content: `import { mountTerminalsOff } from "/tests/e2e/mount/removedSurfaces.tsx"; mountTerminalsOff();`,
+    });
+    const host = page.getByTestId("terminals-host");
+    await expect(host.getByTestId("terminals-off")).toHaveText(
+      "Terminals are off.",
+    );
+    await expect(
+      host.getByTestId("terminal-rows").locator("li button > span:first-child"),
+    ).toHaveText(["Last screen of Terminal 2", "Last screen of a terminal"]);
+    await expect(host.getByRole("button", { name: /new/i })).toHaveCount(0);
+    await page.screenshot({
+      path: testInfo.outputPath(`removed-terminals-${scheme}-375x667.png`),
+    });
+  });
+
+  // A thread this device never saved stays unsaved once no read can come:
+  // a loading line would wait for ever.
+  test(`a removed device says a card's thread was not saved, never loading for ever, ${scheme}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/kanban.html", { waitUntil: "load" });
+    await page.addScriptTag({
+      type: "module",
+      content: `import { mountCardThread } from "/tests/e2e/mount/cardThread.tsx"; mountCardThread();`,
+    });
+    const host = page.getByTestId("card-host");
+    await expect(host.getByTestId("kanban-thread-unsaved")).toHaveText(
+      "This card's thread wasn't saved on this device.",
+    );
+    await expect(host.getByText(/Loading this card's thread/)).toHaveCount(0);
+    await page.screenshot({
+      path: testInfo.outputPath(`removed-thread-${scheme}-375x667.png`),
+    });
+  });
+
   test(`a computer that paused the link is waited on with nothing to tap, ${scheme}`, async ({
     page,
   }, testInfo) => {

@@ -1,5 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
+import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import * as React from "react";
 import ArtifactPane from "./ArtifactPane";
 import { GraphCanvas } from "./GraphCanvas";
@@ -231,6 +232,24 @@ function GraphBody(): React.ReactElement {
  * and the ingest dialog must reach every lifecycle phase.
  */
 export default function GraphPage(): React.ReactElement {
+  // The computer removed this phone: no read reaches the graph and no ingest
+  // can start, so an error, a picker or an ingest form would each give the
+  // wrong reason or an action that only fails. The phone's band says why,
+  // once; this says only the effect.
+  const removed = React.useSyncExternalStore(onLinkRemoved, linkRemoved);
+  if (removed) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center p-6 text-center">
+        <p
+          role="status"
+          data-testid="graph-off"
+          className="text-body text-muted-foreground"
+        >
+          Graph is off.
+        </p>
+      </div>
+    );
+  }
   return (
     <>
       <GraphBody />
