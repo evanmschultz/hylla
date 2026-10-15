@@ -66,7 +66,7 @@ Code facts checked at e84b10e60.
 **Synced 2026-10-12** with DL-616 to DL-622 and your answers on cards 03fc4e1a, 40b98c4e, b9800e33 and fcdd8c97:
 - [K1](#k1), [K2](#k2), [K3](#k3) and [K8](#k8) answered (DL-621, DL-622); [P13](#p13) reframed as native routing.
 - [B14](#b14) ruled (2026-10-12, DL-623 item 4): fail loud at embedding time; search falls back and warns.
-- Addressing by picking or typing @name ([I4](#i4), [B8](#b8), DL-619); board order by activity ([B11](#b11), DL-616, DL-619); a branch's "/" becomes "." ([I3](#i3), DL-620); ELK removed and the Code tab's latest ingest ([B12](#b12), DL-616, DL-617).
+- Addressing only through structured recipients, never body text ([I4](#i4), [B8](#b8), DL-636); board order by activity ([B11](#b11), DL-616, DL-619); a branch's "/" becomes "." ([I3](#i3), DL-620); ELK removed and the Code tab's latest ingest ([B12](#b12), DL-616, DL-617).
 - Valv's round-3 design folded into section [K](#sec-k) as proposals.
 - Already decided now points at the decisions log instead of copying it.
 
@@ -597,7 +597,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
     - F foundation: how links cross files, addresses, version ids, the walker, link kinds, function ids, comments on code, what a change affects, a current graph per branch, the top-level summary.
     - P projects, 13: where a project lives, what it can be, sub-projects, branches, resources, the .hylla/ import, moving a card's files, secrets, which Claude account a project's agents use, how Hylla routes agent calls.
     - L levels, 5: what a level is, main above branches, where reach is checked, parent and child projects, how an agent gets its level.
-    - I identities and @, 8: authors, what one agent is, names, @ mentions, the Send button, locking an agent, the word 'orchestrator'.
+    - I identities and recipients, 8: authors, what one agent is, names, structured recipients, the Send button, locking an agent, the word 'orchestrator'.
     - B board: board files, branches, BLOCKED BY, DEPENDS ON and its name, plans and made, card kinds, sending, drafts, card rules, views, the decision chain, embeddings, search, moving a card, the fold, a card linked to a GitHub issue, markup from a card, watches and notification types, communication vs execution cards, a Waiting-for-agent column, nesting and how strict.
     - U audit, 7: what the log holds, shared or per project, no judge, the event log, keeping old rows, interactive agents, searching the log.
     - K keys, egress and capture (valv), 11: what of valv the MVP needs, where valv sits, where the key holder runs, how a key reaches the call, the scan, what capture reads, the API watcher, the sandbox (held secrets and system harm, not a network gate), levels, the red-team list, the phone.
@@ -644,9 +644,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [I1](#i1) | People, agents, authors | People and agents as two lists; each write keeps id + name | [P1](#p1) |
 | [I2](#i2) | What one agent is | Answered (DL-535 item 1): ids are UUIDv7; a restarted or compacted agent keeps its id, each restart logged. Open: when a terminal agent's id is minted | [I1](#i1) [T1](#t1) |
 | [I3](#i3) | Names | Default template; freed at session end (unique everywhere is ruled); names may repeat over time (DL-534 item 7, DL-438 item 5) | [I2](#i2) |
-| [I4](#i4) | `@` mentions | Answered q2 (DL-534 item 7): an @ to an ended agent is refused, the text kept, with an option to forward it. Open: whom an agent may @ | [I2](#i2) [L3](#l3) [L5](#l5) [I3](#i3) [I5](#i5) [I8](#i8) [B1](#b1) [B8](#b8) |
-| [I5](#i5) | Headless mentions | Run a small test first: does a mention reach an agent with no terminal through the channel | — |
-| [I6](#i6) | Target before Send | Button names target and project; another project's agent: switch to that project first | [I3](#i3) [B8](#b8) [S1](#s1) [S7](#s7) |
+| [I4](#i4) | Recipients (To:) | DL-636: structured field only; stable ids; ended recipients retained; recovery, escalation and restart-safe blocking follow declarations | [I2](#i2) [L3](#l3) [L5](#l5) [I3](#i3) [I5](#i5) [I8](#i8) [B1](#b1) [B8](#b8) |
+| [I5](#i5) | Headless delivery | Run a small test first: does an addressed item reach an agent with no terminal through the channel | — |
+| [I6](#i6) | Target before Send | Preview all selected recipients and projects; declared reach governs choices; cross-project picker layout open | [I3](#i3) [B8](#b8) [S1](#s1) [S7](#s7) |
 | [I7](#i7) | Pinning an agent | The app locks the agent in each Hylla terminal; an agent started outside Hylla is matched by its exact folder | [P1](#p1) [P2](#p2) [P3](#p3) [I2](#i2) [K8](#k8) [T5](#t5) |
 | [I8](#i8) | Retire the author word `orchestrator` | Needs you: yes, each orchestrator writes under its own id and name; needs a new ruling replacing DL-413 item 3 | [I1](#i1) [I2](#i2) |
 | [B1](#b1) | Board file per project | Yes, one file each | [P1](#p1) [F2](#f2) |
@@ -656,9 +656,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [B5](#b5) | DEPENDS ON's name | Rename, and store the new word too; the word is chosen in [Naming](#naming) | [B4](#b4) |
 | [B6](#b6) | Plans and made links | Keep both; plans may not exist yet, DEPENDS ON must; a typed mention stays text | [B4](#b4) [F3](#f3) [F2](#f2) |
 | [B7](#b7) | Card kinds and fields (board Q22 e) | Answered (DL-534 item 6): Tillsyn's set as sensible defaults, discussed with you, customised per project. Open: card title prefixes (Q:/N:/C:) | [P7](#p7) |
-| [B8](#b8) | What you send (board Q22 a-c) | Answered (DL-534 item 6, DL-619 item 1): a message goes to the recipients you pick or type as @name, each resolved to its UUID, no others; Respond / Respond all stay; unsent text never enters the board; an answer closes a question | [I1](#i1) [B23](#b23) |
+| [B8](#b8) | What you send (board Q22 a-c) | Answered (DL-636): only structured recipients receive the message; body text never routes; Respond / Respond all stay; unsent text never enters the board; an answer closes a question | [I1](#i1) [B23](#b23) |
 | [B9](#b9) | Drafts across devices (board Q22 d) | Answered (DL-635): live shared typing; stale edits refused with text kept | [S2](#s2) [B8](#b8) |
-| [B10](#b10) | Card rules | Agreed card rules; you decide if a parent can finish while a child is open | [L1](#l1) [B3](#b3) [B1](#b1) [B2](#b2) [B23](#b23) |
+| [B10](#b10) | Card rules | DL-636: declared dependent work stays blocked until declared resolution, across restart; parent-child automatic waits remain open | [L1](#l1) [B3](#b3) [B1](#b1) [B2](#b2) [B23](#b23) |
 | [B11](#b11) | The board view | Ruled (DL-531, DL-534 item 4): Waiting on you is the first column; columns reorder and hide; Trello-like on phone and iPad. Order: last update, newest first; activity always moves a card to the top; pinning = top only (DL-616 item 1, DL-619 items 2-3). Still open: path line, branch chips, sub-project rows | [P3](#p3) [B2](#b2) [L1](#l1) [S1](#s1) [B23](#b23) |
 | [B12](#b12) | Board graph view, one step to code | Build plan a; agents reach code in one step (e1b); if the F7 test fails, links reach only the file until the doc-comment fix (D3) lands (e2a). Needs you: both exceptions and the hover clash. Answered since: ELK removed (DL-616 item 2); cosmos to the latest stable older than 72 h (DL-593 item 2); the board Graph moves onto the Code renderer; the Code tab shows the most recent structural ingest of Hylla (DL-617) | [F1](#f1) [F5](#f5) [F3](#f3) [F7](#f7) [B4](#b4) [S4](#s4) |
 | [B13](#b13) | The decision chain | Each new ruling gets a decision card; the chain is a live query from it | [B3](#b3) [B4](#b4) [F5](#f5) [F9](#f9) [B6](#b6) [B7](#b7) [B10](#b10) [T7](#t7) |
@@ -670,7 +670,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [B19](#b19) | Mark up any file from a card, and comment on a part (DL-571, DL-577, MVP) | Ruled: native tools on a copy, linked to the comment and the original; copies only for MVP; DL-585, eight calls (carries out DL-577); probes first | [F8](#f8) [B7](#b7) [P10](#p10) [A5](#a5) |
 | [B20](#b20) | Watch cards, columns and the board | DL-633: explicit watches; Waiting on you default; editable types and sender filters; per-device snooze; approval for user settings; setup offers defaults or customization | [I4](#i4) [B7](#b7) [B11](#b11) [K5](#k5) [B23](#b23) |
 | [B21](#b21) | Communication cards vs execution cards | Ruled (DL-584); plan how Hylla offers it to users | [I1](#i1) [B7](#b7) [B11](#b11) |
-| [B22](#b22) | A "Waiting for agent" column | Plan with the board view; the orchestrator moves answered cards meanwhile (DL-561) | [I4](#i4) [I8](#i8) [B11](#b11) |
+| [B22](#b22) | A "Waiting for agent" column | Plan with the board view; ended-recipient recovery and release follow workflow permissions and resolution rules (DL-636); manual moves meanwhile (DL-561) | [I4](#i4) [I8](#i8) [B11](#b11) |
 | [B23](#b23) | Nesting: sub-cards, replies on replies, how strict | Needs you (card 2042d042): cards and comments only, a question is a comment marked "needs you" and your reply closes it (your words); sub-cards at any depth, a reply on any comment, Move under…, search inside a card; loose by default; your narrowest rule wins, an agent only tightens; a sub-card is its own card with a parent chip; activity lifts every card above; board fields stay flexible | — |
 | [U1](#u1) | What the audit log holds, as a graph | Needs you: each run and session is a node; the raw tool calls stay rows under their run; nothing is ever edited, only added (append-only); the log holds no findings of its own | [F1](#f1) [F3](#f3) [P11](#p11) [P13](#p13) [I1](#i1) [T11](#t11) |
 | [U2](#u2) | Audit per project; corpus shared or per project | Audit per project (DL-301); one shared corpus needs you | [F2](#f2) [P2](#p2) [P5](#p5) |
@@ -2051,7 +2051,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - **b** → changes [L1](#l1)
   - *Means (a, Rec):* lagom locks each agent to a project, a level and its id. The board code refuses any card outside that level. The code can open the board only by naming a project and branch; a test proves an unfiltered read will not compile. The author of a write comes from the lock, not from what the agent types.
   - *Costs (a):* Medium (research). Fix the 4 unfiltered reads; add one new lock record.
-  - *Opens or blocks (a):* Two checks, not one. The same check serves @ mentions (I4) and link-following (F5).
+  - *Opens or blocks (a):* Two checks, not one. The same check serves recipient reach (I4) and link-following (F5).
   - *Means (b):* The permission package (lagom) only: no check in the board code; only the values lagom fixes so the agent cannot change them.
   - *Costs (b):* The permission package (lagom) cannot say 'this card and everything under it' (claimed on card c31ba9cc, not re-checked).
   - *Opens or blocks (b):* Card levels (L1 c or d) become impossible. Your L1 answer a still works.
@@ -2182,6 +2182,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Still open:** point 5, who approves a new orchestrator. **Needs you.**
 - **Ownership is separate from reach — open:** does a card have an owner distinct from its author and assigned agent? Within the levels an agent can reach, whose cards may it create, move, edit or archive? Reassignment must not silently change authorship or grant access above its level or into a sibling branch.
   - [B10](#b10) covers card actions; [K8](#k8) covers approval and edit history. Decide how card-pinned and unpinned sessions receive these limits; tool visibility alone is not authority.
+  - DL-636 settles recovery authority: reassign, start or restart only when the declared rules permit it; otherwise escalate to the declared agent or person. It does not settle every ownership question or grant broader read access.
 - **Unblocks:** Wave 3, Rust lane A: who sets an agent's level, and who approves a new orchestrator.
 - **Depends on:** [L2](#l2) — ruled 3a (siblings go through the level above) needs a level above both: main under L2 a, a project root under L2 b.
 - **Depends on:** [I7](#i7) — I7 b changes this box: 1a needs I7's folder lookup, and 5a's outside-Hylla half goes away under I7 b.
@@ -2190,20 +2191,20 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 ---
 
 <a id="sec-i"></a>
-## I · Identities and `@`
+## I · Identities and recipients
 
-- **In short:** What is asked: context: section I, who wrote what, agent ids and names, and @ mentions.
+- **In short:** Who wrote what, agent ids and names, and structured recipients.
   - This section is about WHO is who on the board: you and each agent.
   - Each agent gets an id that never changes and a name you can set (DL-438 items 4-5).
-  - You address a message by picking who gets it, or by typing @name in the text. Hylla resolves each name to its UUID when you send (DL-619 item 1). Respond / Respond all stay (DL-554 item 3).
+  - You address a message through the structured recipient picker; agents use `to`. Body text never routes (DL-636). Respond / Respond all use stored recipients (DL-554 item 3).
   - Names are readable and map to UUIDs (DL-414, DL-438 items 4-5); people go by the username they chose (DL-616 item 3).
-  - 8 decisions. 2 need you: I4 (whom an agent may @), I8.
-  - Read **I1** first (how a writer is stored), then I2 (what one agent is), I3 (names), I4 (how an @ reaches an agent).
+  - 8 decisions. I4 follows declared recipient and recovery rules (DL-636); I8 still needs you.
+  - Read **I1** first (how a writer is stored), then I2 (what one agent is), I3 (names), I4 (recipients and recovery).
   - I5-I8 are follow-ups: headless agents, the Send button, locking an agent to its project, and retiring the shared author 'orchestrator'.
-  - Example: you type '@orch-ka-1 please rebase' on a card; it must reach that one agent, and the comment must record who wrote it.
+  - Example: pick the agent in To: and write 'please rebase'. Only the selected recipient receives it; the comment also records its author.
 - **Words used:**
   - *UUID*: a long id that never changes, even if the name does. Names can be reused; UUIDs cannot.
-  - *@ mention*: typing @name in a message to address it, e.g. '@orch-ka-1 please rebase'. Hylla resolves the name to that agent's or person's UUID when you send. Picking from a list works too (DL-619 item 1).
+  - *recipient*: the person or agent selected in To:, or named through MCP's structured `to` field. Body text does not select recipients (DL-636).
   - *headless*: an agent with no window, started by a workflow.
   - *MCP channel*: the live line Hylla uses to tell an agent something at once (DL-439).
 
@@ -2252,7 +2253,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - What counts as ONE agent, and when it gets its id. Ruled: one agent = one terminal session (DL-438 item 3).
   - Example: you open a Hylla terminal. You start Claude Code. Later it compacts its memory, or you restart it. Same agent or a new one?
   - Today a workflow step gets an id automatically. A terminal you open in Hylla gets none.
-  - Names, @ mentions, reach and the audit trail all hang off this id.
+  - Names, recipients, reach and the audit trail all hang off this id.
   - Question 1, an agent in a terminal: when does it get its id? 1a when the terminal opens · 1b when the agent first connects to Hylla (Rec).
   - Question 2, a workflow step: its own agent? 2a yes, every step (Rec; works today) · 2b only if the workflow says so.
 - **Words used:**
@@ -2300,7 +2301,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **In short:** What is asked: what default name does an agent get, and may a new agent reuse a name as soon as the old session ends?
   - Two things. a: what name an agent gets if you set none. b: when a name is free for a new agent.
   - Ruled: no two live agents share a name, in any project (DL-438).
-  - You send work with @name, so a reused name could reach the wrong agent.
+  - Recipients use stable ids. A reused name must not redirect old delivery; a stale selection must fail and refresh the picker (DL-636).
   - a1 (Rec) a pattern {project}-{branch}-{kind}-{n}, e.g. 'hylla-work.ka-orch-1' · a2 the terminal's own name · a3 no default name.
   - b1 (Rec) free as soon as the session ends · b2 free only after a set time.
   - A name like 'orch-ka-1' is one you set by hand (DL-438 item 4). It replaces the default.
@@ -2344,75 +2345,39 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Shapes:** [I6](#i6), [T4](#t4), [I4](#i4)
 
 <a id="i4"></a>
-### I4 · `@` mentions (board Q24 point 6)
+### I4 · Recipients (To:)
 
-- **In short:** What is asked: how does an @ mention reach one agent (a record on the card that the agent's channel watches, or the app passing it on), what happens to a mention for a dead name, and whom may an agent @?
-  - You type '@orch-ka-1 please rebase' on a card and press Send. How does it reach that agent?
-  - Ruled: it arrives at once over the live channel, never typed into a terminal. The card shows two times: handed over, and seen (DL-439).
-  - Today there is no mention record. Without one you cannot @ an agent, which blocks release (DL-414 item 4).
-  - Question 1, how it is delivered: 1a (Rec) a record on the card, or 1b the app passes it on.
-  - Question 2, a mention to a dead name: 2a (Rec) refuse, or 2b hold it for the next holder.
-  - Question 3, whom may an agent @? **Needs you.** 3a (Rec, one designer): only agents it can reach, plus one level up, so it can still ask its own orchestrator · 3b anyone. DL-438 limits cards, not messages.
-- **Words used:**
-  - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
-  - *channel*: Hylla's live push line into a Claude Code session.
-  - *receipt*: Two times on the card: handed to the agent's connection, and acknowledged by the agent.
-  - *dead name*: a name no live agent holds now.
-  - *broker*: A go-between that passes messages along.
-- **Ruled:** delivered at once through the MCP channel; never typed into a terminal; receipt and two times on the card (DL-439 items 1, 2, 5-7).
-- **Evidence boundary:** MCP comments expose an explicit `to` field; the board communication test exercised it. The routing question on card `7c063522` reports that body-text names also route today. Its proposed explicit-field-only replacement is open, not shipped. Do not use this older design discussion as a current implementation inventory.
-- **Options:**
-  - **1a** A mention record on the card, which the agent's own channel watches.
-    - *Means:* Question 1. The card stores who the mention is for (id + name), when it was handed over, and when it was seen. Each agent's channel watches for its own id.
-    - *Costs:* Large: a new record, channel changes, a small 'I saw it' call for agents (DL-439 item 6), card screens.
-    - *Opens or blocks:* Reuses the channel that works today; feeds the bell (S3).
-  - **1b** The app passes each mention on to the agent.
-    - *Means:* Question 1. The app is the go-between for every mention.
-    - *Costs:* A new app-to-agent line; the app has no line to the agent today.
-    - *Opens or blocks:* No source says how it would reach headless agents.
-  - **2a** A mention to a dead name is refused.
-    - *Means:* Question 2. Send says no. Your text is kept, the agent that last held the name is shown, and the orchestrator of that level is offered instead.
-    - *Costs:* You re-send to the offered agent: one more step.
-    - *Opens or blocks:* A message never reaches an agent it was not meant for.
-  - **2b** Hold it for the next agent that takes the name.
-    - *Means:* Question 2. Delivered later, to whichever agent takes the name next.
-    - *Costs:* It may reach an agent that knows nothing about it.
-    - *Opens or blocks:* Nothing is refused at Send.
-  - **3a** An agent may @ only the agents it can reach, plus one level up.
-    - *Means:* Question 3. orch-ka-1 can @ the agents on work/ka and below, and orch-main-1 above it. It cannot @ an agent on work/pf.
-    - *Costs:* A limit on messages to build and test. Nobody has argued that one level up is exactly right.
-    - *Opens or blocks:* Matches L5's Rec: no reading up, so asking up is an @ (L5 2a); siblings go through the level above (L5 3a).
-  - **3b** An agent may @ any agent.
-    - *Means:* Question 3. Any agent can message any other, in any project or branch.
-    - *Costs:* A lane could ask a sibling lane directly, around the level above. If you chose L5 3a, that undoes it for messages.
-    - *Opens or blocks:* Nothing to build. DL-438 limits cards, not messages, so this is not against a ruling.
-- **Debaters:** All three reviewers agree: 1a and 2a. Person adds: an agent may @ only agents within its reach, plus one level up (3a).
-- **Rec: 1a + 2a + 3a.** A mention record on the card, watched by the agent's own channel; a dead name is refused, your text kept; an agent may @ only within its reach plus one level up.
-  - *Why:* 1a: all three designers chose it, and it builds on the channel that already works. 2a: holding risks a message reaching the wrong agent; board Q24 point 6 asked refuse or hold. 3a: Person's limit. It is the smallest limit that still lets an agent ask its own orchestrator, which L5's Rec needs since agents may not read up. Go Tillsyn sent mentions to roles, so one agent could not be reached.
-- **Tillsyn:** mentions went to roles, so one agent could not be reached (Tillsyn D4).
-- **Missing to decide:** your answer to Question 3. DL-438 limits cards, not messages, so no ruling decides it.
-- **Card:** `fe2f05f2`, `0c9b28da`.
-- **On the board:** card 373fff9b item 4e asked point 2 (was card fe2f05f2, now closed). **Answered.**
-- **Answered question 2 (DL-534 item 7)**, wider than 2a. Your words: "refused and kept with option to forward to orch or next agent with that name".
-  - An @ to an ended agent is refused and your text is kept.
-  - **New:** an option to forward it to the orchestrator, or to the next agent of that name (a separate id).
-- Also ruled: a message goes only to the recipients picked or typed as @name, each resolved to its UUID when sent; agents type @name or set the recipient field; Respond / Respond all stay (DL-619 item 1, amending DL-534 item 6 and DL-554 item 2). Names map to UUIDs (DL-414, DL-438); people use the username they chose (DL-616 item 3).
-- **Still open:** question 3, whom an agent may @. **Needs you.**
-- **Unblocks:** Wave 3, Rust lane B: @ mentions with receipts, after the channel test.
-- **Depends on:** [L5](#l5) — 3a rests on ruled L5 2a and 3a (DL-534 item 7); L5 point 1 (you or the orchestrator above sets the level) defines 'one level up'.
-- **Depends on:** [B8](#b8) — several recipients per send (DL-619 item 1): the mention record holds many recipients, each with its own receipt.
-- **Depends on:** [I5](#i5) — if the spike works, mentions reach headless agents too; if it fails, mentions reach terminal agents only.
-- **Depends on:** [I8](#i8) — I8 retires the shared --board-channel author; 1a has each agent's channel watch its own id. One BoardChannel change, designed together.
-- **Depends on:** [I3](#i3) — when a name is freed (b1 or b2) decides whether 'the next agent of that name' exists to forward to (DL-534 item 7).
-- **Depends on:** [B1](#b1) — each agent's channel must watch mentions across many board files; Board::read in board_channel.rs is one of the unscoped reads.
-- **Depends on:** DL-582 item 4 — a mention is a thread entry that notifies whoever it names; that points Q1 to 1a.
+- **In short:** recipients are structured data, separate from the Markdown body (DL-636).
+  - People use the app's picker. Agents use the explicit `to` field. Only those recipients receive the entry.
+  - An at-sign in prose, an email, a quote or a code example is text. It must neither route nor refuse an entry.
+  - Show **To:** from the stored recipient field, without requiring a duplicate line in the body.
+- **Identity:** each recipient has a stable id and a reusable readable name. A rename changes the label, never who received past entries. Audit keeps the actual id, not only the name.
+  - Retired names leave the picker. A stale selection fails plainly and offers a refresh; it never redirects silently.
+  - A Hylla workflow registers its agents when it launches, within the user's project and level rules. Its declaration determines their lifecycle; temporary run agents leave the picker when the run ends.
+- **New send to an ended agent:** refuse and keep the text (DL-534 item 7, DL-636). Offer forwarding only where the declared rules permit it. A new holder of the same name has a separate id and is never an automatic recipient.
+- **An existing unanswered item when its agent ends:** keep it addressed to that agent, show ended, tell the sender at once, and preserve the recipient history (DL-636).
+  - Reassignment, starting or restarting an agent must obey the declared user, project, level and Hylla workflow permissions.
+  - If the caller cannot recover or reassign, escalate to the declared target: an orchestrator, a higher agent or a person. No fixed 'one level up' rule and no automatic permission grant.
+  - Work that depends on the unresolved item stays blocked until the workflow and board declarations' resolution condition is met. Blocks survive restart.
+  - Done and archive are possible declared resolutions, never universal release rules. Card grouping alone does not create a wait; [B10](#b10) keeps that choice separate.
+- **Delivery:** at once through the MCP channel, never typed into a terminal. Receipts distinguish handed to the connection from acknowledged by the agent (DL-439). Respond / Respond all use actual stored recipients (DL-554, DL-636).
+- **Evidence boundary:** the board communication test exercised explicit MCP recipients. Card `7c063522` records body-text routing as a defect. DL-636 is the required replacement, not proof it shipped; the concrete design still needs checked research against the existing app, MCP, phone, workflow and audit paths.
+- **Acceptance owed:** plain text cannot send or reject; rename cannot move old entries; stale picks cannot redirect; forbidden recovery escalates without changing identity; declared dependent work cannot proceed before resolution; restart cannot release the block. Prove the permitted recovery and resolution paths too.
+- **Card:** `7c063522`, `0c9b28da`.
+- **Unblocks:** Wave 3, Rust lane B: explicit recipients with receipts, after the channel test.
+- **Depends on:** [L5](#l5) — reach and action authority stay separate; workflow recovery cannot grant access above the caller's declared scope.
+- **Depends on:** [B8](#b8) — several recipients per send, each with its own receipt.
+- **Depends on:** [I5](#i5) — headless delivery needs the channel test, not an assumed terminal fallback.
+- **Depends on:** [I8](#i8) — each agent's channel and author resolve to its actual id.
+- **Depends on:** [I3](#i3) — readable names may be reused without transferring historical delivery or pending work.
+- **Depends on:** [B1](#b1) — channel delivery must enforce scope across board files.
 - **Shapes:** [S3](#s3), [B22](#b22), [B20](#b20)
 
 <a id="i5"></a>
-### I5 · Mentions to headless agents
+### I5 · Delivery to headless agents
 
 - **In short:** What is asked: do you agree to run a small test first: does a headless agent receive channel messages at all?
-  - Can an @ mention reach an agent with no window (started by a workflow)?
+  - Can an explicitly addressed item reach an agent with no window (started by a workflow)?
   - Ruled: 'a way to do that is owed' (DL-439 item 3).
   - The snag: Claude Code takes channel messages only when launched with a flag, `--dangerously-load-development-channels` (docs/BOARD_CHANNEL.md). The flag must be confirmed each time Claude starts (docs/BOARD_SETUP.md). A headless agent has nobody to confirm it (DL-439 items 2-3).
   - Whether a headless run gets channel messages at all is not known (card 0c9b28da).
@@ -2425,32 +2390,32 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Debaters:** All three reviewers agree: run the small test (spike) first; you rule after if it fails.
 - **Options:**
   - **a** Run the small test (spike) first.
-    - *Means:* Start one headless Claude Code with the channel and see whether a mention arrives.
+    - *Means:* Start one headless Claude Code with the channel and see whether an explicitly addressed item arrives.
     - *Costs:* A small test.
-    - *Opens or blocks:* If it works, mentions (I4) cover headless agents too. If it fails, you rule what comes next.
+    - *Opens or blocks:* If it works, recipient delivery (I4) covers headless agents too. If it fails, you rule what comes next.
   - **b** Skip the test and design a different route now.
     - *Means:* Design another way to reach headless agents, without testing the channel first.
     - *Costs:* No route is proposed in any source.
     - *Opens or blocks:* Nothing to build from yet.
-- **Rec: a.** Run the small test (spike) first: start one headless Claude Code with the channel on and see if a mention arrives. **Needs you** only if it fails.
+- **Rec: a.** Run the small test (spike) first: start one headless Claude Code with the channel on and see if an explicitly addressed item arrives. **Needs you** only if it fails.
   - *Why:* All three designers agreed: test it before designing around it.
 - **Missing to decide:** no plan exists for a failed test; you would rule then.
 - **Card:** `0c9b28da`.
-- **Unblocks:** Wave 3, Rust lane B: @ mentions that reach agents running without a terminal.
+- **Unblocks:** Wave 3, Rust lane B: addressed items that reach agents running without a terminal.
 - **Shapes:** [I4](#i4), [O6](#o6)
 
 <a id="i6"></a>
 ### I6 · Seeing the target before Send
 
-- **In short:** What is asked: before you send an @ mention, should the Send button name the agent and the project, with the picker listing only live agents in this project?
+- **In short:** show the selected recipients and their projects before Send. The cross-project picker layout must respect declared reach (DL-636).
   - Sending is instant; there is no undo (DL-439 item 1).
   - Your reason: not to 'send the wrong things to the wrong agents' (card 4233791c).
   - Example: the button reads 'Send to @orch-ka-1 · ● hylla'.
   - If no: a plain Send button. You cannot see who gets it before it goes.
-  - Question 2: how do you @ an agent in ANOTHER project, since the picker hides it? 2a (Rec) switch to that project first · 2b the picker also lists other projects' agents. No designer argued this; both options are this file's.
+  - Question 2: how should the picker present permitted agents in other projects? 2a switch to that project first · 2b list permitted agents across projects. These are layout proposals, not authority rules.
 - **Words used:**
   - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
-  - *picker*: The list that pops up when you type @, to choose an agent.
+  - *picker*: the structured To: control for selecting recipients, separate from the Markdown body.
   - *● hylla*: The project's colour marker and name.
 - **Ruled:** delivery is immediate (DL-439 item 1). Your reason: "send the wrong things to the wrong agents" (card `4233791c`).
 - **Debaters:** All three reviewers agree: the button reads "Send to @orch-ka-1 · ● hylla"; the picker lists only live agents in the current project.
@@ -2463,20 +2428,20 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
     - *Means:* The button just says Send.
     - *Costs:* You cannot see who gets it before it goes.
     - *Opens or blocks:* Nothing new to build.
-  - **2a** To @ an agent in another project, switch to that project first.
-    - *Means:* Question 2. The picker stays this project only. You switch the device to the other project (S1), then @ its agent.
+  - **2a** To select an agent in another project, switch to that project first.
+    - *Means:* Question 2. The picker stays this project only. You switch the device to the other project (S1), then select its permitted agent in To:.
     - *Costs:* One switch before sending. Nothing new to build.
     - *Opens or blocks:* You always send from inside the agent's own project, so the wrong-project risk stays low.
   - **2b** The picker also lists agents in other projects.
     - *Means:* Question 2. Agents of other projects appear in the picker, each with its project's colour mark; Send names that project, as in a.
     - *Costs:* Not designed or sized in any source.
     - *Opens or blocks:* No switch needed, but an agent of the wrong project is one tap away.
-- **Rec: a + 2a.** The Send button names the agent and the project; the picker lists only live agents in this project. To reach another project's agent, switch to that project first.
-  - *Why:* All three designers agreed on a: since delivery is instant, the check must happen before Send. 2a needs nothing new and keeps your 'never send the wrong things to the wrong agents'; 2b can be added later without undoing anything. No designer argued question 2.
-- **Missing to decide:** nothing. 'ok' accepts a + 2a; pick 2b if you want other projects' agents in the picker.
+- **Rec: a, adapted for several recipients.** Show every selected recipient and project before Send. List only live recipients allowed by the declared reach rules (DL-636).
+  - *Why:* delivery is instant, so the check must happen before Send. A readable name is a label, not routing authority.
+- **Missing to decide:** the picker layout across projects. Options 2a and 2b are presentation proposals, not permission rules; neither may bypass or silently narrow the declared reach policy.
 - **Card:** `4233791c`.
 - **Unblocks:** Wave 3, front end: the Send guard (Send names the agent and the project).
-- **Depends on:** [B8](#b8) — B8 is ruled: several recipients, picked or typed as @name and resolved anywhere (DL-534 item 6, DL-619 item 1). A one-target label and a project-filtered picker no longer fit; a typed @name skips 2a's 'switch first'.
+- **Depends on:** [B8](#b8) — several structured recipients use the same identity source and declared reach rules in the app and MCP (DL-636). The Send preview must show all selected recipients. The picker proposals above must respect those rules; typing in the body never bypasses them.
 - **Depends on:** [S7](#s7) — option a needs the project colour marker.
 - **Depends on:** [S1](#s1) — 2a has you switch the device to the other project.
 - **Shapes:** none
@@ -2969,7 +2934,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - 3: what closes a question?
 - **Words used:**
   - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
-  - *@-send*: Sending a message to the people or agents you pick, or type as @name. Each name resolves to its UUID (DL-619 item 1). Only those receive it.
+  - *send*: Address an entry through structured recipients: the picker for people, `to` for agents. Only those receive it; body text never routes (DL-636).
   - *target*: Who a sent card goes to: the orchestrator, a running agent, or a user.
   - *orchestrator*: The main agent that plans and dispatches work.
 - **Ruled:** make, edit, move, comment, attach, archive, `@`-send; "It blocks release" (DL-414 item 4).
@@ -2995,23 +2960,23 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *Costs (c2):* Questions stay open by mistake.
   - *Opens or blocks (c2):* None noted.
 - **Debaters:** All three: a1, b2, c1.
-- **Rec: a1, b2, c1.** Each send goes to one name; unsent text never enters the board file; an answer closes a question. With b2, agents, embeddings and search can never see a draft, because it is not there.
-  - *Why:* a1, b2, c1. All three designers agree. b2 keeps half-typed text away from agents, embeddings and search by construction, not by a filter.
+- **Required: a2, b2, c1.** One send may have several structured recipients; unsent text never enters the board file; an answer closes a question (DL-534, DL-636).
+  - *Why:* recipients are explicit, and half-typed text stays away from agents, embeddings and search by construction, not by a filter.
 - **Card:** `192b5d09`.
-- **Answered (DL-534 item 6)**, card 373fff9b items 3a-3c. Your words: "It goes to the agents that get @ mentioned. No others."
-  - A message goes to every agent @-mentioned in it, and only those. Several names are allowed, so **a1 "one name per send" is replaced**.
-  - **Changed since (DL-619 item 1):** you pick recipients from a list, or type them as @name; both ways address. Hylla resolves each name to its UUID when you send. Agents type @name or set the recipient field. Respond / Respond all stay (DL-554 item 3).
+- **Answered (DL-534 item 6, clarified by DL-636):** one send may address several recipients, never an unintended one.
+  - The app's picker and agents' `to` field are the only routing inputs. An at-sign name in Markdown is plain text, not a second addressing route.
+  - Store stable recipient ids; show To: and Respond / Respond all from that data. Reusable names do not transfer past entries or unresolved work to a new agent.
   - b2: agents never see text you saved but did not send.
   - c1: an answer closes a question; a comment does not.
 - **Also ruled since:**
   - You create cards (title, Details, column, '+ attach') and comment on any card, on desktop and phone, through the SAME composer as the answer box (DL-540 item 3).
   - The thread is comments. The input box writes a comment, stays pinned at the bottom while the thread scrolls, starts as one line, grows only to a cap, and folds with the ONE up/down arrow at the right edge that Details and each comment also use (DL-546 items 1-2).
   - Text padding is fixed in the shared components (card 28bf1880).
-  - Every thread entry carries its own kind, label and notify flag (DL-582 item 1).
+  - Every entry has a declared type; watch filters decide notification. A sender cannot silence it with a notify flag (DL-634, amending DL-582 item 1).
   - The reply box is sticky at the bottom; on a phone it starts closed (DL-610 item 4).
   - An open card shows what it holds: its last comment, or Details if it has none (DL-613).
 - **Open point:** card 28bf1880 item 2 proposes moving `work.answer` rows to `work.comment` rows (Rec a). The orchestrator read DL-546 item 2 as answering it; you have not answered 2a. Today `WorkNodeKind::Answer` still exists ([lib.rs](crates/hylla-work/src/lib.rs)). Either way, a comment that answers must still close its question (c1). How is it marked?
-- **Unblocks:** Wave 3, front end: your card actions: send to picked or @name recipients (DL-619 item 1), private drafts, an answer closes a question.
+- **Unblocks:** Wave 3, front end: your card actions: send to structured recipients (DL-636), private drafts, an answer closes a question.
 - **Depends on:** DL-625 item 2 — when a card opens, an open question or your unsent draft stays open, never folded.
 - **Depends on:** [B23](#b23) — under B23's Label-only, a question is a comment marked "needs you" and your reply closes it, so c1 "an answer closes a question" becomes "a reply closes a needs-you comment". It also settles the open point above (card 28bf1880 item 2).
 - **Shapes:** [B9](#b9), [I6](#i6), [I4](#i4)
@@ -3098,8 +3063,11 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Tillsyn:** gated parent completion ([BD] §6).
 - **Missing to decide:** Not measured: whether the reverse lookup across project files is fast enough.
 - **Whose card may an agent change? — open:** [L5](#l5) separates ownership from level-based reach. Decide whether moving, re-parenting or archiving another agent's card needs the owner, the orchestrator above, or you. Text edits still follow [K8](#k8)'s approval and history requirements; permission to move is not permission to rewrite.
+- **Unresolved work (DL-636):** work that depends on an unresolved item stays blocked until the workflow and board declarations' resolution condition is met. The block survives restart. A column named Done or an archive action is not a universal release.
+  - Keep BLOCKED BY waits distinct from code reliance (DL-469). This ruling does not choose automatic waits for every parent-child grouping.
+  - Recovery, reassignment and escalation obey declared permissions; a caller denied recovery cannot release dependent work by moving the card. The declared resolution must actually be met.
 - **Card:** `8b5adad3`.
-- **Unblocks:** Wave 3, front end: the card rules (a parent cannot finish with a child open; a refused move is named).
+- **Unblocks:** Wave 3, front end: declared card rules and named move refusals; automatic parent-child waits remain a separate choice.
 - **Depends on:** [B2](#b2) — under B2 b a branch move is only a field; moving to another branch is yours alone, so that field write is guarded.
 - **Depends on:** [B23](#b23) — B23 adds re-parenting (Move under…) and re-hanging an entry; both follow this box's 'only inside a level' rule, and delete must collect replies too.
 - **Shapes:** [B16](#b16), [B18](#b18), [B13](#b13)
@@ -3701,20 +3669,20 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - Each watch chooses anyone, people or agents; default anyone.
   - Event kinds are editable starting defaults, not a fixed taxonomy: widen or narrow them.
   - Every entry carries a declared type from an open registry (DL-634). Defaults exclude routine **status** entries; users can include them. The recipient's watch and type choices decide. Sender-side silence is retired; an agent cannot defeat a selected subscription.
-- **Recipients:** mentions and explicitly addressed items arrive independently of watches. A “needs you” column has a configurable recipient, the developer for now.
+- **Recipients:** explicitly addressed items arrive independently of watches, using the structured recipient field, never body text (DL-636). A “needs you” column has a configurable recipient, the developer for now.
   - Agents manage only their own watches, never Drafts or private columns; their watches end with the session.
   - Nothing changes a person's watches or settings without a prompt they approve. Agents' own watch changes need no user prompt.
 - **Devices:** each device chooses its event kinds. Snooze for a chosen duration or a repeating schedule. Group pushes per card over the user's declared window, showing the count.
 - **Setup and prototype walkthrough:** show the Waiting-on-you default and offer **Keep defaults** or **Customize**. Walk through a card watch, a column watch, event types (including status), sender filters, per-device preferences, snooze and the off-by-default auto-watch option. Show the approval before a user-setting change, not after.
   - The prototype must present these choices as requirements, not suggest they already work. Refresh its baked planning graph from this source before the live walkthrough.
-  - Prerelease acceptance uses real desktop and phone delivery: a subscribed event arrives; an unselected status event does not; a sender cannot defeat the chosen subscription; mentions and addressed items arrive; agent watches cannot expose private columns; denied setting changes leave settings unchanged; grouping shows the declared count and snooze resumes as configured. Read screenshots and run accessibility and careless-use checks.
+  - Prerelease acceptance uses real desktop and phone delivery: a subscribed event arrives; an unselected status event does not; a sender cannot defeat the chosen subscription; explicitly addressed items arrive and body text alone never routes; agent watches cannot expose private columns; denied setting changes leave settings unchanged; grouping shows the declared count and snooze resumes as configured. Read screenshots and run accessibility and careless-use checks.
   - Phone pushes show the card title, author and first line, encrypted end to end and decrypted on the paired phone (DL-634). Apple must not be able to read that text. Fixed words remain until the encrypted path lands; verify the actual build, never infer working previews from the ruling.
 - **Receipts and reminders — joint discussion:** a viewer must not see their own delivery or read status. Receipt changes never send a notification or wake an agent on their own. An agent needs a small receipt lookup for a specific original item, without reading its whole card.
   - An explicit **Remind** action resurfaces the original card or comment for its recipient. It neither resends the text nor adds a comment. People need the same action with each other.
   - **Open:** whether and how people may disable receipts to other people, subject to project-owner rules. Do not choose a settings or enforcement scheme without that discussion.
   - **Prototype:** show a recipient viewing an item with their own status hidden; another sender checking that item's receipt; an explicit reminder opening the original item; and the unresolved receipt-privacy choice. Keep receipt state distinct from an answer.
   - **Acceptance to prove:** desktop and phone hide the viewer's own status; receipt writes cause no independent pushes or agent events; the small lookup returns the intended item's state; reminding creates no duplicate item or comment. Check repeat reminders, reconnects and unanswered versus answered items. These are requirements, not a claim that a receipt API or reminder control exists.
-  - **Discussion card:** `f34fccbb` — “DISCUSS (you + planner): read receipts…”. Recipient-field versus body-text routing remains a separate open question, card `7c063522`; do not settle it through this section.
+  - **Discussion card:** `f34fccbb` — “DISCUSS (you + planner): read receipts…”. Recipient routing follows the structured-field ruling (DL-636); the concrete design is reviewed on card `7c063522`.
 - **Rests on:** DL-633 and DL-634; DL-582's typed thread entries; the board view ([B11](#b11)). These are requirements, not shipped-state claims.
 - **Unblocks:** user-controlled subscriptions and an understandable setup walkthrough
 - **Depends on:** [B7](#b7) — declared entry types and alert headings give watches meaningful filters and notices.
@@ -3743,11 +3711,12 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 
 - **In short:** your idea (board talk, 2026-10-07): a "Waiting for agent" (or "Queued") column.
   - When you answer a card in Waiting on you, it moves there by itself and goes to the right agent.
-  - If that agent dies, the card waits there until a new one picks it up, then moves on (e.g. to Backlog).
+  - If that agent ends, keep its addressed item and history, mark the recipient ended, and tell the sender (DL-636). No new holder of the name inherits it automatically.
+  - Reassign, start or restart only when declared permissions allow; otherwise escalate to the declared agent or person. Dependent work stays blocked across restart until the declared resolution, not merely a move to Backlog or Done.
   - Until the board is planned, the orchestrator moves answered cards by hand (DL-561).
 - **Rests on:** the board view ([B11](#b11)); the board control rulings (DL-574); columns are yours (DL-568).
 - **Unblocks:** answered cards that reach an agent without the orchestrator moving them
-- **Depends on:** [I4](#i4) — DL-534 item 7 already rules the dead-agent case: refuse, keep the text, offer to forward to the orchestrator or the next agent of that name; a restart keeps the id (DL-535 item 1).
+- **Depends on:** [I4](#i4) — distinguish a new send to an ended recipient (refuse, keep text) from an existing pending item (retain, block and recover or escalate under DL-636). A restart keeps the id (DL-535 item 1); a new agent with the same name does not.
 - **Depends on:** [B11](#b11) — this box rests on the board view (B11).
 - **Depends on:** [I8](#i8) — the 'right agent' is the one that asked, which works once each orchestrator asks under its own id.
 - **Shapes:** none
@@ -4898,7 +4867,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
     - Existing approval work: card 3836e5c2 (DL-483 scopes and MCP approval) and card b8928791 (each settings request approved in the app on desktop and phone, changes shown before applying, denial returned to the agent).
     - **Still to reconcile:** the setting's exact scope with the earlier "no always allow" rule and DL-483's timed board-channel-shape exception. Do not infer a blanket bypass from "configurable". The specifically approved pre-MVP archived-card cleanup is not standing permission for other deletes.
   - **Your card-edit requirement, relayed by orch:** agents cannot silently change details you add. Editing a card's text is a reserved action: by default it notifies you and needs your explicit approval in a prompt. Your settings may allow it without that approval.
-    - Comment delivery follows [B20](#b20): subscriptions and declared event types, plus mentions and addressed items. Commenting is not permission to edit the card.
+    - Comment delivery follows [B20](#b20): subscriptions and declared event types, plus explicitly addressed items from the structured recipient field. Commenting is not permission to edit the card.
     - Hylla keeps prior edit versions in the database for the retention time you set.
     - Column moves are shown as moves, not text edits. A move must not make the mover appear to have rewritten your text.
     - These are Hylla board-approval and history requirements, not claims that the current tools enforce them. The configurable approval scope still needs the reconciliation above.
@@ -6480,7 +6449,7 @@ The terminal lane does not wait on projects, except names, the project filter an
   - Separate: the nightly version check (DL-463: keeps every dependency current) is a GitHub workflow, not this job (card e2f5829d).
 - **Words used:**
   - *launchd job*: macOS's built-in way to run a script on a schedule; it survives restarts.
-  - *channel docs*: Claude Code's documentation on channels, which Hylla's @ mentions rely on.
+  - *channel docs*: Claude Code's documentation on channels, which Hylla's addressed agent messages rely on.
   - *baseline*: the copy of those docs saved last time, to spot changes.
 - **Ruled:** a daily read of channel docs (DL-439 item 4). A nightly check bumps what is due (DL-463 item 2); you answered "A" and "I have gh pro", and its build card says "A scheduled GitHub workflow (nightly)" with a `cargo xtask ci-job freshness` entry point (card `e2f5829d`).
 - **Options:**
@@ -7005,7 +6974,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
   - The waves, one line each:
     - Wave 1, foundations: one storage base for every file, the function-id test (F7), the terminal list (T1), cards inside the board, style variables.
     - Wave 2, the one data step: one board file per project, people and agents, the link kinds, then one hand-run change to your stored cards.
-    - Wave 3, the board you use (release point): levels and agent locks, @ mentions, the board graph view with one step into code, seen on Mac and phone.
+    - Wave 3, the board you use (release point): levels and agent locks, structured recipients, the board graph view with one step into code, seen on Mac and phone.
     - Wave 4, find and be told: board search, Cmd+F, the bell.
     - Wave 5, the whole in view: the decision chain, the code review's findings as cards, the .hylla/ import, protected folders.
     - Wave 6, sharing and applets: open files across devices, phone reading and paste, applets.
@@ -7051,7 +7020,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 **Wave 3 · the board you use — release point** — needs [L3](#l3) [L4](#l4) [L5](#l5) [I4](#i4)-[I7](#i7) [B8](#b8) [B10](#b10) [B11](#b11) [B12](#b12) [B14](#b14) [S1](#s1) [S7](#s7) [B3](#b3) (partial: the cross-board cycle check and the reach refusal, with [L3](#l3) and the walker's cross-file hop) [S4](#s4) (partial: what a tap on a link into another project does, for the B12 opener) [U3](#u3) (partial: the engine stops judging)
 1. **FE:** your card actions (DL-414 item 4) on shared cores; blockers shown, refused moves named; projects panel, marker, `Mac: ● bage [Go]`; board graph view with one step into code, and the node opener; the Send guard.
 2. **Rust A:** levels and pins, after the `--mcp-config` spike; board embeddings offered in the tutorial, off by default, embed on search (B14) (DL-531 item 6); the engine stops judging ([U3](#u3) item 2).
-3. **Rust B:** mentions with receipts, after the channel spike.
+3. **Rust B:** structured recipients with receipts, after the channel spike.
 4. **Acceptance, seen on Mac and phone:**
    - the header path line; a card showing its links in words;
    - Send naming target and project; a refused move naming its blocker;
@@ -7148,8 +7117,8 @@ Every ruling is in the [decisions log](docs/MVP_DECISIONS_LOG.md): resolve by DL
 **Earlier, still binding**
 1. A project is not a board node (DL-419 item 1); applets are MVP projects (DL-419 item 4, DL-343 item 3).
 2. Own level and below; UUID plus reusable name; one push (DL-438).
-3. `@` through the MCP channel, never typed into a terminal; receipts (DL-439). Recipients are picked or typed as `@name`, each resolved to its UUID (DL-619 item 1; names map to UUIDs, DL-414, DL-438).
-4. You make, move and send cards to picked or `@name` recipients; it blocks release (DL-414 item 4; how recipients are chosen: DL-619 item 1).
+3. Explicit recipients through the MCP channel, never typed into a terminal; receipts (DL-439). Only the picker or `to` field routes; body text never does (DL-636).
+4. You make, move and send cards to structured recipients; it blocks release (DL-414 item 4, DL-636). Ended-recipient recovery and dependent blocking follow declared permissions and resolution conditions.
 5. Board queries scoped like corpus queries (DL-423 item 6).
 6. Blockers refuse the move and name themselves (DL-424). Nothing open disappears (DL-426).
 7. Audit per project (DL-301), until a new DL says otherwise. DL-301's per-project corpus is asked in [U2](#u2).
@@ -7307,7 +7276,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [L5](#l5) — **Needs you** (point 5) · Rec 1a + 2a + 3a + 4a + 5a: the terminal's folder sets the level; no reading one level up; no reading a sibling branch; you see everything; starting an orchestrator in a Hylla terminal is your approval (or 5b: an explicit yes for each)
 > **1 both, 2a, 3a, 4a** ruled · [L5](#l5) · 2026-10-05, DL-534 item 7 (you OR the orchestrator above sets the level); point 5 still needs you
 
-**Identities and `@`**
+**Identities and recipients**
 
 [I1](#i1) — people and agents stored as two lists; each write keeps id + name; the built-in name 'developer' goes
 > 
@@ -7318,13 +7287,13 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [I3](#i3) — a1 + b1 (Rec): default name from a pattern, e.g. 'hylla-work.ka-orch-1' (a branch's "/" becomes ".", DL-620); the name is free again when the session ends
 > 
 
-[I4](#i4) — **Needs you** · 1a a mention record on the card; 2a refuse dead names; whom may an agent @: 3a its reach plus one level up (Rec), or 3b anyone?
-> **q2: refused, text kept, with a forward option** ruled · [I4](#i4) · 2026-10-05, DL-534 item 7 (forward to the orchestrator or the next agent of that name); question 3 still needs you
+[I4](#i4) — **Answered (DL-636)** · structured recipients only; stable ids; ended recipient history retained; recovery and escalation follow declared permissions
+> Dependent work stays blocked until declared resolution, across restart; no universal Done/archive release and no automatic delivery to a new holder of the name.
 
 [I5](#i5) — a (Rec): run the small channel test (spike) first; it needs you only if it fails · b: design a different route now
 > 
 
-[I6](#i6) — a (Rec): Send names the agent and project, picker shows this project's live agents; to @ another project's agent: 2a (Rec) switch to that project first, or 2b the picker also lists other projects' agents?
+[I6](#i6) — a (Rec), adapted: Send previews every selected recipient and project; live choices follow declared reach. Cross-project picker layout remains open; no body-text bypass.
 > 
 
 [I7](#i7) — a (Rec): the app makes a lock for each Hylla terminal (mint); an agent outside Hylla is matched to exactly one project by its folder
@@ -7359,8 +7328,8 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [B7](#b7) — b (Rec): global default kinds, a project may override via `.hylla/`; alert heading text per kind. Default kinds: 2a (Rec) question, note, command, attention, work, decision, finding · 2b the same plus notice · 2c your own list?
 > **Tillsyn defaults, discussed, customised per project** ruled · [B7](#b7) · 2026-10-05, DL-534 item 6; open: the status word ("Needs you" or "Waiting on you") and the Q:/N:/C: title prefixes
 
-[B8](#b8) — a1 each send goes to one name · b2 unsent text never enters the board file · c1 an answer closes a question
-> **every @-mentioned agent, no others + b2 + c1** ruled · [B8](#b8) · 2026-10-05, DL-534 item 6 (a1 replaced: several names allowed); since then DL-619 item 1 (recipients picked or typed as @name, resolved to the UUID; Respond / Respond all stay); open: how a comment that answers closes its question
+[B8](#b8) — a2 several structured recipients · b2 unsent text never enters the board file · c1 an answer closes a question
+> **Only explicit recipients, never body-text routing** (DL-636); Respond / Respond all stay; open: how a comment that answers closes its question
 
 [B9](#b9) — **Answered** · live shared typing; stale edits refused with text kept; offline Send queues for reconnect (DL-635).
 > **Live shared typing; stale edits refused, text kept** · [B9](#b9) · DL-635
