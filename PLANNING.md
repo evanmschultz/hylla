@@ -272,14 +272,19 @@ When Hylla works right and is done. Ruled lines cite a DL. **Open** lines link t
      - *workflow*: A set of agent steps you declare, which Hylla runs and checks.
      - *MCP*: The standard way an agent calls Hylla's tools.
    - **Why:** Context, ruled. You chose a plain record so judgement stays in workflows you write, not built into Hylla.
-8. **Desktop authority and the phone/iPad link (your correction, card caa15152):**
-   - The desktop is the source of truth for development data: board, GDD, kanban, graphs and code.
-   - While the phone/iPad app is open and linked, requested views load lazily: the light board list first; threads, details and archive only when opened. The phone never holds graph databases or development source code in local storage; linked code views are not offline copies.
-   - After initial load, only changes cross the link in either direction. Live terminal, card and comment typing must keep working: type in one, see it in another.
-   - Local retention is your setting. Default: a light cache of the latest board view, reconciled against the desktop on open, plus applets you mark offline. A disconnected cached view is labelled possibly old, not offered as offline development.
-   - Applets are the only real offline functionality: their packaged runtime assets and own data may stay locally. This is not permission to copy corpus databases or development source code.
-   - No background-sync work. Closed-app notifications carry only their small packet; opening the app loads and reconciles the requested view. Oversized replies are split, never refused.
-   - This requirement governs the device, board and applet choices below; earlier corpus-replica and background-sync proposals do not remain live choices.
+8. **Authority, retained data and the phone/iPad link (DL-635; card 7e976624):**
+   - The desktop remains the development host and source of truth. Retaining data on another device does not give it independent development authority.
+   - Default: retain all project data locally, including loaded board threads, across connections, subject to the user's exclusions and file opt-ins. Initial transfer may stream; reconnect exchanges only changes since the last connection, not a wiped and rebuilt copy.
+   - Users choose retention per device, project, column/archive and applet. Lazy/on-demand loading is an option, not the default. Photos, attachments and files sync only by explicit choice.
+   - Setup explains the choices. Accepting defaults requires a separate, clear acceptance of the storage cost. Disconnected views show that they may be old.
+   - Live terminal, card and comment typing must cross devices. Reject stale card edits with “changed on the other device”, keeping the user's text.
+   - Offline board drafts and Send both work. Send queues locally, transmits automatically when the link returns, then confirms through push. Delivery/read notices for other remote devices belong in the receipts discussion, not an assumed notification scheme.
+   - Retained phone data is readable only after the phone lock opens. Offline applets retain their packaged runtime assets and own data; they are not the only offline use.
+   - Sync while the app is open is the default. Background sync is an opt-in user setting where the platform permits it. Packet sizes, transfer bounds and iOS background behaviour need measurement; JSON alone proves none of them. Oversized replies are split, never refused.
+   - Broad retention does not settle raw corpus-database or development-source replication, or offline development edits. [A2](#a2) and [S2](#s2) keep these scope and authority questions explicit; no database-cloning mechanism is selected.
+   - Remote development may use a host the user rents, owns and controls, such as a VM running Hylla and the repo. Hylla Inc never provisions execution servers for users. [S9](#s9) carries this prerelease/roadmap discussion separately from relay and hosted-corpus services.
+   - Compatibility concerns Hylla phone/host protocol versions, not OS versions. DL-635 rules a named pre-MVP mismatch refusal that identifies which device to update. At MVP each side also accepts the previous protocol version. Implementation and proof remain owed.
+   - These requirements govern the device, board and applet choices below; they replace a light-cache/lazy default and an absolute ban on background sync.
 9. **What you see:**
    - the board's own graph view, linking each board item to the real nodes it depends on in other graphs (DL-466 item 6, DL-467 item 5);
    - from any card, one step into the real code, on desktop, phone and MCP (DL-467 item 5);
@@ -652,7 +657,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [B6](#b6) | Plans and made links | Keep both; plans may not exist yet, DEPENDS ON must; a typed mention stays text | [B4](#b4) [F3](#f3) [F2](#f2) |
 | [B7](#b7) | Card kinds and fields (board Q22 e) | Answered (DL-534 item 6): Tillsyn's set as sensible defaults, discussed with you, customised per project. Open: card title prefixes (Q:/N:/C:) | [P7](#p7) |
 | [B8](#b8) | What you send (board Q22 a-c) | Answered (DL-534 item 6, DL-619 item 1): a message goes to the recipients you pick or type as @name, each resolved to its UUID, no others; Respond / Respond all stay; unsent text never enters the board; an answer closes a question | [I1](#i1) [B23](#b23) |
-| [B9](#b9) | Drafts across devices (board Q22 d) | Answered (DL-534 item 6): "last keystroke wins" across devices for MVP | [S2](#s2) [B8](#b8) |
+| [B9](#b9) | Drafts across devices (board Q22 d) | Answered (DL-635): live shared typing; stale edits refused with text kept | [S2](#s2) [B8](#b8) |
 | [B10](#b10) | Card rules | Agreed card rules; you decide if a parent can finish while a child is open | [L1](#l1) [B3](#b3) [B1](#b1) [B2](#b2) [B23](#b23) |
 | [B11](#b11) | The board view | Ruled (DL-531, DL-534 item 4): Waiting on you is the first column; columns reorder and hide; Trello-like on phone and iPad. Order: last update, newest first; activity always moves a card to the top; pinning = top only (DL-616 item 1, DL-619 items 2-3). Still open: path line, branch chips, sub-project rows | [P3](#p3) [B2](#b2) [L1](#l1) [S1](#s1) [B23](#b23) |
 | [B12](#b12) | Board graph view, one step to code | Build plan a; agents reach code in one step (e1b); if the F7 test fails, links reach only the file until the doc-comment fix (D3) lands (e2a). Needs you: both exceptions and the hover clash. Answered since: ELK removed (DL-616 item 2); cosmos to the latest stable older than 72 h (DL-593 item 2); the board Graph moves onto the Code renderer; the Code tab shows the most recent structural ingest of Hylla (DL-617) | [F1](#f1) [F5](#f5) [F3](#f3) [F7](#f7) [B4](#b4) [S4](#s4) |
@@ -698,14 +703,14 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [T11](#t11) | Every process Hylla starts is controllable | Decide with valv's research in hand (DL-553) | [L5](#l5) [K8](#k8) [T1](#t1) |
 | [T12](#t12) | What terminal history Hylla keeps | Decide items 1–4 in the prototype talk; item 5 maybe after release | [T2](#t2) [U5](#u5) [K5](#k5) |
 | [A1](#a1) | What an applet is | An applet is a normal project tagged 'applet'; listed in Projects with a filter; running it does not switch your device's project | [P1](#p1) [P2](#p2) [P3](#p3) [B1](#b1) [S4](#s4) |
-| [A2](#a2) | What an applet reads | Needs you: its own saved data, plus read-only reads fixed to one artifact, branch and version (pinned queries), answered lazily by the Mac while the app is open and linked | [A1](#a1) [P5](#p5) [P4](#p4) [U2](#u2) |
+| [A2](#a2) | What an applet reads | Needs you: own data plus pinned host queries proposed; retained-result scope and invalidation unresolved under broad project-data retention | [A1](#a1) [P5](#p5) [P4](#p4) [U2](#u2) |
 | [A3](#a3) | Applet data and the graph | Needs you: an applet's saved data stays its own, outside the 'every store is a graph' rule (DL-466); what it does is logged in audit | [A1](#a1) [U1](#u1) |
-| [A4](#a4) | Applet sync | Proposed owner split for user-marked offline applets' own data and packaged runtime assets; reconcile with desktop authority while open and linked, changes only, no background sync | [A1](#a1) [A2](#a2) |
+| [A4](#a4) | Applet sync | Proposed owner split for user-marked offline applets' own data and packaged runtime assets; reconcile with desktop authority while open and linked, changes only, background sync off by default, optional where the platform permits | [A1](#a1) [A2](#a2) |
 | [A5](#a5) | Applet settings, hosting, sharing | Accept all five parts: settings, one way to run, close the any-file hole, share by git with the trust prompt, no gallery | [P8](#p8) [A2](#a2) [S9](#s9) |
 | [A6](#a6) | The applet-session list | Wait for the applet design session; run the device test first | [A1](#a1) [B19](#b19) [K8](#k8) [A2](#a2) [A7](#a7) |
 | [A7](#a7) | AI from applets: agent API, tool builder, read-aloud, mods | New (2026-10-09): one easy local Hylla API for agents (harness or direct OpenAI-compatible), a tool builder, a read-aloud voice, and Hylla's own mods. Plan in the prototype session | [A1](#a1) [A2](#a2) [P13](#p13) [L3](#l3) [K2](#k2) [O2](#o2) |
 | [S1](#s1) | Active project | Per device; never moves itself | [P1](#p1) |
-| [S2](#s2) | Open files across devices | The Mac holds open files; phone views load lazily while open and linked, changes only, no local source storage or offline file edits; proposed typist control, grouped by project | [S1](#s1) [T3](#t3) |
+| [S2](#s2) | Open files across devices | The Mac holds open files; phone retention follows device/project choices, files opt-in, changes only; source replication and offline file-edit scope unresolved; proposed typist control, grouped by project | [S1](#s1) [T3](#t3) |
 | [S3](#s3) | The bell | Board items as nodes; measure notices; no cap. Comment notices and escalation are ruled and built (DL-546 item 5); notices kept with no hidden limit (DL-614) | [B1](#b1) [I4](#i4) [B14](#b14) [B20](#b20) [T8](#t8) |
 | [S4](#s4) | What a tap does | Switch that device, open in place, one Back | [S1](#s1) [S8](#s8) |
 | [S5](#s5) | Cmd+F | One search box with small visible buttons for what to search (chips), Files first | [S6](#s6) [B15](#b15) [T1](#t1) |
@@ -3038,10 +3043,10 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Rec: b now:** each device keeps its own drafts, and the app's two separate draft stores become one now. Build a after [S2](#s2) if you say so. Unsent text stays out of the board file ([B8](#b8) b2). **Needs you:** is a half-typed card "card sharing" under DL-456 item 6?
   - *Why:* b now, and merge the two stores now; build a later if you say so. Path chose b; Person b until you say; Foundation a.
 - **Card:** `192b5d09`.
-- **Answered (DL-534 item 6)**, card 373fff9b item 3d, your "3d yes": "last keystroke wins" is enough for MVP across devices. Typed card text is shared live (DL-456 item 6). No merge engine.
-  - This replaces this box's Rec b (drafts kept per device).
-  - Backlog card 15ba2208 (shared typed text for all communication) stays as the wider pre-release research.
-- **Unblocks:** Wave 6: typed card text shared across devices, last keystroke wins.
+- **Answered (DL-456 item 6; DL-635):** typed card text is shared live. An edit from an out-of-date view is refused with “changed on the other device”, preserving the typed text; DL-534's last-keystroke rule cannot authorize a stale overwrite.
+  - This replaces this box's Rec b (drafts kept per device). Live draft conflict handling must obey stale-edit refusal; no merge engine is selected here.
+  - Offline Send queues and sends on reconnect, then confirms by push (DL-635). Card 15ba2208 carries the wider communication work.
+- **Unblocks:** Wave 6: typed card text shared across devices without losing stale edits.
 - **Depends on:** DL-625 item 2 — when a card opens, an open question or your unsent draft stays open, never folded.
 - **Shapes:** none
 
@@ -3134,7 +3139,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - DL-574: board control in seven calls, all talk through the board, no setting changed without your yes. Its item 2 "Your order" default sort is replaced by last update, newest first (DL-616 item 1); its pinned-on-top stays (DL-619).
 - **What Waiting on you holds (your rule, card f7b4ba6c):** every card meant for you (question, note, attention, status) goes in Waiting on you and stays only while it needs your answer or action; the orchestrator then moves it to where its work is (DL-561).
   - You want a separate notices column. Columns are a declared list with a "needs you" flag; columns are yours to add, rename, reorder, hide and remove, with Drafts as a default (DL-568); the board MCP makes each change only with your "yes" answer (DL-596 item 2, DL-597 item 1); whether an app screen can is not checked.
-- **Answered, card c25bab2a:** a paired phone has full board access by default (DL-570), not an eager board-database copy. Under your correction (card caa15152), the desktop serves it lazily while the phone app is open and linked. Local retention defaults to a light latest-board-view cache, reconciled on open.
+- **Required, card 7e976624:** a paired phone has full board access (DL-570), with project data retained locally by default and only changes exchanged on reconnect. Users may exclude projects, columns/archive or applets, or choose lazy loading. Setup requires storage-cost acceptance; files and attachments are opt-in. Live card/comment typing crosses devices; stale edits fail with text kept. Offline Send queues for reconnect and confirms by push. These requirements do not select raw database replication.
 - The options below cover only what is still open: the path line, branch chips and sub-project rows.
 - **Options:**
   - **a** Accept the layout.
@@ -5632,14 +5637,14 @@ The terminal lane does not wait on projects, except names, the project filter an
 <a id="a2"></a>
 ### A2 · What an applet reads; what "in full" means
 
-- **In short:** What is asked: Part 1: what Hylla data may an applet read (own only / plus pinned live reads / plus its board)? No phone corpus replica. Part 2: what does 'applets in full' include for MVP beyond examples and templates?
+- **In short:** What is asked: Part 1: what Hylla data may an applet read (own only / plus pinned reads / plus its board)? Broad local retention is required; raw corpus replication and retained query-result scope are unresolved. Part 2: what does 'applets in full' include for MVP beyond examples and templates?
   - Two separate questions. Part 1 has a Rec (1b). **Part 2 needs you** (a scope call, DL-348 item 11); it has no Rec.
-  - Part 1: 1a own data only · 1b (Rec) plus pinned read-only queries while the app is open and linked · 1d plus its own board through that link. Former 1c (a phone corpus replica) is superseded by your desktop-authority correction, not an unanswered choice. Part 2: 2a examples and templates only · 2b also some owed pieces (you name which).
+  - Part 1: 1a own data only · 1b (Rec) plus pinned read-only queries while the app is open and linked · 1d plus its own board through that link. Former 1c does not authorize raw corpus replication; the retained-data requirement needs its exact corpus/query-result scope settled. Part 2: 2a examples and templates only · 2b also some owed pieces (you name which).
   - Example: a quiz on bage's code must read bage's graph. A crossword needs only its own saved grid.
   - Ruled: an applet reads Hylla data only through a pinned query, never the raw database (DL-340 item 4).
   - Ruled: the first applet we build is a learning app over an ingested corpus (DL-340 item 6).
   - Ruled: 'in full' = 'several examples, several templates' (DL-419 item 4). Whether it means more was asked once (card 4d8d690a), withdrawn and never answered.
-  - Already ruled: user-marked offline applets keep their packaged runtime assets and own data. DL-342's earlier phone corpus-replica proposal is superseded by your correction (card caa15152); no corpus database is copied or synced to the phone. Offline applet packaging and applet-data changes are not optional scope here.
+  - Required: offline applets keep their packaged runtime assets and own data. Broader project-data retention is the default (card 7e976624), with user controls; this does not choose a raw corpus-database replica. Offline applet packaging and applet-data changes remain required.
   - Part 2, each additional owed piece, yes or no for MVP:
     - Applets' own settings (DL-362 item 3; card says 'mvp: unclear'): each applet has its own typed settings, separate from Hylla's. Small to medium (research AP-6). A5 part 1 then decides where they live.
     - Full and lite editions (DL-340 item 3): two phone app builds from one codebase; lite runs applets but cannot build or edit them. Not sized.
@@ -5652,28 +5657,28 @@ The terminal lane does not wait on projects, except names, the project filter an
   - *pinned query*: a read where artifact, branch and version are fixed in advance, so it cannot wander to other data.
   - *bridge*: The one message channel between the applet's sealed box and Hylla. Only declared, approved calls pass (card d6d0037d).
   - *linked*: The phone is connected to your Mac over the phone link. The Mac answers the phone's requests.
-  - *offline applet*: An applet you mark for offline use, keeping packaged runtime assets and its own data; never a local corpus database or development source copy.
+  - *offline applet*: An applet you mark for offline use, keeping packaged runtime assets and its own data. This mechanism does not settle the wider retained corpus/query-result or source scope.
   - *full and lite editions*: Two builds of the phone app from one codebase; lite runs applets but cannot author or edit them (DL-340 item 3).
 - **Ruled:** "several examples, several templates" (DL-419 item 4); a "SCOPED, PINNED query surface" (DL-340 item 4).
-- **Options:** **1a** own data only · **1b** own data plus pinned read-only queries, answered by the Mac while the app is open and linked · **1d** 1b plus read-only access to its own project's board over that link · **2a** 'in full' = examples and templates only · **2b** 'in full' also covers some owed pieces. Offline applets are ruled; corpus replication is not an option.
-  - *Means (1b, Rec):* The crossword reads its own saves. The learning app can also read bage's graph, but only while the phone is linked to the Mac. Offline it still has its own data.
+- **Options:** **1a** own data only · **1b** own data plus pinned read-only queries, answered by the Mac while the app is open and linked · **1d** 1b plus read-only access to its own project's board over that link · **2a** 'in full' = examples and templates only · **2b** 'in full' also covers some owed pieces. Offline applets and broad retention are required; a raw corpus replica is not selected, and exact retained-query scope remains open.
+  - *Means (1b, Rec):* The crossword reads its own saves. The learning app reads bage's graph through pinned host queries. Retained results may need offline use under the project retention setting; scope and invalidation are unresolved, not limited here to applet-owned saves.
   - *Costs (1b):* Small extra on top of the bridge: one pinned read call sent over the existing link.
-  - *Opens or blocks (1b):* Opens the learning-app example (DL-340 item 6), online only. Every pinned read can be logged in audit.
+  - *Opens or blocks (1b):* Opens the learning-app example (DL-340 item 6) through pinned host reads. Offline use of retained results needs scope and invalidation rules. Every pinned read can be logged in audit.
   - *Means (1a):* An applet sees only what it saved itself. No corpus at all.
   - *Costs (1a):* Smallest bridge.
   - *Opens or blocks (1a):* Blocks the learning-app example that DL-340 item 6 names as the first applet.
-  - *Former 1c, superseded:* No phone copy of bage's graph. A learning app reads it through pinned desktop queries while open and linked; only the user-marked applet's own offline assets and data stay locally.
+  - *Former 1c, scope unresolved:* a raw phone corpus replica is not selected. Pinned host queries remain the proposed read surface; which results remain usable offline under project retention needs design without bypassing scope, version or access controls.
   - *Means (1d):* A planner or dashboard applet could show the crossword project's cards.
   - *Costs (1d):* Cheap once boards are graphs with a scope.
   - *Opens or blocks (1d):* Widens what an applet can see; ties applets to the board design (B section).
   - *Means (2a):* MVP ships several example applets and several templates, with no additional pieces beyond the ruled user-marked offline applets.
   - *Costs (2a):* Smallest MVP.
-  - *Opens or blocks (2a):* Leaves the in-app page host and applets' own settings outside this proposed scope; it cannot defer your ruled offline applets or revive a corpus replica.
+  - *Opens or blocks (2a):* Leaves the in-app page host and applets' own settings outside this proposed scope; it cannot defer required offline applets or broad retention, and does not choose a raw corpus replica.
   - *Means (2b):* You name which additional pieces: applets' own settings, full and lite editions, in-app page host (each explained in the In short). Offline applets remain required either way.
   - *Costs (2b):* Each adds MVP work; the page host is not even defined for applets.
-  - *Opens or blocks (2b):* Sets the remaining applet scope, without copying corpus databases or development source to the phone.
-- **Rec: 1b.** An applet reads its own data, plus read-only pinned queries over its project's artifacts and resources, answered lazily by the Mac while the app is open and linked. Part 2: **No Rec**, it is a scope call only you make. **Needs you:** 2a or 2b.
-  - *Why:* 1b lets the first example (a learning app over your corpus) work at all, while keeping the bridge small; only the live link is needed. The applet research leaned to it (its option B); all three debaters agreed. Part 2 has no Rec: it is a scope call only you make (DL-348 item 11).
+  - *Opens or blocks (2b):* Sets the remaining applet scope; exact corpus/source retention and offline development edits need separate scope decisions.
+- **Rec: 1b.** An applet reads its own data, plus read-only pinned queries over its project's artifacts and resources, answered by the linked host, with retained results subject to scope, version and access rules still to design. Part 2: **No Rec**, it is a scope call only you make. **Needs you:** 2a or 2b.
+  - *Why:* 1b lets the first example (a learning app over your corpus) work at all, while keeping the bridge small. Fresh host queries need the link; retained-result use remains to design. The applet research leaned to it (its option B); all three debaters agreed. Part 2 has no Rec: it is a scope call only you make (DL-348 item 11).
 - **Missing to decide:** Part 2 needs you. What 'in-app page host' means for applets; a size for full and lite editions.
 - **Card:** `d6d0037d`.
 - **Unblocks:** Wave 6: what an applet may read. Release waits on part 2: what "applets in full" includes.
@@ -5732,7 +5737,7 @@ The terminal lane does not wait on projects, except names, the project filter an
   - *merge rule*: A declared rule for combining two changed copies; Hylla fails loudly when it cannot.
 - **Ruled:** "SQLite files do not merge" (DL-301).
 - **Options:** **a** owner split, the rule named in the manifest · **b** live only · **c** last writer wins · **d** each applet declares its merge rule.
-  - *Means (a, Rec):* One folder per user-marked offline applet, with packaged runtime assets and its own data, not development source or a corpus database. Owner split is a proposed applet conflict policy, not a second development-data authority. Offline answers reconcile with the desktop while the app is open and linked; after initial load only changes cross either way. No background sync.
+  - *Means (a, Rec):* One folder per user-marked offline applet, with packaged runtime assets and its own data, not development source or a corpus database. Owner split is a proposed applet conflict policy, not a second development-data authority. Offline answers reconcile with the desktop while the app is open and linked; after initial load only changes cross either way. Background sync defaults off; an opt-in needs platform support.
   - *Costs (a):* Medium: two one-way syncs per applet folder.
   - *Opens or blocks (a):* Offline crossword works with no conflicts by design. Because the rule is named in the manifest, a declared merge can be added later.
   - *Means (b):* The phone can save applet data only while linked.
@@ -5744,12 +5749,12 @@ The terminal lane does not wait on projects, except names, the project filter an
   - *Means (d):* The applet's author writes how to combine two copies; a clash fails loudly and keeps both.
   - *Costs (d):* Large: merge declarations plus an engine.
   - *Opens or blocks (d):* Most flexible. The Rec leaves room for it later.
-- **Rec: a.** One folder per user-marked offline applet; owner split for its own data, named in the manifest, so a declared merge can come later. Only packaged runtime assets and applet data stay on the phone. Reconcile changes against desktop authority while open and linked, never through background sync. All three reviewers agree.
+- **Rec: a.** One folder per offline applet; owner split for its own data, named in the manifest, so a declared merge can come later. Applet assets and saves are part of the user's broader retention choices, not the only data allowed locally. Reconcile changes against host authority; background sync defaults off, with opt-in subject to platform support. The conflict policy remains a recommendation.
   - *Why:* It is the only small option that lets the phone save offline with no chance of a silent clash, and it leaves the door open to declared merges. All three debaters agreed.
-- **Missing to decide:** The applet conflict policy: whether the Mac may also write data assigned to the phone. Transfer timing is ruled: reconcile while the phone app is open and linked, with only changes after initial load; no background sync.
+- **Missing to decide:** The applet conflict policy: whether the Mac may also write data assigned to the phone. DL-635 requires retained data and change-only sync while open; background sync defaults off, with opt-in subject to platform support.
 - **Card:** `6015ec56`.
 - **Unblocks:** Wave 6: applet sync between phone and Mac.
-- **Depends on:** [A2](#a2) — pinned corpus reads stay online through the desktop; offline sync here concerns only the user-marked applet's own assets and data, never a corpus replica.
+- **Depends on:** [A2](#a2) — fresh pinned reads use the host. This box designs applet assets and saves, not all retained project data; retained-query scope and raw corpus replication remain unresolved.
 - **Shapes:** none
 
 <a id="a5"></a>
@@ -5757,14 +5762,14 @@ The terminal lane does not wait on projects, except names, the project filter an
 
 - **In short:** What is asked: accept the five-part bundle (applet settings home, one way to run applets, close the any-file asset hole, share by git with the trust prompt, no in-app gallery), or change one part?
   - Five applet choices in one bundle. 'ok' accepts all five.
-  - Part 1, settings: the applet's manifest lists the settings it needs. The list can travel in git in the applet's .hylla/ folder. Hylla imports it into desktop settings.db for that project (research AS6, lean C). Live phone setting changes use the link; only device-local preferences and settings needed by user-marked offline applets stay locally, not a mirrored desktop database.
+  - Part 1, settings: the applet's manifest lists the settings it needs. The list can travel in git in the applet's .hylla/ folder. Hylla imports it into desktop settings.db for that project (research AS6, lean C). Live phone setting changes use the link. Project and applet settings are retained under the user's choices; this proposal does not choose a raw settings.db mirror or independent declaration authority.
   - Part 2, running: one way to run an applet, the same on phone and Mac: a private address inside Hylla, shown in a sealed frame.
   - Part 3, safety fix: today the Mac app may load ANY file on disk (`assetProtocol.scope: ["**"]`, tauri.conf.json). An applet could read your files. Narrow it. Needed in every option.
   - Part 4, sharing: an applet travels by git; opening it raises 'do you trust this source?' (DL-420).
   - Part 5: no in-app gallery (App Store rule 4.7.4).
   - Example: you give a friend your crossword by pushing its repo; they clone it, Hylla asks if they trust it, then runs it.
 - **Words used:**
-  - *settings.db*: Desktop authority for project and applet declarations and settings. The phone does not mirror it; device-local preferences, the retention setting and settings needed by user-marked offline applets are distinct.
+  - *settings.db*: The proposed host authority for project and applet declarations and settings. Retained settings follow device/project choices; the storage and sync mechanism is not selected here.
   - *.hylla/ folder*: a folder in git inside a project that carries its declarations (DL-465).
   - *preview tab*: today's Mac tab that shows a web page from a local dev server.
   - *DL-437 item 4*: a Mac applet may do more than a phone applet, but may sync with the phone only in ways the phone's rules allow.
@@ -5952,14 +5957,14 @@ The terminal lane does not wait on projects, except names, the project filter an
   - *Opens or blocks (b):* A fast typist on one device can overwrite the other.
   - *Means (c):* Both can type in one file at once.
   - *Costs (c):* Larger than large: needs a merge library (a CRDT), a new dependency that needs your approval (DL-382).
-  - *Opens or blocks (c):* Could merge concurrent linked edits, but does not permit offline development-file editing or local source storage. Offline applet data is a separate case.
+  - *Opens or blocks (c):* Could merge concurrent linked edits. It does not itself authorize source replication or offline development-file edits; that scope remains unresolved. Offline applet saves and queued board Send are required separately.
 - **Rec: a.** The Mac holds the list of open files; the phone shows a live copy; whoever is typing has control, as terminals do today (`share.rs`); files grouped by project, active project first. No merge library (a CRDT, a new dependency, DL-382). All three reviewers agree.
   - *Why:* It reuses a mechanism that already works for terminals, gives one rule across terminals, files and cards, and needs no new dependency. All three debaters agreed.
-- **Ruled link boundary, card caa15152:** File views load lazily while the app is open and linked, are not persisted on the phone, and exchange only changes after initial load. On link loss development-file reads and edits stop. The locally retained board-view cache is labelled possibly old and reconciled on open; user-marked offline applets remain usable. Live shared typing is preserved.
+- **Link and retention boundary, card 7e976624:** retain project data across connections by default; reconcile only changes and label disconnected views possibly old. File/attachment sync is opt-in; raw source/corpus replication and offline development edits remain scope questions, not implied by retention. Lazy views are optional. Offline board Send queues for reconnect; live shared typing remains required. The host keeps development authority. Background sync defaults off and needs platform proof before an opt-in claim.
 - **Card:** `74fca9e2` (archived; DL-456's source).
 - **Unblocks:** Wave 6: open files shared between phone and Mac.
 - **Depends on:** [T3](#t3) — 'typist has control' is DL-361; if T3 b replaces DL-361, the single rule splits.
-- **Note:** [B9](#b9) is ruled 'last keystroke wins' for card text (DL-534 item 6), and [A4](#a4) rejects last-writer-wins; 'one rule for terminals, files and cards' no longer holds as written.
+- **Note:** DL-635 requires stale edits to be refused with text preserved, including [B9](#b9). Live draft conflict policy must obey that rule; typist control remains a proposal. [A4](#a4) has its own proposed applet conflict policy, so no single conflict rule is settled across all surfaces.
 - **Shapes:** [B9](#b9)
 
 <a id="s3"></a>
@@ -6223,6 +6228,8 @@ The terminal lane does not wait on projects, except names, the project filter an
   3. **Private board traffic:** any proposed Hylla-operated relay must be open source and end-to-end encrypted so Hylla cannot read the private content. Design membership, key distribution and removal, offline delivery, metadata exposure and abuse handling before claiming that property. Public or organization corpus RAG and its auth/metering service are separate trust and data flows.
   4. **Access and cost:** iOS and teams are intended to be free. Decide any large-team hosting limits and cost policy before launch; no surprise free-to-paid cliff. Do not restore a paid-mobile or paid-team-creator model from older proposals.
   5. **Prototype:** show these as unresolved choices, with private-board and hosted-corpus flows kept separate. Include a teammate joining without a tailnet as a candidate journey, not a working feature. Cross-person MVP scope still needs a ruling.
+  6. **User-controlled development host:** plan desktop/iOS clients connecting to a VM or server the user rents and controls, running Hylla and the repo. Hylla Inc never provisions remote execution servers for users. Discuss prerelease placement, likely roadmap, without silently expanding MVP. Keep this execution host separate from an optional private-board relay and hosted corpus/RAG/auth/metering.
+  7. **Host journey:** show initial retained-data transfer, change-only reconnect, an offline queued Send with confirmation, and stale-edit refusal with text kept. Decide remote delivery/read notice destinations through the receipts discussion. Host access, trust, pairing and protocol compatibility need design and real-host proof; the journey is not implementation evidence.
 - **Discussion card:** `f34fccbb` — receipts, teams and hosted-service questions; the prerelease checklist holds the release-policy review. Historical source provenance is on that card, not an implementation claim.
 - **Card:** `638fd7cd` c.
 - **Unblocks:** the sharing-scope decision; the git-only recommendation above is not a settled team boundary.
@@ -7063,7 +7070,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 3. `.hylla/` import; machine files moved; protected folders for agents.
 
 **Wave 6 · sharing and applets** — needs [S2](#s2) [B9](#b9) [T3](#t3) [T6](#t6) [T10](#t10) [A1](#a1)-[A6](#a6) [S9](#s9) [U1](#u1) (partial: a, b or c, which A3's case rests on)
-1. Shared open files; typed card text shared live, last keystroke wins (DL-534 item 6).
+1. Shared open files; typed card text shared live; stale edits refused with text kept (DL-635).
 2. Phone reading with real Claude Code, full history via `alacritty_terminal` (DL-534 item 3); phone paste; the smaller terminal items.
 3. Applets: device probe → storage, scheme, frame → examples and templates.
 
@@ -7356,7 +7363,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 > **every @-mentioned agent, no others + b2 + c1** ruled · [B8](#b8) · 2026-10-05, DL-534 item 6 (a1 replaced: several names allowed); since then DL-619 item 1 (recipients picked or typed as @name, resolved to the UUID; Respond / Respond all stay); open: how a comment that answers closes its question
 
 [B9](#b9) — **Needs you** · drafts per device now; are card drafts "card sharing"?
-> **last keystroke wins** ruled · [B9](#b9) · 2026-10-05, DL-534 item 6 (typed card text shared live for MVP)
+> **Live shared typing; stale edits refused, text kept** · [B9](#b9) · DL-635
 
 [B10](#b10) — **Needs you** · the agreed card rules; can a parent finish while a child is open: 1a (Rec) no, a BLOCKED BY wait on each child, or 1b yes, 'child of' only groups cards? Deleting a card another project waits on: 2a (Rec) refuse, or 2b allow and flag the far card?
 > 
@@ -7505,13 +7512,13 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [A1](#a1) — applet = project of kind applet
 > 
 
-[A2](#a2) — **Needs you** · part 1: 1b (Rec) own data plus pinned read-only queries while linked (or 1a, 1d; former corpus-replica 1c is superseded)? Part 2, what "in full" includes: 2a examples and templates only, or 2b also owed pieces (name which)? No Rec on part 2
+[A2](#a2) — **Needs you** · part 1: 1b (Rec) own data plus pinned host queries (or 1a, 1d; raw corpus replication and offline retained-result scope unresolved)? Part 2, what "in full" includes: 2a examples and templates only, or 2b also owed pieces (name which)? No Rec on part 2
 > 
 
 [A3](#a3) — **Needs you** · applet data outside DL-466?
 > 
 
-[A4](#a4) — a (Rec): owner split for offline applet data, named in the manifest · b: live only (conflicts with offline applets) · c: last writer wins · d: each applet declares its merge rule. Transfer only while open and linked; changes only; no corpus replica or background sync
+[A4](#a4) — a (Rec): owner split for offline applet data, named in the manifest · b: live only (conflicts with offline applets) · c: last writer wins · d: each applet declares its merge rule. Retain selected data; changes only; background sync off by default, optional where supported; raw corpus replication unresolved
 > 
 
 [A5](#a5) — a (Rec): accept all five parts (settings, one way to run, close the any-file hole, share by git with the trust prompt, no gallery) · b, c or d: change one part
@@ -7528,7 +7535,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [S1](#s1) — per device; never moves itself; `Mac: ● bage [Go]`
 > 
 
-[S2](#s2) — a (Rec): the Mac holds open files, the phone mirrors lazily while open and linked, the typist has control, grouped by project · b: last keystroke wins · c: a true merge (new dependency). No local source storage or offline development edits; live shared typing stays
+[S2](#s2) — a (Rec): the host holds open files, grouped by project; typist control proposed · b: last keystroke wins · c: a true merge (new dependency). Retention follows user choices; files opt-in; source replication and offline development edits unresolved. Live shared typing stays
 > 
 
 [S3](#s3) — c (Rec): remove mark-all-read on open now; board items as nodes; count terminal notices, then pick a (every bell entry a node) or b (terminal notices stay on the Mac)
@@ -7550,7 +7557,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [S8](#s8) — one nav store per device
 > 
 
-[S9](#s9) — a (Rec): devices share now; people only by git + `.hylla/`; no applet sharing in MVP · b: also in-app sharing with people · c: also in-app applet sharing
+[S9](#s9) — a (Rec): devices share now; people only by git + `.hylla/`; no applet sharing in MVP · b: also in-app sharing with people · c: also in-app applet sharing. Discuss user-owned remote development hosts separately from board relay and hosted corpus services; Hylla never provisions execution hosts (DL-635).
 > 
 
 **Code quality**
