@@ -19587,3 +19587,17 @@ temporal query; a half-made version is served as current; an aborted version's r
 
 Broken if: at any window size, while typing, the recipients, the line being typed or Send leaves
 sight; the compact line loses a picker action or its accessible name.
+
+## DL-642 · CARDS AND COMMENTS NEST, FLEXIBLY: A CARD HAS SUB-CARDS (SUBTASKS), A COMMENT HAS REPLIES, TO ANY DEPTH; A QUESTION IS A MARKED COMMENT (dev-ruled 2026-10-15, card 2042d042)
+
+1. **In his words:** "cards and comments nest. And in a way that is flexible., but cards (as a task
+   for a model) get subtasks. comments can be comments of a comment."
+2. **There are cards and comments only.** A question for a person is a comment marked as needing
+   them, and the answer is a reply that closes it. His words, card 2042d042: "why is there a card and
+   a question… we just want the card and the comments." Today's separate question and answer kinds
+   are moved over once.
+3. **Still open, asked on card 2042d042:** which rule wins when a narrower place and a wider one
+   disagree, and whether a sub-card shows on the board as its own card.
+
+Broken if: a reply cannot take a reply; a card cannot hold sub-cards; a question shows as a second
+object beside its comment, or its text shows twice.
