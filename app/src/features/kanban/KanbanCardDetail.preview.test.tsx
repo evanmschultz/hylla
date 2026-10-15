@@ -292,6 +292,25 @@ describe("on the desktop, a Rendered / Raw switch on the comment box", () => {
     expect(choice(form, "Raw").getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("a send landing with focus in the preview gives it to the box, not the page", async () => {
+    const { form, box, desk } = open(commentDesk({ hold: true }));
+    fireEvent.change(box, { target: { value: "Read, then sent." } });
+    fireEvent.click(choice(form, "Rendered"));
+    // Tabbed into to scroll it, then Send pressed with the pointer, whose
+    // press keeps focus where it is.
+    const preview = previewOf() as HTMLElement;
+    act(() => preview.focus());
+    expect(fireEvent.mouseDown(sendButton(form))).toBe(false);
+    await act(async () => {
+      fireEvent.click(sendButton(form));
+    });
+    expect(document.activeElement).toBe(preview);
+    await act(async () => desk.land());
+    // The preview goes with the send: its focus would go to the page with it.
+    expect(previewOf()).toBeNull();
+    expect(document.activeElement).toBe(box);
+  });
+
   it("a send that did not land keeps the text and the preview the person sent from", async () => {
     const { form, box, desk } = open(commentDesk({ refuse: true }));
     fireEvent.change(box, { target: { value: AT_SIGNS } });

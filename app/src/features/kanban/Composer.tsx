@@ -209,6 +209,29 @@ export function heldFoot(box: HTMLElement, area: HTMLElement): number {
 }
 
 /**
+ * Where what is held at the top of a pinned box's area ends once the area
+ * scrolls down under it: stuck at the area's top, inside its top padding as
+ * the browser keeps a sticky box. Drawn lower now, as a "To" row is under a
+ * label line that scrolls away, it rises as the area scrolls, and so does
+ * the line under it: the room the line has is counted from where the row
+ * stops, not from where it is drawn.
+ */
+function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
+  const areaTop = area.getBoundingClientRect().top + area.clientTop;
+  const stuckAt = areaTop + px(getComputedStyle(area).paddingTop);
+  let foot = areaTop;
+  for (const el of box
+    .closest(COMPOSER)
+    ?.querySelectorAll<HTMLElement>("[data-composer-held]") ?? [])
+    if (el.offsetHeight > 0)
+      foot = Math.max(
+        foot,
+        Math.min(el.getBoundingClientRect().bottom, stuckAt + el.offsetHeight),
+      );
+  return foot;
+}
+
+/**
  * Scrolls `area`, and only `area`, so the box's last line, where the caret
  * is as text is typed, shows clear of what is held over the area's top, and
  * `send` shows under it, moving the area as little as it can. Where both do
@@ -236,8 +259,12 @@ export function revealTyping(
     area.clientHeight -
     coveredFoot(area);
   // Down far enough for the foot, never so far the typed line goes under
-  // what is held at the top.
-  if (foot > bottom) area.scrollTop += Math.min(foot - bottom, lineTop - top);
+  // what is held at the top, where it stops as the area scrolls.
+  if (foot > bottom)
+    area.scrollTop += Math.min(
+      foot - bottom,
+      lineTop - stuckHeldFoot(box, area),
+    );
   else if (lineTop < top) area.scrollTop -= top - lineTop;
 }
 
@@ -730,12 +757,6 @@ function useToPicker(
         align="start"
         className="w-auto"
         onEscapeKeyDown={backToBox}
-        // Escape in a list opened from writing goes back to the box even
-        // where another layer opened after it is the one Radix gives Escape
-        // to: focus leaving the list shuts it.
-        onKeyDown={(e) => {
-          if (e.key === "Escape") backToBox();
-        }}
         onPointerDownOutside={(e) => {
           const type = e.detail.originalEvent.pointerType;
           if (type !== "touch" && type !== "pen") return;
