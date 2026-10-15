@@ -68,7 +68,7 @@ fn a_leftover_of_a_killed_run_is_ended_and_the_next_launch_starts() {
         .to_owned();
     let old = first.pid.expect("the launch found its app");
     // The killed run: nothing of it is dropped, so its app keeps running.
-    std::mem::forget(first);
+    first.abandon();
     assert!(alive(old), "the first app {old} ended by itself");
 
     let data = tempfile::tempdir().expect("a temp data root");
@@ -79,6 +79,70 @@ fn a_leftover_of_a_killed_run_is_ended_and_the_next_launch_starts() {
         "the second launch found the leftover, not its own app"
     );
     assert!(!alive(old), "the leftover {old} still runs");
+}
+
+/// Two lanes run the same test at once, each from its own build dir: one app,
+/// one wrapper, so the second launch waits for the first to end instead of
+/// refusing for it or ending it.
+#[test]
+fn the_same_test_from_two_build_dirs_takes_turns() {
+    let bin = Path::new(env!("CARGO_BIN_EXE_hylla-app"));
+    // A second build dir on the binary's own volume, where the copy clones.
+    let other = tempfile::Builder::new()
+        .prefix("other-build-dir")
+        .tempdir_in(bin.parent().expect("the binary's dir"))
+        .expect("a second build dir");
+    let other_bin = other.path().join("hylla-app");
+    std::fs::copy(bin, &other_bin).expect("the binary in the second build dir");
+    let path = |p: &Path| p.to_str().expect("a utf-8 temp dir").to_owned();
+    // What `launch` gives this test in either build dir: nothing of the dir
+    // enters it.
+    let id = background::site("hylla-app::background_exit", "take-turns", 0).id;
+
+    let first_data = tempfile::tempdir().expect("a temp data root");
+    let mut first = background::launch_as(
+        bin,
+        &[("HYLLA_DATA_DIR", path(first_data.path()))],
+        None,
+        &id,
+    );
+    let old = first.pid.expect("the first launch found its app");
+    let second_id = id.clone();
+    let second = std::thread::spawn(move || {
+        let data = tempfile::tempdir().expect("a temp data root");
+        let started = Instant::now();
+        let app = background::launch_as(
+            &other_bin,
+            &[("HYLLA_DATA_DIR", path(data.path()))],
+            None,
+            &second_id,
+        );
+        (started.elapsed(), app, data)
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(
+        first.alive(),
+        "the second launch ended the first, which still ran: {}",
+        first.exit_report()
+    );
+    assert!(
+        !second.is_finished(),
+        "the second launch did not wait for the first"
+    );
+    drop(first);
+    let (waited, mut app, _data) = second
+        .join()
+        .unwrap_or_else(|_| panic!("the second launch failed; its panic is above"));
+    assert!(
+        waited >= Duration::from_secs(4),
+        "it waited only {waited:?}"
+    );
+    assert!(app.alive(), "the second app is not running");
+    assert_ne!(
+        app.pid,
+        Some(old),
+        "the second launch found the first's app"
+    );
 }
 
 fn alive(pid: u32) -> bool {

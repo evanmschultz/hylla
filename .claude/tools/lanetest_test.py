@@ -813,6 +813,69 @@ def sweep_reports_orphans():
         lt.LIBRARY = saved_lib
 
 
+def app_slots_are_reused_never_shared():
+    """A lane app runs as its SLOT, never its job: live lanes never share a slot, a lane keeps its
+    own, and a released lane's slot goes to the next one, so the machine sees one test app per
+    slot instead of one per job ever run."""
+    root = new_root("slots")
+    a, b = lt.app_slot("job-a", root), lt.app_slot("job-b", root)
+    if a == b:
+        fail(f"two live lanes share slot {a}")
+    if lt.app_slot("job-a", root) != a:
+        fail("a lane asked again got a different slot")
+    if lt.recorded_slot("job-c", root) is not None:
+        fail("a lane that never asked has a slot")
+    lt.release("job-a", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    c = lt.app_slot("job-c", root)
+    if c != a:
+        fail(f"the released slot {a} was not reused: the next lane got {c}")
+    if lt.app_slot("job-b", root) != b:
+        fail("a live lane lost its slot when another was released")
+    for job in ("slot1", "slot12"):
+        if lt.valid_job(job):
+            fail(f"valid_job accepted {job!r}, which reads as a slot's identifier tail")
+    # Lanes started together take slots under one lock: never the same one.
+    jobs = [f"race-{i}" for i in range(6)]
+    code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import lanetest; "
+            "print(lanetest.app_slot(sys.argv[2], sys.argv[3]))")
+    tools = os.path.dirname(os.path.abspath(__file__))
+    procs = [subprocess.Popen([sys.executable, "-B", "-c", code, tools, job, root],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+             for job in jobs]
+    got = []
+    for p in procs:
+        out, err = p.communicate(timeout=60)
+        if p.returncode:
+            fail(f"a concurrent app_slot failed: {err.strip()}")
+        got.append(out.strip())
+    if len(set(got)) != len(got):
+        fail(f"lanes started together share slots: {got}")
+
+
+def slot_state_orphans():
+    """A slot's Library state is kept while a lane test dir holds the slot and is an orphan once
+    none does: the slot's tail is never read as a job name."""
+    saved_lib = lt.LIBRARY
+    try:
+        root = new_root("slotorph")
+        repo = lane_repo("alive")
+        lib = os.path.join(BOX, "Library-slots")
+        lt.LIBRARY = lib
+        held = lt.app_slot("holder", root)
+        state = {}
+        for slot in (held, held + 1):
+            p = os.path.join(lib, "Caches", lt.slot_identity(slot)[0])
+            os.makedirs(p)
+            state[slot] = p
+        rep = lt.orphans(root=root, repo=repo, lsof=lsof_now, execute=True)
+        if not os.path.isdir(state[held]):
+            fail(f"orphans deleted slot {held}'s state while lane holder holds it: {rep}")
+        if os.path.isdir(state[held + 1]):
+            fail(f"orphans kept slot {held + 1}'s state, which no lane holds: {rep}")
+    finally:
+        lt.LIBRARY = saved_lib
+
+
 def stop_role_stops_only_that_role():
     root = new_root("role")
     app = sleeper("role", root)
@@ -917,7 +980,8 @@ def main():
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
-                 sweep_reports_orphans, orphans_recheck_at_delete):
+                 sweep_reports_orphans, orphans_recheck_at_delete,
+                 app_slots_are_reused_never_shared, slot_state_orphans):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

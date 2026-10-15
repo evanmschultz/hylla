@@ -21,7 +21,8 @@
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
     python3 -B lanes.py app <job> [--no-launch] [--wdio] [--backend auto|main|lane] [--env K=V]...
                                   [--env-from NAME]...
-                                                       build + launch the lane's desktop app (a
+                                                       build + launch the lane's desktop app as
+                                                       its slot, `Hylla Test slot<k>` (a
                                                        front-end-only lane: main's shared build,
                                                        no Rust compiled);
                                                        --env-from copies NAME (an API key) from
@@ -177,7 +178,8 @@ the list ships in the LANE's checkout, the job's worktree the app is built from 
 another), never the checkout running this tool, whose list a lane adding a phone command outgrows;
 `hylla-lanetest-<job>` is a dir lanetest minted for <job>; exactly one process listens on the
 port, and every settings.db it holds open is inside that dir's data;
-only then is the app asked, and it must say it is `app.hylla.test.<job>`. The installed app
+only then is the app asked, and it must say it is the slot identity that dir holds
+(`app.hylla.test.slot<k>`, `lanetest.app_slot`). The installed app
 (`app.hylla`) and the dev app (`app.hylla.dev`) can never match. The port comes from `app --wdio`
 or self-pair.sh, which print it and record it nowhere, so it is required; the verb opens its own
 WebDriver session and ends it. A refusal exits 3 with nothing saved; a save that did not hold
@@ -1485,17 +1487,23 @@ def _step(set_name, name):
     raise LaneError(f"no {set_name} step {name}")
 
 
-def app_identity(job):
-    """(identifier, product name) no other lane, stable (`app.hylla`) or dev shares.
-
-    The job IS the identifier's tail, never a slug of it: a slug maps several jobs to one id, and
-    release deletes OS state by id.
+def app_identity(job, root=None):
+    """(identifier, product name) of `job`'s lane app: its SLOT's (`lanetest.app_slot`), taken
+    when the lane has none. No other live lane, stable (`app.hylla`) or dev shares it, and a
+    released lane's slot is the next lane's, so the Dock keeps one tile per slot, never one per
+    job ever run.
     """
     lanetest.check_job(job)
-    ident = f"app.hylla.test.{job}"
+    ident, product = lanetest.slot_identity(lanetest.app_slot(job, root))
     if not lanetest.TEST_ID.fullmatch(ident):
-        raise LaneError(f"job {job!r} does not make a valid test identifier; refusing")
-    return ident, f"Hylla Test {job}"
+        raise LaneError(f"slot identity {ident!r} is not a valid test identifier; refusing")
+    return ident, product
+
+
+def lane_identity(job, root):
+    """`job`'s lane app identifier, read only: None when its test dir holds no slot."""
+    slot = lanetest.recorded_slot(job, root)
+    return None if slot is None else lanetest.slot_identity(slot)[0]
 
 
 def _free_port():
@@ -1508,7 +1516,7 @@ def write_override(job, root=None, platform="desktop"):
     """The Tauri `--config` file for this lane, in its test dir: identity, name, and a free port."""
     root = reap._root(root)
     path, data = lanetest.ensure(job, root)
-    ident, product = app_identity(job)
+    ident, product = app_identity(job, root)
     if platform == "mobile":
         ident = ident.replace("app.hylla.test.", "io.hylla.mobile.test.")
     lanetest.record_identifier(job, ident, root)
@@ -2294,11 +2302,16 @@ def recorded_app(job, root, pid):
                for rec in lanetest.records(lanetest.testdir(job, root)))
 
 
-def lane_identities(job, root, pid):
-    """The identifiers the job's desktop on `pid` may answer with. The shared build is compiled
-    under one identity for every lane, so it names the job only through the process: it is taken
-    from the app `lanes.py app <job>` recorded, never from any other process."""
-    ident, _ = app_identity(job)
+def lane_identities(job, root, pid, refused=None):
+    """The identifiers the job's desktop on `pid` may answer with, its own slot's first. The shared
+    build is compiled under one identity for every lane, so it names the job only through the
+    process: it is taken from the app `lanes.py app <job>` recorded, never from any other process.
+    A lane whose test dir holds no slot never built an app, and is refused."""
+    ident = lane_identity(job, root)
+    if ident is None:
+        raise (refused or DeclareRefused)(
+            f"no lane test app was built for {job}: its test dir holds no slot. Run "
+            f"`lanes.py app {job}` first")
     if recorded_app(job, root, pid):
         return (ident, SHARED_IDENTITY["identifier"])
     return (ident,)
@@ -2338,11 +2351,12 @@ def declare(checkout, job, name, port, root=None):
     except (lanetest.LaneTestError, reap.ReapError) as e:
         raise DeclareRefused(str(e)) from None
     seed, want = shipped_list(checkout, name)
-    ident, _ = app_identity(job)
     root = reap._root(root)
     data = _lane_data(job, root)
     pid = lane_listener(port, data)
-    wd = lane_session(port, lane_identities(job, root, pid))
+    accepted = lane_identities(job, root, pid)
+    ident = accepted[0]
+    wd = lane_session(port, accepted)
     try:
         view = wd.invoke("remote_link_settings_show")
         if not isinstance(view, dict) or view.get("fullAppCommands") != want:
@@ -2560,11 +2574,12 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
         except DeclareRefused as e:
             raise PairRefused(str(e)) from None
     root = reap._root(root)
-    ident, _ = app_identity(job)
     data = _lane_data(job, root, PairRefused)
     sim = lane_sim(job, root, udid)
     pid = lane_listener(port, data, PairRefused)
-    wd = lane_session(port, lane_identities(job, root, pid), PairRefused)
+    accepted = lane_identities(job, root, pid, PairRefused)
+    ident = accepted[0]
+    wd = lane_session(port, accepted, PairRefused)
     out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
     phone = Phone(sim["udid"], sleep=sleep)
     link = None

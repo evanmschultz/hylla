@@ -191,7 +191,8 @@ def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, l
                        "text_fails": text_fails}, fh)
         env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
                CONF_VAR: conf}
-        d = PairDesktop(f"app.hylla.test.{job}" if identifier is None else identifier, log,
+        # The fresh root's first lane holds slot 1 (`dt.lane`).
+        d = PairDesktop("app.hylla.test.slot1" if identifier is None else identifier, log,
                         connected=connected)
 
         def events():
@@ -248,10 +249,11 @@ def expect_untouched(label, r, asked=True):
 
 @case
 def refuses_every_desktop_but_the_jobs_lane_test_app():
-    for ident in ("app.hylla", "app.hylla.dev", "app.hylla.test.y", "io.hylla.mobile.test.x"):
+    for ident in ("app.hylla", "app.hylla.dev", "app.hylla.test.slot2", "app.hylla.test.x",
+                  "io.hylla.mobile.test.x"):
         with rig(identifier=ident) as r:
             expect(f"identifier {ident}", pair(r), 3, f"'{ident}'",
-                   "not the lane test app app.hylla.test.x")
+                   "not the lane test app app.hylla.test.slot1")
             expect_untouched(f"identifier {ident}", r)
 
 
@@ -276,7 +278,7 @@ def pairs_the_shared_backend_only_when_it_is_the_jobs_own_recorded_app():
                                                        dt.LANE), 0)
     with rig(identifier=SHARED) as r:
         expect("shared backend, nothing recorded", pair(r), 3, f"'{SHARED}'",
-               "not the lane test app app.hylla.test.x")
+               "not the lane test app app.hylla.test.slot1")
         expect_untouched("shared backend, nothing recorded", r)
     with rig(identifier=SHARED) as r:
         lanetest.record("x", os.getpid(), "frontend", r["root"])
@@ -539,7 +541,7 @@ def declare_runs_after_pairing_through_the_declare_verb():
             return fail(f"pair --declare: saves {saved}")
         if [saved[1]["enabled"], saved[1]["listen"]] != [True, saved[0]["listen"]]:
             fail(f"pair --declare did not keep the link it turned on: {saved}")
-        if f"declared full-app on app.hylla.test.x: {len(dt.SHIPPED)} commands" not in out:
+        if f"declared full-app on app.hylla.test.slot1: {len(dt.SHIPPED)} commands" not in out:
             fail(f"pair --declare did not report the declaration: {out}")
         # The declaration re-proves the desktop on its own session, after pairing ended its own.
         d = r["desktop"]
@@ -558,7 +560,7 @@ def pair_hands_the_declaration_to_the_one_declare_function():
 
     def fake_declare(repo, job, name, port, root=None):
         calls.append((repo, job, name, port))
-        return {"identifier": "app.hylla.test.x", "pid": os.getpid(), "data": "d",
+        return {"identifier": "app.hylla.test.slot1", "pid": os.getpid(), "data": "d",
                 "seed": "s", "commands": ["a"]}
     with rig() as r:
         saved_env, real = dict(os.environ), lanes.declare

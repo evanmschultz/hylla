@@ -759,7 +759,7 @@ def park(pid, bundle, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S
         sleep(0.25)
 
 
-# Every lane test app: a lane's own (`app.hylla.test.<job>`) and the Tauri suites' background
+# Every lane test app: a lane slot's (`app.hylla.test.slot<k>`) and the Tauri suites' background
 # launches (`app.hylla.test.bg-<test>-<hash>-<n>`). The developer's Hylla and Hylla Dev never match.
 TEST_APP_ID = re.compile(r"^app\.hylla\.test\.[a-z0-9-]+$")
 # How often the watcher calls the hook. At 0.25 s a stray window sits where the developer works for

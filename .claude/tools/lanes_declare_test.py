@@ -167,10 +167,11 @@ def desktop(*a, **kw):
 
 
 @contextlib.contextmanager
-def lane(job, minted=True, marker=None, held=("data",)):
-    """A scratch root holding `hylla-lanetest-<job>` as lanetest mints it (or not), and this
-    process holding open a settings.db at each place `held` names: "data" (the lane's data dir),
-    "elsewhere" (a dir outside it). Yields the root."""
+def lane(job, minted=True, marker=None, held=("data",), slotted=True):
+    """A scratch root holding `hylla-lanetest-<job>` as lanetest mints it (or not), holding the
+    root's first slot as `lanes.py app` takes it (or none, `slotted`), and this process holding
+    open a settings.db at each place `held` names: "data" (the lane's data dir), "elsewhere" (a
+    dir outside it). Yields the root."""
     root = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="root-"))
     reap.init_root(root, repo=reap.REPO)
     saved = os.environ.get(reap.SCRATCH_VAR)
@@ -178,6 +179,8 @@ def lane(job, minted=True, marker=None, held=("data",)):
     data = os.path.join(root, lanetest.TESTDIR_PREFIX + job, lanetest.DATA)
     if minted:
         _, data = lanetest.ensure(job, root)
+        if slotted and lanetest.app_slot(job, root) != 1:
+            raise AssertionError("a fresh root's first lane did not take slot 1")
         if marker is not None:
             with open(os.path.join(os.path.dirname(data), lanetest.MARKER), "w") as fh:
                 fh.write(marker + "\n")
@@ -228,12 +231,13 @@ def refuses_every_app_but_the_jobs_lane_test_app():
     empty answer and no answer: refused, nothing saved, and the session it opened is ended."""
     for ident, shown in (("app.hylla", "'app.hylla'"), ("app.hylla.dev", "'app.hylla.dev'"),
                          ("io.hylla.mobile.test.x", "'io.hylla.mobile.test.x'"),
-                         ("app.hylla.test.x.extra", "'app.hylla.test.x.extra'"),
-                         ("app.hylla.test.y", "'app.hylla.test.y'"), ("", "'unknown'"),
+                         ("app.hylla.test.slot1.extra", "'app.hylla.test.slot1.extra'"),
+                         ("app.hylla.test.slot2", "'app.hylla.test.slot2'"),
+                         ("app.hylla.test.x", "'app.hylla.test.x'"), ("", "'unknown'"),
                          ({"error": "denied"}, "'unknown'")):
         with lane("x"), desktop(ident) as d:
             got = declare("x", "full-app", "--port", str(d.port))
-            expect(f"identifier {ident!r}", got, 3, shown, "not the lane test app app.hylla.test.x")
+            expect(f"identifier {ident!r}", got, 3, shown, "not the lane test app app.hylla.test.slot1")
             if d.saves():
                 fail(f"identifier {ident!r}: saved {d.saves()}")
             if d.opened != d.closed:
@@ -241,8 +245,18 @@ def refuses_every_app_but_the_jobs_lane_test_app():
 
 
 @case
+def refuses_a_lane_that_never_built_its_app_and_never_asks_it():
+    """A test dir holding no slot never had `lanes.py app` run for it: no identity to accept."""
+    with lane("x", slotted=False), desktop("app.hylla.test.slot1") as d:
+        expect("no slot", declare("x", "full-app", "--port", str(d.port)), 3,
+               "no lane test app was built for x")
+        if d.opened or d.invoked:
+            fail(f"no slot: the app was asked anyway: {d.opened} {d.invoked}")
+
+
+@case
 def refuses_without_a_lane_test_dir_and_never_asks_the_app():
-    with lane("x", minted=False, held=("elsewhere",)), desktop("app.hylla.test.x") as d:
+    with lane("x", minted=False, held=("elsewhere",)), desktop("app.hylla.test.slot1") as d:
         expect("no lane test dir", declare("x", "full-app", "--port", str(d.port)), 3,
                "hylla-lanetest-x", "does not exist")
         if d.opened or d.invoked:
@@ -251,7 +265,7 @@ def refuses_without_a_lane_test_dir_and_never_asks_the_app():
 
 @case
 def refuses_a_lane_test_dir_lanetest_did_not_mint_for_the_job():
-    with lane("x", marker="y"), desktop("app.hylla.test.x") as d:
+    with lane("x", marker="y"), desktop("app.hylla.test.slot1") as d:
         expect("marker names y", declare("x", "full-app", "--port", str(d.port)), 3, "names 'y'")
         if d.opened or d.saves():
             fail(f"marker names y: the app was asked or saved: {d.opened} {d.saves()}")
@@ -260,7 +274,7 @@ def refuses_a_lane_test_dir_lanetest_did_not_mint_for_the_job():
 @case
 def refuses_a_listener_holding_a_settings_db_outside_the_lane():
     for held in (("elsewhere",), ("data", "elsewhere")):
-        with lane("x", held=held), desktop("app.hylla.test.x") as d:
+        with lane("x", held=held), desktop("app.hylla.test.slot1") as d:
             expect(f"held {held}", declare("x", "full-app", "--port", str(d.port)), 3, "outside")
             if d.opened or d.saves():
                 fail(f"held {held}: the app was asked or saved: {d.opened} {d.saves()}")
@@ -295,7 +309,7 @@ def refuses_another_jobs_app_holding_its_own_lane():
 
 @case
 def refuses_a_listener_holding_no_settings_db():
-    with lane("x", held=()), desktop("app.hylla.test.x") as d:
+    with lane("x", held=()), desktop("app.hylla.test.slot1") as d:
         expect("holds none", declare("x", "full-app", "--port", str(d.port)), 3,
                "holds no settings.db")
 
@@ -303,7 +317,7 @@ def refuses_a_listener_holding_no_settings_db():
 @case
 def refuses_when_nothing_listens():
     with lane("x"):
-        d = FakeDesktop("app.hylla.test.x")
+        d = FakeDesktop("app.hylla.test.slot1")
         d.close()
         expect("nothing listens", declare("x", "full-app", "--port", str(d.port)), 3,
                "no process listens")
@@ -314,7 +328,7 @@ def refuses_two_listeners_on_the_port():
     if not hasattr(socket, "SO_REUSEPORT"):
         print("SKIP refuses_two_listeners_on_the_port: no SO_REUSEPORT here")
         return
-    with lane("x"), desktop("app.hylla.test.x", reuse_port=True) as d:
+    with lane("x"), desktop("app.hylla.test.slot1", reuse_port=True) as d:
         other = subprocess.Popen(
             [sys.executable, "-c",
              "import socket,sys,time\ns=socket.socket()\n"
@@ -336,7 +350,7 @@ def refuses_two_listeners_on_the_port():
 
 @case
 def refuses_a_list_that_does_not_ship_before_anything_else():
-    with lane("x"), desktop("app.hylla.test.x") as d:
+    with lane("x"), desktop("app.hylla.test.slot1") as d:
         for name in ("board", "files", ""):
             expect(f"list {name!r}", declare("x", name, "--port", str(d.port)), 3,
                    "the one that ships is full-app")
@@ -361,7 +375,7 @@ def check_reads_nothing_but_the_job_and_the_list():
 
 @case
 def refuses_a_desktop_whose_whole_app_list_is_not_this_checkouts():
-    with lane("x"), desktop("app.hylla.test.x", full_app=SHIPPED[1:]) as d:
+    with lane("x"), desktop("app.hylla.test.slot1", full_app=SHIPPED[1:]) as d:
         expect("other list", declare("x", "full-app", "--port", str(d.port)), 1,
                "phone_link_full_app.json")
         if d.saves():
@@ -373,16 +387,16 @@ def refuses_a_desktop_whose_whole_app_list_is_not_this_checkouts():
 @case
 def fails_loud_when_the_save_does_not_hold():
     for mode, needle in (("drops", "did not hold"), ("stops", "stopped listening")):
-        with lane("x"), desktop("app.hylla.test.x", save=mode) as d:
+        with lane("x"), desktop("app.hylla.test.slot1", save=mode) as d:
             expect(f"save {mode}", declare("x", "full-app", "--port", str(d.port)), 1, needle)
 
 
 @case
 def declares_the_shipped_list_on_the_jobs_lane_test_app():
-    with lane("x") as root, desktop("app.hylla.test.x") as d:
+    with lane("x") as root, desktop("app.hylla.test.slot1") as d:
         code, out, err = declare("x", "full-app", "--port", str(d.port))
         if (code, err) != (0, ""):
-            return fail(f"declare on app.hylla.test.x: exit {code}\nstdout: {out}\nstderr: {err}")
+            return fail(f"declare on app.hylla.test.slot1: exit {code}\nstdout: {out}\nstderr: {err}")
         saved = d.saves()
         if len(saved) != 1:
             return fail(f"declare saved {len(saved)} times: {saved}")
@@ -395,7 +409,7 @@ def declares_the_shipped_list_on_the_jobs_lane_test_app():
         if d.opened != ["s1"] or d.closed != ["s1"]:
             fail(f"declare did not open and end one session: {d.opened} {d.closed}")
         data = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", lanetest.DATA)
-        head = f"declared full-app on app.hylla.test.x: {len(SHIPPED)} commands (pid {os.getpid()}"
+        head = f"declared full-app on app.hylla.test.slot1: {len(SHIPPED)} commands (pid {os.getpid()}"
         if head not in out or data not in out:
             fail(f"declare did not say what it declared, on which pid and data: {out}")
         printed = [line[2:] for line in out.splitlines() if line.startswith("  ")]
@@ -408,7 +422,7 @@ def declares_the_list_the_lane_ships_not_the_running_checkouts():
     """Run from main, a lane that adds a phone command is declared with ITS list: the app was built
     from the lane, so the lane's list is the one the app's own must equal."""
     longer = lane_checkout(LONGER)
-    with lane("x"), desktop("app.hylla.test.x", full_app=LONGER) as d:
+    with lane("x"), desktop("app.hylla.test.slot1", full_app=LONGER) as d:
         code, out, err = declare("x", "full-app", "--port", str(d.port), lane=longer)
         if (code, err) != (0, ""):
             return fail(f"a lane shipping a longer list: exit {code}\nstdout: {out}\n"
@@ -427,7 +441,7 @@ def declares_the_list_the_lane_ships_not_the_running_checkouts():
 def with_no_lane_named_reads_the_jobs_own_worktree_and_refuses_when_it_is_absent():
     """No --lane: the list is read from the job's worktree, never from the checkout running the
     tool. Job x has none here, so it is refused before the app is asked."""
-    with lane("x"), desktop("app.hylla.test.x") as d:
+    with lane("x"), desktop("app.hylla.test.slot1") as d:
         for argv in (("--port", str(d.port)), ("--check",)):
             expect(f"no lane checkout {argv}", declare("x", "full-app", *argv, lane=None), 3,
                    "no lane checkout", f"{os.sep}wt-x")

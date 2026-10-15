@@ -487,6 +487,144 @@ fn a_launch_id_is_stable_per_test_and_the_cleanup_takes_it() {
     assert!(background::is_launch_id(&long), "{long}");
 }
 
+/// One test is one app wherever it was built: the Dock keeps a tile per id,
+/// so an id or a wrapper folder that names the build dir gives every lane's
+/// build dir a tile set of its own.
+#[test]
+fn one_test_is_one_app_in_every_build_dir() {
+    let test = "real_app::Board specs/opens_a_card";
+    let one = background::site("hylla-app::real_app", test, 0);
+    assert_eq!(
+        one,
+        background::site("hylla-app::real_app", test, 0),
+        "one test gave two apps"
+    );
+    // The id is a pure function of suite, test and launch count, pinned here
+    // so nothing of the build dir can creep back into it.
+    assert_eq!(
+        one.id,
+        background::launch_id_for(test, 0xaaaa_b85e, 0),
+        "the id is no longer the suite and test alone"
+    );
+    let exe = std::env::current_exe().expect("this test's binary");
+    let build = exe
+        .ancestors()
+        .nth(2)
+        .expect("a test binary sits in <target>/<profile>/deps");
+    assert!(
+        !one.dir.starts_with(build),
+        "the wrapper folder {} is inside this build dir {}",
+        one.dir.display(),
+        build.display()
+    );
+    assert_eq!(one.dir, background::shared_dir());
+    assert!(
+        one.dir.ends_with(background::SHARED_DIR),
+        "{}",
+        one.dir.display()
+    );
+    assert!(background::is_launch_id(&one.id), "{}", one.id);
+    // Still one app per test, suite and launch.
+    for other in [
+        background::site("hylla-app::real_app", "real_app::other", 0),
+        background::site("hylla-app::background_exit", test, 0),
+        background::site("hylla-app::real_app", test, 1),
+    ] {
+        assert_ne!(other.id, one.id);
+    }
+}
+
+/// Another process holding a claim; ended with the test however it leaves.
+#[cfg(unix)]
+struct Holder(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for Holder {
+    fn drop(&mut self) {
+        // Best effort: it may have ended by itself already.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Holds an exclusive `flock` on `path` from another process, the way another
+/// lane's test process holds its claim; returns once it is held.
+#[cfg(unix)]
+fn hold_elsewhere(path: &Path, secs: f64) -> Holder {
+    use std::io::BufRead as _;
+    let mut child = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import fcntl, sys, time\n\
+             f = open(sys.argv[1], 'a+')\n\
+             fcntl.flock(f, fcntl.LOCK_EX)\n\
+             print('held', flush=True)\n\
+             time.sleep(float(sys.argv[2]))\n",
+        ])
+        .arg(path)
+        .arg(secs.to_string())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start a holder");
+    let mut line = String::new();
+    let read =
+        std::io::BufReader::new(child.stdout.as_mut().expect("its stdout")).read_line(&mut line);
+    let holder = Holder(child);
+    read.expect("read the holder");
+    assert_eq!(line.trim(), "held", "the holder never took the lock");
+    holder
+}
+
+/// Another lane running the same test holds its claim: this one waits until
+/// it is let go, and says so; a wait past its bound fails loud, naming why.
+#[cfg(unix)]
+#[test]
+fn a_launch_waits_for_another_lanes_run_of_the_same_test() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = "app.hylla.test.bg-take-turns-0";
+    let mut other = hold_elsewhere(&background::claim_path(dir.path(), id), 2.0);
+    let refused = background::claim(dir.path(), id, Duration::from_millis(300));
+    let why = refused
+        .err()
+        .expect("a claim held elsewhere was taken at once");
+    assert!(why.contains(id), "{why}");
+
+    let started = Instant::now();
+    let turn = background::claim(dir.path(), id, Duration::from_secs(60));
+    let waited = started.elapsed();
+    other.0.wait().expect("the holder ends");
+    assert!(turn.is_ok(), "{:?}", turn.err());
+    assert!(
+        waited >= Duration::from_millis(1000),
+        "the claim was taken after {waited:?}, while the other run still held it"
+    );
+}
+
+/// An owner that died holding its claim (a killed run) never blocks the next.
+#[cfg(unix)]
+#[test]
+fn a_dead_owners_claim_is_taken_at_once() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = "app.hylla.test.bg-dead-owner-0";
+    let mut owner = hold_elsewhere(&background::claim_path(dir.path(), id), 600.0);
+    assert!(
+        background::claim(dir.path(), id, Duration::from_millis(300)).is_err(),
+        "a live owner's claim was taken"
+    );
+    owner.0.kill().expect("kill the owner");
+    owner.0.wait().expect("reap the owner");
+    let started = Instant::now();
+    let turn = background::claim(dir.path(), id, Duration::from_secs(10));
+    assert!(turn.is_ok(), "{:?}", turn.err());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "a dead owner's claim took {:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 fn a_directory_the_suite_did_not_make_is_never_replaced() {
     let dir = tempfile::tempdir().expect("tempdir");
