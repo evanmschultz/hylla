@@ -12,6 +12,7 @@ import {
   type KanbanBoard,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { loadAppDesign } from "@/styles/tailwindDesign";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -163,6 +164,51 @@ function page() {
 
 const calls = (cmd: string) =>
   sent.filter((s) => s.cmd === cmd).map((s) => s.args);
+
+let design: ReturnType<typeof loadAppDesign> | null = null;
+
+/** Each of an element's classes and what it draws, as the app's Tailwind compiles it. */
+async function drawnBy(
+  el: HTMLElement,
+): Promise<{ token: string; css: string }[]> {
+  design ??= loadAppDesign();
+  const d = await design;
+  return el.className
+    .split(/\s+/)
+    .filter((t) => t !== "")
+    .map((token) => ({ token, css: d.candidatesToCss([token])[0] ?? "" }));
+}
+
+/**
+ * The element's focus ring as drawn: whether there is one, whether it sits
+ * outside the box or inside it, and whether the box keeps room at its sides
+ * at every width.
+ */
+async function ringOf(el: HTMLElement) {
+  const drawn = await drawnBy(el);
+  const onFocus = drawn.filter((d) => d.css.includes("&:focus-visible"));
+  const offsets = onFocus.flatMap(
+    (d) => d.css.match(/outline-offset:\s*([^;]+);/)?.slice(1) ?? [],
+  );
+  const offset =
+    offsets.length !== 1
+      ? `${offsets.length} offsets`
+      : /^-|\*\s*-1\)$/.test(offsets[0])
+        ? "inside"
+        : /^[1-9]/.test(offsets[0])
+          ? "outside"
+          : offsets[0];
+  return {
+    ring: onFocus.some((d) => /outline-width:\s*[1-9]/.test(d.css)),
+    offset,
+    // A class with no variant pads at every width, not only past a breakpoint.
+    sideRoom: drawn.some(
+      (d) =>
+        !d.token.includes(":") &&
+        /padding-inline:\s*calc\(var\(--spacing\) \* [1-9]/.test(d.css),
+    ),
+  };
+}
 
 describe("moving cards on the board", () => {
   it("shows cards in the board's own order by default", async () => {
@@ -368,6 +414,41 @@ describe("moving cards on the board", () => {
         expect(shownBacklog()).toEqual([ID("e"), ID("a"), ID("b")]),
       );
     });
+
+    // A focused notice is ringed. Over a shown card, which runs edge to edge,
+    // the line gets side room and the ring is drawn inside it; on the board,
+    // which pads its own edge, the ring sits just outside the words. Either
+    // half gone, the ring is clipped at the screen's edge or drawn on the
+    // letters. The compiler says what each class draws.
+    it("the notice's focus ring keeps clear of its words, over a card and on the board", async () => {
+      const desktop = slowDesktop();
+      page();
+      const notice = screen.getByTestId("kanban-notice");
+      const e = await screen.findByRole("button", { name: /^Open Card e/ });
+      press(e, "ArrowUp");
+      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(1));
+      desktop.release();
+      await waitFor(() =>
+        expect(notice.textContent).toMatch(/^Moved “Card e” to place/),
+      );
+      const onBoard = await ringOf(notice);
+
+      // A move that lands while a card is shown says so over the card.
+      press(screen.getByRole("button", { name: /^Open Card a/ }), "ArrowDown");
+      await waitFor(() => expect(calls("hylla_card_move")).toHaveLength(2));
+      fireEvent.click(screen.getByRole("button", { name: /^Open Card b/ }));
+      await screen.findByRole("region", { name: "Card b" });
+      desktop.release();
+      await waitFor(() =>
+        expect(notice.textContent).toMatch(/^Moved “Card a” to place/),
+      );
+      const overCard = await ringOf(notice);
+
+      expect({ onBoard, overCard }).toEqual({
+        onBoard: { ring: true, offset: "outside", sideRoom: false },
+        overCard: { ring: true, offset: "inside", sideRoom: true },
+      });
+    }, 60_000);
 
     it("presses made while a move is on its way go as one move once it lands", async () => {
       const desktop = slowDesktop();

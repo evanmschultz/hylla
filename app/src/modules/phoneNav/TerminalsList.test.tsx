@@ -439,14 +439,22 @@ describe("the phone's terminal list", () => {
         connects: /connects|connect/i.test(document.body.textContent ?? ""),
         cause: /removed|pair again/i.test(document.body.textContent ?? ""),
         refresh: screen.queryByRole("button", { name: /^refresh$/i }),
+        // Nothing can start a terminal, so nothing offers to.
+        start: screen.queryByRole("button", { name: /new/i }),
         alert: screen.queryByRole("alert"),
       }).toEqual({
         said: "Terminals are off.",
         connects: false,
         cause: false,
         refresh: null,
+        start: null,
         alert: null,
       });
+      // The same list, the mark lifted: New is back.
+      act(() => setLinkRemoved(false));
+      expect(
+        screen.getByRole("button", { name: "New terminal" }).textContent,
+      ).toBe("New");
     } finally {
       setLinkRemoved(false);
       setLinkStatus("connecting");

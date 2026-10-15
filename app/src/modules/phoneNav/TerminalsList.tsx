@@ -83,15 +83,18 @@ export function TerminalsList({
         <h2 id="terminals-title" className="text-section">
           Terminals
         </h2>
-        <Button
-          variant="ghost"
-          size="touch"
-          aria-label="New terminal"
-          onClick={onNew}
-        >
-          <HugeiconsIcon icon={Add01Icon} size={16} strokeWidth={1.75} />
-          New
-        </Button>
+        {/* Removed, no terminal can start: a New that only fails is not offered. */}
+        {removed ? null : (
+          <Button
+            variant="ghost"
+            size="touch"
+            aria-label="New terminal"
+            onClick={onNew}
+          >
+            <HugeiconsIcon icon={Add01Icon} size={16} strokeWidth={1.75} />
+            New
+          </Button>
+        )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
         {rows.length > 0 ? (

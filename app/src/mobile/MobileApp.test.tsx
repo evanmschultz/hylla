@@ -636,6 +636,58 @@ describe("mobile entry", () => {
     board.keepBoardCopiesIn(null);
   });
 
+  // The old pairing is dropped before its removal is cleared. A drop that
+  // throws leaves that pairing in place, so its mark must stay too: cleared
+  // first, the next launch dials a computer that already said no, and the
+  // phone says "Connecting" rather than that it was removed.
+  it("a new pairing from Pair again whose drop throws keeps the phone marked removed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const disk: Record<string, unknown> = {
+      "link.removed_by": PINNED.fingerprint,
+    };
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.pairAnswer = PINNED;
+    const calls = mockPhoneShell({
+      files: { [PHONE_STORE]: disk },
+      link,
+      answer: (cmd) => {
+        if (cmd === "link_open") return new Promise(() => {});
+        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "link_forget") throw new Error("keychain locked");
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    const first = render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^pair again$/i }),
+    );
+    await screen.findByTestId("pair-back");
+    await pairWith(LINK);
+    await screen.findByText(/forgetting the link didn't work either/i);
+    const afterDrop = {
+      mark: disk["link.removed_by"],
+      paired: calls.some((c) => c.cmd === "link_pair"),
+    };
+
+    // The next launch still knows this computer removed the phone.
+    first.unmount();
+    const Relaunched = await freshMobileApp();
+    render(<Relaunched />);
+    await screen.findByRole("button", { name: /^pair again$/i });
+    const removedSaid = screen
+      .queryAllByRole("alert")
+      .some((n) =>
+        n.textContent?.includes("This computer removed this device"),
+      );
+
+    expect({ afterDrop, removedSaid }).toEqual({
+      afterDrop: { mark: PINNED.fingerprint, paired: false },
+      removedSaid: true,
+    });
+  });
+
   // The ruling: the lock does not offer to reach a computer that removed this
   // device. It says what happened, and what the unlock is for now.
   it("removed, the lock screen says the computer removed this device and never offers to reach it", async () => {
@@ -665,14 +717,18 @@ describe("mobile entry", () => {
   // turns light and its black clock sits on black.
   it("the lock screen follows a live switch between dark and light", async () => {
     let dark = true;
-    const heard = new Set<() => void>();
+    // Each listener with the query it asked, and handed the event the
+    // webview sends: any module that listens reads `matches` from it.
+    type Heard = (e: { matches: boolean; media: string }) => void;
+    const heard = new Map<Heard, string>();
+    const answer = (query: string) => (query.includes("dark") ? dark : false);
     vi.stubGlobal("matchMedia", (query: string) => ({
       get matches() {
-        return query.includes("dark") ? dark : false;
+        return answer(query);
       },
       media: query,
-      addEventListener: (_: string, fn: () => void) => heard.add(fn),
-      removeEventListener: (_: string, fn: () => void) => heard.delete(fn),
+      addEventListener: (_: string, fn: Heard) => heard.set(fn, query),
+      removeEventListener: (_: string, fn: Heard) => heard.delete(fn),
     }));
     const link = new FakeNativeLink();
     link.paired = PINNED;
@@ -686,7 +742,8 @@ describe("mobile entry", () => {
 
     dark = false;
     act(() => {
-      for (const fn of [...heard]) fn();
+      for (const [fn, media] of [...heard])
+        fn({ matches: answer(media), media });
     });
     expect({
       before,

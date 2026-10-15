@@ -379,24 +379,11 @@ export function MobileApp(): React.ReactElement {
       setState({ kind: "unpaired", error: V1_LINK_MESSAGE });
       return;
     }
-    // A removal an old pairing was told is not the next one's answer, even
-    // from the same computer. Cleared before pairing, never after: a mark
-    // that will not clear stops the pairing here, while nothing is paired,
-    // rather than calling a new pairing removed on the next launch.
-    const back = state.kind === "unpaired" ? state.back : undefined;
-    try {
-      await clearRemoved();
-    } catch (e) {
-      console.error("hylla: an old removal could not be cleared:", e);
-      setState({
-        kind: "unpaired",
-        error: `Couldn't start pairing: this device could not clear that its last computer removed it. ${message(e)}`,
-        back,
-      });
-      return;
-    }
     // Opened with Pair again, the old pairing is let go only now, as the new
-    // one starts: until then Back reached it, its board and all.
+    // one starts: until then Back reached it, its board and all. First, so a
+    // drop that fails leaves that pairing still marked removed: unmarked, it
+    // would dial a computer that already said no, and say "Connecting".
+    const back = state.kind === "unpaired" ? state.back : undefined;
     if (back !== undefined) {
       try {
         await dropPairing(back.desktop);
@@ -404,8 +391,22 @@ export function MobileApp(): React.ReactElement {
         setState(failed(e, true));
         return;
       }
-      setState({ kind: "unpaired", error: null });
     }
+    // A removal an old pairing was told is not the next one's answer, even
+    // from the same computer. Cleared before pairing, never after: a mark
+    // that will not clear stops the pairing here, while nothing is paired,
+    // rather than calling a new pairing removed on the next launch.
+    try {
+      await clearRemoved();
+    } catch (e) {
+      console.error("hylla: an old removal could not be cleared:", e);
+      setState({
+        kind: "unpaired",
+        error: `Couldn't start pairing: this device could not clear that its last computer removed it. ${message(e)}`,
+      });
+      return;
+    }
+    if (back !== undefined) setState({ kind: "unpaired", error: null });
     const onCode = new Channel<string>();
     onCode.onmessage = setMatchCode;
     setMatchCode(null);

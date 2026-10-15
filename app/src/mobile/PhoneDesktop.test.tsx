@@ -2585,3 +2585,89 @@ describe("the fastest network wins, and a change of network switches", () => {
     expect(RAW_KEY.test(said)).toBe(false);
   });
 });
+
+/**
+ * The device's own light/dark switch, as the webview reports it: `flip` is
+ * the person switching in Control Centre, heard by every listener.
+ */
+function switchableSystem(dark: boolean) {
+  const state = { dark };
+  // Each listener with its query, handed the event the webview sends.
+  type Heard = (e: { matches: boolean; media: string }) => void;
+  const heard = new Map<Heard, string>();
+  const answer = (query: string) =>
+    query.includes("dark") ? state.dark : false;
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return answer(query);
+    },
+    media: query,
+    addEventListener: (_: string, fn: Heard) => heard.set(fn, query),
+    removeEventListener: (_: string, fn: Heard) => heard.delete(fn),
+  }));
+  const kept = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+    removeItem: (k: string) => void kept.delete(k),
+    clear: () => kept.clear(),
+  });
+  return (next: boolean) => {
+    state.dark = next;
+    for (const [fn, media] of [...heard]) fn({ matches: answer(media), media });
+  };
+}
+
+const painted = () =>
+  ["dark", "light"].filter((m) =>
+    document.documentElement.classList.contains(m),
+  );
+
+// The screens before the app draw with nothing else following the device:
+// painted once, a lock or pair screen stays dark under a light status bar,
+// whose black clock then sits on black.
+describe("the screen before the app follows the device's light and dark", () => {
+  beforeEach(() => {
+    document.documentElement.className = "";
+    document.documentElement.removeAttribute("style");
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.documentElement.className = "";
+    document.documentElement.removeAttribute("style");
+  });
+
+  it("repaints on a switch while no app is up, both ways", async () => {
+    const flip = switchableSystem(true);
+    declare();
+    // The app never arrives: this is the screen before it.
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        removed
+        loadApp={() => new Promise(() => {})}
+      />,
+    );
+    await waitFor(() => expect(painted()).toEqual(["dark"]));
+    expect(screen.queryByTestId("desktop-app")).toBeNull();
+
+    act(() => flip(false));
+    const toLight = painted();
+    act(() => flip(true));
+    expect({ toLight, back: painted() }).toEqual({
+      toLight: ["light"],
+      back: ["dark"],
+    });
+  });
+
+  it("leaves a switch to the app once the app is up", async () => {
+    const flip = switchableSystem(true);
+    boot();
+    await live();
+    await screen.findByTestId("desktop-app");
+    expect(painted()).toEqual(["dark"]);
+    // The stand-in app follows nothing, so a repaint here is the screen's own.
+    act(() => flip(false));
+    expect(painted()).toEqual(["dark"]);
+  });
+});
