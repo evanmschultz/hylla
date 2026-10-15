@@ -33,20 +33,24 @@ variables are expanded from this process's environment, `..` is folded, `/var` i
 
 UNDECIDABLE IS REFUSED ONLY WHEN IT COULD LAND IN THE REFUSED SET. A word built from a value this
 cannot evaluate (`$(...)`, an unset variable, a glob, a brace list) is read as its known prefix plus
-anything. A pattern character is text, not a glob, in two places only. One is the exact word `[`
-as a program (the test builtin); any other `[` is a glob, since its `]` can come from a
-substitution or a variable. The other is a quoted pattern (an XPath, a regex) handed straight to
-`rg`, `grep`, `ugrep`, a `python3`/`python` script FILE, or find's `-name`/`-path`/`-regex`
-family, when every spelling of that word on the line quotes it: those programs neither glob it nor
-give it to a shell. That holds only on a line that is ONE simple command, or one `|` pipeline whose
-every stage is one of those programs or a `head`/`tail`/`cut`/`wc` with no file operand, each
-written as its bare name first. Nothing else may stand on that line: no `;`, `&&`, `||`, `&`,
-newline or backslash, no subshell, group or brace, no `$` or backtick (in or out of double
-quotes), no assignment, no redirect but `>`/`>>` from fd 1 or 2 to a plain file name or `&1`/`&2`,
-and no word naming a shell, `eval`, xargs or parallel. A second command could rename the program,
-glob the same text, or source a script; this asks for the shape, not the spelling. A python script
-must be a literal `.py` path with no `-i`/`-c`/`-m` and no `-`/`-c`/`-m` among its words. Anywhere
-else a quoted pattern is a glob. A walk root is read as a glob either way. A walk whose root could
+anything. A pattern character is text, not a glob, in two places only. One is the exact
+unquoted word `[` as a program (the test builtin), on a line where no `[` is quoted or escaped
+and nothing can rebind the name: no function definition, `function`, `alias`, `enable`,
+`disable`, `hash`, `unhash`, `builtin`, `command`, or `PATH`/`path` assignment. Any other `[` is a
+glob, since its `]` can come from a substitution or a variable. The other is a quoted pattern (an
+XPath, a regex) handed straight to `rg`, `grep`, `ugrep`, a `python3`/`python` script FILE, or
+find's `-name`/`-path`/`-regex` family, when every spelling of that word on the line quotes it:
+those programs neither glob it nor give it to a shell. That holds only on a line that is ONE
+simple command, or one `|` pipeline whose every stage is one of those programs or a
+`head`/`tail`/`cut`/`wc` with options only, each written as its bare name first. A python stage
+must run a literal `.py` script with no `-i`/`-c`/`-m` and no `-`/`-c`/`-m` among its words; a
+find stage may carry no action primary (`-exec`, `-ok`, `-delete`, `-fprint`, `-fls` and kin).
+Nothing else may stand on that line: no `;`, `&&`, `||`, `&`, newline, carriage return,
+backslash or unquoted `#`, no subshell, group or brace, no `$` or backtick (in or out of double
+quotes), no assignment, no redirect but `>`/`>>` from fd 1 or 2 to `/dev/null` or a relative
+plain file name without `..`, or `>&1`/`>&2`, and no word naming a shell, `eval`, xargs or
+parallel. A second command could rename the program, glob the same text, or source a script;
+this asks for the shape, not the spelling. Anywhere else a quoted pattern is a glob. A walk root is read as a glob either way. A walk whose root could
 be a refused folder is refused: `du -sh /Volumes/Scratch/*`
 passes, `du -sh "$(pwd)"` does not. A word whose unknown part could be a home folder and whose
 known tail names a privacy folder (`$X/Downloads`) is refused. A program name built at run time is
@@ -505,13 +509,12 @@ def _judge_token(token: str, cwds: list, walk: bool, globs: bool = True) -> str 
     return None
 
 
-def _program(word: str) -> str | None:
-    """The program a command word names (its file name), or None when it cannot be told."""
-    word = word[1:] if word.startswith("=") and len(word) > 1 else word
-    # The test builtin. A `]` that closes a glob can come from a substitution or a variable, so
-    # only this exact word is read as text; every other `[` is a glob.
-    if word == "[":
+def _program(word: str, bracket: bool = False) -> str | None:
+    """The program a command word names (its file name), or None when it cannot be told.
+    `bracket` reads the word `[` as the test builtin, for a line `_bracket_is_test` admits."""
+    if bracket and word == "[":
         return "["
+    word = word[1:] if word.startswith("=") and len(word) > 1 else word
     parts = _parts(word)
     if all(kind == "lit" for kind, _ in parts):
         return posixpath.basename("".join(value for _, value in parts))
@@ -537,6 +540,9 @@ class Context:
         self.loops: dict[str, list[str]] = {}
         # Quoted pattern words read as text, set only for a line `_exempt_line` admits.
         self.literal: frozenset = frozenset()
+        # Whether the bare word `[` is the test builtin, set only for a line `_bracket_is_test`
+        # admits.
+        self.bracket = False
 
     def add_cwd(self, cwd):
         if cwd not in self.cwds:
@@ -1036,6 +1042,17 @@ _RUNNERS = SHELLS | {"eval", "xargs", "parallel"}
 # `>`/`>>` from stdout or stderr, the only redirect such a line may carry.
 _OUT_REDIRECT = re.compile(r"^[12]?>>?")
 _PLAIN_FILE = re.compile(r"^[A-Za-z0-9_./+-]+$")
+# find's primaries that run, delete or write: a stage carrying one is no plain matcher.
+FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0",
+                          "-fprintf", "-fls"})
+
+
+def _redirect_target_ok(target: str) -> bool:
+    """True for `/dev/null` or a relative plain file name that cannot climb out with `..`."""
+    if target == "/dev/null":
+        return True
+    return (bool(_PLAIN_FILE.match(target)) and not target.startswith("/")
+            and ".." not in target)
 # Python options that run code other than a script file, or read the script from stdin.
 _PYTHON_INLINE_OPT = re.compile(r"^-[A-Za-z]*[icm]")
 # Python options whose value is the next word.
@@ -1045,7 +1062,7 @@ _PYTHON_VALUE_OPTS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 def _one_pipeline(line: str) -> bool:
     """True when nothing outside single quotes on `line` can start a second command, substitute a
     value, group or define anything, or redirect other than `>`/`>&1`/`>&2`."""
-    if "\n" in line or "`" in line:
+    if "\n" in line or "\r" in line or "`" in line:
         return False
     quote, i, n = "", 0, len(line)
     while i < n:
@@ -1067,7 +1084,7 @@ def _one_pipeline(line: str) -> bool:
             if not (line[i - 1:i] == ">" and line[i + 1:i + 2] in ("1", "2")
                     and line[i + 2:i + 3] in ("", " ", "\t", "|")):
                 return False
-        elif c in ";(){}$<\\":
+        elif c in ";(){}$<\\#":
             return False
         i += 1
     return quote == ""
@@ -1086,10 +1103,10 @@ def _stage_ok(stage: str) -> bool:
             if not rest:
                 i += 1
                 rest = raws[i] if i < len(raws) else ""
-            elif rest in ("&1", "&2"):
+            elif rest in ("&1", "&2") and not m.group(0).endswith(">>"):
                 i += 1
                 continue
-            if not _PLAIN_FILE.match(rest):
+            if not _redirect_target_ok(rest):
                 return False
             i += 1
             continue
@@ -1108,8 +1125,12 @@ def _stage_ok(stage: str) -> bool:
     if not words or any(posixpath.basename(w) in _RUNNERS for w in words):
         return False
     name, args = words[0], words[1:]
-    if name in TEXT_PATTERN_PROGRAMS or name in ("python", "python3", "find"):
+    if name in TEXT_PATTERN_PROGRAMS:
         return True
+    if name in ("python", "python3"):
+        return _python_script_file(words, list(range(1, len(words))))
+    if name == "find":
+        return not any(a in FIND_ACTIONS for a in args)
     value_opts = PIPE_FILTERS.get(name)
     if value_opts is None:
         return False
@@ -1119,6 +1140,26 @@ def _stage_ok(stage: str) -> bool:
         if not a.startswith("-") or a == "-" or a.startswith("--files0"):
             return False
         j += 2 if a in value_opts else 1
+    return True
+
+
+# A `[` with a quote or backslash beside it: the only ways a word that comes out as `[` can be
+# written other than as the bare word.
+_SPELLED_BRACKET = re.compile(r"[\\'\"]\[|\[[\\'\"]|\\\r?\n\[")
+# Words and shapes that can rebind what the name `[` runs: a function, an alias, a builtin switched
+# off or looked up another way, a hashed path, or a changed PATH.
+_REBINDS_BRACKET = re.compile(
+    r"(?<![\w.-])(?:function|alias|enable|disable|hash|unhash|builtin|command)(?![\w.-])"
+    r"|\(\s*\)"
+    r"|(?<![\w$])(?:PATH|path)(?:\[[^\]]*\])?(?:\+|::?)?=")
+
+
+def _bracket_is_test(command: str) -> bool:
+    """True when every `[` command word on `command` is the bare word `[`, the test builtin, and
+    nothing on the line can rebind that name. Otherwise `[` is read as a glob, as everywhere."""
+    for text in (command, _prerender(command)):
+        if _SPELLED_BRACKET.search(text) or _REBINDS_BRACKET.search(text):
+            return False
     return True
 
 
@@ -1187,7 +1228,7 @@ def _segment(tokens: list[str], ctx: Context, depth: int):
     words = list(_command_words(tokens))
     for k, fed in words:
         word = tokens[k]
-        name = _program(word)
+        name = _program(word, ctx.bracket)
         if name is None:
             raise Refused(_OPAQUE.format(word=word.replace(SUBST, "$(...)")))
         args = _args(tokens, k)
@@ -1296,6 +1337,7 @@ def refusal(command: str, cwd) -> str | None:
     named = _text_privacy(command)
     if named:
         return _PRIVACY.format(word=named, target="a home folder's private data")
+    bracket = _bracket_is_test(command)
     command = _pin_scratch_roots(command)
     texts = [command]
     expanded = bound_expansion(command)
@@ -1303,6 +1345,7 @@ def refusal(command: str, cwd) -> str | None:
         texts.append(expanded)
     for text in texts:
         ctx = Context(cwd, text)
+        ctx.bracket = bracket and _bracket_is_test(text)
         if _exempt_line(text):
             ctx.literal = frozenset(_quoted_patterns(text))
         try:

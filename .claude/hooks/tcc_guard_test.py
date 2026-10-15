@@ -394,6 +394,82 @@ ALLOWED_PATTERN_TEXT = [
     "grep -E '/Users/tester/D*' f.txt > out.txt 2>&1",
     "rg '/U*' src >> log.txt 2> err.txt | tail -3",
     "python3 -B x.py '/U*' 2>&1 | rg x",
+    # Tabs separate words like blanks; redirects to /dev/null or a relative plain name.
+    "rg\t'/U*'\tsrc",
+    "[ -d src ]\t&& echo y",
+    "rg '/U*' src 2>/dev/null",
+    "rg '/U*' src > sub/out.txt",
+    "python3 x.py '/U*' 2>>err.log",
+    "find . -name '/U*' -type f -print | wc -l",
+]
+
+# Ruled shapes that turn the exemption off: each stays refused as on main.
+DENIED_RULED_SHAPE = [
+    # A python stage must run a literal .py script.
+    "rg '/Users/tester/D*' src | python3",
+    "rg '/Users/tester/D*' src | python3 -",
+    "rg '/Users/tester/D*' src | python3 -B",
+    "rg '/Users/tester/D*' src | python3 -c 'import sys'",
+    "rg '/Users/tester/D*' src | python -m json.tool",
+    "rg '/Users/tester/D*' src | python3 x.sh",
+    # A find stage with an action primary.
+    "find . -name '/Users/tester/D*' -delete",
+    "find . -name '/Users/tester/D*' -fprint out.txt",
+    "find . -name '/Users/tester/D*' -fprint0 out.txt",
+    "find . -name '/Users/tester/D*' -fprintf out.txt '%p'",
+    "find . -name '/Users/tester/D*' -fls out.txt",
+    "find . -name '/Users/tester/D*' -exec ls ';'",
+    "find . -name '/Users/tester/D*' -execdir ls ';'",
+    "find . -name '/Users/tester/D*' -ok ls ';'",
+    "find . -name '/Users/tester/D*' -okdir ls ';'",
+    "find . -name '/Users/tester/D*' '-delete'",
+    "rg x src | find . -name '/Users/tester/D*' -delete",
+    # Redirect targets: absolute other than /dev/null, `..`, `>>&N`.
+    "rg '/Users/tester/D*' src > /tmp/out.txt",
+    "rg '/Users/tester/D*' src 2>/dev/zero",
+    "rg '/Users/tester/D*' src > ../out.txt",
+    "rg '/Users/tester/D*' src > a/../../out.txt",
+    "rg '/Users/tester/D*' src >..",
+    "rg '/Users/tester/D*' src >>&1",
+    "rg '/Users/tester/D*' src 2>>&2",
+    "rg '/Users/tester/D*' src >> &1",
+    # A comment or a carriage return.
+    "rg '/Users/tester/D*' src # note",
+    "rg '/Users/tester/D*' src #",
+    "rg '/Users/tester/D*' src\r",
+    "rg '/Users/tester/D*'\rsrc",
+]
+
+# `[` is the test builtin only as the exact unquoted word, on a line that cannot rebind it.
+DENIED_BRACKET = [
+    "'[' -f x ]",
+    "\"[\" -f x ]",
+    "\\[ -f x ]",
+    "$'[' -f x ]",
+    "$'\\x5b' -f x ]",
+    "[''  -f x ]",
+    "''[ -f x ]",
+    "=[ -f x ]",
+    "\\\n[ -f x ]",
+    "[ -f x ] && '[' -f y ]",
+    "[() { cat $1; }; [ -f x ]",
+    "f() { :; }; [ -f x ]",
+    "function [ { :; }; [ -f x ]",
+    "alias [=ls; [ -f x ]",
+    "enable -n [; [ -f x ]",
+    "disable [; [ -f x ]",
+    "hash -p /tmp/x [; [ -f x ]",
+    "unhash [; [ -f x ]",
+    "builtin [ -f x ]",
+    "command [ -f x ]",
+    "PATH=/tmp/x:$PATH; [ -f x ]",
+    "PATH=/tmp/x [ -f x ]",
+    "export PATH=/tmp/x; [ -f x ]",
+    "PATH+=:/tmp/x; [ -f x ]",
+    "path=(/tmp/x $path); [ -f x ]",
+    "path+=(/tmp/x); [ -f x ]",
+    "path[1]=/tmp/x; [ -f x ]",
+    ": ${PATH:=/tmp/x}; [ -f x ]",
 ]
 
 # A quoted pattern stays text only on a line that is one simple command or one pipeline of
@@ -635,7 +711,8 @@ def main() -> int:
     for group, commands in (("walk", DENIED_WALKS), ("privacy", DENIED_PRIVACY),
                             ("sudo", DENIED_SUDO), ("heredoc", DENIED_HEREDOC),
                             ("loop", DENIED_LOOPS), ("pattern", DENIED_PATTERN_TEXT),
-                            ("shape", DENIED_EXEMPTION_SHAPE)):
+                            ("shape", DENIED_EXEMPTION_SHAPE), ("ruled", DENIED_RULED_SHAPE),
+                            ("bracket", DENIED_BRACKET)):
         for command in commands:
             got = decide(command)
             if got != "deny":
@@ -682,7 +759,8 @@ def main() -> int:
         print(line)
     total = (len(DENIED_WALKS) + len(DENIED_PRIVACY) + len(DENIED_SUDO) + len(DENIED_HEREDOC)
              + len(DENIED_LOOPS) + len(ALLOWED) + len(ALLOWED_PATTERN_TEXT)
-             + len(DENIED_PATTERN_TEXT) + len(DENIED_EXEMPTION_SHAPE))
+             + len(DENIED_PATTERN_TEXT) + len(DENIED_EXEMPTION_SHAPE) + len(DENIED_RULED_SHAPE)
+             + len(DENIED_BRACKET))
     print(f"tcc_guard: {total} cases, {len(failures)} failure(s)")
     return 1 if failures else 0
 
