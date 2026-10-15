@@ -19676,3 +19676,14 @@ receipt off.
 
 Broken if: a Send pressed just before closing waits for the next open while the closing window was
 available; the closing window syncs anything beyond the pending sends; it moves notices off the desk.
+
+## DL-648 · WHILE THE PHONE IS LOCKED, THE BOARD COPY, THE OUTBOX, UNSENT DRAFTS AND THE PHONE'S SETTINGS ARE UNREADABLE (dev-ruled 2026-10-15, card 6c41d938, answer "B"; under DL-635 item 7)
+
+1. The board copy, the outbox, unsent drafts and the phone's settings live in storage that is
+   readable only after unlock.
+2. The one exception is what the app needs before the first unlock after a restart in order to start
+   at all (the app lock and the theme). It stays readable, and that list is kept as small as possible
+   and written down.
+
+Broken if: any of the four is readable while the phone is locked; a setting is kept readable before
+first unlock without being on the written list.
