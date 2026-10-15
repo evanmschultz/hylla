@@ -4,9 +4,10 @@ The real-desktop cases run this checkout's desktop, built for real by the declar
 `real_desktops`, named and launched as self-pair.sh does: `pair` accepts the slot's build and
 refuses its pre-slot name, and refuses the real app built as another slot, as the per-job name and
 as the phone test app. Main's shared build (`lanes.py app --backend main`), bundled as that verb
-bundles it, is refused unless it is the job's own recorded app. It stops at the acceptance: past
-it, pairing opens the link on this machine's networks and needs the signed phone app answering on
-a simulator, which no stand-in may play.
+bundles it, is accepted as the job's own recorded app and refused as anything else. Every real
+desktop is paired in THIS process and stopped at acceptance (`pair_until_accepted`), never through
+the CLI: past it, pairing opens the link on this machine's networks and needs the signed phone app
+answering on a simulator, which no stand-in may play.
 
 Every other case needs a desktop that answers as a phone pairs with it, which the real app does
 only when a real phone pairs, or an identity no real build may take (`app.hylla`, `app.hylla.dev`):
@@ -17,8 +18,8 @@ stand-in desktop appends to as well, so the ORDER of steps across desktop and ph
 what each side received. The keeper that owns the simulator is a real `sleep` lanetest spawns and
 records, as `lanes.py sim` does.
 
-Every case but the real one's acceptance runs the real CLI in a child process, so exit codes are
-the ones an agent sees. Every scratch root is under the declare suite's BOX, and
+Every stand-in case runs the real CLI in a child process, so exit codes are the ones an agent
+sees. Every scratch root is under the declare suite's BOX, and
 CASCADE_REAP_CONFINE_ROOT makes any path outside it raise. No simulator.
 
     python3 -B .claude/tools/lanes_pair_test.py
@@ -231,8 +232,12 @@ def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, l
             d.close()
 
 
-def pair(r, *argv, port=None):
-    port = r["desktop"].port if port is None else port
+def pair(r, *argv):
+    """The real CLI, on the stand-in desktop of `r` (`rig`) alone: it has no stop at acceptance,
+    so a real desktop never reaches it (`pair_until_accepted`)."""
+    if not isinstance(r.get("desktop"), PairDesktop):
+        raise AssertionError("the pair CLI is run on a stand-in desktop alone")
+    port = r["desktop"].port
     p = subprocess.run([sys.executable, "-B", LANES, "pair", "x", "--port", str(port), *argv],
                        capture_output=True, text=True, timeout=300, env=r["env"])
     return p.returncode, p.stdout, p.stderr
@@ -242,14 +247,86 @@ class AcceptedDesktop(Exception):
     """Raised from `pair`'s first report, which it makes only once the desktop is accepted."""
 
 
+class PastAcceptance(Exception):
+    """Raised in place of a WebDriver command `pair` sends past the identity question."""
+
+
+# The one command `pair` sends a desktop before it accepts it (`lanes.lane_session`).
+IDENTITY_QUESTION = "plugin:app|identifier"
+
+
+def pair_until_accepted(p, port, root):
+    """`lanes.pair` for x on the real desktop at `port`, run in THIS process with the stand-in
+    phone `p`, stopped at acceptance. Every real desktop goes through here, never through the CLI,
+    which has no stop: past acceptance pairing turns the desktop's phone link on.
+
+    Two stops, each enough alone. `out` raises at `pair`'s first report, which it makes only once
+    the desktop passed every check. And every WebDriver command but IDENTITY_QUESTION raises
+    before it is sent, so even a `pair` changed to report later, or never, or to accept what it
+    should refuse, sends the desktop nothing that writes. Returns ("accepted", first report),
+    ("refused", why), or ("past acceptance", the command it was about to send)."""
+    import lanes
+    said, sessions = [], []
+    real_invoke, real_open = lanes.WebDriver.invoke, lanes.WebDriver.open
+
+    def invoke(self, cmd, args=None):
+        if cmd != IDENTITY_QUESTION:
+            raise PastAcceptance(cmd)
+        return real_invoke(self, cmd, args)
+
+    def open_session(self):
+        sessions.append(self)
+        return real_open(self)
+
+    def first_report(msg):
+        said.append(msg)
+        raise AcceptedDesktop(msg)
+    saved_env = dict(os.environ)
+    os.environ.update({k: p["env"][k] for k in ("PATH", LOG_VAR, CONF_VAR)})
+    lanes.WebDriver.invoke, lanes.WebDriver.open = invoke, open_session
+    try:
+        lanes.pair(reap.REPO, "x", port, root=root, out=first_report)
+        got = ("past acceptance", "pair returned")
+    except AcceptedDesktop:
+        got = ("accepted", said[0])
+    except PastAcceptance as e:
+        got = ("past acceptance", str(e))
+    except lanes.PairRefused as e:
+        got = ("refused", str(e))
+    finally:
+        lanes.WebDriver.invoke, lanes.WebDriver.open = real_invoke, real_open
+        os.environ.clear()
+        os.environ.update(saved_env)
+        # The stop leaves the accepted session open; a refusal already ended its own.
+        for wd in sessions:
+            with contextlib.suppress(lanes.LaneError):
+                wd.close()
+    return got
+
+
+def expect_refused(label, got, *needles):
+    kind, said = got
+    if kind != "refused":
+        return fail(f"{label}: {kind}, not refused: {said}")
+    for n in needles:
+        if n not in said:
+            fail(f"{label}: the refusal lacks {n!r}: {said}")
+
+
+def expect_accepted(label, got, want):
+    kind, said = got
+    if kind != "accepted" or not said.startswith(want):
+        fail(f"{label}: {kind} ({said}), not accepted as {want}")
+
+
 @case
 def pair_accepts_the_real_desktop_self_pair_names_and_refuses_its_old_name():
     """self-pair.sh names its desktop through `lanes.desktop_identity` and launches it by `focus`
     alone, on that job's data; `pair` must accept that real desktop. The first thing `pair` says,
     and only once the desktop passed every check, is which desktop it took; the run is stopped
-    there, before the link is turned on, since the pairing that follows opens the link on this
-    machine's networks and needs the signed phone app on a simulator. The name self-pair.sh gave
-    before slots (an identifier recorded, no slot taken) is refused by the CLI before anything."""
+    there (`pair_until_accepted`), since the pairing that follows opens the link on this machine's
+    networks and needs the signed phone app on a simulator. The name self-pair.sh gave before
+    slots (an identifier recorded, no slot taken) is refused before anything."""
     if REAL is None:
         return
     bundle, ident, slot = REAL["slot"]
@@ -260,34 +337,13 @@ def pair_accepts_the_real_desktop_self_pair_names_and_refuses_its_old_name():
         slot_file = os.path.join(lanetest.testdir("x", root), lanetest.SLOT)
         os.rename(slot_file, slot_file + ".away")
         lanetest.record_identifier("x", "app.hylla.test.x", root)
-        got = pair(p, port=port)
-        expect("real desktop, named as self-pair.sh named it before slots", got, 3,
-               "no lane test app was built for x")
+        expect_refused("real desktop, named as self-pair.sh named it before slots",
+                       pair_until_accepted(p, port, root), "no lane test app was built for x")
         if phone_calls(p):
             fail(f"real desktop, old name: acted on a device: {phone_calls(p)}")
         os.rename(slot_file + ".away", slot_file)
-
-        import lanes
-        said = []
-
-        def first_report(msg):
-            said.append(msg)
-            raise AcceptedDesktop(msg)
-        saved_env = dict(os.environ)
-        os.environ.update({k: p["env"][k] for k in ("PATH", LOG_VAR, CONF_VAR)})
-        try:
-            lanes.pair(reap.REPO, "x", port, root=root, out=first_report)
-            fail("pair on the real desktop said nothing")
-        except AcceptedDesktop:
-            pass
-        except lanes.LaneError as e:
-            fail(f"pair refused the real desktop self-pair.sh names: {e}")
-        finally:
-            os.environ.clear()
-            os.environ.update(saved_env)
-        want = f"ok desktop {ident} (pid {r['pid']}, {os.path.realpath(r['data'])})"
-        if not said or not said[0].startswith(want):
-            fail(f"pair took {said}, not the real desktop {want}")
+        expect_accepted("the real desktop self-pair.sh names", pair_until_accepted(p, port, root),
+                        f"ok desktop {ident} (pid {r['pid']}, {os.path.realpath(r['data'])})")
         if phone_calls(p):
             fail(f"pair acted on a device before the desktop was taken: {phone_calls(p)}")
         after = dt.ask(port, "remote_link_settings_show").get("settings")
@@ -331,7 +387,7 @@ def refuses_the_real_desktop_built_as_any_other_app():
     """The real wdio desktop as another slot's build (x holds the next slot), as the per-job name
     lane apps ran as before slots, and as the phone test app, each on x's data and launched as
     self-pair.sh launches it: refused by name before any device is touched, the real row
-    unchanged."""
+    unchanged. Each runs stopped at acceptance (`pair_until_accepted`)."""
     if REAL is None:
         return
     bundle, ident, slot = REAL["slot"]
@@ -344,8 +400,8 @@ def refuses_the_real_desktop_built_as_any_other_app():
             port = r["port"]
             before = dt.ask(port, "remote_link_settings_show").get("settings")
             own = lanetest.slot_identity(holds)[0]
-            expect(f"real desktop as {label}", pair(p, port=port), 3, f"'{answers}'",
-                   f"not the lane test app {own}")
+            expect_refused(f"real desktop as {label}", pair_until_accepted(p, port, r["root"]),
+                           f"'{answers}'", f"not the lane test app {own}")
             if phone_calls(p):
                 fail(f"real desktop as {label}: acted on a device: {phone_calls(p)}")
             after = dt.ask(port, "remote_link_settings_show").get("settings")
@@ -416,25 +472,49 @@ def shared_desktop(real):
 
 
 @case
-def pairs_the_shared_backend_only_when_it_is_the_jobs_own_recorded_app():
-    """`lanes.py app --backend main` runs main's shared binary, which names itself
-    app.hylla.test.shared. Taken only when the process on the port is the app `lanes.py app x`
-    launched and recorded; the same identifier from any other process is refused.
+def declares_on_the_shared_backend_after_pairing_when_it_is_the_jobs_own_recorded_app():
+    """`pair --declare` on main's shared build, recorded as x's app: the declaration proves the
+    desktop again on its own session, and takes the shared identity there too.
 
-    WHY A STAND-IN HERE: both cases are accepted, and past acceptance pairing turns the link on
-    and needs the signed phone app on a simulator; whether a real run may go past it waits on the
-    developer's ruling. Every refusal runs on the real shared build (the case below)."""
+    WHY A STAND-IN HERE, AND ONLY THIS: whether the real shared build is accepted, and every
+    refusal of it, run on that build, stopped at acceptance (the two cases below). Past
+    acceptance `pair` never asks which identity it took, so pairing itself is the slot cases'
+    (`pairs_in_order_on_the_lane_simulator_and_never_prints_the_link`). What is left is the
+    declaration, which runs only once pairing has turned the link on and needs the signed phone
+    app on a simulator: no real run may go there."""
     with rig(identifier=SHARED) as r:
         lanetest.record("x", os.getpid(), "app", r["root"])
-        got = pair(r)
-        expect("shared backend, recorded as x's app", got, 0)
-        if got[0] == 0 and steps_of(r) != PAIR_STEPS:
-            fail("shared backend: steps out of order or missing:\n  "
-                 + "\n  ".join(map(str, steps_of(r))))
-    with rig(identifier=SHARED) as r:
-        lanetest.record("x", os.getpid(), "app", r["root"])
-        expect("shared backend, then --declare", pair(r, "--declare", "full-app", "--lane",
-                                                       dt.LANE), 0)
+        got = pair(r, "--declare", "full-app", "--lane", dt.LANE)
+        expect("shared backend, then --declare", got, 0)
+        if got[0] == 0 and r["desktop"].invoked.count((IDENTITY_QUESTION, {})) != 2:
+            fail(f"shared backend, --declare: the app was not asked who it is twice: "
+                 f"{[c for c, _ in r['desktop'].invoked]}")
+
+
+@case
+def pairs_the_real_shared_build_when_it_is_the_jobs_own_recorded_app():
+    """main's real shared build on x's data, answering app.hylla.test.shared, launched and
+    recorded as `lanes.py app x` launches it: `pair` accepts it, as x's own slot, stopped at
+    acceptance (`pair_until_accepted`), the real row unchanged and no device touched. The control
+    for every refusal of the same build below."""
+    if SHARED_REAL is None:
+        return
+    with dt.real_lane("x", SHARED_REAL["bundle"], SHARED_BUNDLE[0], 1,
+                      env=SHARED_REAL["env"]) as r, phone("x", r["root"]) as p:
+        port, root = r["port"], r["root"]
+        said = dt.ask(port, IDENTITY_QUESTION)
+        if said != SHARED:
+            return fail(f"control: main's shared build answers {said!r}, not {SHARED}")
+        before = dt.ask(port, "remote_link_settings_show").get("settings")
+        expect_accepted("the real shared build, recorded as x's app",
+                        pair_until_accepted(p, port, root),
+                        f"ok desktop app.hylla.test.slot1 (pid {r['pid']}, "
+                        f"{os.path.realpath(r['data'])})")
+        if phone_calls(p):
+            fail(f"shared build accepted: acted on a device: {phone_calls(p)}")
+        after = dt.ask(port, "remote_link_settings_show").get("settings")
+        if after != before:
+            fail(f"shared build accepted: the row changed before the stop: {before} -> {after}")
 
 
 def _record_other_role(r):
@@ -456,11 +536,10 @@ def refuses_the_real_shared_build_unless_it_is_the_jobs_own_recorded_app():
     `lanes.py app` launches it but never recorded as x's app: launched by `focus` alone, then
     recorded in another role, or as job y's app; or recorded as x's app and the record no longer
     naming the process. Each is refused by name before any device is touched, the real row
-    unchanged. The control: the same record, before it stops naming the process, is what makes
-    the identity acceptable (`lanes.lane_identities`, which pairs nothing)."""
+    unchanged, each run stopped at acceptance (`pair_until_accepted`). The control: the same build
+    recorded as x's app is accepted (the case above)."""
     if SHARED_REAL is None:
         return
-    import lanes
     bundle, env = SHARED_REAL["bundle"], SHARED_REAL["env"]
     for label, recorded, change in (("nothing recorded", False, None),
                                     ("recorded in another role", False, _record_other_role),
@@ -469,22 +548,16 @@ def refuses_the_real_shared_build_unless_it_is_the_jobs_own_recorded_app():
         with dt.real_lane("x", bundle, SHARED_BUNDLE[0], 1, recorded=recorded, env=env) as r, \
                 phone("x", r["root"]) as p:
             port, root = r["port"], r["root"]
-            said = dt.ask(port, "plugin:app|identifier")
+            said = dt.ask(port, IDENTITY_QUESTION)
             if said != SHARED:
                 fail(f"control: main's shared build answers {said!r}, not {SHARED}")
                 continue
-            if recorded and SHARED not in lanes.lane_identities("x", root, r["pid"]):
-                fail(f"control: x's recorded shared app is not acceptable before {label}")
             if change:
                 change(r)
-            # The identities `pair` would accept, asked first: one the case must refuse is never
-            # handed to `pair`, which past acceptance turns the real desktop's link on.
-            if SHARED in lanes.lane_identities("x", root, r["pid"]):
-                fail(f"shared build, {label}: its identity is acceptable; pair not run")
-                continue
             before = dt.ask(port, "remote_link_settings_show").get("settings")
-            expect(f"shared build, {label}", pair(p, port=port), 3, f"'{SHARED}'",
-                   "not the lane test app app.hylla.test.slot1")
+            expect_refused(f"shared build, {label}", pair_until_accepted(p, port, root),
+                           f"'{SHARED}'", "not the lane test app app.hylla.test.slot1",
+                           "the shared build is taken only from the app `lanes.py app` launched")
             if phone_calls(p):
                 fail(f"shared build, {label}: acted on a device: {phone_calls(p)}")
             after = dt.ask(port, "remote_link_settings_show").get("settings")

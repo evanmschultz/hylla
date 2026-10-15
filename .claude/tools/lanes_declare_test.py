@@ -357,21 +357,24 @@ def real_desktops(extras=()):
                   "CARGO_TARGET_DIR and a declared scratch root")
         yield None
         return
+    global _DESKTOPS
     holder = holder_job()
     with _real_state():
         os.makedirs(tauri, exist_ok=True)
     target = lanes.desktops_target(tauri)
     with lanes._dir_lock(target, exclusive=True):
         built = None
+        _DESKTOPS = target
         try:
             with _real_state():
-                for line in reclaim_killed_runs(target):
+                for line in reclaim_killed_runs():
                     print(line)
                 ident, product, _ = lanes.desktop_identity(holder, REAL_ROOT)
                 slot = lanetest.recorded_slot(holder, REAL_ROOT)
                 for extra, _ in extras:
                     lanetest.record_identifier(holder, extra, REAL_ROOT)
                 got = lanes.desktop_builds(CHECKOUT, tauri, [(ident, product), *extras])
+                _stamp_desktops(target)
             built = {"slot": (got[ident], ident, slot), **{e: got[e] for e, _ in extras}}
             print(f"real-desktop tier: {got[ident]} ({ident}), holder {holder}")
         except Exception as e:  # noqa: BLE001 - a build that fails is the tier failing
@@ -379,6 +382,7 @@ def real_desktops(extras=()):
         try:
             yield built
         finally:
+            _DESKTOPS = None
             with _real_state():
                 report = lanetest.release(holder, REAL_ROOT, sims=False)
             if report["failed"] or report["kept"]:
@@ -485,7 +489,15 @@ def _end_ours(pid, bundle, path):
 # run's launch of that identity is refused. Every launch is noted here, in the holder's test dir on
 # the REAL scratch root, before it starts; the next run, holding the build dir's lock, ends what a
 # dead run noted (`reclaim_killed_runs`). A note under BOX alone would be lost with the run.
+# WHY EACH NOTE NAMES ITS OWN DESKTOPS DIR: one checkout's tier runs under more than one
+# CARGO_TARGET_DIR, and every run builds the holder's one slot identity, so a killed run's desktop
+# under one build dir blocks the next launch under any other, and the next run's release deletes
+# the holder's test dir and the notes in it. Each note is judged against the desktops dir it was
+# made under, accepted only where that dir carries this checkout's stamp (OWNER_STAMP).
 LAUNCHES = "real-tier-launches.json"
+OWNER_STAMP = "real-tier-checkout"
+# The desktops dir the running tier builds in, set by `real_desktops`: launches are noted under it.
+_DESKTOPS = None
 # Set only by lanes_real_tier_test.py: the file a run writes once its real desktop answers, then
 # waits there to be killed, as a run killed mid-case is.
 HOLD_VAR = "LANES_REAL_TIER_HOLD"
@@ -516,9 +528,35 @@ def _write_launches(notes):
     os.replace(path + ".tmp", path)
 
 
+def _stamp_desktops(desktops):
+    """Mark the desktops dir `desktops` as this checkout's (OWNER_STAMP)."""
+    with open(os.path.join(desktops, OWNER_STAMP), "w", encoding="utf-8") as fh:
+        fh.write(os.path.realpath(CHECKOUT) + "\n")
+
+
+def _not_ours(desktops):
+    """Why the desktops dir `desktops` is not one this checkout's tier builds in, or None."""
+    real = os.path.realpath(desktops or "")
+    if not desktops or os.path.basename(real) != lanes.DESKTOPS or not os.path.isdir(real):
+        return f"{desktops!r} is no desktops dir"
+    stamp = os.path.join(real, OWNER_STAMP)
+    try:
+        if os.path.islink(stamp):
+            raise OSError("a link")
+        with open(stamp, encoding="utf-8") as fh:
+            named = fh.read().strip()
+    except OSError as e:
+        return f"{real} carries no {OWNER_STAMP} ({e})"
+    if named != os.path.realpath(CHECKOUT):
+        return f"{real} belongs to the checkout {named}"
+    return None
+
+
 def _note_launch(key, **fields):
+    if not _DESKTOPS:
+        raise AssertionError("a real-tier launch noted outside `real_desktops`")
     notes = _read_launches()
-    notes[key] = {**notes.get(key, {}), **fields}
+    notes[key] = {**notes.get(key, {}), **fields, "desktops": os.path.realpath(_DESKTOPS)}
     _write_launches(notes)
 
 
@@ -528,24 +566,29 @@ def _forget_launch(key):
     _write_launches(notes)
 
 
-def reclaim_killed_runs(desktops):
-    """End what a killed run of this tier left running, from its notes (LAUNCHES). Called with
-    the build dir's lock held, so no live run of this checkout's tier exists; the note's own run is
-    still proven dead (its pid no longer runs as recorded). Signalled: only processes whose
-    executable lies inside the noted bundle, itself inside `desktops`, found as the noted pid, as
-    a running app of the bundle's identifier, or as a holder of the dead run's test dir. Returns
-    one line per launch ended; a note it may not act on is a failure, kept."""
+def reclaim_killed_runs():
+    """End what a killed run of this tier left running, from its notes (LAUNCHES), under whichever
+    build dir it ran. Called with the current build dir's lock held; the note's own run is still
+    proven dead (its pid no longer runs as recorded). Signalled: only processes whose executable
+    lies inside the noted bundle, itself inside the desktops dir the note was made under, which
+    carries this checkout's stamp (`_not_ours`), found as the noted pid, as a running app of the
+    bundle's identifier, or as a holder of the dead run's test dir. Returns one line per launch
+    ended; a note it may not act on is a failure, kept."""
     said = []
     notes = _read_launches()
-    inside = os.path.realpath(desktops) + os.sep
     for key, note in sorted(notes.items()):
         owner, owner_id = note.get("owner"), note.get("owner_id")
         if isinstance(owner, int) and owner > 1 and owner_id is not None \
                 and list(lanetest.identity(owner) or ()) == owner_id:
             fail(f"real-tier launch {key}: its run, pid {owner}, still runs; kept")
             continue
+        desktops = note.get("desktops")
+        why = _not_ours(desktops)
+        if why:
+            fail(f"real-tier launch {key}: {why}; kept")
+            continue
         bundle = os.path.realpath(note.get("bundle") or "")
-        if not bundle.startswith(inside):
+        if not bundle.startswith(os.path.realpath(desktops) + os.sep):
             fail(f"real-tier launch {key}: bundle {bundle} is not inside {desktops}; kept")
             continue
         found = {note["pid"]} if isinstance(note.get("pid"), int) else set()
@@ -731,6 +774,96 @@ def refuses_the_real_desktop_built_as_any_other_app():
             after = ask(port, "remote_link_settings_show").get("settings")
             if after != before:
                 fail(f"real app built as {ident}: a refusal changed the row: {before} -> {after}")
+
+
+@contextlib.contextmanager
+def _noted_in(root):
+    """The launch notes kept under `root`'s holder test dir instead of the real one's, with
+    desktops dirs under `root` to note them in: `a` and `b`, two build dirs this checkout's tier
+    ran under (stamped); `unstamped`, one it never built in; `foreign`, one another checkout
+    stamped. Each holds `<name>.app`. Yields those dirs and "note": `note(desktops, key, bundle)`
+    notes a launch made under `desktops` by a run that is dead (its recorded identity no longer
+    matches), of `bundle`."""
+    global REAL_ROOT, _DESKTOPS
+    saved = REAL_ROOT, _DESKTOPS
+    REAL_ROOT = root
+    lanetest.ensure(holder_job(), root)
+    dirs = {}
+    for name in ("a", "b", "unstamped", "foreign"):
+        dirs[name] = os.path.join(root, f"build-{name}", lanes.DESKTOPS)
+        os.makedirs(os.path.join(dirs[name], f"{name}.app"))
+    _stamp_desktops(dirs["a"])
+    _stamp_desktops(dirs["b"])
+    with open(os.path.join(dirs["foreign"], OWNER_STAMP), "w", encoding="utf-8") as fh:
+        fh.write(os.path.join(root, "another-checkout") + "\n")
+
+    def note(desktops, key, bundle):
+        run_under(desktops)
+        _note_launch(key, owner=os.getpid(), owner_id=["a run", "that is dead"],
+                     bundle=os.path.realpath(bundle), testdir="", box="", pid=None)
+
+    def run_under(desktops):
+        """The build dir the run is under, as `real_desktops` sets it."""
+        global _DESKTOPS
+        _DESKTOPS = desktops
+    try:
+        yield {**dirs, "note": note, "run_under": run_under}
+    finally:
+        REAL_ROOT, _DESKTOPS = saved
+
+
+def _failures_since(n):
+    """The failures recorded since there were `n`, taken back: what a case expected."""
+    got = failures[n:]
+    del failures[n:]
+    return got
+
+
+@case
+def the_next_run_under_any_build_dir_ends_a_killed_runs_launch():
+    """This checkout's tier run under two build dirs (two CARGO_TARGET_DIRs): the run under `b`
+    killed, the next run under `a`. Every run builds the holder's one slot identity, so `b`'s
+    desktop would block `a`'s launch: the run under `a` ends it, judged against `b`, where it was
+    launched, fails on nothing, and drops the note."""
+    with scratch_root() as root, _noted_in(root) as n:
+        a, b = n["a"], n["b"]
+        n["note"](b, "killed-under-b", os.path.join(b, "b.app"))
+        n["run_under"](a)
+        before = len(failures)
+        said = reclaim_killed_runs()
+        got = _failures_since(before)
+        if got or len(said) != 1 or "b.app ended" not in said[0]:
+            fail(f"a run under {a} did not end the killed run's launch under {b}: {said} {got}")
+        before = len(failures)
+        said = reclaim_killed_runs()
+        got = _failures_since(before)
+        if said or got:
+            fail(f"an ended launch was noted still: {said} {got}")
+
+
+@case
+def a_note_outside_a_desktops_dir_this_checkout_owns_is_kept():
+    """A note of a desktops dir this checkout never built in, of one another checkout stamped,
+    and of a bundle outside the dir it was noted under: each refused, kept for the next run, and
+    nothing is signalled."""
+    with scratch_root() as root, _noted_in(root) as n:
+        for label, desktops, bundle, needle in (
+                ("never built in", n["unstamped"], os.path.join(n["unstamped"], "unstamped.app"),
+                 f"carries no {OWNER_STAMP}"),
+                ("another checkout's", n["foreign"], os.path.join(n["foreign"], "foreign.app"),
+                 "belongs to the checkout"),
+                ("a bundle outside it", n["a"], os.path.join(n["b"], "b.app"), "is not inside")):
+            with open(_launches_path(), "w", encoding="utf-8") as fh:
+                json.dump({}, fh)
+            n["note"](desktops, "note", bundle)
+            n["run_under"](n["a"])
+            for attempt in ("first", "next"):
+                before = len(failures)
+                said = reclaim_killed_runs()
+                got = _failures_since(before)
+                if said or len(got) != 1 or needle not in got[0] or "kept" not in got[0]:
+                    fail(f"{label}, {attempt} run: took the note, or not for {needle!r}: "
+                         f"{said} {got}")
 
 
 @case
