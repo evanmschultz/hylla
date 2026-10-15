@@ -219,13 +219,26 @@ test("a run of drops whose last redial is refused stops as out of reach, never a
 });
 
 /**
- * WCAG 1.4.3 contrast of `target` as painted: the most common pixel is its
- * fill, the pixel furthest from it in luminance is its text. Read off the
- * screenshot, so an opacity, a blend or a fade is measured, not assumed; axe
- * skips a control marked disabled, so it cannot judge this one.
+ * WCAG 1.4.3 contrast of `target`'s words as painted: the most common pixel is
+ * its fill, the pixel furthest from it in luminance is its text. Only the
+ * words' own box is read, never the control's edge: a border or a ring is no
+ * text, and would pass with the words unseen. Read off the screenshot, so an
+ * opacity, a blend or a fade is measured, not assumed; axe skips a control
+ * marked disabled, so it cannot judge this one.
  */
 async function paintedContrast(page: Page, target: Locator): Promise<number> {
-  const png = (await target.screenshot()).toString("base64");
+  const words = await target.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const r = range.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
+  if (words.width < 1 || words.height < 1) {
+    throw new Error(
+      `the words to measure have no box: ${JSON.stringify(words)}`,
+    );
+  }
+  const png = (await page.screenshot({ clip: words })).toString("base64");
   return page.evaluate(async (data) => {
     const img = new Image();
     img.src = `data:image/png;base64,${data}`;

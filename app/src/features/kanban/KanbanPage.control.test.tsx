@@ -507,7 +507,7 @@ describe("moving cards on the board", () => {
     page();
     const lane = await screen.findByRole("region", { name: "Archived" });
     fireEvent.click(
-      within(lane).getByRole("button", { name: "Restore Card z" }),
+      await within(lane).findByRole("button", { name: "Restore Card z" }),
     );
     await waitFor(() => expect(calls("hylla_card_restore")).toHaveLength(1));
     expect(calls("hylla_card_restore")[0]).toEqual({
@@ -526,7 +526,7 @@ describe("moving cards on the board", () => {
   it("Restore pressed twice restores once", async () => {
     page();
     const lane = await screen.findByRole("region", { name: "Archived" });
-    const restore = within(lane).getByRole("button", {
+    const restore = await within(lane).findByRole("button", {
       name: "Restore Card z",
     });
     fireEvent.click(restore);
@@ -545,7 +545,7 @@ describe("moving cards on the board", () => {
     page();
     const lane = await screen.findByRole("region", { name: "Archived" });
     fireEvent.click(
-      within(lane).getByRole("button", { name: "Restore Card z" }),
+      await within(lane).findByRole("button", { name: "Restore Card z" }),
     );
     const alert = await screen.findByTestId("kanban-move-error");
     expect(alert.getAttribute("data-tone")).toBe("error");

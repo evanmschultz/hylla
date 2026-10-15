@@ -13,6 +13,13 @@ export const WRITES_REMOVED =
   "This computer removed this device, so changes are off. Pair again to turn them back on.";
 
 /**
+ * Why a saved board stays out of date once the computer removed this device:
+ * no update is coming by itself, so it names the act that brings one.
+ */
+export const STALE_REMOVED =
+  "This computer removed this device, so this may be out of date. Pair again to update it.";
+
+/**
  * The line every switched-off board change names as its reason, through
  * `aria-describedby` on `id`. Said where the controls are: on the board, in a
  * card's reply box, and inside a dialog, since a modal hides what is behind it.

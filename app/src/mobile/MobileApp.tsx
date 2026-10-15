@@ -1,11 +1,7 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { keepBoardCopiesIn } from "@/lib/boardReader";
-import {
-  endPairing,
-  linkRemoved,
-  onLinkRemoved,
-} from "@/lib/remote/linkStatus";
+import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useApplyFonts } from "@/modules/settings/useApplyFonts";
@@ -248,9 +244,6 @@ function PairedPhone({
   }
 
   const hideTerminal = !open || covered;
-  // Told on an earlier launch, or over the link since: either way the lock
-  // must not offer to reach a computer that removed this device.
-  const removedNow = React.useSyncExternalStore(onLinkRemoved, linkRemoved);
   return (
     <>
       {shown ? (
@@ -274,7 +267,7 @@ function PairedPhone({
           host={desktop.host}
           error={gate.error}
           busy={gate.busy}
-          removed={removed || removedNow}
+          removed={removed}
           onUnlock={() => void unlock()}
         />
       ) : gate.kind === "checking" ? (

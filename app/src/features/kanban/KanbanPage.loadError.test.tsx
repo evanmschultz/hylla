@@ -101,6 +101,44 @@ describe("KanbanPage on a phone the computer removed", () => {
     }).toEqual({ removed: true, pairAgain: true, promise: false });
   });
 
+  // With a board saved on this device the saved line shows too, and it is the
+  // removal that keeps it out of date, never a connection that may come back.
+  it("with a saved board, the saved line says the computer removed this device, never not connected", async () => {
+    unreachable();
+    keepBoardCopiesIn({
+      load: async () => ({
+        copy: applyChanges(null, wholeChanges(BOARD)),
+        savedAt: "2026-10-12T08:00:00Z",
+      }),
+      save: async () => {},
+    });
+    try {
+      act(() => {
+        setLinkStatus("lost");
+        setLinkRemoved(true);
+      });
+      render(<KanbanPage />);
+
+      await screen.findByRole("button", { name: /^Open Release name/ });
+      const stale = await screen.findByTestId("kanban-stale");
+      expect({
+        saved: /^Saved .+\./.test(stale.textContent ?? ""),
+        removed: stale.textContent?.includes(
+          "This computer removed this device",
+        ),
+        pairAgain: stale.textContent?.includes("Pair again"),
+        notConnected: /not connected/i.test(document.body.textContent ?? ""),
+      }).toEqual({
+        saved: true,
+        removed: true,
+        pairAgain: true,
+        notConnected: false,
+      });
+    } finally {
+      keepBoardCopiesIn(null);
+    }
+  });
+
   it("with a card open, the card says it too, and no retry", async () => {
     const d = goingDown();
     render(<KanbanPage client={d.client} />);

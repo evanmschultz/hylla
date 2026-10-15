@@ -114,7 +114,12 @@ import type { MoveOutcome } from "./useCardMover";
 import { useFitsSticky } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
-import { WRITES_OFF, WRITES_REMOVED, WritesOffNote } from "./WritesOff";
+import {
+  STALE_REMOVED,
+  WRITES_OFF,
+  WRITES_REMOVED,
+  WritesOffNote,
+} from "./WritesOff";
 
 /** Short, stable run-id suffix (last 6 chars) — disambiguates duplicate
  * workflow names in the run selector without dumping the full ULID. */
@@ -1049,9 +1054,11 @@ export default function KanbanPage({
             data-testid="kanban-stale"
             className="text-small text-muted-foreground"
           >
-            {boardError === null && !linkDown
-              ? "Updating from your computer…"
-              : `Saved ${savedLabel(savedAt)}. Not connected to your computer, so this may be out of date.`}
+            {removed
+              ? `Saved ${savedLabel(savedAt)}. ${STALE_REMOVED}`
+              : boardError === null && !linkDown
+                ? "Updating from your computer…"
+                : `Saved ${savedLabel(savedAt)}. Not connected to your computer, so this may be out of date.`}
           </p>
         )}
         {/* The owner's keeping could not be honoured: said, so a board missing
