@@ -18,6 +18,8 @@
 //!    meet each other only through the file lock, which is why an undeclared
 //!    store, which may not wait on a lock at all, keeps every read on its one
 //!    connection: there its own read and write could refuse each other.
+//! 5. A read is one deferred transaction, so all its statements see one
+//!    committed state even though the store's own writer runs beside it.
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -174,6 +176,13 @@ impl Conn {
     /// and under the declared [`WriteContention`] like any operation. The
     /// connection refuses a write.
     ///
+    /// Every statement of `operation` sees ONE committed state. It runs inside
+    /// a deferred transaction, so the shared lock its first statement takes is
+    /// held until the last one ends, and under the rollback journal no write,
+    /// this store's own included, can commit in between: the writer waits for
+    /// the read, as declared, then lands. `operation` must not open a
+    /// transaction of its own.
+    ///
     /// # Errors
     /// As [`with_conn`](Self::with_conn).
     ///
@@ -185,7 +194,14 @@ impl Conn {
         T: Send + 'static,
     {
         let policy = self.contention.get();
-        Self::run_on(self.read_seam(), policy, &self.database, operation).await
+        let snapshot = move |conn: &mut Connection| {
+            conn.execute_batch("BEGIN DEFERRED")?;
+            // A failure leaves the transaction open; the seam rolls it back.
+            let value = operation(conn)?;
+            conn.execute_batch("COMMIT")?;
+            Ok(value)
+        };
+        Self::run_on(self.read_seam(), policy, &self.database, snapshot).await
     }
 
     async fn run_on<T, F>(
@@ -928,6 +944,76 @@ mod tests {
         writer.await.unwrap().unwrap();
         let stored = store.with_read(keys).await.unwrap();
         assert_eq!(stored, vec!["ours".to_string(), "rival".to_string()]);
+    }
+
+    /// How long the read in the one-state test holds its transaction open
+    /// after its first count: ample for the store's own write to commit if
+    /// nothing held it off.
+    const READ_HELD_OPEN: Duration = Duration::from_millis(300);
+
+    /// A read's statements see one committed state: the store's own write,
+    /// asked for between the read's two counts, waits for the read and lands
+    /// after it, so both counts agree.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_read_sees_one_committed_state_while_the_stores_own_write_waits_for_it() {
+        let dir = TempDir::new().unwrap();
+        let store = Conn::open_local(dir.path().join("store.db")).await.unwrap();
+        store.with_conn(create_table).await.unwrap();
+        store.with_conn(|conn| insert(conn, "seed")).await.unwrap();
+        store
+            .declare_contention(WriteContention::from_millis(HELD_WAIT_MS, 2, 0, 0).unwrap())
+            .await
+            .unwrap();
+
+        let (counted_tx, counted_rx) = tokio::sync::oneshot::channel::<()>();
+        let counted_tx = std::sync::Mutex::new(Some(counted_tx));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let reader = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                store
+                    .with_read(move |conn| {
+                        let first = integer(conn, "SELECT count(k) FROM t")?;
+                        if let Some(tx) = counted_tx.lock().unwrap().take() {
+                            tx.send(()).expect("the test awaits the first count");
+                        }
+                        release_rx
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(TEST_PATIENCE)
+                            .expect("the test releases the read");
+                        let second = integer(conn, "SELECT count(k) FROM t")?;
+                        Ok((first, second))
+                    })
+                    .await
+            })
+        };
+        counted_rx.await.expect("the read counted once");
+
+        let tries = Arc::new(AtomicU32::new(0));
+        let writer = {
+            let store = store.clone();
+            let insert = counted_insert(&tries);
+            tokio::spawn(async move { store.with_conn(insert).await })
+        };
+        tokio::time::sleep(READ_HELD_OPEN).await;
+        let writer_waited = !writer.is_finished();
+        release_tx.send(()).unwrap();
+
+        let (first, second) = reader.await.unwrap().unwrap();
+        assert_eq!(
+            first, second,
+            "the store's own write landed between one read's statements"
+        );
+        assert!(tries.load(Ordering::SeqCst) >= 1, "the write was asked for");
+        assert!(writer_waited, "the write did not wait for the open read");
+        writer.await.unwrap().unwrap();
+        let after = store
+            .with_read(|conn| integer(conn, "SELECT count(k) FROM t"))
+            .await
+            .unwrap();
+        assert_eq!(after, first + 1, "the write landed after the read");
     }
 
     /// The read connection is query-only once reads take it, and only then:

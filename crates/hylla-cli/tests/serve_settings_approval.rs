@@ -507,6 +507,18 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(limit(&settings).await, Some(6_500_000), "applied at once");
+    // The Approve returns once settings.db holds it, told it was approved,
+    // with the lock still held: the card's row is the catch-up's.
+    let approved = tokio::time::timeout(READ_BOUND, approving)
+        .await
+        .expect("the Approve waited on work.db")
+        .expect("joined");
+    let answered_in = held_at.elapsed();
+    assert!(
+        answered_in < READ_BOUND,
+        "the Approve took {answered_in:?} under the lock"
+    );
+    assert!(approved.is_ok(), "{approved:?}");
 
     // Writes on the very handle the reads below use, one always waiting on
     // the lock, as the app's own writes wait while its board is read. The
@@ -715,14 +727,6 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
     stop_writing.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(!writer.is_finished(), "a write still waits on the lock");
 
-    // The Approve gave up on the row inside the hold, and was still told it
-    // was approved: settings.db holds its decision.
-    assert!(
-        approving.is_finished(),
-        "the Approve waited past the policy"
-    );
-    let approved = approving.await.expect("joined");
-    assert!(approved.is_ok(), "{approved:?}");
     // The card's own row is still behind while the lock holds.
     let (answers, column, _) = stored_with(&work, &request).await;
     assert!(answers.is_empty(), "nothing written under the lock");

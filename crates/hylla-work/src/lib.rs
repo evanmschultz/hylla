@@ -400,6 +400,19 @@ fn thread_changed(card: &WorkNode) -> WorkError {
 }
 
 impl WorkError {
+    /// Another writer held `work.db`'s lock past the declared wait: nothing
+    /// is wrong with the write, and a later try may land.
+    #[must_use]
+    pub fn is_lock_contention(&self) -> bool {
+        match self {
+            Self::Storage(StorageError::Backend(source)) => matches!(
+                source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                Some(hylla_storage_sqlite::SqliteError::WriteContention { .. })
+            ),
+            _ => false,
+        }
+    }
+
     /// The refusal of a write anchored on `read` that found `now` there
     /// instead, or nothing.
     #[must_use]
@@ -1857,9 +1870,46 @@ struct Rider {
     links: Vec<(WorkEdgeKind, NodeId)>,
 }
 
-/// How many times a card write into a column reads the column's node again
-/// after another card landed in it first, before it gives up as drift.
-const COLUMN_ATTEMPTS: usize = 8;
+/// Whether `e` is drift on the column node `guard` read.
+fn drift_on(e: &WorkError, guard: &ColumnGuard) -> bool {
+    matches!(e, WorkError::Drift { id, .. } if *id == guard.id)
+}
+
+/// The retries a card write makes after another card landed in its column
+/// first, each on the column's node read again. Each one means another write
+/// landed, never a stall, so none waits before it; they go on for as long as
+/// the DECLARED lock policy lets one write wait on a lock (every attempt's
+/// wait and the backoff between them), then the last drift is returned. A
+/// graph with no declared policy waits on nothing, so its first drift is
+/// returned.
+struct ColumnRetry {
+    policy: Option<WriteContention>,
+    started: std::time::Instant,
+}
+
+impl ColumnRetry {
+    fn new(policy: Option<WriteContention>) -> Self {
+        Self {
+            policy,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// The whole wait `policy` lets one write spend on a lock.
+    fn budget(policy: &WriteContention) -> std::time::Duration {
+        let attempts = policy.max_attempts().get();
+        let waits = policy.busy_timeout().saturating_mul(attempts);
+        (1..attempts).fold(waits, |total, made| {
+            total.saturating_add(policy.policy().backoff_after(made))
+        })
+    }
+
+    /// Whether to read the column again after a drift.
+    fn again(&self) -> bool {
+        self.policy
+            .is_some_and(|policy| self.started.elapsed() < Self::budget(&policy))
+    }
+}
 
 /// A column's own node as a card write into the column read it: the write
 /// lands with the node's next version, anchored on this one, so it cannot
@@ -2080,7 +2130,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
 /// wait a rival's write surfaces as an error instead of a wait, and the adapter
 /// has no bound of its own to choose. The policy is adapter-specific and has no
 /// place on the port, so the choice of adapter is made here and erased the
-/// moment [`WorkGraph`] takes it.
+/// moment [`WorkGraph`] takes it; the graph keeps only the policy.
 ///
 /// # Errors
 /// [`WorkError::Config`] naming the key for an undeclared or invalid policy,
@@ -2115,6 +2165,10 @@ pub struct WorkGraph {
     /// stores the id its writer's name means (DL-438 item 5). `None` writes
     /// a writer's id only when the caller gave one.
     author_ids: Option<hylla_settings::SettingsDb>,
+    /// The lock policy `work.db` was opened under, which also bounds how
+    /// long a card write re-reads a column other cards keep landing in.
+    /// `None` for storage handed in whole, which declared nothing here.
+    lock: Option<WriteContention>,
 }
 
 impl WorkGraph {
@@ -2132,10 +2186,28 @@ impl WorkGraph {
     /// # Errors
     /// As [`open_sqlite_at`]; plus schema failure.
     pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
-        let mut graph = Self::from_storage(Arc::new(open_sqlite_at(path, cascade).await?)).await?;
+        let storage = open_sqlite_at(path, cascade).await?;
+        let lock = storage.write_contention();
+        let mut graph = Self::from_storage(Arc::new(storage)).await?;
         graph.hylla_data = path.parent().map(|dir| dir.as_std_path().to_path_buf());
         graph.path = Some(path.to_owned());
+        graph.lock = lock;
         Ok(graph)
+    }
+
+    /// The lock policy this graph's `work.db` was opened under, `None` when
+    /// its storage was handed in whole.
+    #[must_use]
+    pub fn lock_policy(&self) -> Option<WriteContention> {
+        self.lock
+    }
+
+    /// The same graph under `policy`: for a graph built over storage another
+    /// graph opened, so it waits on the lock as that one does.
+    #[must_use]
+    pub fn with_lock_policy(mut self, policy: Option<WriteContention>) -> Self {
+        self.lock = policy;
+        self
     }
 
     /// A second handle on this graph's `work.db` whose store carries a vector
@@ -2156,10 +2228,12 @@ impl WorkGraph {
         storage
             .configure_embedding_dim(dim)
             .map_err(StorageError::from)?;
+        let lock = storage.write_contention();
         let mut graph = Self::from_storage(Arc::new(storage)).await?;
         graph.hylla_data.clone_from(&self.hylla_data);
         graph.path = Some(path.to_owned());
         graph.author_ids.clone_from(&self.author_ids);
+        graph.lock = lock;
         Ok(graph)
     }
 
@@ -2218,6 +2292,7 @@ impl WorkGraph {
             hylla_data: None,
             path: None,
             author_ids: None,
+            lock: None,
         })
     }
 
@@ -2492,7 +2567,7 @@ impl WorkGraph {
         fresh.column = Some(new.column);
         fresh.refs = refs;
         fresh.to = new.to;
-        let mut attempt = 1;
+        let retry = ColumnRetry::new(self.lock);
         loop {
             let landed = self
                 .insert_with(
@@ -2504,9 +2579,13 @@ impl WorkGraph {
                 )
                 .await;
             match landed {
-                Err(WorkError::Drift { id, .. }) if id == guard.id && attempt < COLUMN_ATTEMPTS => {
-                    attempt += 1;
+                // Read again even when no retry is left, so a removal that
+                // marked the column is the refusal, not the drift it caused.
+                Err(drift @ WorkError::Drift { .. }) if drift_on(&drift, &guard) => {
                     guard = self.column_guard(&guard.column, columns).await?;
+                    if !retry.again() {
+                        return Err(drift);
+                    }
                 }
                 other => return other,
             }
@@ -4002,7 +4081,7 @@ impl WorkGraph {
         declared: &str,
         author: &Author,
     ) -> Result<WorkNode, WorkError> {
-        let mut attempt = 1;
+        let retry = ColumnRetry::new(self.lock);
         loop {
             let guard = self.read_column_guard(column).await?;
             let marked = match &guard.read {
@@ -4027,7 +4106,7 @@ impl WorkGraph {
                 }
             };
             match marked {
-                Err(WorkError::Drift { .. }) if attempt < COLUMN_ATTEMPTS => attempt += 1,
+                Err(WorkError::Drift { .. }) if retry.again() => {}
                 other => return other,
             }
         }
@@ -4204,15 +4283,19 @@ impl WorkGraph {
             Some(guard) => guard,
             None => self.column_guard(column, columns).await?,
         };
-        let mut attempt = 1;
+        let retry = ColumnRetry::new(self.lock);
         loop {
             let landed = self
                 .land_revisions(revisions.clone(), riders.clone(), Some((&guard, author)))
                 .await;
             match landed {
-                Err(WorkError::Drift { id, .. }) if id == guard.id && attempt < COLUMN_ATTEMPTS => {
-                    attempt += 1;
+                // Read again even when no retry is left, so a removal that
+                // marked the column is the refusal, not the drift it caused.
+                Err(drift @ WorkError::Drift { .. }) if drift_on(&drift, &guard) => {
                     guard = self.column_guard(column, columns).await?;
+                    if !retry.again() {
+                        return Err(drift);
+                    }
                 }
                 other => return other,
             }
@@ -5010,6 +5093,22 @@ pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, Wor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A column's re-reads last exactly as long as the declared policy lets
+    /// one write wait on a lock, and a graph that declared none re-reads
+    /// nothing, so its drift is the refusal.
+    #[test]
+    fn column_re_reads_last_as_long_as_the_declared_lock_wait_and_no_longer() {
+        let policy = WriteContention::from_millis(1_000, 3, 10, 15).unwrap();
+        assert_eq!(
+            ColumnRetry::budget(&policy),
+            std::time::Duration::from_millis(3 * 1_000 + 10 + 15)
+        );
+        assert!(ColumnRetry::new(Some(policy)).again());
+        assert!(!ColumnRetry::new(None).again(), "undeclared: no re-read");
+        let no_wait = WriteContention::from_millis(0, 1, 0, 0).unwrap();
+        assert!(!ColumnRetry::new(Some(no_wait)).again(), "a spent budget");
+    }
 
     #[test]
     fn blank_author_is_refused() {

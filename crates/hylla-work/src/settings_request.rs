@@ -222,13 +222,106 @@ pub async fn decide(
     decision: SettingsDecision,
     to: Vec<String>,
 ) -> Result<Decided, WorkError> {
+    let Recorded {
+        asked,
+        decision: recorded,
+        own,
+        same,
+        ..
+    } = record(work, settings, question, developer, decision).await?;
+    let Some(SettingsApproval::Request { shown, .. }) = &asked.settings_approval else {
+        return Err(WorkError::NotASettingsRequest {
+            question: question.clone(),
+        });
+    };
+    let columns = crate::board_columns(settings)
+        .await
+        .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?;
+    let declared = columns.declared()?;
+    let done = decided_column(settings).await?;
+    let to_settle = Settling {
+        columns: &columns,
+        declared: &declared,
+        done: &done,
+    };
+    // Every call writes the recorded decision's answer, so one whose earlier
+    // call stopped before its answer reached the board is finished; the
+    // answer's id is the question's, so of all of them one lands.
+    let written = write_answer(work, &asked, shown, developer, &recorded, to, &to_settle).await;
+    let (answer, wrote) = match written {
+        Ok(answer) => (answer.id, true),
+        Err(e) => match work.answer_of(question).await {
+            Ok(Some(answer)) => (answer, false),
+            // Decided in settings.db, yet the board still shows the ask:
+            // said plainly, so no one reads the card as still waiting. This
+            // call wrote no answer, so the decision is its own only when
+            // settings.db recorded this call's.
+            Ok(None) | Err(_) => {
+                return Err(WorkError::DecidedBoardBehind {
+                    question: question.clone(),
+                    approved: recorded.approved,
+                    yours: own,
+                    source: Box::new(e),
+                });
+            }
+        },
+    };
+    // The call settings.db recorded gets Ok whoever wrote the answer, so
+    // every race has one. A call that finished the answer asking what was
+    // recorded gets Ok too; every other call is told it was already answered.
+    if !(own || (wrote && same)) {
+        return Err(WorkError::AlreadyAnswered {
+            question: question.clone(),
+            answer,
+        });
+    }
+    Ok(Decided {
+        answer: work.node(&answer).await?,
+        decision: recorded,
+    })
+}
+
+/// A decision `settings.db` holds on a settings request, as [`record`] found
+/// it, before anything reaches the board.
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    /// The request's question.
+    pub asked: WorkNode,
+    /// What `settings.db` holds.
+    pub decision: DecidedRequest,
+    /// `settings.db` recorded this call's decision, not an earlier one.
+    pub own: bool,
+    /// The held decision is the one this call asked for.
+    pub same: bool,
+    /// The id the answer has once on the board: keyed by the question, so it
+    /// is known before it is written.
+    pub answer_id: NodeId,
+}
+
+/// The person's `decision` on the settings request `question`, as
+/// `developer`, recorded in `settings.db` alone, applying an approval whole
+/// in the same transaction. `work.db` is only read, so a write lock another
+/// process holds on it never holds this up; the answer and the card's move
+/// are [`finish_decided`]'s, and until they land every board read shows the
+/// decision ([`DecisionsAhead`]).
+///
+/// # Errors
+/// As [`decide`], less [`WorkError::DecidedBoardBehind`]: nothing is written
+/// to the board here.
+pub async fn record(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    question: &NodeId,
+    developer: &Author,
+    decision: SettingsDecision,
+) -> Result<Recorded, WorkError> {
     let asked = work.node(question).await?;
     if !developer.is_developer() {
         return Err(WorkError::DecisionOnly {
             question: question.clone(),
         });
     }
-    let Some(SettingsApproval::Request { changes, shown, .. }) = &asked.settings_approval else {
+    let Some(SettingsApproval::Request { changes, .. }) = &asked.settings_approval else {
         return Err(WorkError::NotASettingsRequest {
             question: question.clone(),
         });
@@ -270,45 +363,13 @@ pub async fn decide(
     };
     let same = recorded.approved == asked_approval
         && (recorded.approved || recorded.comment == asked_comment);
-    let to_settle = Settling {
-        columns: &columns,
-        declared: &declared,
-        done: &done,
-    };
-    // Every call writes the recorded decision's answer, so one whose earlier
-    // call stopped before its answer reached the board is finished; the
-    // answer's id is the question's, so of all of them one lands.
-    let written = write_answer(work, &asked, shown, developer, &recorded, to, &to_settle).await;
-    let (answer, wrote) = match written {
-        Ok(answer) => (answer.id, true),
-        Err(e) => match work.answer_of(question).await {
-            Ok(Some(answer)) => (answer, false),
-            // Decided in settings.db, yet the board still shows the ask:
-            // said plainly, so no one reads the card as still waiting. This
-            // call wrote no answer, so the decision is its own only when
-            // settings.db recorded this call's.
-            Ok(None) | Err(_) => {
-                return Err(WorkError::DecidedBoardBehind {
-                    question: question.clone(),
-                    approved: recorded.approved,
-                    yours: own,
-                    source: Box::new(e),
-                });
-            }
-        },
-    };
-    // The call settings.db recorded gets Ok whoever wrote the answer, so
-    // every race has one. A call that finished the answer asking what was
-    // recorded gets Ok too; every other call is told it was already answered.
-    if !(own || (wrote && same)) {
-        return Err(WorkError::AlreadyAnswered {
-            question: question.clone(),
-            answer,
-        });
-    }
-    Ok(Decided {
-        answer: work.node(&answer).await?,
+    let answer_id = work.answer_id_of(question).await?;
+    Ok(Recorded {
+        asked,
         decision: recorded,
+        own,
+        same,
+        answer_id,
     })
 }
 
@@ -564,6 +625,20 @@ pub async fn finish_decided(
     settings: &SettingsDb,
     developer: &Author,
 ) -> Result<Vec<NodeId>, WorkError> {
+    finish_decided_to(work, settings, developer, &BTreeMap::new()).await
+}
+
+/// [`finish_decided`], with each answer in `picked` going to whom the person
+/// picked when deciding, by question; any other answer goes to whoever asked.
+///
+/// # Errors
+/// As [`finish_decided`].
+pub async fn finish_decided_to(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    developer: &Author,
+    picked: &BTreeMap<NodeId, Vec<String>>,
+) -> Result<Vec<NodeId>, WorkError> {
     let head = work.head().await?;
     let ahead = DecisionsAhead::read(work, &head, settings).await?;
     if ahead.is_empty() {
@@ -589,7 +664,10 @@ pub async fn finish_decided(
         let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
             continue;
         };
-        let to = vec![question.author.as_str().to_owned()];
+        let to = picked
+            .get(&question.id)
+            .cloned()
+            .unwrap_or_else(|| vec![question.author.as_str().to_owned()]);
         match write_answer(work, &question, shown, developer, &recorded, to, &settle).await {
             Ok(_) => finished.push(question.id.clone()),
             Err(e) => {

@@ -6,8 +6,11 @@
 //! developer resume, so the engine records the answer event and the next step's `caused_by`
 //! names it.
 
+use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
+
+use hylla_model::NodeId;
 
 use futures::FutureExt;
 
@@ -162,7 +165,18 @@ pub struct CardAnswerRunner {
     /// The one catch-up this host may have running, which nothing waits on
     /// but [`caught_up`](Self::caught_up).
     catching_up: SingleFlight,
+    /// Whom the person picked on each decision whose answer the catch-up has
+    /// not written yet, by question, with the number of the call that picked
+    /// it. Kept only while this host runs: a decision finished after a
+    /// restart goes to whoever asked.
+    picked: Arc<Mutex<Picks>>,
+    /// Numbers each decision call, so a call takes back only its own pick.
+    picks: std::sync::atomic::AtomicU64,
 }
+
+/// Whom the person picked, by question, with the number of the call that
+/// picked them.
+type Picks = BTreeMap<NodeId, (u64, Vec<String>)>;
 
 /// A job that runs at most once at a time. Asked for while it runs, it runs
 /// once more after, however many times it was asked meanwhile: every ask is
@@ -294,6 +308,8 @@ impl CardAnswerRunner {
             cascade,
             undeclared,
             catching_up: SingleFlight::default(),
+            picked: Arc::default(),
+            picks: std::sync::atomic::AtomicU64::new(0),
         };
         runner.catch_up();
         Ok(runner)
@@ -302,32 +318,78 @@ impl CardAnswerRunner {
     /// Asks for the answer of every decision `settings.db` holds that the
     /// board's rows do not yet, and returns at once: nobody waits on it, since
     /// every board read already shows the decision. At most one catch-up runs
-    /// at a time; asked for while one runs, it runs once more after. A
-    /// failure, such as `work.db` held by another writer past the declared
-    /// wait, is logged; the next decision or answer, or the next start, tries
-    /// again.
+    /// at a time; asked for while one runs, it runs once more after.
+    ///
+    /// `work.db` held by another writer past the declared wait is no fault of
+    /// the answer, so the catch-up logs it and tries again at once, each try
+    /// waiting as the declared lock policy says, until the lock goes. Any
+    /// other failure is logged and left for the next decision or answer, or
+    /// the next start.
     fn catch_up(&self) {
         let work = Arc::clone(&self.work);
         let settings = self.settings.clone();
         let developer = self.developer.clone();
+        let picked = Arc::clone(&self.picked);
         self.catching_up.request(move || {
-            let (work, settings, developer) =
-                (Arc::clone(&work), settings.clone(), developer.clone());
+            let (work, settings, developer, picked) = (
+                Arc::clone(&work),
+                settings.clone(),
+                developer.clone(),
+                Arc::clone(&picked),
+            );
             async move {
-                match hylla_work::settings_request::finish_decided(&work, &settings, &developer)
+                loop {
+                    let to: BTreeMap<NodeId, Vec<String>> = picked
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                        .map(|(question, (_, to))| (question.clone(), to.clone()))
+                        .collect();
+                    match hylla_work::settings_request::finish_decided_to(
+                        &work, &settings, &developer, &to,
+                    )
                     .await
-                {
-                    Ok(done) if done.is_empty() => {}
-                    Ok(done) => tracing::info!(
-                        answered = done.len(),
-                        "settings decisions caught up on the board"
-                    ),
-                    Err(e) => tracing::warn!(
-                        error = %e,
-                        "a settings decision is recorded but its card's row could not be updated \
-                         yet; board reads show the decision, and the next decision or answer \
-                         tries again"
-                    ),
+                    {
+                        Ok(done) => {
+                            let mut held = picked
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            for question in &done {
+                                held.remove(question);
+                            }
+                            drop(held);
+                            if !done.is_empty() {
+                                tracing::info!(
+                                    answered = done.len(),
+                                    "settings decisions caught up on the board"
+                                );
+                            }
+                            return;
+                        }
+                        Err(e) if e.is_lock_contention() => {
+                            tracing::warn!(
+                                error = %e,
+                                "a settings decision is recorded but work.db is held by another \
+                                 writer; board reads show the decision, and the catch-up tries \
+                                 again"
+                            );
+                            // Spaced by the declared policy's longest backoff,
+                            // so a policy that waits on nothing still does
+                            // not spin.
+                            if let Some(policy) = work.lock_policy() {
+                                tokio::time::sleep(policy.max_backoff()).await;
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                "a settings decision is recorded but its card's row could not be \
+                                 updated; board reads show the decision, and the next decision or \
+                                 answer tries again"
+                            );
+                            return;
+                        }
+                    }
                 }
             }
         });
@@ -492,15 +554,39 @@ impl CardAnswerRunner {
             CardDecision::Approve => SettingsDecision::Approve,
             CardDecision::Deny => SettingsDecision::Deny { comment },
         };
-        let decided = hylla_work::settings_request::decide(
+        // Whom the person picked is in place before settings.db records the
+        // decision, so a catch-up already running that finishes it writes
+        // the answer to them.
+        let mine = self
+            .picks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let held = self
+            .picked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(question.id.clone(), (mine, to));
+        let recorded = hylla_work::settings_request::record(
             &self.work,
             &self.settings,
             &question.id,
             &self.developer,
             decision,
-            to,
         )
         .await;
+        if !recorded.as_ref().is_ok_and(|r| r.own) {
+            // Not this call's decision: its pick goes, unless a later call's
+            // pick has replaced it already.
+            let mut picked = self
+                .picked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if picked.get(&question.id).is_some_and(|(by, _)| *by == mine) {
+                match held {
+                    Some(earlier) => picked.insert(question.id.clone(), earlier),
+                    None => picked.remove(&question.id),
+                };
+            }
+        }
         let refused = |e: WorkError| match e {
             WorkError::AlreadyAnswered { .. } => CardAnswerError::AlreadyAnswered {
                 question_id: question_id.to_owned(),
@@ -517,33 +603,19 @@ impl CardAnswerRunner {
             },
             other => other.into(),
         };
-        let answer_id = match decided {
-            Ok(decided) => decided.answer.id,
-            // settings.db holds it, and settings.db is the truth about a
-            // decision: every board read shows it already, so a call whose
-            // decision it is was decided, and is told so. The row catches up.
-            Err(WorkError::DecidedBoardBehind {
-                question,
-                yours: true,
-                source,
-                ..
-            }) => {
-                tracing::warn!(
-                    error = %source,
-                    question = %question,
-                    "a settings decision is recorded but its card's row is behind"
-                );
-                self.work.answer_id_of(&question).await?
-            }
-            Err(WorkError::DecidedBoardBehind { yours: false, .. }) => {
-                return Err(CardAnswerError::AlreadyAnswered {
-                    question_id: question_id.to_owned(),
-                });
-            }
-            Err(other) => return Err(refused(other)),
-        };
+        // settings.db is the truth about a decision, and every board read
+        // shows what it holds, so the call returns once it is recorded; the
+        // card's row is the catch-up's. Only the call settings.db recorded is
+        // told it decided; any other was already answered, whatever it
+        // asked, since the board already shows the decision held.
+        let recorded = recorded.map_err(refused)?;
+        if !recorded.own {
+            return Err(CardAnswerError::AlreadyAnswered {
+                question_id: question_id.to_owned(),
+            });
+        }
         Ok(CardAnswerOutcome {
-            answer_id: answer_id.as_str().to_owned(),
+            answer_id: recorded.answer_id.as_str().to_owned(),
             run_id: None,
             step_key: None,
             run_status: None,

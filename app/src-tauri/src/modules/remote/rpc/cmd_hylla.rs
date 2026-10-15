@@ -2348,6 +2348,9 @@ mod tests {
             Some(json!(true)),
             "the phone's yes applied it"
         );
+        // The call returns once settings.db holds the decision; the card's
+        // row is the catch-up's, which the reads below are about.
+        st().card_answer().caught_up().await;
         let again = seen(hylla::hylla_card_answer(st(), open(), from(&approve)).await);
         assert!(
             matches!(&again, Err(m) if m.contains("already answered")),
@@ -2377,6 +2380,7 @@ mod tests {
             .call("hylla_card_answer", json!({"request": deny}))
             .await
             .expect("the phone's denial is taken");
+        st().card_answer().caught_up().await;
         let answer = work
             .node(
                 &hylla_fe_api::parse_node_id(r["answer_id"].as_str().expect("answer id"))

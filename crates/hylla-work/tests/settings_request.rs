@@ -1235,6 +1235,103 @@ async fn a_board_write_that_fails_after_the_decision_says_so_and_is_finished_lat
     assert_eq!(now.body, "Approved: 1 change applied.");
 }
 
+/// What recording a decision may take while another process holds
+/// `work.db`'s write lock: well under one wait of the shipped lock policy, so
+/// a record that waited on the lock is caught.
+const RECORD_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Recording a decision touches `work.db` only to read it, so another
+/// process holding its write lock under the SHIPPED policy never holds the
+/// record up: `settings.db` applies it at once and the board is untouched.
+/// The board write meets the lock as typed contention; once the lock goes,
+/// the finisher writes the answer to whom the person picked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recording_a_decision_never_waits_on_work_db_and_the_finisher_writes_it_after() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "recorded").await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&w.work_db);
+    let asked = std::time::Instant::now();
+    let recorded = hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+    )
+    .await
+    .expect("recorded");
+    let took = asked.elapsed();
+    assert!(took < RECORD_BOUND, "the record waited {took:?} on work.db");
+    assert!(recorded.own && recorded.same && recorded.decision.approved);
+    assert_eq!(
+        recorded.answer_id,
+        w.work.answer_id_of(&question.id).await.expect("answer id")
+    );
+    assert_eq!(
+        w.settings
+            .setting_get("probe.recorded")
+            .await
+            .unwrap()
+            .unwrap()
+            .value,
+        true,
+        "applied at once"
+    );
+    assert_eq!(
+        w.work.node(&card.id).await.expect("card").column,
+        card.column,
+        "the board is untouched"
+    );
+    drop(lock);
+
+    // The same board write, under a policy short enough to outlast.
+    let short = world_under(&short_wait()).await;
+    let (_, short_question) = ask_on_the_board(&short, "contended").await;
+    hylla_work::settings_request::record(
+        &short.work,
+        &short.settings,
+        &short_question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+    )
+    .await
+    .expect("recorded");
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&short.work_db);
+    let refused = hylla_work::settings_request::finish_decided(
+        &short.work,
+        &short.settings,
+        &who("developer"),
+    )
+    .await
+    .expect_err("the board is held");
+    assert!(refused.is_lock_contention(), "{refused:?}");
+    lock.release();
+
+    let picked = std::collections::BTreeMap::from([(question.id.clone(), vec!["orch".to_owned()])]);
+    let finished = hylla_work::settings_request::finish_decided_to(
+        &w.work,
+        &w.settings,
+        &who("developer"),
+        &picked,
+    )
+    .await
+    .expect("finish");
+    assert_eq!(finished, vec![question.id.clone()]);
+    let answer = w.work.node(&recorded.answer_id).await.expect("the answer");
+    assert_eq!(
+        answer.to,
+        vec!["orch".to_owned()],
+        "to whom the person picked"
+    );
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    assert_eq!(
+        w.work.node(&card.id).await.expect("card").column.as_deref(),
+        Some(done.as_str())
+    );
+}
+
 /// A board read answers at once even while another process holds `work.db`'s
 /// write lock and a write on the same handle waits it out.
 const READ_AT_ONCE: std::time::Duration = std::time::Duration::from_millis(200);
