@@ -29,7 +29,7 @@ import { FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
 import { Label } from "@/components/ui/label";
 import { RemovableChip } from "@/components/ui/removable-chip";
-import { Textarea } from "@/components/ui/textarea";
+import { GROW_SHARE, Textarea } from "@/components/ui/textarea";
 import { AddFiles } from "@/features/attachments/AddFiles";
 import {
   type HyllaClient,
@@ -77,7 +77,7 @@ import {
 } from "react";
 import { formatSize, LinkMark } from "./Attachments";
 import { useBoardSessions } from "./boardNames";
-import { CardText } from "./CardText";
+import { CardText, ShownAsSwitch } from "./CardText";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -1038,8 +1038,9 @@ export function Composer({
       typesAName(text));
   const workingFolder = useWorkingFolder((s) => s.folder);
   const box = useRef<HTMLTextAreaElement | null>(null);
+  const phone = isPhoneBuild();
   // A keyboard shortcut is no use where there is no keyboard to press it on.
-  const shortcutHint = !isPhoneBuild();
+  const shortcutHint = !phone;
   const attachBox = useCallback(
     (el: HTMLTextAreaElement | null) => {
       box.current = el;
@@ -1079,8 +1080,10 @@ export function Composer({
     }
   };
 
-  // The bar above the phone's keyboard helps write the Markdown and shows it
-  // as the card will. It carries no Send: the form's own is the one Send.
+  // The bar above the phone's keyboard, and on the desktop a switch on the
+  // label's line, show the text as the card will. Neither sends: the form's
+  // own Send is the one Send, and it sends the text as written, to whoever
+  // is picked, whichever way the text is shown.
   const [previewing, setPreviewing] = useState(false);
   const preview = useRef<HTMLElement | null>(null);
   // Where focus goes once the render that shows it has landed.
@@ -1092,10 +1095,25 @@ export function Composer({
     else if (next === "box" && box.current !== null)
       focusComposerBox(box.current);
   });
-  const switchTo = (next: "write" | "preview"): void => {
-    focusNext.current = next === "preview" ? "preview" : "box";
+  // The bar's keys take focus with the switch: the bar stands only while
+  // focus is in the box or its preview. The desktop's switch keeps it, as
+  // the switch on a posted item does, so a keyboard switches back and forth
+  // in place.
+  const switchTo = (next: "write" | "preview", moveFocus = true): void => {
+    focusNext.current = !moveFocus
+      ? null
+      : next === "preview"
+        ? "preview"
+        : "box";
     setPreviewing(next === "preview");
   };
+  // A send that landed empties the box: what comes next is written, not
+  // previewed. One that did not keeps the text, and the preview with it.
+  const wasSending = useRef(sending);
+  useEffect(() => {
+    if (wasSending.current && !sending && text === "") setPreviewing(false);
+    wasSending.current = sending;
+  }, [sending, text]);
   const mark = (m: MarkdownMark) => (): void => {
     if (box.current !== null) setText(applyMark(box.current, m));
   };
@@ -1445,10 +1463,35 @@ export function Composer({
       b.scrollTop = b.scrollHeight;
   }, [boxMax]);
 
+  // The desktop's way to see the text as the card will, small, on the line
+  // naming the box, as a posted item's is beside its author (DL-464). The
+  // phone's is on the bar over its keyboard, where the thumb already is.
+  const shownAs = !phone && !closed && fold?.folded !== true && (
+    <ShownAsSwitch
+      shownAs={previewing ? "rendered" : "raw"}
+      onChange={(next) =>
+        switchTo(next === "rendered" ? "preview" : "write", false)
+      }
+      of={previewOf}
+    />
+  );
+  const headExtra =
+    shownAs === false ? (
+      labelExtra
+    ) : (
+      <>
+        {shownAs}
+        {labelExtra}
+      </>
+    );
+  // Beside the switch the label keeps its words whole, up to the line's
+  // width, and the switch takes the line under it where both do not fit:
+  // squeezed, a narrow pane cut "Comment" to "C".
+  const switchWraps = shownAs !== false;
   const labelLine = (
     <Label
       htmlFor={boxId}
-      className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
+      className={`block truncate leading-normal [&_*]:whitespace-nowrap! ${switchWraps ? "max-w-full flex-[1_0_auto]" : "min-w-0 flex-1"}`}
     >
       {label}
     </Label>
@@ -1482,10 +1525,13 @@ export function Composer({
   );
   const head =
     fold === undefined ? (
-      <div data-composer-head="" className="flex min-w-0 items-center gap-2">
+      <div
+        data-composer-head=""
+        className={`flex min-w-0 items-center gap-2 ${switchWraps ? "flex-wrap" : ""}`}
+      >
         {labelLine}
         {toSummary}
-        {labelExtra}
+        {headExtra}
       </div>
     ) : (
       // The whole label line folds the box (DL-564).
@@ -1496,9 +1542,9 @@ export function Composer({
         what={fold.what}
         foldsTo="bottom"
         bodyId={`${boxId}-body`}
-        controls={labelExtra}
+        controls={headExtra}
         pressTestId="composer-fold"
-        className="flex-nowrap gap-x-2"
+        className={switchWraps ? "gap-x-2" : "flex-nowrap gap-x-2"}
       >
         {labelLine}
         {toSummary}
@@ -1624,19 +1670,35 @@ export function Composer({
           />
           {previewing && (
             // The card's own rendering of the same text, so it shows nothing
-            // the card would not. It holds focus, and with it the bar and its
-            // way back; focus going anywhere else is the reader done with it,
-            // and the text comes back.
+            // the card would not. On the phone it holds focus, and with it
+            // the bar and its way back; focus going anywhere else is the
+            // reader done with it, and the text comes back. On the desktop
+            // the switch stays on screen, so it stays until switched back: a
+            // press on Send would otherwise swap the box in under the
+            // pointer, and the press land beside Send. There it is a tab
+            // stop, so a keyboard can scroll a long one.
             <section
               ref={preview}
               aria-label={`Preview of ${previewOf}`}
-              tabIndex={-1}
+              tabIndex={phone ? -1 : 0}
               data-keeps-keyboard-bar=""
               onBlur={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+                if (
+                  phone &&
+                  !e.currentTarget.contains(e.relatedTarget as Node | null)
+                )
                   setPreviewing(false);
               }}
-              className="max-h-60 overflow-y-auto rounded-md border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring"
+              // No taller than the box grows (`Textarea`): its lines, its
+              // padding and its share of the screen, or the cap a refusal
+              // leaves it. Taller, Send went under the pinned area's foot.
+              style={{
+                maxHeight:
+                  boxMax !== null
+                    ? `${boxMax}px`
+                    : `min(calc(${maxLines}lh + 1.5rem + 2px), ${GROW_SHARE * 100}dvh)`,
+              }}
+              className="overflow-y-auto rounded-2xl border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring"
             >
               {text.trim() === "" ? (
                 <p className="text-muted-foreground">Nothing to preview yet.</p>

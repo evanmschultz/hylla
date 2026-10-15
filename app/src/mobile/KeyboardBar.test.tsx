@@ -297,6 +297,44 @@ describe("the bar above the keyboard", () => {
     expect(bar()).toBeNull();
   });
 
+  it("goes while the box it is for is locked, and comes back when the box unlocks with focus still in it", () => {
+    function Card({ locked }: { locked: boolean }) {
+      const declare = useKeyboardKeys([
+        { id: "write", label: "Write", run: () => {} },
+      ]);
+      return (
+        <form ref={declare}>
+          <textarea aria-label="Comment" disabled={locked} />
+        </form>
+      );
+    }
+    const { rerender } = render(
+      <>
+        <KeyboardBar />
+        <Card locked={false} />
+      </>,
+    );
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    act(() => field.focus());
+    expect(bar()).not.toBeNull();
+    rerender(
+      <>
+        <KeyboardBar />
+        <Card locked />
+      </>,
+    );
+    expect(bar()).toBeNull();
+    rerender(
+      <>
+        <KeyboardBar />
+        <Card locked={false} />
+      </>,
+    );
+    // No focus event comes: focus never left the box.
+    expect(document.activeElement).toBe(field);
+    expect(bar()).not.toBeNull();
+  });
+
   it("the phone's shell draws the bar for the screens it holds, once", () => {
     render(
       <MobileShell>
