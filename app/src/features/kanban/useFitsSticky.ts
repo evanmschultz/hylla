@@ -23,6 +23,39 @@ function scrollport(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/** The most of its view the search's notices may take. */
+export const NOTICE_SHARE = 0.4;
+
+/**
+ * How tall the search's notices may be over the view's foot, in px: the room
+ * under `header` at rest, and never more than {@link NOTICE_SHARE} of the
+ * view; `null` until measured. The header sits at the top of the page.
+ */
+export function useNoticeFit(header: HTMLElement | null): number | null {
+  const [fit, setFit] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (header === null) return;
+    const port = scrollport(header);
+    const measure = () => {
+      const view = port?.clientHeight ?? innerHeight;
+      setFit(Math.min(view * NOTICE_SHARE, view - header.offsetHeight));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const sizes =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(measure);
+    sizes?.observe(header);
+    if (port !== null) sizes?.observe(port);
+    return () => {
+      window.removeEventListener("resize", measure);
+      sizes?.disconnect();
+    };
+  }, [header]);
+  return fit;
+}
+
 /** Measured whenever the header or its view changes size. */
 export function useFitsSticky(header: HTMLElement | null): boolean {
   const [fits, setFits] = useState(true);

@@ -35,6 +35,9 @@ pub enum BoardSearchRefusalKind {
     IndexFailed,
     /// The named embedding model can't be used.
     Model,
+    /// The search itself failed on the host, the meaning model not answering
+    /// among them; `cause` says what kind of failure it was.
+    Failed,
     /// Anything else; the message says what.
     Other,
 }
@@ -56,9 +59,9 @@ pub struct BoardSearchRefusalWire {
     /// [`BoardSearchRefusalKind::IndexFailed`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// What kind of failure it was, for
-    /// [`BoardSearchRefusalKind::IndexFailed`], so a screen says it in plain
-    /// words and keeps `reason` for whoever asks for the detail.
+    /// What kind of failure it was, for [`BoardSearchRefusalKind::IndexFailed`]
+    /// and [`BoardSearchRefusalKind::Failed`], so a screen says it in plain
+    /// words and keeps the failure's own for whoever asks for the detail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause: Option<IndexFailCause>,
 }
@@ -69,6 +72,7 @@ impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
             BoardSearchRefusal::IndexFailed { reason, cause, .. } => {
                 (Some(reason.clone()), Some(*cause))
             }
+            BoardSearchRefusal::Work(_) => (None, Some(IndexFailCause::of(e))),
             _ => (None, None),
         };
         let (refusal, field) = match e {
@@ -85,9 +89,10 @@ impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
                 }
                 _ => (BoardSearchRefusalKind::Other, None),
             },
-            BoardSearchRefusal::Weights(_)
-            | BoardSearchRefusal::ZeroLimit
-            | BoardSearchRefusal::Work(_) => (BoardSearchRefusalKind::Other, None),
+            BoardSearchRefusal::Work(_) => (BoardSearchRefusalKind::Failed, None),
+            BoardSearchRefusal::Weights(_) | BoardSearchRefusal::ZeroLimit => {
+                (BoardSearchRefusalKind::Other, None)
+            }
         };
         Self {
             error: e.to_string(),
@@ -316,6 +321,31 @@ mod tests {
         let unwired = BoardSearchRefusal::ModelsNotWired;
         let wire = serde_json::to_value(BoardSearchRefusalWire::from(&unwired)).expect("json");
         assert_eq!(wire["refusal"], "models_not_wired", "{wire}");
+    }
+
+    #[test]
+    fn a_search_the_meaning_model_failed_says_its_kind_and_keeps_its_words() {
+        let err = BoardSearchRefusal::from(hylla_work::WorkError::Embedding {
+            model: "fixture/text-embedding-fixture".to_owned(),
+            source: hylla_llm::LlmError::Transport(
+                "error sending request for url (http://127.0.0.1:9/v1/embeddings)".to_owned(),
+            ),
+        });
+        let wire = serde_json::to_value(BoardSearchRefusalWire::from(&err)).expect("json");
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "error": err.to_string(),
+                "refusal": "failed",
+                "cause": "model",
+            })
+        );
+        // A limit of zero is the caller's, not a failure of the host's.
+        let wire =
+            serde_json::to_value(BoardSearchRefusalWire::from(&BoardSearchRefusal::ZeroLimit))
+                .expect("json");
+        assert_eq!(wire["refusal"], "other", "{wire}");
+        assert!(wire.get("cause").is_none(), "{wire}");
     }
 
     #[tokio::test]

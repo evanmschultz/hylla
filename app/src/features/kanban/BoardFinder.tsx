@@ -41,7 +41,14 @@ import {
   Sorting05Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, useId } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { columnLabel } from "./board";
 import {
   BOARD_SORTS,
@@ -532,8 +539,11 @@ function Count({
  * there while the board scrolls under it. Its parent must be positioned; it
  * fills that parent and pins itself to the foot of whatever scrolls it. It
  * lies under the board's held header, so it never covers the search box, and
- * it is never more than part of the panel tall, scrolling inside itself past
- * that, so Try again is always in reach.
+ * it is never taller than the room under that header at rest, nor than part
+ * of the view, scrolling inside itself past that, so Try again is always in
+ * reach and the search's options and count are never under it. The board
+ * gives its scroll end as much room as it takes, so every card can be
+ * scrolled clear of it.
  *
  * Put straight after the search in the page's order, so the keyboard reaches
  * Try again and More from the search box, before the cards.
@@ -544,7 +554,21 @@ export function BoardSearchNotices({
   gettingReady = null,
   meaningFailed = null,
   onRetryMeaning,
+  fit = null,
+  onHeight,
 }: {
+  /**
+   * The most it may be tall, in px: the room the board's view has under the
+   * board's header at rest, so it never lies over the search, its options or
+   * the count. Unset, part of the view.
+   */
+  fit?: number | null;
+  /**
+   * Told how tall it is whenever that changes, 0 while it says nothing, so
+   * the board can give its scroll end that much room and every card can be
+   * scrolled clear of it.
+   */
+  onHeight?: (px: number) => void;
   /** Why the mode chosen is no longer the one searched by. */
   modeNotice?: string | null;
   /** Why the last search failed, in the person's words. */
@@ -561,6 +585,19 @@ export function BoardSearchNotices({
     searchError !== null ||
     gettingReady !== null ||
     meaningFailed !== null;
+  const dock = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = dock.current;
+    if (onHeight === undefined || el === null) return;
+    const tell = () => onHeight(showing ? el.offsetHeight : 0);
+    tell();
+    const sizes =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(tell);
+    sizes?.observe(el);
+    return () => sizes?.disconnect();
+  }, [onHeight, showing]);
+  // Gone, it takes no room.
+  useEffect(() => () => onHeight?.(0), [onHeight]);
   return (
     // Invisible itself, so the page it lies over is still what is seen and
     // touched there; only the notices are drawn.
@@ -569,12 +606,21 @@ export function BoardSearchNotices({
       className="pointer-events-none invisible absolute inset-0 z-[5] flex flex-col justify-end"
     >
       <div
+        ref={dock}
         data-testid="kanban-search-notices"
         data-showing={showing ? "" : undefined}
+        // Never taller than the room under the board's header, nor than a
+        // little of the view; past that it scrolls inside itself, so Try
+        // again stays in reach.
+        style={
+          showing && fit !== null
+            ? { maxHeight: `max(3rem, ${Math.floor(fit)}px)` }
+            : undefined
+        }
         // Its parts keep their size when it is full and scrolls.
         className={`pointer-events-auto visible sticky bottom-0 flex flex-col gap-2 *:shrink-0 ${
           showing
-            ? "max-h-[40dvh] overflow-y-auto border-t bg-background px-4 py-3 shadow-md @min-[48rem]:px-6"
+            ? `${fit === null ? "max-h-[40dvh]" : ""} overflow-y-auto border-t bg-background px-4 py-3 shadow-md @min-[48rem]:px-6`
             : ""
         }`}
       >
@@ -645,14 +691,19 @@ export function BoardSearchNotices({
             data-testid="kanban-search-error"
             // The host's own words can hold one long name; it breaks rather
             // than runs past a narrow panel.
-            className="flex flex-col gap-1 text-body font-bold text-destructive [overflow-wrap:anywhere]"
+            className="flex flex-col items-start gap-1 text-body [overflow-wrap:anywhere]"
           >
-            <p>{searchError.said}</p>
+            <p className="font-bold text-destructive">{searchError.said}</p>
+            {searchError.why != null && (
+              <p data-testid="kanban-search-error-why">
+                {`Why: ${searchError.why}`}
+              </p>
+            )}
             {searchError.detail !== null && (
-              // Set in a little: the fold's bar reaches left of its words,
-              // and the panel is narrow enough that it has no edge to spare.
-              <div className="pl-2 font-normal">
-                <More title="What Hylla said">{searchError.detail}</More>
+              // The provider's or the storage's own words, for whoever needs
+              // them, as the index failure keeps its own.
+              <div className="w-full">
+                <More title="More">{searchError.detail}</More>
               </div>
             )}
           </div>

@@ -22,6 +22,7 @@ export type BoardSearchRefusalKind =
   | "getting_ready"
   | "index_failed"
   | "model"
+  | "failed"
   | "other";
 
 /** Mirror of `hylla_work::IndexFailCause`. */
@@ -41,7 +42,7 @@ export interface BoardSearchRefusal {
   field: string | null;
   /** Why search by meaning could not get ready, for `index_failed`. */
   reason: string | null;
-  /** What kind of failure that was, for `index_failed`. */
+  /** What kind of failure that was, for `index_failed` and `failed`. */
   cause: IndexFailCause | null;
   /** The desktop's own words. */
   words: string;
@@ -54,6 +55,7 @@ const KINDS: readonly string[] = [
   "getting_ready",
   "index_failed",
   "model",
+  "failed",
   "other",
 ];
 
@@ -71,6 +73,20 @@ export const INDEX_FAIL_WORDS: Readonly<Record<IndexFailCause, string>> = {
   model: "The meaning model could not be used.",
   other: "Something went wrong while getting it ready.",
 };
+
+/**
+ * Why a search failed, in plain words, for each kind of failure the desktop
+ * names. The provider's or the storage's own words stay under "More".
+ */
+export const SEARCH_FAIL_WORDS: Readonly<Record<IndexFailCause, string>> = {
+  ...INDEX_FAIL_WORDS,
+  model: "The meaning model did not answer, or could not be used.",
+  other: "Something went wrong while searching.",
+};
+
+/** What the person is told when a search failed on the host. */
+export const SEARCH_FAILED_WORDS =
+  "The search could not finish. Cards that hold your words still show.";
 
 function isCause(value: unknown): value is IndexFailCause {
   return (
@@ -153,7 +169,25 @@ export function boardSearchWords(err: unknown): PlainWords {
         said: "That meaning model can't be used. Check it under Settings › Models.",
         detail: hostWords(refusal.words),
       };
+    case "failed":
+      return {
+        said: SEARCH_FAILED_WORDS,
+        why: SEARCH_FAIL_WORDS[refusal.cause ?? "other"],
+        detail: hostWords(refusal.words),
+      };
     default:
       return { said: hostWords(err), detail: null };
   }
+}
+
+/**
+ * A failed board search in the person's words: as {@link boardSearchWords},
+ * but a failure the desktop gave no kind for is said plainly too, with its
+ * own words kept for whoever asks for them.
+ */
+export function boardSearchFailure(err: unknown): PlainWords {
+  const kind = boardSearchRefusal(err)?.kind;
+  return kind !== undefined && kind !== "other"
+    ? boardSearchWords(err)
+    : { said: SEARCH_FAILED_WORDS, detail: hostWords(err) };
 }

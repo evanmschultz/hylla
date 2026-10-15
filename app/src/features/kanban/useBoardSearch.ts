@@ -18,7 +18,9 @@
  *
  * Meaning search just turned on is "getting ready" until its index is made.
  * That is a passing state, not a failure: it is said as one, the search is
- * asked again every little while, and the words go once an answer comes.
+ * asked again every little while, and the words go once an answer comes or
+ * the search fails another way: a failed search is not asked again by itself,
+ * since each search by meaning asks the model.
  * If the host could not make the index, that is said with its reason and is
  * not asked again by itself: nothing on the host is trying until the person
  * asks it to try again.
@@ -26,6 +28,7 @@
 
 import type { BoardSearchMode, HyllaClient, KanbanBoard } from "@/lib/hylla";
 import {
+  boardSearchFailure,
   boardSearchRefusal,
   boardSearchWords,
   GETTING_READY_WORDS,
@@ -171,19 +174,20 @@ export function useBoardSearch(
             const kind = boardSearchRefusal(err)?.kind;
             if (kind === "embeddings_off") readOffer();
             if (ask !== asked.current) return;
-            const said = boardSearchWords(err);
+            const said = boardSearchFailure(err);
             // Getting ready is no failure: said apart, and asked again. Not
-            // getting ready is said apart too, with a way to try again.
+            // getting ready is said apart too, with a way to try again. Any
+            // other refusal answers whether it is ready: it is not getting
+            // ready now, so that goes, and with it the asking again.
             const ready = kind === "getting_ready";
             const notReady = kind === "index_failed";
             if (ready) {
               setReadying(said.said);
               setFailed(null);
-            }
-            if (notReady) {
-              setFailed(said);
+            } else {
               setReadying(null);
             }
+            if (notReady) setFailed(said);
             setSettled({
               key,
               answer: NO_ANSWER,
@@ -222,9 +226,12 @@ export function useBoardSearch(
   }, [client]);
 
   // Asked again a while after each answer that says it is still getting
-  // ready, so the words go by themselves once it is.
+  // ready, so the words go by themselves once it is. Never after a failure:
+  // each search by meaning asks the model, and one that failed is asked
+  // again only when the person types or tries again.
   useEffect(() => {
-    if (gettingReady === null || current === null) return;
+    if (gettingReady === null || current === null || current.error !== null)
+      return;
     const timer = setTimeout(
       () => setTries((t) => t + 1),
       GETTING_READY_RETRY_MS,

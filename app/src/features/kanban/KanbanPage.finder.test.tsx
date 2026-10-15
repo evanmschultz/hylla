@@ -717,6 +717,76 @@ describe("the search box asks the one board search (DL-531)", () => {
     expect(asked.length).toBeGreaterThan(settled);
   }, 60_000);
 
+  it("stops saying getting ready and stops asking again once a search by meaning fails, until the person acts", async () => {
+    // Held still, so only the board's own asking again could ask again.
+    markMoves = false;
+    meaningWhile(() => true);
+    const meaningOn = answer;
+    // Getting ready at first; once the index is made, the meaning model is
+    // down, so every search by meaning fails.
+    let ready = false;
+    const DOWN =
+      "board embedding with fixture/text-embedding-fixture failed: llm transport error: error sending request for url (http://127.0.0.1:9/v1/embeddings)";
+    answer = (request) => {
+      if (request.mode !== "vector") return meaningOn(request);
+      if (!ready)
+        throw {
+          error:
+            "vector board search is getting ready: the board's vector index is still being made. Search by keyword until it is ready.",
+          refusal: "getting_ready",
+        };
+      throw { error: DOWN, refusal: "failed", cause: "model" };
+    };
+    page();
+    await chooseMeaning();
+    const notice = screen.getByTestId("kanban-search-getting-ready");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird watching" },
+    });
+    await waitFor(() =>
+      expect(notice.textContent).toBe(
+        "Search by meaning is getting ready. Search by words until it is.",
+      ),
+    );
+
+    // Ready, and the board asks again by itself: the search fails.
+    ready = true;
+    const alert = await screen.findByTestId(
+      "kanban-search-error",
+      {},
+      { timeout: GETTING_READY_RETRY_MS * 3 },
+    );
+    // What failed is what is said, alone: never beside getting ready.
+    expect(notice.textContent).toBe("");
+    expect(screen.getAllByRole("alert")).toEqual([alert]);
+    // In plain words; the provider's own only on asking.
+    expect(alert.textContent).toContain(
+      "The search could not finish. Cards that hold your words still show.",
+    );
+    expect(screen.getByTestId("kanban-search-error-why").textContent).toBe(
+      "Why: The meaning model did not answer, or could not be used.",
+    );
+    const raw = within(alert).getByText(/llm transport error/);
+    expect(raw.closest("[hidden]")).not.toBeNull();
+
+    // Nothing asks the host again by itself: each search by meaning embeds
+    // the words against the model that is down.
+    const failedAt = asked.filter((r) => r.mode === "vector").length;
+    await new Promise((r) => setTimeout(r, GETTING_READY_RETRY_MS * 3));
+    expect(asked.filter((r) => r.mode === "vector").length).toBe(failedAt);
+
+    // New words ask again, once.
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird song" },
+    });
+    await waitFor(() =>
+      expect(asked[asked.length - 1]?.query).toBe("bird song"),
+    );
+    await new Promise((r) => setTimeout(r, GETTING_READY_RETRY_MS * 2));
+    expect(asked.filter((r) => r.mode === "vector").length).toBe(failedAt + 1);
+    expect(notice.textContent).toBe("");
+  }, 60_000);
+
   it("says a refused Try again alone, never beside getting ready, and the board's own asking again does not hide it", async () => {
     // The board's mark moves on every read, so each poll searches again.
     meaningWhile(() => true);
@@ -828,7 +898,8 @@ describe("the search box asks the one board search (DL-531)", () => {
   }, 60_000);
 
   it("says a failed search out loud and shows no card as a match", async () => {
-    // A failure of no kind the board knows is said in the desktop's words.
+    // A failure of no kind the board knows is said plainly, the desktop's
+    // own words kept for asking.
     const locked = {
       error: "settings.db write stayed locked for 8 attempts (SQLite code 5)",
       refusal: "other",
@@ -842,9 +913,13 @@ describe("the search box asks the one board search (DL-531)", () => {
     const alert = await screen.findByTestId("kanban-search-error");
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toBe(
+    expect(alert.querySelector("p")?.textContent).toBe(
+      "The search could not finish. Cards that hold your words still show.",
+    );
+    const raw = within(alert).getByText(
       "Settings.db write stayed locked for 8 attempts (SQLite code 5)",
     );
+    expect(raw.closest("[hidden]")).not.toBeNull();
     expect(shownIds()).toEqual([]);
     // A card whose own text holds the words still shows: the failure adds
     // nothing, and takes nothing away.

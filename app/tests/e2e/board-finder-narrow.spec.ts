@@ -313,10 +313,11 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         },
         sort: "best",
         mode: "mixed",
-        // The longest a refusal says: its plain words, and the desktop's own
-        // with one long name in them, opened.
+        // The longest a refusal says: its plain words, why, and the desktop's
+        // own with one long name in them, opened.
         error: {
           said: "That meaning model can't be used. Check it under Settings › Models.",
+          why: "The meaning model did not answer, or could not be used.",
           detail:
             "The board embedding model can't be used: models.embed_board_nomic_large does not resolve to an embedding route",
         },
@@ -333,12 +334,11 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
       // the top of the page, so in a short viewport its foot cannot be
       // scrolled to and clicked; what is measured is its layout.
       if (state.error?.detail) {
-        const more = panel.getByRole("button", {
-          name: "Show what Hylla said",
-        });
+        const error = panel.getByTestId("kanban-search-error");
+        const more = error.getByRole("button", { name: "Show more" });
         await more.evaluate((b) => (b as HTMLButtonElement).click());
         await expect(
-          panel.getByRole("button", { name: "Hide what Hylla said" }),
+          error.getByRole("button", { name: "Hide more" }),
         ).toHaveAttribute("aria-expanded", "true");
         await expect(panel.getByText(state.error.detail)).toBeVisible();
       }

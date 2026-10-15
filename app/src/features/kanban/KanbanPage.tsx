@@ -106,7 +106,7 @@ import {
 import { useBoardSearch } from "./useBoardSearch";
 import { useBoardSort } from "./useBoardSort";
 import type { MoveOutcome } from "./useCardMover";
-import { useFitsSticky } from "./useFitsSticky";
+import { useFitsSticky, useNoticeFit } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 import { WRITES_OFF, WritesOffNote } from "./WritesOff";
@@ -486,6 +486,10 @@ export default function KanbanPage({
   const shownSort: ShownSort = searchOn ? searchSort : sort;
   const [headerBar, setHeaderBar] = useState<HTMLElement | null>(null);
   const headerSticks = useFitsSticky(headerBar);
+  // The search's notices lie over the board's foot, never over its header,
+  // and the board's scroll end gets as much room as they take.
+  const noticeFit = useNoticeFit(headerBar);
+  const [noticeHeight, setNoticeHeight] = useState(0);
   const chooseSort = (next: ShownSort): void => {
     if (searchOn) setSearchSort(next);
     else if (next !== "best") setSort(next);
@@ -951,6 +955,8 @@ export default function KanbanPage({
             gettingReady={search.gettingReady}
             meaningFailed={search.meaningFailed}
             onRetryMeaning={search.retryMeaning}
+            fit={noticeFit}
+            onHeight={setNoticeHeight}
           />
         )}
 
@@ -1317,6 +1323,17 @@ export default function KanbanPage({
           feedFailed={feedDown}
           writesOff={writesOff}
         />
+        {/* Room at the scroll end as tall as the search's notices, while
+            they show, so every card can be scrolled clear of them. Last, so
+            it coming or going moves no card. */}
+        {!cardShown && searching && noticeHeight > 0 && (
+          <div
+            aria-hidden="true"
+            data-board-notice-room=""
+            className="shrink-0"
+            style={{ height: noticeHeight }}
+          />
+        )}
       </div>
     </BoardSessionsContext.Provider>
   );

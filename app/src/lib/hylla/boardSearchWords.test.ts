@@ -2,7 +2,11 @@
 
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
-import { boardSearchRefusal, boardSearchWords } from "./boardSearchWords";
+import {
+  boardSearchFailure,
+  boardSearchRefusal,
+  boardSearchWords,
+} from "./boardSearchWords";
 import { createHyllaClient } from "./client";
 
 afterEach(() => clearMocks());
@@ -156,6 +160,35 @@ describe("a refused board search in the person's words", () => {
         said: "Limit must be greater than zero",
         detail: null,
       });
+      // As a search's failure, it is said plainly, its words kept for asking.
+      expect(boardSearchFailure(err)).toEqual({
+        said: "The search could not finish. Cards that hold your words still show.",
+        detail: "Limit must be greater than zero",
+      });
     }
+  });
+
+  it("says a search the meaning model failed in plain words from its kind, the provider's words kept for asking", async () => {
+    const words =
+      "board embedding with fixture/text-embedding-fixture failed: llm transport error: error sending request for url (http://127.0.0.1:9/v1/embeddings)";
+    const err = await refused({
+      error: words,
+      refusal: "failed",
+      cause: "model",
+    });
+    expect(boardSearchRefusal(err)?.kind).toBe("failed");
+    for (const said of [boardSearchWords(err), boardSearchFailure(err)])
+      expect(said).toEqual({
+        said: "The search could not finish. Cards that hold your words still show.",
+        why: "The meaning model did not answer, or could not be used.",
+        detail: `B${words.slice(1)}`,
+      });
+    // The plain words never carry the provider's.
+    expect(boardSearchFailure(err).said).not.toContain("llm");
+    // Of no kind it knows, still plain.
+    const odd = await refused({ error: words, refusal: "failed" });
+    expect(boardSearchFailure(odd).why).toBe(
+      "Something went wrong while searching.",
+    );
   });
 });
