@@ -1418,6 +1418,36 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
+  it("counts the edge round the words, its border and the room inside it, in the words' height", async () => {
+    // 600 px of area: the row, 360 px of words, the box and Send take 582,
+    // and nothing is capped.
+    const area = { room: 600 } as { room: number; box?: number };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseSixLines(area);
+      expect(capOf(form)).toBe("");
+      // The edge drawn round the words, 1 px of border and 12 px of room
+      // inside it, above and below, as `CAPPED_EDGE` draws it. jsdom
+      // computes no Tailwind, so it is set on the element itself.
+      const edge = form.querySelector(
+        "[data-composer-said-edge]",
+      ) as HTMLElement;
+      for (const side of ["Top", "Bottom"] as const) {
+        edge.style[`border${side}Style`] = "solid";
+        edge.style[`border${side}Width`] = "1px";
+        edge.style[`padding${side}`] = "12px";
+      }
+      opened();
+      // The words now take 386 px, 8 more than the 378 the row, the box and
+      // Send leave: they are capped there. Counted without their edge, they
+      // showed uncapped and Send went 26 px under the area's foot.
+      expect(capOf(form)).toBe("378px");
+      expect(44 + 378 + 134 + 44).toBe(600);
+    } finally {
+      restore();
+    }
+  });
+
   it("clips a capped refusal's scrolled words inside its edge, clear of the border, its foot too", async () => {
     const design = await loadAppDesign();
     const css = (token: string) => design.candidatesToCss([token])[0] ?? "";

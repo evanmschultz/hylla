@@ -7,6 +7,7 @@ import {
   type PinnedFit,
   type PinnedParts,
   revealRefusal,
+  revealTyping,
   SendRefused,
 } from "./Composer";
 
@@ -126,13 +127,27 @@ describe("a refusal in a pinned box, at every size the desktop window allows", (
 });
 
 describe("bringing a refusal into view", () => {
+  // What a test puts on the page goes after it, passing or not: a tab bar
+  // left behind covers the next test's area.
+  let placed: Element[] = [];
+  afterEach(() => {
+    for (const el of placed) el.remove();
+    placed = [];
+  });
+
   /**
    * A pinned area as the real app lays it out at 800x600: its top at 181 px
    * with a 1 px border and 4 px top padding, the "To" row held at its top,
-   * the form's 6 px gap, and the words, the box and Send in flow under it.
-   * Every part moves up as the area scrolls.
+   * from 186 to 230, the form's 6 px gap, and the words, 129 px unless
+   * `saidHeight` says, the box, its last 20 px line over 8 px of padding,
+   * and Send in flow under it. Every part in flow moves up as the area
+   * scrolls. With `barOver`, the phone's tab bar is drawn over the area's
+   * last `barOver` px, and stays where it is as the area scrolls.
    */
-  function area(flow: { said: number; box: number; send: number }) {
+  function area(
+    flow: { said: number; box: number; send: number },
+    opts: { saidHeight?: number; barOver?: number } = {},
+  ) {
     const el = document.createElement("div");
     el.style.paddingTop = "4px";
     const form = document.createElement("form");
@@ -142,16 +157,30 @@ describe("bringing a refusal into view", () => {
     held.setAttribute("data-composer-held", "");
     const said = document.createElement("div");
     const box = document.createElement("textarea");
+    box.style.lineHeight = "20px";
+    box.style.paddingBottom = "8px";
     const send = document.createElement("button");
     form.append(held, said, box, send);
     el.append(form);
     document.body.append(el);
+    placed.push(el);
     const tops = new Map<Element, [number, number]>([
       [el, [181, 531]],
-      [said, [flow.said, flow.said + 129]],
+      [held, [186, 230]],
+      [said, [flow.said, flow.said + (opts.saidHeight ?? 129)]],
       [box, [flow.box, flow.box + 118]],
       [send, [flow.send, flow.send + 36]],
     ]);
+    // Held and the bar do not move with the area's scroll.
+    const still = new Set<Element>([el, held]);
+    if (opts.barOver !== undefined) {
+      const bar = document.createElement("nav");
+      bar.setAttribute("data-phone-tab-bar", "");
+      document.body.append(bar);
+      placed.push(bar);
+      tops.set(bar, [531 - opts.barOver, 531 - opts.barOver + 83]);
+      still.add(bar);
+    }
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
       function (this: HTMLElement) {
         return this === held ? 44 : 1;
@@ -170,7 +199,7 @@ describe("bringing a refusal into view", () => {
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
       function (this: Element) {
         const at = tops.get(this) ?? [0, 0];
-        const by = this === el ? 0 : el.scrollTop;
+        const by = still.has(this) ? 0 : el.scrollTop;
         return { top: at[0] - by, bottom: at[1] - by } as DOMRect;
       },
     );
@@ -196,6 +225,109 @@ describe("bringing a refusal into view", () => {
     a.el.scrollTop = 62;
     revealRefusal(a.box, a.said, a.el, a.send);
     expect(a.said.getBoundingClientRect().top).toBe(236);
+  });
+
+  // Short words, 60 px: the words, the box and Send end at 512, inside the
+  // area's 531 px foot, so nothing moves until the tab bar covers that foot.
+  const SHORT = { said: 286, box: 352, send: 476 };
+
+  it("leaves a refusal that fits where it is, with no tab bar over the area", () => {
+    const a = area(SHORT, { saidHeight: 60 });
+    revealRefusal(a.box, a.said, a.el, a.send);
+    expect(a.el.scrollTop).toBe(0);
+  });
+
+  it("brings Send out from under the phone's tab bar drawn over the area's foot", () => {
+    // The bar's top at 491: the area's last 40 px are no room. Counted as
+    // room, Send's foot stayed at 512, under the bar.
+    const a = area(SHORT, { saidHeight: 60, barOver: 40 });
+    revealRefusal(a.box, a.said, a.el, a.send);
+    expect(a.el.scrollTop).toBe(21);
+    expect(a.send.getBoundingClientRect().bottom).toBe(491);
+    expect(a.said.getBoundingClientRect().top).toBeGreaterThanOrEqual(236);
+  });
+});
+
+describe("keeping the line being typed and Send in view", () => {
+  let placed: Element[] = [];
+  afterEach(() => {
+    for (const el of placed) el.remove();
+    placed = [];
+  });
+
+  /**
+   * The pinned area of `bringing a refusal into view`, no refusal showing:
+   * the "To" row held from 186 to 230, the box from 421 to 539, its last
+   * line from 511, and Send from 545 to 581, past the area's 531 px foot.
+   */
+  function typing(barOver?: number) {
+    const el = document.createElement("div");
+    const form = document.createElement("form");
+    form.setAttribute("data-composer", "");
+    const held = document.createElement("div");
+    held.setAttribute("data-composer-held", "");
+    const box = document.createElement("textarea");
+    box.style.lineHeight = "20px";
+    box.style.paddingBottom = "8px";
+    const send = document.createElement("button");
+    form.append(held, box, send);
+    el.append(form);
+    document.body.append(el);
+    placed.push(el);
+    const tops = new Map<Element, [number, number]>([
+      [el, [181, 531]],
+      [held, [186, 230]],
+      [box, [421, 539]],
+      [send, [545, 581]],
+    ]);
+    const still = new Set<Element>([el, held]);
+    if (barOver !== undefined) {
+      const bar = document.createElement("nav");
+      bar.setAttribute("data-phone-tab-bar", "");
+      document.body.append(bar);
+      placed.push(bar);
+      tops.set(bar, [531 - barOver, 531 - barOver + 83]);
+      still.add(bar);
+    }
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this === held ? 44 : 1;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this === el ? 349 : 0;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientTop", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this === el ? 1 : 0;
+      },
+    );
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        const at = tops.get(this) ?? [0, 0];
+        const by = still.has(this) ? 0 : el.scrollTop;
+        return { top: at[0] - by, bottom: at[1] - by } as DOMRect;
+      },
+    );
+    return { el, box, send };
+  }
+
+  it("scrolls Send's foot to the area's foot, with no tab bar over it", () => {
+    const a = typing();
+    revealTyping(a.box, a.send, a.el);
+    expect(a.el.scrollTop).toBe(50);
+    expect(a.send.getBoundingClientRect().bottom).toBe(531);
+  });
+
+  it("scrolls Send's foot to the tab bar's top where the bar is drawn over the area", () => {
+    // The bar's top at 491. Counted as room, Send's foot stopped at 531,
+    // 40 px under the bar.
+    const a = typing(40);
+    revealTyping(a.box, a.send, a.el);
+    expect(a.el.scrollTop).toBe(90);
+    expect(a.send.getBoundingClientRect().bottom).toBe(491);
   });
 });
 

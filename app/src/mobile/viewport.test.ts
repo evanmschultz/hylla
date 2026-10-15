@@ -1133,6 +1133,20 @@ describe("the caret inside a box that scrolls itself", () => {
 });
 
 describe("a box pinned under lines its pane holds over its top", () => {
+  // Released after every test, passing or not: a tracker left listening
+  // follows focus into the next test's pane.
+  let undo: (() => void)[] = [];
+  afterEach(() => {
+    for (const fn of undo.reverse()) fn();
+    undo = [];
+  });
+
+  function tracked() {
+    const fake = install(874);
+    undo.push(trackVisualViewport(document.createElement("div")));
+    return fake;
+  }
+
   /**
    * A board composer pinned under a card, a refusal showing and the keyboard
    * up, laid out by its own fit (`fitPinned`): the label line held over the
@@ -1165,12 +1179,12 @@ describe("a box pinned under lines its pane holds over its top", () => {
     at(said, 48, 152);
     at(field, 206, 194);
     at(send, 470, 44);
+    undo.push(p.remove);
     return { ...p, said, field, send };
   }
 
   it("typing in the box moves nothing: the refusal stays clear of the held lines", () => {
-    const fake = install(874);
-    const stop = trackVisualViewport(document.createElement("div"));
+    const fake = tracked();
     const p = pinnedComposer();
     // The browser reads the margin the composer sets, as the pane's owner
     // means it.
@@ -1189,13 +1203,10 @@ describe("a box pinned under lines its pane holds over its top", () => {
     expect(p.scroller.scrollTop).toBe(0);
     expect(p.said.getBoundingClientRect().top).toBeGreaterThanOrEqual(44);
     expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
-    stop();
-    p.remove();
   });
 
   it("a refusal under the held lines is brought out from under them, not just to the pane's top", () => {
-    const fake = install(874);
-    const stop = trackVisualViewport(document.createElement("div"));
+    const fake = tracked();
     const p = pinnedComposer();
     // Scrolled 20 px: the refusal's top is at 28, under the 44 px held.
     p.scroller.scrollTop = 20;
@@ -1206,8 +1217,6 @@ describe("a box pinned under lines its pane holds over its top", () => {
     runFrames();
     expect(p.said.getBoundingClientRect().top).toBeGreaterThanOrEqual(44);
     expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
-    stop();
-    p.remove();
   });
 });
 
