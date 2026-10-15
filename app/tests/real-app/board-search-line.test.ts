@@ -225,6 +225,27 @@ describe.skipIf(
     await wd.type(box, words);
   }
 
+  /**
+   * Waits until a new window size is laid out: the app's panels take their
+   * widths a few frames after the window does, so a place read before then is
+   * a move nobody made. Settled is the card and the line where they were a
+   * moment before.
+   */
+  async function settled(at: string): Promise<void> {
+    let last: string | null = null;
+    await wd.until(`${at}: the window laid out`, async () => {
+      await wd.runAsync(
+        `const done = arguments[arguments.length - 1];
+         requestAnimationFrame(() => requestAnimationFrame(() => done()));`,
+      );
+      const now = await wd.run<Look>(LOOK);
+      const place = `${now.card} ${now.line}`;
+      const same = place === last;
+      last = place;
+      return same ? true : null;
+    });
+  }
+
   const focused = () =>
     wd.run<string | null>(
       `const a = document.activeElement;
@@ -393,9 +414,11 @@ describe.skipIf(
         model.down = false;
         await retype(ONE);
         await answered();
+        await settled(at);
         const before = await wd.run<Look>(LOOK);
         wrong.push(...before.wrong.map((w) => `${at}, answered: ${w}`));
         expect(before.card, `${at}: the card is drawn`).not.toBeNull();
+        await shot(`line-answered-${at}`);
         const still = async (step: string) => {
           const now = await wd.run<Look>(LOOK);
           wrong.push(...now.wrong.map((w) => `${at}, ${step}: ${w}`));
@@ -449,6 +472,7 @@ describe.skipIf(
       await wd.setSize(SIZES[0].width, SIZES[0].height);
       await retype(ONE);
       await answered();
+      await settled("back at the side panel's size");
       const before = await wd.run<Look>(LOOK);
       const still = async (step: string) => {
         const now = await wd.run<Look>(LOOK);

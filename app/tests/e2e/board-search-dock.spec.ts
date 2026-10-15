@@ -363,8 +363,11 @@ test.describe("the search's line on the real board page", () => {
   let backend: Backend;
 
   test.beforeAll(async () => {
+    // Chromium, and WebKit, the engine the desktop app and the phone draw with.
     test.skip(
-      test.info().project.name !== "desktop-1280x800",
+      !["desktop-1280x800", "webkit-1280x800"].includes(
+        test.info().project.name,
+      ),
       "one devserver of its own; the sizes are set in the test",
     );
     test.setTimeout(120_000);
@@ -380,19 +383,44 @@ test.describe("the search's line on the real board page", () => {
   test("keep every card in its place and uncovered as the line's news comes and goes, and say the model's failure plainly", async ({
     page,
   }, testInfo) => {
-    test.setTimeout(240_000);
+    test.setTimeout(320_000);
     const errors = collectBrowserErrors(page);
     await carryTo(page, backend);
     const found: string[] = [];
     const failed = page.getByTestId("kanban-search-error");
     const status = page.getByTestId("kanban-search-status");
     const shown = page.locator("[data-column] [data-board-card-id]");
-    for (const size of SIZES) {
+    const project = testInfo.project.name;
+    // Every size in light, and a phone's in dark too: each page is opened in
+    // its mode, not switched to it, so what is drawn is that mode's palette.
+    const passes = [
+      ...SIZES.map((size) => ({ size, scheme: "light" as const })),
+      { size: SIZES[SIZES.length - 1], scheme: "dark" as const },
+    ];
+    for (const { size, scheme } of passes) {
       await page.setViewportSize({ width: size.width, height: size.height });
-      const at = size.name;
+      const at = `${size.name}, ${scheme}`;
+      const shoot = (name: string) =>
+        page.screenshot({
+          path: testInfo.outputPath(
+            `${name}-${size.width}x${size.height}-${scheme}-${project}.png`,
+          ),
+        });
       // The model up: an answer, and the line kept, empty.
       model.down = false;
+      await page.emulateMedia({ colorScheme: scheme });
       await searchByMeaning(page, ONE);
+      const lightness = await page.evaluate(() => {
+        const rgb = getComputedStyle(document.body).backgroundColor.match(
+          /\d+(\.\d+)?/g,
+        );
+        return rgb === null
+          ? -1
+          : (Number(rgb[0]) + Number(rgb[1]) + Number(rgb[2])) / 3;
+      });
+      if (scheme === "dark")
+        expect(lightness, `${at}: drawn dark`).toBeLessThan(80);
+      else expect(lightness, `${at}: drawn light`).toBeGreaterThan(170);
       await expect(page.getByTestId("kanban-shown"), at).toHaveText(
         `1 of ${MANY_CARDS + 5} cards`,
         { timeout: 20_000 },
@@ -420,11 +448,7 @@ test.describe("the search's line on the real board page", () => {
       });
       await expect(shown, at).toHaveCount(1);
       await still("failed");
-      await page.screenshot({
-        path: testInfo.outputPath(
-          `line-failed-${size.width}x${size.height}.png`,
-        ),
-      });
+      await shoot("line-failed");
 
       // Details: the plain words, why, and the provider's own on asking.
       const details = page.getByRole("button", { name: "Details" });
@@ -439,11 +463,10 @@ test.describe("the search's line on the real board page", () => {
       await expect(dialog.getByText(/503|down/)).toBeHidden();
       await dialog.getByRole("button", { name: "Show more" }).click();
       await expect(dialog.getByText(/503|down/)).toBeVisible();
-      await page.screenshot({
-        path: testInfo.outputPath(
-          `line-details-${size.width}x${size.height}.png`,
-        ),
-      });
+      await page.evaluate(() =>
+        Promise.all(document.getAnimations().map((a) => a.finished)),
+      );
+      await shoot("line-details");
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
       await expect(details, `${at}: focus back on Details`).toBeFocused();

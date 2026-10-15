@@ -4231,6 +4231,85 @@ mod tests {
         );
     }
 
+    /// Saving the setting is no search: when the devserver cannot write its
+    /// `work.db` while turning meaning on, Settings gets the host's own words
+    /// as `other`, never a search that could not finish, and nothing is saved.
+    #[tokio::test]
+    async fn board_search_settings_route_keeps_the_settings_own_refusal_when_work_db_is_unwritable()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cascade = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).expect("the shipped defaults");
+        cascade.push(
+            hylla_config::Layer::defaults(
+                "[models.embed_board]\nmodel = \"local/nomic-embed-text\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\n\n[providers.local]\nbase_url = \"http://127.0.0.1:9/v1\"\nauth_mode = \"none\"\ntimeout_ms = 1000\nconnect_timeout_ms = 500\n",
+            )
+            .expect("model"),
+        );
+        let work_db = dir.path().join("work.db");
+        let work = WorkGraph::open_at(
+            &camino::Utf8PathBuf::from_path_buf(work_db.clone()).expect("utf8"),
+            &cascade,
+        )
+        .await
+        .expect("work.db");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings.seed_default_board_search().await.expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), work)
+                .await
+                .expect("state")
+                .with_board_cascade(cascade),
+        );
+        let read_only = |on: bool| {
+            let mut perms = std::fs::metadata(&work_db).expect("work.db").permissions();
+            perms.set_readonly(on);
+            std::fs::set_permissions(&work_db, perms).expect("set work.db's permissions");
+        };
+
+        read_only(true);
+        let response = oneshot(
+            app,
+            axum::http::Request::post("/board_search_settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"embeddings":true,"embedding_model":"embed_board","similarity_threshold":0.3,"keyword_weight":1,"vector_weight":1}"#,
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("infallible");
+        read_only(false);
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let refused: serde_json::Value = serde_json::from_slice(&bytes).expect("a json body");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+        let words = refused["error"].as_str().unwrap_or_default();
+        assert!(words.contains("readonly"), "{refused}");
+        assert_eq!(
+            refused,
+            serde_json::json!({ "error": words, "refusal": "other" }),
+            "the setting's own refusal, with no search failure's cause"
+        );
+        assert!(
+            !settings
+                .board_search()
+                .await
+                .expect("read")
+                .is_some_and(|s| s.embeddings),
+            "a refused save writes nothing"
+        );
+    }
+
     /// Percent-encodes everything but unreserved characters, so an id or a
     /// path travels as one query value.
     fn urlencoding(raw: &str) -> String {

@@ -2767,6 +2767,83 @@ mod tests {
         );
     }
 
+    /// Saving the setting is no search: when the app cannot write its
+    /// `work.db` while turning meaning on, the Settings window is sent the
+    /// host's own words as `other`, never a search that could not finish, and
+    /// nothing is saved.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn turning_meaning_on_with_work_db_unwritable_keeps_the_settings_own_refusal_over_ipc() {
+        use tauri::Manager as _;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![
+                hylla_board_search_settings_get,
+                hylla_board_search_settings_set,
+            ])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds");
+        let (state, _storage) = crate::hylla::test_state_declaring(root.path(), BOARD_MODEL).await;
+        app.manage(state);
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("the main window");
+        let call = |cmd: &str, body: serde_json::Value| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("the app origin"),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .map(|r| r.deserialize::<serde_json::Value>().expect("a json answer"))
+        };
+        let work_db =
+            hylla_config::resolve_data_dirs(&crate::hylla::test_cascade(root.path()), None)
+                .expect("resolve")
+                .work_db()
+                .path
+                .into_std_path_buf();
+        let read_only = |on: bool| {
+            let mut perms = std::fs::metadata(&work_db).expect("work.db").permissions();
+            perms.set_readonly(on);
+            std::fs::set_permissions(&work_db, perms).expect("set work.db's permissions");
+        };
+        let shipped = serde_json::to_value(hylla_settings::shipped_board_search().expect("seed"))
+            .expect("json");
+
+        read_only(true);
+        let refused = call(
+            "hylla_board_search_settings_set",
+            serde_json::json!({ "settings": {
+                "embeddings": true,
+                "embedding_model": "embed_board",
+                "similarity_threshold": 0.3,
+                "keyword_weight": 1.0,
+                "vector_weight": 1.0,
+            } }),
+        );
+        read_only(false);
+        let refused = refused.expect_err("work.db cannot be written");
+        let words = refused["error"].as_str().unwrap_or_default();
+        assert!(words.contains("readonly"), "{refused}");
+        assert_eq!(
+            refused,
+            serde_json::json!({ "error": words, "refusal": "other" }),
+            "the setting's own refusal, with no search failure's cause"
+        );
+        assert_eq!(
+            call("hylla_board_search_settings_get", serde_json::json!({})),
+            Ok(shipped),
+            "a refused save writes nothing"
+        );
+    }
+
     /// Over Tauri's IPC, as the Settings window and the picker call them: the
     /// picker's window reads and changes, a window of no days is refused
     /// with the old one kept, and a session is taken off the board only once
