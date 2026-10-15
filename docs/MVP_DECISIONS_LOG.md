@@ -19639,3 +19639,22 @@ reachable through the recipients field.
 Broken if: a link or tag is read back out of the text; a file link drifts to other lines; Space does
 not preview a hovered link; opening a link lands anywhere but the exact spot; a linked file is not in
 the card's attachments; an agent's tool description does not say how to link.
+
+## DL-645 · EVERY TERMINAL LIVES IN THE SESSION DAEMON, WHEREVER IT WAS STARTED; "UPDATE NOW" IS NEVER SILENT; SHUTDOWN ASKS (dev-ruled 2026-10-15, card 3f01d214, answer "A" plus his comments)
+
+1. **The phone never owns a terminal.** His words: "Phone never owns the terminals. They are only on
+   the desktop. Any terminal should survive... The phone NEVER owns a session. So regardless of where
+   you start the session from it should act the same!" A terminal opened from the phone lives in
+   the session daemon like any other, and survives an app quit, an app update and a daemon update
+   (DL-391, DL-403, DL-516). Today's phone-owned (`Owner::Remote`) sessions that end on quit are a
+   defect.
+2. **"Update now" (option A):** any program of the user's may ask, never silently. The notice names who
+   asked, the request is recorded, and agents are blocked from sending it except through the install
+   tool. An update waits and asks if a file has unsaved changes.
+3. **Shutdown, restart and logout ask before quitting, like any terminal app** (his words: "Trying to
+   turn off computer or restart always prompts you to quit terminals like ghostty, why wouldn't hylla
+   do the same?"). The question says the terminals keep running.
+
+Broken if: any terminal, wherever it was started, ends when the app quits or updates; an update closes
+Hylla without naming who asked; an agent sends update-now outside the install tool; shutdown quits
+Hylla without asking.
