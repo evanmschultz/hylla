@@ -12,6 +12,9 @@ use std::num::NonZeroU32;
 use hylla_config::Cascade;
 use hylla_ingest::ContentRuntimeError;
 use hylla_llm::{BoundedEmbedder, EmbedOutcome, GuardConfig, TokenCounter, guard_embed};
+use hylla_model::Scope;
+use hylla_search::SearchError;
+use hylla_storage::EmbeddingWrite;
 
 use crate::{WorkError, WorkGraph};
 
@@ -93,7 +96,7 @@ impl BoardEmbedder {
 }
 
 /// Refuses a threshold that is not a cosine similarity, NaN included.
-fn cosine(value: f64) -> Result<(), WorkError> {
+pub(crate) fn cosine(value: f64) -> Result<(), WorkError> {
     if (-1.0..=1.0).contains(&value) {
         Ok(())
     } else {
@@ -158,6 +161,56 @@ impl BoardVectors {
         cosine(min_similarity)?;
         let graph = work.with_vectors(cascade, embedder.dim()).await?;
         Self::new(graph, embedder, min_similarity)
+    }
+
+    /// Pairs a handle on the index `work`'s file already holds with the
+    /// embedder that fills it, for a search: nothing is written to open it,
+    /// so another writer's lock never holds it up.
+    ///
+    /// # Errors
+    /// As [`WorkGraph::reading_vectors`] and [`BoardVectors::new`].
+    pub async fn reading(
+        work: &WorkGraph,
+        cascade: &Cascade,
+        embedder: BoardEmbedder,
+        min_similarity: f64,
+    ) -> Result<Self, WorkError> {
+        cosine(min_similarity)?;
+        let graph = work.reading_vectors(cascade, embedder.dim()).await?;
+        Self::new(graph, embedder, min_similarity)
+    }
+
+    /// Saves `writes` if `work.db` is free now, and says whether it did.
+    /// Held by another writer, nothing is saved and nobody waits: these are
+    /// vectors a search already holds, so a later search saves them.
+    ///
+    /// # Errors
+    /// Any failure but a held lock.
+    pub(crate) async fn save(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+    ) -> Result<bool, WorkError> {
+        let trying = match self.graph.trying_vectors(self.embedder.dim()).await {
+            Ok(trying) => Some(trying),
+            // Storage handed in whole has no file to try apart from.
+            Err(WorkError::VectorsNeedAFile) => None,
+            Err(e) if e.is_lock_contention() => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let store = trying.as_ref().unwrap_or(&self.graph).storage().as_ref();
+        match hylla_search::vector::apply_embedding_outcomes(store, scope, writes).await {
+            Ok(_) => Ok(true),
+            Err(SearchError::Storage(e)) => {
+                let e = WorkError::Storage(e);
+                if e.is_lock_contention() {
+                    Ok(false)
+                } else {
+                    Err(e)
+                }
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The least cosine similarity a card's nearest piece must reach to be

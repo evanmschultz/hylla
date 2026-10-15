@@ -38,6 +38,7 @@ struct Serve {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: i64,
+    data_dir: std::path::PathBuf,
 }
 
 impl Serve {
@@ -60,6 +61,7 @@ impl Serve {
             stdin,
             stdout,
             next_id: 1,
+            data_dir: data_dir.to_path_buf(),
         };
         let init = serve.request(json!({
             "method": "initialize",
@@ -102,7 +104,9 @@ impl Serve {
     }
 
     /// Call one tool and return its `structuredContent`, failing loud on any
-    /// refusal so a broken exchange is never read as a completed step.
+    /// refusal so a broken exchange is never read as a completed step. A
+    /// settings write waits for the person; it is approved as the app does,
+    /// and what the call answered is what it then did.
     fn call(&mut self, name: &str, arguments: Value) -> Value {
         let response = self.request(json!({
             "method": "tools/call",
@@ -112,6 +116,11 @@ impl Serve {
             response.get("error").is_none(),
             "`{name}` was refused: {response}"
         );
+        if hylla_mcp::tools::settings_request::needs_approval(name)
+            && response.pointer("/result/isError") == Some(&json!(true))
+        {
+            return settings_approval::approve(&self.data_dir, &response);
+        }
         response
             .pointer("/result/structuredContent")
             .cloned()
@@ -140,6 +149,7 @@ impl Serve {
     }
 }
 
+mod settings_approval;
 mod settings_rows;
 
 /// Declares an on-disk corpus and a live embeddings route under an isolated data

@@ -102,6 +102,8 @@ function onceEach(
   const out: string[] = [];
   for (const name of names) {
     const current = currentName(name, { aliases });
+    // A blank name is no one: a line saying it went to "" names nobody.
+    if (current.trim() === "") continue;
     if (current !== me && !out.includes(current)) out.push(current);
   }
   return out;
@@ -263,7 +265,7 @@ export function deliveryGroups(
 
 /** Whether `item` went to someone who has not said they received it. */
 export function unreceived(item: Sent, aliases: Aliases = NO_ALIASES): boolean {
-  return (item.to ?? []).some(
+  return sentTo(item, aliases).some(
     (name) => deliveryOf(item, name, aliases) !== "received",
   );
 }

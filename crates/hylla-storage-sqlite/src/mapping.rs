@@ -101,7 +101,7 @@ impl SqliteStorage {
     ) -> Result<Vec<SnapshotVersion>, SqliteError> {
         let r = r.clone();
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT snapshot, version, scheme, label, git_hash FROM snapshot_versions
                  WHERE artifact_id = ?1 AND branch = ?2 ORDER BY snapshot ASC",

@@ -17,6 +17,7 @@ use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
+mod settings_approval;
 mod settings_rows;
 
 /// The declared body; distinctive bytes so an echo cannot be confused with a
@@ -120,6 +121,22 @@ fn serve_admin_prompt_upsert_get_delete_round_trip() {
         upsert_args,
     );
     assert!(upsert.get("error").is_none(), "upsert failed: {upsert}");
+    // The write waits for the person; nothing is stored until they approve.
+    let unapproved = call(
+        &mut stdin,
+        &mut stdout,
+        20,
+        "hylla_admin_prompt_get",
+        key.clone(),
+    );
+    assert_eq!(
+        unapproved
+            .pointer("/error/data/hylla_error")
+            .and_then(Value::as_str),
+        Some("prompt-not-found"),
+        "an unapproved upsert stored a template: {unapproved}"
+    );
+    settings_approval::approve(&data_dir, &upsert);
 
     // The echo: a get after the write reproduces the declared body byte for byte.
     let got = call(
@@ -146,8 +163,8 @@ fn serve_admin_prompt_upsert_get_delete_round_trip() {
     );
     assert!(deleted.get("error").is_none(), "delete failed: {deleted}");
     assert_eq!(
-        deleted
-            .pointer("/result/structuredContent/deleted")
+        settings_approval::approve(&data_dir, &deleted)
+            .pointer("/deleted")
             .and_then(Value::as_bool),
         Some(true),
         "delete must report the row it removed: {deleted}"

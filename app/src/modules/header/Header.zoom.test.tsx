@@ -327,6 +327,9 @@ describe("the desktop row without its second search and bell (DL-578 item 4)", (
     const bell = screen.getByRole("button", { name: /^Agent notifications/ });
     const gear = screen.getByTitle("Settings");
     expect(bell.nextElementSibling).toBe(gear);
+    // Named for every reader, not only on hover.
+    expect(screen.getByRole("button", { name: "Settings" })).toBe(gear);
+    expect(gear.getAttribute("aria-label")).toBe("Settings");
     // The sidebar button carries no count of its own: the bell does.
     const sidebar = screen.getByRole("button", { name: "Toggle sidebar" });
     expect(sidebar.querySelector("[data-count-bubble]")).toBeNull();

@@ -364,6 +364,23 @@ describe("the comment box's recipients", () => {
     );
     expect(chips()).toEqual(["builder", "planner", "lead"]);
   });
+
+  // A name kept from before a rename keeps its place after a send, under the
+  // name it goes by now: read by the old name, it lost its place and went
+  // last. The box's names and the defaults both reach the send as current
+  // names, so this holds while either the box or the next-after-send order
+  // reads the aliases.
+  it("keep an older name's place once a comment is sent, by the name it goes by now", async () => {
+    keepRecipients(commentToKey(CARD), ["planner", "orchestrator", "lead"]);
+    const c = panel(boardCard(), client(), {
+      defaults: ["orch", "lead", "planner"],
+      participants: ["orch", ME],
+      aliases: { orchestrator: "orch" },
+    });
+    await sendComment("Renamed, same place.");
+    expect(c.comment).toHaveBeenCalledTimes(1);
+    expect(chips()).toEqual(["planner", "orch", "lead"]);
+  });
 });
 
 describe("the list of who gets it, opened while writing (card aeab5a86)", () => {
@@ -891,8 +908,13 @@ describe("the pinned box's To row on a narrow screen", () => {
    * A pinned area `room` px tall, under lines 44 px tall, measured as a
    * browser would: jsdom measures nothing and has no ResizeObserver. Each
    * observer is told of a resize as the box opens, as a browser's is.
+   * `sendAway`: Send's row not drawn, as at rest with nothing written in a
+   * card too short for it (`SEND_ROW_AWAY_AT_REST`).
    */
-  function pinnedAreaOf(room: number | (() => number)): () => void {
+  function pinnedAreaOf(
+    room: number | (() => number),
+    { sendAway = false }: { sendAway?: boolean } = {},
+  ): () => void {
     const roomNow = typeof room === "number" ? () => room : room;
     const told: (() => void)[] = [];
     vi.stubGlobal(
@@ -911,7 +933,12 @@ describe("the pinned box's To row on a narrow screen", () => {
       });
     const height = vi
       .spyOn(HTMLElement.prototype, "offsetHeight", "get")
-      .mockReturnValue(44);
+      .mockImplementation(function (this: HTMLElement) {
+        // A phone's tab bar on the page covers none of the area: it is
+        // drawn here only to say the page is a phone's.
+        if (this.dataset.phoneTabBar !== undefined) return 0;
+        return sendAway && this.dataset.composerSendRow !== undefined ? 0 : 44;
+      });
     const client = vi
       .spyOn(HTMLElement.prototype, "clientHeight", "get")
       .mockImplementation(function (this: HTMLElement) {
@@ -940,6 +967,66 @@ describe("the pinned box's To row on a narrow screen", () => {
       expect(holder.className).toContain("top-0");
       expect(chips()).toEqual(DEFAULT_TO);
     } finally {
+      restore();
+    }
+  });
+
+  // A sideways phone's Preview with the keyboard down, 874x402: the row alone
+  // held, the label line over it scrolled up only as far as Send needed, and
+  // was left cut in half at the area's top, its switch and fold arrow too.
+  // With Send drawn, the row folds into the label line, held whole (DL-641).
+  /** The phone's tab bar on the page, as the phone draws it. */
+  function phoneTabBar(): () => void {
+    const bar = document.createElement("nav");
+    bar.setAttribute("data-phone-tab-bar", "");
+    document.body.append(bar);
+    return () => bar.remove();
+  }
+
+  it("on a phone, folds the To row into the held label line where holding the row alone would leave the label line cut by Send's scroll", () => {
+    const restore = pinnedAreaOf(120);
+    const unbar = phoneTabBar();
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      const top = form.querySelector("[data-composer-top]") as HTMLElement;
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      expect(top.className).toContain("sticky");
+      expect(top.hasAttribute("data-composer-held")).toBe(true);
+      // Nothing of the label line scrolls: its fold arrow and who it goes to
+      // are in the held line.
+      const head = top.querySelector("[data-composer-head]") as HTMLElement;
+      expect(
+        within(head).getByTestId("composer-to-line").dataset.recipients,
+      ).toBe(JSON.stringify(DEFAULT_TO));
+      expect(
+        head.querySelector('[data-testid="composer-fold"]'),
+      ).not.toBeNull();
+      expect(within(form).queryByRole("group", { name: "To" })).toBeNull();
+      // The switch beside Send, which shows.
+      const send = within(form).getByRole("button", { name: "Send comment" });
+      expect(
+        form.querySelector("fieldset[data-markdown-view]")?.parentElement,
+      ).toBe(send.parentElement);
+    } finally {
+      unbar();
+      restore();
+    }
+  });
+
+  it("on a phone with Send away at rest, still holds the To row alone under the whole label line", () => {
+    const restore = pinnedAreaOf(120, { sendAway: true });
+    const unbar = phoneTabBar();
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      expect(form.hasAttribute("data-composer-line")).toBe(false);
+      const to = within(form).getByRole("group", { name: "To" });
+      expect((to.parentElement as HTMLElement).className).toContain("sticky");
+    } finally {
+      unbar();
       restore();
     }
   });

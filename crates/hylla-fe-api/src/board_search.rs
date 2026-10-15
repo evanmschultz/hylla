@@ -10,7 +10,9 @@
 use hylla_config::Cascade;
 use hylla_settings::{BoardSearchSettings, SettingsDb, SettingsError};
 use hylla_work::WorkGraph;
-pub use hylla_work::{BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest};
+pub use hylla_work::{BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause};
+
+use crate::card_answer::{CardAnswerRunner, MeaningIndexState};
 use serde::Serialize;
 
 /// What kind of refusal a [`BoardSearchRefusalWire`] carries, so a screen can
@@ -26,8 +28,16 @@ pub enum BoardSearchRefusalKind {
     /// Embeddings are on, but this host was started without its model
     /// declarations.
     ModelsNotWired,
+    /// Meaning search was just turned on and its index is still being made.
+    GettingReady,
+    /// Meaning search could not get ready: making its index failed, and it
+    /// is tried again only when the person asks.
+    IndexFailed,
     /// The named embedding model can't be used.
     Model,
+    /// The search itself failed on the host, the meaning model not answering
+    /// among them; `cause` says what kind of failure it was.
+    Failed,
     /// Anything else; the message says what.
     Other,
 }
@@ -45,15 +55,33 @@ pub struct BoardSearchRefusalWire {
     /// The setting field at fault, for [`BoardSearchRefusalKind::Setting`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<&'static str>,
+    /// Why meaning search could not get ready, alone, for
+    /// [`BoardSearchRefusalKind::IndexFailed`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// What kind of failure it was, for [`BoardSearchRefusalKind::IndexFailed`]
+    /// and [`BoardSearchRefusalKind::Failed`], so a screen says it in plain
+    /// words and keeps the failure's own for whoever asks for the detail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<IndexFailCause>,
 }
 
 impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
     fn from(e: &BoardSearchRefusal) -> Self {
+        let (reason, cause) = match e {
+            BoardSearchRefusal::IndexFailed { reason, cause, .. } => {
+                (Some(reason.clone()), Some(*cause))
+            }
+            BoardSearchRefusal::Work(_) => (None, Some(IndexFailCause::of(e))),
+            _ => (None, None),
+        };
         let (refusal, field) = match e {
             BoardSearchRefusal::EmbeddingsOff { .. } => {
                 (BoardSearchRefusalKind::EmbeddingsOff, None)
             }
             BoardSearchRefusal::ModelsNotWired => (BoardSearchRefusalKind::ModelsNotWired, None),
+            BoardSearchRefusal::GettingReady { .. } => (BoardSearchRefusalKind::GettingReady, None),
+            BoardSearchRefusal::IndexFailed { .. } => (BoardSearchRefusalKind::IndexFailed, None),
             BoardSearchRefusal::Model(_) => (BoardSearchRefusalKind::Model, None),
             BoardSearchRefusal::Settings(inner) => match **inner {
                 SettingsError::InvalidBoardSearch { field, .. } => {
@@ -61,20 +89,56 @@ impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
                 }
                 _ => (BoardSearchRefusalKind::Other, None),
             },
-            BoardSearchRefusal::Weights(_)
-            | BoardSearchRefusal::ZeroLimit
-            | BoardSearchRefusal::Work(_) => (BoardSearchRefusalKind::Other, None),
+            BoardSearchRefusal::Work(_) => (BoardSearchRefusalKind::Failed, None),
+            BoardSearchRefusal::Weights(_) | BoardSearchRefusal::ZeroLimit => {
+                (BoardSearchRefusalKind::Other, None)
+            }
         };
         Self {
             error: e.to_string(),
             refusal,
             field,
+            reason,
+            cause,
         }
     }
 }
 
 impl From<BoardSearchRefusal> for BoardSearchRefusalWire {
     fn from(e: BoardSearchRefusal) -> Self {
+        Self::from(&e)
+    }
+}
+
+/// A refusal of reading or saving the `board.search` setting. Saving is no
+/// search, so a failure on the host is not said as a search that could not
+/// finish: Settings shows the host's own words for it.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct BoardSearchSettingsRefusal(pub BoardSearchRefusal);
+
+impl From<BoardSearchRefusal> for BoardSearchSettingsRefusal {
+    fn from(e: BoardSearchRefusal) -> Self {
+        Self(e)
+    }
+}
+
+impl From<&BoardSearchSettingsRefusal> for BoardSearchRefusalWire {
+    fn from(e: &BoardSearchSettingsRefusal) -> Self {
+        let wire = Self::from(&e.0);
+        match e.0 {
+            BoardSearchRefusal::Work(_) => Self {
+                refusal: BoardSearchRefusalKind::Other,
+                cause: None,
+                ..wire
+            },
+            _ => wire,
+        }
+    }
+}
+
+impl From<BoardSearchSettingsRefusal> for BoardSearchRefusalWire {
+    fn from(e: BoardSearchSettingsRefusal) -> Self {
         Self::from(&e)
     }
 }
@@ -92,14 +156,43 @@ pub async fn board_search(
     hylla_work::search_board_as_declared(work, Some(settings), cascade, req).await
 }
 
+/// [`board_search`] on a host that makes meaning search's index, as the
+/// desktop and the devserver do through their answer runner: a meaning
+/// search that finds the index not made says why when the host's last try
+/// failed, rather than "getting ready" for ever, and otherwise sees that a
+/// try is under way.
+///
+/// # Errors
+/// As [`board_search`]; [`BoardSearchRefusal::IndexFailed`] with the
+/// failure's reason.
+pub async fn board_search_hosted(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+    host: &CardAnswerRunner,
+    req: BoardSearchRequest,
+) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
+    match board_search(work, settings, cascade, req).await {
+        Err(BoardSearchRefusal::GettingReady { mode }) => match host.meaning_index_state() {
+            MeaningIndexState::GettingReady => Err(BoardSearchRefusal::GettingReady { mode }),
+            MeaningIndexState::Failed { cause, reason } => Err(BoardSearchRefusal::IndexFailed {
+                mode,
+                cause,
+                reason,
+            }),
+        },
+        other => other,
+    }
+}
+
 /// The declared setting, `None` when undeclared.
 ///
 /// # Errors
 /// A settings.db failure or a corrupt row.
 pub async fn board_search_settings(
     settings: &SettingsDb,
-) -> Result<Option<BoardSearchSettings>, BoardSearchRefusal> {
-    hylla_work::board_search_setting(Some(settings)).await
+) -> Result<Option<BoardSearchSettings>, BoardSearchSettingsRefusal> {
+    Ok(hylla_work::board_search_setting(Some(settings)).await?)
 }
 
 /// Declares the setting. Turning embeddings on resolves the named model and
@@ -112,8 +205,8 @@ pub async fn board_search_settings_set(
     settings: &SettingsDb,
     cascade: Option<&Cascade>,
     declared: BoardSearchSettings,
-) -> Result<BoardSearchSettings, BoardSearchRefusal> {
-    hylla_work::declare_board_search(work, settings, cascade, declared).await
+) -> Result<BoardSearchSettings, BoardSearchSettingsRefusal> {
+    Ok(hylla_work::declare_board_search(work, settings, cascade, declared).await?)
 }
 
 #[cfg(test)]
@@ -263,6 +356,39 @@ mod tests {
         assert_eq!(wire["refusal"], "models_not_wired", "{wire}");
     }
 
+    #[test]
+    fn a_search_the_meaning_model_failed_says_its_kind_and_keeps_its_words() {
+        let err = BoardSearchRefusal::from(hylla_work::WorkError::Embedding {
+            model: "fixture/text-embedding-fixture".to_owned(),
+            source: hylla_llm::LlmError::Transport(
+                "error sending request for url (http://127.0.0.1:9/v1/embeddings)".to_owned(),
+            ),
+        });
+        let wire = serde_json::to_value(BoardSearchRefusalWire::from(&err)).expect("json");
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "error": err.to_string(),
+                "refusal": "failed",
+                "cause": "model",
+            })
+        );
+        // The same failure saving the setting is no search, and keeps the
+        // refusal the setting's path always gave it.
+        let saving = BoardSearchSettingsRefusal(err);
+        let wire = serde_json::to_value(BoardSearchRefusalWire::from(&saving)).expect("json");
+        assert_eq!(
+            wire,
+            serde_json::json!({ "error": saving.to_string(), "refusal": "other" })
+        );
+        // A limit of zero is the caller's, not a failure of the host's.
+        let wire =
+            serde_json::to_value(BoardSearchRefusalWire::from(&BoardSearchRefusal::ZeroLimit))
+                .expect("json");
+        assert_eq!(wire["refusal"], "other", "{wire}");
+        assert!(wire.get("cause").is_none(), "{wire}");
+    }
+
     #[tokio::test]
     async fn the_request_refuses_an_unknown_field() {
         let parsed: Result<BoardSearchRequest, _> =
@@ -292,7 +418,10 @@ mod tests {
         )
         .await
         .expect_err("no model settings");
-        assert!(matches!(err, BoardSearchRefusal::ModelsNotWired), "{err:?}");
+        assert!(
+            matches!(err.0, BoardSearchRefusal::ModelsNotWired),
+            "{err:?}"
+        );
         assert_eq!(
             BoardSearchRefusalWire::from(&err).refusal,
             BoardSearchRefusalKind::ModelsNotWired

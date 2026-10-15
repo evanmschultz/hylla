@@ -36,8 +36,11 @@ use hylla_model::{
     SearchQuery, Snapshot, SnapshotPredicate, UnitWeight, VectorSearchMode,
 };
 use hylla_search::Normalized;
+use hylla_settings::SettingsDb;
 use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use serde::{Deserialize, Serialize};
+
+use crate::settings_request::DecisionsAhead;
 
 use crate::embed::BoardVectors;
 use crate::head::WorkHead;
@@ -333,6 +336,12 @@ fn refuse_foreign(artifact: &ArtifactRef, id: &NodeId) -> Result<(), WorkError> 
     }
 }
 
+/// One vector hit as the ranking reads it.
+struct Found {
+    id: NodeId,
+    score: f32,
+}
+
 /// One vector scan's hits, refused when any is foreign or when they fill all
 /// `k` slots. Scope is checked first: a scan that ignored the scope also
 /// overfills, and the leak is the fault to name.
@@ -482,9 +491,13 @@ fn joined(title: Option<&str>, body: &str) -> String {
 }
 
 impl Board {
+    /// The cards at `head` with every decision in `ahead` laid over them, as
+    /// every board read shows them: a decided request no longer waits, and
+    /// its card is in the column the answer's write will put it in.
     fn read(
         head: &WorkHead,
         req: &BoardSearch,
+        ahead: &DecisionsAhead,
         report: &mut BoardSearchReport,
     ) -> Result<Self, WorkError> {
         let mut board = Self {
@@ -498,7 +511,10 @@ impl Board {
                 .iter()
                 .any(|e| e.kind == WorkEdgeKind::StepOf);
             let (kind, column) = match (&node.column, step) {
-                (Some(column), _) => (CardKind::Board, Some(column.clone())),
+                (Some(column), _) => (
+                    CardKind::Board,
+                    ahead.column_of(&id, Some(column)).map(str::to_owned),
+                ),
                 (None, true) => (CardKind::RunStep, Some(node.body.clone())),
                 (None, false) => (CardKind::RunStep, None),
             };
@@ -541,7 +557,7 @@ impl Board {
                 };
                 if on.kind == WorkNodeKind::Question {
                     let answers = head.sources_into(&from, WorkEdgeKind::Answers);
-                    waiting |= answers.is_empty();
+                    waiting |= answers.is_empty() && ahead.on_question(&from).is_none();
                     for answer in answers {
                         let node = head.node(&answer)?;
                         thread.push((answer, text_piece(idx, MatchField::Answer, &node)));
@@ -663,6 +679,22 @@ impl WorkGraph {
         req: &BoardSearch,
         vectors: Option<&BoardVectors>,
     ) -> Result<BoardSearchPage, WorkError> {
+        self.search_board_deciding(req, vectors, None).await
+    }
+
+    /// [`search_board`](Self::search_board) with every decision `settings`
+    /// holds laid over the board first ([`DecisionsAhead`]), so a decided
+    /// request's card is filtered and returned in the column and state every
+    /// board read shows it in. `None` searches `work.db` alone.
+    ///
+    /// # Errors
+    /// As [`search_board`](Self::search_board); a `settings.db` read failure.
+    pub async fn search_board_deciding(
+        &self,
+        req: &BoardSearch,
+        vectors: Option<&BoardVectors>,
+        settings: Option<&SettingsDb>,
+    ) -> Result<BoardSearchPage, WorkError> {
         let offset = match &req.after {
             Some(raw) => Some(parse_cursor(raw)?),
             None => None,
@@ -690,7 +722,11 @@ impl WorkGraph {
             board_rows_read: head.row_count() + head.edge_count(),
             ..BoardSearchReport::default()
         };
-        let board = Board::read(&head, req, &mut report)?;
+        let ahead = match settings {
+            Some(settings) => DecisionsAhead::read(self, &head, settings).await?,
+            None => DecisionsAhead::default(),
+        };
+        let board = Board::read(&head, req, &ahead, &mut report)?;
 
         let ranked: Option<Ranked> = match (&req.query, vectors) {
             (None, _) => None,
@@ -896,7 +932,7 @@ impl WorkGraph {
             .await?;
             checked_scan(&self.artifact, hits, k, rows)
         };
-        let mut hits = scan().await?;
+        let hits = scan().await?;
 
         let have: HashSet<&NodeId> = hits.iter().map(|h| &h.id).collect();
         let mut missing: Vec<(&NodeId, &str)> = Vec::new();
@@ -910,10 +946,12 @@ impl WorkGraph {
             missing.push((id, text));
         }
         missing.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        let mut scored: Vec<(NodeId, f32)> = hits.into_iter().map(|h| (h.id, h.score)).collect();
         if !missing.is_empty() {
             let texts: Vec<&str> = missing.iter().map(|(_, t)| *t).collect();
             let outcomes = vectors.embedder().embed(&texts).await?;
             let mut writes = Vec::with_capacity(outcomes.len());
+            let mut in_hand: Vec<(NodeId, f32)> = Vec::new();
             for ((id, _), outcome) in missing.iter().zip(outcomes) {
                 let row = head.row_of(id)?;
                 writes.push(EmbeddingWrite {
@@ -924,19 +962,30 @@ impl WorkGraph {
                     outcome: match outcome {
                         EmbedOutcome::Embedded(v) => {
                             report.embedded_now += 1;
+                            // Scored by the index's own formula, so the
+                            // score is the one the scan gives once saved.
+                            let score = hylla_storage_sqlite::vector_score(&query, &v)
+                                .map_err(|e| WorkError::Storage(e.into()))?;
+                            in_hand.push(((*id).clone(), score));
                             EmbeddingOutcome::Embedded(v)
                         }
                         EmbedOutcome::TooLong { .. } => EmbeddingOutcome::RejectedOverCap,
                     },
                 });
             }
-            hylla_search::vector::apply_embedding_outcomes(store, &self.scope, writes).await?;
-            hits = scan().await?;
+            if vectors.save(&self.scope, writes).await? {
+                scored = scan().await?.into_iter().map(|h| (h.id, h.score)).collect();
+            } else {
+                // Another writer holds work.db: the vectors just made are
+                // scored as they are, and saved by a later search.
+                scored.extend(in_hand);
+            }
         }
 
         let mut ranked = Ranked::default();
         let mut embedded: HashSet<NodeId> = HashSet::new();
-        for found in hits {
+        for (id, score) in scored {
+            let found = Found { id, score };
             let Some(piece) = board.pieces.get(&found.id) else {
                 if head.row_of(&found.id).is_err() {
                     report.newer_than_view += 1;

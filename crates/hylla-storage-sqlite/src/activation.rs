@@ -104,7 +104,7 @@ impl SqliteStorage {
         let ids = ids.to_vec();
         // One operation across every chunk, so the map is one committed state.
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let mut out = HashMap::new();
                 for chunk in ids.chunks(ACTIVATIONS_IN_CHUNK) {
                     let placeholders = vec!["?"; chunk.len()].join(", ");
@@ -162,7 +162,7 @@ impl SqliteStorage {
     /// - [`SqliteError::Backend`] on a SQLite driver failure.
     pub async fn total_retrievals(&self) -> Result<u64, SqliteError> {
         self.conn
-            .with_conn(|conn| {
+            .with_read(|conn| {
                 let mut stmt =
                     conn.prepare("SELECT coalesce(sum(usage_count), 0) FROM activation")?;
                 let mut rows = stmt.query(())?;

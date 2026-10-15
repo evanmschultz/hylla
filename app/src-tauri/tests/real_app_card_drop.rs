@@ -293,7 +293,8 @@ async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
         .run_async(&page(
             &card,
             "const b = detail()?.querySelector('[data-testid=\"kanban-comment-form\"] button[type=\"submit\"]');
-             if (!b || b.disabled) { done({ ok: false, error: 'send held', disabled: b?.disabled }); return; }
+             const held = b?.getAttribute('aria-disabled') === 'true';
+             if (!b || held) { done({ ok: false, error: 'send held', ariaDisabled: b?.getAttribute('aria-disabled') ?? null }); return; }
              b.click(); done({ ok: true });",
         ))
         .await;
@@ -304,7 +305,7 @@ async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
         &page(
             &card,
             "const b = detail()?.querySelector('[data-testid=\"kanban-comment-form\"] button[type=\"submit\"]');
-             done({ ok: b?.disabled === true && b.textContent === 'Sending…', label: b?.textContent ?? null });",
+             done({ ok: b?.getAttribute('aria-disabled') === 'true' && b.textContent === 'Sending…', label: b?.textContent ?? null });",
         ),
     )
     .await;
@@ -336,8 +337,8 @@ async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
                  held?.scrollIntoView({ block: 'nearest' });
                  const r = held?.getBoundingClientRect();
                  const seen = !!r && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
-                 done({ ok: seen && held.textContent === 'Adding once sent: during-send.txt' && b?.disabled === true,
-                        held: held?.textContent ?? null, seen, sending: b?.disabled ?? null });",
+                 done({ ok: seen && held.textContent === 'Adding once sent: during-send.txt' && b?.getAttribute('aria-disabled') === 'true',
+                        held: held?.textContent ?? null, seen, sending: b?.getAttribute('aria-disabled') ?? null });",
             ),
         )
         .await;

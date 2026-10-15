@@ -453,7 +453,11 @@ for (const size of [
     const form = detail.getByTestId("kanban-comment-form");
     const box = form.getByRole("textbox");
     const send = form.getByRole("button", { name: "Send comment" });
-    const toRow = form.getByTestId("composer-to");
+    // Who it goes to: the "To" row, or the label line it folds into (DL-641).
+    const toRow = form
+      .locator('[data-testid="composer-to"], [data-testid="composer-to-line"]')
+      .filter({ visible: true })
+      .first();
 
     // One comment sent first, as on the simulator: its saved line takes a
     // line of the card's height.
@@ -514,6 +518,9 @@ for (const size of [
     expect
       .soft(writeAt.box?.bottom ?? Number.POSITIVE_INFINITY)
       .toBeLessThanOrEqual(writeAt.send?.top ?? 0);
+    expect
+      .soft(await labelLineCut(form), "the label line, whole or gone")
+      .toBe("");
 
     // Preview, the keyboard still down: the bar over the keyboard stands for
     // it, the tab bar steps aside.
@@ -539,10 +546,42 @@ for (const size of [
         `Send's foot above the bar's top: ${JSON.stringify(previewAt)}`,
       )
       .toBeLessThanOrEqual((previewAt.bar?.top ?? 0) + 0.5);
+    expect(previewAt.to, "who it goes to is drawn").not.toBeNull();
     expect(
       previewAt.preview?.top ?? 0,
       `the preview's top border under the "To" row: ${JSON.stringify(previewAt)}`,
     ).toBeGreaterThanOrEqual((previewAt.to?.bottom ?? 0) - 0.5);
+    // Its words, switch and fold arrow were cut in half at the area's top.
+    expect(await labelLineCut(form), "the label line, whole or gone").toBe("");
+  });
+}
+
+/**
+ * "" where the pinned box's label line is wholly in sight inside the card's
+ * pinned area, or wholly out of it; else where it is cut.
+ */
+async function labelLineCut(form: Locator): Promise<string> {
+  return form.evaluate((f) => {
+    const head = f.querySelector<HTMLElement>("[data-composer-head]");
+    const dock = f.closest<HTMLElement>("[data-card-dock]");
+    if (head === null || dock === null || head.offsetHeight === 0) return "";
+    const d = dock.getBoundingClientRect();
+    const top = d.top + dock.clientTop;
+    const bottom = top + dock.clientHeight;
+    const r = head.getBoundingClientRect();
+    if (r.bottom <= top + 0.5 || r.top >= bottom - 0.5) return "";
+    if (r.top >= top - 0.5 && r.bottom <= bottom + 0.5) {
+      // In the area: wholly in sight, or wholly under what is held there.
+      const at = (y: number) => {
+        const hit = document.elementFromPoint(r.left + 4, y);
+        return hit !== null && head.contains(hit);
+      };
+      const [upper, lower] = [at(r.top + 2), at(r.bottom - 2)];
+      return upper === lower
+        ? ""
+        : `half under what is held: ${Math.round(r.top)}..${Math.round(r.bottom)}`;
+    }
+    return `cut: ${Math.round(r.top)}..${Math.round(r.bottom)} in ${Math.round(top)}..${Math.round(bottom)}`;
   });
 }
 

@@ -7,6 +7,7 @@
 use serde_json::json;
 
 mod serve_embed;
+mod settings_approval;
 mod settings_rows;
 
 use serve_embed::{BOARD_WIRE_MODEL, CONTENT_WIRE_MODEL, DUMMY_TOKEN, ORCH};
@@ -64,7 +65,9 @@ fn a_second_openai_compatible_provider_carries_every_embedding_surface() {
         dir,
         Some(DUMMY_TOKEN),
         "hylla_board_search",
-        json!({"query": "birds", "mode": "vector"}),
+        // In the backlog: the person's yes to turning it on is a card too,
+        // and the fixture model scores every text alike.
+        json!({"query": "birds", "mode": "vector", "columns": ["backlog"]}),
     );
     assert_eq!(board["cards"][0]["card_id"], json!("heron"), "{board}");
 

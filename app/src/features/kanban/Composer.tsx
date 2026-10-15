@@ -38,7 +38,7 @@ import {
 } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
-import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import { KEYBOARD_BAR, useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
 import { PHONE_TAB_BAR } from "@/modules/phoneNav/PhoneTabBar";
@@ -1232,6 +1232,17 @@ export interface ComposerProps {
    */
   sendLabelShort?: string;
   onSend: () => void;
+  /** Send's look; the default is the page's main action. */
+  sendVariant?: "default" | "outline";
+  /**
+   * Another action of the same send, before Send on its row, such as Approve
+   * beside Deny. It is its own button: Ctrl+Enter never presses it.
+   */
+  beforeSend?: ReactNode;
+  /** The box carries no files: no "+", and nothing dropped joins it. */
+  withoutFiles?: boolean;
+  /** The line saying what Ctrl+Enter does, in place of "… sends." */
+  shortcutLine?: string;
   /**
    * The box holds text that can no longer be sent: no keys, no files, and
    * `footer` in place of Send.
@@ -1295,6 +1306,10 @@ export function Composer({
   sendLabel,
   sendLabelShort,
   onSend,
+  sendVariant = "default",
+  beforeSend,
+  withoutFiles = false,
+  shortcutLine = "Ctrl+Enter or ⌘+Enter sends.",
   closed = false,
   notices,
   refused,
@@ -1452,7 +1467,7 @@ export function Composer({
   // A compact "+" says on the line under Send where files go and how to
   // change it, or why it is held back, never squeezed to a word a line.
   const [note, setNote] = useState<HTMLDivElement | null>(null);
-  const addFiles = (
+  const addFiles = withoutFiles ? null : (
     <AddFiles
       client={client}
       dir={workingFolder}
@@ -1662,15 +1677,31 @@ export function Composer({
           form.contains(document.activeElement) ||
           form.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') !==
             null;
+        // On a phone, with Send's row drawn, the row alone held left the label
+        // line over it to scroll away as Send was brought into view, and it
+        // scrolled no further than Send needed: cut through, its words, its
+        // switch and its fold arrow half out of sight (874x402 sideways, the
+        // keyboard down). The row folds into the label line instead (DL-641),
+        // which is held whole. Send away, nothing scrolls, and the row alone
+        // is held under the whole line. The phone is known by its own build
+        // or the bars it draws.
+        const onPhone =
+          phone ||
+          document.querySelector(PHONE_TAB_BAR) !== null ||
+          document.querySelector(KEYBOARD_BAR) !== null;
+        const sendDrawn =
+          (form.querySelector<HTMLElement>("[data-composer-send-row]")
+            ?.offsetHeight ?? 0) > 0;
+        const foldsIn = hasTo.current && !lineSaysWho;
         fit = {
           held:
             heldNow.current === "line" && writing && !lineSaysWho
               ? "line"
               : room >= restRoom + whoRoom + under
                 ? "both"
-                : room >= whoRoom + under
+                : room >= whoRoom + under && !(onPhone && sendDrawn && foldsIn)
                   ? "row"
-                  : hasTo.current && !lineSaysWho
+                  : foldsIn
                     ? "line"
                     : "none",
           saidMax: null,
@@ -2166,6 +2197,7 @@ export function Composer({
             className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${pinned ? SEND_ROW_AWAY_AT_REST : ""}`}
           >
             <span className="flex shrink-0 items-center gap-x-3">
+              {beforeSend}
               <Button
                 ref={setSendButton}
                 type="submit"
@@ -2180,6 +2212,7 @@ export function Composer({
                 // in: taken, the bar over the keyboard went from under the
                 // pointer, the page moved, and the release missed Send.
                 onMouseDown={(e) => e.preventDefault()}
+                variant={sendVariant}
                 {...tap}
                 onClick={onSendClick}
                 // Named in full where its words are short, so a screen reader
@@ -2210,7 +2243,7 @@ export function Composer({
                 data-composer-hint=""
                 className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground"
               >
-                Ctrl+Enter or ⌘+Enter sends.
+                {shortcutLine}
               </p>
             )}
           </div>

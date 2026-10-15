@@ -392,6 +392,52 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  // The desktop shows a decision its settings hold before the card's own row
+  // has it: the card comes back decided at the same seq. The card held open
+  // is read whole again, or its thread would still show the ask.
+  it("a card held open is read again when it reads differently at the same seq", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const letGo = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.cardReads()).toBe(1);
+
+    const card = b.world.cards.get(ID("k"));
+    if (card === undefined) throw new Error("no card");
+    b.world.cards.set(ID("k"), {
+      ...card,
+      column: "done",
+      body: "Approved: 1 change applied.",
+    });
+    // No write: the settings' decision mark moved, not the seq.
+    b.world.mark = `${b.world.at}:decided`;
+    b.nextAnswer("hylla_kanban_board_since", (args) => ({
+      ...b.answer(args.request as KanbanBoardSinceRequest),
+      free_cards: [...b.world.cards.values()],
+    }));
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(2);
+    const shown = w.last().board?.free_cards[0];
+    expect([shown?.column, shown?.body, shown?.thread_held]).toEqual([
+      "done",
+      "Approved: 1 change applied.",
+      true,
+    ]);
+
+    // Read again unchanged: not read whole again.
+    b.world.mark = `${b.world.at}:decided:again`;
+    b.nextAnswer("hylla_kanban_board_since", (args) => ({
+      ...b.answer(args.request as KanbanBoardSinceRequest),
+      free_cards: [...b.world.cards.values()],
+    }));
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(2);
+    letGo();
+    w.stop();
+  });
+
   it("a saved copy shows at once, marked stale, until it matches the desktop; then it is saved again", async () => {
     const b = backend();
     // Saved at write 1; the desktop moved on while this device was away.
