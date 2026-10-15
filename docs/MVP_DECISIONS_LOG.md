@@ -19511,3 +19511,22 @@ Broken if: an interim name-based recipient release ships; typed text addresses a
 send to an ended recipient goes through or loses the draft; a dropped connection marks a session
 ended; a new session under an old name receives its items; the ended rule is compiled in with no
 declared default; a timeout or kill fires that no declaration asked for.
+
+## DL-638 · AN APPROVAL IS DATA, NOT WORDS: THE QUESTION CARRIES THE PROPOSED CHANGE, THE ANSWER IS APPROVE OR DENY; NOTHING DECIDES BY READING FREE TEXT (dev-ruled 2026-10-15, card 646238ee; supersedes DL-574 item 6's "a yes answer approves")
+
+1. **A question that asks for approval carries the exact proposed change as structured data.** The
+   person answers Approve or Deny with controls; a note is optional and decides nothing. The check
+   compares the approved change with the change being made, never words in either text.
+2. **This replaces every "yes"-word and phrase-matching approval**: the board column change, the
+   MCP phone-link set, and any other approval built the same way.
+3. **The same rule covers every place the text-parsing audit (card 646238ee) marked "Replace"**:
+   meaning or control comes from a structured field, never from reading free text. That includes
+   review verdicts (a declared output schema, a mismatch fails loud), workflow gate answers
+   (declared choices), and agent detection in the terminal (the agent identifies itself). It also
+   covers strings Hylla builds and then parses again, which become typed error bodies.
+4. **Kept on purpose:** the shell-command denylist (an extra safety layer, never a boundary) and
+   the lock-screen privacy filter.
+
+Broken if: an approval passes or fails on the words of an answer or question; a gate answer of
+"no" resumes a run that declared choices; a fenced or prose review verdict is read as approve; a
+Hylla-built string is parsed back to decide retry, failure or routing.
