@@ -487,9 +487,10 @@ describe.skipIf(!declared)(
           ),
         ).toBe(TEXT);
         expect(await status()).not.toBe("Comment saved.");
-        // The "To" row, the refusal's words and the box it is about all show
-        // in the pinned area: none of them below its foot. Words too long for
-        // the area scroll inside their own box, so that box is what shows.
+        // The "To" row, the refusal's words, the box it is about and Send all
+        // show in the pinned area: none of them below its foot, and the words
+        // clear of the held row. Words too long for the area scroll inside
+        // their own box, so that box is what shows.
         expect(
           await wd.run<Record<string, boolean>>(
             `const d = document.querySelector("[data-card-dock]").getBoundingClientRect();
@@ -497,11 +498,12 @@ describe.skipIf(!declared)(
              const inside = (el) => { const r = el.getBoundingClientRect(); return r.bottom <= d.bottom + 1 && r.bottom > d.top; };
              return {
                to: inside(f.querySelector("[data-composer-to]")) && f.querySelector("[data-composer-to]").getBoundingClientRect().top >= d.top - 1,
-               words: inside(f.querySelector("[data-composer-alerts]")),
+               words: inside(f.querySelector("[data-composer-alerts]")) && f.querySelector("[data-composer-alerts]").getBoundingClientRect().top >= f.querySelector("[data-composer-to]").getBoundingClientRect().bottom - 1,
                box: inside(f.querySelector("textarea")),
+               send: inside(f.querySelector('button[type="submit"]')),
              };`,
           ),
-        ).toEqual({ to: true, words: true, box: true });
+        ).toEqual({ to: true, words: true, box: true, send: true });
         await shot("send-accent-refused");
         expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
         // Nothing reached the session whose name it starts with.

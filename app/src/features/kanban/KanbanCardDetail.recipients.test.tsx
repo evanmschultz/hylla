@@ -774,9 +774,13 @@ describe("the pinned box's To row on a narrow screen", () => {
    * The pinned area of the smallest desktop window, 800x600 with the 220 px
    * sidebar, as the lane's real app measured it with a ten-name refusal
    * showing: a 349 px area, a 44 px "To" row and label line, the box at its
-   * six lines, 134 px, and the refusal's words 360 px tall.
+   * six lines, 134 px, Send 44 px, and the refusal's words 360 px tall.
+   * `area` may change under a test, as a window resized or the phone's
+   * keyboard hiding the "To" row (`phoneInputs.css`) changes it.
    */
-  function smallestWindow(): () => void {
+  function smallestWindow(
+    area: { room: number; rowShown?: boolean; head?: number } = { room: 349 },
+  ): () => void {
     const told: (() => void)[] = [];
     vi.stubGlobal(
       "ResizeObserver",
@@ -803,6 +807,9 @@ describe("the pinned box's To row on a narrow screen", () => {
           const cap = Number.parseFloat(this.style.maxHeight);
           return Number.isNaN(cap) ? SAID : Math.min(cap, SAID);
         }
+        if (this.dataset.composerTo !== undefined)
+          return area.rowShown === false ? 0 : 44;
+        if (this.dataset.composerHead !== undefined) return area.head ?? 44;
         return 44;
       });
     const scroll = vi
@@ -813,7 +820,7 @@ describe("the pinned box's To row on a narrow screen", () => {
     const client = vi
       .spyOn(HTMLElement.prototype, "clientHeight", "get")
       .mockImplementation(function (this: HTMLElement) {
-        return this.dataset.cardDock === undefined ? 0 : 349;
+        return this.dataset.cardDock === undefined ? 0 : area.room;
       });
     return () => {
       height.mockRestore();
@@ -859,10 +866,11 @@ describe("the pinned box's To row on a narrow screen", () => {
       expect(box.contains(alert)).toBe(true);
       expect(box.tabIndex).toBe(0);
       expect(box.className).toContain("overflow-y-auto");
+      // Send, 44 px under the box, is inside the area too.
       const cap = Number.parseFloat(box.style.maxHeight);
       expect(cap).toBeGreaterThanOrEqual(44);
       expect(cap).toBeLessThan(360);
-      expect(44 + cap + 134).toBeLessThanOrEqual(349);
+      expect(44 + cap + 134 + 44).toBeLessThanOrEqual(349);
       // The kept text is still in the box, under the refusal.
       const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
       expect(text.value).toBe(TEXT);
@@ -882,6 +890,138 @@ describe("the pinned box's To row on a narrow screen", () => {
       expect(alerts.hasAttribute("tabindex")).toBe(false);
       expect(alerts.getAttribute("role")).toBeNull();
     } finally {
+      restore();
+    }
+  });
+
+  /** Sends a comment naming ten people nobody is called, and waits for its refusal. */
+  async function refuseLong(): Promise<HTMLElement> {
+    const comment = vi.fn(() => {
+      throw {
+        error:
+          "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+      };
+    });
+    const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+      hylla_card_comment: () => comment(),
+    });
+    panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+    opened();
+    await sendComment("Ping @alpha-reviewer and nine more.");
+    const form = screen.getByTestId("kanban-comment-form");
+    await within(form).findByRole("alert");
+    opened();
+    return form;
+  }
+
+  const capOf = (form: HTMLElement) =>
+    (form.querySelector("[data-composer-alerts]") as HTMLElement).style
+      .maxHeight;
+
+  it("measures again as the window is resized: grown, nothing is capped, and back at 800x600 the cap is what it was", async () => {
+    const area = { room: 349 };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseLong();
+      const first = capOf(form);
+      expect(first).not.toBe("");
+      // 1400x900: the refusal shows whole, with the label line held too.
+      area.room = 649;
+      opened();
+      expect(capOf(form)).toBe("");
+      expect(
+        (form.querySelector("[data-composer-top]") as HTMLElement).className,
+      ).toContain("sticky");
+      area.room = 349;
+      opened();
+      expect(capOf(form)).toBe(first);
+    } finally {
+      restore();
+    }
+  });
+
+  it("gives the To row's room back while the phone's keyboard hides it, so nothing is held for a row not drawn", () => {
+    // Too short for the label line, the row and the box: the row alone is
+    // held, 44 px of it.
+    const area = { room: 200, head: 30, rowShown: true };
+    const restore = smallestWindow(area);
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      expect(form.style.getPropertyValue("--composer-top")).toBe("44px");
+      // The keyboard comes up and `phoneInputs.css` hides the row: the label
+      // line, which now says who it goes to, fits with the box, and only its
+      // 30 px is held.
+      area.rowShown = false;
+      opened();
+      expect(form.style.getPropertyValue("--composer-top")).toBe("30px");
+      expect(
+        (form.querySelector("[data-composer-top]") as HTMLElement).className,
+      ).toContain("sticky");
+      // Back, the row is held again.
+      area.rowShown = true;
+      opened();
+      expect(form.style.getPropertyValue("--composer-top")).toBe("44px");
+    } finally {
+      restore();
+    }
+  });
+
+  it("at 420x280 asks the thread to give way, holds the To row over the words' first lines, and gives the room back when dismissed", async () => {
+    const area = { room: 100 };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseLong();
+      // Too short for the least of the row, the words, the box and Send.
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(true);
+      // The card's thread gives its floor up to it: the stylesheet's own
+      // rule, keyed on the form saying so.
+      const body = screen.getByTestId("kanban-card-body");
+      expect(body.className).toContain(
+        "[[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0",
+      );
+      expect(body.className).toContain(
+        "[[data-card-panel]:has([data-composer-squeezed])_&]:basis-0",
+      );
+      // The row held, the words under it to the area's foot.
+      const to = within(form).getByRole("group", { name: "To" });
+      expect((to.parentElement as HTMLElement).className).toContain("sticky");
+      expect(capOf(form)).toBe(`${100 - 44}px`);
+
+      fireEvent.click(
+        within(form).getByRole("button", { name: "Dismiss this error" }),
+      );
+      opened();
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("tries the thread in place again once a resized window settles", async () => {
+    // As measured going from 1400x900 to 800x600: the window's resize comes
+    // first, then a narrow step on the way that asks for the room.
+    const area = { room: 649 };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseLong();
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(false);
+      vi.useFakeTimers();
+      fireEvent(window, new Event("resize"));
+      area.room = 100;
+      opened();
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(true);
+      // Settled at 800x600, the thread is back and everything fits it.
+      area.room = 349;
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(false);
+      opened();
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(false);
+    } finally {
+      vi.useRealTimers();
       restore();
     }
   });

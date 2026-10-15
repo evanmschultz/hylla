@@ -91,9 +91,12 @@ export const COMPOSER_MAX_LINES = 6;
  * What is held at the top of a pinned box's area covers the box scrolled
  * under it, its focus ring too: the ring is drawn outside the box, and a
  * cover only as wide as the box left its sides showing beside the held
- * lines.
+ * lines. Its shadow covers the area's top padding (`pt-1` in
+ * `KanbanCardDetail`) over it, where a stuck line stops and what scrolls
+ * under it showed through.
  */
-const HELD_COVERS = "-mx-1 bg-card px-1";
+const HELD_COVERS =
+  "-mx-1 bg-card px-1 shadow-[0_-0.25rem_0_var(--color-card)]";
 
 /**
  * The Send row of a pinned box is not drawn while the card leaves the box
@@ -138,8 +141,7 @@ function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
 
 /**
  * Where what is held at the top of a pinned box's area ends, on screen: the
- * label line and the "To" row as drawn now. The box's scroll margin can say
- * more, as it keeps the row's room while the phone's keyboard hides the row.
+ * label line and the "To" row as drawn now.
  */
 export function heldFoot(box: HTMLElement, area: HTMLElement): number {
   const areaTop = area.getBoundingClientRect().top + area.clientTop;
@@ -183,32 +185,156 @@ export function revealTyping(
 }
 
 /**
- * Scrolls `area`, and only `area`, so a refusal said over the box and the box
- * it is about both show: the refusal pushes the box down, in a narrow pane
- * past the area's foot. Where both do not fit, the refusal's words win, the
- * box being right under them. The refusal shows from its top, with its
- * Dismiss, never under what is held at the area's top.
+ * Scrolls `area`, and only `area`, so a refusal said over the box, the box it
+ * is about and `send` under it all show: the refusal pushes the box down, in
+ * a narrow pane past the area's foot. Where they do not all fit, the
+ * refusal's words win, the box being right under them, unless the box is
+ * being typed in. The refusal shows from its top, with its Dismiss, never
+ * under what is held at the area's top.
  */
 export function revealRefusal(
   box: HTMLElement,
   said: HTMLElement,
   area: HTMLElement,
+  send: HTMLElement | null = null,
 ): void {
-  // Where what is held ends once it is stuck to the area's top, as it is
-  // after the scroll, not where it is drawn before it.
+  // Where what is held ends once it is stuck, as it is after the scroll, not
+  // where it is drawn before it. Stuck, it sits inside the area's top
+  // padding: the browser keeps a sticky box clear of its scroller's padding.
   const areaTop = area.getBoundingClientRect().top + area.clientTop;
+  const stuckAt =
+    areaTop + (Number.parseFloat(getComputedStyle(area).paddingTop) || 0);
+  const form = box.closest<HTMLElement>(COMPOSER);
+  // The form's own gap stays between what is held and the words.
+  const gap =
+    form === null ? 0 : Number.parseFloat(getComputedStyle(form).rowGap) || 0;
   let top = areaTop;
-  for (const el of box
-    .closest(COMPOSER)
-    ?.querySelectorAll<HTMLElement>("[data-composer-held]") ?? [])
-    top = Math.max(top, areaTop + el.offsetHeight);
+  for (const el of form?.querySelectorAll<HTMLElement>(
+    "[data-composer-held]",
+  ) ?? [])
+    if (el.offsetHeight > 0)
+      top = Math.max(top, stuckAt + el.offsetHeight + gap);
   const bottom = areaTop + area.clientHeight;
-  const boxBottom = box.getBoundingClientRect().bottom;
+  const foot = Math.max(
+    box.getBoundingClientRect().bottom,
+    send !== null && send.offsetHeight > 0
+      ? send.getBoundingClientRect().bottom
+      : 0,
+  );
   const saidTop = said.getBoundingClientRect().top;
-  if (boxBottom > bottom)
-    area.scrollTop += Math.max(0, Math.min(boxBottom - bottom, saidTop - top));
-  else if (saidTop < top)
-    area.scrollTop -= Math.min(top - saidTop, bottom - boxBottom);
+  // While the box is typed in, the line being typed wins instead
+  // (`revealTyping`): the words come back only as far as it stays.
+  if (saidTop < top)
+    area.scrollTop -=
+      document.activeElement === box
+        ? Math.max(0, Math.min(top - saidTop, bottom - foot))
+        : top - saidTop;
+  else if (foot > bottom)
+    area.scrollTop += Math.min(foot - bottom, saidTop - top);
+}
+
+/**
+ * What each part of a pinned box takes, px, laid out as now. `head` and `row`
+ * count the gap under them; `send` is from the box's foot to Send's.
+ */
+export interface PinnedParts {
+  /** The area's height, less its top padding. */
+  room: number;
+  gap: number;
+  /** The label line. */
+  head: number;
+  /** The "To" row; 0 where it is not shown. */
+  row: number;
+  /** The refusal's words, whole. */
+  said: number;
+  /** Its title and Dismiss. */
+  saidLeast: number;
+  /** The box as tall as its text asks, up to its most lines. */
+  box: number;
+  /** The box at one line. */
+  boxLeast: number;
+  send: number;
+}
+
+export interface PinnedFit {
+  held: "both" | "row" | "none";
+  /** The most the refusal's words may take; null where they show whole. */
+  saidMax: number | null;
+  /** The most the box may take; null where it is as tall as its text asks. */
+  boxMax: number | null;
+  /** Not even the least of each part fits: the thread above gives way. */
+  squeeze: boolean;
+}
+
+/**
+ * Where a refusal shows in a pinned box, what is held at the area's top, and
+ * how much of the refusal and the box shows, so the "To" row, the words, the
+ * kept text and Send are all in sight at once.
+ *
+ * Where they do not all fit whole, the words scroll inside their own box and
+ * the box scrolls its text, each kept at least to its least (`saidLeast`,
+ * `boxLeast`), the room past that shared between them. Where not even that
+ * fits, the thread gives way (`squeeze`), and in an area still too short the
+ * "To" row and the words come first: they say who it was for and why nothing
+ * went, and the kept text and Send are right under them, a scroll away and
+ * brought into view as the box takes focus.
+ */
+export function fitPinned(p: PinnedParts): PinnedFit {
+  const whole = p.row + p.said + p.gap + p.box + p.send;
+  if (p.room >= p.head + whole)
+    return { held: "both", saidMax: null, boxMax: null, squeeze: false };
+  if (p.room >= whole)
+    return { held: "row", saidMax: null, boxMax: null, squeeze: false };
+  const left = p.room - p.row - p.gap - p.send;
+  if (left >= p.saidLeast + p.boxLeast) {
+    const extra = left - p.saidLeast - p.boxLeast;
+    let box = Math.min(p.box, p.boxLeast + Math.floor(extra / 2));
+    const said = Math.min(p.said, left - box);
+    box = Math.min(p.box, left - said);
+    return {
+      held: "row",
+      saidMax: said < p.said ? Math.floor(said) : null,
+      boxMax: box < p.box ? Math.floor(box) : null,
+      squeeze: false,
+    };
+  }
+  if (p.room >= p.row + p.saidLeast) {
+    const said = Math.min(p.said, p.room - p.row);
+    return {
+      held: "row",
+      saidMax: said < p.said ? Math.floor(said) : null,
+      boxMax: p.boxLeast < p.box ? Math.floor(p.boxLeast) : null,
+      squeeze: true,
+    };
+  }
+  return { held: "none", saidMax: null, boxMax: null, squeeze: true };
+}
+
+/** How long a window keeps one size before it counts as resized. */
+const RESIZE_SETTLE_MS = 200;
+
+/**
+ * From the foot of a form's box to the foot of its Send, past what lies
+ * between, as files waiting to go: what must show under the box for Send to.
+ * 0 where Send is not drawn.
+ */
+function sendFoot(form: HTMLElement, gap: number): number {
+  const body = form.querySelector<HTMLElement>("[data-composer-body]");
+  const send = body?.querySelector<HTMLElement>('button[type="submit"]');
+  if (body == null || send == null || send.offsetHeight === 0) return 0;
+  let foot = 0;
+  let past = false;
+  for (const part of body.children) {
+    if (!(part instanceof HTMLElement)) continue;
+    if (part.matches("[data-composer-box]")) {
+      past = true;
+      continue;
+    }
+    if (!past || part.offsetHeight === 0) continue;
+    if (part.contains(send)) return foot + gap + send.offsetHeight;
+    foot += gap + part.offsetHeight;
+  }
+  return 0;
 }
 
 /**
@@ -992,16 +1118,24 @@ export function Composer({
   // Laid out in full until measured otherwise, as it is where nothing is laid
   // out to measure.
   const [held, setHeld] = useState<"both" | "row" | "none">("both");
-  // The "To" row's height and the gap above it, when it was last shown: the
-  // phone's keyboard hides it (`phoneInputs.css`).
+  // The "To" row's height and the gap above it, as last laid out: 0 while the
+  // phone's keyboard hides it (`phoneInputs.css`); kept while the box is
+  // folded, which takes the row away.
   const rowRoom = useRef(0);
   // The box at its shortest, one line: a box that grows as text is typed
   // must not move the "To" about under the person's eyes.
   const boxRoom = useRef(Number.POSITIVE_INFINITY);
-  // The most height what is said over the box may take, where all of it, the
-  // "To" row and the box together do not fit: the words scroll inside their
-  // own box, so the row and the kept text both stay in sight. Null: no cap.
+  // While a refusal shows and the "To" row, it, the box and Send do not all
+  // fit (`fitPinned`): the most height the words may take, scrolling the rest
+  // inside their own box, and the box, scrolling its text. Null: no cap.
   const [saidMax, setSaidMax] = useState<number | null>(null);
+  const [boxMax, setBoxMax] = useState<number | null>(null);
+  const boxCap = useRef<number | null>(null);
+  // The box's height as its text asks, last seen short of a cap.
+  const boxTall = useRef(0);
+  // The thread above gives way while a refusal shows where not even the
+  // least of each part fits (`fitPinned`).
+  const [squeezed, setSqueezed] = useState(false);
   // Measured again the moment a refusal shows, before it is drawn: what is
   // held leaves it and the box room, or the first frame puts the box out of
   // sight.
@@ -1022,52 +1156,84 @@ export function Composer({
     const place = () => {
       const gap = Number.parseFloat(getComputedStyle(form).rowGap) || 0;
       const row = form.querySelector<HTMLElement>("[data-composer-to]");
-      if (row !== null && row.offsetHeight > 0)
-        rowRoom.current = row.offsetHeight + gap;
+      // Hidden, as over the phone's keyboard, it takes no room.
+      if (row !== null)
+        rowRoom.current = row.offsetHeight > 0 ? row.offsetHeight + gap : 0;
       const box = form.querySelector("textarea");
-      if (box !== null && box.offsetHeight > 0)
+      if (box !== null && box.offsetHeight > 0) {
         boxRoom.current = Math.min(boxRoom.current, box.offsetHeight + gap);
-      // What is said over the box shows with it, at the box's height now: a
-      // refusal is about the text in it, so both must fit under what is held.
+        // Short of its cap, it is as tall as its text asks.
+        if (boxCap.current === null || box.offsetHeight < boxCap.current)
+          boxTall.current = box.offsetHeight;
+      }
       const said = form.querySelector<HTMLElement>("[data-composer-alerts]");
       // Empty, it is hidden and takes no room.
       const saying =
         said !== null &&
         said.childElementCount > 0 &&
         said.offsetHeight > 0 &&
-        box !== null;
-      // Its whole height, as if uncapped: a capped box scrolls the rest.
-      const saidFull = saying ? said.scrollHeight + gap : 0;
-      const boxNow = saying ? box.offsetHeight + gap : 0;
-      const under = saying
-        ? saidFull + boxNow
-        : Number.isFinite(boxRoom.current)
-          ? boxRoom.current
-          : 0;
+        box !== null &&
+        box.offsetHeight > 0;
       const headLine = top.querySelector<HTMLElement>("[data-composer-head]");
-      const headRoom = (headLine?.offsetHeight ?? 0) + gap;
-      const room = area.clientHeight;
-      // What a capped refusal keeps in sight at the least: as much as the
-      // "To" row takes, its title and Dismiss. Less, or a row never yet
-      // measured to size it by, and nothing is held.
-      const saidLeft = room - rowRoom.current - boxNow - gap;
-      const next =
-        room >= headRoom + rowRoom.current + under
-          ? "both"
-          : room >= rowRoom.current + under ||
-              (saying && rowRoom.current > 0 && saidLeft >= rowRoom.current)
-            ? "row"
-            : "none";
-      setSaidMax(
-        next === "row" && saying && room < rowRoom.current + under
-          ? Math.floor(saidLeft)
-          : null,
-      );
-      setHeld(next);
+      // Held, a sticky line sits inside the area's top padding.
+      const room =
+        area.clientHeight -
+        (Number.parseFloat(getComputedStyle(area).paddingTop) || 0);
+      let fit: PinnedFit;
+      if (saying) {
+        // Its title and Dismiss, with a little of what follows: the least
+        // that says what went wrong and that there is more to scroll to.
+        // Unmeasured, as much as the "To" row takes.
+        const title = said.querySelector<HTMLElement>(
+          '[data-slot="alert-title"]',
+        );
+        const titleFoot =
+          title === null
+            ? 0
+            : title.getBoundingClientRect().bottom -
+              said.getBoundingClientRect().top +
+              said.scrollTop;
+        fit = fitPinned({
+          room,
+          gap,
+          head: (headLine?.offsetHeight ?? 0) + gap,
+          row: rowRoom.current,
+          said: said.scrollHeight,
+          saidLeast: Math.ceil(
+            titleFoot > 0 ? titleFoot + gap : rowRoom.current,
+          ),
+          box: Math.max(box.offsetHeight, boxTall.current),
+          boxLeast: boxRoom.current - gap,
+          send: sendFoot(form, gap),
+        });
+      } else {
+        // The box at its shortest, so a box that grows as text is typed
+        // never moves the "To" about under the person's eyes.
+        const under = Number.isFinite(boxRoom.current) ? boxRoom.current : 0;
+        const head = (headLine?.offsetHeight ?? 0) + gap;
+        fit = {
+          held:
+            room >= head + rowRoom.current + under
+              ? "both"
+              : room >= rowRoom.current + under
+                ? "row"
+                : "none",
+          saidMax: null,
+          boxMax: null,
+          squeeze: false,
+        };
+      }
+      boxCap.current = fit.boxMax;
+      setBoxMax(fit.boxMax);
+      setSaidMax(fit.saidMax);
+      // Once asked, the thread stays out of the way while this refusal shows:
+      // given back, the area shrinks and asks for it again, frame on frame.
+      if (fit.squeeze) setSqueezed(true);
+      setHeld(fit.held);
       setHeldHeight(
-        next === "both"
-          ? headRoom + rowRoom.current
-          : next === "row"
+        fit.held === "both"
+          ? (headLine?.offsetHeight ?? 0) + gap + rowRoom.current
+          : fit.held === "row"
             ? rowRoom.current
             : 0,
       );
@@ -1080,6 +1246,29 @@ export function Composer({
     place();
     return () => observer.disconnect();
   }, [top, refusing]);
+  // The thread gets its room back when the refusal goes, and is tried in
+  // place again once the window has settled at a new size: a taller one may
+  // fit it all. Settled, not as it changes: the app's panes take their new
+  // widths a frame or more after the window, and the card squeezed narrow on
+  // the way wraps the words long enough to ask for the room, and keep it.
+  // Listened for all the while a refusal shows: the window's resize comes
+  // before the narrow step that asks for the room.
+  useEffect(() => {
+    if (!refusing) {
+      setSqueezed(false);
+      return;
+    }
+    let settle = 0;
+    const retry = () => {
+      window.clearTimeout(settle);
+      settle = window.setTimeout(() => setSqueezed(false), RESIZE_SETTLE_MS);
+    };
+    window.addEventListener("resize", retry);
+    return () => {
+      window.clearTimeout(settle);
+      window.removeEventListener("resize", retry);
+    };
+  }, [refusing]);
   const stuck = pinned && held !== "none";
   // While the box is written in, its last line, where the caret is, and Send
   // stay in sight in the pinned area: as the box grows with the text, as the
@@ -1128,13 +1317,13 @@ export function Composer({
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
   // as either changes size, as the refusal's own lines settle.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again once what is held changes, which moves where the refusal must show.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again once what is held or capped changes, which moves where the refusal must show.
   useLayoutEffect(() => {
     const b = box.current;
     const area = top?.parentElement?.parentElement;
     if (!pinned || !refusing || b === null || area == null || alerts === null)
       return;
-    const reveal = () => revealRefusal(b, alerts, area);
+    const reveal = () => revealRefusal(b, alerts, area, sendButton);
     reveal();
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
@@ -1142,7 +1331,7 @@ export function Composer({
     observer?.observe(b);
     observer?.observe(area);
     return () => observer?.disconnect();
-  }, [pinned, refusing, top, alerts, held]);
+  }, [pinned, refusing, top, alerts, held, sendButton, saidMax, boxMax]);
 
   // A refusal, or the cap that makes it scroll, shows from its first words,
   // its title and Dismiss: WebKit left a second refusal scrolled to its end.
@@ -1218,6 +1407,8 @@ export function Composer({
       data-testid={testId}
       data-composer=""
       data-composer-empty={text.trim() === "" ? "" : undefined}
+      // The card's thread gives its room up to it (`KanbanCardDetail`).
+      data-composer-squeezed={squeezed ? "" : undefined}
       // Positioned: the sign for files dragged over it covers it.
       className={`relative flex flex-col gap-1.5 ${className}`}
       style={
@@ -1311,6 +1502,7 @@ export function Composer({
             }
             // One line until there is more to say, so what it answers stays in view.
             maxLines={maxLines}
+            maxHeight={boxMax ?? undefined}
             // Wider than the box's own sides: its rounded ends would otherwise
             // run the first and last letters into the curve of the border.
             // Brought into view clear of the pinned label line and "To" row.
