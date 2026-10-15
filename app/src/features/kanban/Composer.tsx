@@ -1463,11 +1463,15 @@ export function Composer({
       b.scrollTop = b.scrollHeight;
   }, [boxMax]);
 
-  // The desktop's way to see the text as the card will, small, on the line
-  // naming the box, as a posted item's is beside its author (DL-464). The
-  // phone's is on the bar over its keyboard, where the thumb already is.
+  // The desktop's way to see the text as the card will, on the line naming
+  // the box, as a posted item's is beside its author (DL-464). Icons, no
+  // taller than the line and narrow enough to share it with the label at the
+  // smallest window: a second line there takes the room the "To" row, a
+  // refusal, the text and Send are fitted to (`fitPinned`). The phone's is on
+  // the bar over its keyboard, where the thumb already is.
   const shownAs = !phone && !closed && fold?.folded !== true && (
     <ShownAsSwitch
+      compact
       shownAs={previewing ? "rendered" : "raw"}
       onChange={(next) =>
         switchTo(next === "rendered" ? "preview" : "write", false)
@@ -1484,14 +1488,10 @@ export function Composer({
         {labelExtra}
       </>
     );
-  // Beside the switch the label keeps its words whole, up to the line's
-  // width, and the switch takes the line under it where both do not fit:
-  // squeezed, a narrow pane cut "Comment" to "C".
-  const switchWraps = shownAs !== false;
   const labelLine = (
     <Label
       htmlFor={boxId}
-      className={`block truncate leading-normal [&_*]:whitespace-nowrap! ${switchWraps ? "max-w-full flex-[1_0_auto]" : "min-w-0 flex-1"}`}
+      className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
     >
       {label}
     </Label>
@@ -1525,10 +1525,7 @@ export function Composer({
   );
   const head =
     fold === undefined ? (
-      <div
-        data-composer-head=""
-        className={`flex min-w-0 items-center gap-2 ${switchWraps ? "flex-wrap" : ""}`}
-      >
+      <div data-composer-head="" className="flex min-w-0 items-center gap-2">
         {labelLine}
         {toSummary}
         {headExtra}
@@ -1544,7 +1541,7 @@ export function Composer({
         bodyId={`${boxId}-body`}
         controls={headExtra}
         pressTestId="composer-fold"
-        className={switchWraps ? "gap-x-2" : "flex-nowrap gap-x-2"}
+        className="flex-nowrap gap-x-2"
       >
         {labelLine}
         {toSummary}

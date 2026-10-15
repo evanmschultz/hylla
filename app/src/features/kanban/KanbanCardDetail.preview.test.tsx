@@ -170,6 +170,16 @@ describe("on the desktop, a Rendered / Raw switch on the comment box", () => {
     expect(choice(form, "Rendered").getAttribute("aria-pressed")).toBe("false");
     // Its own buttons: a press never submits the form.
     expect(choice(form, "Rendered").getAttribute("type")).toBe("button");
+    // Icons, named by their words and showing them on hover: the words would
+    // not share the line with the label at the smallest window, and a second
+    // line takes the room the "To" row and Send are fitted to. The height
+    // itself is measured on the real app (`tests/real-app/compose.test.ts`).
+    for (const name of ["Rendered", "Raw"] as const) {
+      const b = choice(form, name);
+      expect(b.textContent).toBe("");
+      expect(b.title).toBe(name);
+      expect(b.querySelector("svg")).not.toBeNull();
+    }
     expect(box.hidden).toBe(false);
     expect(previewOf()).toBeNull();
   });

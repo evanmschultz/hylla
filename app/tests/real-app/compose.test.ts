@@ -355,5 +355,134 @@ describe.skipIf(WEBDRIVER === undefined)(
       expect(await axe(detail)).toEqual([]);
       await press("Back", '[data-testid="kanban-card-back"]');
     }, 120_000);
+
+    // The ruling on the pinned box (card d664bda3): at the smallest window
+    // the "To" row stays in sight, and a refusal, the text and Send are
+    // fitted round it (`fitPinned`). The Rendered / Raw switch shares the
+    // label's line, so it must add no height there: a second line pushed the
+    // row down and showed less of it.
+    it("at 420x280, with a long send error, the Rendered / Raw switch adds no height to the pinned box", async () => {
+      const form = '[data-testid="kanban-comment-form"]';
+      const was = await wd.size();
+      try {
+        await wd.setSize(420, 280);
+        const title = `Made in the real app ${stamp}`;
+        const opener = await wd.until("the card on the board", () =>
+          wd
+            .run<boolean>(
+              `const b = [...document.querySelectorAll("[data-board-card-id]")]
+                 .find((x) => (x.textContent ?? "").includes(arguments[0]));
+               b?.scrollIntoView({ block: "center" });
+               b?.setAttribute("data-realapp-fit", "");
+               return b !== undefined;`,
+              title,
+            )
+            .then((found) => (found ? wd.find("[data-realapp-fit]") : null)),
+        );
+        await wd.click(opener);
+        const fold = await wd.until("the box's fold", () =>
+          wd.find(`${form} [data-testid="composer-fold"]`),
+        );
+        if (
+          (await wd.run<string | null>(
+            `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
+            form,
+          )) === "false"
+        )
+          await wd.click(fold);
+        // Names no one here is called: the desktop refuses it, at length,
+        // and keeps the text.
+        const names = [
+          "alpha-reviewer",
+          "bravo-builder",
+          "charlie-planner",
+          "delta-tester",
+          "echo-auditor",
+          "foxtrot-checker",
+          "golf-designer",
+          "hotel-writer",
+          "india-researcher",
+          "juliet-verifier",
+        ];
+        await wd.type(
+          await wd.until("the comment box", () => wd.find(`${form} textarea`)),
+          `Ping ${names.map((n) => `@${n}`).join(" ")} please.`,
+        );
+        await wd.click(await button("Send comment", form));
+        await wd.until("the send error", () =>
+          wd.find(`${form} [data-composer-alerts] [role="alert"]`),
+        );
+
+        // The pinned area laid out with the switch, then without it, as the
+        // box was before it had one. Offsets are from the area's content
+        // top, so how far it is scrolled does not count.
+        const fit = await wd.runAsync<{
+          shown: Record<string, number>;
+          gone: Record<string, number>;
+          toSeen: number;
+          toHeight: number;
+          inLine: boolean;
+          names: string[];
+        }>(
+          `const done = arguments[arguments.length - 1];
+           const form = document.querySelector(arguments[0]);
+           const area = form.closest("[data-card-dock]");
+           const head = form.querySelector("[data-composer-head]");
+           const to = form.querySelector("[data-composer-to]");
+           const sw = head.querySelector("fieldset[data-markdown-view]");
+           const at = (el) => el.getBoundingClientRect().top - area.getBoundingClientRect().top + area.scrollTop;
+           const measure = () => ({
+             head: head.getBoundingClientRect().height,
+             to: at(to),
+             form: form.getBoundingClientRect().height,
+             content: area.scrollHeight,
+           });
+           const a = area.getBoundingClientRect();
+           const t = to.getBoundingClientRect();
+           const h = head.getBoundingClientRect();
+           const inLine = sw !== null && [...sw.querySelectorAll("button")].every((b) => {
+             const r = b.getBoundingClientRect();
+             return r.top >= h.top && r.bottom <= h.bottom;
+           });
+           const names = sw === null ? [] : [...sw.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? (b.textContent ?? "").trim());
+           const result = {
+             shown: measure(),
+             toSeen: Math.max(0, Math.min(t.bottom, a.bottom) - Math.max(t.top, a.top)),
+             toHeight: t.height,
+             inLine,
+             names,
+           };
+           if (sw === null) { done({ ...result, gone: result.shown }); return; }
+           sw.style.display = "none";
+           requestAnimationFrame(() => requestAnimationFrame(() => {
+             const gone = measure();
+             sw.style.display = "";
+             done({ ...result, gone });
+           }));`,
+          form,
+        );
+        await shot("compose-8-fit-420x280");
+        expect(fit.names).toEqual(["Rendered", "Raw"]);
+        expect(fit.inLine, "the switch sits inside the label's line").toBe(
+          true,
+        );
+        expect(fit.shown, "the switch adds no height").toEqual(fit.gone);
+        // The row wholly in sight, held as it was before the switch.
+        expect(fit.toHeight).toBeGreaterThan(0);
+        expect(fit.toSeen).toBe(fit.toHeight);
+        expect(await axe(form)).toEqual([]);
+
+        await wd.clear(
+          await wd.until("the comment box", () => wd.find(`${form} textarea`)),
+        );
+        await press(
+          "Dismiss this error",
+          `${form} button[aria-label="Dismiss this error"]`,
+        );
+      } finally {
+        await wd.setSize(was.width, was.height);
+      }
+      await press("Back", '[data-testid="kanban-card-back"]');
+    }, 120_000);
   },
 );
