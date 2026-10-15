@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
 use hylla_remote_link::handshake::{fingerprint, match_code, LinkError, StaticKeypair, KEY_LEN};
-use hylla_remote_link::link::{LinkFormatError, PairingLink};
+use hylla_remote_link::link::{is_unspecified_host, LinkFormatError, PairingLink};
 use hylla_remote_link::pacing::PacingError;
 use hylla_remote_link::record::Inbound;
 use tauri::async_runtime::{self, Mutex, Receiver, Sender};
@@ -66,6 +66,9 @@ pub enum LinkCommandError {
     Locked,
     /// The phone's user ended a pairing still waiting for the owner.
     Cancelled,
+    /// A new address list that is empty, unreadable, undialable or repeats one; names the
+    /// offending entry, empty for an empty list.
+    BadAddresses(String),
 }
 
 impl std::fmt::Display for LinkCommandError {
@@ -88,6 +91,13 @@ impl std::fmt::Display for LinkCommandError {
             Self::RawBodyRequired => f.write_str("link_send takes the frame as a raw byte body"),
             Self::Locked => f.write_str("the phone is locked; unlock it to reach the desktop"),
             Self::Cancelled => f.write_str("pairing cancelled on this phone"),
+            Self::BadAddresses(a) if a.is_empty() => {
+                f.write_str("the desktop listed no address to dial; the pin is unchanged")
+            }
+            Self::BadAddresses(a) => write!(
+                f,
+                "the desktop listed {a:?}, which cannot be dialled or is listed twice; the pin is unchanged"
+            ),
         }
     }
 }
@@ -162,6 +172,7 @@ impl LinkCommandError {
             Self::RawBodyRequired => "raw-body-required",
             Self::Locked => "locked",
             Self::Cancelled => "cancelled",
+            Self::BadAddresses(_) => "bad-addresses",
         }
     }
 }
@@ -215,10 +226,70 @@ pub struct Paired {
 }
 
 /// What an opened link tells the webview: the bounds the desktop declared in its sealed ADMIT,
-/// so the webview's frame codec holds to the same number the link does.
+/// so the webview's frame codec holds to the same number the link does, and which of the
+/// desktop's networks it runs over, so the link dot can say so.
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
 pub struct LinkOpened {
     pub max_frame: usize,
+    /// `ip:port` the link reached.
+    pub via: String,
+    /// `lan`, `tailscale`, or `other` for an address neither names.
+    pub route: &'static str,
+}
+
+/// Which network an address is on, by its range: Tailscale hands out 100.64.0.0/10 and
+/// fd7a:115c:a1e0::/48, and a home network private IPv4 or link-local. The desktop offers only
+/// addresses it has classified the same way, so the range is enough here.
+fn route_of(addr: std::net::SocketAddr) -> &'static str {
+    match addr.ip().to_canonical() {
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            if a == 100 && (64..128).contains(&b) {
+                "tailscale"
+            } else if ip.is_private() || ip.is_link_local() {
+                "lan"
+            } else {
+                "other"
+            }
+        }
+        std::net::IpAddr::V6(ip) => {
+            let s = ip.segments();
+            if s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0 {
+                "tailscale"
+            } else if ip.is_unicast_link_local() {
+                "lan"
+            } else {
+                "other"
+            }
+        }
+    }
+}
+
+/// The local address the OS would send from to reach `addr`, or `None` with no route. A UDP
+/// connect only consults the routing table; no packet leaves the phone.
+fn route_source(addr: std::net::SocketAddr) -> Option<std::net::IpAddr> {
+    let any: std::net::SocketAddr = if addr.is_ipv4() {
+        (std::net::Ipv4Addr::UNSPECIFIED, 0).into()
+    } else {
+        (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
+    };
+    let socket = std::net::UdpSocket::bind(any).ok()?;
+    socket.connect(addr).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+/// One line per pinned address: where this phone would leave from to reach it. It changes
+/// exactly when the phone's networks do — Wi-Fi joined or left, Tailscale up or down — so the
+/// webview redials on a change and the fastest network that is there now wins.
+fn path_of(pin: &PinnedDesktop) -> String {
+    pin.addrs()
+        .iter()
+        .map(|addr| match route_source(*addr) {
+            Some(from) => format!("{addr} from {from}"),
+            None => format!("{addr} unrouted"),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The last message on a `link_open` channel; every earlier message is a raw app frame.
@@ -409,6 +480,8 @@ pub async fn link_open(
         .map_err(LinkCommandError::Client)?;
     let opened = LinkOpened {
         max_frame: client.bounds().max_frame,
+        via: client.reached().to_string(),
+        route: route_of(client.reached()),
     };
     // Depth 1: a send waits for the previous one to reach the socket, so the webview feels
     // backpressure instead of queueing unboundedly in this process.
@@ -416,6 +489,57 @@ pub async fn link_open(
     async_runtime::spawn(pump(client, commands, channel));
     *live = Some(tx);
     Ok(opened)
+}
+
+/// Where this phone would leave from to reach each pinned address, as one comparable line; see
+/// [`path_of`]. Reads the routing table only.
+#[tauri::command]
+pub fn link_path(secrets: State<'_, Secrets>) -> Result<String, LinkCommandError> {
+    let pin = read_pin(secrets.0.as_ref())?.ok_or(LinkCommandError::NotPaired)?;
+    Ok(path_of(&pin))
+}
+
+/// Replaces the pinned desktop's addresses with `addrs`, preferred first, as the desktop listed
+/// them for this phone over the sealed link. The key and the handshake bound stay as pinned, so
+/// an address that is not the desktop's only ever reaches a handshake that refuses.
+#[tauri::command]
+pub fn link_repin(
+    secrets: State<'_, Secrets>,
+    lock: State<'_, PhoneLock>,
+    addrs: Vec<String>,
+) -> Result<Paired, LinkCommandError> {
+    admit(&lock)?;
+    let store = secrets.0.as_ref();
+    let mut pin = read_pin(store)?.ok_or(LinkCommandError::NotPaired)?;
+    let parsed: Vec<std::net::SocketAddr> = addrs
+        .iter()
+        .map(|a| {
+            a.parse()
+                .map_err(|_| LinkCommandError::BadAddresses(a.clone()))
+        })
+        .collect::<Result<_, _>>()?;
+    // The pairing link's own rules: dialable, and each named once.
+    for (i, addr) in parsed.iter().enumerate() {
+        if is_unspecified_host(*addr) || parsed[..i].contains(addr) {
+            return Err(LinkCommandError::BadAddresses(addr.to_string()));
+        }
+    }
+    let (first, rest) = parsed
+        .split_first()
+        .ok_or_else(|| LinkCommandError::BadAddresses(String::new()))?;
+    if pin.addr == *first && pin.also == rest {
+        return describe(&pin);
+    }
+    pin.addr = *first;
+    pin.also = rest.to_vec();
+    store
+        .write(
+            PIN_ACCOUNT,
+            &encode_pin(&pin)?,
+            AccessPolicy::DeviceUnlocked,
+        )
+        .map_err(LinkCommandError::Identity)?;
+    describe(&pin)
 }
 
 /// Sends one app frame; the request body is the frame's raw bytes.
@@ -659,7 +783,11 @@ mod tests {
         // number of its own.
         assert_eq!(
             opened.deserialize::<Value>().expect("a JSON answer"),
-            json!({"max_frame": declared_bounds().max_frame}),
+            json!({
+                "max_frame": declared_bounds().max_frame,
+                "via": desktop.addr().to_string(),
+                "route": "other",
+            }),
         );
         let live = block_on(desktop.next_admitted());
         assert_eq!((live.mode, live.phone), (Mode::Resume, second));
@@ -1547,6 +1675,177 @@ mod tests {
         );
     }
 
+    /// The link dot names the network by the address the link reached.
+    #[test]
+    fn each_address_is_named_by_the_network_its_range_is() {
+        let route = |a: &str| route_of(a.parse().expect("socket address"));
+        assert_eq!(
+            [
+                "192.168.1.20:4960",
+                "10.0.0.7:4960",
+                "172.16.4.4:4960",
+                "169.254.3.4:4960",
+                "[fe80::1]:4960",
+                "100.64.0.1:4960",
+                "100.127.255.254:4960",
+                "[fd7a:115c:a1e0::1]:4960",
+                "127.0.0.1:4960",
+                "8.8.8.8:4960",
+                "100.128.0.1:4960",
+            ]
+            .map(route),
+            [
+                "lan",
+                "lan",
+                "lan",
+                "lan",
+                "lan",
+                "tailscale",
+                "tailscale",
+                "tailscale",
+                "other",
+                "other",
+                "other",
+            ]
+        );
+    }
+
+    fn repin_app(
+        store: Arc<MemoryStore>,
+        lock: PhoneLock,
+    ) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) {
+        let app = mock_builder()
+            .manage(Secrets(store))
+            .manage(lock)
+            .manage(LinkSession::default())
+            .invoke_handler(tauri::generate_handler![
+                link_pair,
+                link_repin,
+                link_path,
+                link_open,
+                phone_lock::phone_unlock
+            ])
+            .build(mock_context(noop_assets()))
+            .expect("mock app");
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("webview");
+        (app, webview)
+    }
+
+    fn repin_body(addrs: &[&str]) -> InvokeBody {
+        InvokeBody::Json(json!({ "addrs": addrs }))
+    }
+
+    /// The desktop's own listing replaces where the phone dials, preferred first, and keeps the
+    /// key and the handshake bound pinned at pairing. A bad listing changes nothing, and a locked
+    /// phone is refused before the pin is touched.
+    #[test]
+    fn a_repin_takes_the_desktops_listing_and_keeps_the_key() {
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview) = repin_app(store.clone(), shipped_lock());
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        let before = decode_pin(&store.get(PIN_ACCOUNT).expect("pin")).expect("pin decodes");
+        let locked = refusal(invoke(
+            &webview,
+            "link_repin",
+            repin_body(&["192.168.1.20:4960"]),
+        ));
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+        let refused = [
+            refusal(invoke(&webview, "link_repin", repin_body(&[]))),
+            refusal(invoke(
+                &webview,
+                "link_repin",
+                repin_body(&["0.0.0.0:4960"]),
+            )),
+            refusal(invoke(
+                &webview,
+                "link_repin",
+                repin_body(&["192.168.1.20:4960", "192.168.1.20:4960"]),
+            )),
+            refusal(invoke(&webview, "link_repin", repin_body(&["wifi"]))),
+        ]
+        .map(|r| r["kind"].clone());
+        let untouched = decode_pin(&store.get(PIN_ACCOUNT).expect("pin")).expect("pin decodes");
+        let lan = desktop.addr().to_string();
+        invoke(
+            &webview,
+            "link_repin",
+            repin_body(&[&lan, "100.64.0.9:4960"]),
+        )
+        .expect("a repin");
+        let after = decode_pin(&store.get(PIN_ACCOUNT).expect("pin")).expect("pin decodes");
+        // Still the desktop: the repinned first address resumes it.
+        let resumed = invoke(&webview, "link_open", open_body()).is_ok();
+
+        assert_eq!(
+            (
+                locked["kind"].clone(),
+                refused,
+                untouched == before,
+                (after.addr, after.also.clone()),
+                (after.public, after.handshake_timeout),
+                resumed,
+            ),
+            (
+                json!("locked"),
+                [
+                    json!("bad-addresses"),
+                    json!("bad-addresses"),
+                    json!("bad-addresses"),
+                    json!("bad-addresses"),
+                ],
+                true,
+                (
+                    desktop.addr(),
+                    vec!["100.64.0.9:4960".parse().expect("addr")]
+                ),
+                (before.public, before.handshake_timeout),
+                true,
+            )
+        );
+    }
+
+    /// One line per pinned address saying where the phone would leave from, so a change of
+    /// network changes the line and nothing else does.
+    #[test]
+    fn the_path_names_where_each_pinned_address_is_reached_from() {
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview) = repin_app(store.clone(), shipped_lock());
+        let unpaired = refusal(invoke(&webview, "link_path", InvokeBody::default()));
+        let pin = PinnedDesktop {
+            addr: "127.0.0.1:4960".parse().expect("addr"),
+            also: vec!["[::1]:4960".parse().expect("addr")],
+            public: [7; KEY_LEN],
+            handshake_timeout: Duration::from_millis(5000),
+        };
+        store
+            .write(
+                PIN_ACCOUNT,
+                &encode_pin(&pin).expect("pin encodes"),
+                AccessPolicy::DeviceUnlocked,
+            )
+            .expect("pin written");
+        let first = json_of(invoke(&webview, "link_path", InvokeBody::default()).expect("path"));
+        let again = json_of(invoke(&webview, "link_path", InvokeBody::default()).expect("path"));
+
+        assert_eq!(
+            (unpaired["kind"].clone(), first.clone(), again),
+            (
+                json!("not-paired"),
+                json!("127.0.0.1:4960 from 127.0.0.1; [::1]:4960 from ::1"),
+                first,
+            )
+        );
+    }
+
     #[test]
     fn every_error_declares_the_field_count_it_emits() {
         let cases = [
@@ -1556,6 +1855,7 @@ mod tests {
             )])),
             LinkCommandError::NotPaired,
             LinkCommandError::Locked,
+            LinkCommandError::BadAddresses("wifi".into()),
             LinkCommandError::NotOpen,
             LinkCommandError::RawBodyRequired,
             LinkCommandError::CorruptPin { len: 3 },

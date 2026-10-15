@@ -388,7 +388,7 @@ export default function App() {
       closeTab(gone.tabId);
       sayLinkNotice(
         `gone:${gone.tabId}`,
-        `Closed “${gone.name}”: the desktop no longer has that terminal.`,
+        `Closed “${gone.name}”: the computer no longer has that terminal.`,
       );
     },
   );
@@ -418,7 +418,7 @@ export default function App() {
       closePaneByLeaf(leafId);
       sayLinkNotice(
         `gone-leaf:${leafId}`,
-        `Closed “${name}”: the desktop no longer has that terminal.`,
+        `Closed “${name}”: the computer no longer has that terminal.`,
       );
     });
   }, [closePaneByLeaf, openFeatureTab]);

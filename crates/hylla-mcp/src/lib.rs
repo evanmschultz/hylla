@@ -50,7 +50,9 @@ pub mod tools {
     /// orch-only node-type taxonomy administration.
     pub mod admin_node_types;
     /// `hylla_admin_phone_link_{get,set}` — orch-only phone link settings,
-    /// through the same validated write the desktop app uses.
+    /// through the same validated write the desktop app uses — and
+    /// `hylla_admin_phone_link_network_check_{get,set}`, its network check,
+    /// set only with the person's yes.
     pub mod admin_phone_link;
     /// `hylla_admin_prompt_{upsert,get,list,delete}` — construction-stage
     /// orch-only prompt-template administration.

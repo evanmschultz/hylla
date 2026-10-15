@@ -19360,3 +19360,244 @@ Broken if: a setting exists that the app cannot show and change; a setting MCP c
 MCP setting change takes effect before the user approves it; an agent lagom did not grant the
 settings tools can change a setting; `hylla_link_corpus` accepts model or threshold text from its
 caller.
+
+## DL-632 · A BROKEN SESSION LIST REFUSES ONLY THE NAME PICKER; ONE LIVE SESSION PER NAME BINDS AGENT SESSIONS, NOT THEIR HELPERS (dev-ruled 2026-10-14, card 77c60694; amends what landed in `5bcbd02c5`)
+
+Asked two calls on the board-names lane, after it had landed with both as option b, the developer
+answered "Your recs" (1a, 2a).
+
+1. **A missing or broken saved list of board sessions refuses only the @name picker, loudly.** The
+   board read still loads. A whole-board refusal for this is wrong.
+2. **"One live session per name" refuses a second real agent session under a name.** A
+   `claude mcp list` health check and an agent-team teammate, which share their parent's name, are
+   not refused.
+
+Broken if: a broken session list stops the board loading; the name picker silently shows nothing
+when the list is broken; a `claude mcp list` health check or a teammate is refused for its
+parent's name; two real agent sessions run under one name.
+
+## DL-633 · NOTIFICATION IS WHAT YOU WATCH: CARDS, COLUMNS AND THE BOARD ARE WATCHED BY CHOICE; "NEEDS YOU" IS A DEFAULT, NOT A RULE (dev-ruled 2026-10-14, card b5652118; research card fd6666c5; amends DL-546 item 5 and DL-574 item 4)
+
+Asked ten calls after a research and debate pass found no way to watch a card or column, a
+"needs you" switch only tests could set, and a desktop that alerts on quiet comments and agents'
+move lines.
+
+1. **You are told only about what you watch, plus anything addressed to you.** The shipped
+   default is one watch on the "Waiting on you" column. It is a default the person can change at
+   any time, like column names and behaviour. A mention or a "to" always arrives. The setup
+   tutorial walks a person through keeping or changing the defaults.
+2. **Kinds of change are a starting set the person can widen or narrow** (created, entered, left,
+   commented, question, answered, edited, archived), declared, never compiled.
+3. **Watch by hand, and auto-watch as an option.** Each card and column has a Watch toggle, usable
+   while working or after. "Watch what I create or comment on" is an option, off by default,
+   built in the same lane.
+4. **Agents may watch**: only their own watches, never Drafts or private columns; their watches
+   end with their session.
+5. **Each watch picks whose changes reach it**: anyone, people or agents. Default: anyone.
+6. **A watcher's watch always wins.** A comment an agent marks quiet still reaches a person who
+   watches that card or column. No agent can silence a person.
+7. **A "needs you" column asks a person set per column** (the developer, for now), and the switch
+   is settable from the app and MCP (DL-631).
+8. **Each device picks its own kinds**, and each can be snoozed for a set time or on a repeating
+   schedule.
+9. **An agent changes only its own watches without a prompt. Nothing changes a person's settings
+   or watches without a prompt that person approves.**
+10. **Pushes are grouped**: at most one per card per declared time window, with a count.
+
+One decider computes every recipient when an entry is written, and the phone, the desktop and agent
+sessions all read its result.
+
+Broken if: a person is told about something they neither watch nor are addressed by; the
+"Waiting on you" watch cannot be removed or changed; a quiet comment skips a person watching its
+card; an agent changes a person's watch or setting without their yes; the desktop and phone
+disagree on whether an entry notifies.
+
+## DL-634 · AN ENTRY CARRIES A DECLARED TYPE THAT WATCHES FILTER ON; NO SENDER-SIDE SILENCE. PHONE PUSHES SHOW DETAILS, END-TO-END ENCRYPTED (dev-ruled 2026-10-14, card b5652118 comment on item 6, and card 4fd8621c "A"; supersedes DL-633 item 6's wording about quiet)
+
+1. **Every board entry carries a declared type** (for example status, question, answer, decision),
+   an open registry seeded by defaults. A watch chooses which types reach it. The shipped defaults
+   leave routine status entries out; a person can add them back. A sender has no way to silence
+   an entry: the `notify:false` flag is retired in favour of the type, so no agent can decide for
+   a person what they see.
+2. **Phone pushes show what they are about: the card title, who wrote it and its first line,
+   encrypted end to end** with a key only the paired device holds, decrypted on the phone as the
+   push arrives. Apple's servers carry it but cannot read it. Until that lands, pushes keep their
+   fixed words.
+
+Broken if: a sender can stop an entry reaching a person who watches its type; a status entry
+reaches a person whose watches leave status out; a push shows card text that Apple's servers could
+read; a push still shows only fixed words after the encrypted path lands.
+
+## DL-635 · A REMOTE DEVICE KEEPS ITS OWN FULL COPY AND SYNCS ONLY WHAT CHANGED; OFFLINE SEND IS QUEUED; REMOTE HOSTS ARE THE USER'S OWN (dev-ruled 2026-10-14, card 7e976624 answers 1-6; amends DL-342 item 2)
+
+1. **By default a remote device (the phone today) stores everything locally and syncs only what
+   changed since it last connected**, in small packets, while the app is open. Background sync is
+   a setting, off by default. The first fill may trickle; after that only changes cross the link.
+2. **The user chooses per device what is stored**: for example skip Archive, chosen columns,
+   projects or applets. Files and photos sync only when the user opts in. What is not stored
+   needs a connection to view, and says so. **"Lazy" (load on open) is one of these options, not
+   the default.** First-run setup shows the options; choosing the default asks the user to accept
+   that it may use a fair amount of storage.
+3. **Offline, the user can write and press Send.** The entry is queued, sent as soon as the link
+   is back, and a push says it went. The same holds for every remote, including a remote
+   development host.
+4. **A remote development host is always one the user owns or rents and controls. Hylla, the
+   organisation, never runs a server for users to run Hylla on.** Docs say so wherever remotes
+   are described.
+5. **Live typing between devices** (a draft on one seen on the other) is built as its own lane.
+6. **An edit made on an out-of-date view is refused** with "changed on the other device", and the
+   typed text is kept.
+7. **The stored copy on the phone is readable only after the phone is unlocked.**
+8. **Phone and desktop speak a versioned link protocol (Hylla versions, not OS updates).**
+   Pre-MVP, a mismatch is refused by name, telling the user which device to update. At MVP each
+   side also accepts the previous protocol version, so updating one device never breaks the other.
+
+Broken if: a reconnect re-sends data the device already holds unchanged; a device stores something
+its per-device choice excludes, or skips something it includes; background sync runs without the
+setting; an offline Send is lost, or sent with no push saying so; a doc offers a Hylla-run remote
+server; an out-of-date edit overwrites silently or drops the typed text; the stored copy is
+readable before unlock; at MVP, a one-version gap between phone and desktop fails.
+
+## DL-636 · RECIPIENTS ARE A STRUCTURED FIELD, NEVER PARSED FROM TEXT; WHAT HAPPENS TO AN ITEM FOR AN ENDED AGENT IS THE WORKFLOW'S DECLARATION (dev-ruled 2026-10-15, card 7c063522)
+
+1. **Who an entry is for comes only from a structured recipients field** (the app's picker, the
+   `to` field for agents). Markdown text is never parsed for routing; an at-sign in text is just
+   text. The feature is called recipients ("To:").
+2. **Every recipient has a stable id and a readable name that can be reassigned.** A rename changes
+   the label, never who past entries went to. Audit always keeps the real id. A retired name is not
+   offered for new entries; a stale pick fails plainly and offers a refresh.
+3. **A Hylla workflow registers its own agents as recipients when it launches**, within the user's
+   project and level rules. A temporary run's agents leave the picker when the run ends.
+4. **Default for an item addressed to an agent whose session ended:** it stays addressed to that
+   agent, marked ended; the sender is told at once and may reassign it.
+5. **The Hylla workflow definition decides what a caller may do instead**: for example, no
+   reassigning, escalate to orch, a higher agent or the user. Hylla enforces the declaration and
+   hardcodes none of it.
+6. **While an item is unresolved, everything that depends on it stays blocked**, until it meets the
+   resolution condition its workflow and the board's declared columns define. No column name (Done)
+   and no archive action is a universal release. A block survives a restart.
+
+Broken if: an at-sign in text routes or refuses an entry; a rename moves past entries to someone
+else, or audit shows only the readable name; an item for an ended agent disappears or moves without
+the declared rule; a caller reassigns where its workflow says escalate; dependent work proceeds
+before the declared resolution, or a restart releases a block.
+
+## DL-637 · RECIPIENTS ARE BUILT AS ONE COMBINED CHANGE; "ENDED" IS PROVISIONALLY A CONFIRMED LOCAL PROCESS EXIT, AND BECOMES DECLARED (dev-ruled 2026-10-15, card 5055f69e; supersedes DL-619's typed-name addressing, DL-438 item 4, DL-534 item 6, DL-633 item 1's "a mention always arrives"; narrows DL-534 item 7)
+
+1. **One combined recipients change, checked in small steps inside one lane.** There is no interim
+   name-based release and no routing-only patch. It delivers DL-636: a structured field of
+   recipient ids that the body never feeds; one shared list of live recipients for the picker, the
+   MCP tools and workflows; stable ids beside renamable names; nothing inherited by name.
+2. **Typed names no longer address anything.** DL-619's typed-name addressing, DL-438 item 4 and
+   DL-534 item 6 are superseded. DL-633 item 1 now reads "a recipient in the field always arrives".
+3. **A new send to an ended recipient is refused and the draft is kept** (DL-534 item 7, now only
+   for new sends). Items already waiting for it stay addressed to it, marked ended, and the sender
+   is told (DL-636 item 4).
+4. **Provisional rule for "ended", for now:**
+   - A local agent session ends when its process has exited, confirmed as an owner exit, not
+     merely a released lock.
+   - A dropped connection is not an end. A session resumes its id only with proof that it is the
+     same session.
+   - A workflow agent ends when its run ends.
+   - A session on another machine ends only when removed.
+   The rule ships as a declared default, so changing it needs no recompile.
+5. **Roadmap, with a prerelease review if the gap matters sooner:** a missing end notice does not
+   prove an agent is still working. Users declare, in settings and workflow definitions, the
+   signals and limits that count, and the action on each (kill, escalate, or another declared
+   action). This is planned with Valv first, which must be able to observe the agent's process.
+   No blanket timeout or automatic kill is implied.
+
+Broken if: an interim name-based recipient release ships; typed text addresses an entry; a new
+send to an ended recipient goes through or loses the draft; a dropped connection marks a session
+ended; a new session under an old name receives its items; the ended rule is compiled in with no
+declared default; a timeout or kill fires that no declaration asked for.
+
+## DL-638 · AN APPROVAL IS DATA, NOT WORDS: THE QUESTION CARRIES THE PROPOSED CHANGE, THE ANSWER IS APPROVE OR DENY; NOTHING DECIDES BY READING FREE TEXT (dev-ruled 2026-10-15, card 646238ee; supersedes DL-574 item 6's "a yes answer approves")
+
+1. **A question that asks for approval carries the exact proposed change as structured data.** The
+   person answers Approve or Deny with controls; a note is optional and decides nothing. The check
+   compares the approved change with the change being made, never words in either text.
+2. **This replaces every "yes"-word and phrase-matching approval**: the board column change, the
+   MCP phone-link set, and any other approval built the same way.
+3. **The same rule covers every place the text-parsing audit (card 646238ee) marked "Replace"**:
+   meaning or control comes from a structured field, never from reading free text. That includes
+   review verdicts (a declared output schema, a mismatch fails loud), workflow gate answers
+   (declared choices), and agent detection in the terminal (the agent identifies itself). It also
+   covers strings Hylla builds and then parses again, which become typed error bodies.
+4. **Kept on purpose:** the shell-command denylist (an extra safety layer, never a boundary) and
+   the lock-screen privacy filter.
+
+Broken if: an approval passes or fails on the words of an answer or question; a gate answer of
+"no" resumes a run that declared choices; a fenced or prose review verdict is read as approve; a
+Hylla-built string is parsed back to decide retry, failure or routing.
+
+## DL-639 · THE AT-SIGN PARSE STAYS; IT NEVER ROUTES OR REFUSES A MESSAGE (dev-ruled 2026-10-15, card 5055f69e; narrows DL-636 item 1 and DL-637 item 1, which never ordered the parse deleted)
+
+1. **Keep parsing at-sign names out of Markdown text, because it is valuable.** It is not deleted
+   in the recipients change. The card's earlier wording ("the text-parsing code is deleted") is
+   superseded.
+2. **The parse has no authority over delivery.** Only the structured recipients field decides who
+   gets an entry. Nothing the parse finds, known name or unknown, adds a recipient or refuses a
+   write.
+3. **Its value, in the developer's recovered text (card 2adbf359, posted for him):** parsing that
+   makes "more options like deep linking without a new dep"; a person "tagged" sees "the exact spot
+   deemed relevant to them" and can still scroll up and down; an agent knows its name and sees a
+   count of where it was tagged as it reads. A tag is offered only for "the poeple already connected
+   to the card"; someone new is first added "to the card or comment or whatever". Agents send links
+   and tags in JSON; people use a picker. The syntax, trigger keys and agent payload are not ruled;
+   they wait for the design talk on card 5055f69e.
+4. **DL-574's "or an @ mention" as a way for an agent to escalate is superseded** by DL-636 item 1:
+   an agent escalates only through a structured field, such as its `escalate` flag.
+
+Broken if: the parse is removed; a parsed name adds a recipient or escalates; any text in a body
+(an email, code, an at-sign before a quote mark) refuses a write.
+
+## DL-640 · SIX INGEST CALLS: MOVES, SCOPED SERVERS, WAL, ABORTED ROWS, A SPEED GOAL, VERSIONS SHOWN WHEN COMPLETE; OLD VERSIONS ALWAYS SEARCHABLE (dev-ruled 2026-10-15, card 2adbf359, answer to calls 1, 5, 6, 7, 8, 9)
+
+1. **Code that only moved, its text unchanged, is not a change for its dependants.** Qualified: "if
+   full enrichment, it needs its _ends updated and the other version needs to have its _ends
+   closed, or we expand fields such that we can search and filter to different “summaries” and so on
+   on version, git, or snapshot versions". Which of the two is a design question for the DL-629
+   talk.
+2. **On an update, the language servers are asked only about changed files and the files that link
+   into them**, proven by a parity test against a full run. Qualified: "we need other means to make
+   sure we get all _ends updated. the question is if we make new nodes or “pointers” or like
+   symlinks … efficient with space, but make sure look up is fast, and all at scale". That choice is
+   open, for the DL-629 talk.
+3. **The corpus database uses SQLite's write-ahead log, with full disk sync kept.**
+4. **Rows of an aborted, never-published version may be deleted.**
+5. **A recorded speed goal, shown on every run and never failing one:** after a fresh ingest with
+   full enrichment, an edit across "a fair amount of things" is re-ingested and enriched in under
+   3 min, with agents limited by lagom and their tools culled. A single-file GDD edit should be
+   much faster than that.
+6. **A new version shows as current only once its content embeddings are in; summaries never hold
+   it back (DL-625).** Old versions ALWAYS stay searchable through a version, git or snapshot query
+   (HYLLA.md §1 versioning), unless the user declares that closed windows be culled.
+
+Broken if: a moved-only unit re-summarises its dependants; a closed version is not searchable by a
+temporal query; a half-made version is served as current; an aborted version's rows outlive it.
+
+## DL-641 · AT THE SMALLEST SIZES THE TO ROW FOLDS INTO THE BOX'S LABEL LINE (dev-ruled 2026-10-15, card 1210751c, answer "A")
+
+1. **When the writing area cannot hold the To row, one line of text and Send** (measured at a
+   420x280 window with the sidebar open: 82 px of room for 140 px of need), the To row becomes one
+   compact line inside the box's label line ("To: developer ▾"). Who it goes to, the text and Send
+   all stay in sight while typing.
+2. The compact To line keeps the full picker, keyboard reach, names and roles of the normal row.
+
+Broken if: at any window size, while typing, the recipients, the line being typed or Send leaves
+sight; the compact line loses a picker action or its accessible name.
+
+## DL-642 · CARDS AND COMMENTS NEST, FLEXIBLY: A CARD HAS SUB-CARDS (SUBTASKS), A COMMENT HAS REPLIES, TO ANY DEPTH; A QUESTION IS A MARKED COMMENT (dev-ruled 2026-10-15, card 2042d042)
+
+1. **In his words:** "cards and comments nest. And in a way that is flexible., but cards (as a task
+   for a model) get subtasks. comments can be comments of a comment."
+2. **There are cards and comments only.** A question for a person is a comment marked as needing
+   them, and the answer is a reply that closes it. His words, card 2042d042: "why is there a card and
+   a question… we just want the card and the comments." Today's separate question and answer kinds
+   are moved over once.
+3. **Still open, asked on card 2042d042:** which rule wins when a narrower place and a wider one
+   disagree, and whether a sub-card shows on the board as its own card.
+
+Broken if: a reply cannot take a reply; a card cannot hold sub-cards; a question shows as a second
+object beside its comment, or its text shows twice.

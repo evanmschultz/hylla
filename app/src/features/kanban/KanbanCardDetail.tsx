@@ -82,6 +82,7 @@ import {
   type KanbanQuestion,
   type SavedAttachment,
 } from "@/lib/hylla";
+import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
@@ -113,6 +114,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -2967,6 +2969,9 @@ export function KanbanCardDetail({
   // The board list is light: a card opened from it shows its thread once the
   // card's own read lands, and a named question is in that thread.
   const threadHeld = card?.thread_held !== false;
+  // Removed by the computer, no read of the thread is coming: a thread this
+  // phone never saved stays unsaved, so waiting for it would never end.
+  const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
   // biome-ignore lint/correctness/useExhaustiveDependencies: lands once per card; `focusQuestionId` is read as it was then.
   useEffect(() => {
     if (panel === null || cardId === null) {
@@ -3206,12 +3211,12 @@ export function KanbanCardDetail({
               role="status"
               tabIndex={-1}
               data-testid="kanban-answer-status"
-              // It can name an agent, whose id is often one long word. Its
-              // focus ring is drawn inside its own box, padded off the text:
-              // drawn outside, it spilled past the header onto the top of the
-              // thread, over the heading scrolled there.
-              className={`-mx-1.5 rounded-sm px-1.5 text-body wrap-break-word text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
-                (actionUnderway ?? savedText) === null ? "" : "py-1 mb-1"
+              // It can name an agent, whose id is often one long word. Focus
+              // lands here, so its ring is drawn inside room the line keeps at
+              // its sides and above and below: on the box's edge it hugged
+              // the words and crossed the rule into the heading under it.
+              className={`-mx-2 rounded-sm px-2 text-body wrap-break-word text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
+                (actionUnderway ?? savedText) === null ? "" : "mb-2 py-1.5"
               }`}
             >
               {actionUnderway ?? savedText}
@@ -3244,7 +3249,10 @@ export function KanbanCardDetail({
             // box scrolls inside rather than leave the thread a sliver.
             // Details, first, touch the header with no room between (DL-610
             // item 2); anything else that comes first keeps a little.
-            className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3"
+            // The floor gives way too while a refusal in the box needs the
+            // room to show with who it was for, the kept text and Send
+            // (`fitPinned`), until it is dismissed or sent.
+            className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0"
           >
             {isBoardCard(card) && card.body.trim() !== "" && (
               <More
@@ -3333,7 +3341,15 @@ export function KanbanCardDetail({
             {/* The board list carries no thread texts (the phone holds the
               light list only); the thread is read when the card opens, and
               until it arrives nothing blank stands in for it. */}
-            {card.thread_held === false ? (
+            {card.thread_held === false && removed ? (
+              <p
+                role="status"
+                data-testid="kanban-thread-unsaved"
+                className="text-muted-foreground"
+              >
+                This card's thread wasn't saved on this device.
+              </p>
+            ) : card.thread_held === false ? (
               <p
                 role="status"
                 data-testid="kanban-thread-loading"

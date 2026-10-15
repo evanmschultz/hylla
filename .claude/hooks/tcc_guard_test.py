@@ -439,6 +439,35 @@ def main() -> int:
     if "even inside a string" not in said:
         failures.append(f"privacy reason should say a string is refused too: {said!r}")
 
+    # A refusal an agent hits on honest work names the spelling it should write instead, and that
+    # spelling passes; the verdicts themselves stay as they are.
+    for command, names in (
+        ("n=0; while [ $n -lt 6 ]; do n=$((n+1)); done", "`test ...` instead of `[ ... ]`"),
+        ("python3 -B drive.py click \"//*[@role='tab'][normalize-space(.)='Models']\"", "-f FILE"),
+        ("rg --files .claude app | rg '/[^/]*(graphproto|compact)[^/]*$|/graphproto/"
+         "|vite[^/]*config'", "rg -f FILE"),
+        ("rg --files <paths> | rg '/[^/]*(graphproto|compact)[^/]*$|/graphproto/"
+         "|vite[^/]*config'", "grep -f FILE"),
+    ):
+        said = reason(command)
+        if not said:
+            failures.append(f"should DENY: {command!r}")
+        elif names not in said:
+            failures.append(f"refusal of {command!r} should name {names!r}: {said!r}")
+    for command in ("n=0; while test $n -lt 6; do n=$((n+1)); done",
+                    "rg -f patterns.txt",
+                    "rg --files .claude app | rg -f patterns.txt"):
+        got = decide(command)
+        if got != "allow":
+            failures.append(f"the named alternative should ALLOW: {command!r} -> {got}")
+    # The pattern advice belongs only to a word with glob characters; a plain path keeps its own.
+    said = reason("ls ~/Downloads")
+    if "-f FILE" in said or "bare name" not in said:
+        failures.append(f"a plain privacy path should keep the bare-name advice: {said!r}")
+    said = reason("$UNSET_PROG ls")
+    if "`test" in said or "named at run time" not in said:
+        failures.append(f"a program from a variable should keep the run-time advice: {said!r}")
+
     # The settings line runs this guard, so the refusal reaches a real tool call.
     guards = settings_guards()
     if "tcc_guard.py" not in guards:

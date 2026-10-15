@@ -10,6 +10,12 @@ type Props = {
   error: string | null;
   busy: boolean;
   onUnlock: () => void;
+  /**
+   * That computer removed this device. No unlock reaches it again, so the
+   * screen does not offer one: it says what happened and what the unlock is
+   * for now.
+   */
+  removed?: boolean;
 };
 
 /**
@@ -21,15 +27,23 @@ export function LockScreen({
   error,
   busy,
   onUnlock,
+  removed = false,
 }: Props): React.ReactElement {
   return (
     <main className="flex flex-1 flex-col items-center justify-center gap-6 overflow-y-auto p-6">
       <HugeiconsIcon icon={LockIcon} size={32} aria-hidden="true" />
       <header className="flex flex-col items-center gap-1 text-center">
         <h1 className="text-page">Hylla is locked</h1>
-        <p className="text-body text-muted-foreground">
-          Unlock to reach <span className="font-mono">{host}</span>.
-        </p>
+        {removed ? (
+          <p className="text-body text-muted-foreground">
+            The computer at <span className="font-mono">{host}</span> removed
+            this device. Unlock to pair again.
+          </p>
+        ) : (
+          <p className="text-body text-muted-foreground">
+            Unlock to reach <span className="font-mono">{host}</span>.
+          </p>
+        )}
       </header>
       {error !== null ? (
         <Alert variant="destructive" data-tone="error">

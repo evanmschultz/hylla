@@ -216,6 +216,67 @@ async function sendComment(page: Page, form: Locator, text: string) {
   return body.to;
 }
 
+/**
+ * Sends the reply from the keyboard, so the focus that lands on the saved
+ * line is drawn, as a person working by keyboard sees it.
+ */
+async function replyByKeyboard(page: Page, answer: Locator): Promise<void> {
+  await answer.getByRole("button", { name: "Send reply" }).focus();
+  await page.keyboard.press("Enter");
+}
+
+/**
+ * "Reply saved." takes focus, and its ring keeps clear of its words and
+ * stays inside the card's header, never across the header's rule onto the
+ * heading under it.
+ */
+async function savedLineRinged(
+  page: Page,
+  info: TestInfo,
+  detail: Locator,
+  scheme: "light" | "dark",
+): Promise<void> {
+  const status = detail.getByTestId("kanban-answer-status");
+  await expect(status).toHaveText("Reply saved.");
+  await expect(status).toBeFocused();
+  const ring = await status.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const words = range.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const offset = Number.parseFloat(style.outlineOffset);
+    const width = Number.parseFloat(style.outlineWidth);
+    // The ring's inner edge sits `-offset` inside the box, its outer edge
+    // `offset + width` outside it.
+    const inner = -offset;
+    const out = offset + width;
+    const header = el.closest(".border-b");
+    if (header === null) throw new Error("the saved line is in no header");
+    const rule =
+      header.getBoundingClientRect().bottom -
+      Number.parseFloat(getComputedStyle(header).borderBottomWidth);
+    return {
+      drawn: el.matches(":focus-visible") && width > 0,
+      clearOfWords:
+        Math.min(
+          words.left - (box.left + inner),
+          box.right - inner - words.right,
+          words.top - (box.top + inner),
+          box.bottom - inner - words.bottom,
+        ) >= 2,
+      aboveTheRule: box.bottom + Math.max(out, 0) <= rule,
+    };
+  });
+  expect(ring).toEqual({ drawn: true, clearOfWords: true, aboveTheRule: true });
+  await picture(
+    page,
+    info,
+    `send-8-reply-saved-${scheme}`,
+    status.locator("xpath=ancestor::*[contains(@class,'border-b')][1]"),
+  );
+}
+
 async function axeClean(page: Page, include: string): Promise<void> {
   const axe = await new AxeBuilder({ page })
     .include(include)
@@ -451,13 +512,27 @@ test.describe("who the person's writes go to (live devserver)", () => {
     const replied = page.waitForRequest(
       (r) => r.method() === "POST" && r.url().endsWith("/card_answer"),
     );
-    await answer.getByRole("button", { name: "Send reply" }).click();
+    await replyByKeyboard(page, answer);
     expect(((await replied).postDataJSON() as { to: unknown }).to).toEqual(
       expected,
     );
-    await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
-      "Reply saved.",
-    );
+    await savedLineRinged(page, info, detail, "light");
+
+    // Judged in dark too; the board paints its scheme once, as it loads, so
+    // dark loads it again, for a second question.
+    workWrite("hylla_question_ask", {
+      card_id: key,
+      author: asker,
+      title: "And the notes?",
+      body: "Say yes or no.",
+    });
+    await page.emulateMedia({ colorScheme: "dark" });
+    const darkDetail = await openCard(page, card.node_id);
+    await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+    const darkAnswer = darkDetail.getByTestId("kanban-answer-form");
+    await darkAnswer.getByRole("textbox").fill("Yes.");
+    await replyByKeyboard(page, darkAnswer);
+    await savedLineRinged(page, info, darkDetail, "dark");
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 

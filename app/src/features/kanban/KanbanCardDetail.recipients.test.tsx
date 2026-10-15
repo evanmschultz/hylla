@@ -2,6 +2,7 @@
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanFreeCard } from "@/lib/hylla";
+import { loadAppDesign } from "@/styles/tailwindDesign";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -769,6 +770,738 @@ describe("the pinned box's To row on a narrow screen", () => {
       restore();
     }
   });
+
+  /**
+   * The pinned area of the smallest desktop window, 800x600 with the 220 px
+   * sidebar, as the lane's real app measured it with a ten-name refusal
+   * showing: a 349 px area, a 44 px "To" row and label line, the box at its
+   * six lines, 134 px, Send 44 px, and the refusal's words 360 px tall.
+   * `area` may change under a test, as a window resized or the phone's
+   * keyboard hiding the "To" row (`phoneInputs.css`) changes it.
+   */
+  function smallestWindow(
+    area: {
+      room: number;
+      rowShown?: boolean;
+      head?: number;
+      box?: number;
+      /** Send's row, where files go beside Send can take two lines. */
+      sendRow?: number;
+    } = {
+      room: 349,
+    },
+  ): () => void {
+    const told: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          told.push(() => cb([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    opened = () =>
+      act(() => {
+        for (const tell of told) tell();
+      });
+    const SAID = 360;
+    const said = (el: HTMLElement) => el.dataset.composerAlerts !== undefined;
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this instanceof HTMLTextAreaElement) return area.box ?? 134;
+        if (said(this)) {
+          if (this.childElementCount === 0) return 0;
+          // Capped by the edge round it (`CAPPED_EDGE`).
+          const cap = Number.parseFloat(
+            (this.parentElement as HTMLElement).style.maxHeight,
+          );
+          return Number.isNaN(cap) ? SAID : Math.min(cap, SAID);
+        }
+        if (this.dataset.composerTo !== undefined)
+          return area.rowShown === false ? 0 : 44;
+        // Shown in the row's place, on the label line, as `phoneInputs.css`
+        // shows it.
+        if (this.dataset.composerToSummary !== undefined)
+          return area.rowShown === false ? 20 : 0;
+        if (this.dataset.composerHead !== undefined) return area.head ?? 44;
+        if (this.dataset.composerSendRow !== undefined)
+          return area.sendRow ?? 44;
+        return 44;
+      });
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        // The kept text, taller than the box at its six lines.
+        if (this instanceof HTMLTextAreaElement) return 400;
+        return said(this) && this.childElementCount > 0 ? SAID : 0;
+      });
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.cardDock === undefined ? 0 : area.room;
+      });
+    return () => {
+      height.mockRestore();
+      scroll.mockRestore();
+      client.mockRestore();
+    };
+  }
+
+  it("keeps the To row and the kept text in sight at 800x600 while a long refusal scrolls inside its own box", async () => {
+    const restore = smallestWindow();
+    try {
+      const NAMES =
+        "@alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier";
+      const comment = vi.fn(() => {
+        throw {
+          error: `No one here is called ${NAMES}. Fix the name or pick from the list. Nothing was sent.`,
+        };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      opened();
+      const TEXT = `Ping ${NAMES.split(",").join("")} please.`;
+      await sendComment(TEXT);
+      const form = screen.getByTestId("kanban-comment-form");
+      const alert = await within(form).findByRole("alert");
+      opened();
+
+      // Still the alert, naming every bad recipient.
+      expect(alert.textContent).toContain(NAMES);
+      // The "To" row is held at the top of the pinned area, a child of the
+      // form, so it stays for as long as the form scrolls.
+      const to = within(form).getByRole("group", { name: "To" });
+      const holder = to.parentElement as HTMLElement;
+      expect(holder.parentElement).toBe(form);
+      expect(holder.className).toContain("sticky");
+      expect(holder.className).toContain("top-0");
+      expect(to.dataset.recipients).toBe(JSON.stringify(DEFAULT_TO));
+      // The refusal scrolls inside its own box, a named stop a keyboard can
+      // scroll, capped so the row, it and the box fit in the 349 px area.
+      const box = within(form).getByRole("region", { name: "What went wrong" });
+      expect(box.contains(alert)).toBe(true);
+      expect(box.tabIndex).toBe(0);
+      expect(box.className).toContain("overflow-y-auto");
+      // Send, 44 px under the box, is inside the area too.
+      const cap = Number.parseFloat(capOf(form));
+      expect(cap).toBeGreaterThanOrEqual(44);
+      expect(cap).toBeLessThan(360);
+      expect(44 + cap + 134 + 44).toBeLessThanOrEqual(349);
+      // The kept text is still in the box, under the refusal.
+      const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+      expect(text.value).toBe(TEXT);
+      expect(
+        box.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      // Dismissed, nothing is capped and the box is no stop any more.
+      fireEvent.click(
+        within(alert).getByRole("button", { name: "Dismiss this error" }),
+      );
+      opened();
+      const alerts = form.querySelector(
+        "[data-composer-alerts]",
+      ) as HTMLElement;
+      expect(capOf(form)).toBe("");
+      expect(alerts.hasAttribute("tabindex")).toBe(false);
+      expect(alerts.getAttribute("role")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  /** Sends a comment naming ten people nobody is called, and waits for its refusal. */
+  async function refuseLong(): Promise<HTMLElement> {
+    const comment = vi.fn(() => {
+      throw {
+        error:
+          "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+      };
+    });
+    const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+      hylla_card_comment: () => comment(),
+    });
+    panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+    opened();
+    await sendComment("Ping @alpha-reviewer and nine more.");
+    const form = screen.getByTestId("kanban-comment-form");
+    await within(form).findByRole("alert");
+    opened();
+    return form;
+  }
+
+  const capOf = (form: HTMLElement) =>
+    (form.querySelector("[data-composer-said-edge]") as HTMLElement).style
+      .maxHeight;
+
+  it("measures again as the window is resized: grown, nothing is capped, and back at 800x600 the cap is what it was", async () => {
+    const area = { room: 349 };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseLong();
+      const first = capOf(form);
+      expect(first).not.toBe("");
+      // 1400x900: the refusal shows whole, with the label line held too.
+      area.room = 649;
+      opened();
+      expect(capOf(form)).toBe("");
+      expect(
+        (form.querySelector("[data-composer-top]") as HTMLElement).className,
+      ).toContain("sticky");
+      area.room = 349;
+      opened();
+      expect(capOf(form)).toBe(first);
+    } finally {
+      restore();
+    }
+  });
+
+  it("gives the To row's room back while the phone's keyboard hides it, so nothing is held for a row not drawn", () => {
+    // Too short for the label line, the row and the box: the row alone is
+    // held, 44 px of it.
+    const area = { room: 200, head: 30, rowShown: true };
+    const restore = smallestWindow(area);
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      expect(form.style.getPropertyValue("--composer-top")).toBe("44px");
+      // The keyboard comes up and `phoneInputs.css` hides the row: the label
+      // line, which now says who it goes to, fits with the box, and only its
+      // 30 px is held.
+      area.rowShown = false;
+      opened();
+      expect(form.style.getPropertyValue("--composer-top")).toBe("30px");
+      expect(
+        (form.querySelector("[data-composer-top]") as HTMLElement).className,
+      ).toContain("sticky");
+      // Back, the row is held again.
+      area.rowShown = true;
+      opened();
+      expect(form.style.getPropertyValue("--composer-top")).toBe("44px");
+    } finally {
+      restore();
+    }
+  });
+
+  it("at 420x280 asks the thread to give way, holds the To row over the words' first lines, and gives the room back when dismissed", async () => {
+    const area = { room: 100 };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseLong();
+      // Too short for the least of the row, the words, the box and Send.
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(true);
+      // The card's thread gives its floor up to it: the stylesheet's own
+      // rule, keyed on the form saying so.
+      const body = screen.getByTestId("kanban-card-body");
+      expect(body.className).toContain(
+        "[[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0",
+      );
+      expect(body.className).toContain(
+        "[[data-card-panel]:has([data-composer-squeezed])_&]:basis-0",
+      );
+      // The row held, the words under it to the area's foot.
+      const to = within(form).getByRole("group", { name: "To" });
+      expect((to.parentElement as HTMLElement).className).toContain("sticky");
+      expect(capOf(form)).toBe(`${100 - 44}px`);
+
+      fireEvent.click(
+        within(form).getByRole("button", { name: "Dismiss this error" }),
+      );
+      opened();
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("tries the thread in place again once a resized window settles", async () => {
+    // As measured going from 1400x900 to 800x600: the window's resize comes
+    // first, then a narrow step on the way that asks for the room.
+    const area = { room: 649 };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseLong();
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(false);
+      vi.useFakeTimers();
+      fireEvent(window, new Event("resize"));
+      area.room = 100;
+      opened();
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(true);
+      // Settled at 800x600, the thread is back and everything fits it.
+      area.room = 349;
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(false);
+      opened();
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      restore();
+    }
+  });
+
+  it("leaves a refusal whole where it, the To row and the box all fit", async () => {
+    const restore = pinnedAreaOf(400);
+    try {
+      const comment = vi.fn(() => {
+        throw { error: "No one here is called @ghost. Nothing was sent." };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      opened();
+      await sendComment("Ask @ghost.");
+      const form = screen.getByTestId("kanban-comment-form");
+      await within(form).findByRole("alert");
+      opened();
+      const alerts = form.querySelector(
+        "[data-composer-alerts]",
+      ) as HTMLElement;
+      expect(capOf(form)).toBe("");
+      expect(alerts.getAttribute("role")).toBeNull();
+      expect(
+        (form.querySelector("[data-composer-top]") as HTMLElement).className,
+      ).toContain("sticky");
+    } finally {
+      restore();
+    }
+  });
+
+  it("holds the label line, which says who it goes to while the phone's keyboard hides the To row, when a send error shows", async () => {
+    // 800x600's pinned area, the keyboard up: the row hidden, its summary on
+    // the 30 px label line. The refusal leaves no room for every part whole.
+    const area = { room: 349, head: 30, rowShown: false };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseLong();
+      expect(capOf(form)).not.toBe("");
+      const top = form.querySelector("[data-composer-top]") as HTMLElement;
+      // The label line is held, and with it who it goes to.
+      expect(top.className).toContain("sticky");
+      expect(top.className).toContain("top-0");
+      const summary = top.querySelector(
+        "[data-composer-to-summary]",
+      ) as HTMLElement;
+      expect(summary.textContent).toContain("To lead");
+      expect(form.style.getPropertyValue("--composer-top")).toBe("30px");
+      // The keyboard goes: the row is back, and it alone is held.
+      area.rowShown = true;
+      opened();
+      expect(top.className).not.toContain("sticky");
+      const to = within(form).getByRole("group", { name: "To" });
+      expect((to.parentElement as HTMLElement).className).toContain("sticky");
+    } finally {
+      restore();
+    }
+  });
+
+  it("counts the pinned area's top padding as room it does not have", () => {
+    // 134 px: the label line, the row and the box at one line, 44 px each,
+    // fit in it whole, but not in the 130 px its 4 px top padding leaves.
+    const restore = pinnedAreaOf(134);
+    try {
+      panel(boardCard());
+      const form = screen.getByTestId("kanban-comment-form");
+      const dock = form.parentElement as HTMLElement;
+      expect(dock.dataset.cardDock).toBe("");
+      const top = form.querySelector("[data-composer-top]") as HTMLElement;
+      // jsdom computes no padding from the stylesheet; set as measured.
+      dock.style.paddingTop = "0px";
+      opened();
+      expect(top.className).toContain("sticky");
+      dock.style.paddingTop = "4px";
+      opened();
+      expect(top.className).not.toContain("sticky");
+      const to = within(form).getByRole("group", { name: "To" });
+      expect((to.parentElement as HTMLElement).className).toContain("sticky");
+    } finally {
+      restore();
+    }
+  });
+
+  it("brings Send into view with a refusal, below the box it sends", async () => {
+    // Room for everything whole: nothing capped, only scrolled.
+    const restore = smallestWindow({ room: 649 });
+    try {
+      const form = await refuseLong();
+      const dock = form.parentElement as HTMLElement;
+      const text = within(form).getByRole("textbox");
+      // Out of the box, so only the refusal brings things into view.
+      text.blur();
+      // Send's row, which is what must show: where files go beside Send can
+      // run to a second line.
+      const send = within(form)
+        .getByRole("button", { name: "Send comment" })
+        .closest("[data-composer-send-row]") as HTMLElement;
+      const alerts = form.querySelector(
+        "[data-composer-alerts]",
+      ) as HTMLElement;
+      // In flow under the 44 px held lines: the words at 100, the box's foot
+      // at 600, and Send's row's at 700, past the area's 649 px foot. Each
+      // moves up as the area scrolls.
+      const at = (el: HTMLElement, top: number, bottom: number) =>
+        vi.spyOn(el, "getBoundingClientRect").mockImplementation(
+          () =>
+            ({
+              top: top - dock.scrollTop,
+              bottom: bottom - dock.scrollTop,
+            }) as DOMRect,
+        );
+      at(alerts, 100, 460);
+      at(text, 466, 600);
+      at(send, 656, 700);
+      dock.scrollTop = 0;
+      opened();
+      // Scrolled until Send's foot meets the area's, and no further.
+      expect(dock.scrollTop).toBe(51);
+    } finally {
+      restore();
+    }
+  });
+
+  it("shows the end of a capped box's text, where it was being written", async () => {
+    const area = { room: 349, box: 134 };
+    const restore = smallestWindow(area);
+    try {
+      const comment = vi.fn(() => {
+        throw {
+          error:
+            "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+        };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      // Measured at one line, 44 px, before the text grew it to six.
+      area.box = 44;
+      opened();
+      area.box = 134;
+      const form = screen.getByTestId("kanban-comment-form");
+      const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(text, {
+        target: { value: "Ping @alpha-reviewer and nine more." },
+      });
+      // Its 400 px of text shown to its end at six lines, 134 px, and not
+      // being typed in: only the cap moves what shows.
+      text.scrollTop = 400 - 134;
+      text.blur();
+      await act(async () => {
+        fireEvent.click(
+          within(form).getByRole("button", { name: "Send comment" }),
+        );
+      });
+      await within(form).findByRole("alert");
+      opened();
+      expect(capOf(form)).not.toBe("");
+      expect(document.activeElement).not.toBe(text);
+      // Capped shorter, it still shows its end, never the slice above it.
+      expect(text.scrollTop).toBe(400);
+    } finally {
+      restore();
+    }
+  });
+
+  it("leaves a capped box where it was while the caret is in the middle of its text", async () => {
+    const area = { room: 349, box: 134 };
+    const restore = smallestWindow(area);
+    try {
+      const comment = vi.fn(() => {
+        throw {
+          error:
+            "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+        };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      area.box = 44;
+      opened();
+      area.box = 134;
+      const form = screen.getByTestId("kanban-comment-form");
+      const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(text, {
+        target: { value: "Ping @alpha-reviewer and nine more." },
+      });
+      // Being edited in its middle, the caret on its fifth character, with
+      // the browser showing the lines around it, as the send is refused and
+      // the cap comes.
+      act(() => {
+        text.focus();
+        text.setSelectionRange(5, 5);
+      });
+      text.scrollTop = 120;
+      await act(async () => {
+        fireEvent.click(
+          within(form).getByRole("button", { name: "Send comment" }),
+        );
+      });
+      await within(form).findByRole("alert");
+      opened();
+      expect(capOf(form)).not.toBe("");
+      expect(document.activeElement).toBe(text);
+      expect(text.selectionEnd).toBe(5);
+      // The cap moves nothing out from under the caret.
+      expect(text.scrollTop).toBe(120);
+    } finally {
+      restore();
+    }
+  });
+
+  it("budgets the label line, not the hidden To row, when it says who the send is for in a tight area", async () => {
+    // 800x600's pinned area with the phone's keyboard up: the row hidden,
+    // the 30 px label line saying who. The words and the box share what the
+    // label line, the gap under the box and Send leave, and no more: the
+    // label line's 30 px is the row's, not room the caps may take.
+    const area = { room: 349, head: 30, rowShown: false, box: 134 };
+    const restore = smallestWindow(area);
+    try {
+      const comment = vi.fn(() => {
+        throw {
+          error:
+            "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+        };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      // Measured at one line before the text grew it to six.
+      area.box = 44;
+      opened();
+      area.box = 134;
+      const form = screen.getByTestId("kanban-comment-form");
+      const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(text, {
+        target: { value: "Ping @alpha-reviewer and nine more." },
+      });
+      text.blur();
+      await act(async () => {
+        fireEvent.click(
+          within(form).getByRole("button", { name: "Send comment" }),
+        );
+      });
+      await within(form).findByRole("alert");
+      opened();
+      const said = Number.parseFloat(capOf(form));
+      // Send's foot, measured from the box's: the parts between, 44 px each.
+      const body = form.querySelector("[data-composer-body]") as HTMLElement;
+      const send = within(form).getByRole("button", { name: "Send comment" });
+      let sendFoot = 0;
+      let past = false;
+      for (const part of body.children) {
+        if (!(part instanceof HTMLElement)) continue;
+        if (part.matches("[data-composer-box]")) {
+          past = true;
+          continue;
+        }
+        if (!past || part.offsetHeight === 0) continue;
+        sendFoot += 44;
+        if (part.contains(send)) break;
+      }
+      expect(sendFoot).toBe(44);
+      // The box keeps its six lines, 134 px, and the words take the rest:
+      // the held 30 px label line, the words, the box and Send fill the area
+      // exactly. Counted as the hidden row's 0 px, the words would take 30
+      // px more and push Send under the area's foot.
+      expect(said).toBe(349 - 30 - 134 - 44);
+    } finally {
+      restore();
+    }
+  });
+
+  /**
+   * A ten-name refusal of text that grew the box to its six lines, 134 px,
+   * sent from outside the box, so only the fit moves what shows.
+   */
+  async function refuseSixLines(area: { box?: number }): Promise<HTMLElement> {
+    const comment = vi.fn(() => {
+      throw {
+        error:
+          "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+      };
+    });
+    const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+      hylla_card_comment: () => comment(),
+    });
+    panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+    // Measured at one line before the text grew it to six.
+    area.box = 44;
+    opened();
+    area.box = 134;
+    const form = screen.getByTestId("kanban-comment-form");
+    const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(text, {
+      target: { value: "Ping @alpha-reviewer and nine more." },
+    });
+    text.blur();
+    await act(async () => {
+      fireEvent.click(
+        within(form).getByRole("button", { name: "Send comment" }),
+      );
+    });
+    await within(form).findByRole("alert");
+    opened();
+    return form;
+  }
+
+  /**
+   * The phone's tab bar, its top `over` px above the 349 px pinned area's
+   * foot, as a card that runs on under it puts it. jsdom lays the area out
+   * from the screen's top.
+   */
+  function tabBarOver(over: number): () => void {
+    const bar = document.createElement("nav");
+    bar.setAttribute("data-phone-tab-bar", "");
+    bar.getBoundingClientRect = () => new DOMRect(0, 349 - over, 402, 83);
+    document.body.append(bar);
+    return () => bar.remove();
+  }
+
+  it("keeps Send out from under the phone's tab bar with the keyboard down, the bar measured", async () => {
+    // Keyboard down: the To row shown, 44 px, and held. The words and the
+    // box share what the row, the gap and Send leave of the area. Of 349 px,
+    // with no bar over it: words 131, box 130.
+    const control = { room: 349 } as { room: number; box?: number };
+    let restore = smallestWindow(control);
+    try {
+      const form = await refuseSixLines(control);
+      expect(capOf(form)).toBe("131px");
+    } finally {
+      restore();
+      cleanup();
+    }
+    // The bar drawn over the area's last 40 px: that is no room, and the
+    // words give it up, 111 px, so Send's foot meets the bar's top.
+    const area = { room: 349 } as { room: number; box?: number };
+    restore = smallestWindow(area);
+    const unbar = tabBarOver(40);
+    try {
+      const form = await refuseSixLines(area);
+      const said = Number.parseFloat(capOf(form));
+      expect(said).toBe(111);
+      // The row, the words, the box at what the fit leaves it, and Send, in
+      // the 309 px the bar leaves.
+      expect(44 + said + 110 + 44).toBeLessThanOrEqual(349 - 40);
+    } finally {
+      unbar();
+      restore();
+    }
+  });
+
+  it("counts Send's whole row, where files go wrapping to a second line beside it", async () => {
+    // The keyboard up, as in the budget above, but where files go takes two
+    // lines beside Send: its row is 64 px, not Send's 44. Counted as Send's
+    // 44, that second line went under the area's foot.
+    const area = {
+      room: 349,
+      head: 30,
+      rowShown: false,
+      box: 134,
+      sendRow: 64,
+    };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseSixLines(area);
+      expect(Number.parseFloat(capOf(form))).toBe(349 - 30 - 134 - 64);
+    } finally {
+      restore();
+    }
+  });
+
+  it("counts the edge round the words, its border and the room inside it, in the words' height", async () => {
+    // 600 px of area: the row, 360 px of words, the box and Send take 582,
+    // and nothing is capped.
+    const area = { room: 600 } as { room: number; box?: number };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseSixLines(area);
+      expect(capOf(form)).toBe("");
+      // The edge drawn round the words, 1 px of border and 12 px of room
+      // inside it, above and below, as `CAPPED_EDGE` draws it. jsdom
+      // computes no Tailwind, so it is set on the element itself.
+      const edge = form.querySelector(
+        "[data-composer-said-edge]",
+      ) as HTMLElement;
+      for (const side of ["Top", "Bottom"] as const) {
+        edge.style[`border${side}Style`] = "solid";
+        edge.style[`border${side}Width`] = "1px";
+        edge.style[`padding${side}`] = "12px";
+      }
+      opened();
+      // The words now take 386 px, 8 more than the 378 the row, the box and
+      // Send leave: they are capped there. Counted without their edge, they
+      // showed uncapped and Send went 26 px under the area's foot.
+      expect(capOf(form)).toBe("378px");
+      expect(44 + 378 + 134 + 44).toBe(600);
+    } finally {
+      restore();
+    }
+  });
+
+  it("clips a capped refusal's scrolled words inside its edge, clear of the border, its foot too", async () => {
+    const design = await loadAppDesign();
+    const css = (token: string) => design.candidatesToCss([token])[0] ?? "";
+    // What a box's own classes draw, at rest: no variant, no child rule.
+    const atRest = (el: Element) =>
+      [...el.classList]
+        .filter((t) => !t.replace(/\[[^\]]*\]/g, "").includes(":"))
+        .map(css)
+        .join("\n");
+    const restore = smallestWindow({ room: 349 });
+    try {
+      const form = await refuseLong();
+      const region = within(form).getByRole("region", {
+        name: "What went wrong",
+      });
+      // Tailwind's own compiler is the judge: jsdom draws and clips nothing.
+      // The words scroll in a box that draws no edge of its own...
+      const scroll = atRest(region);
+      expect(scroll).toMatch(/overflow-y:\s*auto/);
+      expect(scroll).not.toMatch(/border-width/);
+      expect(scroll).not.toMatch(/padding/);
+      // ...inside one that does not scroll: it draws the border on every
+      // side, clips what is in it, and keeps room between the border and
+      // where the scrolled words are cut off, above and below. Scrolled by
+      // the box drawing the border, the words ran on to it and past it.
+      const edge = region.parentElement as HTMLElement;
+      expect(edge.dataset.composerSaidEdge).toBe("");
+      expect(edge.style.maxHeight).not.toBe("");
+      const drawn = atRest(edge);
+      expect(drawn).toMatch(/border-width:\s*1px/);
+      expect(drawn).toMatch(/overflow:\s*hidden/);
+      expect(drawn).not.toMatch(/overflow-y:\s*auto/);
+      expect(drawn).toMatch(
+        /padding-block:\s*calc\(var\(--spacing\)\s*\*\s*3\)/,
+      );
+      // The alert in it gives up its own edge and the room inside it, which
+      // the edge draws instead.
+      const alert = within(region).getByRole("alert");
+      expect(alert.parentElement).toBe(region);
+      for (const [token, rule] of [
+        ["*:data-[slot=alert]:border-0", /border-width:\s*0/],
+        [
+          "*:data-[slot=alert]:py-0",
+          /padding-block:\s*calc\(var\(--spacing\)\s*\*\s*0\)|padding-block:\s*0/,
+        ],
+      ] as const) {
+        expect([...region.classList]).toContain(token);
+        expect(css(token)).toMatch(/\[data-slot="?alert"?\]/);
+        expect(css(token)).toMatch(rule);
+      }
+    } finally {
+      restore();
+    }
+  }, 60_000);
 
   it("folds one name too where it and Add would take two lines, as in a narrow pane", () => {
     const top = vi

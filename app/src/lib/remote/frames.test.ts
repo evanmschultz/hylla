@@ -126,9 +126,25 @@ describe("terminal frame codec", () => {
       // A restarting listener leaves the phone enrolled; `CLOSE_RESTARTING`
       // in `src-tauri/src/modules/remote/server.rs` is the twin.
       RESTARTING: 4010,
+      // An unpaired phone that proved its key; `CLOSE_REMOVED` in
+      // `src-tauri/src/modules/remote/server.rs` is the twin.
+      REMOVED: 4011,
       SESSION_ENDED: 1001,
       UNSUPPORTED: 1003,
     });
+  });
+
+  it("reads an unpairing apart from a rejection, and its close fits the control frame", () => {
+    const payload = encodeClosePayload(CLOSE.REMOVED, "device_removed");
+    expect([
+      decodeClose(CLOSE.REMOVED, "device_removed").kind,
+      decodeClosePayload(payload),
+      payload.length <= 125,
+    ]).toEqual([
+      "device-removed",
+      { code: 4011, reason: "device_removed" },
+      true,
+    ]);
   });
 
   it("reads a restarting desktop apart from a rejection", () => {

@@ -10,7 +10,9 @@ simple command is found, after env assignments and through the wrappers in WRAPP
 `eval`, `find -exec`, `rustup run` and the value of an `alias`. `cargo` and `cargo-<sub>` binaries
 (`cargo-nextest`, `cargo-clippy`) there, by any path, are invocations. A word that merely NAMES cargo — `rg cargo`,
 `git commit -m "... cargo ..."`, a heredoc body inside `$(...)`, a `${X:-cargo}` default — is not,
-and passes.
+and passes. A `case` subject and its patterns are matched, never run, so a runtime value there is
+not a command name; each arm's body is read as commands, and a `case` this cannot read to its
+`esac` is refused.
 
 AN ALIAS IS THE COMMAND IT STANDS FOR. An array alias is every config file's array JOINED,
 shallowest first, then `CARGO_ALIAS_<NAME>` (on the command, then the environment) appended; a
@@ -209,13 +211,14 @@ def _scratch_root():
 
 
 class Word:
-    __slots__ = ("text", "template", "dynamic", "subs")
+    __slots__ = ("text", "template", "dynamic", "subs", "quoted")
 
     def __init__(self):
         self.text = ""        # the literal a shell passes, runtime parts left out
         self.template = ""    # the literal with simple $NAME kept as ${NAME}, for expansion
         self.dynamic = False  # a runtime value other than a simple $NAME shaped it
         self.subs = []        # command strings run to produce parts of it
+        self.quoted = False   # a quote or backslash in it, so the shell never reads it as a keyword
 
     def add(self, s):
         self.text += s
@@ -452,6 +455,7 @@ def lex(s):
                 i += 2
                 continue
             word = word or Word()
+            word.quoted = True
             if i + 1 < len(s):
                 word.add(s[i + 1])
             i += 2
@@ -478,6 +482,8 @@ def lex(s):
                 tokens.append(delim)
             continue
         word = word or Word()
+        if c in "'\"" or s.startswith(("$'", '$"'), i):
+            word.quoted = True
         if c == "'":
             j = s.find("'", i + 1)
             if j < 0:
@@ -779,12 +785,19 @@ def _analyze(command, assigned, out, depth):
         return
     tokens = lex(command)
     simple, redirect_next, heredoc_ops = [], False, []
+    # One entry per open `case`: "subject", "in", "pattern" or "body". A subject and the patterns
+    # are words the shell matches, never runs; only their substitutions run.
+    cases = []
 
     def close():
         nonlocal simple, heredoc_ops
         if simple:
             _simple(simple, heredoc_ops, assigned, out, depth)
         simple, heredoc_ops = [], []
+
+    def unreadable_case():
+        out.undecidable.append("a `case` statement this cannot read")
+        cases.clear()
 
     for tok in tokens:
         if isinstance(tok, tuple):
@@ -793,7 +806,35 @@ def _analyze(command, assigned, out, depth):
                 for sub in _substitutions(body):
                     _analyze(sub, assigned, out, depth + 1)
             continue
+        if cases and cases[-1] != "body":
+            mode = cases[-1]
+            if isinstance(tok, str):
+                if mode == "pattern" and tok in ("(", "|", "\n"):
+                    continue
+                if mode == "pattern" and tok == ")":
+                    cases[-1] = "body"
+                    continue
+                if mode == "in" and tok == "\n":
+                    continue
+                unreadable_case()
+                continue
+            for sub in tok.subs:
+                _analyze(sub, assigned, out, depth + 1)
+            if mode == "subject":
+                cases[-1] = "in"
+            elif mode == "in":
+                if _keyword(tok, "in"):
+                    cases[-1] = "pattern"
+                else:
+                    unreadable_case()
+            elif _keyword(tok, "esac"):
+                cases.pop()
+            continue
         if isinstance(tok, str):
+            if cases and tok in (";;", ";&", ";;&"):
+                close()
+                cases[-1] = "pattern"
+                continue
             if tok in REDIRECTS:
                 redirect_next = True
                 heredoc_ops.append(tok)
@@ -808,13 +849,34 @@ def _analyze(command, assigned, out, depth):
         if redirect_next:
             redirect_next = False
             continue
+        # A redirect makes the next word a command word, never a reserved one: bash runs
+        # `>/dev/null case` as a program named `case`, and the lines after it as commands.
+        if not heredoc_ops and all(_keyword(w, *BEFORE_COMMAND) for w in simple):
+            if _keyword(tok, "case"):
+                cases.append("subject")
+                continue
+            if cases and _keyword(tok, "esac"):
+                close()
+                cases.pop()
+                continue
         simple.append(tok)
     close()
+    if cases:
+        out.undecidable.append("a `case` statement with no `esac`")
+
+
+# Reserved words after which the next word is a command name.
+BEFORE_COMMAND = frozenset({"if", "then", "else", "elif", "do", "while", "until", "{", "!"})
 
 
 def _plain(word):
     """Whether no runtime value shaped `word`, so its text is what the shell reads."""
     return not word.dynamic and "${" not in word.template
+
+
+def _keyword(word, *names):
+    """Whether `word` is one of the reserved words `names`: written bare, as a shell reads one."""
+    return _plain(word) and not word.quoted and word.text in names
 
 
 def _after_reserved(words):

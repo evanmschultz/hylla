@@ -4,6 +4,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { AddFiles, NotInserted } from "@/features/attachments/AddFiles";
 import { createHyllaClient, type SavedAttachment } from "@/lib/hylla";
 import { labelInName } from "@/lib/labelInName";
+import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { appliedZoom } from "@/lib/useZoom";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { useKeyboardKeys, useStandingKeys } from "@/mobile/KeyboardKeysBar";
@@ -868,7 +869,9 @@ function PhoneTerminalControls({
 /**
  * Mounts the keys button and touch gestures for the focused pane of the
  * active terminal tab. `compact` is the phone BUILD (useCompactLayout), never
- * a width, so a narrow desktop window gets neither.
+ * a width, so a narrow desktop window gets neither. A phone the computer
+ * removed gets none of it: nothing it typed or added could arrive, and
+ * Pair again, on the link's band, is its one way back.
  */
 export function ActiveTerminalKeyBar({
   tabs,
@@ -881,7 +884,8 @@ export function ActiveTerminalKeyBar({
   compact: boolean;
   surface?: RefObject<HTMLElement | null>;
 }) {
-  if (!compact) return null;
+  const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
+  if (!compact || removed) return null;
   const tab = tabs.find((t) => t.id === activeId);
   if (tab?.kind !== "terminal" || tab.cold) return null;
   return (

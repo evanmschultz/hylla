@@ -19,6 +19,12 @@ type Props = {
   onTap: (item: PhoneBarItem) => void;
 };
 
+/**
+ * Finds the bar, for what runs on under it and must keep its own foot in
+ * sight (`coveredFoot` in the board's composer).
+ */
+export const PHONE_TAB_BAR = "[data-phone-tab-bar]";
+
 /** The bar's height on the page's root, read by what stands above the bar. */
 const HEIGHT_VAR = "--phone-tab-bar-height";
 
@@ -58,6 +64,7 @@ export function PhoneTabBar({ items, onTap }: Props) {
       ref={ref}
       aria-label="Main"
       data-testid="phone-tab-bar"
+      data-phone-tab-bar=""
       // The keyboard covers this bar on every iPhone app; here the page
       // shrinks above the keyboard instead, so the bar steps aside rather than
       // take rows from what is being typed into. It steps aside for the bar

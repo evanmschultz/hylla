@@ -113,8 +113,10 @@ def case(fn):
 class PairDesktop(dt.FakeDesktop):
     """The declare suite's desktop, plus the pairing commands, logging what it is asked."""
 
-    def __init__(self, identifier, log, **kw):
+    def __init__(self, identifier, log, connected=False, **kw):
         self.log = log
+        # The phone was unlocked earlier this launch: once enrolled it dials and is on the link.
+        self.connected = connected
         self.devices, self.requests, self.shows = [], [], 0
         self.lock = threading.Lock()
         super().__init__(identifier, **kw)
@@ -136,12 +138,20 @@ class PairDesktop(dt.FakeDesktop):
                 if self.shows == 2 and not self.devices:
                     self.requests = [{"id": "req-1", "label": "iPhone"}]
                 return {"view": self.pairing()}
+            if cmd == "remote_pairing_offering":
+                if not isinstance(args.get("shown"), bool):
+                    return {"error": f"bad offering {args}"}
+                return {"view": None}
             if cmd == "remote_pairing_decide":
                 if args != {"id": "req-1", "allow": True} or not self.requests:
                     return {"error": f"bad decide {args}"}
                 self.requests = []
                 self.devices = [{"id": "dev-1", "label": "iPhone", "fingerprint": "ab:cd"}]
                 return {"view": self.pairing()}
+            if cmd == "remote_connections":
+                live = self.connected and bool(self.devices)
+                return {"view": [{"connection": 1, "deviceId": "dev-1", "label": "iPhone"}]
+                        if live else []}
             return super().answer(cmd, args)
 
     def pairing(self):
@@ -151,11 +161,14 @@ class PairDesktop(dt.FakeDesktop):
 
 
 @contextlib.contextmanager
-def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, **lane_kw):
+def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, labels=None,
+        connected=False, **lane_kw):
     """A lane test dir, a fake desktop holding its settings.db, a recorded keeper, the stand-ins.
 
     `devices` is the simulator list: a list of (name, udid, state), where "{keeper}" in a name is
-    the keeper's pid. Yields a dict with the desktop, root, keeper, env and a reader of the log."""
+    the keeper's pid. `labels` replaces the phone's label map; `connected` puts the phone on the
+    link once enrolled. Yields a dict with the desktop, root, keeper, env and a reader of the
+    log."""
     with dt.lane(job, **lane_kw) as root:
         work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
         log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
@@ -173,11 +186,13 @@ def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, *
         entries = [{"name": n.replace("{keeper}", str(kpid)), "udid": u, "state": s,
                     "isAvailable": True} for n, u, s in devices]
         with open(conf, "w", encoding="utf-8") as fh:
-            json.dump({"devices": {RUNTIME: entries}, "labels": LABELS, "screen": SCREEN,
+            json.dump({"devices": {RUNTIME: entries},
+                       "labels": LABELS if labels is None else labels, "screen": SCREEN,
                        "text_fails": text_fails}, fh)
         env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
                CONF_VAR: conf}
-        d = PairDesktop(f"app.hylla.test.{job}" if identifier is None else identifier, log)
+        d = PairDesktop(f"app.hylla.test.{job}" if identifier is None else identifier, log,
+                        connected=connected)
 
         def events():
             with open(log, encoding="utf-8") as fh:
@@ -397,7 +412,10 @@ def steps_of(r):
     """The log reduced to the steps that matter, in the order they happened."""
     out = []
     for e in r["events"]():
-        if e["who"] == "desktop":
+        if e["who"] == "desktop" and e["cmd"] == "remote_pairing_offering":
+            # Which way it was told matters as much as that it was told.
+            out.append(("desktop", e["cmd"], (e.get("args") or {}).get("shown")))
+        elif e["who"] == "desktop":
             out.append(("desktop", e["cmd"]))
         elif e["who"] == "idb" and e["argv"][:2] == ["ui", "tap"]:
             out.append(("tap", e.get("label")))
@@ -410,11 +428,13 @@ def steps_of(r):
     return out
 
 
-PAIR_STEPS = [
+PAIRED_STEPS = [
     ("desktop", "plugin:app|identifier"),
     ("desktop", "remote_link_settings_show"),
     ("desktop", "remote_link_settings_save"),
     ("desktop", "remote_pairing_show"),
+    # The desktop listens for a pairing only while it is told a code is shown.
+    ("desktop", "remote_pairing_offering", True),
     ("tap", "Show more"),
     ("tap", "No camera? Paste the pairing link"),
     ("text", True),
@@ -422,8 +442,12 @@ PAIR_STEPS = [
     ("desktop", "remote_pairing_show"),
     ("desktop", "remote_pairing_decide"),
     ("desktop", "remote_pairing_show"),
+    ("desktop", "remote_pairing_offering", False),
     ("notify", "-s com.apple.BiometricKit.enrollmentChanged 1"),
     ("notify", "-p com.apple.BiometricKit.enrollmentChanged"),
+    ("desktop", "remote_connections"),
+]
+PAIR_STEPS = PAIRED_STEPS + [
     ("tap", "Unlock"),
     ("notify", "-p com.apple.BiometricKit_Sim.pearl.match"),
 ]
@@ -479,6 +503,27 @@ def a_failing_phone_step_fails_loud_without_the_link():
             fail("idb text fails: went on to tap Pair")
         if r["desktop"].opened != r["desktop"].closed:
             fail("idb text fails: the session was left open")
+        # Told a code is shown, the desktop is told it stopped, even on the way out of a failure.
+        offers = [s[2] for s in steps_of(r) if s[:2] == ("desktop", "remote_pairing_offering")]
+        if offers != [True, False]:
+            fail(f"idb text fails: the shown code was not cleared on the way out: {offers}")
+
+
+@case
+def a_repair_on_an_unlocked_phone_does_not_wait_for_unlock():
+    """The app asks for its unlock once a launch: paired again in a launch already unlocked, it
+    draws no Unlock and dials at once. Pairing sees it on the link and taps nothing more."""
+    with rig(labels={k: v for k, v in LABELS.items() if k != "Unlock"}, connected=True) as r:
+        got = pair(r)
+        expect("re-pair, already unlocked", got, 0)
+        code, out, _ = got
+        if code:
+            return
+        if steps_of(r) != PAIRED_STEPS:
+            fail("re-pair, already unlocked: steps out of order or missing:\n  "
+                 + "\n  ".join(map(str, steps_of(r))))
+        if "already unlocked" not in out:
+            fail(f"re-pair, already unlocked: did not say so: {out}")
 
 
 @case

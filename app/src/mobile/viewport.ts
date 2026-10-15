@@ -303,19 +303,40 @@ export function revealField(
   // What the form says about the field above it, such as a file it refused,
   // comes up with it where all of it fits: said out of sight, it is not said.
   const said = form?.querySelector<HTMLElement>(SHOWN_WITH_FIELD) ?? null;
+  // What the field's nearest pane holds over its top, as a board composer
+  // pinned under a card holds its label line and "To" row: the field's own
+  // scroll margin says how much, the way it does to the browser's scrolling.
+  let held = Number.parseFloat(getComputedStyle(field).scrollMarginTop) || 0;
   for (let pane = field.parentElement; pane; pane = pane.parentElement) {
     const { overflowY } = getComputedStyle(pane);
     if (overflowY !== "auto" && overflowY !== "scroll") continue;
+    const covers = held;
+    held = 0;
     if (pane.scrollHeight <= pane.clientHeight) continue;
     const shown = pane.getBoundingClientRect();
+    // Held, a sticky line stops inside the pane's border and top padding.
+    const heldFoot =
+      covers > 0
+        ? shown.top +
+          pane.clientTop +
+          (Number.parseFloat(getComputedStyle(pane).paddingTop) || 0) +
+          covers
+        : shown.top;
     const edge = {
-      top: Math.max(shown.top, band.top),
+      top: Math.max(heldFoot, band.top),
       bottom: Math.min(shown.bottom, band.bottom),
     };
-    const spaced = {
-      top: edge.top + REVEAL_MARGIN,
-      bottom: edge.bottom - REVEAL_MARGIN,
-    };
+    // A pane that holds lines over its top fits what it holds under them to
+    // its own edges (`fitPinned`): its owner keeps Send at its foot. Kept
+    // clear of those edges by a margin too, every key typed moved it by the
+    // margin, carrying a send's refusal up under the held lines.
+    const spaced =
+      covers > 0
+        ? edge
+        : {
+            top: edge.top + REVEAL_MARGIN,
+            bottom: edge.bottom - REVEAL_MARGIN,
+          };
     const fieldBox = field.getBoundingClientRect();
     const caret = caretSpan(field);
     // Where even one line of context does not fit, the line being typed

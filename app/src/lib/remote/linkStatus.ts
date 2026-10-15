@@ -87,6 +87,30 @@ export function onLinkBand(fn: () => void): () => void {
   };
 }
 
+/**
+ * Whether the computer removed this device. Then no dial brings the link
+ * back, so nothing on screen may say it will: only pairing again does.
+ */
+let removed = false;
+const removedListeners = new Set<() => void>();
+
+export function linkRemoved(): boolean {
+  return removed;
+}
+
+export function setLinkRemoved(next: boolean): void {
+  if (next === removed) return;
+  removed = next;
+  for (const fn of [...removedListeners]) fn();
+}
+
+export function onLinkRemoved(fn: () => void): () => void {
+  removedListeners.add(fn);
+  return () => {
+    removedListeners.delete(fn);
+  };
+}
+
 const redialListeners = new Set<() => void>();
 
 /**

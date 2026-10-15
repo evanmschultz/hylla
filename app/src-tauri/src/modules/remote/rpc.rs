@@ -367,7 +367,35 @@ const SPLIT_ACCEPT_CMD: &str = "rpc_split_accept";
 /// let through, on the same connection, so no list can leave an answer
 /// unreadable.
 fn link_own(cmd: &str) -> bool {
-    cmd == PART_CMD || cmd == SPLIT_ACCEPT_CMD
+    cmd == PART_CMD || cmd == SPLIT_ACCEPT_CMD || cmd == ROUTES_CMD
+}
+
+/// The call a phone makes once admitted to learn where to dial this desktop
+/// next time: its own routes' addresses, preferred first. Belongs to the link:
+/// it names only addresses the phone may already dial, for the phone asking.
+pub(super) const ROUTES_CMD: &str = "rpc_routes";
+
+/// `rpc_routes`: `{addrs: ["ip:port", …]}` for the calling device. Empty while
+/// nothing is known, which the phone reads as "keep what you have".
+fn register_routes<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
+    let app = app.clone();
+    table.add(ROUTES_CMD, move |_: Args, out: Outbound| {
+        let app = app.clone();
+        async move {
+            let addrs: Vec<String> = match (
+                tauri::Manager::try_state::<crate::phone_link::RouteBook>(&app),
+                out.device.as_deref(),
+            ) {
+                (Some(book), Some(id)) => book
+                    .for_device(id)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            Ok(Reply::Json(serde_json::json!({ "addrs": addrs })))
+        }
+    });
 }
 
 /// `rpc_part { token, offset }`: one part of an answer this connection holds,
@@ -659,6 +687,7 @@ impl Dispatcher {
         let session_limits = SessionLimits::declared(cascade)?;
         let mut table = Table::default();
         register_parts(&mut table);
+        register_routes(&mut table, app);
         channel::register(&mut table, app);
         cmd_fs::register(&mut table, app);
         cmd_git::register(&mut table, app);
@@ -711,12 +740,13 @@ async fn run_call(rpc: Arc<Dispatcher>, call: PhoneFrame, out: Outbound) {
 pub(super) async fn handle(
     State(shared): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    axum::Extension(super::server::Arrived(arrived)): axum::Extension<super::server::Arrived>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     upgrade(
         shared,
-        peer,
+        (peer, arrived),
         &headers,
         ws,
         PATH,
@@ -1124,10 +1154,87 @@ mod tests {
                 true,
                 true,
                 rejected.clone(),
-                rejected.clone(),
                 rejected,
+                // A new desktop key unpairs the phone on this link, which proved it was paired.
+                Answer::Closed(4011, "device_removed".to_owned()),
             ),
             "undeclared {undeclared:?}\nunimplemented {unimplemented:?}\nbare prefix {bare_prefix:?}"
+        );
+    }
+
+    /// A phone learns where to dial this desktop from the link itself, whatever the declared
+    /// command list says: its own routes' addresses, in its own order. Sized past anything real:
+    /// a desktop on many networks at once, both families at their widest spelling, in a book of
+    /// hundreds of paired devices with long ids. The answer names this phone's addresses only,
+    /// so the book's size never reaches the wire, and it travels whole in one frame.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_reads_its_own_routes_over_the_link_whatever_the_command_list() {
+        use hylla_settings::{PhoneLinkRoutes, Route};
+        let app = tauri::test::mock_builder()
+            .manage(crate::phone_link::RouteBook::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds");
+        let lans: Vec<SocketAddr> = (0..16)
+            .map(|i| format!("192.168.{i}.254:65535").parse().expect("addr"))
+            .collect();
+        let tailnet: Vec<SocketAddr> = vec![
+            "100.127.255.254:65535".parse().expect("addr"),
+            "[fd7a:115c:a1e0:ffff:ffff:ffff:ffff:ffff]:65535"
+                .parse()
+                .expect("addr"),
+        ];
+        let served: Vec<(SocketAddr, Route)> = tailnet
+            .iter()
+            .map(|a| (*a, Route::Tailscale))
+            .chain(lans.iter().map(|a| (*a, Route::Lan)))
+            .collect();
+        let server = testing::serve(&declaration(Some("pty_list_shells")), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        // The phone pairs from a code on screen, as the panel shows it.
+        tauri::Manager::state::<crate::phone_link::RouteBook>(&app).set_code_shown(true);
+        let mut ws = phone(&server).await;
+        let own = server
+            .enrolled_device_ids()
+            .into_iter()
+            .next()
+            .expect("the phone is enrolled");
+        // Hundreds of other devices, each id far longer than any real one, each with a choice
+        // that would change the answer if it leaked into this phone's.
+        let mut devices: std::collections::BTreeMap<String, Vec<Route>> = (0..512)
+            .map(|i| (format!("{i:0>256}"), vec![Route::Lan]))
+            .collect();
+        devices.insert(own, vec![Route::Tailscale, Route::Lan]);
+        tauri::Manager::state::<crate::phone_link::RouteBook>(&app).set(
+            served,
+            Some(PhoneLinkRoutes {
+                next: vec![Route::Lan],
+                devices,
+            }),
+        );
+
+        let answer = call(&mut ws, plain(1, super::ROUTES_CMD)).await;
+
+        let want: Vec<String> = tailnet
+            .iter()
+            .chain(lans.iter())
+            .map(ToString::to_string)
+            .collect();
+        let Answer::Frame(DesktopFrame::OkJson { id: 1, value }) = &answer else {
+            panic!("rpc_routes answered {answer:?}");
+        };
+        let size = serde_json::to_vec(value).expect("json").len();
+        eprintln!(
+            "MEASURED rpc_routes answer: {size} bytes for {} addresses",
+            want.len()
+        );
+        assert_eq!(value, &serde_json::json!({ "addrs": want }));
+        let part: usize = PART_BYTES.parse().expect("declared part size");
+        let frame: usize = MAX_FRAME_BYTES.parse().expect("declared frame bound");
+        assert!(
+            size < part.min(super::frames::max_raw_reply(frame)),
+            "{size} bytes do not fit one part of {part} or one frame of {frame}"
         );
     }
 
@@ -1310,6 +1417,10 @@ mod tests {
                 keystrokes,
             },
             Arc::new(rpc),
+            super::super::server::Books {
+                routes: None,
+                removed: Arc::default(),
+            },
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await

@@ -107,8 +107,8 @@ describe("registering this phone for Apple push", () => {
 
     const notice = await registering;
     expect(notice?.kind).toBe("failed");
-    expect(notice?.kind === "failed" && notice.why).toContain(
-      `"${PUSH_REGISTER}" is not declared`,
+    expect(notice?.kind === "failed" && notice.why).toBe(
+      `the computer did not keep it: "${PUSH_REGISTER}" is not declared`,
     );
     expect(logged).toHaveBeenCalledTimes(1);
   });

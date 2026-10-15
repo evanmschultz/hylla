@@ -486,6 +486,11 @@ def _judge_token(token: str, cwds: list, walk: bool) -> str | None:
     return None
 
 
+def _globbed(token: str) -> bool:
+    """Whether a word holds a glob, so a refusal of it may be a pattern rather than a path."""
+    return any(part == ("unk", "glob") for text in _candidates(token) for part in _parts(text))
+
+
 def _program(word: str) -> str | None:
     """The program a command word names (its file name), or None when it cannot be told."""
     word = word[1:] if word.startswith("=") and len(word) > 1 else word
@@ -984,7 +989,8 @@ def _segment(tokens: list[str], ctx: Context, depth: int):
     for t in tokens:
         hit = _judge_token(t, ctx.cwds, walk=False)
         if hit:
-            raise Refused(_PRIVACY.format(word=t, target=hit))
+            text = _PRIVACY_PATTERN if _globbed(t) else _PRIVACY
+            raise Refused(text.format(word=t, target=hit))
     for line in _env_split_strings(tokens):
         _analyze(line, ctx, depth + 1)
     words = list(_command_words(tokens))
@@ -992,6 +998,8 @@ def _segment(tokens: list[str], ctx: Context, depth: int):
         word = tokens[k]
         name = _program(word)
         if name is None:
+            if word.lstrip("=") == "[":
+                raise Refused(_OPAQUE_BRACKET)
             raise Refused(_OPAQUE.format(word=word.replace(SUBST, "$(...)")))
         args = _args(tokens, k)
         if _escalator_handed(name, args):
@@ -1127,6 +1135,13 @@ _PRIVACY = ("Refused: `{word}` names a macOS privacy folder ({target}). Touching
             "privacy prompt on the developer's Mac and read his private files. Agents never read, "
             "list or write these folders. A privacy PATH is refused anywhere in a command, even "
             "inside a string or message; write the folder's bare name (`Downloads`) instead.")
+# The guard reads a glob character as "any path", so a quoted regex, XPath or glob can match a
+# privacy folder. The pattern still runs if it reaches the program from a file.
+_PRIVACY_PATTERN = (
+    "Refused: `{word}` holds glob characters, so this guard reads it as a path that could be a "
+    "macOS privacy folder ({target}). If it is a PATTERN (a regex, an XPath, a glob in quotes), "
+    "not a path, pass it through a file: write it with the Write tool, then use `rg -f FILE` or "
+    "`grep -f FILE`, or the script's own option that reads the pattern from a file.")
 _WALK = ("Refused: `{cmd}` would walk `{word}`, which is or holds {target}. A walk there reaches "
          "macOS privacy folders and raises a privacy prompt. Name the exact sub-folder you need, "
          "for example `du -sh ~/Library/Caches/Homebrew`.")
@@ -1138,6 +1153,11 @@ _SUDO = ("Refused: `{word}` runs as root, in any spelling. Agents never use sudo
          "needs root, put it on the board for the developer.")
 _OPAQUE = ("Refused: the program `{word}` is named at run time, so this guard cannot rule out sudo. "
            "Write the program name out.")
+# `[` is read here as a glob, so the test builtin's bracket spelling cannot be told from a
+# program named at run time; its word spelling can.
+_OPAQUE_BRACKET = ("Refused: this guard reads `[` as a program named at run time, so it cannot "
+                   "rule out sudo. Write `test ...` instead of `[ ... ]`, for example "
+                   "`while test $n -lt 6; do ...; done`.")
 
 
 def main() -> int:

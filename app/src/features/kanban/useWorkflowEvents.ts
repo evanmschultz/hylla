@@ -18,6 +18,7 @@
  * position survive a transient failure).
  */
 
+import { failedOnLink } from "@/lib/boardReader";
 import type { WorkflowEvent } from "@/lib/hylla";
 import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
 import { onLinkStatus } from "@/lib/remote/linkStatus";
@@ -133,8 +134,14 @@ export class WorkflowEventPoller {
       (err: unknown) => {
         this.reading = false;
         if (!this.running) return;
-        this.declError = `How often the board's runs are checked is not declared: ${describeError(err)}`;
-        this.setState({ error: this.declError, loading: false });
+        // With the link away the declaration was never asked: the link is the
+        // cause, said in its own words, and the read waits for it to return.
+        if (failedOnLink(err)) {
+          this.setState({ error: describeError(err), loading: false });
+        } else {
+          this.declError = `How often the board's runs are checked is not declared: ${describeError(err)}`;
+          this.setState({ error: this.declError, loading: false });
+        }
         this.unlink ??= onLinkStatus((status) => {
           if (status !== "live" || !this.running) return;
           this.unlink?.();

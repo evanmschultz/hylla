@@ -61,6 +61,9 @@ mod node_type;
 mod notices;
 mod phone_link;
 mod phone_link_addresses;
+mod phone_link_network;
+mod phone_link_removed;
+mod phone_link_routes;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -158,13 +161,19 @@ pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
-    FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
-    TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
+    FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkCasError, PhoneLinkError,
+    PhoneLinkTuning, TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
     shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
     shipped_tailscale_lookup,
 };
 pub use phone_link_addresses::{
     AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,
+};
+pub use phone_link_network::{NetworkCheck, PHONE_LINK_NETWORK_CHECK_KEY, shipped_network_check};
+pub use phone_link_removed::{PHONE_LINK_REMOVED_KEY, RemovedDevices};
+pub use phone_link_routes::{
+    InvalidRoutes, PHONE_LINK_ROUTES_KEY, PhoneLinkRoutes, Route, RoutesError,
+    shipped_phone_link_routes,
 };
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;

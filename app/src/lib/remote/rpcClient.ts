@@ -329,8 +329,8 @@ export function createRpcClient(
         // A pause is not an unpairing, and the phone is the only place the
         // difference is visible: told it was rejected, the user pairs again.
         ev.code === CLOSE.PAUSED
-          ? "the desktop paused the link"
-          : `link to the desktop closed (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
+          ? "the computer paused the link"
+          : `link to the computer closed (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
         decodeClose(ev.code, ev.reason),
       ),
     );
@@ -339,7 +339,7 @@ export function createRpcClient(
   socket.addEventListener("error", (ev) => {
     // The native link reports why it failed; a browser WebSocket error carries nothing.
     const why = ev instanceof Error ? `: ${ev.message}` : "";
-    end(new RemoteError("disconnected", `link to the desktop failed${why}`));
+    end(new RemoteError("disconnected", `link to the computer failed${why}`));
   });
 
   const frameFor = (
@@ -448,7 +448,7 @@ export function createRpcClient(
       end(
         new RemoteError(
           "disconnected",
-          "link to the desktop was closed by this device",
+          "link to the computer was closed by this device",
         ),
       );
       socket.close(1000);

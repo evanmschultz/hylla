@@ -1,5 +1,10 @@
 import { Button } from "@/components/ui/button";
-import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  linkRemoved,
+  linkStatus,
+  onLinkRemoved,
+  onLinkStatus,
+} from "@/lib/remote/linkStatus";
 // The store alone: the module's index pulls in the terminal, whose import
 // binds a Tauri listener.
 import { useAttentionByTab } from "@/modules/agents/store/attention";
@@ -52,7 +57,8 @@ export function TerminalsList({
   desktop,
   shells,
 }: TerminalsListProps) {
-  const { computer, listing, refresh, rows } = useTerminalRows({
+  // Removed: the phone's band says why, once; the list says its effect.
+  const { computer, listing, refresh, rows, removed } = useTerminalRows({
     terminals,
     desktop,
     shells,
@@ -75,15 +81,18 @@ export function TerminalsList({
         <h2 id="terminals-title" className="text-section">
           Terminals
         </h2>
-        <Button
-          variant="ghost"
-          size="touch"
-          aria-label="New terminal"
-          onClick={onNew}
-        >
-          <HugeiconsIcon icon={Add01Icon} size={16} strokeWidth={1.75} />
-          New
-        </Button>
+        {/* Removed, no terminal can start: a New that only fails is not offered. */}
+        {removed ? null : (
+          <Button
+            variant="ghost"
+            size="touch"
+            aria-label="New terminal"
+            onClick={onNew}
+          >
+            <HugeiconsIcon icon={Add01Icon} size={16} strokeWidth={1.75} />
+            New
+          </Button>
+        )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
         {rows.length > 0 ? (
@@ -101,13 +110,23 @@ export function TerminalsList({
               })
             }
           />
-        ) : desktop !== null &&
-          (listing.kind === "loading" || listing.kind === "waiting") ? null : (
+        ) : removed ||
+          (desktop !== null &&
+            (listing.kind === "loading" ||
+              listing.kind === "waiting")) ? null : (
           <p className="px-4 py-2 text-body text-muted-foreground">
             No terminals yet. New starts one {runsOn(computer)}.
           </p>
         )}
-        {desktop === null ? null : listing.kind === "loading" ? (
+        {desktop === null ? null : removed ? (
+          <p
+            role="status"
+            data-testid="terminals-off"
+            className="px-4 py-2 text-body text-muted-foreground"
+          >
+            Terminals are off.
+          </p>
+        ) : listing.kind === "loading" ? (
           <p
             role="status"
             className="px-4 py-2 text-body text-muted-foreground"
@@ -132,7 +151,7 @@ export function TerminalsList({
             Could not list the terminals {runsOn(computer)}. Try Refresh.
           </p>
         ) : null}
-        {desktop === null ? null : (
+        {desktop === null || removed ? null : (
           <div className="px-2 pt-1">
             {/* 44 pt: the smallest target a finger hits reliably. */}
             <button
@@ -170,12 +189,16 @@ export function useTerminalRows({
     desktop !== null,
     `${terminals.length}|${bound}`,
   );
+  // The computer removed this device: no listing is coming and no refresh
+  // brings one, and each row is only the last screen the phone kept.
+  const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
   const rows = terminalRows(
     terminals,
     listing.kind === "ready" ? listing.sessions : [],
     shells.of,
+    removed,
   );
-  return { computer, listing, refresh, rows };
+  return { computer, listing, refresh, rows, removed };
 }
 
 /**
