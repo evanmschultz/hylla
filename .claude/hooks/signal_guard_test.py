@@ -204,7 +204,21 @@ DENIED = [
     f"bash -s <<<'k${{X}}ill {DAEMON}'",
     f"source /dev/stdin <<< '{{kill,}} {DAEMON}'",
     f"=bash -c '$X {DAEMON}'",
-    "bash -c \"$(printf ls)\"",
+    # One substitution or variable handed to eval or a shell stays refused when the line signals.
+    f"eval \"$(echo kill {DAEMON})\"",
+    "bash -c \"$CMD kill\"",
+    "eval \"$X\" && kill 5001",
+    "eval \"$(ssh-agent -s)\"; pkill node",
+    "bash -c \"$CMD\" && killall node",
+    # More than a lone substitution or variable is a built program word, signalling word or not.
+    "eval \"$(printf %s ki ll) 4101\"",
+    "eval \"$X\" \"$Y\"",
+    "eval \"$X$Y\"",
+    "eval \"$(ssh-agent -s)$X\"",
+    "bash -c \"$CMD $ARG\"",
+    "eval \"$($X)\"",
+    # A here-string is not exempt: only an eval argument or a `-c` script is.
+    "bash <<< \"$CMD\"",
 ]
 
 ALLOWED = [
@@ -275,6 +289,19 @@ ALLOWED = [
     "bash <<< 'ls *.rs'",
     "cat <<< '$X {a,b}'",
     "rg -n '$X kill' .claude",
+    # ONE substitution or ONE variable handed to eval or a shell's `-c`, on a line that names no
+    # signalling word: the shell-setup idioms an agent runs every day.
+    "eval \"$(ssh-agent -s)\"",
+    "eval \"$(brew shellenv)\"",
+    "eval \"$(direnv export bash)\"",
+    "eval $(ssh-agent)",
+    "eval \"$X\"",
+    "bash -c \"$CMD\"",
+    "eval `ssh-agent -s`",
+    "eval \"${X}\"",
+    "sh -c '$CMD'",
+    "bash -c \"$(printf ls)\"",
+    "eval \"$(ssh-agent -s)\" && ssh-add -l",
 ]
 
 
@@ -492,6 +519,15 @@ def main() -> int:
     if ("k${X}ill" not in said or "write the program name out" not in said.lower()
             or "never a boundary" not in said):
         failures.append(f"a built program's refusal should name the word and the fix: {said!r}")
+    # The lone-word exemption is given only when the line names no signal; a hand-off on a line
+    # that does is refused first, so read the strict reading directly.
+    for command, word in (("eval \"$X\" && kill 5001", "$X"),
+                          ("bash -c \"$(printf ls)\"; kill 5001", "$(...)")):
+        if signal_guard._built_program(command) != word:
+            failures.append(f"without the exemption the lone word should read as built: "
+                            f"{command!r} -> {signal_guard._built_program(command)!r}")
+        if signal_guard._built_program(command, lone_ok=True) is not None:
+            failures.append(f"with the exemption the lone word should pass: {command!r}")
     if "never a boundary" not in (signal_guard.__doc__ or "").lower():
         failures.append("the guard's docstring should say it is a layer, never a boundary")
     cases = (len(DENIED) + len(ALLOWED) + len(ALLOWED_WITH_NO_HYLLA) + len(DENIED_WITH_NO_HYLLA)

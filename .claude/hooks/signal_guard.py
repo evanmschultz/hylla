@@ -40,7 +40,10 @@ WHAT IS REFUSED:
   or without a signalling word on the line: a variable (`$X`, `${X}`, `$@`), a substitution
   (`$(...)`, backticks), a brace list (`{kill,}`) or a glob (`/bin/k?ll`, and zsh's `( ) ^ # <`
   forms: `/bin/kil(l)`, `/bin/kill(N)`). The same holds for the program words of text handed to
-  a shell's `-c`, `eval`, or a here-string or here-document fed to a shell or `source`. The test
+  a shell's `-c`, `eval`, or a here-string or here-document fed to a shell or `source`, save one
+  case: an `eval` argument or `-c` script that is ONE substitution or ONE variable and nothing
+  else (`eval "$(ssh-agent -s)"`, `bash -c "$CMD"`) passes on a line that names no signalling
+  word, and is refused on a line that names one anywhere. The test
   builtin's `[` and `[[` are words, a word opening with `#` opens a comment, and a lone glob
   closed by `)` on a line with `case` is read as a case pattern. A here-document's body counts
   only where it runs: fed to a shell or `source`, and the substitutions of an unquoted one.
@@ -67,8 +70,10 @@ KNOWN OPEN, looked for and never a proof there are no others:
   kill`), a copy or link of `kill` named otherwise, or any launcher this does not model;
 - text built at run time and handed to a shell with no signalling word and no built program word
   on the line (`echo a2lsbA== | base64 -d | bash`, `rev <<< 'llik' | sh`,
-  `printf '\\153ill 1' | bash`): what the shell runs is not on the line. A `-c` script that is
-  itself a substitution (`bash -c "$(printf ...)"`) is a built program word, refused;
+  `printf '\\153ill 1' | bash`): what the shell runs is not on the line;
+- a single substitution or variable handed to `eval` or a shell's `-c` (`eval "$(ssh-agent -s)"`,
+  `eval "$X"`, `bash -c "$CMD"`) on a line with no signalling word: the text it produces is not
+  read. The commands inside the substitution still are;
 - a program word built at run time when no Hylla process runs, so none can be its target;
 - a lone glob closed by `)` on a line holding `case`, read as a case pattern even where it is a
   subshell's program;
@@ -125,6 +130,9 @@ HANDS_OFF = frozenset({"eval", "trap", "coproc", "repeat", "watch", "parallel", 
 BUILT_WORD = re.compile(r"\$|\{[^{}]*(?:,|\.\.)[^{}]*\}|[*?()^#<]|\[.*\]")
 TEST_WORDS = frozenset({"[", "[["})
 CASE_WORD = re.compile(r"(?<![\w-])case(?![\w-])")
+# Text that is one substitution or one named variable and nothing else: the shell-setup idioms
+# (`eval "$(ssh-agent -s)"`, `bash -c "$CMD"`) hand exactly this to eval or a shell.
+LONE_WORD = re.compile(re.escape(SUBST) + r"|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
 # Launchers that run the rest of their words as a command, with the options each takes a value
 # for. An option this does not know is read as taking none, so the next word may be read as the
 # command: that can only find MORE commands, never fewer.
@@ -479,19 +487,24 @@ def _handed_off(command: str, depth: int = 0) -> str | None:
     return None
 
 
-def _handed_text(group: list[str], k: int | None, reader: str | None) -> list[str]:
+def _handed_text(group: list[str], k: int | None, reader: str | None,
+                 lone_ok: bool = False) -> list[str]:
     """The text a segment hands to a shell, `eval` or `source` to run as commands: a shell's
-    `-c` script, `eval`'s words, and a here-string fed to a shell or `source`."""
+    `-c` script, `eval`'s words, and a here-string fed to a shell or `source`. With `lone_ok`, an
+    `eval` argument or `-c` script that is one substitution or one variable is left out, so
+    `eval "$(ssh-agent -s)"` and `bash -c "$CMD"` pass on a line that names no signal."""
     if k is None:
         return []
     args = group[k + 1:]
     texts = []
     if reader in SHELLS:
         script = _shell_script(args)
-        if script is not None:
+        if script is not None and not (lone_ok and LONE_WORD.fullmatch(script)):
             texts.append(script)
     elif reader == "eval":
-        texts.append(" ".join(args))
+        text = " ".join(args)
+        if not (lone_ok and LONE_WORD.fullmatch(text)):
+            texts.append(text)
     if reader in SHELLS or reader in ("source", "."):
         for i, t in enumerate(group):
             op = t.lstrip("0123456789")
@@ -501,18 +514,21 @@ def _handed_text(group: list[str], k: int | None, reader: str | None) -> list[st
     return texts
 
 
-def _built_program(command: str, depth: int = 0, heredocs: dict | None = None) -> str | None:
+def _built_program(command: str, depth: int = 0, heredocs: dict | None = None,
+                   lone_ok: bool = False) -> str | None:
     """The first command word anywhere in `command`, substitutions and subshells included, that
     the shell builds at run time, so the program it runs cannot be read here; None when every
     program is written out. A lone glob word closed by `)` on a line with `case` is read as a case
     pattern, not a program. A here-document's body is read as commands only where they run: fed to
-    a shell or `source`, and the substitutions of an unquoted one."""
+    a shell or `source`, and the substitutions of an unquoted one. `lone_ok`, given when the line
+    names no signalling word, lets one substitution or variable through as an `eval` argument or a
+    `-c` script; what that substitution runs is still read."""
     if depth > MAX_DEPTH:
         return "commands nested too deep to read"
     heredocs = {} if heredocs is None else heredocs
     masked, bodies = _mask_substitutions(_prerender(_cut_heredocs(command, heredocs)))
     for body in bodies:
-        found = _built_program(body, depth + 1, heredocs)
+        found = _built_program(body, depth + 1, heredocs, lone_ok)
         if found:
             return found
     in_case = bool(CASE_WORD.search(masked))
@@ -536,8 +552,8 @@ def _built_program(command: str, depth: int = 0, heredocs: dict | None = None) -
                 continue
             k, _ = _command(group, 0)
             reader = _program(group[k]) if k is not None else None
-            for text in _handed_text(group, k, reader):
-                found = _built_program(text, depth + 1, heredocs)
+            for text in _handed_text(group, k, reader, lone_ok):
+                found = _built_program(text, depth + 1, heredocs, lone_ok)
                 if found:
                     return found
             for t in group:
@@ -547,7 +563,7 @@ def _built_program(command: str, depth: int = 0, heredocs: dict | None = None) -
                     if reader in SHELLS or reader in ("source", "."):
                         texts.append(body)
                     for text in texts:
-                        found = _built_program(text, depth + 1, heredocs)
+                        found = _built_program(text, depth + 1, heredocs, lone_ok)
                         if found:
                             return found
             # A word opening with `#` in command position opens a comment.
@@ -652,7 +668,7 @@ def refusal(command: str, rows=None) -> str | None:
     """Why `command` is refused, or None. `rows` stands in for the process table."""
     said = SIGNAL_WORD.search(normalise(command))
     # Read before the process table, so a line with neither costs no `ps`.
-    built = _built_program(command)
+    built = _built_program(command, lone_ok=not said)
     if not said and not built:
         return None
     live = Live(_running() if rows is None else rows)
