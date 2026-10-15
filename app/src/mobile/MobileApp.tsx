@@ -77,7 +77,7 @@ type State =
    * still pinned, and its saved board still kept, until a new pairing starts,
    * so the screen offers the way back to it.
    */
-  | { kind: "unpaired"; error: string | null; back?: Back }
+  | { kind: "unpaired"; error: string | null; detail?: string; back?: Back }
   /** `removed`: this computer told the phone it was removed, on an earlier launch. */
   | { kind: "paired"; desktop: Paired; removed: boolean }
   /** `stuck`: the forget offered as the way out did not land either. */
@@ -388,21 +388,33 @@ export function MobileApp(): React.ReactElement {
       try {
         await dropPairing(back.desktop);
       } catch (e) {
-        setState(failed(e, true));
+        // The old pairing is still pinned and readable, so this is no damaged
+        // link: the pair screen stays, Back still reaches it, and a retry
+        // drops it again.
+        console.error("hylla: the old pairing could not be let go:", e);
+        setState({
+          kind: "unpaired",
+          error: "Couldn't let go of the old pairing. Try pairing again.",
+          detail: message(e),
+          back,
+        });
         return;
       }
     }
     // A removal an old pairing was told is not the next one's answer, even
     // from the same computer. Cleared before pairing, never after: a mark
     // that will not clear stops the pairing here, while nothing is paired,
-    // rather than calling a new pairing removed on the next launch.
+    // rather than calling a new pairing removed on the next launch. A mark
+    // left behind with nothing pinned is never read: a launch with no pinned
+    // computer dials nothing and shows only the pair screen.
     try {
       await clearRemoved();
     } catch (e) {
       console.error("hylla: an old removal could not be cleared:", e);
       setState({
         kind: "unpaired",
-        error: `Couldn't start pairing: this device could not clear that its last computer removed it. ${message(e)}`,
+        error: "Couldn't start pairing. Try again.",
+        detail: `This device could not clear that its last computer removed it. ${message(e)}`,
       });
       return;
     }
@@ -483,6 +495,7 @@ export function MobileApp(): React.ReactElement {
           onPair={pair}
           onCancel={cancelPair}
           error={state.error}
+          errorDetail={state.detail}
           matchCode={matchCode}
           back={
             state.back === undefined

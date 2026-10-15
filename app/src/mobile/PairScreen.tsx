@@ -1,6 +1,7 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Fold } from "@/components/ui/fold-bar";
+import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
 import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
@@ -36,6 +37,8 @@ type Props = {
   /** Ends a pairing still waiting for the computer's Allow. */
   onCancel: () => void;
   error: string | null;
+  /** The cause behind `error`, folded under it: a reader acts on the line, not on this. */
+  errorDetail?: string | null;
   /** Shown while waiting; the computer's Allow card carries the same code. */
   matchCode?: string | null;
   scanner?: Scanner;
@@ -57,6 +60,7 @@ export function PairScreen({
   onPair,
   onCancel,
   error,
+  errorDetail = null,
   matchCode = null,
   scanner = camera,
   back,
@@ -191,7 +195,14 @@ export function PairScreen({
 
       {error ? (
         <Alert variant="destructive" data-tone="error">
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription className="flex flex-col gap-2">
+            <span>{error}</span>
+            {errorDetail ? (
+              <More title="Details" testId="pair-error-detail">
+                {errorDetail}
+              </More>
+            ) : null}
+          </AlertDescription>
         </Alert>
       ) : null}
 

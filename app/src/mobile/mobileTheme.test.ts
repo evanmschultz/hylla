@@ -196,27 +196,47 @@ describe("useFollowSystemTheme", () => {
       await new Promise((r) => setTimeout(r, 0));
     });
 
-    const flips: { what: string; sheet: boolean }[] = [];
-    const sheetOn = () =>
-      document.head.querySelector(`[${THEME_SWAP_ATTR}]`) !== null;
-    const seen = new MutationObserver((records) => {
-      for (const r of records)
-        flips.push({ what: r.attributeName ?? "", sheet: sheetOn() });
+    // One observer sees the paint and the sheet, so its records come in the
+    // order they happened. Whether the sheet was in is replayed from them at
+    // each paint: read when the callback runs, a sheet added after the paint
+    // would already be there and pass.
+    const isSheet = (n: Node) =>
+      n instanceof Element && n.hasAttribute(THEME_SWAP_ATTR);
+    const records: MutationRecord[] = [];
+    const seen = new MutationObserver((delivered) => {
+      records.push(...delivered);
     });
     seen.observe(document.documentElement, {
       attributeFilter: ["class", "style"],
     });
+    seen.observe(document.head, { childList: true });
     act(() => system.flip(false));
-    await Promise.resolve();
+    // Long enough for the sheet to come out, so its removal is replayed too.
+    await new Promise((r) => setTimeout(r, 5));
+    records.push(...seen.takeRecords());
     seen.disconnect();
+
+    let sheets = 0;
+    const events: string[] = [];
+    for (const r of records) {
+      if (r.type === "childList") {
+        const added = [...r.addedNodes].filter(isSheet).length;
+        const removed = [...r.removedNodes].filter(isSheet).length;
+        if (added) events.push("sheet in");
+        if (removed) events.push("sheet out");
+        sheets += added - removed;
+      } else {
+        events.push(`${r.attributeName} ${sheets > 0 ? "covered" : "bare"}`);
+      }
+    }
 
     expect(document.documentElement.classList.contains("light")).toBe(true);
     expect(document.documentElement.style.colorScheme).toBe("light");
-    expect(flips.some((f) => f.what === "class")).toBe(true);
-    expect(flips.some((f) => f.what === "style")).toBe(true);
-    expect(flips.filter((f) => !f.sheet)).toEqual([]);
-
-    await new Promise((r) => setTimeout(r, 5));
+    expect(events[0]).toBe("sheet in");
+    expect(events[events.length - 1]).toBe("sheet out");
+    expect(events).toContain("class covered");
+    expect(events).toContain("style covered");
+    expect(events.filter((e) => e.endsWith("bare"))).toEqual([]);
     expect(document.head.querySelector(`[${THEME_SWAP_ATTR}]`)).toBeNull();
   });
 

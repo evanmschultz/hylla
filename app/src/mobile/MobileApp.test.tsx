@@ -639,8 +639,10 @@ describe("mobile entry", () => {
   // The old pairing is dropped before its removal is cleared. A drop that
   // throws leaves that pairing in place, so its mark must stay too: cleared
   // first, the next launch dials a computer that already said no, and the
-  // phone says "Connecting" rather than that it was removed.
-  it("a new pairing from Pair again whose drop throws keeps the phone marked removed", async () => {
+  // phone says "Connecting" rather than that it was removed. The pairing is
+  // whole and readable, so the screen says what did not happen, in plain
+  // words, with the cause one tap away, and never calls the link damaged.
+  it("a new pairing from Pair again whose drop throws says so plainly, keeps Back, and keeps the phone marked removed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const disk: Record<string, unknown> = {
       "link.removed_by": PINNED.fingerprint,
@@ -665,10 +667,26 @@ describe("mobile entry", () => {
     );
     await screen.findByTestId("pair-back");
     await pairWith(LINK);
-    await screen.findByText(/forgetting the link didn't work either/i);
+    const alert = await screen.findByRole("alert");
+    const detail = within(alert).getByTestId("pair-error-detail");
+    const folded = {
+      line: alert.textContent?.includes(
+        "Couldn't let go of the old pairing. Try pairing again.",
+      ),
+      causeHidden:
+        within(alert).getByText("keychain locked").closest("[hidden]") !== null,
+    };
+    fireEvent.click(within(detail).getByRole("button"));
+    const opened =
+      within(alert).getByText("keychain locked").closest("[hidden]") === null;
     const afterDrop = {
+      damaged: screen.queryByText(/damaged/i),
+      stuck: screen.queryByText(/didn't work either/i),
+      back: screen.queryByTestId("pair-back") !== null,
       mark: disk["link.removed_by"],
       paired: calls.some((c) => c.cmd === "link_pair"),
+      folded,
+      opened,
     };
 
     // The next launch still knows this computer removed the phone.
@@ -683,8 +701,103 @@ describe("mobile entry", () => {
       );
 
     expect({ afterDrop, removedSaid }).toEqual({
-      afterDrop: { mark: PINNED.fingerprint, paired: false },
+      afterDrop: {
+        damaged: null,
+        stuck: null,
+        back: true,
+        mark: PINNED.fingerprint,
+        paired: false,
+        folded: { line: true, causeHidden: true },
+        opened: true,
+      },
       removedSaid: true,
+    });
+  });
+
+  // The old pairing is gone but its removal mark would not clear. Nothing is
+  // pinned, so the mark is never read: the next launch dials nothing, shows
+  // the plain pair screen, and a pairing from it starts clean.
+  it("a drop that lands but whose removal mark will not clear relaunches to the plain pair screen, dialling nothing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const disk: Record<string, unknown> = {
+      "link.removed_by": PINNED.fingerprint,
+    };
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.pairAnswer = PINNED;
+    let opens = 0;
+    let markStuck = true;
+    const calls = mockPhoneShell({
+      files: { [PHONE_STORE]: disk },
+      link,
+      answer: (cmd, args) => {
+        if (cmd === "link_open") {
+          opens += 1;
+          return new Promise(() => {});
+        }
+        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (
+          markStuck &&
+          cmd === "plugin:store|delete" &&
+          (args as { key?: unknown }).key === "link.removed_by"
+        ) {
+          throw new Error("store write refused");
+        }
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    const first = render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^pair again$/i }),
+    );
+    await screen.findByTestId("pair-back");
+    await pairWith(LINK);
+    const alert = await screen.findByRole("alert");
+    const atOnce = {
+      line: alert.textContent?.includes("Couldn't start pairing. Try again."),
+      forgot: calls.some((c) => c.cmd === "link_forget"),
+      pinned: link.paired,
+      paired: calls.some((c) => c.cmd === "link_pair"),
+      back: screen.queryByTestId("pair-back") !== null,
+      mark: disk["link.removed_by"],
+    };
+
+    first.unmount();
+    opens = 0;
+    const Relaunched = await freshMobileApp();
+    render(<Relaunched />);
+    await screen.findByRole("heading", { name: /pair with your computer/i });
+    await new Promise((r) => setTimeout(r, 100));
+    const relaunched = {
+      alerts: screen.queryAllByRole("alert").length,
+      removed: screen.queryByText(/removed/i),
+      connecting: screen.queryByText(/connecting/i),
+      back: screen.queryByTestId("pair-back") !== null,
+      dials: opens,
+    };
+
+    markStuck = false;
+    await pairWith(LINK);
+    await screen.findByText(/connecting to the computer/i);
+
+    expect({ atOnce, relaunched, afterPair: disk }).toEqual({
+      atOnce: {
+        line: true,
+        forgot: true,
+        pinned: null,
+        paired: false,
+        back: false,
+        mark: PINNED.fingerprint,
+      },
+      relaunched: {
+        alerts: 0,
+        removed: null,
+        connecting: null,
+        back: false,
+        dials: 0,
+      },
+      afterPair: {},
     });
   });
 
