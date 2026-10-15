@@ -288,6 +288,7 @@ impl BoardSearchToolError {
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
             Self::Search(R::ModelsNotWired) => "board-models-not-wired",
+            Self::Search(R::GettingReady { .. }) => "board-search-getting-ready",
             Self::Search(R::Model(_)) => "board-embedding-model-invalid",
             Self::Search(R::Weights(_)) => "board-ranking-weights-invalid",
             Self::Search(R::ZeroLimit) => "limit-invalid",
@@ -589,8 +590,8 @@ impl HyllaServer {
 
     /// Checks the named model, then writes the row. This call only ever runs
     /// against the copy a settings request tries (DL-631 item 2), so it makes
-    /// nothing outside `settings.db`: the board's vector index is made when
-    /// the person's yes applies the change.
+    /// nothing outside `settings.db`: the board's vector index is made after
+    /// the person's yes is recorded, by the host that recorded it.
     async fn run_board_search_settings_set(
         &self,
         params: BoardSearchSettingsDto,
@@ -871,7 +872,7 @@ mod tests {
         let db = seeded().await;
         let server = server(&dir, Some(db.clone()))
             .await
-            .with_board_cascade(declared);
+            .with_board_cascade(declared.clone());
         let on = server
             .run_board_search_settings_set(BoardSearchSettingsDto {
                 embeddings: true,
@@ -897,14 +898,31 @@ mod tests {
             vec!["keyword", "vector", "mixed"]
         );
 
-        let vector = server
-            .run_board_search(BoardSearchParams {
-                query: Some("heron".to_owned()),
-                mode: Some(BoardSearchMode::Vector),
-                ..BoardSearchParams::default()
-            })
-            .await
-            .expect("vector");
+        let heron = || BoardSearchParams {
+            query: Some("heron".to_owned()),
+            mode: Some(BoardSearchMode::Vector),
+            ..BoardSearchParams::default()
+        };
+        // On, with no index made yet: the search says so rather than making
+        // one, since making it is the deciding host's.
+        let early = server.run_board_search(heron()).await;
+        assert!(
+            matches!(
+                early,
+                Err(BoardSearchToolError::Search(
+                    BoardSearchRefusal::GettingReady { .. }
+                ))
+            ),
+            "{early:?}"
+        );
+        let work = server.work_graph().expect("a work graph");
+        assert!(
+            hylla_work::ready_declared_board_search(work, &db, Some(&declared))
+                .await
+                .expect("the deciding host makes the index"),
+            "made now"
+        );
+        let vector = server.run_board_search(heron()).await.expect("vector");
         assert_eq!(vector.filtered.embedded_now, 2);
         assert_eq!(vector.cards.len(), 2);
         assert_eq!(vector.modes.len(), 3);

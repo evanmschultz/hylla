@@ -488,6 +488,17 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
              board reads show the decision"
         );
     }
+    // Meaning search an approval turned on whose index the deciding host
+    // never made (it stopped first): made once here, so a meaning search is
+    // not left saying it is getting ready. A failure is logged; a meaning
+    // search keeps saying so, and keyword search works.
+    if let Err(e) = hylla_work::ready_declared_board_search(&work, &settings, Some(&cascade)).await
+    {
+        tracing::warn!(
+            error = %e,
+            "meaning search is on but the board's vector index could not be made yet"
+        );
+    }
     let work_limits =
         hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
     // The desktop's terminals: the service on this data root, under the reply

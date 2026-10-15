@@ -26,6 +26,8 @@ pub enum BoardSearchRefusalKind {
     /// Embeddings are on, but this host was started without its model
     /// declarations.
     ModelsNotWired,
+    /// Meaning search was just turned on and its index is still being made.
+    GettingReady,
     /// The named embedding model can't be used.
     Model,
     /// Anything else; the message says what.
@@ -54,6 +56,7 @@ impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
                 (BoardSearchRefusalKind::EmbeddingsOff, None)
             }
             BoardSearchRefusal::ModelsNotWired => (BoardSearchRefusalKind::ModelsNotWired, None),
+            BoardSearchRefusal::GettingReady { .. } => (BoardSearchRefusalKind::GettingReady, None),
             BoardSearchRefusal::Model(_) => (BoardSearchRefusalKind::Model, None),
             BoardSearchRefusal::Settings(inner) => match **inner {
                 SettingsError::InvalidBoardSearch { field, .. } => {

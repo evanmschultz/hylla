@@ -123,6 +123,51 @@ impl WorkGraph {
     }
 }
 
+/// Whom an answer by `person` goes to when they pick no one: `asker` first,
+/// then the declared default recipients (`board.recipients`), each by its
+/// current name, once, and never `person`. The composer starts from the same
+/// list, so an answer no one picked for reaches whom the screen showed.
+///
+/// # Errors
+/// A malformed `board.recipients` or `board.aliases` row, or a settings read
+/// failure.
+pub async fn declared_recipients(
+    settings: &SettingsDb,
+    person: &str,
+    asker: Option<&str>,
+) -> Result<Vec<String>, SettingsError> {
+    let names = settings.board_names().await?;
+    let defaults = settings
+        .board_recipients()
+        .await?
+        .map(|r| r.default)
+        .unwrap_or_default();
+    let me = names.current(person);
+    let mut to: Vec<String> = Vec::new();
+    for name in asker.map(str::to_owned).into_iter().chain(defaults) {
+        let current = names.current(&name);
+        if current != me && !to.iter().any(|t| t == current) {
+            to.push(current.to_owned());
+        }
+    }
+    Ok(to)
+}
+
+/// Whom the answer recording `decision` on a request `asker` made goes to:
+/// whom the decision named, else the declared recipients.
+async fn answer_to(
+    settings: &SettingsDb,
+    decision: &DecidedRequest,
+    asker: &str,
+) -> Result<Vec<String>, WorkError> {
+    match &decision.recipients {
+        Some(to) => Ok(to.clone()),
+        None => declared_recipients(settings, crate::DEVELOPER, Some(asker))
+            .await
+            .map_err(|e| WorkError::SettingsDecision(Box::new(e))),
+    }
+}
+
 /// At most this many settings are named in a denial; the rest are counted.
 const DENIAL_NAMES: usize = 5;
 
@@ -188,8 +233,9 @@ pub async fn decided_column(settings: &SettingsDb) -> Result<String, WorkError> 
 }
 
 /// The person's `decision` on the settings request `question`, as
-/// `developer`: `settings.db` records it, applying an approval whole in the
-/// same transaction, then the answer is written to `to` and the request's
+/// `developer`: `settings.db` records it with `to`, applying an approval
+/// whole in the same transaction, then the answer is written to whom the
+/// recorded decision names and the request's
 /// card leaves Waiting on you for [`decided_column`] in the same write
 /// (DL-561), since it no longer waits on the person.
 ///
@@ -228,7 +274,8 @@ pub async fn decide(
         own,
         same,
         ..
-    } = record(work, settings, question, developer, decision).await?;
+    } = record(work, settings, question, developer, decision, Some(to)).await?;
+    let to = answer_to(settings, &recorded, asked.author.as_str()).await?;
     let Some(SettingsApproval::Request { shown, .. }) = &asked.settings_approval else {
         return Err(WorkError::NotASettingsRequest {
             question: question.clone(),
@@ -299,11 +346,12 @@ pub struct Recorded {
 }
 
 /// The person's `decision` on the settings request `question`, as
-/// `developer`, recorded in `settings.db` alone, applying an approval whole
-/// in the same transaction. `work.db` is only read, so a write lock another
+/// `developer`, recorded in `settings.db` alone with `to`, whom its answer
+/// goes to (`None`: the declared recipients), applying an approval whole in
+/// the same transaction. `work.db` is only read, so a write lock another
 /// process holds on it never holds this up; the answer and the card's move
-/// are [`finish_decided`]'s, and until they land every board read shows the
-/// decision ([`DecisionsAhead`]).
+/// are [`finish_decided`]'s, which reads `to` from the same row, and until
+/// they land every board read shows the decision ([`DecisionsAhead`]).
 ///
 /// # Errors
 /// As [`decide`], less [`WorkError::DecidedBoardBehind`]: nothing is written
@@ -314,6 +362,7 @@ pub async fn record(
     question: &NodeId,
     developer: &Author,
     decision: SettingsDecision,
+    to: Option<Vec<String>>,
 ) -> Result<Recorded, WorkError> {
     let asked = work.node(question).await?;
     if !developer.is_developer() {
@@ -352,7 +401,7 @@ pub async fn record(
         SettingsDecision::Deny { comment } => comment.clone(),
     };
     let (recorded, own) = match settings
-        .settings_request_decide(question.as_str(), decision, changes)
+        .settings_request_decide_to(question.as_str(), decision, changes, to)
         .await
     {
         Ok(decided) => (decided, true),
@@ -445,8 +494,11 @@ pub struct DecidedAhead {
     pub question: NodeId,
     /// The card it is on.
     pub card: NodeId,
-    /// Who asked, whom the answer goes to.
+    /// Who asked.
     pub asker: String,
+    /// Whom the answer goes to: whom the decision named, else the declared
+    /// recipients.
+    pub to: Vec<String>,
     /// The id the answer will have: it is keyed by the question, so the board
     /// shows now the id it will hold.
     pub answer_id: NodeId,
@@ -469,8 +521,9 @@ pub struct DecisionsAhead {
 
 impl DecisionsAhead {
     /// The decisions `settings.db` holds on the open settings requests in
-    /// `head`. One `settings.db` read per open request and nothing else: no
-    /// write, and no wait on `work.db`'s write lock.
+    /// `head`. `settings.db` reads alone, one per open request and the
+    /// declared recipients for a decision that named no one: no write, and no
+    /// wait on `work.db`'s write lock.
     ///
     /// # Errors
     /// A malformed row; a decision on a board that no longer declares
@@ -513,6 +566,7 @@ impl DecisionsAhead {
                     answer_id: work.id_for(WorkNodeKind::Answer, head.key(&id)?)?,
                     answer: decision_words(&decision, shown),
                     outcome: outcome_words(&decision, shown),
+                    to: answer_to(settings, &decision, question.author.as_str()).await?,
                     asker: question.author.as_str().to_owned(),
                     question: id,
                     card,
@@ -606,7 +660,8 @@ impl DecisionsAhead {
 /// Finishes every settings request `settings.db` holds a decision on whose
 /// answer is not on the board yet, because the process stopped between the
 /// two writes or `work.db` was held when the answer was written: the
-/// recorded answer is written, as `developer`, to whoever asked, and the card
+/// recorded answer is written, as `developer`, to whom the decision's own
+/// row names (the declared recipients when it names no one), and the card
 /// leaves Waiting on you, exactly as the decision would have. Nothing is
 /// applied again; `settings.db` already holds it. A host runs it at start and
 /// after each decision or answer, once, and never holds anyone waiting on it:
@@ -625,20 +680,6 @@ pub async fn finish_decided(
     settings: &SettingsDb,
     developer: &Author,
 ) -> Result<Vec<NodeId>, WorkError> {
-    finish_decided_to(work, settings, developer, &BTreeMap::new()).await
-}
-
-/// [`finish_decided`], with each answer in `picked` going to whom the person
-/// picked when deciding, by question; any other answer goes to whoever asked.
-///
-/// # Errors
-/// As [`finish_decided`].
-pub async fn finish_decided_to(
-    work: &WorkGraph,
-    settings: &SettingsDb,
-    developer: &Author,
-    picked: &BTreeMap<NodeId, Vec<String>>,
-) -> Result<Vec<NodeId>, WorkError> {
     let head = work.head().await?;
     let ahead = DecisionsAhead::read(work, &head, settings).await?;
     if ahead.is_empty() {
@@ -646,7 +687,7 @@ pub async fn finish_decided_to(
     }
     let mut unfinished = Vec::new();
     for (id, decided) in ahead.by_question {
-        unfinished.push((head.node(&id)?, decided.decision));
+        unfinished.push((head.node(&id)?, decided.decision, decided.to));
     }
     let columns = crate::board_columns(settings)
         .await
@@ -660,14 +701,10 @@ pub async fn finish_decided_to(
         done: &done,
     };
     let mut finished = Vec::new();
-    for (question, recorded) in unfinished {
+    for (question, recorded, to) in unfinished {
         let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
             continue;
         };
-        let to = picked
-            .get(&question.id)
-            .cloned()
-            .unwrap_or_else(|| vec![question.author.as_str().to_owned()]);
         match write_answer(work, &question, shown, developer, &recorded, to, &settle).await {
             Ok(_) => finished.push(question.id.clone()),
             Err(e) => {

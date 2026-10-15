@@ -11,6 +11,8 @@
 //! Each decided card says the outcome in place of the ask, and of eight
 //! Approves and Denies racing over the real IPC one or two are told they
 //! were decided, never none, and every other is told it was already answered.
+//! While another process holds `work.db`'s write lock, a bare Approve over the
+//! real IPC returns its true outcome in under 2 s.
 //!
 //! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
 //! it SKIPPED; asked for, a missing `HYLLA_REALAPP_BIN` fails it as NOT RUN.
@@ -389,6 +391,11 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
             .is_some_and(|s| s.contains("Approved: 1 change applied.")),
         "{decided}"
     );
+    assert_eq!(
+        setting(data.path(), KEY).and_then(|v| v["shown_days"].as_u64()),
+        Some(days),
+        "the yes applied it"
+    );
     if let Some(path) = shot("approved") {
         app.screenshot(&path).await;
     }
@@ -619,6 +626,16 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
             .is_some_and(|t| t.iter().any(|t| t == "1.5 seconds")),
         "a time reads in seconds: {words}"
     );
+    // A second request for the direct call below, asked before the lock,
+    // since asking writes work.db, and on another setting than the held one,
+    // whose approval would leave it stale.
+    let direct_days = days + 2;
+    let direct = ask(
+        &bin,
+        data.path(),
+        "hylla_settings_board_sessions_set",
+        json!({"shown_days": direct_days}),
+    );
     let lock = HeldLock::take(&data.path().join("work.db"));
     let held_at = Instant::now();
     let shown = app
@@ -675,6 +692,54 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
     let held_decisions = decisions(data.path(), &held_request.question);
     assert_eq!(held_decisions.len(), 1, "{held_decisions:?}");
     assert_eq!(held_decisions[0].0, "approved", "settings.db holds it");
+
+    // The screen's own wait can fall back to reading the board, so the
+    // command is timed bare: one Approve over the real IPC, with the lock
+    // still held, returns its true outcome once settings.db records it,
+    // never after waiting on work.db.
+    let still_held = HELD.saturating_sub(held_at.elapsed());
+    assert!(
+        still_held > Duration::from_secs(10),
+        "the lock must still hold for the direct call: {still_held:?}"
+    );
+    let bare = app
+        .run_async(&format!(
+            "const done = arguments[arguments.length - 1];
+             const started = performance.now();
+             window.__TAURI_INTERNALS__.invoke('hylla_card_answer', {{ request: {{
+               card_id: {card}, question_id: {question}, text: '', decision: 'approve' }} }})
+               .then((r) => done({{ ok: true, ms: performance.now() - started,
+                                     answer_id: r?.answer_id ?? null }}))
+               .catch((e) => done({{ ok: false, ms: performance.now() - started,
+                                      error: String(e) }}));",
+            card = serde_json::to_string(&direct.card).expect("json"),
+            question = serde_json::to_string(&direct.question).expect("json"),
+        ))
+        .await;
+    let ms = bare["ms"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("the Approve over the IPC never returned: {bare}"));
+    eprintln!("hylla_card_answer under the held work.db returned in {ms:.0} ms: {bare}");
+    assert_eq!(
+        bare["ok"],
+        json!(true),
+        "the Approve is told it was approved: {bare}"
+    );
+    assert!(
+        bare["answer_id"].as_str().is_some_and(|id| !id.is_empty()),
+        "{bare}"
+    );
+    assert!(ms < 2_000.0, "the Approve waited on work.db: {ms:.0} ms");
+    let direct_decisions = decisions(data.path(), &direct.question);
+    assert_eq!(direct_decisions.len(), 1, "{direct_decisions:?}");
+    assert_eq!(
+        direct_decisions[0].0, "approved",
+        "settings.db recorded the bare Approve"
+    );
+    assert!(
+        HELD.saturating_sub(held_at.elapsed()) > Duration::ZERO,
+        "measured while the lock still held"
+    );
     tokio::time::sleep(HELD.saturating_sub(held_at.elapsed())).await;
     lock.release();
 
@@ -682,8 +747,8 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
     drop(second);
     assert_eq!(
         setting(data.path(), KEY).and_then(|v| v["shown_days"].as_u64()),
-        Some(days),
-        "the yes applied it"
+        Some(direct_days),
+        "the bare yes, the last one, applied it"
     );
     assert_eq!(
         decisions(data.path(), &asked.question),

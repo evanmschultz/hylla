@@ -989,9 +989,9 @@ fn has_board_index(data_dir: &Path) -> bool {
 }
 
 /// Turning meaning search on asks first and makes nothing: no index in
-/// `work.db`, no call to the model. The person's yes makes the index, then
-/// applies the setting. A yes to a declaration whose model has gone since
-/// applies nothing and says why.
+/// `work.db`, no call to the model. The person's yes applies the setting and
+/// returns; the index is made after, by the catch-up the yes asks for. A yes
+/// to a declaration whose model has gone since applies nothing and says why.
 #[tokio::test(flavor = "multi_thread")]
 async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
     let (sink, _pushes) =
@@ -1017,10 +1017,24 @@ async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
             .is_none_or(|s| !s.embeddings),
         "asking turned nothing on"
     );
-    decide(fixture.path(), &request, CardDecision::Approve, "")
+    let runner = settings_approval::runner(fixture.path()).await;
+    runner
+        .answer_request(hylla_fe_api::CardAnswerRequest {
+            card_id: request.card.clone(),
+            question_id: request.question.clone(),
+            text: String::new(),
+            to: None,
+            attachments: Vec::new(),
+            decision: Some(CardDecision::Approve),
+        })
         .await
         .expect("approve");
-    assert!(has_board_index(fixture.path()), "the yes made the index");
+    runner.caught_up().await;
+    drop(runner);
+    assert!(
+        has_board_index(fixture.path()),
+        "the yes's catch-up made the index"
+    );
     assert_eq!(
         settings
             .board_search()
@@ -1064,6 +1078,306 @@ async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
         "no model was called to ask or to make ready"
     );
     serve.finish();
+}
+
+/// The person approves turning meaning search on while another process
+/// holds `work.db`'s write lock under the shipped policy. The approval
+/// records and returns at once: making the index writes `work.db`, so it is
+/// the catch-up's, after. Meanwhile an agent's meaning search says plainly
+/// that it is getting ready, at once; once the lock goes the catch-up makes
+/// the index and the search no longer says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_meaning_search_approval_returns_at_once_under_a_held_work_db() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let (embed, _embed_hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let fixture = Fixture::new(&sink);
+    settings_rows::declare_embedding_at(fixture.path(), &format!("{embed}/v1"));
+    let settings = fixture.settings().await;
+    let mut serve = Serve::spawn(fixture.path());
+    let request = waiting(&serve.call(
+        "hylla_settings_board_search_set",
+        json!({"embeddings": true, "embedding_model": "embed_content",
+               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+    ));
+    let runner = std::sync::Arc::new(settings_approval::runner(fixture.path()).await);
+    runner.caught_up().await;
+    assert!(!has_board_index(fixture.path()), "asking made no index");
+
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&fixture.path().join("work.db"));
+    let held_at = std::time::Instant::now();
+    let approving = {
+        let runner = std::sync::Arc::clone(&runner);
+        let request = request.clone();
+        tokio::spawn(async move {
+            runner
+                .answer_request(hylla_fe_api::CardAnswerRequest {
+                    card_id: request.card.clone(),
+                    question_id: request.question.clone(),
+                    text: String::new(),
+                    to: None,
+                    attachments: Vec::new(),
+                    decision: Some(CardDecision::Approve),
+                })
+                .await
+        })
+    };
+    let approved = tokio::time::timeout(READ_BOUND, approving)
+        .await
+        .expect("the approval waited on work.db")
+        .expect("joined");
+    let took = held_at.elapsed();
+    eprintln!("meaning-search approval under the held lock returned in {took:?}");
+    assert!(took < READ_BOUND, "{took:?}");
+    assert!(approved.is_ok(), "{approved:?}");
+    assert_eq!(
+        settings
+            .board_search()
+            .await
+            .expect("read")
+            .and_then(|s| s.similarity_threshold),
+        Some(0.3),
+        "applied at once"
+    );
+    assert!(!has_board_index(fixture.path()), "no index under the lock");
+
+    let asked = std::time::Instant::now();
+    let search = serve.call(
+        "hylla_board_search",
+        json!({"query": "herons", "mode": "vector"}),
+    );
+    let searched_in = asked.elapsed();
+    assert_eq!(
+        search["error"]["data"]["hylla_error"],
+        json!("board-search-getting-ready"),
+        "{search}"
+    );
+    assert!(
+        search["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("getting ready")),
+        "{search}"
+    );
+    assert!(
+        searched_in < READ_BOUND,
+        "the search waited {searched_in:?}"
+    );
+
+    lock.release();
+    runner.caught_up().await;
+    assert!(
+        has_board_index(fixture.path()),
+        "the catch-up made the index"
+    );
+    let search = serve.call(
+        "hylla_board_search",
+        json!({"query": "herons", "mode": "vector"}),
+    );
+    assert_ne!(
+        search["error"]["data"]["hylla_error"],
+        json!("board-search-getting-ready"),
+        "ready once the index is made: {search}"
+    );
+    serve.finish();
+}
+
+/// The answer's recipients as `work.db`'s own rows hold them.
+async fn answer_recipients(fixture: &Fixture, request: &Waiting) -> Vec<String> {
+    let work = work_graph(fixture.path()).await;
+    let question = hylla_fe_api::parse_node_id(&request.question).expect("question id");
+    let answer = work.answer_id_of(&question).await.expect("the answer's id");
+    work.node(&answer).await.expect("answered").to
+}
+
+/// Declares the default recipients as the person would.
+async fn declare_defaults(settings: &SettingsDb, names: &[&str]) {
+    settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: names.iter().map(|n| (*n).to_owned()).collect(),
+        })
+        .await
+        .expect("declare the defaults");
+}
+
+/// The asker and then `defaults`, each by the name the board gives it now,
+/// as an answer no one picked for is addressed.
+async fn asker_and(settings: &SettingsDb, defaults: &[&str]) -> Vec<String> {
+    let names = settings.board_names().await.expect("board names");
+    std::iter::once(ASKER)
+        .chain(defaults.iter().copied())
+        .map(|n| names.current(n).to_owned())
+        .collect()
+}
+
+/// Whom the person picks reaches them even when the answer is written by a
+/// catch-up already running when they decided: one decision's answer waits
+/// on a held `work.db`, mid-pass, while the person decides a second with a
+/// pick. Every board read shows each answer going where it will. A decision
+/// that names no one goes to whoever asked and the declared defaults.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_made_while_a_catch_up_is_mid_pass_reaches_its_pick() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    declare_defaults(&settings, &["planner"]).await;
+    let mut serve = Serve::spawn(fixture.path());
+    let first = waiting(&serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 5_100_000}),
+    ));
+    let second = waiting(&serve.call(
+        "hylla_settings_board_sessions_set",
+        json!({"shown_days": 9}),
+    ));
+    let work = work_graph(fixture.path()).await;
+    let runner = std::sync::Arc::new(settings_approval::runner(fixture.path()).await);
+    runner.caught_up().await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&fixture.path().join("work.db"));
+    let decide_one = |request: &Waiting, to: Option<Vec<String>>| {
+        let runner = std::sync::Arc::clone(&runner);
+        let request = request.clone();
+        async move {
+            runner
+                .answer_request(hylla_fe_api::CardAnswerRequest {
+                    card_id: request.card.clone(),
+                    question_id: request.question.clone(),
+                    text: String::new(),
+                    to,
+                    attachments: Vec::new(),
+                    decision: Some(CardDecision::Approve),
+                })
+                .await
+        }
+    };
+    tokio::time::timeout(READ_BOUND, decide_one(&first, None))
+        .await
+        .expect("the first decision waited on work.db")
+        .expect("the first decision");
+    // The catch-up the first decision started is now waiting on the lock,
+    // part way through writing the first answer.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tokio::time::timeout(
+        READ_BOUND,
+        decide_one(&second, Some(vec!["planner".to_owned()])),
+    )
+    .await
+    .expect("the second decision waited on work.db")
+    .expect("the second decision");
+    let unpicked_to = asker_and(&settings, &["planner"]).await;
+    assert_ne!(
+        unpicked_to.len(),
+        1,
+        "the asker alone would not tell: {unpicked_to:?}"
+    );
+    for (request, to) in [
+        (&first, unpicked_to.clone()),
+        (&second, vec!["planner".to_owned()]),
+    ] {
+        let card = hylla_fe_api::work_board::kanban_card_now(&work, &settings, &request.card)
+            .await
+            .expect("read the card")
+            .free_card
+            .expect("a board card");
+        let shown_to: Vec<Vec<String>> = card
+            .questions
+            .iter()
+            .filter(|q| q.id == request.question)
+            .flat_map(|q| q.answers.iter().map(|a| a.to.clone()))
+            .collect();
+        assert_eq!(shown_to, vec![to], "board reads under the lock");
+    }
+    lock.release();
+    runner.caught_up().await;
+    assert_eq!(
+        answer_recipients(&fixture, &first).await,
+        unpicked_to,
+        "no pick: whoever asked and the declared defaults"
+    );
+    assert_eq!(
+        answer_recipients(&fixture, &second).await,
+        vec!["planner".to_owned()],
+        "the pick made while the catch-up was mid-pass"
+    );
+    serve.finish();
+}
+
+/// A decision whose answer was not written before its process stopped
+/// reaches whom the person picked when the next process finishes it, on the
+/// serve's start and on the desktop's; one that named no one reaches whoever
+/// asked and the declared defaults, never the asker alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_finished_after_a_restart_reaches_its_pick() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    declare_defaults(&settings, &["planner"]).await;
+    let mut serve = Serve::spawn(fixture.path());
+    let asked = |serve: &mut Serve, bytes: u64| {
+        waiting(&serve.call(
+            "hylla_settings_attachment_limits_set",
+            json!({"max_bytes": bytes}),
+        ))
+    };
+    let picked_serve = asked(&mut serve, 5_200_000);
+    serve.finish();
+    let record = |request: &Waiting, to: Option<Vec<String>>| {
+        let settings = settings.clone();
+        let request = request.clone();
+        let path = fixture.path().to_owned();
+        async move {
+            let changes = asked_change(&path, &request.question).await;
+            settings
+                .settings_request_decide_to(
+                    &request.question,
+                    hylla_settings::SettingsDecision::Approve,
+                    &changes,
+                    to,
+                )
+                .await
+                .expect("settings.db records the decision")
+        }
+    };
+    record(&picked_serve, Some(vec!["planner".to_owned()])).await;
+    // The serve's start finishes it.
+    Serve::spawn(fixture.path()).finish();
+    assert_eq!(
+        answer_recipients(&fixture, &picked_serve).await,
+        vec!["planner".to_owned()],
+        "finished on the serve's start, to the pick"
+    );
+
+    let mut serve = Serve::spawn(fixture.path());
+    let picked_desktop = asked(&mut serve, 5_300_000);
+    serve.finish();
+    record(&picked_desktop, Some(vec!["planner".to_owned()])).await;
+    let started = settings_approval::runner(fixture.path()).await;
+    started.caught_up().await;
+    drop(started);
+    assert_eq!(
+        answer_recipients(&fixture, &picked_desktop).await,
+        vec!["planner".to_owned()],
+        "finished on the desktop's start, to the pick"
+    );
+
+    let mut serve = Serve::spawn(fixture.path());
+    let unpicked = asked(&mut serve, 5_400_000);
+    serve.finish();
+    record(&unpicked, None).await;
+    Serve::spawn(fixture.path()).finish();
+    let unpicked_to = asker_and(&settings, &["planner"]).await;
+    assert_ne!(
+        unpicked_to.len(),
+        1,
+        "the asker alone would not tell: {unpicked_to:?}"
+    );
+    assert_eq!(
+        answer_recipients(&fixture, &unpicked).await,
+        unpicked_to,
+        "no pick: whoever asked and the declared defaults"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

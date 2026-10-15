@@ -319,6 +319,20 @@ impl SqliteStorage {
             .await
     }
 
+    /// The width of the vector index the FILE holds, `None` when it holds
+    /// none, read without writing and without waiting behind this store's
+    /// writes, whatever width this handle is configured at. A caller that
+    /// must not wait on a held write lock asks this before making an index.
+    ///
+    /// # Errors
+    /// [`SqliteError::VectorSchemaUnparseable`] for a table whose width
+    /// cannot be read; driver failures.
+    pub async fn stored_vector_width(&self) -> Result<Option<usize>, SqliteError> {
+        self.conn
+            .with_read(|conn| Self::existing_embedding_dim(conn))
+            .await
+    }
+
     /// Vector-schema body for an operation that already holds the connection.
     pub(crate) fn ensure_vector_schema_ungated(
         &self,

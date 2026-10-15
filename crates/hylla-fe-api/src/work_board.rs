@@ -1468,7 +1468,7 @@ fn decided_answer(decided: &DecidedAhead) -> KanbanEntry {
         author: hylla_work::DEVELOPER.to_owned(),
         body: decided.answer.clone(),
         attachments: Vec::new(),
-        to: vec![decided.asker.clone()],
+        to: decided.to.clone(),
         sent_at: Some(decided.decision.decided_at.clone()),
         receipts: Vec::new(),
         settings_decision: Some(crate::dto::KanbanSettingsDecision {

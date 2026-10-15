@@ -295,6 +295,9 @@ pub struct DecidedRequest {
     pub changed: usize,
     /// When, RFC 3339 in UTC.
     pub decided_at: String,
+    /// Whom the answer goes to, as the decision named them; `None` when it
+    /// named no one, and the answer goes to the declared recipients.
+    pub recipients: Option<Vec<String>>,
 }
 
 /// One table as read for a copy or a comparison.
@@ -849,9 +852,29 @@ impl SettingsDb {
         decision: SettingsDecision,
         changes: &SettingsChangeSet,
     ) -> Result<DecidedRequest, SettingsError> {
+        self.settings_request_decide_to(request, decision, changes, None)
+            .await
+    }
+
+    /// [`settings_request_decide`](Self::settings_request_decide), recording
+    /// `recipients`, whom the answer goes to, in the same transaction, so
+    /// whichever process writes the answer reaches them. `None` records no
+    /// one, and the answer goes to the declared recipients.
+    ///
+    /// # Errors
+    /// As [`settings_request_decide`](Self::settings_request_decide), plus
+    /// serialization of `recipients`.
+    pub async fn settings_request_decide_to(
+        &self,
+        request: &str,
+        decision: SettingsDecision,
+        changes: &SettingsChangeSet,
+        recipients: Option<Vec<String>>,
+    ) -> Result<DecidedRequest, SettingsError> {
         let request = request.to_owned();
         let changes = changes.clone();
         let now = util::now_rfc3339()?;
+        let recipients_json = recipients.as_ref().map(serde_json::to_string).transpose()?;
         self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
@@ -875,14 +898,16 @@ impl SettingsDb {
                     0
                 };
                 tx.run(
-                    "INSERT INTO settings_decisions (request, decision, comment, changed, decided_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO settings_decisions \
+                     (request, decision, comment, changed, decided_at, recipients) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     vec![
                         Value::Text(request.clone()),
                         Value::Text(if approved { "approved" } else { "denied" }.to_owned()),
                         comment.clone().map_or(Value::Null, Value::Text),
                         Value::Integer(i64::try_from(changed).unwrap_or(i64::MAX)),
                         Value::Text(now.clone()),
+                        recipients_json.map_or(Value::Null, Value::Text),
                     ],
                 )
                 .seal()?;
@@ -893,6 +918,7 @@ impl SettingsDb {
                     comment,
                     changed,
                     decided_at: now,
+                    recipients,
                 })
             })
             .await
@@ -983,7 +1009,8 @@ fn decided_on(
 ) -> Result<Option<DecidedRequest>, SettingsError> {
     let Some(row) = conn
         .query(
-            "SELECT decision, comment, changed, decided_at FROM settings_decisions WHERE request = ?1",
+            "SELECT decision, comment, changed, decided_at, recipients \
+             FROM settings_decisions WHERE request = ?1",
             [request],
         )
         .seal()?
@@ -993,6 +1020,14 @@ fn decided_on(
     };
     let decision: String = row.get(0).seal()?;
     let changed: i64 = row.get(2).seal()?;
+    let recipients: Option<String> = row.get(4).seal()?;
+    let recipients = recipients
+        .map(|text| {
+            serde_json::from_str::<Vec<String>>(&text).map_err(|e| {
+                SettingsError::CorruptRow(format!("settings_decisions.recipients: {e}"))
+            })
+        })
+        .transpose()?;
     Ok(Some(DecidedRequest {
         request: request.to_owned(),
         approved: match decision.as_str() {
@@ -1008,6 +1043,7 @@ fn decided_on(
         changed: usize::try_from(changed)
             .map_err(|e| SettingsError::CorruptRow(format!("settings_decisions.changed: {e}")))?,
         decided_at: row.get(3).seal()?,
+        recipients,
     }))
 }
 
@@ -1488,6 +1524,78 @@ mod tests {
                 .await,
             Err(SettingsError::RequestDecided { .. })
         ));
+    }
+
+    /// Whom the answer goes to is recorded with the decision, in its one
+    /// write, and read back by every later reader; a decision that named no
+    /// one reads back as none, and a refused decision records no one.
+    #[tokio::test]
+    async fn the_recipients_are_recorded_with_the_decision_and_read_back() {
+        let base = db().await;
+        let set = change(&base, "probe.r", serde_json::json!(1)).await;
+        let picked = vec!["planner".to_owned(), "orchestrator".to_owned()];
+        let decided = base
+            .settings_request_decide_to(
+                "q-picked",
+                SettingsDecision::Approve,
+                &set,
+                Some(picked.clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(decided.recipients.as_ref(), Some(&picked));
+        assert_eq!(
+            base.settings_request_decision("q-picked")
+                .await
+                .unwrap()
+                .unwrap()
+                .recipients,
+            Some(picked.clone()),
+            "read back in the order picked"
+        );
+        base.settings_request_decide(
+            "q-none",
+            SettingsDecision::Deny { comment: None },
+            &SettingsChangeSet::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            base.settings_request_decision("q-none")
+                .await
+                .unwrap()
+                .unwrap()
+                .recipients,
+            None
+        );
+        let lost = base
+            .settings_request_decide_to(
+                "q-picked",
+                SettingsDecision::Deny { comment: None },
+                &set,
+                Some(vec!["someone-else".to_owned()]),
+            )
+            .await;
+        assert!(matches!(lost, Err(SettingsError::RequestDecided { .. })));
+        assert_eq!(
+            base.settings_request_decision("q-picked")
+                .await
+                .unwrap()
+                .unwrap()
+                .recipients,
+            Some(picked),
+            "the losing call's pick is not kept"
+        );
+        // Anything but a JSON array is refused by the table itself.
+        assert!(
+            base.conn()
+                .execute(
+                    "UPDATE settings_decisions SET recipients = '\"planner\"' WHERE request = 'q-none'",
+                    (),
+                )
+                .await
+                .is_err()
+        );
     }
 
     /// A board reader polls this mark: it moves with each decision recorded,

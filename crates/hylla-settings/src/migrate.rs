@@ -1661,14 +1661,13 @@ fn trust_requests_ddl() -> String {
     )
 }
 
-/// The [`FILE_TRUST_STEP`] table: one row per file the owner decided on, keyed
-/// by its path, with the hash of the content the decision was about so new
-/// content at that path is asked about again. The two `CHECK`s keep out a row
-/// no decision could mean. Additive `CREATE TABLE IF NOT EXISTS` —
-/// self-idempotent. FROZEN once shipped.
 /// One row per settings request the person decided. The row and the changes
 /// an approval applies commit in one transaction, so a request is applied
-/// once or not at all, whichever process answers it.
+/// once or not at all, whichever process answers it. `recipients` is whom the
+/// answer goes to, a JSON array of names, written in that same transaction so
+/// whichever process later writes the answer, after a restart included,
+/// reaches them; `NULL` when the decision named no one, and the answer then
+/// goes to the declared recipients.
 fn settings_decisions_ddl() -> String {
     // The total mint, as on `trust_requests`.
     let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
@@ -1679,12 +1678,18 @@ fn settings_decisions_ddl() -> String {
     comment    TEXT,
     changed    INTEGER NOT NULL CHECK (changed >= 0),
     decided_at TEXT NOT NULL,
+    recipients TEXT CHECK (recipients IS NULL OR json_type(recipients) = 'array'),
     uuid       TEXT NOT NULL UNIQUE DEFAULT {uuid}
 );
 "
     )
 }
 
+/// The [`FILE_TRUST_STEP`] table: one row per file the owner decided on, keyed
+/// by its path, with the hash of the content the decision was about so new
+/// content at that path is asked about again. The two `CHECK`s keep out a row
+/// no decision could mean. Additive `CREATE TABLE IF NOT EXISTS` —
+/// self-idempotent. FROZEN once shipped.
 fn file_trust_ddl() -> String {
     // The total mint, as on `trust_requests`.
     let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");

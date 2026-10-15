@@ -30,8 +30,9 @@ pub use board::{
 };
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, board_search_setting,
-    declare_board_search, declare_board_search_unready, offered_modes, ready_board_search,
-    search_board_as_declared, search_board_withholding,
+    check_board_search, declare_board_search, declare_board_search_unready, offered_modes,
+    ready_board_search, ready_declared_board_search, search_board_as_declared,
+    search_board_withholding,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
 pub use head::{BoardOrder, WorkHead, added_order};
@@ -1875,20 +1876,21 @@ fn drift_on(e: &WorkError, guard: &ColumnGuard) -> bool {
     matches!(e, WorkError::Drift { id, .. } if *id == guard.id)
 }
 
-/// The retries a card write makes after another card landed in its column
-/// first, each on the column's node read again. Each one means another write
-/// landed, never a stall, so none waits before it; they go on for as long as
-/// the DECLARED lock policy lets one write wait on a lock (every attempt's
-/// wait and the backoff between them), then the last drift is returned. A
-/// graph with no declared policy waits on nothing, so its first drift is
-/// returned.
-struct ColumnRetry {
+/// The retries a write makes after another writer landed first: a card write
+/// whose column another card entered, each on the column's node read again,
+/// or a write aimed at a snapshot another writer took, rebuilt above it.
+/// Each one means another write landed, never a stall, so none waits before
+/// it; they go on for as long as the DECLARED lock policy lets one write wait
+/// on a lock (every attempt's wait and the backoff between them), then the
+/// last refusal is returned. A graph with no declared policy waits on
+/// nothing, so its first refusal is returned.
+pub(crate) struct WriteRetry {
     policy: Option<WriteContention>,
     started: std::time::Instant,
 }
 
-impl ColumnRetry {
-    fn new(policy: Option<WriteContention>) -> Self {
+impl WriteRetry {
+    pub(crate) fn new(policy: Option<WriteContention>) -> Self {
         Self {
             policy,
             started: std::time::Instant::now(),
@@ -1904,8 +1906,8 @@ impl ColumnRetry {
         })
     }
 
-    /// Whether to read the column again after a drift.
-    fn again(&self) -> bool {
+    /// Whether to build the write again after another writer landed first.
+    pub(crate) fn again(&self) -> bool {
         self.policy
             .is_some_and(|policy| self.started.elapsed() < Self::budget(&policy))
     }
@@ -2169,6 +2171,9 @@ pub struct WorkGraph {
     /// long a card write re-reads a column other cards keep landing in.
     /// `None` for storage handed in whole, which declared nothing here.
     lock: Option<WriteContention>,
+    /// The adapter `storage` is, when this graph opened `work.db` itself, for
+    /// what only a file can answer: whether it holds a vector index yet.
+    file: Option<Arc<SqliteStorage>>,
 }
 
 impl WorkGraph {
@@ -2186,13 +2191,34 @@ impl WorkGraph {
     /// # Errors
     /// As [`open_sqlite_at`]; plus schema failure.
     pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
-        let storage = open_sqlite_at(path, cascade).await?;
+        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
         let lock = storage.write_contention();
-        let mut graph = Self::from_storage(Arc::new(storage)).await?;
+        let mut graph = Self::from_storage(Arc::clone(&storage) as Arc<dyn Storage>).await?;
         graph.hylla_data = path.parent().map(|dir| dir.as_std_path().to_path_buf());
         graph.path = Some(path.to_owned());
         graph.lock = lock;
+        graph.file = Some(storage);
         Ok(graph)
+    }
+
+    /// The width of the board's vector index in `work.db`, `None` while it
+    /// holds none. Only reads, so it never waits on another writer's lock:
+    /// a host asks it to say meaning search is getting ready rather than make
+    /// the index on the spot.
+    ///
+    /// # Errors
+    /// An index whose width cannot be read; storage failure.
+    pub async fn vector_index_width(&self) -> Result<Option<NonZeroU32>, WorkError> {
+        let Some(file) = &self.file else {
+            return Ok(self.storage.vector().map(|index| index.dim()));
+        };
+        let width = file
+            .stored_vector_width()
+            .await
+            .map_err(StorageError::from)?;
+        Ok(width
+            .and_then(|w| u32::try_from(w).ok())
+            .and_then(NonZeroU32::new))
     }
 
     /// The lock policy this graph's `work.db` was opened under, `None` when
@@ -2224,16 +2250,17 @@ impl WorkGraph {
         dim: NonZeroU32,
     ) -> Result<Self, WorkError> {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = open_sqlite_at(path, cascade).await?;
+        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
         storage
             .configure_embedding_dim(dim)
             .map_err(StorageError::from)?;
         let lock = storage.write_contention();
-        let mut graph = Self::from_storage(Arc::new(storage)).await?;
+        let mut graph = Self::from_storage(Arc::clone(&storage) as Arc<dyn Storage>).await?;
         graph.hylla_data.clone_from(&self.hylla_data);
         graph.path = Some(path.to_owned());
         graph.author_ids.clone_from(&self.author_ids);
         graph.lock = lock;
+        graph.file = Some(storage);
         Ok(graph)
     }
 
@@ -2293,6 +2320,7 @@ impl WorkGraph {
             path: None,
             author_ids: None,
             lock: None,
+            file: None,
         })
     }
 
@@ -2567,7 +2595,7 @@ impl WorkGraph {
         fresh.column = Some(new.column);
         fresh.refs = refs;
         fresh.to = new.to;
-        let retry = ColumnRetry::new(self.lock);
+        let retry = WriteRetry::new(self.lock);
         loop {
             let landed = self
                 .insert_with(
@@ -3803,9 +3831,11 @@ impl WorkGraph {
     /// Another handle on the same work.db can commit between reading the
     /// high-water mark and taking the write lock. The write transaction reads
     /// the mark again and refuses a landing at or below it, and the write is
-    /// rebuilt one band above the new mark. Each refusal means another writer
-    /// committed in between, so a run of them is sustained contention, and the
-    /// last refusal is returned rather than spinning.
+    /// rebuilt one band above the new mark, for as long as the declared lock
+    /// policy lets one write wait ([`WriteRetry`]); then the last refusal is
+    /// returned rather than spinning. A graph with no declared policy rebuilds
+    /// nothing: its first refusal is the outcome, a typed
+    /// [`CasDriftCause::StaleSnapshot`] drift.
     ///
     /// Returns the snapshot of the last attempt and its outcome; the outcome's
     /// errors are the caller's to classify.
@@ -3816,8 +3846,7 @@ impl WorkGraph {
         &self,
         build: impl Fn(Snapshot) -> Result<(ChangeSet, CasExpectation), WorkError>,
     ) -> Result<(Snapshot, Result<ApplyReport, StorageError>), WorkError> {
-        const ATTEMPTS: usize = 8;
-        let mut attempt = 1;
+        let retry = WriteRetry::new(self.lock);
         loop {
             let mut at = self.next_snapshot().await?;
             let (mut changes, mut expect) = build(at)?;
@@ -3840,7 +3869,7 @@ impl WorkGraph {
                 Err(StorageError::CasDrift {
                     cause: CasDriftCause::StaleSnapshot,
                     ..
-                }) if attempt < ATTEMPTS => attempt += 1,
+                }) if retry.again() => {}
                 landed => return Ok((at, landed)),
             }
         }
@@ -4081,7 +4110,7 @@ impl WorkGraph {
         declared: &str,
         author: &Author,
     ) -> Result<WorkNode, WorkError> {
-        let retry = ColumnRetry::new(self.lock);
+        let retry = WriteRetry::new(self.lock);
         loop {
             let guard = self.read_column_guard(column).await?;
             let marked = match &guard.read {
@@ -4283,7 +4312,7 @@ impl WorkGraph {
             Some(guard) => guard,
             None => self.column_guard(column, columns).await?,
         };
-        let retry = ColumnRetry::new(self.lock);
+        let retry = WriteRetry::new(self.lock);
         loop {
             let landed = self
                 .land_revisions(revisions.clone(), riders.clone(), Some((&guard, author)))
@@ -5101,13 +5130,146 @@ mod tests {
     fn column_re_reads_last_as_long_as_the_declared_lock_wait_and_no_longer() {
         let policy = WriteContention::from_millis(1_000, 3, 10, 15).unwrap();
         assert_eq!(
-            ColumnRetry::budget(&policy),
+            WriteRetry::budget(&policy),
             std::time::Duration::from_millis(3 * 1_000 + 10 + 15)
         );
-        assert!(ColumnRetry::new(Some(policy)).again());
-        assert!(!ColumnRetry::new(None).again(), "undeclared: no re-read");
+        assert!(WriteRetry::new(Some(policy)).again());
+        assert!(!WriteRetry::new(None).again(), "undeclared: no re-read");
         let no_wait = WriteContention::from_millis(0, 1, 0, 0).unwrap();
-        assert!(!ColumnRetry::new(Some(no_wait)).again(), "a spent budget");
+        assert!(!WriteRetry::new(Some(no_wait)).again(), "a spent budget");
+    }
+
+    /// What one `land_forward` did while a rival handle on the same file
+    /// committed inside each of the first `rival_writes` builds: the outcome,
+    /// how many builds it made, and how long it took.
+    async fn land_against_a_rival(
+        declared: bool,
+        rival_writes: usize,
+    ) -> (
+        Result<ApplyReport, StorageError>,
+        usize,
+        std::time::Duration,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("storage definition"),
+        );
+        cascade.push(
+            hylla_config::Layer::defaults(
+                "[storage.write]\nbusy_timeout_ms = 500\nmax_attempts = 2\nbase_backoff_ms = 10\nmax_backoff_ms = 10\n",
+            )
+            .expect("short wait"),
+        );
+        let graph = WorkGraph::open_at(&path, &cascade).await.expect("open");
+        let graph = if declared {
+            graph
+        } else {
+            graph.with_lock_policy(None)
+        };
+        let rival = Arc::new(WorkGraph::open_at(&path, &cascade).await.expect("rival"));
+        let columns = DeclaredColumns::new(["waiting"]).expect("columns");
+        let builds = AtomicUsize::new(0);
+        let author = Author::new("orch").expect("author");
+        let id = graph
+            .id_for(WorkNodeKind::Comment, "landed")
+            .expect("an id");
+        let started = std::time::Instant::now();
+        let (_, landed) = graph
+            .land_forward(|at| {
+                let made = builds.fetch_add(1, Ordering::SeqCst);
+                if made < rival_writes {
+                    // Another writer commits between this write reading the
+                    // mark and taking the lock, every time.
+                    let rival = Arc::clone(&rival);
+                    let columns = columns.clone();
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current().block_on(async move {
+                            rival
+                                .create_card(
+                                    NewCard {
+                                        key: format!("rival-{made}"),
+                                        author: Author::new("rival").expect("author"),
+                                        title: "Rival".to_owned(),
+                                        column: "waiting".to_owned(),
+                                        body: "lands first".to_owned(),
+                                        to: Vec::new(),
+                                    },
+                                    &columns,
+                                )
+                                .await
+                                .expect("the rival lands")
+                        })
+                    });
+                }
+                let window = SnapshotWindow::open(at);
+                let node = WorkNode::fresh(
+                    id.clone(),
+                    WorkNodeKind::Comment,
+                    author.clone(),
+                    "lands after".to_owned(),
+                );
+                Ok((
+                    ChangeSet {
+                        scope: graph.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![graph.row(&node, "landed", window)?],
+                        edges: Vec::new(),
+                    },
+                    CasExpectation {
+                        node_id: id.clone(),
+                        expected_version_start: window.version_start,
+                        intent: CasIntent::InitializeContent {
+                            expected: InitializeContentExpected::Missing,
+                        },
+                    },
+                ))
+            })
+            .await
+            .expect("land_forward ran");
+        (landed, builds.load(Ordering::SeqCst), started.elapsed())
+    }
+
+    fn stale(outcome: &Result<ApplyReport, StorageError>) -> bool {
+        matches!(
+            outcome,
+            Err(StorageError::CasDrift {
+                cause: CasDriftCause::StaleSnapshot,
+                ..
+            })
+        )
+    }
+
+    /// A write another writer beat to its snapshot is rebuilt above it for
+    /// as long as the DECLARED lock policy lets one write wait, never a
+    /// compiled count: it lands once the rival stops, and under a rival that
+    /// never stops it gives up when the declared wait is spent, typed. A
+    /// graph that declared no policy rebuilds nothing: its first refusal is
+    /// the outcome, typed and loud.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared() {
+        let budget = WriteRetry::budget(
+            &WriteContention::from_millis(500, 2, 10, 10).expect("the short policy"),
+        );
+
+        let (once, builds, _) = land_against_a_rival(true, 1).await;
+        assert!(once.is_ok(), "{once:?}");
+        assert_eq!(builds, 2, "rebuilt once above the rival, then landed");
+
+        let (always, builds, took) = land_against_a_rival(true, usize::MAX).await;
+        assert!(stale(&always), "{always:?}");
+        assert!(
+            builds > 8,
+            "rebuilt for the declared wait, past any compiled count: {builds}"
+        );
+        assert!(took >= budget, "gave up after {took:?}, before {budget:?}");
+
+        let (undeclared, builds, _) = land_against_a_rival(false, usize::MAX).await;
+        assert!(stale(&undeclared), "typed: {undeclared:?}");
+        assert_eq!(builds, 1, "no declared policy: no rebuild");
     }
 
     #[test]

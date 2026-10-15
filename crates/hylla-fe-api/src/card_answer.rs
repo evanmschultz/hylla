@@ -6,11 +6,8 @@
 //! developer resume, so the engine records the answer event and the next step's `caused_by`
 //! names it.
 
-use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
-
-use hylla_model::NodeId;
 
 use futures::FutureExt;
 
@@ -165,18 +162,7 @@ pub struct CardAnswerRunner {
     /// The one catch-up this host may have running, which nothing waits on
     /// but [`caught_up`](Self::caught_up).
     catching_up: SingleFlight,
-    /// Whom the person picked on each decision whose answer the catch-up has
-    /// not written yet, by question, with the number of the call that picked
-    /// it. Kept only while this host runs: a decision finished after a
-    /// restart goes to whoever asked.
-    picked: Arc<Mutex<Picks>>,
-    /// Numbers each decision call, so a call takes back only its own pick.
-    picks: std::sync::atomic::AtomicU64,
 }
-
-/// Whom the person picked, by question, with the number of the call that
-/// picked them.
-type Picks = BTreeMap<NodeId, (u64, Vec<String>)>;
 
 /// A job that runs at most once at a time. Asked for while it runs, it runs
 /// once more after, however many times it was asked meanwhile: every ask is
@@ -256,6 +242,51 @@ impl SingleFlight {
     }
 }
 
+/// Why one catch-up pass stopped short.
+enum CatchUp {
+    /// `work.db` was held by another writer: try again.
+    Held(Box<dyn std::error::Error + Send + Sync>),
+    /// Anything else: left for the next decision, answer or start.
+    Failed(Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// One catch-up pass: every recorded decision's answer onto the board, then
+/// the vector index an approved meaning search needs.
+async fn catch_up_once(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    developer: &Author,
+    cascade: &Cascade,
+) -> Result<(), CatchUp> {
+    let done = hylla_work::settings_request::finish_decided(work, settings, developer)
+        .await
+        .map_err(|e| {
+            if e.is_lock_contention() {
+                CatchUp::Held(Box::new(e))
+            } else {
+                CatchUp::Failed(Box::new(e))
+            }
+        })?;
+    if !done.is_empty() {
+        tracing::info!(
+            answered = done.len(),
+            "settings decisions caught up on the board"
+        );
+    }
+    let made = hylla_work::ready_declared_board_search(work, settings, Some(cascade))
+        .await
+        .map_err(|e| match &e {
+            hylla_work::BoardSearchRefusal::Work(inner) if inner.is_lock_contention() => {
+                CatchUp::Held(Box::new(e))
+            }
+            _ => CatchUp::Failed(Box::new(e)),
+        })?;
+    if made {
+        tracing::info!("the board's vector index for meaning search is made");
+    }
+    Ok(())
+}
+
 /// What a caught panic said, when it said it as text.
 fn panic_words(panic: &(dyn std::any::Any + Send)) -> &str {
     panic
@@ -273,7 +304,8 @@ impl CardAnswerRunner {
     ///
     /// A settings request `settings.db` holds a decision on whose answer is not on the board
     /// (the process stopped between the two writes) starts catching up here, without holding the
-    /// start: until it lands, every board read shows the decision from `settings.db`.
+    /// start, to whom the decision's row names: until it lands, every board read shows the
+    /// decision from `settings.db`.
     ///
     /// # Errors
     /// `work.db` cannot be opened, or its write-contention declaration is absent or invalid.
@@ -308,20 +340,22 @@ impl CardAnswerRunner {
             cascade,
             undeclared,
             catching_up: SingleFlight::default(),
-            picked: Arc::default(),
-            picks: std::sync::atomic::AtomicU64::new(0),
         };
         runner.catch_up();
         Ok(runner)
     }
 
-    /// Asks for the answer of every decision `settings.db` holds that the
-    /// board's rows do not yet, and returns at once: nobody waits on it, since
-    /// every board read already shows the decision. At most one catch-up runs
-    /// at a time; asked for while one runs, it runs once more after.
+    /// Asks for what every decision `settings.db` holds still owes `work.db`,
+    /// and returns at once: nobody waits on it, since every board read
+    /// already shows the decision. That is each answer the board's rows do
+    /// not hold yet, written to whom the decision's own row names, and the
+    /// board's vector index when an approval turned meaning search on (until
+    /// it is made, a meaning search says it is getting ready). At most one
+    /// catch-up runs at a time; asked for while one runs, it runs once more
+    /// after.
     ///
     /// `work.db` held by another writer past the declared wait is no fault of
-    /// the answer, so the catch-up logs it and tries again at once, each try
+    /// the decision, so the catch-up logs it and tries again at once, each try
     /// waiting as the declared lock policy says, until the lock goes. Any
     /// other failure is logged and left for the next decision or answer, or
     /// the next start.
@@ -329,44 +363,19 @@ impl CardAnswerRunner {
         let work = Arc::clone(&self.work);
         let settings = self.settings.clone();
         let developer = self.developer.clone();
-        let picked = Arc::clone(&self.picked);
+        let cascade = Arc::new(self.cascade.clone());
         self.catching_up.request(move || {
-            let (work, settings, developer, picked) = (
+            let (work, settings, developer, cascade) = (
                 Arc::clone(&work),
                 settings.clone(),
                 developer.clone(),
-                Arc::clone(&picked),
+                Arc::clone(&cascade),
             );
             async move {
                 loop {
-                    let to: BTreeMap<NodeId, Vec<String>> = picked
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .iter()
-                        .map(|(question, (_, to))| (question.clone(), to.clone()))
-                        .collect();
-                    match hylla_work::settings_request::finish_decided_to(
-                        &work, &settings, &developer, &to,
-                    )
-                    .await
-                    {
-                        Ok(done) => {
-                            let mut held = picked
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            for question in &done {
-                                held.remove(question);
-                            }
-                            drop(held);
-                            if !done.is_empty() {
-                                tracing::info!(
-                                    answered = done.len(),
-                                    "settings decisions caught up on the board"
-                                );
-                            }
-                            return;
-                        }
-                        Err(e) if e.is_lock_contention() => {
+                    match catch_up_once(&work, &settings, &developer, &cascade).await {
+                        Ok(()) => return,
+                        Err(CatchUp::Held(e)) => {
                             tracing::warn!(
                                 error = %e,
                                 "a settings decision is recorded but work.db is held by another \
@@ -380,12 +389,12 @@ impl CardAnswerRunner {
                                 tokio::time::sleep(policy.max_backoff()).await;
                             }
                         }
-                        Err(e) => {
+                        Err(CatchUp::Failed(e)) => {
                             tracing::warn!(
                                 error = %e,
-                                "a settings decision is recorded but its card's row could not be \
-                                 updated; board reads show the decision, and the next decision or \
-                                 answer tries again"
+                                "a settings decision is recorded but what it owes work.db could \
+                                 not be written; board reads show the decision, and the next \
+                                 decision or answer tries again"
                             );
                             return;
                         }
@@ -554,39 +563,19 @@ impl CardAnswerRunner {
             CardDecision::Approve => SettingsDecision::Approve,
             CardDecision::Deny => SettingsDecision::Deny { comment },
         };
-        // Whom the person picked is in place before settings.db records the
-        // decision, so a catch-up already running that finishes it writes
-        // the answer to them.
-        let mine = self
-            .picks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let held = self
-            .picked
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(question.id.clone(), (mine, to));
+        // Whom the answer goes to is recorded in the decision's own row, in
+        // the same write, so whichever pass or process writes the answer,
+        // after a restart included, reaches them; a call that lost records
+        // nothing, its pick included.
         let recorded = hylla_work::settings_request::record(
             &self.work,
             &self.settings,
             &question.id,
             &self.developer,
             decision,
+            Some(to),
         )
         .await;
-        if !recorded.as_ref().is_ok_and(|r| r.own) {
-            // Not this call's decision: its pick goes, unless a later call's
-            // pick has replaced it already.
-            let mut picked = self
-                .picked
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if picked.get(&question.id).is_some_and(|(by, _)| *by == mine) {
-                match held {
-                    Some(earlier) => picked.insert(question.id.clone(), earlier),
-                    None => picked.remove(&question.id),
-                };
-            }
-        }
         let refused = |e: WorkError| match e {
             WorkError::AlreadyAnswered { .. } => CardAnswerError::AlreadyAnswered {
                 question_id: question_id.to_owned(),
@@ -622,11 +611,12 @@ impl CardAnswerRunner {
         })
     }
 
-    /// Makes ready what the request on `question` needs outside `settings.db`
-    /// before an approval applies it, as the Settings window does before it
-    /// writes the same setting: a board search turned on gets its vector index
-    /// at the named model's width. Asking made none of it; a request already
-    /// decided needs none.
+    /// Checks, before an approval applies the request on `question`, that
+    /// what it needs outside `settings.db` can be made: a board search turned
+    /// on needs a vector index at the named model's declared width. It only
+    /// reads, so a held `work.db` never holds the approval up; the index is
+    /// the catch-up's to make once the approval is recorded. Asking made none
+    /// of it; a request already decided needs none.
     ///
     /// # Errors
     /// [`CardAnswerError::NotReady`] naming the setting; nothing is applied.
@@ -656,7 +646,7 @@ impl CardAnswerRunner {
         else {
             return Ok(());
         };
-        hylla_work::ready_board_search(&self.work, Some(&self.cascade), &board)
+        hylla_work::check_board_search(&self.work, Some(&self.cascade), &board)
             .await
             .map_err(|e| not_ready(e.to_string()))
     }

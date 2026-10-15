@@ -237,6 +237,7 @@ fn a_denial_of_many_settings_names_a_few_and_counts_the_rest() {
         comment: None,
         changed: 0,
         decided_at: "2026-10-13T00:00:00Z".to_owned(),
+        recipients: None,
     };
     assert_eq!(
         decision_words(&denied, &shown),
@@ -265,6 +266,7 @@ fn a_denial_names_settings_in_the_persons_words() {
         comment: Some("Not now.".to_owned()),
         changed: 0,
         decided_at: "2026-10-13T00:00:00Z".to_owned(),
+        recipients: None,
     };
     let words = decision_words(&denied, &shown);
     assert_eq!(
@@ -1094,7 +1096,11 @@ async fn a_deny_that_finishes_a_recorded_approve_leaves_the_approve_its_ok() {
     )
     .await
     .expect("a second handle on settings.db");
-    let developer = who("developer");
+    // The person on each host, told apart by the writer id each answer
+    // stores: the answer goes to whom the recorded Approve named whichever
+    // host writes it, so the id is what says which one did.
+    let approver = who("developer").with_id("approve-host");
+    let denier = who("developer").with_id("deny-host");
     let mut deny_wrote = 0;
     for attempt in 0..ATTEMPTS {
         let (card, question) = ask_on_the_board(&w, &format!("held{attempt}")).await;
@@ -1103,7 +1109,7 @@ async fn a_deny_that_finishes_a_recorded_approve_leaves_the_approve_its_ok() {
             &w.work,
             &w.settings,
             &question.id,
-            &developer,
+            &approver,
             SettingsDecision::Approve,
             vec!["approver".to_owned()],
         );
@@ -1130,7 +1136,7 @@ async fn a_deny_that_finishes_a_recorded_approve_leaves_the_approve_its_ok() {
                     &other_work,
                     &other_settings,
                     &question.id,
-                    &developer,
+                    &denier,
                     SettingsDecision::Deny {
                         comment: Some("no".to_owned()),
                     },
@@ -1159,10 +1165,18 @@ async fn a_deny_that_finishes_a_recorded_approve_leaves_the_approve_its_ok() {
             w.work.node(&card.id).await.expect("card").body,
             "Approved: 1 change applied."
         );
-        if on_board.to == vec!["denier".to_owned()] {
+        assert_eq!(
+            on_board.to,
+            vec!["approver".to_owned()],
+            "to whom the recorded decision named, whoever wrote it"
+        );
+        if on_board.author.id() == Some("deny-host") {
             deny_wrote += 1;
         }
-        eprintln!("attempt {attempt}: answer written for {:?}", on_board.to);
+        eprintln!(
+            "attempt {attempt}: answer written by {:?}",
+            on_board.author.id()
+        );
         if deny_wrote > 0 {
             break;
         }
@@ -1257,6 +1271,7 @@ async fn recording_a_decision_never_waits_on_work_db_and_the_finisher_writes_it_
         &question.id,
         &who("developer"),
         SettingsDecision::Approve,
+        Some(vec!["orch".to_owned()]),
     )
     .await
     .expect("recorded");
@@ -1293,6 +1308,7 @@ async fn recording_a_decision_never_waits_on_work_db_and_the_finisher_writes_it_
         &short_question.id,
         &who("developer"),
         SettingsDecision::Approve,
+        None,
     )
     .await
     .expect("recorded");
@@ -1307,15 +1323,10 @@ async fn recording_a_decision_never_waits_on_work_db_and_the_finisher_writes_it_
     assert!(refused.is_lock_contention(), "{refused:?}");
     lock.release();
 
-    let picked = std::collections::BTreeMap::from([(question.id.clone(), vec!["orch".to_owned()])]);
-    let finished = hylla_work::settings_request::finish_decided_to(
-        &w.work,
-        &w.settings,
-        &who("developer"),
-        &picked,
-    )
-    .await
-    .expect("finish");
+    let finished =
+        hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+            .await
+            .expect("finish");
     assert_eq!(finished, vec![question.id.clone()]);
     let answer = w.work.node(&recorded.answer_id).await.expect("the answer");
     assert_eq!(
@@ -1329,6 +1340,94 @@ async fn recording_a_decision_never_waits_on_work_db_and_the_finisher_writes_it_
     assert_eq!(
         w.work.node(&card.id).await.expect("card").column.as_deref(),
         Some(done.as_str())
+    );
+}
+
+/// Whom a recorded decision's answer goes to lives in the decision's own
+/// row: handles opened afresh on the same files, as after a restart, write
+/// the answer to the pick, and a decision that named no one goes to whoever
+/// asked and the declared default recipients, never the asker alone. Every
+/// board read before the answer lands shows the same recipients.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recorded_pick_survives_a_restart_and_no_pick_reaches_the_asker_and_the_defaults() {
+    let w = world().await;
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned(), "developer".to_owned()],
+        })
+        .await
+        .expect("declare the defaults");
+    let (_, picked_q) = ask_on_the_board(&w, "picked").await;
+    let (_, unpicked_q) = ask_on_the_board(&w, "unpicked").await;
+    let developer = who("developer");
+    let picked = hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &picked_q.id,
+        &developer,
+        SettingsDecision::Approve,
+        Some(vec!["reviewer".to_owned()]),
+    )
+    .await
+    .expect("recorded with a pick");
+    let unpicked = hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &unpicked_q.id,
+        &developer,
+        SettingsDecision::Deny { comment: None },
+        None,
+    )
+    .await
+    .expect("recorded with no pick");
+    let head = w.work.head().await.expect("head");
+    let ahead = hylla_work::settings_request::DecisionsAhead::read(&w.work, &head, &w.settings)
+        .await
+        .expect("ahead");
+    assert_eq!(
+        ahead.on_question(&picked_q.id).expect("ahead").to,
+        vec!["reviewer".to_owned()]
+    );
+    assert_eq!(
+        ahead.on_question(&unpicked_q.id).expect("ahead").to,
+        vec!["orch".to_owned(), "planner".to_owned()],
+        "the asker, then the declared defaults, never the person"
+    );
+
+    // The deciding process is gone; new handles on the same files finish.
+    let dir = w.work_db.parent().expect("dir").to_path_buf();
+    let after = WorkGraph::open_at(
+        &Utf8PathBuf::from_path_buf(w.work_db.clone()).expect("utf8"),
+        &cascade(),
+    )
+    .await
+    .expect("reopen work.db");
+    let settings_after =
+        SettingsDb::open(Utf8PathBuf::from_path_buf(dir.join("settings.db")).expect("utf8"))
+            .await
+            .expect("reopen settings.db");
+    drop(w.work);
+    let finished =
+        hylla_work::settings_request::finish_decided(&after, &settings_after, &developer)
+            .await
+            .expect("finish after the restart");
+    assert_eq!(finished.len(), 2, "{finished:?}");
+    assert_eq!(
+        after
+            .node(&picked.answer_id)
+            .await
+            .expect("the picked answer")
+            .to,
+        vec!["reviewer".to_owned()],
+        "the pick outlived the process that made it"
+    );
+    assert_eq!(
+        after
+            .node(&unpicked.answer_id)
+            .await
+            .expect("the unpicked answer")
+            .to,
+        vec!["orch".to_owned(), "planner".to_owned()]
     );
 }
 

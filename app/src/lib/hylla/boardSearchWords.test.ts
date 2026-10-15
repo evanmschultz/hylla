@@ -88,6 +88,19 @@ describe("a refused board search in the person's words", () => {
     });
   });
 
+  it("says meaning search is getting ready, and that words work meanwhile", async () => {
+    const err = await refused({
+      error:
+        "vector board search is getting ready: the board's vector index is still being made. Search by keyword until it is ready.",
+      refusal: "getting_ready",
+    });
+    expect(boardSearchRefusal(err)?.kind).toBe("getting_ready");
+    expect(boardSearchWords(err)).toEqual({
+      said: "Search by meaning is getting ready. Search by words until it is.",
+      detail: null,
+    });
+  });
+
   it("says a failure of no known kind in the desktop's own words", async () => {
     for (const refusal of [
       { error: "limit must be greater than zero", refusal: "other" },

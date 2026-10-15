@@ -15,6 +15,7 @@ export type BoardSearchRefusalKind =
   | "embeddings_off"
   | "setting"
   | "models_not_wired"
+  | "getting_ready"
   | "model"
   | "other";
 
@@ -31,6 +32,7 @@ const KINDS: readonly string[] = [
   "embeddings_off",
   "setting",
   "models_not_wired",
+  "getting_ready",
   "model",
   "other",
 ];
@@ -90,6 +92,11 @@ export function boardSearchWords(err: unknown): PlainWords {
     case "models_not_wired":
       return {
         said: "Hylla started without its model settings. Restart Hylla, then try again.",
+        detail: null,
+      };
+    case "getting_ready":
+      return {
+        said: "Search by meaning is getting ready. Search by words until it is.",
         detail: null,
       };
     case "model":

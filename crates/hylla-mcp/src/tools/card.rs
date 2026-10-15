@@ -2410,7 +2410,7 @@ fn lay_decisions(
             author: hylla_work::DEVELOPER.to_owned(),
             body: decided.answer.clone(),
             escalated: false,
-            to: vec![decided.asker.clone()],
+            to: decided.to.clone(),
             sent_at: Some(decided.decision.decided_at.clone()),
             attachments: Vec::new(),
         });

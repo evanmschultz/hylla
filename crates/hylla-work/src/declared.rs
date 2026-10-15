@@ -8,7 +8,7 @@
 //! is refused naming the setting.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use hylla_config::{Cascade, ConfigError, resolve_weights_config};
 use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings, SettingsDb, SettingsError};
@@ -96,6 +96,17 @@ pub enum BoardSearchRefusal {
     /// The ranking weights mixed search fuses under do not resolve.
     #[error("mixed board search needs the declared ranking weights: {0}")]
     Weights(#[source] Box<ConfigError>),
+    /// Meaning search is on, and the board's vector index is still being
+    /// made: the approval that turned it on is recorded, and the index comes
+    /// after, never in the person's wait.
+    #[error(
+        "{} board search is getting ready: the board's vector index is still being made. Search by keyword until it is ready.",
+        mode.as_str()
+    )]
+    GettingReady {
+        /// The refused mode.
+        mode: SearchMode,
+    },
     /// A limit of zero.
     #[error("limit must be greater than zero")]
     ZeroLimit,
@@ -132,7 +143,13 @@ impl BoardSearchRefusal {
     #[must_use]
     pub fn is_caller_error(&self) -> bool {
         match self {
-            Self::EmbeddingsOff { .. } | Self::Model(_) | Self::ZeroLimit => true,
+            // A meaning search before its index is made is answered with
+            // what to do instead, as one while embeddings are off is; the
+            // host is not failing.
+            Self::EmbeddingsOff { .. }
+            | Self::GettingReady { .. }
+            | Self::Model(_)
+            | Self::ZeroLimit => true,
             Self::Work(e) => matches!(
                 **e,
                 WorkError::EmptyQuery
@@ -184,13 +201,22 @@ pub async fn board_search_setting(
     }
 }
 
+/// The board's vector side for a `mode` search. The declaration is checked
+/// first, so a model that cannot be used is named as such; then an index
+/// not made yet is said plainly and never made here: a search is a read,
+/// and the host that applied the setting makes the index.
 async fn vectors(
     work: &WorkGraph,
     cascade: Option<&Cascade>,
     (algo, min_similarity): (&str, f64),
+    mode: SearchMode,
 ) -> Result<BoardVectors, BoardSearchRefusal> {
     let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
     let embedder = BoardEmbedder::resolve(cascade, algo)?;
+    crate::embed::cosine(min_similarity)?;
+    if work.vector_index_width().await?.is_none() {
+        return Err(BoardSearchRefusal::GettingReady { mode });
+    }
     Ok(BoardVectors::open(work, cascade, embedder, min_similarity).await?)
 }
 
@@ -284,7 +310,7 @@ pub async fn search_board_withholding(
     };
     let vectors = match (&query, embedding) {
         (Some(q), Some(embedding)) if q.needs_vectors() => {
-            Some(vectors(work, cascade, embedding).await?)
+            Some(vectors(work, cascade, embedding, mode).await?)
         }
         _ => None,
     };
@@ -323,8 +349,10 @@ pub async fn declare_board_search(
     cascade: Option<&Cascade>,
     declared: BoardSearchSettings,
 ) -> Result<BoardSearchSettings, BoardSearchRefusal> {
-    if let Some(embedding) = declared.embedding()? {
-        vectors(work, cascade, embedding).await?;
+    if let Some((algo, min_similarity)) = declared.embedding()? {
+        let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+        let embedder = BoardEmbedder::resolve(cascade, algo)?;
+        BoardVectors::open(work, cascade, embedder, min_similarity).await?;
     }
     write_board_search(settings, declared).await
 }
@@ -351,44 +379,98 @@ pub async fn declare_board_search_unready(
     write_board_search(settings, declared).await
 }
 
-/// Makes what `declared` needs in `work.db` before it is applied: with
-/// embeddings on, the board's vector index at the named model's declared
-/// width. Only the declaration is read, never a provider's key: the host
-/// applying a request need not hold the key the serve that searches uses,
-/// and a search refuses a key it lacks, naming the variable. Nothing when
+/// The width the board's vector index must have for `declared`, `None` when
+/// embeddings are off. Only the declaration is read, never a provider's key:
+/// the host applying a request need not hold the key the serve that searches
+/// uses, and a search refuses a key it lacks, naming the variable.
+fn declared_width(
+    cascade: Option<&Cascade>,
+    declared: &BoardSearchSettings,
+) -> Result<Option<NonZeroU32>, BoardSearchRefusal> {
+    let Some((algo, min_similarity)) = declared.embedding()? else {
+        return Ok(None);
+    };
+    let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+    crate::embed::cosine(min_similarity)?;
+    match hylla_config::models::resolve_optional_embedding_dim(cascade, algo) {
+        Ok(Some(dim)) => Ok(Some(dim.value)),
+        Ok(None) => Err(ContentRuntimeError::MissingEmbeddingDim {
+            algo: algo.to_owned(),
+        }
+        .into()),
+        Err(source) => Err(ContentRuntimeError::ProviderRouteUnresolved {
+            algo: algo.to_owned(),
+            source: Box::new(source),
+        }
+        .into()),
+    }
+}
+
+/// Checks, before `declared` is applied, that the board's vector index it
+/// needs can be made: the named model resolves with a declared width, its
+/// threshold is a cosine, and any index `work.db` already holds has that
+/// width. It only reads, so another writer's lock on `work.db` never holds
+/// it up; [`ready_board_search`] makes the index after. Nothing when
 /// embeddings are off.
 ///
 /// # Errors
 /// [`BoardSearchRefusal`] naming what refused: no model declarations, a
-/// model or width that is not declared, or a threshold no cosine can be.
+/// model or width that is not declared, a threshold no cosine can be, or an
+/// index of another width.
+pub async fn check_board_search(
+    work: &WorkGraph,
+    cascade: Option<&Cascade>,
+    declared: &BoardSearchSettings,
+) -> Result<(), BoardSearchRefusal> {
+    let Some(model) = declared_width(cascade, declared)? else {
+        return Ok(());
+    };
+    match work.vector_index_width().await? {
+        Some(index) if index != model => {
+            Err(WorkError::VectorWidthMismatch { index, model }.into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Makes what `declared` needs in `work.db`: with embeddings on, the board's
+/// vector index at the named model's declared width. Making it writes
+/// `work.db`, so it waits on another writer's lock as the declared policy
+/// says. Nothing when embeddings are off.
+///
+/// # Errors
+/// As [`check_board_search`], or a write to `work.db` that failed.
 pub async fn ready_board_search(
     work: &WorkGraph,
     cascade: Option<&Cascade>,
     declared: &BoardSearchSettings,
 ) -> Result<(), BoardSearchRefusal> {
-    let Some((algo, min_similarity)) = declared.embedding()? else {
+    let (Some(dim), Some(cascade)) = (declared_width(cascade, declared)?, cascade) else {
         return Ok(());
-    };
-    let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
-    crate::embed::cosine(min_similarity)?;
-    let dim = match hylla_config::models::resolve_optional_embedding_dim(cascade, algo) {
-        Ok(Some(dim)) => dim.value,
-        Ok(None) => {
-            return Err(ContentRuntimeError::MissingEmbeddingDim {
-                algo: algo.to_owned(),
-            }
-            .into());
-        }
-        Err(source) => {
-            return Err(ContentRuntimeError::ProviderRouteUnresolved {
-                algo: algo.to_owned(),
-                source: Box::new(source),
-            }
-            .into());
-        }
     };
     work.with_vectors(cascade, dim).await?;
     Ok(())
+}
+
+/// Makes the board's vector index the `board.search` setting now in
+/// `settings` needs, when it is on and `work.db` holds none yet: the work an
+/// approval leaves for after it is recorded. Returns whether it made one.
+///
+/// # Errors
+/// As [`ready_board_search`], or a settings.db failure.
+pub async fn ready_declared_board_search(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+) -> Result<bool, BoardSearchRefusal> {
+    let Some(declared) = settings.board_search().await? else {
+        return Ok(false);
+    };
+    if declared.embedding()?.is_none() || work.vector_index_width().await?.is_some() {
+        return Ok(false);
+    }
+    ready_board_search(work, cascade, &declared).await?;
+    Ok(true)
 }
 
 async fn write_board_search(
