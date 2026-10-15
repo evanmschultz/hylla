@@ -145,7 +145,9 @@ type Run = { readonly tries: number; readonly refused: number };
 const FRESH_RUN: Run = { tries: 0, refused: 0 };
 
 const STOPPED_TITLE: Record<Stopped, string> = {
-  unreachable: "Can't reach the desktop",
+  // Not "will reconnect": a computer that removed this phone while it was
+  // away listens nowhere, so this is also what a removed phone sees.
+  unreachable: "Can't reach the computer",
   paused: "The desktop paused this link",
   refused: "The desktop refused this device",
   removed: "This computer removed this device",

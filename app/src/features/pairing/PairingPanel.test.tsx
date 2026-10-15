@@ -79,6 +79,7 @@ function on(
   devices: PairedDevice[] = [IPAD, IPHONE],
   autoRevoked: AutoRevoked[] = [],
   requests: PairRequest[] = [],
+  removedProblem: string | null = null,
 ): PairingView {
   return {
     state: "on",
@@ -89,6 +90,7 @@ function on(
     devices,
     autoRevoked,
     requests,
+    removedProblem,
   };
 }
 
@@ -719,6 +721,45 @@ describe("PairingPanel: paired phones", () => {
       fingerprint: IPAD.fingerprint,
       paired: ["iphone"],
     });
+  });
+
+  // The ruling: a record of removed devices that cannot be read is shown
+  // loudly here, never only logged; the setting and its error sit under
+  // Details.
+  it("says in red when the record of removed devices can't be read", async () => {
+    const headline =
+      "The list of removed devices can't be read. A device removed while it was off may not be told so.";
+    desktop(
+      on(
+        [IPHONE],
+        [],
+        [],
+        `${headline}\nsettings \`phone_link_removed\`: not a 64-hex device key: not-a-key`,
+      ),
+    );
+    await mount();
+    const alert = screen
+      .getAllByRole("alert")
+      .find((a) => a.textContent === headline);
+
+    expect({
+      tone: alert?.getAttribute("data-tone"),
+      details: screen.getByTestId("problem-details").textContent,
+    }).toEqual({
+      tone: "error",
+      details: expect.stringContaining("phone_link_removed"),
+    });
+  });
+
+  it("says nothing about the record while it reads", async () => {
+    desktop(on([IPHONE]));
+    await mount();
+    expect(
+      screen
+        .queryAllByRole("alert")
+        .map((a) => a.textContent)
+        .filter((t) => t?.includes("removed devices")),
+    ).toEqual([]);
   });
 
   const AT = 1_800_000_500;

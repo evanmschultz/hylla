@@ -136,6 +136,7 @@ const PAIRING_ON: PairingOn = {
   devices: [],
   autoRevoked: [],
   requests: [],
+  removedProblem: null,
 };
 
 /** Every row the pairing panel can draw at once. */
@@ -156,6 +157,9 @@ const PAIRING_BUSY: PairingOn = {
   requests: [
     { id: "req-1", label: "iPhone 17", fingerprint: FINGERPRINT, code: "4829" },
   ],
+  // `REMOVED_UNREAD` in `src-tauri/src/lib.rs`, then the setting and its error.
+  removedProblem:
+    "The list of removed devices can't be read. A device removed while it was off may not be told so.\nsettings `phone_link_removed`: corrupt row: not a 64-hex device key: not-a-key",
 };
 
 const NETWORK_CHECK_SHIPPED = { everyMs: 1000, shippedMs: 1000, problem: null };

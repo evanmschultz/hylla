@@ -296,12 +296,66 @@ impl From<PhoneLink> for PhoneLinkDto {
 #[serde(deny_unknown_fields)]
 pub struct AdminPhoneLinkGetParams {}
 
-/// Replaces the phone link row whole.
+/// Replaces the phone link row whole, with the person's yes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdminPhoneLinkSetParams {
     /// The complete declaration.
     pub phone_link: PhoneLinkDto,
+    /// The `node_id` of the person's answer approving exactly this change: an
+    /// answer written by the person, beginning with "yes", to a question
+    /// (hylla_question_ask) whose text says "set", then `phone_link`, then
+    /// each field that changes, by its name and then its new value, in the
+    /// declaration's order. A list is its items in order, and an empty list
+    /// or an absent value is "none". One answer approves one change.
+    pub approved_by: String,
+    /// Who makes the change: the agent asking, never the person.
+    pub author: String,
+}
+
+/// A value as a question names it: words, never punctuation alone, so an
+/// empty list or an absent address is still something the question must say.
+fn said(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "none".to_owned(),
+        serde_json::Value::String(s) if s.trim().is_empty() => "none".to_owned(),
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) if items.is_empty() => "none".to_owned(),
+        serde_json::Value::Array(items) => items.iter().map(said).collect::<Vec<_>>().join(" "),
+        other => other.to_string(),
+    }
+}
+
+/// Each field `after` changes from `before`, as its name and then its new
+/// value, in the declaration's order; tuning fields by their own names.
+fn changes(before: &PhoneLinkDto, after: &PhoneLinkDto) -> Result<Vec<String>, PhoneLinkToolError> {
+    let flat =
+        |dto: &PhoneLinkDto| -> Result<Vec<(String, serde_json::Value)>, PhoneLinkToolError> {
+            let serde_json::Value::Object(top) =
+                serde_json::to_value(dto).map_err(|e| PhoneLinkToolError::Invalid {
+                    refused: vec![format!("phone_link: {e}")],
+                })?
+            else {
+                return Err(PhoneLinkToolError::Invalid {
+                    refused: vec!["phone_link: not an object".to_owned()],
+                });
+            };
+            let mut fields = Vec::new();
+            for (name, value) in top {
+                match value {
+                    serde_json::Value::Object(tuning) => fields.extend(tuning),
+                    value => fields.push((name, value)),
+                }
+            }
+            Ok(fields)
+        };
+    let before = flat(before)?;
+    Ok(flat(after)?
+        .into_iter()
+        .zip(before)
+        .filter(|((_, now), (_, was))| now != was)
+        .flat_map(|((name, now), _)| [name, said(&now)])
+        .collect())
 }
 
 /// The stored row, or its absence, never a fabricated default.
@@ -401,12 +455,37 @@ impl HyllaServer {
         })
     }
 
-    async fn run_admin_phone_link_set(
+    /// Refuses an invalid declaration before the approval is spent, then
+    /// spends it, then writes. What the question must name is what changes
+    /// from the stored row, or from the shipped row when none can be read.
+    pub(crate) async fn run_admin_phone_link_set(
         &self,
         params: AdminPhoneLinkSetParams,
     ) -> Result<AdminPhoneLinkSetOutput, PhoneLinkToolError> {
+        const TOOL: &str = "hylla_admin_phone_link_set";
+        let wanted = params.phone_link.clone();
         let link: PhoneLink = params.phone_link.into();
-        self.settings_db()?.phone_link_set(&link).await?;
+        link.validate().map_err(PhoneLinkError::Invalid)?;
+        let author = writer(TOOL, params.author)?;
+        let approved_by = super::search::parse_node_id(params.approved_by);
+        let db = self.settings_db()?;
+        let before: PhoneLinkDto = match db.phone_link().await {
+            Ok(Some(stored)) => stored.into(),
+            Ok(None) | Err(hylla_settings::SettingsError::CorruptRow(_)) => {
+                hylla_settings::shipped_phone_link()?.into()
+            }
+            Err(e) => return Err(e.into()),
+        };
+        self.board_for(TOOL)?
+            .approve_setting_change(
+                hylla_settings::PHONE_LINK_KEY,
+                &changes(&before, &wanted)?,
+                &approved_by,
+                &author,
+            )
+            .await
+            .map_err(|source| CardToolError::board(TOOL, source))?;
+        db.phone_link_set(&link).await?;
         Ok(AdminPhoneLinkSetOutput {
             phone_link: link.into(),
         })
@@ -434,8 +513,13 @@ impl HyllaServer {
     /// Validates and saves the phone link settings.
     #[tool(
         name = "hylla_admin_phone_link_set",
-        description = "Orch-only: validates and saves the Pairing settings. A listen \
-                       address meaning every network (0.0.0.0, ::) is refused. An empty \
+        description = "Orch-only: validates and saves the Pairing settings, only with the \
+                       person's yes: approved_by is the node_id of their answer, beginning \
+                       with \"yes\", to a question (hylla_question_ask) whose text says set, \
+                       then phone_link, then each changed field's name and new value, in the \
+                       declaration's order (a list as its items, empty or absent as none). \
+                       One answer approves one change. A listen address meaning every \
+                       network (0.0.0.0, ::) is refused before the yes is spent. An empty \
                        commands list gives the phone no shell. A running desktop applies \
                        the change within tuning.settings_recheck_ms, without a relaunch."
     )]
@@ -514,26 +598,62 @@ mod tests {
         }
     }
 
+    fn set(phone_link: PhoneLinkDto) -> AdminPhoneLinkSetParams {
+        AdminPhoneLinkSetParams {
+            phone_link,
+            approved_by: "work:answer:none".to_owned(),
+            author: "orchestrator".to_owned(),
+        }
+    }
+
+    /// The question names what changes from the shipped row, field by field in
+    /// the declaration's order, and nothing that stays.
+    #[test]
+    fn a_question_names_each_changed_field_then_its_value_in_order() {
+        let shipped: PhoneLinkDto = hylla_settings::shipped_phone_link()
+            .expect("seed parses")
+            .into();
+        let mut next = on("100.109.253.88:4960");
+        next.commands = vec!["zsh".to_owned(), "claude".to_owned()];
+        next.tuning.settings_recheck_ms = 250;
+        let mut back = next.clone();
+        back.listen = None;
+        back.commands = Vec::new();
+        assert_eq!(
+            (
+                changes(&shipped, &next).expect("changes"),
+                changes(&next, &back).expect("changes"),
+                changes(&shipped, &shipped).expect("none"),
+            ),
+            (
+                [
+                    "enabled",
+                    "true",
+                    "listen",
+                    "100.109.253.88:4960",
+                    "commands",
+                    "zsh claude",
+                    "settings_recheck_ms",
+                    "250",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+                ["listen", "none", "commands", "none"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                Vec::<String>::new(),
+            )
+        );
+    }
+
     #[tokio::test]
-    async fn set_then_get_round_trips_through_settings_db() {
+    async fn the_absent_row_reads_as_not_found() {
         let server = orch_server().await;
         let absent = server
             .run_admin_phone_link_get(AdminPhoneLinkGetParams {})
             .await
             .expect("get");
         assert!(!absent.found && absent.phone_link.is_none());
-
-        server
-            .run_admin_phone_link_set(AdminPhoneLinkSetParams {
-                phone_link: on("100.109.253.88:4960"),
-            })
-            .await
-            .expect("set");
-        let got = server
-            .run_admin_phone_link_get(AdminPhoneLinkGetParams {})
-            .await
-            .expect("get");
-        assert_eq!(got.phone_link, Some(on("100.109.253.88:4960")));
     }
 
     #[tokio::test]
@@ -541,9 +661,7 @@ mod tests {
         let server = orch_server().await;
         for listen in ["0.0.0.0:4960", "[::]:4960", "[::ffff:0.0.0.0]:4960"] {
             let err = server
-                .run_admin_phone_link_set(AdminPhoneLinkSetParams {
-                    phone_link: on(listen),
-                })
+                .run_admin_phone_link_set(set(on(listen)))
                 .await
                 .expect_err("refused");
             let wire = rmcp::ErrorData::from(err);

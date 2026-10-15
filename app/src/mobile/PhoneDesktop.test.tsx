@@ -397,7 +397,7 @@ describe("the phone reconnects by itself", () => {
     // The first dial, then one per declared attempt, then nothing more.
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     expect(desktop.dials).toBe(1 + POLICY.attempts);
@@ -415,7 +415,7 @@ describe("the phone reconnects by itself", () => {
   /**
    * The shipped count, on waits made small so it runs in real time. Ten
    * redials is a count a desktop restart outlasted on a real phone: past it,
-   * the desktop came back and the phone sat on "Can't reach the desktop".
+   * the desktop came back and the phone sat on "Can't reach the computer".
    */
   it("a desktop away for longer than ten redials is relinked with no tap when it comes back", async () => {
     const shippedAttempts = JSON.parse(
@@ -472,7 +472,7 @@ describe("the phone reconnects by itself", () => {
         ),
       );
       const said = screen.getByRole("alert").textContent ?? "";
-      expect(said).toContain("Can't reach the desktop");
+      expect(said).toContain("Can't reach the computer");
       expect(said).not.toMatch(/iPhone/);
     } finally {
       platform.mockRestore();
@@ -768,7 +768,7 @@ describe("the phone reconnects by itself", () => {
     await waitFor(
       () =>
         expect(screen.getByRole("alert").textContent).toContain(
-          "Can't reach the desktop",
+          "Can't reach the computer",
         ),
       { timeout: 2000 },
     );
@@ -802,7 +802,7 @@ describe("the phone reconnects by itself", () => {
     await waitFor(
       () =>
         expect(screen.getByRole("alert").textContent).toContain(
-          "Can't reach the desktop",
+          "Can't reach the computer",
         ),
       { timeout: 2000 },
     );
@@ -960,7 +960,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     const spent = desktop.dials;
@@ -990,7 +990,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     const spent = desktop.dials;
@@ -1021,7 +1021,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     expect(desktop.dials).toBe(1 + POLICY.attempts);
@@ -1114,7 +1114,7 @@ describe("the phone reconnects by itself", () => {
     await waitFor(
       () =>
         expect(screen.getByRole("alert").textContent).toContain(
-          "Can't reach the desktop",
+          "Can't reach the computer",
         ),
       { timeout: 6000 },
     );
@@ -1142,7 +1142,7 @@ describe("the phone reconnects by itself", () => {
     // Sampled right through the dial, not only once it has settled.
     for (let i = 0; i < 5; i += 1) {
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       );
       expect(button(/try again/i)).not.toBe(null);
       await sleep(50);
@@ -1183,7 +1183,9 @@ describe("the phone reconnects by itself", () => {
     desktop.link.unreachable = true;
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() => expect(button(/try again/i)).not.toBe(null));
-    expect(detail()).toContain("Why: this device could not reach the desktop.");
+    expect(detail()).toContain(
+      "Why: this device could not reach the computer. If this computer removed this device, pair again.",
+    );
 
     // And it goes the moment the phone proves itself again.
     desktop.link.unreachable = false;
@@ -1232,7 +1234,7 @@ describe("the phone reconnects by itself", () => {
       ),
     );
     expect(detail()).toContain("Why: this device is locked.");
-    expect(detail()).not.toContain("could not reach the desktop");
+    expect(detail()).not.toContain("could not reach the computer");
     // No network event unlocks a phone, so none may redial it.
     act(() => {
       window.dispatchEvent(new Event("online"));
@@ -1277,7 +1279,7 @@ describe("the phone reconnects by itself", () => {
       ),
     );
     expect(detail()).toContain("Why: this device could not start the link.");
-    expect(detail()).not.toContain("could not reach the desktop");
+    expect(detail()).not.toContain("could not reach the computer");
     expect(detail()).toContain("stored desktop pin is 3 bytes");
     await sleep(POLICY.maxMs * 4);
     expect(desktop.dials).toBe(1);
@@ -1290,10 +1292,12 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
-    expect(detail()).toContain("Why: this device could not reach the desktop.");
+    expect(detail()).toContain(
+      "Why: this device could not reach the computer. If this computer removed this device, pair again.",
+    );
     expect(desktop.dials).toBe(1 + POLICY.attempts);
   });
 
@@ -1683,7 +1687,7 @@ describe("the phone reconnects by itself", () => {
     expect(detail()).toContain(
       "Why: this device could not tell what went wrong.",
     );
-    expect(detail()).not.toContain("could not reach the desktop");
+    expect(detail()).not.toContain("could not reach the computer");
     expect(detail()).not.toContain("could not start the link");
     expect(detail()).toContain("sealed record failed");
     await sleep(POLICY.maxMs * 4);
@@ -1796,7 +1800,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "Can't reach the desktop",
+        "Can't reach the computer",
       ),
     );
     const spent = desktop.dials;
@@ -2129,13 +2133,15 @@ describe("nothing over the screen while connected (B3)", () => {
 
     const alerts = screen.getAllByRole("alert");
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].textContent).toContain("Can't reach the desktop");
+    expect(alerts[0].textContent).toContain("Can't reach the computer");
     // Said once: no row over the band saying Disconnected as well.
     expect(document.querySelector("[data-link-row]")).toBeNull();
     // A terminal's own Reconnect stands down while the band shows.
     expect(linkBandShown()).toBe(true);
     // The band's words are its dot: a tap opens the same detail in place.
-    expect(detail()).toContain("Why: this device could not reach the desktop.");
+    expect(detail()).toContain(
+      "Why: this device could not reach the computer. If this computer removed this device, pair again.",
+    );
 
     desktop.link.unreachable = false;
     fireEvent.click(button(/try again/i) as HTMLElement);

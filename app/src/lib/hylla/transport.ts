@@ -469,8 +469,11 @@ export async function tauriInvokeRaw<T>(
   }
 }
 
-/** What a call says when the phone's link to its desktop is away. */
-export const LINK_DOWN = "Can't reach the desktop";
+/**
+ * What a call says when the phone's link to its desktop is away: the link
+ * band's own words (`STOPPED_TITLE` in `src/mobile/PhoneDesktop.tsx`).
+ */
+export const LINK_DOWN = "Can't reach the computer";
 
 /** A rejection nobody worded: the words say so, and `cause` keeps the rest. */
 const UNWORDED = "That did not work, and the app could not say why";

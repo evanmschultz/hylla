@@ -59,7 +59,10 @@ const SAID: Record<FaultKind, string> = {
   refused: "Why: the desktop refused this device. Check its settings.",
   removed: "Why: this computer removed this device. Pair again.",
   desktopPaused: "Why: the desktop was holding every device off.",
-  networkLost: "Why: this device could not reach the desktop.",
+  // A computer with no paired device left listens nowhere, so a phone it
+  // removed while away cannot be told so and lands here.
+  networkLost:
+    "Why: this device could not reach the computer. If this computer removed this device, pair again.",
   phoneLocked: "Why: this device is locked.",
   notPaired: "Why: this device is not paired with a desktop.",
   phoneFault: "Why: this device could not start the link.",

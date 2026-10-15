@@ -210,6 +210,10 @@ struct RemoteHost<R: tauri::Runtime = tauri::Wry> {
     /// Labels of the windows showing a pairing code now. While any does, a
     /// pairing is in progress and the next pairing's networks are listened on.
     offering: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Why the record of removed devices could not be read or saved, for
+    /// Settings › Pairing to show: a device removed while offline is then not
+    /// told so after a relaunch, which nobody would learn from a log.
+    removed_fault: std::sync::Mutex<Option<String>>,
     /// Where this machine's addresses are read from.
     networks: Networks,
 }
@@ -392,6 +396,14 @@ fn shipped_settings_poll() -> Option<std::time::Duration> {
     }
 }
 
+/// The headline Settings › Pairing shows when the record of removed devices
+/// cannot be read; the setting and its error follow on the next line.
+const REMOVED_UNREAD: &str =
+    "The list of removed devices can't be read. A device removed while it was off may not be told so.";
+/// The same, when the record could not be written.
+const REMOVED_UNSAVED: &str =
+    "The list of removed devices was not saved. A device removed while it was off may not be told so after a restart.";
+
 /// Every remote-terminal fault the watcher sees, or `null` once it clears.
 const REMOTE_FAULT_EVENT: &str = "hylla:remote-terminal-fault";
 /// The whole live connection list, on every join and every leave.
@@ -523,6 +535,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             changed: tokio::sync::Notify::new(),
             fault: std::sync::Mutex::new(None),
             offering: std::sync::Mutex::default(),
+            removed_fault: std::sync::Mutex::new(None),
             networks: Networks::System,
         })
     }
@@ -540,6 +553,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             changed: tokio::sync::Notify::new(),
             fault: std::sync::Mutex::new(None),
             offering: std::sync::Mutex::default(),
+            removed_fault: std::sync::Mutex::new(None),
             networks: Networks::System,
         }
     }
@@ -940,15 +954,14 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     /// nothing to look for, and when the row is missing or unreadable, which is
     /// logged: a gained or lost network is then seen at the next expiry recheck.
     async fn network_check(&self) -> Option<std::time::Duration> {
-        let declared = self.settings.as_ref()?;
         {
             let slot = self.server.lock().await;
             if slot.server.is_none() || slot.listen.is_none() {
                 return None;
             }
         }
-        match declared.db.network_check().await {
-            Ok(Some(check)) => Some(check.every()),
+        match self.network_check_read().await? {
+            Ok(Some(every)) => Some(every),
             Ok(None) => {
                 log::error!(
                     "remote terminal: settings `{}` is missing, so a network gained or lost is seen only at the next expiry recheck",
@@ -963,6 +976,21 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 None
             }
         }
+    }
+
+    /// The network check row as it reads now, unlogged, so the watcher can
+    /// compare it on every row re-read: a value set outside this app (MCP)
+    /// is then served as soon as an in-app save is. `None` with no settings.db.
+    async fn network_check_read(&self) -> Option<Result<Option<std::time::Duration>, String>> {
+        let declared = self.settings.as_ref()?;
+        Some(
+            declared
+                .db
+                .network_check()
+                .await
+                .map(|check| check.map(|c| c.every()))
+                .map_err(|e| e.to_string()),
+        )
     }
 
     /// The routes row. A missing row is a fault, never the shipped routes: the
@@ -1040,6 +1068,10 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 log::error!(
                     "remote terminal: the unpaired devices could not be read, so one dialling after a relaunch may not be told it was removed: {e}"
                 );
+                self.note_removed_fault(Some(format!(
+                    "{REMOVED_UNREAD}\nsettings `{}`: {e}",
+                    hylla_settings::PHONE_LINK_REMOVED_KEY
+                )));
                 return;
             }
         };
@@ -1052,8 +1084,28 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         if now != stored {
             if let Err(e) = declared.db.removed_devices_set(&now).await {
                 log::error!("remote terminal: the unpaired devices were not saved: {e}");
+                self.note_removed_fault(Some(format!(
+                    "{REMOVED_UNSAVED}\nsettings `{}`: {e}",
+                    hylla_settings::PHONE_LINK_REMOVED_KEY
+                )));
+                return;
             }
         }
+        self.note_removed_fault(None);
+    }
+
+    fn note_removed_fault(&self, fault: Option<String>) {
+        *self
+            .removed_fault
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fault;
+    }
+
+    fn removed_fault(&self) -> Option<String> {
+        self.removed_fault
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// A state error leaves the server off with its fault shown, so key
@@ -1209,6 +1261,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 .map(AutoRevokedView::of)
                 .collect(),
             requests: remote::pair_requests(),
+            removed_problem: self.removed_fault(),
         })
     }
 
@@ -1347,6 +1400,9 @@ async fn watch_expiry<R: tauri::Runtime>(
         let due = sleep_or_never(wait);
         tokio::pin!(due);
         let mut settings_tick = every_tick(settings_poll);
+        // Read before the clock is set from it, so a value written between the
+        // two still differs at the next look.
+        let checked = host.network_check_read().await;
         let mut network_tick = every_tick(host.network_check().await);
         // A device this desktop unpaired by itself is written down at once, so a
         // relaunch right after still tells it.
@@ -1363,7 +1419,12 @@ async fn watch_expiry<R: tauri::Runtime>(
                 () = tick(&mut settings_tick) => {
                     // A listener that died says nothing on its own.
                     let lost = host.server.lock().await.listening() != shown.2;
-                    if lost || host.row_changed().await {
+                    // A network check set outside the app (MCP) wakes nothing, so it
+                    // is looked at with the row.
+                    if lost
+                        || host.row_changed().await
+                        || host.network_check_read().await != checked
+                    {
                         break;
                     }
                 }
@@ -1413,6 +1474,9 @@ enum PairingView {
         auto_revoked: Vec<AutoRevokedView>,
         /// Phones that scanned the code and wait for Allow or Deny.
         requests: Vec<remote::PairRequest>,
+        /// Why the record of removed devices failed, headline first; absent
+        /// while it reads and saves.
+        removed_problem: Option<String>,
     },
     /// The link is off in settings: a state, not a fault.
     Off,
@@ -4522,6 +4586,142 @@ mod phone_link_host_tests {
                 Ok((Some(100), None)),
                 true,
             )
+        );
+    }
+
+    /// The ruling: a network check set over MCP — the same row written from
+    /// outside this app, with nothing to wake the watcher — is served as an
+    /// in-app save is, within the row re-read, with no relaunch.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_network_check_set_over_mcp_is_served_without_a_relaunch() {
+        use hylla_settings::Route::Lan;
+        let r = routed_host().await;
+        let declare = |ms: u64| {
+            let db = r.db.clone();
+            async move {
+                db.network_check_set(hylla_settings::NetworkCheck {
+                    every_ms: std::num::NonZeroU64::new(ms).expect("not 0"),
+                })
+                .await
+                .expect("declared");
+            }
+        };
+        declare(60_000).await;
+        let _device = pair_one(&r).await;
+        let both = bound(&r, (true, true)).await;
+        let watcher = watching(&r.host);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // What hylla_admin_phone_link_network_check_set writes, from its own process.
+        declare(100).await;
+        // The shipped row re-read is 1000 ms.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        r.networks
+            .lock()
+            .expect("networks")
+            .retain(|(_, route)| *route != Lan);
+        let dropped = settles_within(r.lan, false, Duration::from_millis(1500)).await;
+        watcher.abort();
+
+        assert_eq!((both, dropped), ((true, true), true));
+    }
+
+    /// The ruling: a device the desktop unpairs by itself, for failed proofs,
+    /// is written down at once with nothing else to prompt it — no expiry
+    /// recheck (an hour here), no save, no code shown — so a relaunch right
+    /// after still tells it it was removed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_the_desktop_unpairs_by_itself_is_saved_before_a_relaunch() {
+        let r = routed_host().await;
+        let (_, key) = pair_one(&r).await;
+        let desktop = desktop_key(&r.host.view().await.expect("a view"));
+        let watcher = watching(&r.host);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let failures =
+            r.db.phone_link()
+                .await
+                .expect("read")
+                .expect("row")
+                .tuning
+                .failed_auths_before_revoke;
+        for _ in 0..failures {
+            remote::testing::resume_then_bad_confirm(r.lan, "/ws", &key, &desktop).await;
+        }
+        let hex: String = key.public().iter().map(|b| format!("{b:02x}")).collect();
+        let deadline = tokio::time::Instant::now() + CLOSE_BOUND;
+        let mut saved = false;
+        while !saved && tokio::time::Instant::now() < deadline {
+            saved =
+                r.db.removed_devices()
+                    .await
+                    .expect("read")
+                    .is_some_and(|row| row.removed.contains_key(&hex));
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        watcher.abort();
+        let Routed {
+            host,
+            db,
+            lan,
+            networks,
+            dir,
+            ..
+        } = r;
+        // The relaunch: a new app, so nothing unpaired is remembered but the record.
+        drop(host);
+        let again = Host::declared_on(db, utf8(dir.path()), routed_app(), networks);
+        again.start().await.expect("the host starts again");
+        again.view().await.expect("a view");
+        again
+            .set_offering(PANEL, true)
+            .await
+            .expect("the code shows");
+        let told = resume_at(lan, &desktop, &key).await.map(drop);
+        again
+            .set_offering(PANEL, false)
+            .await
+            .expect("the code goes");
+
+        assert_eq!((saved, told), (true, Err(removed())));
+    }
+
+    /// The ruling: a record of removed devices that cannot be read is shown in
+    /// Settings › Pairing, headline first, never only logged; once it reads
+    /// again, the line goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_corrupt_removed_record_is_shown_in_settings_until_it_reads() {
+        let r = routed_host().await;
+        let problem = |view: PairingView| match view {
+            PairingView::On {
+                removed_problem, ..
+            } => removed_problem,
+            PairingView::Off => panic!("off"),
+        };
+        let clean = problem(r.host.view().await.expect("a view"));
+        r.db.setting_set(
+            hylla_settings::PHONE_LINK_REMOVED_KEY,
+            &serde_json::json!({ "removed": { "not-a-key": 1 } }),
+        )
+        .await
+        .expect("written");
+        let corrupt = problem(r.host.view().await.expect("a view"));
+        r.db.setting_set(
+            hylla_settings::PHONE_LINK_REMOVED_KEY,
+            &serde_json::json!({ "removed": {} }),
+        )
+        .await
+        .expect("written");
+        let repaired = problem(r.host.view().await.expect("a view"));
+
+        assert_eq!(
+            (
+                clean,
+                corrupt.as_deref().and_then(|p| p.lines().next()),
+                corrupt
+                    .as_deref()
+                    .is_some_and(|p| p.contains("phone_link_removed")),
+                repaired,
+            ),
+            (None, Some(REMOVED_UNREAD), true, None)
         );
     }
 

@@ -770,7 +770,6 @@ impl<'a> Board<'a> {
         self.claim_approval(
             Claim {
                 change: "column change",
-                kind: COLUMN_APPROVAL,
                 done: "Changed the board's columns",
             },
             &wanted,
@@ -808,7 +807,6 @@ impl<'a> Board<'a> {
         self.claim_approval(
             Claim {
                 change: "setting change",
-                kind: SETTING_APPROVAL,
                 done: "Changed a setting",
             },
             &wanted,
@@ -888,23 +886,26 @@ impl<'a> Board<'a> {
                 reason: "a question hangs on no card".to_owned(),
             })?;
         let answer_key = self.work.key_of(&answer.id).await?;
-        let key = format!("{}:{answer_key}", claim.kind);
-        for kind in [COLUMN_APPROVAL, SETTING_APPROVAL] {
-            let used_by = self
-                .work
-                .id_for(WorkNodeKind::Comment, &format!("{kind}:{answer_key}"))?;
-            match self.work.node(&used_by).await {
-                Ok(_) => {
-                    return Err(BoardControlError::ApprovalUsed {
-                        change: claim.change,
-                        answer: answer.id.clone(),
-                        used_by,
-                    });
-                }
-                Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {}
-                Err(e) => return Err(e.into()),
+        // A yes spent before every kind shared one key left its line under the
+        // column key, and is spent still.
+        let legacy = self.work.id_for(
+            WorkNodeKind::Comment,
+            &format!("{LEGACY_COLUMN_APPROVAL}:{answer_key}"),
+        )?;
+        match self.work.node(&legacy).await {
+            Ok(_) => {
+                return Err(BoardControlError::ApprovalUsed {
+                    change: claim.change,
+                    answer: answer.id.clone(),
+                    used_by: legacy,
+                });
             }
+            Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {}
+            Err(e) => return Err(e.into()),
         }
+        // One key for every kind: two claims of the same yes race to create
+        // the same line, and the store lets exactly one of them.
+        let key = format!("{APPROVAL}:{answer_key}");
         let used_by = self.work.id_for(WorkNodeKind::Comment, &key)?;
         let claimed = self
             .work
@@ -940,17 +941,16 @@ impl<'a> Board<'a> {
     }
 }
 
-/// The key prefix of the thread line a spent column approval leaves.
-const COLUMN_APPROVAL: &str = "column-approval";
-/// The key prefix of the thread line a spent setting approval leaves.
-const SETTING_APPROVAL: &str = "setting-approval";
+/// The key prefix of the thread line that spends an answer, for every kind of
+/// change alike.
+const APPROVAL: &str = "approval";
+/// The key prefix a spent column approval was once written under.
+const LEGACY_COLUMN_APPROVAL: &str = "column-approval";
 
 /// One kind of approved change, as its refusal and its thread line say it.
 struct Claim {
     /// What was asked for, in the refusal's words.
     change: &'static str,
-    /// The key prefix of the thread line that spends the answer.
-    kind: &'static str,
     /// The thread line's first words.
     done: &'static str,
 }

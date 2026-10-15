@@ -35,6 +35,12 @@ function refusal(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * Below this a check is said to cost CPU: at 1 ms it measured about 30% of
+ * one core. Advice only; any value of 1 or more still saves as typed.
+ */
+export const NETWORK_CHECK_COSTLY_BELOW_MS = 250;
+
 /** A whole number of milliseconds, 1 or more; `null` for anything else. */
 function parsed(text: string): number | null {
   const t = text.trim();
@@ -100,6 +106,15 @@ export function NetworkCheckSetting({
   };
 
   const problem = view?.problem ?? null;
+  // Said for what is typed, so it is read before Save, and for what is saved.
+  const costly = value !== null && value < NETWORK_CHECK_COSTLY_BELOW_MS;
+  const describedBy = [
+    `${id}-hint`,
+    costly ? `${id}-cost` : null,
+    error !== null ? `${id}-error` : null,
+  ]
+    .filter((part) => part !== null)
+    .join(" ");
   return (
     <div data-testid="network-check" className="flex flex-col gap-1.5">
       <label htmlFor={id} className="text-label">
@@ -128,9 +143,7 @@ export function NetworkCheckSetting({
           value={text}
           disabled={view === null}
           aria-invalid={error !== null}
-          aria-describedby={
-            error !== null ? `${id}-hint ${id}-error` : `${id}-hint`
-          }
+          aria-describedby={describedBy}
           onChange={(e) => {
             setText(e.target.value);
             setSaved(false);
@@ -160,6 +173,16 @@ export function NetworkCheckSetting({
           </span>
         ) : null}
       </div>
+      {costly ? (
+        <p
+          id={`${id}-cost`}
+          data-testid="network-check-cost"
+          className="text-body"
+        >
+          Under {NETWORK_CHECK_COSTLY_BELOW_MS} ms uses more CPU. At 1 ms it
+          used about 30% of one core.
+        </p>
+      ) : null}
       {error !== null ? (
         <p
           id={`${id}-error`}

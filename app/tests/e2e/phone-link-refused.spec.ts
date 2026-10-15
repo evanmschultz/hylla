@@ -200,7 +200,7 @@ test("a run of drops whose last redial is refused stops as out of reach, never a
   const { dials } = await openPhone(page, "last");
 
   const band = page.locator('[role="alert"]').filter({
-    hasText: "Can't reach the desktop",
+    hasText: "Can't reach the computer",
   });
   await expect(band).toBeVisible({ timeout: 90_000 });
   expect(await dials()).toBe(DIALS);

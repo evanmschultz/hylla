@@ -8725,8 +8725,6 @@ mod tests {
         );
     }
 
-    /// The orchestrator changes a column only with the person's yes to that
-    /// exact change, once per answer; a pinned agent never does.
     /// The ruling (DL-631 item 2): the phone link's network check changes over
     /// MCP only with the person's yes to that exact value. A question is no
     /// yes; a no comes back with its reason; a yes to another value approves
@@ -8836,6 +8834,143 @@ mod tests {
         );
     }
 
+    /// The ruling (DL-631 item 2): the phone link's row changes over MCP only
+    /// with the person's yes to exactly the fields it changes and their new
+    /// values. A question is no yes; a no comes back with its reason; a yes
+    /// naming another value approves nothing and writes nothing; an every-
+    /// network address is refused without spending the yes; a yes is used once.
+    #[tokio::test]
+    async fn the_phone_link_row_changes_over_mcp_only_with_the_persons_yes_to_its_changes() {
+        use crate::tools::admin_phone_link::{
+            AdminPhoneLinkSetParams as Set, PhoneLinkDto, PhoneLinkToolError,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "link", "Phone link").await;
+        let orch = &orch;
+        let work = &orch.work_graph().expect("work");
+        let ask = |key: &'static str, title: &'static str| async move {
+            let asked = orch
+                .run_question_ask(QuestionAskParams {
+                    card_id: "link".into(),
+                    author: "orchestrator".into(),
+                    title: title.into(),
+                    body: format!("Question {key}."),
+                    refs: Vec::new(),
+                    work_refs: Vec::new(),
+                    attachments: Vec::new(),
+                    to: Vec::new(),
+                })
+                .await
+                .expect("ask");
+            let id = super::super::search::parse_node_id(asked.node_id.clone());
+            (asked.node_id, work.node(&id).await.expect("question"))
+        };
+        let answer = |question: hylla_work::WorkNode, said: &'static str| async move {
+            work.answer(
+                &question,
+                Author::new(hylla_work::DEVELOPER).expect("author"),
+                said,
+            )
+            .await
+            .expect("answer")
+            .id
+            .to_string()
+        };
+        let on = |listen: &str| -> PhoneLinkDto {
+            let mut link: PhoneLinkDto = hylla_settings::shipped_phone_link().expect("seed").into();
+            link.enabled = true;
+            link.listen = Some(listen.to_owned());
+            link
+        };
+        let set = |phone_link: PhoneLinkDto, approved_by: String| {
+            orch.run_admin_phone_link_set(Set {
+                phone_link,
+                approved_by,
+                author: "orchestrator".into(),
+            })
+        };
+        let code = |e: PhoneLinkToolError| {
+            let wire = rmcp::ErrorData::from(e);
+            (
+                wire.data
+                    .as_ref()
+                    .and_then(|d| d["hylla_error"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                wire.message.to_string(),
+            )
+        };
+        let stored = || async {
+            orch.settings_db()
+                .expect("settings")
+                .phone_link()
+                .await
+                .expect("read")
+                .map(|l| PhoneLinkDto::from(l).listen)
+        };
+        let wanted = "May I set phone_link enabled true listen 127.0.0.1:4960?";
+
+        let (question_id, q1) = ask("q1", wanted).await;
+        let unanswered = code(
+            set(on("127.0.0.1:4960"), question_id)
+                .await
+                .expect_err("no answer"),
+        );
+        let no = answer(q1, "no, not on this machine").await;
+        let refused = code(set(on("127.0.0.1:4960"), no).await.expect_err("a no"));
+        let (_, q2) = ask(
+            "q2",
+            "May I set phone_link enabled true listen 127.0.0.1:5000?",
+        )
+        .await;
+        let other = answer(q2, "yes").await;
+        let wrong_value = code(
+            set(on("127.0.0.1:4960"), other)
+                .await
+                .expect_err("another value"),
+        );
+        let before = stored().await;
+        let (_, q3) = ask("q3", wanted).await;
+        let yes = answer(q3, "yes").await;
+        let every_network = code(
+            set(on("0.0.0.0:4960"), yes.clone())
+                .await
+                .expect_err("0.0.0.0"),
+        );
+        let landed = set(on("127.0.0.1:4960"), yes.clone())
+            .await
+            .expect("approved")
+            .phone_link
+            .listen;
+        let again = code(set(on("127.0.0.1:4960"), yes).await.expect_err("used once"));
+
+        assert_eq!(
+            (
+                unanswered.0,
+                (refused.0, refused.1.contains("no, not on this machine")),
+                (wrong_value.0, wrong_value.1.contains("“127.0.0.1:4960”")),
+                before,
+                every_network.0,
+                landed,
+                stored().await,
+                again.0,
+            ),
+            (
+                "not-approved".to_owned(),
+                ("not-approved".to_owned(), true),
+                ("not-approved".to_owned(), true),
+                None,
+                "invalid-phone-link".to_owned(),
+                Some("127.0.0.1:4960".to_owned()),
+                Some(Some("127.0.0.1:4960".to_owned())),
+                "approval-used".to_owned(),
+            )
+        );
+    }
+
+    /// The orchestrator changes a column only with the person's yes to that
+    /// exact change, once per answer; a pinned agent never does.
     #[tokio::test]
     async fn a_column_change_takes_the_persons_yes_once() {
         let dir = tempfile::tempdir().expect("tempdir");

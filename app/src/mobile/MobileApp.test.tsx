@@ -1026,7 +1026,7 @@ describe("phone boot", () => {
     // Read on the band that owns the button: the App's own controls say the
     // same words for why they are held back while the desktop is away.
     expect(again.closest('[role="alert"]')?.textContent).toMatch(
-      /can't reach the desktop/i,
+      /can't reach the computer/i,
     );
     // The tabs stay: a drop never unmounts the desktop's App.
     expect(screen.getByRole("contentinfo")).toBeTruthy();

@@ -128,6 +128,11 @@ export type PairingView =
       autoRevoked: AutoRevoked[];
       /** Phones that scanned the code and wait for Allow or Deny. */
       requests: PairRequest[];
+      /**
+       * Why the record of removed devices failed, headline first; `null`
+       * while it reads and saves.
+       */
+      removedProblem: string | null;
     }
   | {
       /** The link is off in settings: a state, not a fault. */
@@ -715,6 +720,9 @@ export function PairingPanel({
         )}
         {pairing === "on" && routesError !== null && (
           <Problem text={routesError} />
+        )}
+        {on !== null && on.removedProblem !== null && (
+          <Problem text={on.removedProblem} />
         )}
         {on?.autoRevoked.map((gone) => (
           <div

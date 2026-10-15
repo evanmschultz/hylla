@@ -215,12 +215,15 @@ const ON: PairingView = {
   devices: [],
   autoRevoked: [],
   requests: [],
+  removedProblem: null,
 };
 const BUSY: PairingView = {
   ...ON,
   devices: [PHONE],
   autoRevoked: [{ label: "Old iPad", fingerprint: FP, failures: 5 }],
   requests: [ASKING],
+  removedProblem:
+    "The list of removed devices can't be read. A device removed while it was off may not be told so.\nsettings `phone_link_removed`: not a 64-hex device key",
 };
 const OFF: PairingView = { state: "off" };
 

@@ -117,6 +117,38 @@ describe("the network check in Settings › Pairing", () => {
     });
   });
 
+  // The ruling: under 250 ms costs CPU (about 30% of a core at 1 ms), so the
+  // panel says so in plain words; the value is never clamped.
+  it("says under 250 ms costs CPU, and still saves the value as typed", async () => {
+    const desktop = row(NETWORK_CHECK_SHIPPED);
+    await mounted();
+    const atShipped = screen.queryByTestId("network-check-cost");
+    fireEvent.change(field(), { target: { value: "250" } });
+    const atBound = screen.queryByTestId("network-check-cost");
+    await saveAs("1");
+    const warning = screen.getByTestId("network-check-cost");
+    expect({
+      atShipped,
+      atBound,
+      text: warning.textContent,
+      tone: warning.getAttribute("data-tone"),
+      described: field()
+        .getAttribute("aria-describedby")
+        ?.split(" ")
+        .includes(warning.id),
+      sent: desktop.calls("remote_link_network_check_save"),
+      after: field().value,
+    }).toEqual({
+      atShipped: null,
+      atBound: null,
+      text: "Under 250 ms uses more CPU. At 1 ms it used about 30% of one core.",
+      tone: null,
+      described: true,
+      sent: [{ everyMs: 1 }],
+      after: "1",
+    });
+  });
+
   it("refuses 0 and words before anything is sent", async () => {
     const desktop = row(NETWORK_CHECK_SHIPPED);
     await mounted();
