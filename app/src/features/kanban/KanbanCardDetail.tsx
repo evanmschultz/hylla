@@ -3543,11 +3543,7 @@ export function KanbanCardDetail({
                     // the order the person put them in.
                     setCommentTo(
                       card.id,
-                      nextAfterSend(
-                        defaultRecipients(names, person),
-                        sentTo,
-                        names,
-                      ),
+                      nextAfterSend(defaultRecipients(names, person), sentTo),
                     );
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the

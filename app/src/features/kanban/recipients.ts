@@ -125,16 +125,14 @@ export function defaultRecipients(
  * again, in the order the person put them in, so a send never shuffles the
  * names under them. Defaults they had left off follow, in their own order.
  * `null` where that is the defaults' own order, so the next starts from them.
- * Each side by its current names: an older name on either is the one it
- * leads to, so it keeps its place and is never carried on as the old name.
+ * Both sides come in by their current names, as the comment box holds them.
  */
 export function nextAfterSend(
   defaults: readonly string[],
   sent: readonly string[],
-  names: { aliases: Aliases },
 ): string[] | null {
-  const ours = onceEach(defaults, null, names.aliases);
-  const theirs = onceEach(sent, null, names.aliases);
+  const ours = onceEach(defaults, null, NO_ALIASES);
+  const theirs = onceEach(sent, null, NO_ALIASES);
   const next = [
     ...theirs.filter((n) => ours.includes(n)),
     ...ours.filter((n) => !theirs.includes(n)),

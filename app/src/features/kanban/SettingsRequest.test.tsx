@@ -156,6 +156,66 @@ describe("a settings request on a card", () => {
     expect(deny.getAttribute("aria-disabled")).toBeNull();
   });
 
+  it("draws Approve as the main action and Deny as the other", () => {
+    panel(desk().client);
+    const form = screen.getByTestId("kanban-answer-form");
+    const approve = within(form).getByRole("button", { name: "Approve" });
+    const deny = within(form).getByRole("button", { name: "Deny" });
+    // As the app's own Button marks the look it drew.
+    expect(approve.dataset.variant).toBe("default");
+    expect(deny.dataset.variant).toBe("outline");
+  });
+
+  /**
+   * A pinned area `room` px tall under lines 44 px tall, measured as a
+   * browser would: jsdom measures nothing and has no ResizeObserver. The
+   * returned call tells each observer the area was resized, as opening the
+   * box does; restore with `vi.restoreAllMocks`.
+   */
+  function pinnedAreaOf(room: number): () => void {
+    const told: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          told.push(() => cb([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(44);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.dataset.cardDock === undefined ? 0 : room;
+      },
+    );
+    return () =>
+      act(() => {
+        for (const tell of told) tell();
+      });
+  }
+
+  it("says Deny in full where the box is too short for Send's long words", () => {
+    const opened = pinnedAreaOf(80);
+    try {
+      panel(desk().client);
+      opened();
+      const form = screen.getByTestId("kanban-answer-form");
+      // The narrow case: who it goes to folded into the label line, the
+      // Rendered / Raw switch beside Deny.
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      const deny = within(form).getByRole("button", { name: "Deny" });
+      expect(
+        form.querySelector("fieldset[data-markdown-view]")?.parentElement,
+      ).toBe(deny.parentElement);
+      // "Send" there would hide that it refuses the change.
+      expect(deny.textContent).toBe("Deny");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("approves with one press, sending the decision and nothing else", async () => {
     const d = desk();
     const onAnswered = panel(d.client);
