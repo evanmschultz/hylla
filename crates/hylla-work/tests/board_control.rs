@@ -1356,13 +1356,10 @@ async fn an_agents_column_change_needs_the_persons_yes_to_exactly_it() {
     );
 }
 
-/// The person's yes to one question, naming a column change and a setting
-/// change in the order each claim reads them.
-async fn yes_to_both(s: &Stores, on: &NodeId, key: &str, label: &str, value: &str) -> NodeId {
+/// The person's yes to one question naming one column change.
+async fn yes_to_rename(s: &Stores, on: &NodeId, key: &str, label: &str) -> NodeId {
     let limits = WorkLimits::resolve(&cascade()).expect("limits");
-    let text = format!(
-        "May I rename the column backlog to {label} and set phone_link_network_check to {value}?"
-    );
+    let text = format!("May I rename the column backlog to {label}?");
     let question = s
         .work
         .ask(
@@ -1388,11 +1385,10 @@ async fn yes_to_both(s: &Stores, on: &NodeId, key: &str, label: &str, value: &st
         .id
 }
 
-/// The ruling (DL-631 item 2): one yes makes one change, whatever kind. A
-/// column claim and a setting claim of the same yes, raced, leave exactly one
-/// change made, every round; the other is told the yes was used.
+/// One yes makes one change. Two claims of the same yes, raced, leave exactly
+/// one change made, every round; the other is told the yes was used.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_column_claim_and_a_setting_claim_of_one_yes_racing_make_exactly_one_change() {
+async fn two_claims_of_one_yes_racing_make_exactly_one_change() {
     use hylla_work::ColumnChange;
     const ROUNDS: usize = 24;
     let s = stores().await;
@@ -1401,80 +1397,40 @@ async fn a_column_claim_and_a_setting_claim_of_one_yes_racing_make_exactly_one_c
     let mut outcomes = Vec::new();
     for round in 0..ROUNDS {
         let label = format!("L{round}");
-        let value = (500 + round).to_string();
-        let yes = yes_to_both(&s, &on.id, &format!("q-race-{round}"), &label, &value).await;
+        let yes = yes_to_rename(&s, &on.id, &format!("q-race-{round}"), &label).await;
         let rename = ColumnChange::Rename {
             name: "backlog".to_owned(),
             label: Some(label),
         };
         let by = agent();
-        let (column, setting) = tokio::join!(
+        let (first, second) = tokio::join!(
             board.change_column_approved(&rename, &yes, &by),
-            board.approve_setting_change(
-                "phone_link_network_check",
-                std::slice::from_ref(&value),
-                &yes,
-                &by
-            ),
+            board.change_column_approved(&rename, &yes, &by),
         );
         let used = |e: &BoardControlError| matches!(e, BoardControlError::ApprovalUsed { .. });
-        outcomes.push(match (&column, &setting) {
-            (Ok(_), Err(e)) | (Err(e), Ok(())) if used(e) => "one",
-            (Ok(_), Ok(())) => "both",
-            _ => panic!("round {round}: column {column:?}, setting {setting:?}"),
+        outcomes.push(match (&first, &second) {
+            (Ok(_), Err(e)) | (Err(e), Ok(_)) if used(e) => "one",
+            (Ok(_), Ok(_)) => "both",
+            _ => panic!("round {round}: first {first:?}, second {second:?}"),
         });
     }
     assert_eq!(outcomes, vec!["one"; ROUNDS]);
 }
 
-/// A yes spent on one kind of change approves no other: a column change's yes
-/// sets nothing, a setting's yes changes no column, and a yes spent before the
-/// shared key (its line keyed `column-approval:`) is still spent.
+/// A yes spent before every claim shared one key, its line keyed
+/// `column-approval:`, is still spent.
 #[tokio::test]
-async fn a_yes_spent_on_one_kind_of_change_approves_no_other() {
+async fn a_yes_spent_under_the_old_column_key_approves_nothing() {
     use hylla_work::ColumnChange;
     let s = stores().await;
     let board = Board::new(&s.work, &s.settings);
     let on = card(&s, "kinds", "ready").await;
-    let rename = |label: &str| ColumnChange::Rename {
+    let rename = ColumnChange::Rename {
         name: "backlog".to_owned(),
-        label: Some(label.to_owned()),
+        label: Some("Never".to_owned()),
     };
-    let set = |yes: NodeId, value: &'static str| {
-        let board = &board;
-        async move {
-            board
-                .approve_setting_change(
-                    "phone_link_network_check",
-                    &[value.to_owned()],
-                    &yes,
-                    &agent(),
-                )
-                .await
-        }
-    };
-    let used =
-        |e: Result<(), BoardControlError>| matches!(e, Err(BoardControlError::ApprovalUsed { .. }));
 
-    let column_first = yes_to_both(&s, &on.id, "q-column", "Later", "500").await;
-    board
-        .change_column_approved(&rename("Later"), &column_first, &agent())
-        .await
-        .expect("the column change");
-    let setting_after_column = used(set(column_first, "500").await);
-
-    let setting_first = yes_to_both(&s, &on.id, "q-setting", "Soon", "600").await;
-    set(setting_first.clone(), "600")
-        .await
-        .expect("the setting change");
-    let column_after_setting = used(
-        board
-            .change_column_approved(&rename("Soon"), &setting_first, &agent())
-            .await
-            .map(drop),
-    );
-
-    let legacy = yes_to_both(&s, &on.id, "q-legacy", "Never", "700").await;
+    let legacy = yes_to_rename(&s, &on.id, "q-legacy", "Never").await;
     let key = format!(
         "column-approval:{}",
         s.work.key_of(&legacy).await.expect("key")
@@ -1496,11 +1452,23 @@ async fn a_yes_spent_on_one_kind_of_change_approves_no_other() {
         )
         .await
         .expect("a line spent under the column key");
-    let legacy_spent = used(set(legacy, "700").await);
-
-    assert_eq!(
-        (setting_after_column, column_after_setting, legacy_spent),
-        (true, true, true)
+    let refused = board
+        .change_column_approved(&rename, &legacy, &agent())
+        .await;
+    assert!(
+        matches!(refused, Err(BoardControlError::ApprovalUsed { .. })),
+        "{refused:?}"
+    );
+    assert_ne!(
+        board_columns(&s.settings)
+            .await
+            .expect("columns")
+            .get("backlog")
+            .expect("backlog")
+            .label
+            .as_deref(),
+        Some("Never"),
+        "nothing changed"
     );
 }
 

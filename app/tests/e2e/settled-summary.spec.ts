@@ -269,6 +269,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/phoneNav.tsx": "not-readiness",
   // Mounts the graph page for a removed device; it reads no renderer state.
   "mount/removedSurfaces.tsx": "not-readiness",
+  // Mounts the phone tab bar under a page; it reads no renderer state.
+  "mount/tabBar.tsx": "not-readiness",
   "mount/settingsSheet.tsx": "not-readiness",
   "mount/statusBar.tsx": "not-readiness",
   "mount/terminalCover.tsx": "not-readiness",

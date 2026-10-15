@@ -382,6 +382,129 @@ async fn one_request_changes_several_settings_all_or_nothing() {
     serve.finish();
 }
 
+/// The Pairing row's listen address, as the desktop reads it.
+async fn listen(settings: &SettingsDb) -> Option<String> {
+    settings
+        .phone_link()
+        .await
+        .expect("read phone_link")
+        .and_then(|l| l.listen)
+}
+
+/// The network check, as the desktop reads it.
+async fn network_every_ms(settings: &SettingsDb) -> Option<u64> {
+    settings
+        .network_check()
+        .await
+        .expect("read phone_link_network_check")
+        .map(|c| c.every_ms.get())
+}
+
+/// The shipped Pairing declaration, on and listening on `at`.
+fn link_on(at: &str) -> hylla_settings::PhoneLink {
+    hylla_settings::PhoneLink {
+        enabled: true,
+        listen: Some(at.to_owned()),
+        ..hylla_settings::shipped_phone_link().expect("the shipped declaration")
+    }
+}
+
+/// The phone link's two setters ask like every other setting (DL-638 item
+/// 2): each call writes nothing and waits; a Deny changes nothing; an Approve
+/// applies exactly what was asked; and a desktop save between the ask and
+/// the yes is never overwritten — the yes is refused as changed, the save
+/// stands, and the stale request can still be denied.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_link_setters_wait_for_the_persons_yes_and_never_overwrite_a_later_save() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let mut serve = Serve::spawn(fixture.path());
+    let set_link = |serve: &mut Serve, at: &str| {
+        waiting(&serve.call(
+            "hylla_admin_phone_link_set",
+            json!({"phone_link": serde_json::to_value(link_on(at)).expect("json")}),
+        ))
+    };
+    let link_before = listen(&settings).await;
+    let check_before = network_every_ms(&settings).await;
+    assert_ne!(link_before.as_deref(), Some("127.0.0.1:4960"));
+    assert_ne!(check_before, Some(750));
+
+    // Each setter asks and writes nothing.
+    let link = set_link(&mut serve, "127.0.0.1:4960");
+    let check = waiting(&serve.call(
+        "hylla_admin_phone_link_network_check_set",
+        json!({"every_ms": 750}),
+    ));
+    assert_eq!(
+        listen(&settings).await,
+        link_before,
+        "no write before the yes"
+    );
+    assert_eq!(
+        network_every_ms(&settings).await,
+        check_before,
+        "no write before the yes"
+    );
+
+    // Deny changes nothing.
+    decide(
+        fixture.path(),
+        &check,
+        CardDecision::Deny,
+        "Keep it as it is.",
+    )
+    .await
+    .expect("deny");
+    assert_eq!(
+        network_every_ms(&settings).await,
+        check_before,
+        "a denial applies nothing"
+    );
+    serve.next_event();
+
+    // Approve applies.
+    decide(fixture.path(), &link, CardDecision::Approve, "")
+        .await
+        .expect("approve the link");
+    assert_eq!(listen(&settings).await.as_deref(), Some("127.0.0.1:4960"));
+    serve.next_event();
+    let check = waiting(&serve.call(
+        "hylla_admin_phone_link_network_check_set",
+        json!({"every_ms": 750}),
+    ));
+    decide(fixture.path(), &check, CardDecision::Approve, "")
+        .await
+        .expect("approve the check");
+    assert_eq!(network_every_ms(&settings).await, Some(750));
+    serve.next_event();
+
+    // A desktop save between the ask and the yes stands; the yes is refused.
+    let stale = set_link(&mut serve, "127.0.0.1:5000");
+    settings
+        .phone_link_set(&link_on("127.0.0.1:6000"))
+        .await
+        .expect("the person saves Pairing in the app");
+    let refused = decide(fixture.path(), &stale, CardDecision::Approve, "").await;
+    assert!(
+        matches!(refused, Err(CardAnswerError::SettingsChanged { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        listen(&settings).await.as_deref(),
+        Some("127.0.0.1:6000"),
+        "the later save stands"
+    );
+    decide(fixture.path(), &stale, CardDecision::Deny, "")
+        .await
+        .expect("the stale request can still be denied");
+    assert_eq!(listen(&settings).await.as_deref(), Some("127.0.0.1:6000"));
+    serve.next_event();
+    serve.finish();
+}
+
 /// The call is resumed by the decision, never held waiting for it: the
 /// session that asked can be gone, and a later one reads the answer.
 #[tokio::test(flavor = "multi_thread")]
