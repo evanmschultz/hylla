@@ -19457,3 +19457,27 @@ its per-device choice excludes, or skips something it includes; background sync 
 setting; an offline Send is lost, or sent with no push saying so; a doc offers a Hylla-run remote
 server; an out-of-date edit overwrites silently or drops the typed text; the stored copy is
 readable before unlock; at MVP, a one-version gap between phone and desktop fails.
+
+## DL-636 · RECIPIENTS ARE A STRUCTURED FIELD, NEVER PARSED FROM TEXT; WHAT HAPPENS TO AN ITEM FOR AN ENDED AGENT IS THE WORKFLOW'S DECLARATION (dev-ruled 2026-10-15, card 7c063522)
+
+1. **Who an entry is for comes only from a structured recipients field** (the app's picker, the
+   `to` field for agents). Markdown text is never parsed for routing; an at-sign in text is just
+   text. The feature is called recipients ("To:").
+2. **Every recipient has a stable id and a readable name that can be reassigned.** A rename changes
+   the label, never who past entries went to. Audit always keeps the real id. A retired name is not
+   offered for new entries; a stale pick fails plainly and offers a refresh.
+3. **A Hylla workflow registers its own agents as recipients when it launches**, within the user's
+   project and level rules. A temporary run's agents leave the picker when the run ends.
+4. **Default for an item addressed to an agent whose session ended:** it stays addressed to that
+   agent, marked ended; the sender is told at once and may reassign it.
+5. **The Hylla workflow definition decides what a caller may do instead**: for example, no
+   reassigning, escalate to orch, a higher agent or the user. Hylla enforces the declaration and
+   hardcodes none of it.
+6. **While an item is unresolved, everything that depends on it stays blocked**, until it meets the
+   resolution condition its workflow and the board's declared columns define. No column name (Done)
+   and no archive action is a universal release. A block survives a restart.
+
+Broken if: an at-sign in text routes or refuses an entry; a rename moves past entries to someone
+else, or audit shows only the readable name; an item for an ended agent disappears or moves without
+the declared rule; a caller reassigns where its workflow says escalate; dependent work proceeds
+before the declared resolution, or a restart releases a block.
