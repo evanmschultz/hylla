@@ -15,9 +15,12 @@ use hylla_llm::{BatchLimits, FallbackPolicy, GuardConfig, OpenAiCompat, TokenCou
 use hylla_mcp::{AuthorityBinding, AuthorityClass, HyllaServer, ScopeBinding, VersionPin};
 use hylla_settings::SettingsDb;
 use hylla_storage_sqlite::SqliteStorage;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 mod settings_rows;
+mod witness;
+
+use witness::{declared_types, json_kind, resolve_schema, synthesize_valid};
 
 const HELPER_MODE_ENV: &str = "HYLLA_HG3_GATE_HELPER_MODE";
 const HELPER_ENABLED: &str = "enabled";
@@ -281,203 +284,6 @@ struct ToolProbe {
     poison: Value,
 }
 
-fn resolve_schema<'a>(
-    schema: &'a Value,
-    root: &'a Value,
-    wire_name: &str,
-    path: &str,
-    depth: usize,
-) -> &'a Value {
-    assert!(
-        depth < 64,
-        "{wire_name}: schema reference recursion exceeded 64 steps at {path}"
-    );
-    let Some(reference) = schema.get("$ref").and_then(Value::as_str) else {
-        return schema;
-    };
-    let pointer = reference.strip_prefix('#').unwrap_or_else(|| {
-        panic!("{wire_name}: non-local schema reference {reference:?} at {path}")
-    });
-    let target = root.pointer(pointer).unwrap_or_else(|| {
-        panic!("{wire_name}: unresolved local schema reference {reference:?} at {path}")
-    });
-    resolve_schema(target, root, wire_name, path, depth + 1)
-}
-
-fn synthesize_valid(
-    schema: &Value,
-    root: &Value,
-    wire_name: &str,
-    path: &str,
-    depth: usize,
-) -> Value {
-    let schema = resolve_schema(schema, root, wire_name, path, depth);
-    if let Some(value) = schema.get("const") {
-        return value.clone();
-    }
-    if let Some(value) = schema
-        .get("enum")
-        .and_then(Value::as_array)
-        .and_then(|values| values.first())
-    {
-        return value.clone();
-    }
-    for union_key in ["anyOf", "oneOf"] {
-        if let Some(branches) = schema.get(union_key).and_then(Value::as_array) {
-            let branch = branches
-                .iter()
-                .find(|branch| {
-                    !declared_types(branch, root, wire_name, path, depth + 1).contains("null")
-                })
-                .or_else(|| branches.first())
-                .unwrap_or_else(|| panic!("{wire_name}: empty {union_key} at {path}"));
-            return synthesize_valid(branch, root, wire_name, path, depth + 1);
-        }
-    }
-
-    let type_name = match schema.get("type") {
-        Some(Value::String(type_name)) => Some(type_name.as_str()),
-        Some(Value::Array(type_names)) => type_names
-            .iter()
-            .filter_map(Value::as_str)
-            .find(|type_name| *type_name != "null")
-            .or(Some("null")),
-        Some(other) => panic!("{wire_name}: schema type is not a string/array at {path}: {other}"),
-        None if schema.get("properties").is_some() => Some("object"),
-        None => None,
-    }
-    .unwrap_or_else(|| panic!("{wire_name}: schema has no constructible type at {path}: {schema}"));
-
-    match type_name {
-        "object" => {
-            let properties = schema.get("properties").and_then(Value::as_object);
-            let required = schema
-                .get("required")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let mut object = Map::new();
-            for required_name in required {
-                let required_name = required_name.as_str().unwrap_or_else(|| {
-                    panic!("{wire_name}: non-string required entry at {path}: {required_name}")
-                });
-                let property = properties
-                    .and_then(|properties| properties.get(required_name))
-                    .unwrap_or_else(|| {
-                        panic!("{wire_name}: required property {required_name:?} absent at {path}")
-                    });
-                let property_path = format!("{path}.properties.{required_name}");
-                object.insert(
-                    required_name.to_owned(),
-                    synthesize_valid(property, root, wire_name, &property_path, depth + 1),
-                );
-            }
-            Value::Object(object)
-        }
-        "array" => {
-            let count = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0);
-            let items = schema
-                .get("items")
-                .unwrap_or_else(|| panic!("{wire_name}: array has no items schema at {path}"));
-            Value::Array(
-                (0..count)
-                    .map(|index| {
-                        synthesize_valid(
-                            items,
-                            root,
-                            wire_name,
-                            &format!("{path}.items[{index}]"),
-                            depth + 1,
-                        )
-                    })
-                    .collect(),
-            )
-        }
-        "string" => {
-            let min_length = schema.get("minLength").and_then(Value::as_u64).unwrap_or(0);
-            let mut value = "summaries".to_owned();
-            while value.chars().count() < min_length as usize {
-                value.push('x');
-            }
-            Value::String(value)
-        }
-        "integer" => {
-            let minimum = schema.get("minimum").and_then(Value::as_i64).unwrap_or(1);
-            Value::Number(minimum.max(1).into())
-        }
-        "number" => {
-            let minimum = schema.get("minimum").and_then(Value::as_f64).unwrap_or(1.0);
-            Value::Number(
-                serde_json::Number::from_f64(minimum.max(1.0))
-                    .unwrap_or_else(|| panic!("{wire_name}: non-finite minimum at {path}")),
-            )
-        }
-        "boolean" => Value::Bool(true),
-        "null" => Value::Null,
-        other => panic!("{wire_name}: unsupported schema type {other:?} at {path}"),
-    }
-}
-
-fn declared_types(
-    schema: &Value,
-    root: &Value,
-    wire_name: &str,
-    path: &str,
-    depth: usize,
-) -> BTreeSet<String> {
-    let schema = resolve_schema(schema, root, wire_name, path, depth);
-    let mut types = BTreeSet::new();
-    match schema.get("type") {
-        Some(Value::String(type_name)) => {
-            types.insert(type_name.clone());
-        }
-        Some(Value::Array(type_names)) => {
-            for type_name in type_names {
-                let type_name = type_name.as_str().unwrap_or_else(|| {
-                    panic!("{wire_name}: non-string union type at {path}: {type_name}")
-                });
-                types.insert(type_name.to_owned());
-            }
-        }
-        Some(other) => panic!("{wire_name}: invalid type declaration at {path}: {other}"),
-        None => {}
-    }
-    for union_key in ["anyOf", "oneOf"] {
-        if let Some(branches) = schema.get(union_key).and_then(Value::as_array) {
-            for branch in branches {
-                types.extend(declared_types(branch, root, wire_name, path, depth + 1));
-            }
-        }
-    }
-    if schema.get("nullable") == Some(&Value::Bool(true)) {
-        types.insert("null".to_owned());
-    }
-    if types.is_empty() && schema.get("properties").is_some() {
-        types.insert("object".to_owned());
-    }
-    if types.is_empty()
-        && let Some(first) = schema
-            .get("enum")
-            .and_then(Value::as_array)
-            .and_then(|values| values.first())
-    {
-        types.insert(json_kind(first).to_owned());
-    }
-    types
-}
-
-fn json_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(number) if number.is_i64() || number.is_u64() => "integer",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
 /// A key no parameterless op declares. Poisons only a schema that refuses what
 /// it did not declare, which is the sole deserialization fault such an op has.
 const UNDECLARED_POISON_KEY: &str = "hg3_undeclared_poison";
@@ -560,8 +366,9 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 16] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 17] = [
     ("not-approved", "approved_by"),
+    ("settings-request-refused", "hylla_error"),
     ("invalid-board-search", "field"),
     ("artifact-type-not-found", "name"),
     ("invalid-covers", "name"),
@@ -726,11 +533,50 @@ fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
     let result = response
         .get("result")
         .unwrap_or_else(|| panic!("{wire_name}: valid witness has no result: {response}"));
+    // A settings write that would change something asks the person and
+    // changes nothing: the waiting answer is its accepted outcome, and no
+    // other tool may answer that way.
+    let waits = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .is_some_and(|body| body["status"] == json!("waiting_for_approval"));
+    if waits {
+        assert!(
+            hylla_mcp::tools::settings_request::needs_approval(wire_name)
+                || wire_name == hylla_mcp::tools::settings_request::REQUEST_TOOL,
+            "{wire_name} is no settings write, yet it waits for approval: {response}"
+        );
+        assert_eq!(
+            result.get("isError"),
+            Some(&Value::Bool(true)),
+            "{response}"
+        );
+        return;
+    }
+    // The reverse, over every registered tool: a settings write that answered
+    // without waiting went around the person's yes (DL-631 item 2), unless the
+    // witness asked for what each setting already is.
+    if hylla_mcp::tools::settings_request::needs_approval(wire_name) {
+        let unchanged = removed_nothing(result);
+        assert!(
+            unchanged,
+            "{wire_name} is a settings write, yet a valid call answered without waiting for the person: {response}"
+        );
+    }
     assert_ne!(
         result.get("isError"),
         Some(&Value::Bool(true)),
         "{wire_name}: schema-derived valid witness was rejected by the unbound handler: {response}"
     );
+}
+
+/// Whether a settings write's own answer says it changed nothing: a delete of
+/// a row the fresh data root does not hold reports `deleted: false`, and has
+/// nothing to ask the person. Any other answer is a write that skipped them.
+fn removed_nothing(result: &Value) -> bool {
+    result.get("isError") != Some(&Value::Bool(true))
+        && result.pointer("/structuredContent/deleted") == Some(&Value::Bool(false))
 }
 
 fn is_parameter_deserialization_result(response: &Value) -> bool {

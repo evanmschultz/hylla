@@ -12,11 +12,10 @@ use hylla_storage::{CasDriftCause, CasExpectation, CasIntent, RetireAnchor, Stor
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Author, DEVELOPER, WorkError, WorkGraph, WorkNode, WorkNodeKind, decode, now_rfc3339};
-
-/// How many times a read or clear is rebuilt against what is there after
-/// another writer moved one of its notices first.
-const ATTEMPTS: usize = 8;
+use crate::{
+    Author, DEVELOPER, WorkError, WorkGraph, WorkNode, WorkNodeKind, WriteRetry, decode,
+    now_rfc3339,
+};
 
 /// Where a notice came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,7 +270,7 @@ impl WorkGraph {
     /// A malformed row, sustained contention, or storage failure.
     pub async fn notices_read(&self, keys: &[Uuid]) -> Result<usize, WorkError> {
         let keys: BTreeSet<Uuid> = keys.iter().copied().collect();
-        let mut attempt = 1;
+        let retry = WriteRetry::new(self.lock);
         loop {
             let mut revisions = Vec::new();
             for key in &keys {
@@ -299,9 +298,7 @@ impl WorkGraph {
                 // from what is there now.
                 Err(
                     WorkError::Drift { .. } | WorkError::Storage(StorageError::NodeNotFound { .. }),
-                ) if attempt < ATTEMPTS => {
-                    attempt += 1;
-                }
+                ) if retry.again() => {}
                 Err(other) => return Err(other),
             }
         }
@@ -314,7 +311,7 @@ impl WorkGraph {
     /// A malformed row, sustained contention, or storage failure.
     pub async fn notices_clear(&self, keys: &[Uuid]) -> Result<usize, WorkError> {
         let keys: BTreeSet<Uuid> = keys.iter().copied().collect();
-        let mut attempt = 1;
+        let retry = WriteRetry::new(self.lock);
         loop {
             let mut rows = Vec::new();
             for key in &keys {
@@ -370,7 +367,7 @@ impl WorkGraph {
                 Err(StorageError::CasDrift {
                     cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
                     ..
-                }) if attempt < ATTEMPTS => attempt += 1,
+                }) if retry.again() => {}
                 Err(other) => return Err(other.into()),
             }
         }

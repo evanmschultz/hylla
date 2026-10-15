@@ -34,6 +34,7 @@ import type {
   BoardTagRequest,
   CardAnswerOutcome,
   CardChangeOutcome,
+  CardDecision,
   CardDeleteOutcome,
   CardWriteOutcome,
   ConceptAnalogyPolicy,
@@ -809,6 +810,11 @@ export interface HyllaClient {
    * a mode it does not offer is refused naming the `board.search` setting.
    */
   boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer>;
+  /**
+   * The person's "Try again" after search by meaning failed to get ready.
+   * Resolves at once; the next search says how the try went.
+   */
+  boardSearchRetry(): Promise<void>;
   /** The declared `board.search` setting; `null` when none is declared. */
   boardSearchSettingsGet(): Promise<BoardSearchSettings | null>;
   /**
@@ -879,6 +885,20 @@ export interface HyllaClient {
     to: string[],
     /** Desktop paths of saved files to attach to the answer. */
     attachments?: string[],
+  ): Promise<CardAnswerOutcome>;
+  /**
+   * The person's Approve or Deny on the settings request `questionId` on card
+   * `cardId`, through the same command as a reply. `text` is their words,
+   * which may be blank; on a denial it goes back to the agent. An approval
+   * applies every change at once, or none (HTTP 409) when a setting changed
+   * since it was asked.
+   */
+  kanbanCardDecide(
+    cardId: string,
+    questionId: string,
+    decision: CardDecision,
+    text: string,
+    to: string[],
   ): Promise<CardAnswerOutcome>;
   /**
    * Where a new attachment made while working in `dir` is saved; `folder` is
@@ -1637,6 +1657,15 @@ class HyllaTransportClient implements HyllaClient {
     );
   }
 
+  async boardSearchRetry(): Promise<void> {
+    const t = this.transport;
+    await (t.kind === "tauri"
+      ? tauriInvoke<void>("hylla_board_search_retry")
+      : httpRequest<unknown>(t.baseUrl, "/board_search_retry", {
+          method: "POST",
+        }));
+  }
+
   async boardSearchSettingsGet(): Promise<BoardSearchSettings | null> {
     const t = this.transport;
     return refusedInWords(async () =>
@@ -1829,6 +1858,26 @@ class HyllaTransportClient implements HyllaClient {
       to,
       // Absent rather than empty, as the backend writes it.
       ...(attachments.length > 0 ? { attachments } : {}),
+    };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_answer", { request })
+      : httpRequest(t.baseUrl, "/card_answer", { body: request });
+  }
+
+  async kanbanCardDecide(
+    cardId: string,
+    questionId: string,
+    decision: CardDecision,
+    text: string,
+    to: string[],
+  ): Promise<CardAnswerOutcome> {
+    const t = this.transport;
+    const request = {
+      card_id: cardId,
+      question_id: questionId,
+      text,
+      to,
+      decision,
     };
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_answer", { request })

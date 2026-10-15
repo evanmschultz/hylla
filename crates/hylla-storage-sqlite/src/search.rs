@@ -282,7 +282,7 @@ impl SqliteStorage {
         params.push(Value::Integer(offset as i64));
 
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
                 let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut items = Vec::new();

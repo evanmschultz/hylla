@@ -191,6 +191,31 @@ pub enum SettingsError {
     #[error("stored row failed to reconstruct a valid value: {0}")]
     CorruptRow(String),
 
+    /// A setting a request would change is not what it was when the request
+    /// was made, so the person's yes was to something else. Nothing of the
+    /// request was applied.
+    #[error(
+        "{setting} changed after this request was made, so nothing was applied. Ask again, so the person sees what it is now."
+    )]
+    ChangeStale {
+        /// The setting, as the request shows it.
+        setting: String,
+    },
+
+    /// A settings request takes one decision, and it has one.
+    #[error("this settings request was already {decision}; nothing more was done")]
+    RequestDecided {
+        /// The request: the question that asks it.
+        request: String,
+        /// `approved` or `denied`.
+        decision: String,
+    },
+
+    /// A settings request names a table or column `settings.db` does not
+    /// have, or carries a row no write could have made. Nothing was applied.
+    #[error("this settings request cannot be applied: {0}")]
+    ChangeSetRefused(String),
+
     /// A node-type declaration left a half blank. Every half becomes part of a
     /// prompt coordinate, so a blank one files a template under a key no lookup
     /// can spell — refused at the write rather than read back as a live route.
@@ -842,6 +867,10 @@ impl SettingsError {
             | Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }
             | Self::CorruptRow(_)
+            // The person's decision, not a value the caller declared.
+            | Self::ChangeStale { .. }
+            | Self::RequestDecided { .. }
+            | Self::ChangeSetRefused(_)
             // A STORED row, refused on read: no write of the caller's caused it.
             | Self::UnreadableBoardSearch { .. }
             | Self::Undeclared { .. }

@@ -2,7 +2,11 @@
 
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
-import { boardSearchRefusal, boardSearchWords } from "./boardSearchWords";
+import {
+  boardSearchFailure,
+  boardSearchRefusal,
+  boardSearchWords,
+} from "./boardSearchWords";
 import { createHyllaClient } from "./client";
 
 afterEach(() => clearMocks());
@@ -88,6 +92,60 @@ describe("a refused board search in the person's words", () => {
     });
   });
 
+  it("says meaning search is getting ready, and that words work meanwhile", async () => {
+    const err = await refused({
+      error:
+        "vector board search is getting ready: the board's vector index is still being made. Search by keyword until it is ready.",
+      refusal: "getting_ready",
+    });
+    expect(boardSearchRefusal(err)?.kind).toBe("getting_ready");
+    expect(boardSearchWords(err)).toEqual({
+      said: "Search by meaning is getting ready. Search by words until it is.",
+      detail: null,
+    });
+  });
+
+  it("says why meaning search could not get ready in plain words from its kind, the storage's words kept for asking", async () => {
+    const reason =
+      "Storage backend error: sqlite backend error: attempt to write a readonly database";
+    const err = await refused({
+      error: `vector board search could not get ready: the board's vector index could not be made: ${reason}. Try again, or search by keyword.`,
+      refusal: "index_failed",
+      reason,
+      cause: "read_only",
+    });
+    expect(boardSearchRefusal(err)?.kind).toBe("index_failed");
+    expect(boardSearchRefusal(err)?.reason).toBe(reason);
+    expect(boardSearchRefusal(err)?.cause).toBe("read_only");
+    expect(boardSearchWords(err)).toEqual({
+      said: "Search by meaning could not get ready. Try again, or search by words.",
+      why: "Hylla is not allowed to change the board's file.",
+      detail: reason,
+    });
+  });
+
+  it("reads the kind, never the message: the same words under another kind say that kind", async () => {
+    const reason = "attempt to write a readonly database";
+    for (const [cause, why] of [
+      ["disk_full", "The disk is full."],
+      ["model", "The meaning model could not be used."],
+      // A kind from later, or none, is said as something that went wrong.
+      ["a kind from later", "Something went wrong while getting it ready."],
+      [undefined, "Something went wrong while getting it ready."],
+    ] as const) {
+      const err = await refused({
+        error: `vector board search could not get ready: ${reason}`,
+        refusal: "index_failed",
+        reason,
+        cause,
+      });
+      expect(boardSearchWords(err).why).toBe(why);
+      expect(boardSearchWords(err).detail).toBe(
+        "Attempt to write a readonly database",
+      );
+    }
+  });
+
   it("says a failure of no known kind in the desktop's own words", async () => {
     for (const refusal of [
       { error: "limit must be greater than zero", refusal: "other" },
@@ -102,6 +160,35 @@ describe("a refused board search in the person's words", () => {
         said: "Limit must be greater than zero",
         detail: null,
       });
+      // As a search's failure, it is said plainly, its words kept for asking.
+      expect(boardSearchFailure(err)).toEqual({
+        said: "The search could not finish. Cards that hold your words still show.",
+        detail: "Limit must be greater than zero",
+      });
     }
+  });
+
+  it("says a search the meaning model failed in plain words from its kind, the provider's words kept for asking", async () => {
+    const words =
+      "board embedding with fixture/text-embedding-fixture failed: llm transport error: error sending request for url (http://127.0.0.1:9/v1/embeddings)";
+    const err = await refused({
+      error: words,
+      refusal: "failed",
+      cause: "model",
+    });
+    expect(boardSearchRefusal(err)?.kind).toBe("failed");
+    for (const said of [boardSearchWords(err), boardSearchFailure(err)])
+      expect(said).toEqual({
+        said: "The search could not finish. Cards that hold your words still show.",
+        why: "The meaning model did not answer, or could not be used.",
+        detail: `B${words.slice(1)}`,
+      });
+    // The plain words never carry the provider's.
+    expect(boardSearchFailure(err).said).not.toContain("llm");
+    // Of no kind it knows, still plain.
+    const odd = await refused({ error: words, refusal: "failed" });
+    expect(boardSearchFailure(odd).why).toBe(
+      "Something went wrong while searching.",
+    );
   });
 });

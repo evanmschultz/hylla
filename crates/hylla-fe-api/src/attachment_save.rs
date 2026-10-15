@@ -356,14 +356,15 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
             size,
             max_bytes,
         } => plain(format!(
-            "{name} is {}, over the {} limit. To add it, raise \"Largest attachment\" in Settings.",
+            "{name} is {}, over the {} limit. To add it, raise \"{}\" in Settings.",
             hylla_work::plain_size(*size),
-            hylla_work::plain_size(*max_bytes)
+            hylla_work::plain_size(*max_bytes),
+            hylla_settings::ATTACHMENT_LIMIT_NAME
         )),
-        E::LimitsUndeclared => plain(
-            "No size limit is set for attachments, so Hylla cannot add this file. Set \"Largest attachment\" in Settings."
-                .to_owned(),
-        ),
+        E::LimitsUndeclared => plain(format!(
+            "No size limit is set for attachments, so Hylla cannot add this file. Set \"{}\" in Settings.",
+            hylla_settings::ATTACHMENT_LIMIT_NAME
+        )),
         E::UnsentKeepUndeclared => with_detail(
             "Hylla is not set up to keep a marked copy until it is sent, so it saved nothing. Restart Hylla on your computer."
                 .to_owned(),

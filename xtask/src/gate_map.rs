@@ -350,6 +350,17 @@ pub const RULES: &[Rule] = &[
         why: "app source the desktop app compiles in as the words its notices keep private",
     },
     Rule {
+        pat: Pat::File("app/src/settings/settingLabels.json"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+            T(Tier::RealApp),
+            PackageAt("crates/hylla-settings/"),
+        ],
+        why: "the setting names hylla-settings writes; its test holds the file equal to its table",
+    },
+    Rule {
         pat: Pat::Under("app/src/"),
         effects: &[
             T(Tier::FrontendStatic),

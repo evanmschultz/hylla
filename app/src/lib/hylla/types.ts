@@ -988,6 +988,8 @@ export interface KanbanEntry {
   sent_at?: string | null;
   /** How far it has got with each recipient, in the order recorded. */
   receipts?: KanbanReceipt[];
+  /** On the answer to a settings request, the person's decision. */
+  settings_decision?: KanbanSettingsDecision;
 }
 
 /**
@@ -1147,7 +1149,72 @@ export interface KanbanQuestion {
   sent_at?: string | null;
   /** As {@link KanbanEntry.receipts}. */
   receipts?: KanbanReceipt[];
+  /**
+   * The settings change this question asks the person to approve; absent on
+   * every other question. Only Approve or Deny answers it.
+   */
+  settings_request?: KanbanSettingsRequest;
 }
+
+/** A settings change an agent asks the person to approve — mirror of
+ * `hylla_fe_api::KanbanSettingsRequest`. */
+export interface KanbanSettingsRequest {
+  /** Why, in the agent's words; `null` when it gave none. */
+  reason?: string | null;
+  /** The settings tools the agent called, in order. */
+  tools: string[];
+  /** Every setting the request changes. */
+  changes: KanbanSettingChange[];
+}
+
+/** One setting a request changes — mirror of
+ * `hylla_fe_api::KanbanSettingChange`. */
+export interface KanbanSettingChange {
+  setting: string;
+  /** Which part of the setting. */
+  field: string;
+  /** What it is now; `null` where it is not set yet. */
+  from: string | null;
+  /** What it becomes; `null` where it is removed. */
+  to: string | null;
+  /** The same change in the Settings window's own words. */
+  words: KanbanSettingWords;
+  /** Only on an open request whose setting changed after it was asked: what
+   * it held then. `from` and `words.from` say what it holds now. */
+  asked_from?: KanbanAskedFrom | null;
+}
+
+/** What a setting held when a request was made, once it changed since —
+ * mirror of `hylla_fe_api::KanbanAskedFrom`. */
+export interface KanbanAskedFrom {
+  from?: string | null;
+  words?: string | null;
+}
+
+/** One change as the person reads it, named by the desktop's one table of
+ * setting names — mirror of `hylla_fe_api::KanbanSettingWords`. */
+export interface KanbanSettingWords {
+  name: string;
+  /** Where it is in Settings, e.g. "Settings › Board"; `null` if nowhere. */
+  place?: string | null;
+  /** What it reads now; `null` where it is not set. */
+  from?: string | null;
+  /** What it will read; `null` where it is removed. */
+  to?: string | null;
+}
+
+/** The person's decision on a settings request — mirror of
+ * `hylla_fe_api::KanbanSettingsDecision`. */
+export interface KanbanSettingsDecision {
+  approved: boolean;
+  comment?: string | null;
+  /** How many stored rows the approval wrote; 0 for a denial. */
+  changed: number;
+}
+
+/** Approve or Deny on a settings request — mirror of
+ * `hylla_fe_api::CardDecision`. */
+export type CardDecision = "approve" | "deny";
 
 /** What an accepted answer wrote and how the resumed run ended — mirror of
  * `hylla_fe_api::CardAnswerOutcome`. The run fields are all `null` for a

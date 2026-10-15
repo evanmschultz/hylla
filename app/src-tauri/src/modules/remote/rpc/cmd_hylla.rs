@@ -203,6 +203,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_archived("request"),
         settings_cmds::hylla_board_sync_settings(),
         settings_cmds::hylla_board_search("request"),
+        settings_cmds::hylla_board_search_retry(),
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_card_move("request"),
         settings_cmds::hylla_card_archive("request"),
@@ -1484,6 +1485,12 @@ mod tests {
             "vector is refused naming the setting: {refused}"
         );
         pairs.push(("hylla_board_search(vector)", r, d));
+        // "Try again" for meaning search reaches the desktop's runner from
+        // the phone as from the desktop.
+        let r = p.call("hylla_board_search_retry", json!({})).await;
+        let d = seen(settings_cmds::hylla_board_search_retry(st()).await);
+        assert!(r.is_ok(), "{r:?}");
+        pairs.push(("hylla_board_search_retry", r, d));
         let gone = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "card_version": "",
@@ -2278,6 +2285,156 @@ mod tests {
         assert_eq!(r, d, "the phone and the desktop refuse alike");
     }
 
+    /// The phone approves and denies an agent's settings request through the
+    /// desktop's own command (DL-631 item 2): an approval applies the change,
+    /// a denial applies nothing and keeps the person's words, a written reply
+    /// is refused, and the desktop's own command answers each alike.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_approves_and_denies_a_settings_request() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        let settings = state.settings().clone();
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let open = || handle.state::<WorkspaceRegistry>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let (card, question) =
+            hylla::seed_settings_request(&work, &settings, "probe.phone", json!(true)).await;
+        let (deny_card, deny_question) =
+            hylla::seed_settings_request(&work, &settings, "probe.denied", json!(1)).await;
+
+        let server = testing::serve(
+            &declaration("hylla_card_answer,hylla_kanban_board"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let request = |card: &str, question: &str, decision: Option<&str>, text: &str| {
+            let mut r = json!({"card_id": card, "question_id": question, "text": text, "to": ["orchestrator"]});
+            if let Some(decision) = decision {
+                r["decision"] = json!(decision);
+            }
+            r
+        };
+
+        // Words alone never settle it, on either side.
+        let written = request(&card, &question, None, "yes please");
+        let r = p
+            .call("hylla_card_answer", json!({"request": written}))
+            .await;
+        let d = seen(hylla::hylla_card_answer(st(), open(), from(&written)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("choose Approve or Deny")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+        assert!(settings
+            .setting_get("probe.phone")
+            .await
+            .expect("read")
+            .is_none());
+
+        let approve = request(&card, &question, Some("approve"), "");
+        p.call("hylla_card_answer", json!({"request": approve}))
+            .await
+            .expect("the phone's approval is taken");
+        assert_eq!(
+            settings
+                .setting_get("probe.phone")
+                .await
+                .expect("read")
+                .map(|r| r.value),
+            Some(json!(true)),
+            "the phone's yes applied it"
+        );
+        // The call returns once settings.db holds the decision; the card's
+        // row is the catch-up's, which the reads below are about.
+        st().card_answer().caught_up().await;
+        let again = seen(hylla::hylla_card_answer(st(), open(), from(&approve)).await);
+        assert!(
+            matches!(&again, Err(m) if m.contains("already answered")),
+            "{again:?}"
+        );
+        // Decided, it waits on the person no more (DL-561).
+        let done = hylla_work::settings_request::decided_column(&settings)
+            .await
+            .expect("the board declares where decided work goes");
+        let column_of = |card: String| {
+            let work = &work;
+            async move {
+                work.node(&hylla_fe_api::parse_node_id(&card).expect("card id parses"))
+                    .await
+                    .expect("the card")
+                    .column
+            }
+        };
+        assert_eq!(
+            column_of(card.clone()).await.as_deref(),
+            Some(done.as_str()),
+            "the phone's yes took the card out of Waiting on you"
+        );
+
+        let deny = request(&deny_card, &deny_question, Some("deny"), "Not today.");
+        let r = p
+            .call("hylla_card_answer", json!({"request": deny}))
+            .await
+            .expect("the phone's denial is taken");
+        st().card_answer().caught_up().await;
+        let answer = work
+            .node(
+                &hylla_fe_api::parse_node_id(r["answer_id"].as_str().expect("answer id"))
+                    .expect("answer id parses"),
+            )
+            .await
+            .expect("the denial is on the board");
+        assert_eq!(
+            answer.body,
+            "Denied. Nothing was changed: Probe denied.\n\nNot today."
+        );
+        assert!(
+            settings
+                .setting_get("probe.denied")
+                .await
+                .expect("read")
+                .is_none(),
+            "a denial applies nothing"
+        );
+        assert_eq!(
+            column_of(deny_card.clone()).await.as_deref(),
+            Some(done.as_str()),
+            "the phone's no took the card out of Waiting on you"
+        );
+
+        // Each decided card says what was decided, not the ask, read alike
+        // on the phone and the desktop.
+        let on_phone = p
+            .call("hylla_kanban_board", json!({}))
+            .await
+            .expect("the phone reads the board");
+        let on_desktop = seen(settings_cmds::hylla_kanban_board(st()).await)
+            .expect("the desktop reads the board");
+        assert_eq!(
+            on_phone, on_desktop,
+            "the phone reads what the desktop reads"
+        );
+        let body_of = |id: &str| {
+            on_phone["free_cards"]
+                .as_array()
+                .and_then(|cards| cards.iter().find(|c| c["id"] == json!(id)))
+                .map(|c| c["body"].clone())
+        };
+        assert_eq!(body_of(&card), Some(json!("Approved: 1 change applied.")));
+        assert_eq!(body_of(&deny_card), Some(json!("Denied: nothing changed.")));
+    }
+
     /// The board the phone reads grows past the link's frame bound and goes
     /// on growing: at every size both board reads arrive over the real link
     /// whole and equal to the desktop's own answer, split into parts once
@@ -2398,6 +2555,71 @@ mod tests {
             "the test reached past twice the bound: {sizes:?}"
         );
         println!("board sizes over the link (frame {bound} B): {sizes:?}");
+    }
+
+    /// A settings request whose changes, each with the words the person
+    /// reads, run past the link's frame bound reaches the phone whole: every
+    /// change, every name, nothing cut.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_settings_request_past_the_frame_bound_reaches_the_phone_whole() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let bound = super::super::frames::shipped_max_frame();
+        // One declaration with many long fields, as a whole Pairing or route
+        // table set at once is: every field a line of its own.
+        let field = "a declared value of a realistic length, ".repeat(8);
+        let fields = (bound * 2) / field.len() / 2 + 1;
+        let value: serde_json::Map<String, Value> = (0..fields)
+            .map(|i| (format!("field_{i:04}"), json!(field.clone())))
+            .collect();
+        let settings = st().settings().clone();
+        let (card, _question) = hylla::seed_settings_request(
+            st().work(),
+            &settings,
+            "probe.many",
+            Value::Object(value),
+        )
+        .await;
+
+        let server = testing::serve(&declaration("hylla_kanban_board"), &handle)
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let accepted = p.call("rpc_split_accept", json!({})).await;
+        assert!(accepted.is_ok(), "{accepted:?}");
+        let whole = p.call("hylla_kanban_board", json!({})).await;
+        let d = seen(settings_cmds::hylla_kanban_board(st()).await);
+        assert!(whole.is_ok(), "{whole:?}");
+        assert_eq!(whole, d, "the request arrives as the desktop answers it");
+        let board = whole.expect("checked");
+        let bytes = serde_json::to_vec(&board).expect("prints").len();
+        assert!(
+            bytes > bound,
+            "the read passed the bound: {bytes} of {bound}"
+        );
+        let request = board["free_cards"]
+            .as_array()
+            .and_then(|cards| cards.iter().find(|c| c["id"] == json!(card)))
+            .map(|c| c["questions"][0]["settings_request"].clone())
+            .expect("the request card");
+        let changes = request["changes"].as_array().expect("changes");
+        assert_eq!(changes.len(), fields, "every change arrives");
+        assert!(
+            changes.iter().all(|c| c["words"]["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("Probe many · "))
+                && c["words"]["to"] == json!(field)),
+            "every change carries its words, whole"
+        );
     }
 
     /// A phone installed before `to` existed sends an answer, a comment and a

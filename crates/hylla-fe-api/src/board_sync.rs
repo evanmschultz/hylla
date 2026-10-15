@@ -152,7 +152,11 @@ pub async fn kanban_board_since(
     request: &KanbanBoardSinceRequest,
 ) -> Result<KanbanBoardChanges, KanbanBoardError> {
     snapshot_of(request.since)?;
-    let view = BoardView::read(work).await?;
+    let view = BoardView::read_now(work, settings).await?;
+    // A card a decision is ahead on reads differently from the copy the
+    // reader holds, though `work.db` did not change it: it travels until its
+    // answer lands, which then moves its seq.
+    let ahead = view.ahead.cards();
     let at = view.head.at();
     let store = store_id(&view);
     let whole = request.since == 0
@@ -176,7 +180,7 @@ pub async fn kanban_board_since(
         if !view.head.node(&id)?.archived {
             on_board.push((id.clone(), write_number(touched)));
         }
-        if touched <= since {
+        if touched <= since && !ahead.contains(&id) {
             // Counted without being built: an unchanged card costs one
             // in-memory walk of its thread and nothing more.
             if view.head.node(&id)?.archived {
@@ -187,16 +191,21 @@ pub async fn kanban_board_since(
         match view.entry(&id)? {
             Some(BoardEntry::Run(mut card)) => {
                 withhold_run(&mut card);
+                crate::work_board::settings_requests_now(work, settings, &mut card.questions)
+                    .await?;
                 cards.push(card);
             }
             Some(BoardEntry::Free(mut card)) => {
                 withhold_free(&mut card);
+                crate::work_board::settings_requests_now(work, settings, &mut card.questions)
+                    .await?;
                 free_cards.push(card);
             }
             Some(BoardEntry::Archived(card)) => {
                 archived_count += 1;
-                // A reader answered whole holds nothing to take off.
-                if !whole {
+                // A reader answered whole holds nothing to take off; one sent
+                // it already because a decision is ahead on it holds it off.
+                if !whole && touched > since {
                     archived.push(card.id);
                 }
             }
@@ -327,7 +336,7 @@ pub async fn kanban_archived(
     let budget = board_sync_decl(settings).await?.archived_page_bytes;
     // A budget past what this machine can address is no budget at all.
     let budget = usize::try_from(budget).unwrap_or(usize::MAX);
-    kanban_archived_page(work, cursor, budget).await
+    kanban_archived_page(work, settings, cursor, budget).await
 }
 
 /// One page of the Archived lane, most recently archived first, after
@@ -337,15 +346,20 @@ pub async fn kanban_archived(
 /// page starts and `total` how many cards the lane holds, so a reader always
 /// knows what it has not read yet.
 ///
+/// Every card reads as the board shows it: a settings request `settings.db`
+/// has decided reads decided ([`BoardView::read_now`]), and an open one says
+/// what each setting holds now.
+///
 /// # Errors
 /// A cursor this read did not write, or as [`crate::work_board::kanban_board`].
 pub async fn kanban_archived_page(
     work: &WorkGraph,
+    settings: &SettingsDb,
     cursor: Option<&str>,
     budget_bytes: usize,
 ) -> Result<KanbanArchivedPage, KanbanBoardError> {
     let after = cursor.map(parse_cursor).transpose()?;
-    let view = BoardView::read(work).await?;
+    let view = BoardView::read_now(work, settings).await?;
     let at = write_number(view.head.at());
     let lane = &view.order.archived;
     let key_of = |id: &NodeId| -> Result<(i64, String), KanbanBoardError> {
@@ -373,6 +387,7 @@ pub async fn kanban_archived_page(
         let Some(BoardEntry::Archived(mut card)) = view.entry(id)? else {
             continue;
         };
+        crate::work_board::settings_requests_now(work, settings, &mut card.questions).await?;
         withhold_free(&mut card);
         let size = serde_json::to_vec(&card)
             .map_err(|e| KanbanBoardError::Corrupt {

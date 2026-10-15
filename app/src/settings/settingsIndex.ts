@@ -1,4 +1,5 @@
 import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
+import { SETTING_LABELS } from "./labels";
 
 /**
  * Every setting the Settings search can find, with the words it is found by.
@@ -364,7 +365,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   },
   {
     tab: "board",
-    title: "Largest attachment",
+    title: SETTING_LABELS.attachmentLimit,
     description: "Biggest file a card can attach.",
     keywords: ["file size", "card"],
     only: "desktop",

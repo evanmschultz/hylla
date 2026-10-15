@@ -234,7 +234,7 @@ const REFUSED_BUDGETS = ["0", "1.5"] as const;
 const NUMERIC_FIELDS = [
   { label: "Max input tokens", key: "max_input_tokens" },
   { label: "Max batch tokens", key: "max_batch_tokens" },
-  { label: "Embedding dim", key: "embedding_dim" },
+  { label: "Embedding size", key: "embedding_dim" },
   { label: "Margin", key: "margin" },
 ] as const satisfies readonly {
   label: string;
@@ -313,7 +313,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
  * `README.md` makes the same claim about the same reach, and the two must not
  * drift.
  */
-const EFFORT_HINT = "Sent when this algo judges concept links";
+const EFFORT_HINT = "Sent only when this model checks links between concepts.";
 
 /** The operator's replace gesture — select what is there, type over it. */
 async function retype(page: Page, label: string, raw: string): Promise<void> {

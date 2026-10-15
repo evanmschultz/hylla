@@ -398,26 +398,17 @@ async fn card_answer_impl(
     // The files are paths the caller names, the phone included, so each must
     // be inside a folder open in Hylla before the answer is written.
     crate::attachments::files_authorized(registry, &request.attachments).map_err(|r| r.error)?;
-    runner
-        .answer_with_files(
-            &request.card_id,
-            &request.question_id,
-            &request.text,
-            request.attachments,
-            request.to,
-        )
-        .await
-        .map_err(|e| match e {
-            // A refused file in the person's words: the answer was not written.
-            hylla_fe_api::card_answer::CardAnswerError::Attachment(inner) => {
-                hylla_fe_api::attachment_save::attachment_save_refusal(&inner).error
-            }
-            // Who the person picked, refused in their words: nothing was written.
-            hylla_fe_api::card_answer::CardAnswerError::Recipients(inner) => {
-                hylla_fe_api::card_write::recipient_refusal(&inner).error
-            }
-            other => other.to_string(),
-        })
+    runner.answer_request(request).await.map_err(|e| match e {
+        // A refused file in the person's words: the answer was not written.
+        hylla_fe_api::card_answer::CardAnswerError::Attachment(inner) => {
+            hylla_fe_api::attachment_save::attachment_save_refusal(&inner).error
+        }
+        // Who the person picked, refused in their words: nothing was written.
+        hylla_fe_api::card_answer::CardAnswerError::Recipients(inner) => {
+            hylla_fe_api::card_write::recipient_refusal(&inner).error
+        }
+        other => other.to_string(),
+    })
 }
 
 /// The IPC leg of the devserver's `POST /card_answer`: the developer's answer to a card's
@@ -954,6 +945,89 @@ pub(crate) async fn seed_board_question(work: &WorkGraph, key: &str) -> (String,
         .await
         .expect("a question on it");
     (card.id.as_str().to_owned(), question.id.as_str().to_owned())
+}
+
+/// A board card asking the person to approve setting `key` to `value`, made
+/// as the MCP gate makes it: the write runs on a copy of `settings`, and what
+/// it changed is the request. Returns the card and question ids.
+#[cfg(test)]
+pub(crate) async fn seed_settings_request(
+    work: &WorkGraph,
+    settings: &hylla_settings::SettingsDb,
+    key: &str,
+    value: serde_json::Value,
+) -> (String, String) {
+    use hylla_fe_api::NewCard;
+
+    let author = || Author::new("orch").expect("author");
+    let copy = settings.scratch_copy().await.expect("copy settings.db");
+    copy.db()
+        .setting_set(key, &value)
+        .await
+        .expect("write the copy");
+    let changes = copy.changes().await.expect("what the write changed");
+    // Where the MCP gate puts it: the first column that asks the person.
+    let columns = hylla_work::board_columns(settings)
+        .await
+        .expect("the board's columns");
+    let waiting = columns
+        .list()
+        .iter()
+        .find(|c| c.needs_human)
+        .expect("a column asks the person")
+        .name
+        .clone();
+    let card = work
+        .create_card(
+            NewCard {
+                key: format!("ask-{key}"),
+                author: author(),
+                title: "Settings change".to_owned(),
+                column: waiting,
+                body: String::new(),
+                to: Vec::new(),
+            },
+            &columns.declared().expect("declared columns"),
+        )
+        .await
+        .expect("board card");
+    let limits = hylla_work::WorkLimits::resolve(&test_cascade_for_limits()).expect("limits");
+    let question = work
+        .ask_settings(
+            &card.id,
+            hylla_work::NewQuestion {
+                key: format!("q-ask-{key}"),
+                author: author(),
+                title: "Approve this settings change?".to_owned(),
+                body: format!("1 setting would change: {key}"),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            hylla_work::AskedChange {
+                reason: None,
+                calls: vec![hylla_work::SettingsCall {
+                    tool: "hylla_settings_probe_set".to_owned(),
+                    arguments: value,
+                }],
+                changes,
+            },
+            &limits,
+        )
+        .await
+        .expect("the request on it");
+    (card.id.as_str().to_owned(), question.id.as_str().to_owned())
+}
+
+/// The shipped board limits, for a seeded question.
+#[cfg(test)]
+fn test_cascade_for_limits() -> hylla_config::Cascade {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+            .expect("limits definition"),
+    );
+    cascade
 }
 
 /// The vector width the test corpus and its loopback model share.
@@ -2269,6 +2343,7 @@ mod tests {
                 text: "yes".to_owned(),
                 to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
+                decision: None,
             },
         )
         .await
@@ -2305,6 +2380,7 @@ mod tests {
                 text: "yes".to_owned(),
                 to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
+                decision: None,
             },
         )
         .await
@@ -2335,6 +2411,7 @@ mod tests {
                 text: "yes".to_owned(),
                 to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
+                decision: None,
             },
         )
         .await
@@ -2394,6 +2471,7 @@ mod tests {
             text: text.to_owned(),
             to: Some(vec!["orchestrator".to_owned()]),
             attachments: Vec::new(),
+            decision: None,
         };
 
         let none_open = WorkspaceRegistry::default();

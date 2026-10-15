@@ -289,7 +289,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("each delivery line takes one or two readable lines in the narrow pane", async ({
+  test("each delivery line takes at most three readable lines in the narrow pane", async ({
     page,
   }, info) => {
     test.setTimeout(120_000);
@@ -326,17 +326,39 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       const lines = tops.filter(
         (t, i) => i === 0 || t - tops[i - 1] > lineHeight / 2,
       ).length;
+      const name = li.querySelector("[data-delivery-first]") as HTMLElement;
+      const box = name.getBoundingClientRect();
+      const probe = document.createElement("span");
+      probe.textContent = "0".repeat(10);
+      probe.style.font = getComputedStyle(name).font;
+      probe.style.position = "absolute";
+      probe.style.whiteSpace = "pre";
+      document.body.append(probe);
+      const ten = probe.getBoundingClientRect().width;
+      probe.remove();
       return {
         lines,
         height: li.getBoundingClientRect().height,
         lineHeight,
         width: li.getBoundingClientRect().width,
+        name: box.width,
+        nameWhole: name.scrollWidth <= name.clientWidth,
+        room: li.getBoundingClientRect().right - box.left,
+        ten,
       };
     });
-    expect(shape.lines, JSON.stringify(shape)).toBeLessThanOrEqual(2);
+    // The words, the name and "and 2 more": in a pane too narrow for the
+    // name's first letters beside "and 2 more", that goes under it.
+    expect(shape.lines, JSON.stringify(shape)).toBeLessThanOrEqual(3);
     expect(shape.height, JSON.stringify(shape)).toBeLessThanOrEqual(
-      shape.lineHeight * 2 + 2,
+      shape.lineHeight * 3 + 2,
     );
+    // The name is never cut to nothing: whole, or its first ten letters, or
+    // the whole of a line narrower than that.
+    if (!shape.nameWhole)
+      expect(shape.name, JSON.stringify(shape)).toBeGreaterThanOrEqual(
+        Math.min(shape.ten, shape.room) - 1,
+      );
     const delivery = mine.getByTestId("delivery");
     await delivery.scrollIntoViewIfNeeded();
     await transitionsDone(page);

@@ -15,6 +15,8 @@ mod head;
 pub mod new_file;
 mod notice;
 mod search;
+/// Settings changes an agent asks for, decided by the person.
+pub mod settings_request;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -27,8 +29,10 @@ pub use board::{
     check_entry_label,
 };
 pub use declared::{
-    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, board_search_setting,
-    declare_board_search, offered_modes, search_board_as_declared, search_board_withholding,
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
+    board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
+    offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
+    search_board_withholding,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
 pub use head::{BoardOrder, WorkHead, added_order};
@@ -37,6 +41,7 @@ pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
+pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -396,6 +401,30 @@ fn thread_changed(card: &WorkNode) -> WorkError {
 }
 
 impl WorkError {
+    /// Another writer held `work.db`'s lock past the declared wait: nothing
+    /// is wrong with the write, and a later try may land.
+    #[must_use]
+    pub fn is_lock_contention(&self) -> bool {
+        match self {
+            Self::Storage(StorageError::Backend(source)) => matches!(
+                source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                Some(hylla_storage_sqlite::SqliteError::WriteContention { .. })
+            ),
+            _ => false,
+        }
+    }
+
+    /// The fault in `work.db`'s file itself this error reports, if it is one.
+    #[must_use]
+    pub fn store_fault(&self) -> Option<hylla_storage_sqlite::StoreFault> {
+        match self {
+            Self::Storage(StorageError::Backend(source)) => source
+                .downcast_ref::<hylla_storage_sqlite::SqliteError>()
+                .and_then(hylla_storage_sqlite::SqliteError::store_fault),
+            _ => None,
+        }
+    }
+
     /// The refusal of a write anchored on `read` that found `now` there
     /// instead, or nothing.
     #[must_use]
@@ -497,6 +526,10 @@ pub struct WorkNode {
     pub terminal: Option<String>,
     /// What a bell notice says and points to; `None` on every other kind.
     pub notice: Option<NoticeRecord>,
+    /// On a question, the settings change an agent asks the person to
+    /// approve; on its answer, their decision (DL-631 item 2). `None` on
+    /// every other node.
+    pub settings_approval: Option<SettingsApproval>,
 }
 
 impl WorkNode {
@@ -529,6 +562,7 @@ impl WorkNode {
             removing: None,
             terminal: None,
             notice: None,
+            settings_approval: None,
         }
     }
 }
@@ -919,6 +953,18 @@ impl WorkLimits {
         Ok(())
     }
 
+    /// The most characters a title may hold.
+    #[must_use]
+    pub fn title_max_chars(&self) -> usize {
+        self.title_max_chars
+    }
+
+    /// The most characters a body may hold.
+    #[must_use]
+    pub fn body_max_chars(&self) -> usize {
+        self.body_max_chars
+    }
+
     /// Refuses a title that is blank, over the limit, or not one plain line.
     ///
     /// # Errors
@@ -1107,6 +1153,15 @@ pub struct WorkEdge {
     pub to: NodeId,
 }
 
+/// What a recorded settings decision did, in the words a person reads.
+fn decided_words(approved: bool) -> &'static str {
+    if approved {
+        "Approved, and the change was applied."
+    } else {
+        "Denied, so nothing was changed."
+    }
+}
+
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
@@ -1144,6 +1199,51 @@ pub enum WorkError {
     InvalidKey {
         /// The rejected key.
         key: String,
+    },
+    /// A settings request is settled only by the person's Approve or Deny
+    /// in the app, never by a written answer (DL-631 item 2).
+    #[error(
+        "{question} asks the person to approve or deny a settings change; only their Approve or Deny in the app answers it"
+    )]
+    DecisionOnly {
+        /// The question.
+        question: NodeId,
+    },
+    /// Approve or Deny was given for a question that asks no settings change.
+    #[error(
+        "{question} asks no settings change, so it takes a written answer, not Approve or Deny"
+    )]
+    NotASettingsRequest {
+        /// The question.
+        question: NodeId,
+    },
+    /// `settings.db` refused or failed a decision on a settings request:
+    /// nothing was applied and no answer was written.
+    #[error(transparent)]
+    SettingsDecision(Box<hylla_settings::SettingsError>),
+    /// The board declares no column for a decided settings request to go to,
+    /// so nothing was decided.
+    #[error(
+        "the board declares no column for the workflow event {event}, where a decided settings request goes; declare one, then decide again. Nothing was decided"
+    )]
+    NoDecidedColumn {
+        /// The event whose column is read.
+        event: &'static str,
+    },
+    /// `settings.db` holds the decision on a settings request, but its answer
+    /// could not be written to the board yet, so the card still shows the ask.
+    /// The decision stands and is never applied again; the answer is owed.
+    #[error("{} The card could not be updated yet: {source}", decided_words(*.approved))]
+    DecidedBoardBehind {
+        /// The request's question.
+        question: NodeId,
+        /// What `settings.db` recorded: `true` for approved.
+        approved: bool,
+        /// Whether `settings.db` recorded this call's own decision; a call
+        /// that only asked the same is not told it is its own.
+        yours: bool,
+        /// Why the board write failed.
+        source: Box<WorkError>,
     },
     /// A bell notice that could not say what it is or what it opens.
     #[error("bell notice refused: {reason}")]
@@ -1339,9 +1439,10 @@ pub enum WorkError {
     /// A file larger than the declared limit, refused by its size before any
     /// of it is read.
     #[error(
-        "{path} is {}, larger than the {} a board attachment may be; raise \"Largest attachment\" in Settings, or call hylla_settings_attachment_limits_set",
+        "{path} is {}, larger than the {} a board attachment may be; raise \"{}\" in Settings, or call hylla_settings_attachment_limits_set",
         attachment::plain_size(*size),
-        attachment::plain_size(*max_bytes)
+        attachment::plain_size(*max_bytes),
+        hylla_settings::ATTACHMENT_LIMIT_NAME
     )]
     AttachmentTooLarge {
         /// The file.
@@ -1594,6 +1695,8 @@ struct Payload {
     terminal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notice: Option<NoticeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings_approval: Option<SettingsApproval>,
 }
 
 impl Payload {
@@ -1623,6 +1726,7 @@ impl Payload {
             removing: node.removing.clone(),
             terminal: node.terminal.clone(),
             notice: node.notice.clone(),
+            settings_approval: node.settings_approval.clone(),
         }
     }
 }
@@ -1754,6 +1858,21 @@ struct Mint {
     key: String,
 }
 
+/// Where an answer that settles its question puts the card the question is
+/// on, in the same write: a decided settings request no longer waits on the
+/// person (DL-561).
+pub(crate) struct Settle<'a> {
+    /// The declared column the card goes to.
+    pub(crate) column: &'a str,
+    /// The board's declared columns.
+    pub(crate) columns: &'a DeclaredColumns,
+    /// The thread line's words for the move.
+    pub(crate) line: String,
+    /// The card's body from now on: what was decided, never the ask, which
+    /// the question still holds.
+    pub(crate) body: String,
+}
+
 /// A new node created in the same write as a new node it goes with, with its
 /// own outgoing links.
 #[derive(Clone)]
@@ -1763,9 +1882,47 @@ struct Rider {
     links: Vec<(WorkEdgeKind, NodeId)>,
 }
 
-/// How many times a card write into a column reads the column's node again
-/// after another card landed in it first, before it gives up as drift.
-const COLUMN_ATTEMPTS: usize = 8;
+/// Whether `e` is drift on the column node `guard` read.
+fn drift_on(e: &WorkError, guard: &ColumnGuard) -> bool {
+    matches!(e, WorkError::Drift { id, .. } if *id == guard.id)
+}
+
+/// The retries a write makes after another writer landed first: a card write
+/// whose column another card entered, each on the column's node read again,
+/// or a write aimed at a snapshot another writer took, rebuilt above it.
+/// Each one means another write landed, never a stall, so none waits before
+/// it; they go on for as long as the DECLARED lock policy lets one write wait
+/// on a lock (every attempt's wait and the backoff between them), then the
+/// last refusal is returned. A graph with no declared policy waits on
+/// nothing, so its first refusal is returned.
+pub(crate) struct WriteRetry {
+    policy: Option<WriteContention>,
+    started: std::time::Instant,
+}
+
+impl WriteRetry {
+    pub(crate) fn new(policy: Option<WriteContention>) -> Self {
+        Self {
+            policy,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// The whole wait `policy` lets one write spend on a lock.
+    fn budget(policy: &WriteContention) -> std::time::Duration {
+        let attempts = policy.max_attempts().get();
+        let waits = policy.busy_timeout().saturating_mul(attempts);
+        (1..attempts).fold(waits, |total, made| {
+            total.saturating_add(policy.policy().backoff_after(made))
+        })
+    }
+
+    /// Whether to build the write again after another writer landed first.
+    pub(crate) fn again(&self) -> bool {
+        self.policy
+            .is_some_and(|policy| self.started.elapsed() < Self::budget(&policy))
+    }
+}
 
 /// A column's own node as a card write into the column read it: the write
 /// lands with the node's next version, anchored on this one, so it cannot
@@ -1939,6 +2096,16 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("notice node carries no record".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a notice"))),
     }
+    match (&payload.settings_approval, kind) {
+        (None, _)
+        | (Some(SettingsApproval::Request { .. }), WorkNodeKind::Question)
+        | (Some(SettingsApproval::Decision { .. }), WorkNodeKind::Answer) => {}
+        (Some(_), other) => {
+            return Err(corrupt(format!(
+                "{other:?} node carries a settings request or decision it cannot"
+            )));
+        }
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -1965,6 +2132,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         removing: payload.removing,
         terminal: payload.terminal,
         notice: payload.notice,
+        settings_approval: payload.settings_approval,
     })
 }
 
@@ -1975,7 +2143,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
 /// wait a rival's write surfaces as an error instead of a wait, and the adapter
 /// has no bound of its own to choose. The policy is adapter-specific and has no
 /// place on the port, so the choice of adapter is made here and erased the
-/// moment [`WorkGraph`] takes it.
+/// moment [`WorkGraph`] takes it; the graph keeps only the policy.
 ///
 /// # Errors
 /// [`WorkError::Config`] naming the key for an undeclared or invalid policy,
@@ -2010,6 +2178,13 @@ pub struct WorkGraph {
     /// stores the id its writer's name means (DL-438 item 5). `None` writes
     /// a writer's id only when the caller gave one.
     author_ids: Option<hylla_settings::SettingsDb>,
+    /// The lock policy `work.db` was opened under, which also bounds how
+    /// long a card write re-reads a column other cards keep landing in.
+    /// `None` for storage handed in whole, which declared nothing here.
+    lock: Option<WriteContention>,
+    /// The adapter `storage` is, when this graph opened `work.db` itself, for
+    /// what only a file can answer: whether it holds a vector index yet.
+    file: Option<Arc<SqliteStorage>>,
 }
 
 impl WorkGraph {
@@ -2027,10 +2202,49 @@ impl WorkGraph {
     /// # Errors
     /// As [`open_sqlite_at`]; plus schema failure.
     pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
-        let mut graph = Self::from_storage(Arc::new(open_sqlite_at(path, cascade).await?)).await?;
+        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
+        let lock = storage.write_contention();
+        let mut graph = Self::from_storage(Arc::clone(&storage) as Arc<dyn Storage>).await?;
         graph.hylla_data = path.parent().map(|dir| dir.as_std_path().to_path_buf());
         graph.path = Some(path.to_owned());
+        graph.lock = lock;
+        graph.file = Some(storage);
         Ok(graph)
+    }
+
+    /// The width of the board's vector index in `work.db`, `None` while it
+    /// holds none. Only reads, so it never waits on another writer's lock:
+    /// a host asks it to say meaning search is getting ready rather than make
+    /// the index on the spot.
+    ///
+    /// # Errors
+    /// An index whose width cannot be read; storage failure.
+    pub async fn vector_index_width(&self) -> Result<Option<NonZeroU32>, WorkError> {
+        let Some(file) = &self.file else {
+            return Ok(self.storage.vector().map(|index| index.dim()));
+        };
+        let width = file
+            .stored_vector_width()
+            .await
+            .map_err(StorageError::from)?;
+        Ok(width
+            .and_then(|w| u32::try_from(w).ok())
+            .and_then(NonZeroU32::new))
+    }
+
+    /// The lock policy this graph's `work.db` was opened under, `None` when
+    /// its storage was handed in whole.
+    #[must_use]
+    pub fn lock_policy(&self) -> Option<WriteContention> {
+        self.lock
+    }
+
+    /// The same graph under `policy`: for a graph built over storage another
+    /// graph opened, so it waits on the lock as that one does.
+    #[must_use]
+    pub fn with_lock_policy(mut self, policy: Option<WriteContention>) -> Self {
+        self.lock = policy;
+        self
     }
 
     /// A second handle on this graph's `work.db` whose store carries a vector
@@ -2047,15 +2261,103 @@ impl WorkGraph {
         dim: NonZeroU32,
     ) -> Result<Self, WorkError> {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = open_sqlite_at(path, cascade).await?;
+        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
         storage
             .configure_embedding_dim(dim)
             .map_err(StorageError::from)?;
-        let mut graph = Self::from_storage(Arc::new(storage)).await?;
+        let lock = storage.write_contention();
+        let mut graph = Self::from_storage(Arc::clone(&storage) as Arc<dyn Storage>).await?;
         graph.hylla_data.clone_from(&self.hylla_data);
         graph.path = Some(path.to_owned());
         graph.author_ids.clone_from(&self.author_ids);
+        graph.lock = lock;
+        graph.file = Some(storage);
         Ok(graph)
+    }
+
+    /// A second handle on this graph's `work.db` for searching the vector
+    /// index it already holds, `dim` wide. Opening it writes nothing, so it
+    /// never waits on another writer's lock: this graph made the schema when
+    /// it opened the file, and making the index is
+    /// [`with_vectors`](Self::with_vectors)'s.
+    ///
+    /// # Errors
+    /// [`WorkError::VectorsNeedAFile`] for a graph opened from storage alone;
+    /// [`WorkError::VectorIndexAbsent`] when the file holds no index;
+    /// [`WorkError::VectorWidthMismatch`] when it holds one of another
+    /// width; or as [`open_sqlite_at`].
+    pub async fn reading_vectors(
+        &self,
+        cascade: &Cascade,
+        dim: NonZeroU32,
+    ) -> Result<Self, WorkError> {
+        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
+        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
+        self.over_held_index(storage, dim).await
+    }
+
+    /// A handle on this graph's `work.db` index, `dim` wide, whose writes
+    /// try once and never wait: for saving what a read already holds in
+    /// hand, which a held lock leaves for a later try rather than holding
+    /// the person's wait.
+    ///
+    /// # Errors
+    /// As [`reading_vectors`](Self::reading_vectors).
+    pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
+        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
+        let storage = SqliteStorage::open_local(path.as_std_path())
+            .await
+            .map_err(StorageError::from)?;
+        // One attempt with no in-statement wait: the try is the whole point,
+        // so there is nothing here a declaration could tune.
+        let once = WriteContention::new(
+            std::time::Duration::ZERO,
+            NonZeroU32::MIN,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        )
+        .map_err(StorageError::from)?;
+        storage
+            .configure_write_contention(once)
+            .await
+            .map_err(StorageError::from)?;
+        self.over_held_index(Arc::new(storage), dim).await
+    }
+
+    /// This graph over `storage`, a fresh handle on the same file, carrying
+    /// the index the file already holds at `dim`. The schema is not ensured
+    /// again: that is a write, and this graph ensured it on open.
+    async fn over_held_index(
+        &self,
+        storage: Arc<SqliteStorage>,
+        dim: NonZeroU32,
+    ) -> Result<Self, WorkError> {
+        let stored = storage
+            .stored_vector_width()
+            .await
+            .map_err(StorageError::from)?
+            .and_then(|w| u32::try_from(w).ok())
+            .and_then(NonZeroU32::new)
+            .ok_or(WorkError::VectorIndexAbsent)?;
+        if stored != dim {
+            return Err(WorkError::VectorWidthMismatch {
+                index: stored,
+                model: dim,
+            });
+        }
+        storage
+            .configure_embedding_dim(dim)
+            .map_err(StorageError::from)?;
+        Ok(Self {
+            storage: Arc::clone(&storage) as Arc<dyn Storage>,
+            artifact: self.artifact.clone(),
+            scope: self.scope.clone(),
+            hylla_data: self.hylla_data.clone(),
+            path: self.path.clone(),
+            author_ids: self.author_ids.clone(),
+            lock: storage.write_contention(),
+            file: Some(storage),
+        })
     }
 
     /// The same graph, writing each writer's id from `settings`: every node
@@ -2113,6 +2415,8 @@ impl WorkGraph {
             hylla_data: None,
             path: None,
             author_ids: None,
+            lock: None,
+            file: None,
         })
     }
 
@@ -2387,7 +2691,7 @@ impl WorkGraph {
         fresh.column = Some(new.column);
         fresh.refs = refs;
         fresh.to = new.to;
-        let mut attempt = 1;
+        let retry = WriteRetry::new(self.lock);
         loop {
             let landed = self
                 .insert_with(
@@ -2399,9 +2703,13 @@ impl WorkGraph {
                 )
                 .await;
             match landed {
-                Err(WorkError::Drift { id, .. }) if id == guard.id && attempt < COLUMN_ATTEMPTS => {
-                    attempt += 1;
+                // Read again even when no retry is left, so a removal that
+                // marked the column is the refusal, not the drift it caused.
+                Err(drift @ WorkError::Drift { .. }) if drift_on(&drift, &guard) => {
                     guard = self.column_guard(&guard.column, columns).await?;
+                    if !retry.again() {
+                        return Err(drift);
+                    }
                 }
                 other => return other,
             }
@@ -2456,7 +2764,7 @@ impl WorkGraph {
         limits: &WorkLimits,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
-        self.insert_question(card.clone(), Vec::new(), new, limits, related)
+        self.insert_question(card.clone(), Vec::new(), new, limits, related, None)
             .await
     }
 
@@ -2491,7 +2799,7 @@ impl WorkGraph {
             terminal,
         };
         let caused_by = vec![(WorkEdgeKind::CausedBy, card.id.clone())];
-        self.insert_question(card.id.clone(), caused_by, new, limits, &[])
+        self.insert_question(card.id.clone(), caused_by, new, limits, &[], None)
             .await
     }
 
@@ -2566,17 +2874,18 @@ impl WorkGraph {
             })?
             .to;
         let replies_to = vec![(WorkEdgeKind::CausedBy, question.clone())];
-        self.insert_question(card, replies_to, new, limits, related)
+        self.insert_question(card, replies_to, new, limits, related, None)
             .await
     }
 
-    async fn insert_question(
+    pub(crate) async fn insert_question(
         &self,
         card: NodeId,
         caused_by: Vec<(WorkEdgeKind, NodeId)>,
         new: NewQuestion,
         limits: &WorkLimits,
         related: &[NodeId],
+        approval: Option<SettingsApproval>,
     ) -> Result<WorkNode, WorkError> {
         let on = self.read_node(&card).await?;
         expect_kind(&on, WorkNodeKind::Card)?;
@@ -2607,6 +2916,7 @@ impl WorkGraph {
         fresh.refs = new.refs;
         fresh.to = new.to;
         fresh.terminal = new.terminal;
+        fresh.settings_approval = approval;
         // A question is asked to be answered: it always notifies whoever it
         // reaches.
         fresh.notify = Some(true);
@@ -2704,15 +3014,54 @@ impl WorkGraph {
         body: impl Into<String>,
         to: Vec<String>,
     ) -> Result<WorkNode, WorkError> {
+        self.answer_settling(question, author, body.into(), to, None, None)
+            .await
+    }
+
+    /// The one answer write. `decision` is the person's decision on a
+    /// settings request, which only [`settings_request::decide`] passes; a
+    /// written answer to a settings request is refused. With `settle`, the
+    /// card the question is on goes to its column in the same write.
+    pub(crate) async fn answer_settling(
+        &self,
+        question: &WorkNode,
+        author: Author,
+        body: String,
+        to: Vec<String>,
+        decision: Option<SettingsApproval>,
+        settle: Option<Settle<'_>>,
+    ) -> Result<WorkNode, WorkError> {
         expect_kind(question, WorkNodeKind::Question)?;
         let row = self.storage.get_node(&self.scope, &question.id).await?;
         let now = decode(&row)?;
         if now.uuid != question.uuid {
             return Err(WorkError::drift(question, Some(&now)));
         }
+        let asks_settings = matches!(
+            now.settings_approval,
+            Some(SettingsApproval::Request { .. })
+        );
+        match (&decision, asks_settings) {
+            (None, true) => {
+                return Err(WorkError::DecisionOnly {
+                    question: question.id.clone(),
+                });
+            }
+            (Some(_), false) => {
+                return Err(WorkError::NotASettingsRequest {
+                    question: question.id.clone(),
+                });
+            }
+            _ => {}
+        }
+        let mut on_card = None;
         for edge in self.edges_from(&question.id).await? {
-            if edge.kind == WorkEdgeKind::On && self.read_node(&edge.to).await?.column.is_none() {
-                return Err(WorkError::NotABoardCard { id: edge.to });
+            if edge.kind == WorkEdgeKind::On {
+                let card = self.read_node(&edge.to).await?;
+                if card.column.is_none() {
+                    return Err(WorkError::NotABoardCard { id: edge.to });
+                }
+                on_card = Some(card);
             }
         }
         if let Some(answer) = self.answer_of(&question.id).await? {
@@ -2722,21 +3071,29 @@ impl WorkGraph {
             });
         }
         let notify = Some(!to.is_empty());
+        let key = row.core.name.to_string();
+        let mut fresh = WorkNode::fresh(
+            self.id_for(WorkNodeKind::Answer, &key)?,
+            WorkNodeKind::Answer,
+            author,
+            body,
+        );
+        fresh.to = to;
+        fresh.settings_approval = decision;
+        Self::mark_entry(
+            &mut fresh,
+            EntryMeta {
+                label: None,
+                notify,
+            },
+        )?;
+        if let (Some(settle), Some(card)) = (settle, on_card) {
+            return self
+                .answer_and_move(question, fresh, key, card, settle)
+                .await;
+        }
         let created = self
-            .create_entry(
-                NewWorkNode {
-                    kind: WorkNodeKind::Answer,
-                    key: row.core.name.to_string(),
-                    author,
-                    body: body.into(),
-                    to,
-                },
-                &[(WorkEdgeKind::Answers, question.id.clone())],
-                EntryMeta {
-                    label: None,
-                    notify,
-                },
-            )
+            .insert(fresh, &key, &[(WorkEdgeKind::Answers, question.id.clone())])
             .await;
         match created {
             Err(WorkError::AlreadyExists { id }) => Err(WorkError::AlreadyAnswered {
@@ -2745,6 +3102,116 @@ impl WorkGraph {
             }),
             other => other,
         }
+    }
+
+    /// Lands `answer` to `question`, `card`'s body set to the outcome, and
+    /// `card` moved to `settle`'s column in ONE write, with the thread line
+    /// that records the move: the card leaves its place in the column it
+    /// leaves, and enters the new one on top. A card already in that column
+    /// stays where it is. The answer's id is claimed by the write, so of
+    /// racing answers one lands.
+    async fn answer_and_move(
+        &self,
+        question: &WorkNode,
+        answer: WorkNode,
+        key: String,
+        card: WorkNode,
+        settle: Settle<'_>,
+    ) -> Result<WorkNode, WorkError> {
+        settle.columns.admit(settle.column)?;
+        let from = card
+            .column
+            .clone()
+            .ok_or_else(|| WorkError::NotABoardCard {
+                id: card.id.clone(),
+            })?;
+        let moving = from != settle.column;
+        check_recipients(&answer.to)?;
+        let mut answer = answer;
+        answer.sent_at = Some(now_rfc3339().map_err(|reason| WorkError::Clock { reason })?);
+        let author = self.identified(answer.author.clone()).await?;
+        let mut revisions = Vec::new();
+        let mut next = card.clone();
+        next.author = author.clone();
+        next.column = Some(settle.column.to_owned());
+        next.body = settle.body;
+        next.uuid = Uuid::new_v4();
+        revisions.push((card.clone(), next));
+        let head = self.head().await?;
+        if moving
+            && let Some(list) = head.order_node(&from)?
+            && let Some(cards) = list.order.clone()
+            && cards.contains(&card.id)
+        {
+            let write = OrderWrite {
+                column: from.clone(),
+                read: Some(list),
+                cards: cards.into_iter().filter(|id| *id != card.id).collect(),
+            };
+            let read = self.order_node(&write, &author).await?;
+            let mut moved = read.clone();
+            moved.order = Some(write.cards);
+            moved.author = author.clone();
+            moved.uuid = Uuid::new_v4();
+            revisions.push((read, moved));
+        }
+        let answer_id = answer.id.clone();
+        // First, so the write's gate claims the answer's id.
+        let mut riders = vec![Rider {
+            node: answer,
+            key,
+            links: vec![(WorkEdgeKind::Answers, question.id.clone())],
+        }];
+        if moving {
+            riders.push(self.change_rider(
+                &card.id,
+                ChangeLine {
+                    author: author.clone(),
+                    body: settle.line,
+                    change: BoardChange::Moved {
+                        from,
+                        to: settle.column.to_owned(),
+                        position: None,
+                        revealed: false,
+                        concealed: false,
+                    },
+                    // The answer tells whoever asked; the line only records.
+                    to: Vec::new(),
+                },
+            )?);
+        }
+        let landed = self
+            .land_into(
+                revisions,
+                riders,
+                moving.then_some(settle.column),
+                settle.columns,
+                &author,
+                None,
+            )
+            .await;
+        match landed {
+            Ok(()) => self.read_node(&answer_id).await,
+            Err(WorkError::Storage(StorageError::CasDrift {
+                id: drifted,
+                cause: CasDriftCause::AnchorDrift,
+                ..
+            })) if drifted == answer_id => Err(WorkError::AlreadyAnswered {
+                question: question.id.clone(),
+                answer: answer_id,
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// The id an answer to `question` has, written or not: it is keyed by the
+    /// question's key, so it is known before the answer lands.
+    ///
+    /// # Errors
+    /// No open row for `question`; a key [`id_for`](Self::id_for) refuses.
+    pub async fn answer_id_of(&self, question: &NodeId) -> Result<NodeId, WorkError> {
+        let row = self.storage.get_node(&self.scope, question).await?;
+        self.id_for(WorkNodeKind::Answer, row.core.name.as_str())
     }
 
     /// The answer pointing at `question` at HEAD, from any writer.
@@ -3460,9 +3927,11 @@ impl WorkGraph {
     /// Another handle on the same work.db can commit between reading the
     /// high-water mark and taking the write lock. The write transaction reads
     /// the mark again and refuses a landing at or below it, and the write is
-    /// rebuilt one band above the new mark. Each refusal means another writer
-    /// committed in between, so a run of them is sustained contention, and the
-    /// last refusal is returned rather than spinning.
+    /// rebuilt one band above the new mark, for as long as the declared lock
+    /// policy lets one write wait ([`WriteRetry`]); then the last refusal is
+    /// returned rather than spinning. A graph with no declared policy rebuilds
+    /// nothing: its first refusal is the outcome, a typed
+    /// [`CasDriftCause::StaleSnapshot`] drift.
     ///
     /// Returns the snapshot of the last attempt and its outcome; the outcome's
     /// errors are the caller's to classify.
@@ -3473,8 +3942,7 @@ impl WorkGraph {
         &self,
         build: impl Fn(Snapshot) -> Result<(ChangeSet, CasExpectation), WorkError>,
     ) -> Result<(Snapshot, Result<ApplyReport, StorageError>), WorkError> {
-        const ATTEMPTS: usize = 8;
-        let mut attempt = 1;
+        let retry = WriteRetry::new(self.lock);
         loop {
             let mut at = self.next_snapshot().await?;
             let (mut changes, mut expect) = build(at)?;
@@ -3497,7 +3965,7 @@ impl WorkGraph {
                 Err(StorageError::CasDrift {
                     cause: CasDriftCause::StaleSnapshot,
                     ..
-                }) if attempt < ATTEMPTS => attempt += 1,
+                }) if retry.again() => {}
                 landed => return Ok((at, landed)),
             }
         }
@@ -3738,7 +4206,7 @@ impl WorkGraph {
         declared: &str,
         author: &Author,
     ) -> Result<WorkNode, WorkError> {
-        let mut attempt = 1;
+        let retry = WriteRetry::new(self.lock);
         loop {
             let guard = self.read_column_guard(column).await?;
             let marked = match &guard.read {
@@ -3763,7 +4231,7 @@ impl WorkGraph {
                 }
             };
             match marked {
-                Err(WorkError::Drift { .. }) if attempt < COLUMN_ATTEMPTS => attempt += 1,
+                Err(WorkError::Drift { .. }) if retry.again() => {}
                 other => return other,
             }
         }
@@ -3940,15 +4408,19 @@ impl WorkGraph {
             Some(guard) => guard,
             None => self.column_guard(column, columns).await?,
         };
-        let mut attempt = 1;
+        let retry = WriteRetry::new(self.lock);
         loop {
             let landed = self
                 .land_revisions(revisions.clone(), riders.clone(), Some((&guard, author)))
                 .await;
             match landed {
-                Err(WorkError::Drift { id, .. }) if id == guard.id && attempt < COLUMN_ATTEMPTS => {
-                    attempt += 1;
+                // Read again even when no retry is left, so a removal that
+                // marked the column is the refusal, not the drift it caused.
+                Err(drift @ WorkError::Drift { .. }) if drift_on(&drift, &guard) => {
                     guard = self.column_guard(column, columns).await?;
+                    if !retry.again() {
+                        return Err(drift);
+                    }
                 }
                 other => return other,
             }
@@ -4746,6 +5218,155 @@ pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, Wor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A column's re-reads last exactly as long as the declared policy lets
+    /// one write wait on a lock, and a graph that declared none re-reads
+    /// nothing, so its drift is the refusal.
+    #[test]
+    fn column_re_reads_last_as_long_as_the_declared_lock_wait_and_no_longer() {
+        let policy = WriteContention::from_millis(1_000, 3, 10, 15).unwrap();
+        assert_eq!(
+            WriteRetry::budget(&policy),
+            std::time::Duration::from_millis(3 * 1_000 + 10 + 15)
+        );
+        assert!(WriteRetry::new(Some(policy)).again());
+        assert!(!WriteRetry::new(None).again(), "undeclared: no re-read");
+        let no_wait = WriteContention::from_millis(0, 1, 0, 0).unwrap();
+        assert!(!WriteRetry::new(Some(no_wait)).again(), "a spent budget");
+    }
+
+    /// What one `land_forward` did while a rival handle on the same file
+    /// committed inside each of the first `rival_writes` builds: the outcome,
+    /// how many builds it made, and how long it took.
+    async fn land_against_a_rival(
+        declared: bool,
+        rival_writes: usize,
+    ) -> (
+        Result<ApplyReport, StorageError>,
+        usize,
+        std::time::Duration,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("storage definition"),
+        );
+        cascade.push(
+            hylla_config::Layer::defaults(
+                "[storage.write]\nbusy_timeout_ms = 500\nmax_attempts = 2\nbase_backoff_ms = 10\nmax_backoff_ms = 10\n",
+            )
+            .expect("short wait"),
+        );
+        let graph = WorkGraph::open_at(&path, &cascade).await.expect("open");
+        let graph = if declared {
+            graph
+        } else {
+            graph.with_lock_policy(None)
+        };
+        let rival = Arc::new(WorkGraph::open_at(&path, &cascade).await.expect("rival"));
+        let columns = DeclaredColumns::new(["waiting"]).expect("columns");
+        let builds = AtomicUsize::new(0);
+        let author = Author::new("orch").expect("author");
+        let id = graph
+            .id_for(WorkNodeKind::Comment, "landed")
+            .expect("an id");
+        let started = std::time::Instant::now();
+        let (_, landed) = graph
+            .land_forward(|at| {
+                let made = builds.fetch_add(1, Ordering::SeqCst);
+                if made < rival_writes {
+                    // Another writer commits between this write reading the
+                    // mark and taking the lock, every time.
+                    let rival = Arc::clone(&rival);
+                    let columns = columns.clone();
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current().block_on(async move {
+                            rival
+                                .create_card(
+                                    NewCard {
+                                        key: format!("rival-{made}"),
+                                        author: Author::new("rival").expect("author"),
+                                        title: "Rival".to_owned(),
+                                        column: "waiting".to_owned(),
+                                        body: "lands first".to_owned(),
+                                        to: Vec::new(),
+                                    },
+                                    &columns,
+                                )
+                                .await
+                                .expect("the rival lands")
+                        })
+                    });
+                }
+                let window = SnapshotWindow::open(at);
+                let node = WorkNode::fresh(
+                    id.clone(),
+                    WorkNodeKind::Comment,
+                    author.clone(),
+                    "lands after".to_owned(),
+                );
+                Ok((
+                    ChangeSet {
+                        scope: graph.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![graph.row(&node, "landed", window)?],
+                        edges: Vec::new(),
+                    },
+                    CasExpectation {
+                        node_id: id.clone(),
+                        expected_version_start: window.version_start,
+                        intent: CasIntent::InitializeContent {
+                            expected: InitializeContentExpected::Missing,
+                        },
+                    },
+                ))
+            })
+            .await
+            .expect("land_forward ran");
+        (landed, builds.load(Ordering::SeqCst), started.elapsed())
+    }
+
+    fn stale(outcome: &Result<ApplyReport, StorageError>) -> bool {
+        matches!(
+            outcome,
+            Err(StorageError::CasDrift {
+                cause: CasDriftCause::StaleSnapshot,
+                ..
+            })
+        )
+    }
+
+    /// A write another writer beat to its snapshot is rebuilt above it for
+    /// as long as the DECLARED lock policy lets one write wait, never a
+    /// compiled count: it lands once the rival stops, and under a rival that
+    /// never stops it gives up when the declared wait is spent, typed. A
+    /// graph that declared no policy rebuilds nothing: its first refusal is
+    /// the outcome, typed and loud.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared() {
+        let budget = WriteRetry::budget(
+            &WriteContention::from_millis(500, 2, 10, 10).expect("the short policy"),
+        );
+
+        let (once, builds, _) = land_against_a_rival(true, 1).await;
+        assert!(once.is_ok(), "{once:?}");
+        assert_eq!(builds, 2, "rebuilt once above the rival, then landed");
+
+        let (always, builds, took) = land_against_a_rival(true, usize::MAX).await;
+        assert!(stale(&always), "{always:?}");
+        assert!(
+            builds > 8,
+            "rebuilt for the declared wait, past any compiled count: {builds}"
+        );
+        assert!(took >= budget, "gave up after {took:?}, before {budget:?}");
+
+        let (undeclared, builds, _) = land_against_a_rival(false, usize::MAX).await;
+        assert!(stale(&undeclared), "typed: {undeclared:?}");
+        assert_eq!(builds, 1, "no declared policy: no rebuild");
+    }
 
     #[test]
     fn blank_author_is_refused() {

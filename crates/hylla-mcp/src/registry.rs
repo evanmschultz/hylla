@@ -397,6 +397,23 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // Several settings changes as one request the person approves or denies
+    // in the app; every other mutating Settings tool asks the same way.
+    ToolSpec {
+        wire_name: "hylla_settings_request",
+        summary: "Orch-only: asks the person to approve several settings changes as ONE request. \
+                  calls lists each change as {tool, arguments}, exactly as that settings tool \
+                  takes them, in order; reason says why, for the person. Every call is checked \
+                  as its own tool checks it, then the person sees every setting from and to in \
+                  the app, on the desktop and the phone, and approves or denies it all. Nothing \
+                  changes before they approve; an approval applies everything in one write, a \
+                  denial nothing, and their answer, with their words on a denial, comes back on \
+                  the board. A single settings tool call asks the same way, as a request of one.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The administrative declaration surface, over real `settings.db` rows. Sm
     // is enforced by the shared ServerHandler dispatcher, while this inventory
     // records classification only.
@@ -787,8 +804,9 @@ pub const REGISTRY: &[ToolSpec] = &[
         wire_name: "hylla_settings_board_search_set",
         summary: "Orch-only: turns board embeddings on or off. On needs embedding_model naming a \
                   declared models.<id> embedding row and similarity_threshold, the least cosine \
-                  similarity a card must reach for that model; the model is checked, and the \
-                  board's vector index made, before anything is written. Off by default.",
+                  similarity a card must reach for that model. The model is checked when asked; \
+                  the board's vector index is made when the person approves, before the setting \
+                  is applied, and a model gone by then applies nothing. Off by default.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1474,6 +1492,7 @@ mod tests {
             "hylla_settings_concept_analogy_policy_get",
             "hylla_settings_query_get",
             "hylla_settings_query_set",
+            "hylla_settings_request",
             "hylla_admin_prompt_upsert",
             "hylla_admin_prompt_get",
             "hylla_admin_prompt_list",
@@ -1642,6 +1661,7 @@ mod tests {
             ("hylla_settings_concept_analogy_policy_get", Sm),
             ("hylla_settings_query_get", Sm),
             ("hylla_settings_query_set", Sm),
+            ("hylla_settings_request", Sm),
             ("hylla_admin_prompt_upsert", Sm),
             ("hylla_admin_prompt_get", Sm),
             ("hylla_admin_prompt_list", Sm),

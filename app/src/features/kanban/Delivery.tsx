@@ -5,10 +5,11 @@
  * times, and every name in full, are on request, behind the one fold arrow
  * (DL-546 item 1), so the thread is not cluttered with them.
  *
- * A line takes one or two lines of text however narrow the pane: the state's
- * words, then the first name and how many more, which go under the words
- * where they do not fit beside them. A long name is cut short there, never
- * broken a letter a line; it is said in full under the arrow.
+ * A line reads in as few lines as the pane allows: the state's words, then
+ * the first name and how many more, which go under the words where they do
+ * not fit beside them. A long name is cut short there, to no fewer than its
+ * first few letters, never broken a letter a line, and "and N more" goes
+ * under it in a pane too narrow for both; it is said in full under the arrow.
  *
  * An item sent to no one shows nothing: it was never sent.
  */
@@ -39,6 +40,19 @@ const ICON: Readonly<Record<Delivery, IconSvgElement>> = {
   delivered: Tick01Icon,
   received: TickDouble01Icon,
 };
+
+/** The fewest characters of a name a delivery line keeps in view. */
+const FIRST_NAME_MIN_CHARS = 10;
+
+/**
+ * How narrow a delivery line's first name may be cut: a short name whole, a
+ * long one to its first letters, so the line always names someone; in a
+ * line narrower than that, the whole line.
+ */
+function firstNameMin(name: string | undefined): string {
+  const chars = Math.min([...(name ?? "")].length, FIRST_NAME_MIN_CHARS);
+  return `min(${chars}ch, 100%)`;
+}
 
 /** A recorded time in the reader's own zone and words. */
 function When({ at }: { at: string }): ReactElement {
@@ -87,11 +101,22 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
                   <span className="whitespace-nowrap">
                     {DELIVERY_LINE[g.state]}
                   </span>{" "}
-                  <span className="flex min-w-0 max-w-full">
-                    <span className="min-w-0 truncate">{g.names[0]}</span>
-                    <span className="shrink-0 whitespace-pre">
-                      {andMore(g.names)}
+                  {/* Cut short, never to nothing: the name keeps its first
+                      letters, and "and N more" goes under it where both do
+                      not fit on one line. */}
+                  <span className="flex min-w-0 max-w-full flex-wrap gap-x-1">
+                    <span
+                      data-delivery-first=""
+                      className="max-w-max flex-[1_1_0%] truncate"
+                      style={{ minWidth: firstNameMin(g.names[0]) }}
+                    >
+                      {g.names[0]}
                     </span>
+                    {g.names.length > 1 && (
+                      <span className="whitespace-nowrap">
+                        {andMore(g.names)}
+                      </span>
+                    )}
                   </span>
                 </span>
               </li>

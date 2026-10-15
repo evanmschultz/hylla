@@ -114,7 +114,8 @@ pub fn declare_board_embedding(data_dir: &Path) {
         })
         .to_string(),
     );
-    ok(
+    // The call waits for the person's yes, given as the app gives it.
+    let (asked, _) = one(
         data_dir,
         Some(DUMMY_TOKEN),
         "hylla_settings_board_search_set",
@@ -126,6 +127,7 @@ pub fn declare_board_embedding(data_dir: &Path) {
             "vector_weight": 1.0,
         }),
     );
+    crate::settings_approval::approve(data_dir, &asked);
 }
 
 /// What one serve session said.

@@ -198,11 +198,15 @@ fn past_end(file_name: &str) -> String {
 fn phone_words(e: &KanbanBoardError) -> String {
     match e {
         KanbanBoardError::Work(WorkError::AttachmentTooLarge { path, max_bytes, .. }) => sentence(&format!(
-            "{} is over the {} limit for board files. To read it, raise \"Largest attachment\" in Hylla's Settings on your computer.",
+            "{} is over the {} limit for board files. To read it, raise \"{}\" in Hylla's Settings on your computer.",
             the_file(path),
-            hylla_fe_api::plain_size(*max_bytes)
+            hylla_fe_api::plain_size(*max_bytes),
+            hylla_settings::ATTACHMENT_LIMIT_NAME
         )),
-        KanbanBoardError::AttachmentLimitsUndeclared => "No size limit is set for board files, so Hylla cannot read this one. Set \"Largest attachment\" in Hylla's Settings on your computer.".to_owned(),
+        KanbanBoardError::AttachmentLimitsUndeclared => format!(
+            "No size limit is set for board files, so Hylla cannot read this one. Set \"{}\" in Hylla's Settings on your computer.",
+            hylla_settings::ATTACHMENT_LIMIT_NAME
+        ),
         KanbanBoardError::Work(WorkError::AttachmentGone { path, .. }) => sentence(&format!(
             "{} was moved or deleted on your computer.",
             the_file(path)

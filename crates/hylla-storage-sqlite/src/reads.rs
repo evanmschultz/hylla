@@ -130,7 +130,7 @@ impl SqliteStorage {
         );
         let (scope, id) = (scope.clone(), id.clone());
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(&sql)?;
                 let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
@@ -169,7 +169,7 @@ impl SqliteStorage {
     ) -> Result<Option<i64>, SqliteError> {
         let (scope, id) = (scope.clone(), id.clone());
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(
                     "SELECT version_start, version_end FROM nodes
@@ -228,7 +228,7 @@ impl SqliteStorage {
         })?;
         let r = r.clone();
         self.conn
-            .with_conn(move |conn| Self::working_band_state_on(conn, &r))
+            .with_read(move |conn| Self::working_band_state_on(conn, &r))
             .await
     }
 
@@ -347,7 +347,7 @@ impl SqliteStorage {
         // would pair one table's pre-write count with the other's post-write
         // count.
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let (node_count, node_max) = head_count_max(conn, "nodes", scope.as_ref())?;
                 let (edge_count, edge_max) = head_count_max(conn, "edges", scope.as_ref())?;
                 Ok(GraphHead {
@@ -368,7 +368,7 @@ impl SqliteStorage {
     pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, SqliteError> {
         let scope = scope.clone();
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 scope_high_water(conn, scope_kind, artifact_id, branch)
             })
@@ -494,7 +494,7 @@ impl SqliteStorage {
 
         let items = self
             .conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
                 let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut items = Vec::new();
@@ -700,7 +700,7 @@ impl<T: Send + 'static> ChunkedStream<T> {
         let keys = self.read.keys.clone();
         let (chunk, last_key) = self
             .handle
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
                 let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut chunk = Vec::new();

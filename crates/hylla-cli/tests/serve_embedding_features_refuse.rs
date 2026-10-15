@@ -9,6 +9,7 @@
 use serde_json::{Value, json};
 
 mod serve_embed;
+mod settings_approval;
 mod settings_rows;
 
 use serve_embed::{DUMMY_TOKEN, Env, KEY_VAR, ORCH};
@@ -228,11 +229,13 @@ fn a_vector_or_mixed_board_search_refuses_naming_the_variable() {
     );
     assert_eq!(found["cards"][0]["card_id"], json!("heron"), "{found}");
     // Control: with the key present, vector board search serves.
+    // In the backlog: the person's yes to turning it on is a card too, and
+    // the fixture model scores every text alike.
     let vector = serve_embed::ok(
         &env.data_dir,
         Some(DUMMY_TOKEN),
         "hylla_board_search",
-        json!({"query": "herons", "mode": "vector"}),
+        json!({"query": "herons", "mode": "vector", "columns": ["backlog"]}),
     );
     assert_eq!(vector["cards"][0]["card_id"], json!("heron"), "{vector}");
 }
