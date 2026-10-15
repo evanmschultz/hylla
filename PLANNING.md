@@ -7362,7 +7362,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [B8](#b8) — a1 each send goes to one name · b2 unsent text never enters the board file · c1 an answer closes a question
 > **every @-mentioned agent, no others + b2 + c1** ruled · [B8](#b8) · 2026-10-05, DL-534 item 6 (a1 replaced: several names allowed); since then DL-619 item 1 (recipients picked or typed as @name, resolved to the UUID; Respond / Respond all stay); open: how a comment that answers closes its question
 
-[B9](#b9) — **Needs you** · drafts per device now; are card drafts "card sharing"?
+[B9](#b9) — **Answered** · live shared typing; stale edits refused with text kept; offline Send queues for reconnect (DL-635).
 > **Live shared typing; stale edits refused, text kept** · [B9](#b9) · DL-635
 
 [B10](#b10) — **Needs you** · the agreed card rules; can a parent finish while a child is open: 1a (Rec) no, a BLOCKED BY wait on each child, or 1b yes, 'child of' only groups cards? Deleting a card another project waits on: 2a (Rec) refuse, or 2b allow and flag the far card?
