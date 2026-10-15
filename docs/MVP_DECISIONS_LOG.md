@@ -19542,9 +19542,12 @@ Hylla-built string is parsed back to decide retry, failure or routing.
 3. **Its value, in the developer's recovered text (card 2adbf359, posted for him):** parsing that
    makes "more options like deep linking without a new dep"; a person "tagged" sees "the exact spot
    deemed relevant to them" and can still scroll up and down; an agent knows its name and sees a
-   count of where it was tagged as it reads. A tag is offered only for someone already among the
-   entry's recipients. Agents send links and tags in JSON; people use a picker. The syntax, trigger
-   keys and agent payload are not ruled; they wait for the design talk on card 5055f69e.
+   count of where it was tagged as it reads. A tag is offered only for "the poeple already connected
+   to the card"; someone new is first added "to the card or comment or whatever". Agents send links
+   and tags in JSON; people use a picker. The syntax, trigger keys and agent payload are not ruled;
+   they wait for the design talk on card 5055f69e.
+4. **DL-574's "or an @ mention" as a way for an agent to escalate is superseded** by DL-636 item 1:
+   an agent escalates only through a structured field, such as its `escalate` flag.
 
-Broken if: the parse is removed; a parsed name adds a recipient; any text in a body (an email, code,
-an at-sign before a quote mark) refuses a write.
+Broken if: the parse is removed; a parsed name adds a recipient or escalates; any text in a body
+(an email, code, an at-sign before a quote mark) refuses a write.
