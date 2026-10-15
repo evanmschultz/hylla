@@ -19687,3 +19687,13 @@ available; the closing window syncs anything beyond the pending sends; it moves 
 
 Broken if: any of the four is readable while the phone is locked; a setting is kept readable before
 first unlock without being on the written list.
+
+## DL-649 · OFFLINE, ONLY SEND QUEUES FOR NOW; MOVES, EDITS, PINS AND ARCHIVE SAY "NEEDS A CONNECTION" (dev-ruled 2026-10-15, card daced692, answer "Your rec"; under DL-635 item 3)
+
+1. With no connection, the phone queues Send only.
+2. Moving a card, editing, pinning and archiving say "Needs a connection" while offline, plainly and
+   without losing what was typed.
+3. A linked follow-up card adds queuing for those actions later.
+
+Broken if: an offline move, edit, pin or archive is lost silently or appears to succeed; an offline
+Send is not queued.
