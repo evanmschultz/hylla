@@ -415,6 +415,19 @@ ALLOWED = [
     "echo ${X:-/usr/local/bin/cargo}",
     "echo ${X:-cargo build}",
 
+    # A `case` subject and its patterns are matched, never run, even when a runtime value shapes
+    # them: the gh poll loop, verbatim.
+    "for i in $(seq 1 60); do s=$(gh run view 123 --json status,conclusion -q '...' 2>/dev/null); "
+    "case \"$s\" in completed*) echo \"$s\"; exit 0;; esac; sleep 60; done",
+    "case \"$x\" in a|b) echo a;; (c) echo c;; *) echo d;; esac",
+    "case $x in\n  a) echo a ;;\n  *) echo b ;;\nesac",
+    "case $x\nin a) echo a;; esac",
+    "if true; then case $(date) in Mon*) echo m;; esac; fi",
+    "case x in a) case $y in b) echo;; esac;; esac",
+    "case $x in a) echo a; esac",
+    "case $x in a) echo a;& b) echo b;;& *) echo c;; esac",
+    "case $x in cargo) echo;; esac",
+
     f"arch -arm64 CARGO_TARGET_DIR={LANE} cargo build",
     f"arch -e CARGO_TARGET_DIR={LANE} -arm64 cargo build",
     "arch -arm64 cargo fmt --all",
@@ -686,6 +699,31 @@ SHELL_SYNTAX_DENIED = [
     'case x in "$(cargo build)") echo;; esac',
     "for x in a; do cargo build; done",
     "for x in $(cargo build); do echo; done",
+    # The gh poll loop's twin, whose arm runs the polled value as a command.
+    "for i in $(seq 1 60); do s=$(gh run view 123 --json status,conclusion -q '...' 2>/dev/null); "
+    "case \"$s\" in completed*) $s build; exit 0;; esac; sleep 60; done",
+    "case \"$s\" in a) echo;; *) \"$s\" build;; esac",
+    "case $x in a) echo;; esac; $x build",
+    "case $x in a) echo; cargo build; esac",
+    "case $x in a) echo;& b) cargo build;; esac",
+    "case $x in a) case y in b) echo;; esac; cargo build;; esac",
+    "case $x in a) echo;; esac cargo build",
+    # A `case` this cannot read to its end is refused, never guessed past.
+    "case $x in a) echo",
+    "case $x foo a) cargo build;; esac",
+    "case $x in a; cargo build",
+    # An operator where a pattern belongs is unreadable, even when an `esac` closes it.
+    "case x in a; cargo build; esac",
+    # After a redirect `case` is a command word, so bash runs the lines below it as commands.
+    ">/dev/null case x in\ncargo build\nesac",
+    "2>&1 case x in\ncargo build\nesac",
+    "</dev/null case x in\ncargo build\nesac",
+    "{ >/dev/null case x in\ncargo build\nesac\n}",
+    "X=1 case x in\ncargo build\nesac",
+    "bash -c $'>/dev/null case x in\\ncargo build\\nesac'",
+    "sh -c '2>&1 case x in\ncargo build\nesac'",
+    "bash -c '</dev/null case x in\ncargo build\nesac'",
+    "sh -c '{ >/dev/null case x in\ncargo build\nesac\n}'",
     # A function or an alias is the command it stands for.
     "function f { cargo build; }; f",
     "bash -O expand_aliases -c $'alias x=\"cargo build\"\\nx'",
@@ -871,6 +909,12 @@ def main():
     for command in SHELL_SYNTAX_DENIED:
         if decide(command)[0] != "deny":
             failures.append(f"should DENY, the body runs it: {command!r}")
+    # An in-root build, so only the case reader's own refusal can deny it.
+    for command in (f"case x in a; CARGO_TARGET_DIR={LANE} cargo build; esac",
+                    f"case x in a) echo;; b; CARGO_TARGET_DIR={LANE} cargo build;; esac"):
+        verdict, why = decide(command)
+        if verdict != "deny" or "a `case` statement this cannot read" not in why:
+            failures.append(f"should DENY as an unreadable case: {command!r} -> {verdict} {why}")
     for command in ALLOWED:
         verdict, why = decide(command)
         if verdict != "allow":
