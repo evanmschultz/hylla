@@ -99,6 +99,14 @@ const HELD_COVERS =
   "-mx-1 bg-card px-1 shadow-[0_-0.25rem_0_var(--color-card)]";
 
 /**
+ * A capped refusal's box: the alert's own edge, drawn by the box that scrolls
+ * it, so all four sides show whatever is scrolled into view. The alerts in it
+ * give up theirs, which would draw a second edge inside.
+ */
+const CAPPED_SAID =
+  "rounded-2xl border bg-card *:data-[slot=alert]:rounded-none *:data-[slot=alert]:border-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring";
+
+/**
  * The Send row of a pinned box is not drawn while the card leaves the box
  * too little room (`data-card-tight`, `markTightPanel`), nothing in the box
  * has focus and nothing is written in it, as in a short window with the
@@ -1179,6 +1187,20 @@ export function Composer({
       const room =
         area.clientHeight -
         (Number.parseFloat(getComputedStyle(area).paddingTop) || 0);
+      // Over the phone's keyboard the "To" row is hidden and the label line
+      // says who it goes to (`phoneInputs.css`): that line is then what must
+      // stay in sight, and is held as the row would be.
+      const summary = top.querySelector<HTMLElement>(
+        "[data-composer-to-summary]",
+      );
+      const lineSaysWho =
+        row !== null &&
+        row.offsetHeight === 0 &&
+        summary !== null &&
+        summary.offsetHeight > 0;
+      const headRoom = (headLine?.offsetHeight ?? 0) + gap;
+      const whoRoom = lineSaysWho ? headRoom : rowRoom.current;
+      const restRoom = lineSaysWho ? 0 : headRoom;
       let fit: PinnedFit;
       if (saying) {
         // Its title and Dismiss, with a little of what follows: the least
@@ -1196,12 +1218,10 @@ export function Composer({
         fit = fitPinned({
           room,
           gap,
-          head: (headLine?.offsetHeight ?? 0) + gap,
-          row: rowRoom.current,
+          head: restRoom,
+          row: whoRoom,
           said: said.scrollHeight,
-          saidLeast: Math.ceil(
-            titleFoot > 0 ? titleFoot + gap : rowRoom.current,
-          ),
+          saidLeast: Math.ceil(titleFoot > 0 ? titleFoot + gap : whoRoom),
           box: Math.max(box.offsetHeight, boxTall.current),
           boxLeast: boxRoom.current - gap,
           send: sendFoot(form, gap),
@@ -1210,12 +1230,11 @@ export function Composer({
         // The box at its shortest, so a box that grows as text is typed
         // never moves the "To" about under the person's eyes.
         const under = Number.isFinite(boxRoom.current) ? boxRoom.current : 0;
-        const head = (headLine?.offsetHeight ?? 0) + gap;
         fit = {
           held:
-            room >= head + rowRoom.current + under
+            room >= restRoom + whoRoom + under
               ? "both"
-              : room >= rowRoom.current + under
+              : room >= whoRoom + under
                 ? "row"
                 : "none",
           saidMax: null,
@@ -1223,6 +1242,8 @@ export function Composer({
           squeeze: false,
         };
       }
+      // Holding "the row" holds the label line where that line says who.
+      if (lineSaysWho && fit.held === "row") fit = { ...fit, held: "both" };
       boxCap.current = fit.boxMax;
       setBoxMax(fit.boxMax);
       setSaidMax(fit.saidMax);
@@ -1339,6 +1360,15 @@ export function Composer({
   useLayoutEffect(() => {
     if (alerts !== null && refusing && capped) alerts.scrollTop = 0;
   }, [alerts, refusing, capped]);
+  // A box capped short of its text shows the text's end, where it was being
+  // written, never the slice the cap happened to leave in view. Not while the
+  // caret is elsewhere in the text: there the browser keeps the caret shown.
+  useLayoutEffect(() => {
+    const b = box.current;
+    if (b === null || boxMax === null) return;
+    if (document.activeElement !== b || b.selectionEnd === b.value.length)
+      b.scrollTop = b.scrollHeight;
+  }, [boxMax]);
 
   const labelLine = (
     <Label
@@ -1457,7 +1487,9 @@ export function Composer({
       )}
       {/* Takes no room until something is said in it. Capped, it scrolls
           its words inside itself, and takes focus so a keyboard can scroll
-          them too; it is then named, as a focusable box must be. */}
+          them too; it is then named, as a focusable box must be. Capped, it
+          draws the alert's border itself, so the box shows where it ends:
+          the alert's own bottom edge is scrolled out of sight under it. */}
       <div
         ref={setAlerts}
         data-composer-alerts=""
@@ -1471,7 +1503,7 @@ export function Composer({
               tabIndex: 0,
             })}
         style={saidMax === null ? undefined : { maxHeight: `${saidMax}px` }}
-        className={`flex flex-col gap-1.5 empty:hidden ${saidMax === null ? "" : "shrink-0 overflow-y-auto overscroll-contain rounded-md focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"}`}
+        className={`flex flex-col gap-1.5 empty:hidden ${saidMax === null ? "" : `shrink-0 overflow-y-auto overscroll-contain ${CAPPED_SAID}`}`}
       >
         {refused}
       </div>

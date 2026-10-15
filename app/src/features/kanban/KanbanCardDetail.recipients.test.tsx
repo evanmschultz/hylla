@@ -2,6 +2,7 @@
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanFreeCard } from "@/lib/hylla";
+import { loadAppDesign } from "@/styles/tailwindDesign";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -779,7 +780,9 @@ describe("the pinned box's To row on a narrow screen", () => {
    * keyboard hiding the "To" row (`phoneInputs.css`) changes it.
    */
   function smallestWindow(
-    area: { room: number; rowShown?: boolean; head?: number } = { room: 349 },
+    area: { room: number; rowShown?: boolean; head?: number; box?: number } = {
+      room: 349,
+    },
   ): () => void {
     const told: (() => void)[] = [];
     vi.stubGlobal(
@@ -801,7 +804,7 @@ describe("the pinned box's To row on a narrow screen", () => {
     const height = vi
       .spyOn(HTMLElement.prototype, "offsetHeight", "get")
       .mockImplementation(function (this: HTMLElement) {
-        if (this instanceof HTMLTextAreaElement) return 134;
+        if (this instanceof HTMLTextAreaElement) return area.box ?? 134;
         if (said(this)) {
           if (this.childElementCount === 0) return 0;
           const cap = Number.parseFloat(this.style.maxHeight);
@@ -809,12 +812,18 @@ describe("the pinned box's To row on a narrow screen", () => {
         }
         if (this.dataset.composerTo !== undefined)
           return area.rowShown === false ? 0 : 44;
+        // Shown in the row's place, on the label line, as `phoneInputs.css`
+        // shows it.
+        if (this.dataset.composerToSummary !== undefined)
+          return area.rowShown === false ? 20 : 0;
         if (this.dataset.composerHead !== undefined) return area.head ?? 44;
         return 44;
       });
     const scroll = vi
       .spyOn(HTMLElement.prototype, "scrollHeight", "get")
       .mockImplementation(function (this: HTMLElement) {
+        // The kept text, taller than the box at its six lines.
+        if (this instanceof HTMLTextAreaElement) return 400;
         return said(this) && this.childElementCount > 0 ? SAID : 0;
       });
     const client = vi
@@ -1053,6 +1062,168 @@ describe("the pinned box's To row on a narrow screen", () => {
       restore();
     }
   });
+
+  it("holds the label line, which says who it goes to while the phone's keyboard hides the To row, when a send error shows", async () => {
+    // 800x600's pinned area, the keyboard up: the row hidden, its summary on
+    // the 30 px label line. The refusal leaves no room for every part whole.
+    const area = { room: 349, head: 30, rowShown: false };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseLong();
+      expect(capOf(form)).not.toBe("");
+      const top = form.querySelector("[data-composer-top]") as HTMLElement;
+      // The label line is held, and with it who it goes to.
+      expect(top.className).toContain("sticky");
+      expect(top.className).toContain("top-0");
+      const summary = top.querySelector(
+        "[data-composer-to-summary]",
+      ) as HTMLElement;
+      expect(summary.textContent).toContain("To lead");
+      expect(form.style.getPropertyValue("--composer-top")).toBe("30px");
+      // The keyboard goes: the row is back, and it alone is held.
+      area.rowShown = true;
+      opened();
+      expect(top.className).not.toContain("sticky");
+      const to = within(form).getByRole("group", { name: "To" });
+      expect((to.parentElement as HTMLElement).className).toContain("sticky");
+    } finally {
+      restore();
+    }
+  });
+
+  it("counts the pinned area's top padding as room it does not have", () => {
+    // 134 px: the label line, the row and the box at one line, 44 px each,
+    // fit in it whole, but not in the 130 px its 4 px top padding leaves.
+    const restore = pinnedAreaOf(134);
+    try {
+      panel(boardCard());
+      const form = screen.getByTestId("kanban-comment-form");
+      const dock = form.parentElement as HTMLElement;
+      expect(dock.dataset.cardDock).toBe("");
+      const top = form.querySelector("[data-composer-top]") as HTMLElement;
+      // jsdom computes no padding from the stylesheet; set as measured.
+      dock.style.paddingTop = "0px";
+      opened();
+      expect(top.className).toContain("sticky");
+      dock.style.paddingTop = "4px";
+      opened();
+      expect(top.className).not.toContain("sticky");
+      const to = within(form).getByRole("group", { name: "To" });
+      expect((to.parentElement as HTMLElement).className).toContain("sticky");
+    } finally {
+      restore();
+    }
+  });
+
+  it("brings Send into view with a refusal, below the box it sends", async () => {
+    // Room for everything whole: nothing capped, only scrolled.
+    const restore = smallestWindow({ room: 649 });
+    try {
+      const form = await refuseLong();
+      const dock = form.parentElement as HTMLElement;
+      const text = within(form).getByRole("textbox");
+      // Out of the box, so only the refusal brings things into view.
+      text.blur();
+      const send = within(form).getByRole("button", { name: "Send comment" });
+      const alerts = form.querySelector(
+        "[data-composer-alerts]",
+      ) as HTMLElement;
+      // In flow under the 44 px held lines: the words at 100, the box's foot
+      // at 600, and Send's at 700, past the area's 649 px foot. Each moves
+      // up as the area scrolls.
+      const at = (el: HTMLElement, top: number, bottom: number) =>
+        vi.spyOn(el, "getBoundingClientRect").mockImplementation(
+          () =>
+            ({
+              top: top - dock.scrollTop,
+              bottom: bottom - dock.scrollTop,
+            }) as DOMRect,
+        );
+      at(alerts, 100, 460);
+      at(text, 466, 600);
+      at(send, 656, 700);
+      dock.scrollTop = 0;
+      opened();
+      // Scrolled until Send's foot meets the area's, and no further.
+      expect(dock.scrollTop).toBe(51);
+    } finally {
+      restore();
+    }
+  });
+
+  it("shows the end of a capped box's text, where it was being written", async () => {
+    const area = { room: 349, box: 134 };
+    const restore = smallestWindow(area);
+    try {
+      const comment = vi.fn(() => {
+        throw {
+          error:
+            "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+        };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      // Measured at one line, 44 px, before the text grew it to six.
+      area.box = 44;
+      opened();
+      area.box = 134;
+      const form = screen.getByTestId("kanban-comment-form");
+      const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(text, {
+        target: { value: "Ping @alpha-reviewer and nine more." },
+      });
+      // Its 400 px of text shown to its end at six lines, 134 px, and not
+      // being typed in: only the cap moves what shows.
+      text.scrollTop = 400 - 134;
+      text.blur();
+      await act(async () => {
+        fireEvent.click(
+          within(form).getByRole("button", { name: "Send comment" }),
+        );
+      });
+      await within(form).findByRole("alert");
+      opened();
+      expect(capOf(form)).not.toBe("");
+      expect(document.activeElement).not.toBe(text);
+      // Capped shorter, it still shows its end, never the slice above it.
+      expect(text.scrollTop).toBe(400);
+    } finally {
+      restore();
+    }
+  });
+
+  it("draws a capped refusal's whole edge, its foot too, around the words it scrolls", async () => {
+    const design = await loadAppDesign();
+    const css = (token: string) => design.candidatesToCss([token])[0] ?? "";
+    const restore = smallestWindow({ room: 349 });
+    try {
+      const form = await refuseLong();
+      const region = within(form).getByRole("region", {
+        name: "What went wrong",
+      });
+      const tokens = [...region.classList];
+      // Tailwind's own compiler is the judge: jsdom draws no border.
+      // The scrolling box itself has a border on every side, at rest.
+      const own = tokens.filter(
+        (t) => !t.replace(/\[[^\]]*\]/g, "").includes(":"),
+      );
+      expect(own.map(css).join("\n")).toMatch(/border-width:\s*1px/);
+      expect(own.map(css).join("\n")).toMatch(/overflow-y:\s*auto/);
+      // The alert in it gives up its own, scrolled out of sight under it.
+      const alert = within(region).getByRole("alert");
+      expect(alert.parentElement).toBe(region);
+      const strip = tokens.find((t) =>
+        /^\*:data-\[slot=alert\]:border-0$/.test(t),
+      );
+      expect(strip).toBeDefined();
+      expect(css(strip as string)).toMatch(/\[data-slot="?alert"?\]/);
+      expect(css(strip as string)).toMatch(/border-width:\s*0/);
+    } finally {
+      restore();
+    }
+  }, 60_000);
 
   it("folds one name too where it and Add would take two lines, as in a narrow pane", () => {
     const top = vi
