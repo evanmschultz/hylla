@@ -19530,3 +19530,18 @@ declared default; a timeout or kill fires that no declaration asked for.
 Broken if: an approval passes or fails on the words of an answer or question; a gate answer of
 "no" resumes a run that declared choices; a fenced or prose review verdict is read as approve; a
 Hylla-built string is parsed back to decide retry, failure or routing.
+
+## DL-639 · THE AT-SIGN PARSE STAYS; IT NEVER ROUTES OR REFUSES A MESSAGE (dev-ruled 2026-10-15, card 5055f69e; narrows DL-636 item 1 and DL-637 item 1, which never ordered the parse deleted)
+
+1. **Keep parsing at-sign names out of Markdown text, because it is valuable.** It is not deleted
+   in the recipients change. The card's earlier wording ("the text-parsing code is deleted") is
+   superseded.
+2. **The parse has no authority over delivery.** Only the structured recipients field decides who
+   gets an entry. Nothing the parse finds, known name or unknown, adds a recipient or refuses a
+   write.
+3. **Its valuable uses are not yet recorded.** The developer's list of them was lost to the
+   refusal this entry rules out, and nobody may fill it in by guessing. They are recorded when he
+   restates them.
+
+Broken if: the parse is removed; a parsed name adds a recipient; any text in a body (an email, code,
+an at-sign before a quote mark) refuses a write.
