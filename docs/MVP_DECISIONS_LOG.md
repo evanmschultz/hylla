@@ -19667,3 +19667,12 @@ Hylla without asking.
 
 Broken if: a delivered offline message produces no push and no "sent" row; a settings switch turns the
 receipt off.
+
+## DL-647 · A SEND PRESSED JUST BEFORE THE PHONE APP CLOSES FINISHES IN IOS'S CLOSING WINDOW (dev-ruled 2026-10-15, card 0ecbc816, answer "Yes"; under DL-635 item 3)
+
+1. When Send is pressed and the app then closes, with background sync off, the app uses iOS's short
+   "finish this task" window to send that message. Nothing else syncs in that window.
+2. That link counts as background, so the desktop keeps its notices.
+
+Broken if: a Send pressed just before closing waits for the next open while the closing window was
+available; the closing window syncs anything beyond the pending sends; it moves notices off the desk.
