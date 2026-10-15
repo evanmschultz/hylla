@@ -498,7 +498,8 @@ def _lane_build_dirs(job, root):
 def _stop_strays(job, path, root, text, report, dry_run):
     """TERM what the lane's own binaries left holding its test dir. Returns how many it signalled.
 
-    WHY: a lane app re-executes itself as its terminal-sessions daemon, which detaches and outlives
+    WHY: a lane app starts its terminal-sessions daemon (`hylla-sessions`, beside the app's own
+    executable in its bundle or build dir), which detaches and outlives
     the app, so no launcher ever saw its pid to record it. It kept the data dir open and release
     kept the dir for it, forever. Ours only when BOTH hold: its executable is inside one of this
     job's build dirs or this job's own test dir, and it holds a file in this job's test dir. The

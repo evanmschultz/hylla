@@ -1,6 +1,7 @@
-//! The desktop's link to the session daemon: one per user, started detached
-//! from this app's own executable, so every shell outlives a quit, a crash or
-//! an update of the app, and the next launch attaches to it again.
+//! The desktop's link to the session daemon: one per data directory, started
+//! detached as its own program beside this app's executable, so every shell
+//! outlives a quit, a crash or an update of the app, the next launch attaches
+//! to it again, and no process listing shows it as the app.
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,11 @@ const START_POLL: Duration = Duration::from_millis(20);
 pub(crate) struct Link {
     socket: PathBuf,
     log: PathBuf,
+    /// This app's own executable: a daemon still running it is an older
+    /// build's, to be moved to `program`.
     exe: PathBuf,
+    /// The daemon's own program, beside `exe`, so it is never listed as the app.
+    program: PathBuf,
     bounds: TerminalSessionBounds,
     /// One start at a time from this process; another process racing it is
     /// the daemon's own lock to settle.
@@ -128,9 +133,15 @@ pub(crate) mod test_support {
         (Box::leak(Box::new(link)), dir)
     }
 
-    /// A link that starts `exe` as its daemon, with `bounds`.
-    pub(crate) fn starting(dir: &Path, bounds: TerminalSessionBounds, exe: PathBuf) -> Link {
-        Link::at(dir, Ok(Some(bounds)), exe).expect("a test link")
+    /// A link for an app whose executable is `exe`, starting `program` as
+    /// its daemon, with `bounds`.
+    pub(crate) fn starting(
+        dir: &Path,
+        bounds: TerminalSessionBounds,
+        exe: PathBuf,
+        program: PathBuf,
+    ) -> Link {
+        Link::at(dir, Ok(Some(bounds)), exe, program).expect("a test link")
     }
 }
 
@@ -168,15 +179,23 @@ impl Link {
     ) -> Result<Self, String> {
         let exe = std::env::current_exe()
             .map_err(|e| format!("terminal sessions: this app's own executable is unknown: {e}"))?;
-        Self::at(data_root, bounds, exe)
+        let program = hylla_sessions::serve::program_beside(&exe).ok_or_else(|| {
+            format!(
+                "terminal sessions: {} has no folder to find {} in",
+                exe.display(),
+                hylla_sessions::serve::PROGRAM
+            )
+        })?;
+        Self::at(data_root, bounds, exe, program)
     }
 
-    /// `exe` is what runs as the daemon: this app's own executable, except in
+    /// `program` is what runs as the daemon: the one beside `exe`, except in
     /// a test that watches what a start is given.
     fn at(
         data_root: &Path,
         bounds: Result<Option<TerminalSessionBounds>, String>,
         exe: PathBuf,
+        program: PathBuf,
     ) -> Result<Self, String> {
         let bounds = bounds?.ok_or_else(|| {
             format!(
@@ -199,6 +218,7 @@ impl Link {
             socket,
             log: data_root.join(LOG_FILE),
             exe,
+            program,
             bounds,
             starting: Mutex::new(()),
             checked: Mutex::new(false),
@@ -234,12 +254,12 @@ impl Link {
                 return;
             }
         };
-        if !needs_handover(&identity, &self.exe) {
+        let Some(theirs) = handover_from(&identity, &self.exe, &self.program) else {
             return;
-        }
+        };
         let b = &self.bounds;
         let request = hylla_sessions::Handover {
-            exe: self.exe.display().to_string(),
+            exe: theirs,
             timeout_ms: b.handover_timeout_ms.get(),
             client_write_timeout_ms: Some(b.client_write_timeout_ms.get()),
             open_timeout_ms: Some(b.open_timeout_ms.get()),
@@ -416,14 +436,20 @@ impl Link {
     /// own session at startup, which a group leader cannot, and a daemon that
     /// stays in this app's session dies with it.
     fn start(&self) -> Result<Child, String> {
+        if !self.program.is_file() {
+            return Err(format!(
+                "the session daemon's own program {} is missing from this install, so no \
+                 terminal can open; reinstall Hylla",
+                self.program.display()
+            ));
+        }
         let log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.log)
             .map_err(|e| format!("the session daemon's log {}: {e}", self.log.display()))?;
         let b = &self.bounds;
-        let child = Command::new(&self.exe)
-            .arg(hylla_sessions::serve::APP_ARG)
+        let child = Command::new(&self.program)
             .arg("serve")
             .arg("--socket")
             .arg(&self.socket)
@@ -440,7 +466,7 @@ impl Link {
             .map_err(|e| {
                 format!(
                     "the session daemon did not start from {}: {e}",
-                    self.exe.display()
+                    self.program.display()
                 )
             })?;
         log::info!(
@@ -452,35 +478,47 @@ impl Link {
     }
 }
 
-/// Whether the daemon `identity` describes was started from an older build
-/// of `exe`: the same path, now a different file. A daemon started from
-/// another program entirely is left alone, and one that cannot move is kept.
-fn needs_handover(identity: &hylla_sessions::Identity, exe: &Path) -> bool {
+/// The program the daemon `identity` describes runs, when it should move to
+/// this install's daemon program `program`: it is the request's `exe`, the one
+/// path that daemon will start. Two daemons move. One running this app's
+/// executable `exe`, as an older build ran it, whatever file is there now: it
+/// is listed as the app, and its move starts `program`. And one running an
+/// older build of `program`: the same path, now a different file. A daemon
+/// started from another program entirely is left alone, and one that cannot
+/// move is kept.
+fn handover_from(
+    identity: &hylla_sessions::Identity,
+    exe: &Path,
+    program: &Path,
+) -> Option<String> {
     let (Some(theirs), Some(dev), Some(ino)) =
         (identity.exe.as_deref(), identity.exe_dev, identity.exe_ino)
     else {
-        return false;
+        return None;
     };
     if !identity.can_hand_over {
-        return false;
+        return None;
     }
-    let same_path = match (Path::new(theirs).canonicalize(), exe.canonicalize()) {
+    let same = |ours: &Path| match (Path::new(theirs).canonicalize(), ours.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
-        _ => Path::new(theirs) == exe,
+        _ => Path::new(theirs) == ours,
     };
-    if !same_path {
-        return false;
+    if same(exe) {
+        return Some(theirs.to_owned());
+    }
+    if !same(program) {
+        return None;
     }
     use std::os::unix::fs::MetadataExt;
-    match std::fs::metadata(exe) {
-        Ok(ours) => (ours.dev(), ours.ino()) != (dev, ino),
+    match std::fs::metadata(program) {
+        Ok(ours) => ((ours.dev(), ours.ino()) != (dev, ino)).then(|| theirs.to_owned()),
         Err(e) => {
             log::warn!(
-                "terminal sessions: this app's own program {} cannot be read ({e}); the \
+                "terminal sessions: this install's daemon program {} cannot be read ({e}); the \
                  running terminal service is kept",
-                exe.display()
+                program.display()
             );
-            false
+            None
         }
     }
 }
@@ -596,7 +634,12 @@ mod tests {
             connect_timeout_ms: ms(150),
             ..hylla_settings::shipped_terminal_sessions().expect("the shipped bounds")
         };
-        let link = test_support::starting(dir.path(), bounds, PathBuf::from("/nonexistent"));
+        let link = test_support::starting(
+            dir.path(),
+            bounds,
+            PathBuf::from("/nonexistent"),
+            PathBuf::from("/nonexistent"),
+        );
         let listener = UnixListener::bind(&link.socket).expect("bind");
         let (release, hold) = std::sync::mpsc::channel::<()>();
         let silent = thread::spawn(move || {
@@ -639,7 +682,12 @@ mod tests {
             name_max_chars: ms(120),
             close_grace_ms: ms(1000),
         };
-        let link = test_support::starting(dir.path(), bounds, exe.clone());
+        let link = test_support::starting(
+            dir.path(),
+            bounds,
+            PathBuf::from("/nonexistent"),
+            exe.clone(),
+        );
         let started = Instant::now();
         let err = link.list().expect_err("a daemon that never serves");
         let took = started.elapsed();
@@ -660,6 +708,11 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         };
         let args: Vec<&str> = args.lines().collect();
+        assert_eq!(
+            args.first().copied(),
+            Some("serve"),
+            "the daemon's own program serves; no app argument comes first: {args:?}"
+        );
         for (flag, value) in [
             ("--client-write-timeout-ms", "4111"),
             ("--open-timeout-ms", "4222"),
@@ -725,7 +778,12 @@ mod tests {
     fn a_daemon_of_another_version_is_named_in_plain_words_with_the_process_to_end() {
         let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
         let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
-        let link = test_support::starting(dir.path(), bounds, PathBuf::from("/nonexistent"));
+        let link = test_support::starting(
+            dir.path(),
+            bounds,
+            PathBuf::from("/nonexistent"),
+            PathBuf::from("/nonexistent"),
+        );
         let daemon = stand_in(&link, 1, |tag, _| {
             assert_eq!(tag, Tag::Hello);
             let theirs = hylla_sessions::proto::Mismatch {
@@ -762,33 +820,58 @@ mod tests {
         }
     }
 
-    /// An update replaces the program at the same path with a new file: only
-    /// that is a reason to move. The same file, another program, or a daemon
-    /// that cannot move are left as they are.
+    /// An update replaces the daemon's program at the same path with a new
+    /// file: that is a reason to move. So is a daemon still running the app's
+    /// own executable, as an older build ran it. The same file, another
+    /// program, or a daemon that cannot move are left as they are. The move
+    /// always names the program the daemon runs, the one it will start.
     #[test]
-    fn only_a_daemon_from_an_older_build_of_this_same_program_is_moved() {
+    fn a_daemon_moves_from_an_older_program_or_from_the_apps_own_executable() {
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = dir.path().join("Hylla");
-        std::fs::write(&exe, "old").expect("write");
-        let old = identity_of(&exe, true);
-        assert!(!needs_handover(&old, &exe), "the same file");
+        let program = dir.path().join(hylla_sessions::serve::PROGRAM);
+        std::fs::write(&exe, "app").expect("write");
+        std::fs::write(&program, "old").expect("write");
+        let theirs = |p: &Path| Some(p.display().to_string());
+        let old = identity_of(&program, true);
+        assert_eq!(handover_from(&old, &exe, &program), None, "the same file");
         // What an update does: a new file where the old one was.
-        std::fs::remove_file(&exe).expect("remove");
-        std::fs::write(&exe, "new").expect("write");
-        assert!(needs_handover(&old, &exe), "a newer build at the same path");
-        assert!(
-            !needs_handover(
-                &hylla_sessions::Identity {
-                    can_hand_over: false,
-                    ..old.clone()
-                },
-                &exe
-            ),
+        std::fs::remove_file(&program).expect("remove");
+        std::fs::write(&program, "new").expect("write");
+        assert_eq!(
+            handover_from(&old, &exe, &program),
+            theirs(&program),
+            "a newer build at the same path"
+        );
+        let cannot = hylla_sessions::Identity {
+            can_hand_over: false,
+            ..old.clone()
+        };
+        assert_eq!(
+            handover_from(&cannot, &exe, &program),
+            None,
             "a daemon that cannot move"
+        );
+        let as_app = identity_of(&exe, true);
+        assert_eq!(
+            handover_from(&as_app, &exe, &program),
+            theirs(&exe),
+            "a daemon listed as the app, even this build's"
+        );
+        std::fs::remove_file(&exe).expect("remove");
+        std::fs::write(&exe, "app, updated").expect("write");
+        assert_eq!(
+            handover_from(&as_app, &exe, &program),
+            theirs(&exe),
+            "an older build's daemon running the app"
         );
         let other = dir.path().join("Other");
         std::fs::write(&other, "x").expect("write");
-        assert!(!needs_handover(&old, &other), "another program");
+        assert_eq!(
+            handover_from(&identity_of(&other, true), &exe, &program),
+            None,
+            "another program"
+        );
     }
 
     /// A launch after an update asks the running daemon to move to this
@@ -797,7 +880,7 @@ mod tests {
     #[test]
     fn a_launch_after_an_update_asks_to_move_with_the_declared_bounds_and_says_why_it_could_not() {
         let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
-        let exe = dir.path().join("Hylla");
+        let exe = dir.path().join(hylla_sessions::serve::PROGRAM);
         std::fs::write(&exe, "old build").expect("write");
         let old = identity_of(&exe, true);
         std::fs::remove_file(&exe).expect("remove");
@@ -809,7 +892,8 @@ mod tests {
             input_timeout_ms: ms(4333),
             ..hylla_settings::shipped_terminal_sessions().expect("the shipped bounds")
         };
-        let link = test_support::starting(dir.path(), bounds, exe.clone());
+        let link =
+            test_support::starting(dir.path(), bounds, dir.path().join("Hylla"), exe.clone());
         let daemon = stand_in(&link, 6, move |tag, _| match tag {
             Tag::Hello => vec![(Tag::Listing, json(&Vec::<Listed>::new()))],
             Tag::Identify => vec![(Tag::Identity, json(&old))],
@@ -858,6 +942,34 @@ mod tests {
             )
         );
         assert_eq!(link.take_notice(), None, "said once");
+    }
+
+    /// An install missing the daemon's own program opens no terminal, and
+    /// says which file is missing; it never runs the daemon as the app.
+    #[test]
+    fn a_missing_daemon_program_is_refused_by_name() {
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        let program = dir.path().join(hylla_sessions::serve::PROGRAM);
+        let link = test_support::starting(
+            dir.path(),
+            bounds,
+            std::env::current_exe().expect("this test's executable"),
+            program.clone(),
+        );
+        let err = link.list().expect_err("no program to start");
+        assert_eq!(
+            err,
+            format!(
+                "the session daemon's own program {} is missing from this install, so no \
+                 terminal can open; reinstall Hylla",
+                program.display()
+            )
+        );
+        assert!(
+            hylla_sessions::list(link.socket(), Duration::from_millis(200)).is_err(),
+            "nothing serves"
+        );
     }
 
     #[test]

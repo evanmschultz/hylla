@@ -17,6 +17,8 @@ pub mod settings_groups;
 #[cfg(unix)]
 mod terminal_env;
 pub mod trust;
+#[cfg(unix)]
+pub mod update_now;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;
 
@@ -2010,6 +2012,14 @@ async fn remote_link_network_check_save<R: tauri::Runtime>(
     host.save_network_check(every_ms).await
 }
 
+/// A window shows "Updating Hylla…": an update asked the app to quit, and the
+/// quit waits for this, within the asker's bound.
+#[tauri::command]
+fn app_updating_shown() {
+    #[cfg(unix)]
+    update_now::shown();
+}
+
 /// Why the phone link is not working right now, or `null`. The launch's own
 /// fault is announced before any window listens, so a window reads it here.
 #[tauri::command]
@@ -2346,12 +2356,19 @@ pub fn run() {
     // Not a refusal: the app runs without it, and each terminal says why it
     // cannot open.
     #[cfg(unix)]
-    pty::daemon::install(
-        &claim,
-        remote_root.as_std_path(),
-        tauri::async_runtime::block_on(hylla_state.settings().terminal_sessions())
-            .map_err(|e| e.to_string()),
-    );
+    let session_bounds = tauri::async_runtime::block_on(hylla_state.settings().terminal_sessions())
+        .map_err(|e| e.to_string());
+    #[cfg(unix)]
+    pty::daemon::install(&claim, remote_root.as_std_path(), session_bounds.clone());
+    // The declared bound on a local socket's peer, which the update listener
+    // holds an asker to as the session link holds the daemon.
+    #[cfg(unix)]
+    let update_io = session_bounds.and_then(|b| {
+        b.map(|b| std::time::Duration::from_millis(b.connect_timeout_ms.get()))
+            .ok_or_else(|| "settings.db declares no terminal-session bounds".to_owned())
+    });
+    #[cfg(unix)]
+    let update_root = remote_root.clone();
     if INSTANCE.set(claim).is_err() {
         log::error!("hylla: the data directory was claimed twice; the first claim is kept");
     }
@@ -2412,6 +2429,14 @@ pub fn run() {
                 log::info!("{path} holds only comments; nothing reads it, and it may be deleted");
             }
             tauri::async_runtime::spawn(notices::warn_if_ntfy_declared(notify_settings));
+            // Not a refusal: without it the app runs, and an install tool
+            // asking it to update hears that nothing listens.
+            #[cfg(unix)]
+            if let Err(e) = update_io
+                .and_then(|io| update_now::install(_app.handle(), update_root.as_std_path(), io))
+            {
+                log::error!("update now: nothing can ask this app to update: {e}");
+            }
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,
             // where enabling it again rewrites it.
@@ -2682,6 +2707,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_link_network_check_show,
         remote_link_network_check_save,
         remote_link_fault,
+        app_updating_shown,
         remote_connections,
         terminal_owner,
         terminal_take,

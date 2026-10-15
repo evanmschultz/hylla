@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 #[path = "../background/mod.rs"]
-mod background;
+pub mod background;
 pub mod clipboard;
 
 use std::path::Path;
@@ -46,16 +46,32 @@ pub struct RealApp {
 impl RealApp {
     /// Starts `bin` on `data_dir` and opens a session once its WebDriver answers.
     pub async fn launch(bin: &str, data_dir: &Path) -> Self {
+        Self::start(bin, data_dir, None).await
+    }
+
+    /// [`Self::launch`] under the bundle id `id`, which must be one
+    /// [`background::next_launch_id`] minted.
+    #[cfg(target_os = "macos")]
+    pub async fn launch_as(bin: &str, data_dir: &Path, id: &str) -> Self {
+        Self::start(bin, data_dir, Some(id)).await
+    }
+
+    // Only macOS launches under a chosen bundle id; elsewhere the app is spawned directly.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    async fn start(bin: &str, data_dir: &Path, id: Option<&str>) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
-        let mut app = background::launch(
-            Path::new(bin),
-            &[
-                ("TAURI_WEBDRIVER_PORT", port.to_string()),
-                ("HYLLA_DATA_DIR", data_dir.display().to_string()),
-            ],
-            None,
-        );
+        let env = [
+            ("TAURI_WEBDRIVER_PORT", port.to_string()),
+            ("HYLLA_DATA_DIR", data_dir.display().to_string()),
+        ];
+        #[cfg(target_os = "macos")]
+        let mut app = match id {
+            Some(id) => background::launch_as(Path::new(bin), &env, None, id),
+            None => background::launch(Path::new(bin), &env, None),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut app = background::launch(Path::new(bin), &env, None);
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(5))

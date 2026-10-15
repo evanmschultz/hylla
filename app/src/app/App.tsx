@@ -12,6 +12,7 @@ import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
 import { sayLinkNotice } from "@/lib/remote/linkStatus";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { mirrorTabs, useOpenLinkedTerminal } from "@/lib/terminalLink";
+import { UpdatingNotice } from "@/lib/updating/UpdatingNotice";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
@@ -2109,6 +2110,8 @@ export default function App() {
           {isPhoneBuild() ? null : <PairApproval />}
           {/* Agents edit through the desktop's settings.db; the desktop asks. */}
           {isPhoneBuild() ? null : <GddTrustPrompt />}
+          {/* An update quits the desktop without asking; it says so first. */}
+          {isPhoneBuild() ? null : <UpdatingNotice />}
 
           {hasComposer ? (
             <>

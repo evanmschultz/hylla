@@ -3125,6 +3125,7 @@ mod tests {
                     dir.path(),
                     bounds,
                     "/nonexistent".into(),
+                    "/nonexistent".into(),
                 ),
             ));
             let socket = link.socket().to_owned();

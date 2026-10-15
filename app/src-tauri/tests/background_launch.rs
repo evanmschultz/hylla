@@ -253,7 +253,33 @@ fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
+    std::fs::write(dir.join(background::DAEMON_PROGRAM), b"the daemon")
+        .expect("write a fake daemon program");
     (bin, bytes)
+}
+
+/// A wrapper is laid out as the bundle is: the daemon's own program beside
+/// the app's executable, a file of its own, so the app's terminals start.
+#[test]
+fn a_wrapper_carries_the_daemon_program_beside_the_app() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (bin, _) = fake_binary(dir.path());
+    let wrapper = background::wrap_in(&bin, dir.path(), "app.hylla.test.bg-daemon");
+    let program = wrapper
+        .join("Contents/MacOS")
+        .join(background::DAEMON_PROGRAM);
+    assert_eq!(
+        std::fs::read(&program).expect("the wrapped daemon program"),
+        b"the daemon"
+    );
+    std::fs::remove_file(dir.path().join(background::DAEMON_PROGRAM)).expect("remove");
+    let refused = std::panic::catch_unwind(|| {
+        background::wrap_in(&bin, dir.path(), "app.hylla.test.bg-daemon")
+    });
+    assert!(
+        refused.is_err(),
+        "a wrapper was made with no daemon program"
+    );
 }
 
 /// The leftover a killed test leaves: a wrapper of the same id, whose

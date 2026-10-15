@@ -1,0 +1,290 @@
+"""The install tool must keep every terminal through an update, fail loudly when one is lost,
+refuse an app it cannot ask to quit, and never signal anything.
+
+Everything runs in a folder of the test's own. The installed and new bundles are folders laid out
+as bundles; their daemon program is a stand-in script that answers `identify`, `list` and
+`handover` from a state file, as the real `hylla-sessions` answers from its socket. The shells
+are real processes of the test's own. The running app is a stand-in that listens on the update
+socket as the real app does, checks the token, answers and exits. Nothing of the developer's is
+read, signalled or launched (`--no-launch`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).parent
+TOOL = HERE / "stable_install.py"
+
+FAKE_DAEMON = r'''#!/usr/bin/env python3
+import json, os, sys
+state_path = os.environ["STABLE_INSTALL_TEST_STATE"]
+state = json.load(open(state_path))
+cmd, args = sys.argv[1], sys.argv[2:]
+opt = lambda name: args[args.index(name) + 1]
+state.setdefault("calls", []).append([cmd] + args)
+def save():
+    json.dump(state, open(state_path, "w"))
+if cmd in ("identify", "list") and state["daemon"] is None:
+    save()
+    sys.exit(f"hylla-sessions: no session daemon is listening on {opt('--socket')}: refused")
+if cmd == "identify":
+    save()
+    print(json.dumps(state["daemon"]))
+elif cmd == "list":
+    save()
+    print(json.dumps(state["sessions"]))
+elif cmd == "handover":
+    mode = state.get("handover", "ok")
+    if mode == "fail":
+        save()
+        sys.exit("hylla-sessions: the handover failed: the new service exited")
+    exe = opt("--exe")
+    if exe != state["daemon"]["exe"]:
+        save()
+        sys.exit(f"hylla-sessions: {exe} is not the program this terminal service started from")
+    program = os.path.join(os.path.dirname(exe), "hylla-sessions")
+    new = {"pid": state["daemon"]["pid"] + 1, "exe": program,
+           "exe_ino": os.stat(program).st_ino, "protocol": 1, "can_hand_over": True}
+    state["daemon"] = new
+    if mode.startswith("lose:"):
+        state["sessions"] = [s for s in state["sessions"] if s["session"] != mode[5:]]
+    save()
+    print(new["pid"])
+'''
+
+FAKE_APP = r'''#!/usr/bin/env python3
+import json, os, socket, sys
+data = sys.argv[1]
+token = "t0ken-" + str(os.getpid())
+with open(os.path.join(data, "app-control.token"), "w") as fh:
+    fh.write(token)
+path = os.path.join(data, "app-control.sock")
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(1)
+open(os.path.join(data, "app.ready"), "w").close()
+while True:
+    conn, _ = srv.accept()
+    line = conn.makefile().readline()
+    req = json.loads(line)
+    with open(os.path.join(data, "app.asked"), "w") as fh:
+        json.dump(req, fh)
+    if req.get("token") != token or req.get("action") != "update_now":
+        conn.sendall(b'{"ok":false,"error":"wrong token"}\n')
+        conn.close()
+        continue
+    conn.sendall(json.dumps({"ok": True, "pid": os.getpid(), "notice_shown": True}).encode() + b"\n")
+    conn.close()
+    os.unlink(path)
+    sys.exit(0)
+'''
+
+
+class World:
+    """One install, laid out in a folder of the test's own."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.app = root / "Hylla.app"
+        self.new = root / "build" / "Hylla.app"
+        self.data = root / "data"
+        self.data.mkdir()
+        self.state = root / "state.json"
+        self.procs: list[subprocess.Popen] = []
+        for bundle, marker in ((self.app, "old"), (self.new, "new")):
+            macos = bundle / "Contents" / "MacOS"
+            macos.mkdir(parents=True)
+            (bundle / "Contents" / "Info.plist").write_bytes(_plist("Hylla"))
+            (macos / "Hylla").write_text(marker)
+            (macos / "hylla-sessions").write_text(FAKE_DAEMON)
+            os.chmod(macos / "hylla-sessions", 0o755)
+            (bundle / "marker").write_text(marker)
+
+    def sleeper(self) -> int:
+        proc = subprocess.Popen(["sleep", "300"])
+        self.procs.append(proc)
+        return proc.pid
+
+    def daemon(self, *, as_app: bool = False, handover: str = "ok", shells=("desktop-1",)):
+        exe = self.app / "Contents" / "MacOS" / ("Hylla" if as_app else "hylla-sessions")
+        sessions = [{"session": name, "pid": self.sleeper(), "exited": None} for name in shells]
+        state = {"daemon": {"pid": self.sleeper(), "exe": str(exe),
+                            "exe_ino": exe.stat().st_ino, "protocol": 1, "can_hand_over": True},
+                 "sessions": sessions, "handover": handover}
+        self.state.write_text(json.dumps(state))
+        return sessions
+
+    def no_daemon(self):
+        self.state.write_text(json.dumps({"daemon": None, "sessions": []}))
+
+    def running_app(self) -> subprocess.Popen:
+        script = self.root / "fake_app.py"
+        script.write_text(FAKE_APP)
+        proc = subprocess.Popen([sys.executable, "-B", str(script), str(self.data)])
+        self.procs.append(proc)
+        # Reaped the moment it exits, as launchd reaps the real app: an unreaped child stays
+        # in the process table and reads as still running.
+        threading.Thread(target=proc.wait, daemon=True).start()
+        deadline = time.monotonic() + 10
+        while not (self.data / "app.ready").exists():
+            assert time.monotonic() < deadline, "the stand-in app never listened"
+            time.sleep(0.02)
+        return proc
+
+    def old_build_running(self) -> subprocess.Popen:
+        """A process listed as the installed app's own executable, with no update socket."""
+        exe = self.app / "Contents" / "MacOS" / "Hylla"
+        source = self.root / "wait.c"
+        source.write_text("#include <unistd.h>\nint main(void) { for (;;) pause(); }\n")
+        subprocess.run(["cc", "-o", str(exe), str(source)], check=True, timeout=120)
+        proc = subprocess.Popen([str(exe)])
+        self.procs.append(proc)
+        time.sleep(0.3)
+        return proc
+
+    def run(self, *extra: str) -> subprocess.CompletedProcess:
+        env = dict(os.environ, STABLE_INSTALL_TEST_STATE=str(self.state))
+        return subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--app", str(self.app), "--new", str(self.new),
+             "--data-dir", str(self.data), "--no-launch", "--quit-timeout-s", "10",
+             "--notice-ms", "100", *extra],
+            capture_output=True, text=True, env=env, timeout=120)
+
+    def read_state(self):
+        return json.loads(self.state.read_text())
+
+    def leftovers(self) -> list[str]:
+        return sorted(p.name for p in self.root.iterdir() if ".previous-" in p.name
+                      or ".installing-" in p.name)
+
+    def close(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+
+def _plist(executable: str) -> bytes:
+    import plistlib
+    return plistlib.dumps({"CFBundleExecutable": executable, "CFBundleIdentifier": "app.test"})
+
+
+def case(failures: list[str], name: str, body) -> None:
+    with tempfile.TemporaryDirectory(prefix="si") as tmp:
+        world = World(Path(tmp))
+        try:
+            body(world)
+        except AssertionError as e:
+            failures.append(f"{name}: {e}")
+        finally:
+            world.close()
+
+
+def every_shell_moves(w: World):
+    shells = w.daemon(shells=("desktop-1", "desktop-2", "phone-3"))
+    app = w.running_app()
+    run = w.run()
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert app.wait(timeout=10) == 0, "the app did not quit on the request"
+    asked = json.loads((w.data / "app.asked").read_text())
+    assert asked["action"] == "update_now" and "stable_install.py" in asked["requester"], asked
+    assert (w.app / "marker").read_text() == "new", "the new bundle is not installed"
+    assert w.leftovers() == [], w.leftovers()
+    state = w.read_state()
+    assert state["daemon"]["exe"] == str(w.app / "Contents/MacOS/hylla-sessions"), state
+    assert "every terminal moved: desktop-1" in run.stdout, run.stdout
+    assert "phone-3" in run.stdout and "by design" in run.stdout, run.stdout
+    assert all(json.dumps(s["pid"]) in run.stdout for s in shells[:2]), run.stdout
+
+
+def a_daemon_run_as_the_app_moves_to_its_own_program(w: World):
+    w.daemon(as_app=True)
+    w.running_app()
+    run = w.run()
+    assert run.returncode == 0, run.stdout + run.stderr
+    handover = [c for c in w.read_state()["calls"] if c[0] == "handover"]
+    assert handover and handover[0][handover[0].index("--exe") + 1] == str(
+        w.app / "Contents/MacOS/Hylla"), handover
+
+
+def a_lost_shell_fails_loudly_and_keeps_the_old_bundle(w: World):
+    w.daemon(shells=("desktop-1", "desktop-2"), handover="lose:desktop-2")
+    w.running_app()
+    run = w.run()
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "FAILED: the shell desktop-2" in run.stdout and "is gone" in run.stdout, run.stdout
+    assert len(w.leftovers()) == 1 and ".previous-" in w.leftovers()[0], w.leftovers()
+
+
+def a_failed_handover_fails_loudly(w: World):
+    w.daemon(handover="fail")
+    w.running_app()
+    run = w.run()
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "the terminals did not move" in run.stdout, run.stdout
+    assert "still pid" in run.stdout, run.stdout
+
+
+def an_older_build_running_is_refused_and_nothing_changes(w: World):
+    w.daemon()
+    w.old_build_running()
+    run = w.run()
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "older build" in run.stdout and "Nothing was changed" in run.stdout, run.stdout
+    assert (w.app / "marker").read_text() == "old"
+    assert not any(c[0] == "handover" for c in w.read_state()["calls"])
+
+
+def no_app_and_no_daemon_installs(w: World):
+    w.no_daemon()
+    run = w.run()
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "no terminal service is running" in run.stdout, run.stdout
+    assert (w.app / "marker").read_text() == "new"
+
+
+def a_new_build_without_a_daemon_program_is_refused(w: World):
+    w.daemon()
+    (w.new / "Contents/MacOS/hylla-sessions").unlink()
+    run = w.run()
+    assert run.returncode == 1 and "carries no hylla-sessions" in run.stdout, run.stdout
+    assert (w.app / "marker").read_text() == "old"
+
+
+def the_tool_never_signals(failures: list[str]) -> None:
+    """Its only signal is 0, which delivers nothing, and it names no signalling program."""
+    text = TOOL.read_text()
+    kills = re.findall(r"os\.kill\(([^)]*)\)", text)
+    if kills != ["pid, 0"]:
+        failures.append(f"the tool calls os.kill other than with 0: {kills}")
+    for word in ("killpg", "SIGTERM", "SIGKILL", '"kill"', '"pkill"', '"killall"', "launchctl"):
+        if word in text:
+            failures.append(f"the tool names {word}")
+
+
+def main() -> int:
+    failures: list[str] = []
+    cases = [every_shell_moves, a_daemon_run_as_the_app_moves_to_its_own_program,
+             a_lost_shell_fails_loudly_and_keeps_the_old_bundle, a_failed_handover_fails_loudly,
+             an_older_build_running_is_refused_and_nothing_changes,
+             no_app_and_no_daemon_installs, a_new_build_without_a_daemon_program_is_refused]
+    for body in cases:
+        case(failures, body.__name__, body)
+    the_tool_never_signals(failures)
+    for line in failures:
+        print(line)
+    print(f"stable_install: {len(cases) + 1} cases, {len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

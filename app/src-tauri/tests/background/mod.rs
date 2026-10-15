@@ -216,9 +216,9 @@ impl Drop for Reaped {
         self.stop();
         if let Some((wrapper, id)) = &self.wrapper {
             // The app's terminal-session daemon outlives the app by design; this
-            // launch's copy runs this wrapper's own executable, so the exact path
-            // names it and no other test's.
-            for pid in pids_running(&wrapper.join("Contents/MacOS/hylla-app")) {
+            // launch's copy runs this wrapper's own daemon program, so the exact
+            // path names it and no other test's.
+            for pid in daemon_pids(wrapper) {
                 signal("-TERM", pid);
             }
             // The wrapper stays, so the next launch of this id replaces it
@@ -236,8 +236,21 @@ impl Drop for Reaped {
     }
 }
 
+/// The name of the daemon's own program, which a wrapper carries beside the
+/// app's executable as the bundle does.
+pub const DAEMON_PROGRAM: &str = "hylla-sessions";
+
+/// Pids of terminal-session daemons running from `wrapper`: its daemon
+/// program, or its app executable as an older build ran the daemon.
+pub fn daemon_pids(wrapper: &Path) -> Vec<u32> {
+    let macos = wrapper.join("Contents/MacOS");
+    let mut pids = pids_running(&macos.join(DAEMON_PROGRAM));
+    pids.extend(pids_running(&macos.join("hylla-app")));
+    pids
+}
+
 /// Pids whose executable is exactly `exe`, never a prefix or substring match.
-fn pids_running(exe: &Path) -> Vec<u32> {
+pub fn pids_running(exe: &Path) -> Vec<u32> {
     let Ok(out) = Command::new("ps").args(["-axo", "pid=,comm="]).output() else {
         return Vec::new();
     };
@@ -490,7 +503,13 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
     // One bundle id per launch site ([`launch_id`]): nextest runs tests in
     // parallel, and the pid is found by the id LaunchServices tracks the app
     // under.
-    launch_as(bin, env, log, &launch_id(&beside(bin)))
+    launch_as(bin, env, log, &next_launch_id(bin))
+}
+
+/// The bundle id [`launch`] would give its next launch of `bin`, for a test
+/// that must lay out the wrapper before it launches.
+pub fn next_launch_id(bin: &Path) -> String {
+    launch_id(&beside(bin))
 }
 
 /// [`launch`] under the bundle id `id`, which must be one [`launch`] mints.
@@ -599,9 +618,9 @@ fn end_leftover(bin: &Path, id: &str) {
     for pid in &running {
         end_pid(*pid);
     }
-    // Its terminal-session daemon runs the same wrapper, which is about to be
-    // replaced; the app's own pids are already gone.
-    for pid in pids_running(&exe) {
+    // Its terminal-session daemon runs from the same wrapper, which is about
+    // to be replaced; the app's own pids are already gone.
+    for pid in daemon_pids(&beside(bin).join(format!("{id}.app"))) {
         signal("-TERM", pid);
     }
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -744,6 +763,18 @@ pub fn wrap_in(bin: &Path, dir: &Path, id: &str) -> PathBuf {
     let exe = macos.join("hylla-app");
     std::fs::copy(bin, &exe)
         .unwrap_or_else(|e| panic!("clone {} into the wrapper: {e}", bin.display()));
+    // The daemon's own program sits beside the app's executable, as in the
+    // bundle; the app opens no terminal without it.
+    let program = bin
+        .parent()
+        .expect("a binary has a parent")
+        .join(DAEMON_PROGRAM);
+    std::fs::copy(&program, macos.join(DAEMON_PROGRAM)).unwrap_or_else(|e| {
+        panic!(
+            "clone the daemon's program {} into the wrapper: {e}",
+            program.display()
+        )
+    });
     std::fs::write(&plist_path, plist).expect("write Info.plist");
     wrapper
 }
@@ -764,7 +795,7 @@ fn info_plist(id: &str) -> String {
 }
 
 /// Pids of the apps LaunchServices runs as `id`. Never matched by executable
-/// path: the app's terminal-session daemon runs the same executable.
+/// path: an older build's terminal-session daemon ran the same executable.
 #[cfg(target_os = "macos")]
 pub fn app_pids(id: &str) -> Vec<u32> {
     let mut pids = Vec::new();
