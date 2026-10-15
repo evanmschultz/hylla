@@ -384,47 +384,103 @@ mod tests {
         assert_eq!(key_prefix_successor(""), None);
     }
 
+    /// Creator `who`'s create of the shared row: `Some(inserted)`, or `None`
+    /// when a rival held the write lock through its whole budget — a loud
+    /// refusal with nothing written. Any other end fails the test.
+    async fn create_shared(db: &SettingsDb, who: &str) -> Option<bool> {
+        match db
+            .setting_create("shared", &json!({ "creator": who }))
+            .await
+        {
+            Ok(inserted) => Some(inserted),
+            Err(SettingsError::LockRetryExhausted {
+                attempts,
+                primary_code: 5 | 6,
+            }) if attempts == SETTING_CREATE_LOCK_MAX_ATTEMPTS => None,
+            Err(other) => panic!("{who} create: {other:?}"),
+        }
+    }
+
+    /// Two creators racing one key, each through its own handle: exactly one
+    /// inserts and the row kept is its own. The other meets the row as a
+    /// collision, or runs out of lock budget while the winner holds the lock
+    /// (a descheduled winner on a loaded host).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn simultaneous_creates_have_one_exact_durable_winner() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = settings_path(&dir);
+        let barrier = Arc::new(Barrier::new(2));
+        let mut tasks = Vec::new();
+        for who in ["first", "second"] {
+            let db = SettingsDb::open(&path).await.expect("open creator");
+            let barrier = Arc::clone(&barrier);
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let ended = create_shared(&db, who).await;
+                (who, db, ended)
+            }));
+        }
+        let mut ended = Vec::new();
+        for task in tasks {
+            ended.push(task.await.expect("join creator"));
+        }
+        one_creator_wins(&path, ended).await;
+    }
+
+    /// The race's verdict holds when the losing creator runs out of lock
+    /// budget, made certain by a rival handle holding the write lock after
+    /// the winner landed.
+    #[tokio::test]
+    async fn a_creator_out_of_lock_budget_is_a_loud_non_winner() {
+        use crate::retry::contention::{hold_write_lock_forever, release_write_lock};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = settings_path(&dir);
         let first = SettingsDb::open(&path).await.expect("open first");
         let second = SettingsDb::open(&path).await.expect("open second");
-        let barrier = Arc::new(Barrier::new(2));
+        let holder = SettingsDb::open(&path).await.expect("open holder");
+        let won = create_shared(&first, "first").await;
+        hold_write_lock_forever(&holder).await;
+        let exhausted = create_shared(&second, "second").await;
+        release_write_lock(&holder).await;
+        assert_eq!(exhausted, None, "the create under the held lock exhausts");
+        one_creator_wins(
+            &path,
+            vec![("first", first, won), ("second", second, exhausted)],
+        )
+        .await;
+    }
 
-        let first_barrier = Arc::clone(&barrier);
-        let first_task = tokio::spawn(async move {
-            first_barrier.wait().await;
-            let value = json!({"creator": "first"});
-            let inserted = first
-                .setting_create("shared", &value)
-                .await
-                .expect("first create");
-            (inserted, value)
-        });
-        let second_task = tokio::spawn(async move {
-            barrier.wait().await;
-            let value = json!({"creator": "second"});
-            let inserted = second
-                .setting_create("shared", &value)
-                .await
-                .expect("second create");
-            (inserted, value)
-        });
-
-        let (first_result, second_result) =
-            tokio::try_join!(first_task, second_task).expect("join creators");
-        assert_ne!(
-            first_result.0, second_result.0,
-            "exactly one creator must insert"
+    /// Exactly one creator inserted and the row kept is its own. A creator
+    /// that ran out of lock budget sends its create again once nothing
+    /// contends, and must meet the winner's row as a collision.
+    async fn one_creator_wins(
+        path: &camino::Utf8Path,
+        ended: Vec<(&'static str, SettingsDb, Option<bool>)>,
+    ) {
+        let outcomes: Vec<_> = ended.iter().map(|(who, _, e)| (*who, *e)).collect();
+        let winners: Vec<&str> = ended
+            .iter()
+            .filter(|(_, _, e)| *e == Some(true))
+            .map(|(who, _, _)| *who)
+            .collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "exactly one creator inserts: {outcomes:?}"
         );
-        let winner_value = if first_result.0 {
-            first_result.1
-        } else {
-            second_result.1
-        };
+        for (who, db, ended) in &ended {
+            if ended.is_none() {
+                assert_eq!(
+                    create_shared(db, who).await,
+                    Some(false),
+                    "{who}'s create, sent again, meets the winner's row"
+                );
+            }
+        }
+        let winner_value = json!({ "creator": winners[0] });
 
-        let reopened = SettingsDb::open(&path).await.expect("reopen");
+        let reopened = SettingsDb::open(path).await.expect("reopen");
         let stored = reopened
             .setting_get("shared")
             .await
