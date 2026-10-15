@@ -998,6 +998,10 @@ export function Composer({
   // The box at its shortest, one line: a box that grows as text is typed
   // must not move the "To" about under the person's eyes.
   const boxRoom = useRef(Number.POSITIVE_INFINITY);
+  // The most height what is said over the box may take, where all of it, the
+  // "To" row and the box together do not fit: the words scroll inside their
+  // own box, so the row and the kept text both stay in sight. Null: no cap.
+  const [saidMax, setSaidMax] = useState<number | null>(null);
   // Measured again the moment a refusal shows, before it is drawn: what is
   // held leaves it and the box room, or the first frame puts the box out of
   // sight.
@@ -1026,25 +1030,39 @@ export function Composer({
       // What is said over the box shows with it, at the box's height now: a
       // refusal is about the text in it, so both must fit under what is held.
       const said = form.querySelector<HTMLElement>("[data-composer-alerts]");
-      const under =
-        // Empty, it is hidden and takes no room.
+      // Empty, it is hidden and takes no room.
+      const saying =
         said !== null &&
         said.childElementCount > 0 &&
         said.offsetHeight > 0 &&
-        box !== null
-          ? said.offsetHeight + gap + box.offsetHeight + gap
-          : Number.isFinite(boxRoom.current)
-            ? boxRoom.current
-            : 0;
+        box !== null;
+      // Its whole height, as if uncapped: a capped box scrolls the rest.
+      const saidFull = saying ? said.scrollHeight + gap : 0;
+      const boxNow = saying ? box.offsetHeight + gap : 0;
+      const under = saying
+        ? saidFull + boxNow
+        : Number.isFinite(boxRoom.current)
+          ? boxRoom.current
+          : 0;
       const headLine = top.querySelector<HTMLElement>("[data-composer-head]");
       const headRoom = (headLine?.offsetHeight ?? 0) + gap;
       const room = area.clientHeight;
+      // What a capped refusal keeps in sight at the least: as much as the
+      // "To" row takes, its title and Dismiss. Less, or a row never yet
+      // measured to size it by, and nothing is held.
+      const saidLeft = room - rowRoom.current - boxNow - gap;
       const next =
         room >= headRoom + rowRoom.current + under
           ? "both"
-          : room >= rowRoom.current + under
+          : room >= rowRoom.current + under ||
+              (saying && rowRoom.current > 0 && saidLeft >= rowRoom.current)
             ? "row"
             : "none";
+      setSaidMax(
+        next === "row" && saying && room < rowRoom.current + under
+          ? Math.floor(saidLeft)
+          : null,
+      );
       setHeld(next);
       setHeldHeight(
         next === "both"
@@ -1125,6 +1143,13 @@ export function Composer({
     observer?.observe(area);
     return () => observer?.disconnect();
   }, [pinned, refusing, top, alerts, held]);
+
+  // A refusal, or the cap that makes it scroll, shows from its first words,
+  // its title and Dismiss: WebKit left a second refusal scrolled to its end.
+  const capped = saidMax !== null;
+  useLayoutEffect(() => {
+    if (alerts !== null && refusing && capped) alerts.scrollTop = 0;
+  }, [alerts, refusing, capped]);
 
   const labelLine = (
     <Label
@@ -1239,13 +1264,23 @@ export function Composer({
           {namedBy.lead}
         </span>
       )}
-      {/* Takes no room until something is said in it. */}
+      {/* Takes no room until something is said in it. Capped, it scrolls
+          its words inside itself, and takes focus so a keyboard can scroll
+          them too; it is then named, as a focusable box must be. */}
       <div
         ref={setAlerts}
         data-composer-alerts=""
         // Brought up with the box over the phone's keyboard (`viewport.ts`).
         data-shown-with-field=""
-        className="flex flex-col gap-1.5 empty:hidden"
+        {...(saidMax === null
+          ? {}
+          : {
+              role: "region",
+              "aria-label": "What went wrong",
+              tabIndex: 0,
+            })}
+        style={saidMax === null ? undefined : { maxHeight: `${saidMax}px` }}
+        className={`flex flex-col gap-1.5 empty:hidden ${saidMax === null ? "" : "shrink-0 overflow-y-auto overscroll-contain rounded-md focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"}`}
       >
         {refused}
       </div>

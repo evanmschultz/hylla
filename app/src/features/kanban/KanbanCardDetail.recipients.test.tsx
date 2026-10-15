@@ -770,6 +770,150 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
+  /**
+   * The pinned area of the smallest desktop window, 800x600 with the 220 px
+   * sidebar, as the lane's real app measured it with a ten-name refusal
+   * showing: a 349 px area, a 44 px "To" row and label line, the box at its
+   * six lines, 134 px, and the refusal's words 360 px tall.
+   */
+  function smallestWindow(): () => void {
+    const told: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          told.push(() => cb([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    opened = () =>
+      act(() => {
+        for (const tell of told) tell();
+      });
+    const SAID = 360;
+    const said = (el: HTMLElement) => el.dataset.composerAlerts !== undefined;
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this instanceof HTMLTextAreaElement) return 134;
+        if (said(this)) {
+          if (this.childElementCount === 0) return 0;
+          const cap = Number.parseFloat(this.style.maxHeight);
+          return Number.isNaN(cap) ? SAID : Math.min(cap, SAID);
+        }
+        return 44;
+      });
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return said(this) && this.childElementCount > 0 ? SAID : 0;
+      });
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.cardDock === undefined ? 0 : 349;
+      });
+    return () => {
+      height.mockRestore();
+      scroll.mockRestore();
+      client.mockRestore();
+    };
+  }
+
+  it("keeps the To row and the kept text in sight at 800x600 while a long refusal scrolls inside its own box", async () => {
+    const restore = smallestWindow();
+    try {
+      const NAMES =
+        "@alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier";
+      const comment = vi.fn(() => {
+        throw {
+          error: `No one here is called ${NAMES}. Fix the name or pick from the list. Nothing was sent.`,
+        };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      opened();
+      const TEXT = `Ping ${NAMES.split(",").join("")} please.`;
+      await sendComment(TEXT);
+      const form = screen.getByTestId("kanban-comment-form");
+      const alert = await within(form).findByRole("alert");
+      opened();
+
+      // Still the alert, naming every bad recipient.
+      expect(alert.textContent).toContain(NAMES);
+      // The "To" row is held at the top of the pinned area, a child of the
+      // form, so it stays for as long as the form scrolls.
+      const to = within(form).getByRole("group", { name: "To" });
+      const holder = to.parentElement as HTMLElement;
+      expect(holder.parentElement).toBe(form);
+      expect(holder.className).toContain("sticky");
+      expect(holder.className).toContain("top-0");
+      expect(to.dataset.recipients).toBe(JSON.stringify(DEFAULT_TO));
+      // The refusal scrolls inside its own box, a named stop a keyboard can
+      // scroll, capped so the row, it and the box fit in the 349 px area.
+      const box = within(form).getByRole("region", { name: "What went wrong" });
+      expect(box.contains(alert)).toBe(true);
+      expect(box.tabIndex).toBe(0);
+      expect(box.className).toContain("overflow-y-auto");
+      const cap = Number.parseFloat(box.style.maxHeight);
+      expect(cap).toBeGreaterThanOrEqual(44);
+      expect(cap).toBeLessThan(360);
+      expect(44 + cap + 134).toBeLessThanOrEqual(349);
+      // The kept text is still in the box, under the refusal.
+      const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+      expect(text.value).toBe(TEXT);
+      expect(
+        box.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      // Dismissed, nothing is capped and the box is no stop any more.
+      fireEvent.click(
+        within(alert).getByRole("button", { name: "Dismiss this error" }),
+      );
+      opened();
+      const alerts = form.querySelector(
+        "[data-composer-alerts]",
+      ) as HTMLElement;
+      expect(alerts.style.maxHeight).toBe("");
+      expect(alerts.hasAttribute("tabindex")).toBe(false);
+      expect(alerts.getAttribute("role")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("leaves a refusal whole where it, the To row and the box all fit", async () => {
+    const restore = pinnedAreaOf(400);
+    try {
+      const comment = vi.fn(() => {
+        throw { error: "No one here is called @ghost. Nothing was sent." };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      opened();
+      await sendComment("Ask @ghost.");
+      const form = screen.getByTestId("kanban-comment-form");
+      await within(form).findByRole("alert");
+      opened();
+      const alerts = form.querySelector(
+        "[data-composer-alerts]",
+      ) as HTMLElement;
+      expect(alerts.style.maxHeight).toBe("");
+      expect(alerts.getAttribute("role")).toBeNull();
+      expect(
+        (form.querySelector("[data-composer-top]") as HTMLElement).className,
+      ).toContain("sticky");
+    } finally {
+      restore();
+    }
+  });
+
   it("folds one name too where it and Add would take two lines, as in a narrow pane", () => {
     const top = vi
       .spyOn(HTMLElement.prototype, "offsetTop", "get")
