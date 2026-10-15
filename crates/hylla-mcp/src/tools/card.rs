@@ -8969,6 +8969,115 @@ mod tests {
         );
     }
 
+    /// The ruling: the MCP set changes only what the person approved. A
+    /// desktop save landing between the read and the write is never
+    /// overwritten: the write fails by type, nothing lands, and the yes it
+    /// spent is gone, so the same answer cannot be replayed onto the new row.
+    #[tokio::test]
+    async fn a_desktop_save_after_the_read_is_never_overwritten_by_the_approved_change() {
+        use crate::tools::admin_phone_link::{
+            AdminPhoneLinkSetParams as Set, PhoneLinkDto, PhoneLinkToolError,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "race", "Phone link").await;
+        let work = orch.work_graph().expect("work");
+        let db = orch.settings_db().expect("settings");
+        let on = |listen: &str| hylla_settings::PhoneLink {
+            enabled: true,
+            listen: Some(listen.to_owned()),
+            ..hylla_settings::shipped_phone_link().expect("seed")
+        };
+        db.phone_link_set(&on("127.0.0.1:4960"))
+            .await
+            .expect("the desktop's first save");
+
+        let asked = orch
+            .run_question_ask(QuestionAskParams {
+                card_id: "race".into(),
+                author: "orchestrator".into(),
+                title: "May I set phone_link commands zsh?".into(),
+                body: "So the phone can start a shell.".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                attachments: Vec::new(),
+                to: Vec::new(),
+            })
+            .await
+            .expect("ask");
+        let question = work
+            .node(&super::super::search::parse_node_id(asked.node_id))
+            .await
+            .expect("question");
+        let yes = work
+            .answer(
+                &question,
+                Author::new(hylla_work::DEVELOPER).expect("author"),
+                "yes",
+            )
+            .await
+            .expect("answer")
+            .id
+            .to_string();
+        let mut wanted: PhoneLinkDto = on("127.0.0.1:4960").into();
+        wanted.commands = vec!["zsh".to_owned()];
+        let set = |approved_by: String| Set {
+            phone_link: wanted.clone(),
+            approved_by,
+            author: "orchestrator".into(),
+        };
+        let code = |e: PhoneLinkToolError| {
+            let wire = rmcp::ErrorData::from(e);
+            (
+                wire.data
+                    .as_ref()
+                    .and_then(|d| d["hylla_error"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                wire.message.to_string(),
+            )
+        };
+
+        let read = orch.phone_link_read_for_change().await.expect("read");
+        // The person saves on the desktop while the change is in flight.
+        db.phone_link_set(&on("127.0.0.1:5000"))
+            .await
+            .expect("the desktop's save");
+        let raced = code(
+            orch.phone_link_set_against(read, set(yes.clone()))
+                .await
+                .expect_err("the row moved"),
+        );
+        let after = db.phone_link().await.expect("read").expect("a row");
+        // Even with the row put back as it was read, the answer does not
+        // approve the change a second time: the failed write spent it.
+        db.phone_link_set(&on("127.0.0.1:4960"))
+            .await
+            .expect("the desktop puts it back");
+        let replayed = code(
+            orch.run_admin_phone_link_set(set(yes))
+                .await
+                .expect_err("the yes is spent"),
+        );
+
+        assert_eq!(
+            (
+                raced.0,
+                raced.1.contains("spent"),
+                after.listen.as_deref(),
+                after.commands.len(),
+                replayed.0,
+            ),
+            (
+                "phone-link-changed".to_owned(),
+                true,
+                Some("127.0.0.1:5000"),
+                0,
+                "approval-used".to_owned(),
+            )
+        );
+    }
+
     /// The orchestrator changes a column only with the person's yes to that
     /// exact change, once per answer; a pinned agent never does.
     #[tokio::test]

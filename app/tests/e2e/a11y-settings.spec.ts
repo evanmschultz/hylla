@@ -164,6 +164,9 @@ const PAIRING_BUSY: PairingOn = {
 
 const NETWORK_CHECK_SHIPPED = { everyMs: 1000, shippedMs: 1000, problem: null };
 
+/** A stored check under the 250 ms advice line, as Settings › Pairing shows it. */
+const NETWORK_CHECK_COSTLY = { everyMs: 100, shippedMs: 1000, problem: null };
+
 /** The network check row missing, as Settings › Pairing names it. */
 const NETWORK_CHECK_MISSING = {
   everyMs: null,
@@ -384,6 +387,14 @@ test.describe("settings and pairing accessibility floor", () => {
           hasError: true,
           over: { remote_link_network_check_show: NETWORK_CHECK_MISSING },
         },
+        {
+          // Advice, not a fault: the cost line is read, and no error is drawn.
+          name: "network-check-costly",
+          link: LINK_ON,
+          pairing: PAIRING_ON,
+          hasError: false,
+          over: { remote_link_network_check_show: NETWORK_CHECK_COSTLY },
+        },
       ] satisfies {
         name: string;
         link: PhoneLinkView;
@@ -415,6 +426,16 @@ test.describe("settings and pairing accessibility floor", () => {
             await expect(
               page.getByTestId("network-check-problem"),
             ).toBeVisible();
+          }
+          if (state.name === "network-check-costly") {
+            const cost = page.getByTestId("network-check-cost");
+            await expect(cost).toBeVisible();
+            await expect(cost).toHaveText(
+              "Under 250 ms uses more CPU. At 1 ms it used about 30% of one core.",
+            );
+            await page.getByTestId("network-check").screenshot({
+              path: testInfo.outputPath(`network-check-costly-${scheme}.png`),
+            });
           }
           // An error surface exactly where this state is meant to draw one.
           await expect(page.locator(ERRORS).first()).toBeAttached({

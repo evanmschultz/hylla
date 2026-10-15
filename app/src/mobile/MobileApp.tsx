@@ -15,6 +15,7 @@ import { localNetworkFix } from "./localNetwork";
 import { PairScreen } from "./PairScreen";
 import { PhoneDesktop } from "./PhoneDesktop";
 import { phoneStore } from "./phoneStore";
+import { clearRemoved, removedBy } from "./removedMark";
 
 /**
  * The pinned desktop as the phone's native link reports it (`Paired` in
@@ -71,7 +72,8 @@ async function linkStatus(): Promise<Paired | null> {
 type State =
   | { kind: "loading" }
   | { kind: "unpaired"; error: string | null }
-  | { kind: "paired"; desktop: Paired }
+  /** `removed`: this computer told the phone it was removed, on an earlier launch. */
+  | { kind: "paired"; desktop: Paired; removed: boolean }
   /** `stuck`: the forget offered as the way out did not land either. */
   | { kind: "failed"; stuck: boolean };
 
@@ -187,9 +189,11 @@ function gateOf(state: LockState): Gate {
  */
 function PairedPhone({
   desktop,
+  removed,
   onForget,
 }: {
   desktop: Paired;
+  removed: boolean;
   onForget: () => void;
 }): React.ReactElement {
   const [gate, setGate] = React.useState<Gate>({ kind: "checking" });
@@ -248,7 +252,12 @@ function PairedPhone({
           inert={hideTerminal}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <PhoneDesktop desktop={desktop} onForget={onForget} locked={!open} />
+          <PhoneDesktop
+            desktop={desktop}
+            onForget={onForget}
+            locked={!open}
+            removed={removed}
+          />
         </div>
       ) : null}
       {covered ? (
@@ -311,10 +320,13 @@ export function MobileApp(): React.ReactElement {
         // keeps of that desktop's board, so a saved one shows at once,
         // labelled as saved.
         keepBoardOf(desktop);
+        // Before the first paint of the paired screen, so a removed phone
+        // never shows "Connecting" on the way to saying so.
+        const removed = desktop ? await removedBy(desktop.fingerprint) : false;
         if (!live) return;
         setState(
           desktop
-            ? { kind: "paired", desktop }
+            ? { kind: "paired", desktop, removed }
             : { kind: "unpaired", error: null },
         );
       },
@@ -330,6 +342,20 @@ export function MobileApp(): React.ReactElement {
   async function pair(link: string, label: string): Promise<void> {
     if (isV1Link(link)) {
       setState({ kind: "unpaired", error: V1_LINK_MESSAGE });
+      return;
+    }
+    // A removal an old pairing was told is not the next one's answer, even
+    // from the same computer. Cleared before pairing, never after: a mark
+    // that will not clear stops the pairing here, while nothing is paired,
+    // rather than calling a new pairing removed on the next launch.
+    try {
+      await clearRemoved();
+    } catch (e) {
+      console.error("hylla: an old removal could not be cleared:", e);
+      setState({
+        kind: "unpaired",
+        error: `Couldn't start pairing: this device could not clear that its last computer removed it. ${message(e)}`,
+      });
       return;
     }
     const onCode = new Channel<string>();
@@ -352,7 +378,7 @@ export function MobileApp(): React.ReactElement {
       // pairing, and would read as this one's.
       endPairing();
       keepBoardOf(desktop);
-      setState({ kind: "paired", desktop });
+      setState({ kind: "paired", desktop, removed: false });
     } catch (e) {
       setState({ kind: "unpaired", error: pairFailure(e, await appName()) });
     } finally {
@@ -402,7 +428,13 @@ export function MobileApp(): React.ReactElement {
         />
       );
     case "paired":
-      return <PairedPhone desktop={state.desktop} onForget={forget} />;
+      return (
+        <PairedPhone
+          desktop={state.desktop}
+          removed={state.removed}
+          onForget={forget}
+        />
+      );
   }
 }
 

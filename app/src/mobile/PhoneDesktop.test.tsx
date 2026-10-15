@@ -585,8 +585,56 @@ describe("the phone reconnects by itself", () => {
     const again = button(/^pair again$/i);
     expect(again).not.toBe(null);
     expect(touchSized(again as HTMLElement)).toBe(true);
+    // Kept on the phone, saved, for the relaunch that follows.
+    await waitFor(() =>
+      expect(phoneFile["link.removed_by"]).toBe(PINNED.fingerprint),
+    );
+    expect(bandTexts().join(" ")).not.toMatch(/desktop/i);
     fireEvent.click(again as HTMLElement);
     expect(forget).toHaveBeenCalledTimes(1);
+  });
+
+  // Told on an earlier launch, the phone starts on the removed screen. Nothing
+  // dials it: not the unlock, not the app coming to the front, not the network.
+  it("removed on an earlier launch, the phone says so at once and no unlock or hint dials", async () => {
+    const view = render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={() => {}}
+        locked
+        removed
+        loadApp={async () => Stub}
+      />,
+    );
+    view.rerender(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={() => {}}
+        locked={false}
+        removed
+        loadApp={async () => Stub}
+      />,
+    );
+    setVisibility("visible");
+    window.dispatchEvent(new Event("online"));
+    act(() => requestRedial());
+    await sleep(POLICY.maxMs * 4);
+
+    expect({
+      title: bands().includes("This computer removed this device"),
+      why: detail().includes("Why: this computer removed this device."),
+      pairAgain: button(/^pair again$/i) !== null,
+      tryAgain: button(/try again/i),
+      connecting: screen.queryByText(/connecting/i),
+      dials: desktop.dials,
+    }).toEqual({
+      title: true,
+      why: true,
+      pairAgain: true,
+      tryAgain: null,
+      connecting: null,
+      dials: 0,
+    });
   });
 
   // The ruling: once removed, nothing on the screen promises the link comes
@@ -683,7 +731,9 @@ describe("the phone reconnects by itself", () => {
       expect(
         screen
           .getAllByRole("alert")
-          .some((b) => b.textContent?.includes("The desktop paused this link")),
+          .some((b) =>
+            b.textContent?.includes("The computer paused this link"),
+          ),
       ).toBe(true),
     );
     await sleep(POLICY.maxMs * 4);
@@ -734,7 +784,7 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The desktop refused this device",
+        "The computer refused this device",
       ),
     );
     expect(desktop.dials).toBe(1 + POLICY.attempts);
@@ -834,7 +884,7 @@ describe("the phone reconnects by itself", () => {
     boot();
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The desktop refused this device",
+        "The computer refused this device",
       ),
     );
     act(() => {
@@ -1218,7 +1268,7 @@ describe("the phone reconnects by itself", () => {
     boot();
     await waitFor(expectStopped);
     expect(detail()).toContain(
-      "Why: the desktop refused this device. Check its settings.",
+      "Why: the computer refused this device. Check its settings.",
     );
   });
 
@@ -1256,7 +1306,7 @@ describe("the phone reconnects by itself", () => {
       ),
     );
     expect(detail()).toContain(
-      "Why: this device is not paired with a desktop.",
+      "Why: this device is not paired with a computer.",
     );
     expect(detail()).toContain("The link said: no desktop is paired");
     await sleep(POLICY.maxMs * 4);
@@ -1322,7 +1372,7 @@ describe("the phone reconnects by itself", () => {
     );
     expect(await screen.findByTestId("desktop-app")).toBeTruthy();
     expect(linkStatus()).toBe("lost");
-    expect(screen.queryByText("Connecting to desktop...")).toBeNull();
+    expect(screen.queryByText("Connecting to the computer…")).toBeNull();
 
     const seen: string[] = [];
     const off = onLinkStatus((s) => seen.push(s));
@@ -1498,7 +1548,7 @@ describe("the phone reconnects by itself", () => {
 
     await waitFor(() => expect(button(/try again/i)).not.toBe(null));
     expectStopped();
-    expect(bands()).toContain("Lost the desktop");
+    expect(bands()).toContain("Lost the computer");
     expect(detail()).toContain(
       "The link said: desktop sent OK_JSON for id 999, which has no call in flight",
     );
@@ -1859,7 +1909,7 @@ describe("the phone reconnects by itself", () => {
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
 
     await waitFor(() => expect(button(/try again/i)).not.toBe(null));
-    expect(button(/pair with a different desktop/i)).toBe(null);
+    expect(button(/^pair again$/i)).toBe(null);
   });
 
   // The dot's panel is the only place a paired phone can unpair from. Dropping
@@ -1874,12 +1924,12 @@ describe("the phone reconnects by itself", () => {
     );
     await live();
 
-    expect(detail()).toMatch(/forget desktop/i);
+    expect(detail()).toMatch(/forget computer/i);
   });
 
   // A finger needs 44 pt on the glass. The dot, its panel's actions and the
   // lost band's buttons are what a dropped link leaves to tap.
-  it("sizes the dot, Pause, Forget desktop and the lost band's Try again for a finger", async () => {
+  it("sizes the dot, Pause, Forget computer and the lost band's Try again for a finger", async () => {
     render(
       <PhoneDesktop
         desktop={PINNED}
@@ -1891,7 +1941,7 @@ describe("the phone reconnects by itself", () => {
     const trigger = within(place()).getAllByRole("button")[0];
     tapDot();
     const pause = screen.getByRole("button", { name: /^pause$/i });
-    const forget = screen.getByRole("button", { name: /forget desktop/i });
+    const forget = screen.getByRole("button", { name: /forget computer/i });
     const sized = {
       dot: touchSized(trigger),
       pause: touchSized(pause),
@@ -1910,7 +1960,7 @@ describe("the phone reconnects by itself", () => {
     }).toEqual({ dot: true, pause: true, forget: true, again: true });
   });
 
-  it("sizes Pair with a different desktop for a finger", async () => {
+  it("sizes the stopped band's Pair again for a finger", async () => {
     desktop.link.unreachable = true;
     render(
       <PhoneDesktop
@@ -1919,13 +1969,10 @@ describe("the phone reconnects by itself", () => {
         onForget={() => {}}
       />,
     );
-    await waitFor(
-      () => expect(button(/pair with a different desktop/i)).not.toBe(null),
-      { timeout: 2000 },
-    );
-    expect(
-      touchSized(button(/pair with a different desktop/i) as HTMLElement),
-    ).toBe(true);
+    await waitFor(() => expect(button(/^pair again$/i)).not.toBe(null), {
+      timeout: 2000,
+    });
+    expect(touchSized(button(/^pair again$/i) as HTMLElement)).toBe(true);
   });
 
   // A check belongs to the link it was asked about. The app returning to the
@@ -1978,7 +2025,7 @@ describe("the phone reconnects by itself", () => {
 // user waiting on work that will never finish.
 describe("a held link says what is true, and what to do about it", () => {
   const UNLOCK = "Unlock this device to connect.";
-  const DIALLING = "Connecting to desktop...";
+  const DIALLING = "Connecting to the computer…";
 
   it("a phone held by its lock says it is locked, not that it is connecting", async () => {
     render(phone(true));
@@ -2119,7 +2166,7 @@ describe("nothing over the screen while connected (B3)", () => {
     expect(panel).toContain(PINNED.fingerprint);
     expect(screen.getByRole("button", { name: /^pause$/i })).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: /forget desktop/i }),
+      screen.getByRole("button", { name: /forget computer/i }),
     ).toBeTruthy();
   });
 

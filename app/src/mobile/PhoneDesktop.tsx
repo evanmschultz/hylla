@@ -38,6 +38,7 @@ import {
 } from "./lastFault";
 import { localNetworkFix } from "./localNetwork";
 import { loadLinkDeclaration } from "./phoneStore";
+import { markRemoved } from "./removedMark";
 import { type PushNotice, registerPush } from "./push";
 import {
   answersWithin,
@@ -86,6 +87,12 @@ type Props = {
   dialOptions?: DialOptions;
   /** The phone is locked: no dial starts, since the native gate would refuse it. */
   locked?: boolean;
+  /**
+   * This computer already told this phone it was removed, on an earlier
+   * launch. No dial can change that answer, and the computer may listen
+   * nowhere now, so the phone says so at once and dials nothing.
+   */
+  removed?: boolean;
   /** Test seam: the App mounted on the first live link, in place of the desktop's own. */
   loadApp?: () => Promise<React.ComponentType>;
   /**
@@ -148,13 +155,16 @@ const STOPPED_TITLE: Record<Stopped, string> = {
   // Not "will reconnect": a computer that removed this phone while it was
   // away listens nowhere, so this is also what a removed phone sees.
   unreachable: "Can't reach the computer",
-  paused: "The desktop paused this link",
-  refused: "The desktop refused this device",
+  paused: "The computer paused this link",
+  refused: "The computer refused this device",
   removed: "This computer removed this device",
   phone: "This device can't start the link",
   unknown: "The link stopped",
-  undeclared: "Lost the desktop",
+  undeclared: "Lost the computer",
 };
+
+/** The stop a remembered removal starts on: nothing was said over a link this launch. */
+const REMOVED: Link = { kind: "lost", reason: "", stopped: "removed" };
 
 /**
  * The way out of a hold is the lock on this phone, so the line names the act
@@ -224,7 +234,7 @@ function bodyOf(state: Link): string | null {
     case "paused":
       return "The link is on hold. Resume it from the dot above.";
     default:
-      return "Connecting to desktop...";
+      return "Connecting to the computer…";
   }
 }
 
@@ -248,10 +258,18 @@ export function PhoneDesktop({
   onForget,
   dialOptions,
   locked = false,
+  removed: removedBefore = false,
   loadApp = loadDesktopApp,
   savedBoard = hasSavedBoard,
 }: Props): React.ReactElement {
-  const [state, setState] = React.useState<Link>({ kind: "connecting" });
+  const [state, setState] = React.useState<Link>(
+    removedBefore ? REMOVED : { kind: "connecting" },
+  );
+  // Once told, for the life of this pairing: every route to a dial — a hint,
+  // an unlock, a tap — reads this first. Pairing again mounts a new screen.
+  const removedRef = React.useRef(removedBefore);
+  // The removal was not saved, so a relaunch will dial again: said, not hidden.
+  const [markOff, setMarkOff] = React.useState<string | null>(null);
   const stateRef = React.useRef(state);
   stateRef.current = state;
   const lockedRef = React.useRef(locked);
@@ -288,8 +306,12 @@ export function PhoneDesktop({
 
   // Why this phone's last connection failed, cleared the moment it proves
   // itself, as the desktop clears its own row for this device.
-  const [fault, setFault] = React.useState<FaultKind | null>(null);
-  const faultRef = React.useRef<FaultKind | null>(null);
+  const [fault, setFault] = React.useState<FaultKind | null>(
+    removedBefore ? "removed" : null,
+  );
+  const faultRef = React.useRef<FaultKind | null>(
+    removedBefore ? "removed" : null,
+  );
   const noteFault = React.useCallback((kind: FaultKind | null) => {
     if (faultRef.current === kind) return;
     faultRef.current = kind;
@@ -333,6 +355,12 @@ export function PhoneDesktop({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: generation is the reconnect trigger.
   React.useEffect(() => {
+    if (removedRef.current) {
+      setState((prev) =>
+        prev.kind === "lost" && prev.stopped === "removed" ? prev : REMOVED,
+      );
+      return;
+    }
     if (paused) {
       setState({ kind: "paused" });
       return;
@@ -379,7 +407,21 @@ export function PhoneDesktop({
       // proved its key. No redial can change that answer, so none is made:
       // pairing again is the way back, and the band offers it.
       if (phone === undefined && close?.kind === "device-removed") {
+        removedRef.current = true;
         setState({ kind: "lost", reason, stopped: "removed" });
+        // Kept, so a relaunch says this at once instead of dialling a
+        // computer that, with no paired device left, may listen nowhere.
+        markRemoved(desktop.fingerprint).catch((e: unknown) => {
+          console.error(
+            "hylla: that this computer removed this device was not saved:",
+            e,
+          );
+          if (live) {
+            setMarkOff(
+              `This device could not save that it was removed, so it will try to connect when Hylla opens again. Why: ${message(e)}`,
+            );
+          }
+        });
         return;
       }
       // The computer's owner paused it. Its Resume must reach this phone with
@@ -721,7 +763,7 @@ export function PhoneDesktop({
         }
       : { label: "Pause", onClick: () => setPaused(true) },
     ...(onForget
-      ? [{ label: "Forget desktop", onClick: onForget, destructive: true }]
+      ? [{ label: "Forget computer", onClick: onForget, destructive: true }]
       : []),
   ];
 
@@ -855,20 +897,26 @@ export function PhoneDesktop({
               strong
             />
             {blockedLine ? <span className="px-1.5">{blockedLine}</span> : null}
+            {markOff ? <span className="px-1.5">{markOff}</span> : null}
           </span>
           {/* Unpaired, a dial can only be told so again: pairing is the one way back. */}
-          {state.stopped === "removed" && onForget ? (
-            <Button size="touch" onClick={onForget}>
-              Pair again
-            </Button>
+          {state.stopped === "removed" ? (
+            onForget ? (
+              <Button size="touch" onClick={onForget}>
+                Pair again
+              </Button>
+            ) : null
           ) : (
             <Button size="touch" onClick={dialNow}>
               Try again
             </Button>
           )}
+          {/* A computer that removed this phone while it was away cannot say
+              so, and this band's words then name pairing again as the way
+              back: the button says the same. */}
           {!mounted && onForget && state.stopped !== "removed" ? (
             <Button size="touch" variant="outline" onClick={onForget}>
-              Pair with a different desktop
+              Pair again
             </Button>
           ) : null}
         </div>

@@ -643,8 +643,11 @@ pub const REGISTRY: &[ToolSpec] = &[
                   changed field's name and new value, in the declaration's order (a list as its \
                   items, empty or absent as none). One answer approves one change. A listen \
                   address meaning every network (0.0.0.0, ::) is refused before the yes is \
-                  spent. An empty commands list gives the phone no shell. A running desktop \
-                  applies the change within tuning.settings_recheck_ms, without a relaunch.",
+                  spent. An empty commands list gives the phone no shell. Only the approved \
+                  fields change: if the row is saved elsewhere after it is read, nothing is \
+                  written, the error is phone-link-changed, and the yes is spent. A running \
+                  desktop applies the change within tuning.settings_recheck_ms, without a \
+                  relaunch.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

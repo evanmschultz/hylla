@@ -150,8 +150,8 @@ pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
-    FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
-    TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
+    FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkCasError, PhoneLinkError,
+    PhoneLinkTuning, TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
     shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
     shipped_tailscale_lookup,
 };

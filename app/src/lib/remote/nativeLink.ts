@@ -266,7 +266,7 @@ export function openNativeLink(path: string): WebSocketLike {
     },
     send(data) {
       if (phase !== "open") {
-        throw new Error(`the link to the desktop is not open (${phase})`);
+        throw new Error(`the link to the computer is not open (${phase})`);
       }
       // Copied now: the caller may reuse its buffer before the send runs.
       const frame = data.slice();

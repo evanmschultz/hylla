@@ -126,7 +126,7 @@ export function dialDesktop(options: DialOptions = {}): Promise<DesktopClient> {
         phone === null
           ? new ConnectionError(
               "closed-before-auth",
-              `the desktop did not answer (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
+              `the computer did not answer (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
               close,
             )
           : new PhoneDialError(phone, close),

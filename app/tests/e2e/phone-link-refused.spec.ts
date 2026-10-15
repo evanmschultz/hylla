@@ -79,6 +79,9 @@ const REMOVED = {
   reason: "device_removed",
 };
 
+/** The pinned computer, as `link_status` reports it. */
+const FINGERPRINT = "SHA256:q8V0cM1n4sZr6xYw2kLp9TtUe3HfGjB7aD5oRiNm0Qs";
+
 /** A desktop nobody can reach, as `link_open` reports it. */
 const UNREACHABLE = {
   kind: "unreachable",
@@ -95,6 +98,7 @@ test.afterAll(stopPhoneVite);
 async function openPhone(
   page: Page,
   refusedAt: "every" | "last" | "paused" | "removed",
+  store: Record<string, unknown> = SCHEDULE,
 ): Promise<{ dot: Locator; dials: () => Promise<number> }> {
   const origin = await phoneOrigin();
   await installTauriStub(page);
@@ -103,7 +107,7 @@ async function openPhone(
     "plugin:app|name": "Hylla",
     link_status: {
       host: "100.101.102.103:47823",
-      fingerprint: "SHA256:q8V0cM1n4sZr6xYw2kLp9TtUe3HfGjB7aD5oRiNm0Qs",
+      fingerprint: FINGERPRINT,
     },
     phone_lock_state: { locked: false, enabled: false },
   });
@@ -138,7 +142,7 @@ async function openPhone(
       };
     },
     {
-      shipped: SCHEDULE,
+      shipped: store,
       refused: REFUSED,
       unreachable: UNREACHABLE,
       paused: PAUSED,
@@ -177,7 +181,7 @@ test("a refused dial is redialled by itself, and named only once the declared re
 
   // Every declared redial refused too: now it is named, with the way back.
   const band = page.locator('[role="alert"]').filter({
-    hasText: "The desktop refused this device",
+    hasText: "The computer refused this device",
   });
   await expect(band).toBeVisible({ timeout: 90_000 });
   expect(await dials()).toBe(DIALS);
@@ -240,6 +244,33 @@ for (const scheme of ["light", "dark"] as const) {
     });
     await page.screenshot({
       path: testInfo.outputPath(`removed-${scheme}-375x667.png`),
+    });
+  });
+
+  // Told on an earlier launch: the phone opens on what it was told, at once,
+  // and dials nothing, as a computer with no paired device may listen nowhere.
+  test(`a phone a computer removed says so at once after a relaunch, and dials nothing, ${scheme}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    await page.emulateMedia({ colorScheme: scheme });
+    const { dials } = await openPhone(page, "removed", {
+      ...SCHEDULE,
+      "link.removed_by": FINGERPRINT,
+    });
+
+    const band = page.locator('[role="alert"]').filter({
+      hasText: "This computer removed this device",
+    });
+    await expect(band).toBeVisible({ timeout: 5_000 });
+    await expect(
+      band.getByRole("button", { name: "Pair again" }),
+    ).toBeVisible();
+    await expect(page.getByText(/connecting/i)).toHaveCount(0);
+    await page.waitForTimeout(SCHEDULE["link.retry_max_ms"] * 20);
+    expect(await dials()).toBe(0);
+    await page.screenshot({
+      path: testInfo.outputPath(`removed-relaunch-${scheme}-375x667.png`),
     });
   });
 

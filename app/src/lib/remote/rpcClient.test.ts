@@ -178,14 +178,14 @@ describe("rpc client", () => {
 
   // Pause is never unpairing. A phone told it was rejected reads that as
   // "this desktop dropped me", and the user's next move is to pair again.
-  it("says the desktop paused the link rather than that it rejected the phone", async () => {
+  it("says the computer paused the link rather than that it rejected the phone", async () => {
     const client = createRpcClient(socket, BOUND);
     const why: string[] = [];
     client.onClose((e) => why.push(e.message));
 
     socket.hangUp(CLOSE.PAUSED);
 
-    expect(why).toEqual(["the desktop paused the link"]);
+    expect(why).toEqual(["the computer paused the link"]);
   });
 
   it("answers an OK_RAW reply with an ArrayBuffer, as Tauri's raw response does", async () => {
