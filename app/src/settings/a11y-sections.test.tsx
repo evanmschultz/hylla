@@ -136,7 +136,7 @@ const SECTIONS: readonly Section[] = [
     name: "Models",
     load: async () => (await import("./sections/ModelsSection")).ModelsSection,
     min: 2,
-    opens: ["Declare route", "Add algo"],
+    opens: ["Declare route", "Add a model"],
   },
   {
     name: "Agents",

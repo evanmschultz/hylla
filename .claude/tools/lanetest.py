@@ -32,10 +32,13 @@ mint (no marker, wrong job in the marker, a symlink, not a direct child of the r
 name), keeps a dir some process still holds, and touches simulators only for a dir it minted —
 and even then keeps any device whose owner pid still lives.
 
-`orphans` finds the test-app state `release` can never reach: `~/Library` entries for
-`app.hylla.test.<job>` whose job has no registered lane worktree, no test dir, and no process
-holding them. It lists them; `--execute` deletes exactly those. `io.hylla.*` and every identifier
-outside the test prefix are never read.
+A lane app runs as its lane's slot, `app.hylla.test.slot<k>` (`app_slot`), never as its job.
+
+`orphans` finds the test-app state `release` can never reach: `~/Library` entries for a slot no
+test dir holds, or for an identifier of a job (`app.hylla.test.<job>`, from before slots) that has
+no registered lane worktree and no test dir; either only while no process holds them. It lists
+them; `--execute` deletes exactly those. `io.hylla.*` and every identifier outside the test prefix
+are never read.
 
     python3 -B lanetest.py release <job>
     python3 -B lanetest.py orphans [--execute]
@@ -61,9 +64,17 @@ IDENTIFIERS = "identifiers.json"
 # caches, logs, preferences, plugin stores. Measured: one 15 s run of a lane app wrote five of
 # these. Deleted only for an identifier this lane RECORDED, and only under a test prefix, so
 # stable (`app.hylla`) and dev (`app.hylla.dev`) state is out of reach by construction.
-LIBRARY = os.path.expanduser("~/Library")
+HOME_LIBRARY = os.path.expanduser("~/Library")
+LIBRARY = HOME_LIBRARY
 LIBRARY_DIRS = ("Application Support", "Caches", "Logs", "WebKit", "HTTPStorages")
-TEST_ID = re.compile(r"^(app\.hylla\.test|io\.hylla\.mobile\.test)\.[a-z0-9-]+$")
+# macOS keys two more dirs by identifier outside ~/Library: the per-user TEMP dir (WebKit's own
+# scratch, `$TMPDIR/<ident>/WebKit`) and the per-user CACHE dir (`<ident>/com.apple.metalfe`).
+# Measured: one real desktop launch wrote both. None reads them from `getconf`; a suite sets a list.
+USER_DIRS = None
+USER_DIR_KEYS = ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")
+# Every segment after a test prefix is [a-z0-9-]: a dotted tail such as `app.hylla.test.slot1.extra`
+# stays under the prefix that only test builds carry, and no segment can be empty or `..`.
+TEST_ID = re.compile(r"^(app\.hylla\.test|io\.hylla\.mobile\.test)(\.[a-z0-9-]+)+$")
 # The simctl runner `release` hands devices.py; None is the real one. Test suites set a recorder.
 SIM_RUNNER = None
 PIDS = "pids.json"
@@ -87,25 +98,117 @@ class LaneTestError(RuntimeError):
     pass
 
 
-# The job becomes the tail of a bundle identifier, and release deletes OS state by identifier, so
-# the mapping must be ONE-TO-ONE: `a.b`, `a_b` and `A-B` would all slug to `a-b`, and one lane's
-# release would delete another live lane's state. Only names the identifier carries verbatim pass.
+# The job names the lane's test dir and build dirs, and release deletes by that name, so the mapping
+# must be ONE-TO-ONE: `a.b`, `a_b` and `A-B` would all slug to `a-b`, and one lane's release would
+# delete another live lane's dir. Only names carried verbatim pass. `slot<k>` is a slot's identifier
+# tail (`app_slot`), so it is never a job: a job of that name would read as the slot.
 LANE_JOB = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 LANE_JOB_MAX = 60
+SLOT_TAIL = re.compile(r"slot([1-9][0-9]{0,3})")
 
 
 def valid_job(job):
     return (isinstance(job, str) and len(job) <= LANE_JOB_MAX and bool(LANE_JOB.fullmatch(job))
-            and not job.endswith(reap.TAURI))
+            and not job.endswith(reap.TAURI) and not SLOT_TAIL.fullmatch(job))
 
 
 def check_job(job):
     if not valid_job(job):
         raise LaneTestError(f"job {job!r} must be lowercase [a-z0-9] words joined by single dashes "
-                            f"(at most {LANE_JOB_MAX} chars, not ending -tauri): a test app's "
-                            "identifier must carry it verbatim")
+                            f"(at most {LANE_JOB_MAX} chars, not ending -tauri, not slot<n>): its "
+                            "test and build dirs must carry it verbatim")
     reap._check_id("lane", job)
     return job
+
+
+# A lane app runs as its lane's SLOT, never its job: macOS keeps a Dock tile and LaunchServices
+# record per bundle identifier, so an identifier per job left one dead tile for every job ever run.
+# A slot is a small number held by one live lane's test dir (`SLOT` file) and reused once that dir
+# is released, so live lanes never share one and the set stays as small as the most lanes ever live
+# at once. Taken under `SLOTS_LOCK`, so lanes started together never take the same one.
+SLOT = "slot"
+SLOTS_LOCK = "hylla-lane-slots.lock"
+
+
+def slot_identity(slot):
+    """(bundle identifier, product name) of slot `slot`. The product keeps the `Hylla Test ` prefix
+    the machine's window rules park by."""
+    return f"app.hylla.test.slot{slot}", f"Hylla Test slot{slot}"
+
+
+def _read_slot(path):
+    """The slot recorded in test dir `path`, or None when it holds none."""
+    try:
+        with open(os.path.join(path, SLOT), encoding="utf-8") as fh:
+            text = fh.read().strip()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise LaneTestError(f"{path}/{SLOT} unreadable ({e})") from None
+    m = SLOT_TAIL.fullmatch("slot" + text)
+    if not m:
+        raise LaneTestError(f"{path}/{SLOT} holds {text!r}, not a slot number")
+    return int(m.group(1))
+
+
+def held_slots(root):
+    """{slot: job} for every test dir this module minted under `root`."""
+    held = {}
+    for name in sorted(os.listdir(root)):
+        job = name[len(TESTDIR_PREFIX):]
+        if not name.startswith(TESTDIR_PREFIX) or not valid_job(job):
+            continue
+        path = os.path.join(root, name)
+        if refusal(path, job, root):
+            continue
+        slot = _read_slot(path)
+        if slot is not None:
+            held[slot] = job
+    return held
+
+
+def recorded_slot(job, root=None):
+    """The slot `job`'s test dir holds, or None: it never takes one."""
+    root = reap._root(root)
+    path = testdir(job, root)
+    if not os.path.lexists(path) or refusal(path, job, root):
+        return None
+    return _read_slot(path)
+
+
+def _no_hook(stage):
+    """What `app_slot` calls at each SLOT_HOOK stage when no test replaced it: nothing."""
+
+
+# Called by `app_slot` with "locking" just before it takes SLOTS_LOCK, and "chosen" once it has read
+# the held slots and picked one, before writing it. Only a test replaces it, to force the interleaving
+# of lanes started together that the lock exists to serialize.
+SLOT_HOOK = _no_hook
+
+
+def app_slot(job, root=None):
+    """`job`'s slot: the one its test dir holds, else the lowest no minted test dir holds."""
+    import fcntl
+    root = reap._root(root)
+    path, _ = ensure(job, root)
+    lock = os.path.join(root, SLOTS_LOCK)
+    reap._confine(lock)
+    with open(lock, "a", encoding="utf-8") as fh:
+        SLOT_HOOK("locking")
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        mine = _read_slot(path)
+        if mine is not None:
+            return mine
+        held = held_slots(root)
+        slot = 1
+        while slot in held:
+            slot += 1
+        SLOT_HOOK("chosen")
+        tmp = os.path.join(path, SLOT + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as out:
+            out.write(f"{slot}\n")
+        os.replace(tmp, os.path.join(path, SLOT))
+        return slot
 
 
 def testdir(job, root):
@@ -272,6 +375,33 @@ def _library_targets(ident):
         os.path.join(LIBRARY, "Saved Application State", ident + ".savedState")]
 
 
+def user_dirs():
+    """The per-user temp and cache dirs macOS keys app state by identifier in.
+
+    WHY ONLY BESIDE THE REAL LIBRARY: a suite that points LIBRARY into its own box and forgets
+    USER_DIRS must reach nothing of the developer's, so with LIBRARY redirected and USER_DIRS unset
+    there are none. Off macOS there are none. A `getconf` that cannot answer on macOS raises: a
+    release must not call state it could not find cleared."""
+    if USER_DIRS is not None:
+        return list(USER_DIRS)
+    if LIBRARY != HOME_LIBRARY or sys.platform != "darwin":
+        return []
+    dirs = []
+    for key in USER_DIR_KEYS:
+        p = subprocess.run(["getconf", key], capture_output=True, text=True)
+        path = p.stdout.strip()
+        if p.returncode or not os.path.isabs(path):
+            raise LaneTestError(f"`getconf {key}` gave no absolute dir (exit {p.returncode}): "
+                                f"{(p.stderr or p.stdout).strip()!r}")
+        dirs.append(path)
+    return dirs
+
+
+def _user_targets(ident):
+    """Every path macOS keeps `ident`'s own state at outside LIBRARY."""
+    return [os.path.join(d, ident) for d in user_dirs()]
+
+
 def _remove_library(target, report, dry_run):
     if not os.path.lexists(target):
         return
@@ -293,7 +423,7 @@ def _release_library(path, report, dry_run):
         if not isinstance(ident, str) or not TEST_ID.fullmatch(ident):
             report["kept"].append((f"identifier {ident!r}", "not a lane test identifier"))
             continue
-        for target in _library_targets(ident):
+        for target in _library_targets(ident) + _user_targets(ident):
             _remove_library(target, report, dry_run)
 
 
@@ -314,7 +444,7 @@ def library_ident(path):
 
 
 def _library_entries():
-    """{identifier: [paths]} for every existing `app.hylla.test.<job>` entry under LIBRARY, at
+    """{identifier: [paths]} for every existing `app.hylla.test.<job or slot>` entry under LIBRARY, at
     exactly the paths `_library_targets` names."""
     found = {}
     for d in LIBRARY_DIRS + ("Preferences", "Saved Application State"):
@@ -327,7 +457,8 @@ def _library_entries():
             path = os.path.join(base, name)
             ident = library_ident(name)
             m = ORPHAN_ID.fullmatch(ident)
-            if m and valid_job(m.group(1)) and path in _library_targets(ident):
+            tail_ok = m and (valid_job(m.group(1)) or SLOT_TAIL.fullmatch(m.group(1)))
+            if tail_ok and path in _library_targets(ident):
                 found.setdefault(ident, []).append(path)
     return found
 
@@ -352,7 +483,22 @@ def orphans(root=None, repo=None, lsof=None, execute=False):
     listed = bool(text) and any(line.startswith("p") for line in text.splitlines())
     for ident, paths in sorted(entries.items()):
         job = ORPHAN_ID.fullmatch(ident).group(1)
-        if job in REPORT_ONLY_JOBS:
+        slot = SLOT_TAIL.fullmatch(job)
+        if slot:
+            # A slot's state belongs to the lane whose test dir holds the slot, never to a job of
+            # the tail's name; asked again at the delete, as a job's test dir is.
+            holder = held_slots(root).get(int(slot.group(1)))
+            if holder is not None:
+                why = f"lane {holder}'s test dir holds the slot"
+            elif not listed:
+                why = "lsof unavailable or failed: in-use undecidable"
+            elif any(_holders(text, p) for p in paths):
+                why = "a running process holds it"
+            elif execute and int(slot.group(1)) in held_slots(root):
+                why = "a lane took the slot between the listing and the delete"
+            else:
+                why = None
+        elif job in REPORT_ONLY_JOBS:
             why = "the developer's call (MACHINE.md): reported, never deleted"
         elif reap._owned_by(job, lanes):
             why = "a registered lane worktree owns the job"

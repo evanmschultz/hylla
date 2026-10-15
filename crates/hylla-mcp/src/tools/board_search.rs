@@ -272,6 +272,19 @@ pub(crate) enum BoardSearchToolError {
     /// The serve is pinned to a card; the board is the orchestrator's.
     #[error("`{TOOL}` is orchestrator-only; this serve is pinned to card `{pinned}`")]
     OrchOnly { pinned: String },
+    /// This serve's own try, at its start, to make the board's vector index
+    /// failed. Nothing on a serve tries again, so this says what does work
+    /// rather than "try again".
+    #[error(
+        "`{TOOL}`: {} board search could not get ready on this serve: {}. Search by keyword (mode \"keyword\") meanwhile, or fix that and restart `hylla serve`, which makes the index as it starts. What failed: {reason}",
+        mode.as_str(),
+        cause.plain()
+    )]
+    ServeIndexFailed {
+        mode: SearchMode,
+        cause: hylla_work::IndexFailCause,
+        reason: String,
+    },
     /// The shared board search refused or failed.
     #[error("`{TOOL}`: {0}")]
     Search(#[from] BoardSearchRefusal),
@@ -288,6 +301,10 @@ impl BoardSearchToolError {
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
             Self::Search(R::ModelsNotWired) => "board-models-not-wired",
+            Self::Search(R::GettingReady { .. }) => "board-search-getting-ready",
+            Self::ServeIndexFailed { .. } | Self::Search(R::IndexFailed { .. }) => {
+                "board-search-index-failed"
+            }
             Self::Search(R::Model(_)) => "board-embedding-model-invalid",
             Self::Search(R::Weights(_)) => "board-ranking-weights-invalid",
             Self::Search(R::ZeroLimit) => "limit-invalid",
@@ -333,7 +350,7 @@ impl BoardSearchToolError {
 
     fn is_internal(&self) -> bool {
         match self {
-            Self::WorkNotConfigured | Self::Settings(_) => true,
+            Self::WorkNotConfigured | Self::Settings(_) | Self::ServeIndexFailed { .. } => true,
             Self::Search(refusal) => !refusal.is_caller_error(),
             Self::OrchOnly { .. } => false,
         }
@@ -356,6 +373,11 @@ impl From<BoardSearchToolError> for rmcp::ErrorData {
         }
         if let Some(field) = err.field() {
             data["field"] = serde_json::Value::String(field.to_owned());
+        }
+        if let BoardSearchToolError::ServeIndexFailed { cause, .. }
+        | BoardSearchToolError::Search(BoardSearchRefusal::IndexFailed { cause, .. }) = &err
+        {
+            data["cause"] = serde_json::json!(cause);
         }
         if err.is_internal() {
             rmcp::ErrorData::internal_error(err.to_string(), Some(data))
@@ -483,7 +505,7 @@ impl HyllaServer {
     /// Declares the board search setting (orch-only).
     #[tool(
         name = "hylla_settings_board_search_set",
-        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row and similarity_threshold, the least cosine similarity a card must reach for that model; the model is checked, and the board's vector index made, before anything is written. Off by default."
+        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row and similarity_threshold, the least cosine similarity a card must reach for that model. The model is checked when asked; the board's vector index is made when the person approves, before the setting is applied, and a model gone by then applies nothing. Off by default."
     )]
     async fn hylla_settings_board_search_set_tool(
         &self,
@@ -558,8 +580,24 @@ impl HyllaServer {
             withheld,
         )
         .await
-        .map_err(|e| self.naming_unreadable(e))?;
+        .map_err(|e| self.naming_unreadable(e))
+        .map_err(|e| self.naming_index_failure(e))?;
         Ok(output(page))
+    }
+
+    /// An index not made yet, on a serve whose own try to make it failed, is
+    /// that failure: nothing here is getting it ready.
+    fn naming_index_failure(&self, refusal: BoardSearchRefusal) -> BoardSearchToolError {
+        match (refusal, self.board_index_failure()) {
+            (BoardSearchRefusal::GettingReady { mode }, Some((cause, reason))) => {
+                BoardSearchToolError::ServeIndexFailed {
+                    mode,
+                    cause: *cause,
+                    reason: reason.clone(),
+                }
+            }
+            (other, _) => other.into(),
+        }
     }
 
     /// A board model refused for a key that lies under a settings.db row this
@@ -587,18 +625,18 @@ impl HyllaServer {
         })
     }
 
-    /// Checks the named model and makes the board's vector index before the
-    /// row is written, so a setting that is on is one a search can use.
+    /// Checks the named model, then writes the row. This call only ever runs
+    /// against the copy a settings request tries (DL-631 item 2), so it makes
+    /// nothing outside `settings.db`: the board's vector index is made after
+    /// the person's yes is recorded, by the host that recorded it.
     async fn run_board_search_settings_set(
         &self,
         params: BoardSearchSettingsDto,
     ) -> Result<BoardSearchSettingsSetOutput, BoardSearchToolError> {
-        let work = self
-            .work_graph()
+        self.work_graph()
             .ok_or(BoardSearchToolError::WorkNotConfigured)?;
         let db = self.settings_db()?;
-        let stored = hylla_work::declare_board_search(
-            work,
+        let stored = hylla_work::declare_board_search_unready(
             db,
             self.board_cascade(),
             params.into_settings(),
@@ -871,7 +909,7 @@ mod tests {
         let db = seeded().await;
         let server = server(&dir, Some(db.clone()))
             .await
-            .with_board_cascade(declared);
+            .with_board_cascade(declared.clone());
         let on = server
             .run_board_search_settings_set(BoardSearchSettingsDto {
                 embeddings: true,
@@ -897,14 +935,31 @@ mod tests {
             vec!["keyword", "vector", "mixed"]
         );
 
-        let vector = server
-            .run_board_search(BoardSearchParams {
-                query: Some("heron".to_owned()),
-                mode: Some(BoardSearchMode::Vector),
-                ..BoardSearchParams::default()
-            })
-            .await
-            .expect("vector");
+        let heron = || BoardSearchParams {
+            query: Some("heron".to_owned()),
+            mode: Some(BoardSearchMode::Vector),
+            ..BoardSearchParams::default()
+        };
+        // On, with no index made yet: the search says so rather than making
+        // one, since making it is the deciding host's.
+        let early = server.run_board_search(heron()).await;
+        assert!(
+            matches!(
+                early,
+                Err(BoardSearchToolError::Search(
+                    BoardSearchRefusal::GettingReady { .. }
+                ))
+            ),
+            "{early:?}"
+        );
+        let work = server.work_graph().expect("a work graph");
+        assert!(
+            hylla_work::ready_declared_board_search(work, &db, Some(&declared))
+                .await
+                .expect("the deciding host makes the index"),
+            "made now"
+        );
+        let vector = server.run_board_search(heron()).await.expect("vector");
         assert_eq!(vector.filtered.embedded_now, 2);
         assert_eq!(vector.cards.len(), 2);
         assert_eq!(vector.modes.len(), 3);

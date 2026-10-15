@@ -9,6 +9,7 @@ use std::process::Stdio;
 
 use serde_json::{Value, json};
 
+mod settings_approval;
 mod settings_rows;
 
 struct Env {
@@ -115,6 +116,19 @@ fn one(data_dir: &Path, call: (&str, Value)) -> Value {
     serve(data_dir, &[call]).remove(0)
 }
 
+/// Asks to turn meaning search on with `embed_board`; the call waits for the
+/// person's yes.
+fn turn_on_embeddings(data_dir: &Path) -> Value {
+    one(
+        data_dir,
+        (
+            "hylla_settings_board_search_set",
+            json!({"embeddings": true, "embedding_model": "embed_board",
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+        ),
+    )
+}
+
 /// [`one`] for a call that must succeed.
 fn ok(data_dir: &Path, call: (&str, Value)) -> Value {
     let response = one(data_dir, call);
@@ -211,36 +225,37 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     );
     let dir = env.data_dir.as_path();
     ok(dir, create("heron", "count the herons at dawn"));
-    ok(
-        dir,
-        (
-            "hylla_settings_board_search_set",
-            json!({"embeddings": true, "embedding_model": "embed_board",
-                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
-        ),
-    );
+    settings_approval::approve(dir, &turn_on_embeddings(dir));
     let listed = one(dir, ("tools/list", json!({})));
     assert_eq!(
         advertised_modes(&listed),
         vec!["keyword", "vector", "mixed"]
     );
 
+    // In the backlog: the person's yes to turning it on is a card too, in the
+    // column that waits on them, and the fixture model scores every text alike.
     let vector = ok(
         dir,
         (
             "hylla_board_search",
-            json!({"query": "birds", "mode": "vector"}),
+            json!({"query": "birds", "mode": "vector", "columns": ["backlog"]}),
         ),
     );
     let vector = &vector["result"]["structuredContent"];
-    assert_eq!(vector["filtered"]["embedded_now"], json!(1), "{vector}");
-    assert_eq!(vector["cards"][0]["card_id"], json!("heron"));
+    assert_eq!(vector["cards"][0]["card_id"], json!("heron"), "{vector}");
+    assert_eq!(vector["matched"], json!(1), "{vector}");
+    // The first meaning search embeds what was not yet embedded; the next
+    // embeds nothing.
+    assert!(
+        vector["filtered"]["embedded_now"].as_u64() >= Some(1),
+        "{vector}"
+    );
 
     let mixed = ok(
         dir,
         (
             "hylla_board_search",
-            json!({"query": "herons", "mode": "mixed"}),
+            json!({"query": "herons", "mode": "mixed", "columns": ["backlog"]}),
         ),
     );
     let mixed = &mixed["result"]["structuredContent"];
@@ -292,14 +307,7 @@ fn real_model_meaning_search_returns_only_cards_above_the_declared_threshold() {
         dir,
         create("garden", "Water the tomatoes and weed the beds"),
     );
-    ok(
-        dir,
-        (
-            "hylla_settings_board_search_set",
-            json!({"embeddings": true, "embedding_model": "embed_board",
-                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
-        ),
-    );
+    settings_approval::approve(dir, &turn_on_embeddings(dir));
 
     // Words: the keyword leg, the last word typed as a beginning.
     let words = ok(dir, ("hylla_board_search", json!({"query": "tomat"})));

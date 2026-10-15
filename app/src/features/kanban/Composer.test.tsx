@@ -329,6 +329,60 @@ describe("keeping the line being typed and Send in view", () => {
     expect(a.el.scrollTop).toBe(90);
     expect(a.send.getBoundingClientRect().bottom).toBe(491);
   });
+
+  it("counts the line's room from where a held row stops, not where it is drawn", () => {
+    // A sideways phone's Preview: the "To" row held under a label line that
+    // scrolls away, drawn from 220 to 264 and stuck, once scrolled, at the
+    // area's top inside its 4 px padding, 170 to 214. The preview's line
+    // from 286, Send from 320 to 356, past the area's 328 px foot. Counted
+    // from the row as drawn, the line's room was 22 px and Send stayed 6 px
+    // under the bar over the keyboard.
+    const el = document.createElement("div");
+    el.style.paddingTop = "4px";
+    const form = document.createElement("form");
+    form.setAttribute("data-composer", "");
+    const held = document.createElement("div");
+    held.setAttribute("data-composer-held", "");
+    const shown = document.createElement("section");
+    shown.style.lineHeight = "20px";
+    shown.style.paddingBottom = "8px";
+    const send = document.createElement("button");
+    form.append(held, shown, send);
+    el.append(form);
+    document.body.append(el);
+    placed.push(el);
+    const tops = new Map<Element, [number, number]>([
+      [el, [165, 328]],
+      [held, [220, 264]],
+      [shown, [270, 314]],
+      [send, [320, 356]],
+    ]);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this === held ? 44 : 1;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this === el ? 162 : 0;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientTop", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this === el ? 1 : 0;
+      },
+    );
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        const at = tops.get(this) ?? [0, 0];
+        const by = this === el ? 0 : el.scrollTop;
+        return { top: at[0] - by, bottom: at[1] - by } as DOMRect;
+      },
+    );
+    revealTyping(shown, send, el);
+    expect(el.scrollTop).toBe(28);
+    expect(send.getBoundingClientRect().bottom).toBe(328);
+  });
 });
 
 describe("a refused send", () => {

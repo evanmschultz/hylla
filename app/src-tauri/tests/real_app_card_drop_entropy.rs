@@ -72,7 +72,7 @@ async fn state(app: &RealApp, card: &str) -> serde_json::Value {
                 alerts: alerts(),
                 overlays: document.querySelectorAll('[data-drop-overlay]').length,
                 thread: detail()?.querySelector('[data-testid=\"kanban-thread\"]')?.textContent ?? null,
-                sendDisabled: form()?.querySelector('button[type=\"submit\"]')?.disabled ?? null });",
+                sendDisabled: form()?.querySelector('button[type=\"submit\"]')?.getAttribute('aria-disabled') === 'true' });",
     ))
     .await
 }
@@ -187,7 +187,8 @@ async fn send(app: &RealApp, card: &str) {
         .run_async(&page(
             card,
             "const b = form()?.querySelector('button[type=\"submit\"]');
-             if (!b || b.disabled) { done({ ok: false, error: 'send held', disabled: b?.disabled }); return; }
+             const held = b?.getAttribute('aria-disabled') === 'true';
+             if (!b || held) { done({ ok: false, error: 'send held', ariaDisabled: b?.getAttribute('aria-disabled') ?? null }); return; }
              b.click(); done({ ok: true });",
         ))
         .await;
@@ -241,8 +242,13 @@ async fn real_app_card_drop_entropy() {
     let after = finder.join("after-relaunch.txt");
     std::fs::write(&after, b"after\n").expect("after");
 
+    // One home for both launches, kept past the first: the relaunch restores
+    // the first launch's tabs, and their folder is in this home.
+    let home_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("app's home");
+    let home = std::fs::canonicalize(home_dir.path()).expect("resolved home");
+
     let card = seed_card(data.path()).await;
-    let app = RealApp::launch(&bin, data.path()).await;
+    let app = RealApp::launch_in_home(&bin, data.path(), &home).await;
     let workspace = std::fs::canonicalize(app.app.home().join("workspace")).expect("launch folder");
     app.make_repository_and_come_back(&workspace).await;
     let saved = workspace.join(".hylla/attachments");
@@ -428,9 +434,14 @@ async fn real_app_card_drop_entropy() {
 
     // E7: stop the app and start it again on the same data.
     drop(app.end().await);
-    let app = RealApp::launch(&bin, data.path()).await;
-    let workspace = std::fs::canonicalize(app.app.home().join("workspace")).expect("launch folder");
-    app.make_repository_and_come_back(&workspace).await;
+    let app = RealApp::launch_in_home(&bin, data.path(), &home).await;
+    assert_eq!(
+        std::fs::canonicalize(app.app.home().join("workspace")).expect("launch folder"),
+        workspace,
+        "the relaunch works in the first launch's folder"
+    );
+    // The project open before the stop is open again, with nothing done.
+    app.until_project(&workspace, "the app relaunched").await;
     open_card(&app, &card).await;
     let (ok, s, _) = until_state(&app, &card, Duration::from_secs(30), |s| {
         s["thread"]
@@ -443,6 +454,7 @@ async fn real_app_card_drop_entropy() {
         s["thread"] == thread_before,
         s["alerts"]
     );
+    assert!(ok, "the comment sent before the relaunch is gone: {s}");
     shot(&app, "entropy-e7-relaunched.png").await;
     let boxpt = middle_of(
         &app,
@@ -462,6 +474,7 @@ async fn real_app_card_drop_entropy() {
         "E7 drop works after relaunch: {ok}; waiting {:?}",
         waiting(&s)
     );
+    assert!(ok, "a drop after the relaunch did not wait in the box: {s}");
     shot(&app, "entropy-e7-drop.png").await;
     drop(app.end().await);
 }

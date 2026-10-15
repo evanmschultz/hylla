@@ -116,7 +116,10 @@ impl Tier {
             Tier::Doctests => "no changed path reaches a workspace package with a library",
             Tier::Size => "no changed path reaches hylla-cli",
             Tier::Foundation => "no changed path reaches hylla-foundation",
-            Tier::ToolSuites => "no changed path is dev tooling or the gate recipe",
+            Tier::ToolSuites => {
+                "no changed path is dev tooling, the gate recipe, or what declare and pair drive \
+                 on the real desktop"
+            }
             Tier::FrontendStatic => "no changed path is front-end source, config or lockfile",
             Tier::VitestApp => "no changed path is app front-end code or read by an app test",
             Tier::VitestMobile => "only prose changed",
@@ -287,6 +290,29 @@ pub const RULES: &[Rule] = &[
         effects: &[T(Tier::Lint), T(Tier::ToolSuites)],
         why: "Claude Code settings the hook and tool suites may read",
     },
+    // What `lanes.py declare` and `pair` drive on the real desktop, which the tool suites build
+    // and run (`lanes_declare_test.py`, `lanes_pair_test.py`). Held to the tool's own calls by
+    // `a_change_to_what_declare_and_pair_drive_runs_the_tool_suites`.
+    Rule {
+        pat: Pat::File("app/src-tauri/src/lib.rs"),
+        effects: &[Owner, T(Tier::ToolSuites)],
+        why: "defines the remote_* commands declare and pair drive on the real desktop",
+    },
+    Rule {
+        pat: Pat::File("app/src-tauri/capabilities/default.json"),
+        effects: &[Owner, VitestFull(Project::App), T(Tier::ToolSuites)],
+        why: "grants plugin:app|identifier, which declare and pair ask the real desktop",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-settings/src/phone_link.rs"),
+        effects: &[Owner, T(Tier::ToolSuites)],
+        why: "the phone-link row declare and pair save on the real desktop",
+    },
+    Rule {
+        pat: Pat::File("crates/hylla-settings/seed/phone_link_full_app.json"),
+        effects: &[Owner, T(Tier::ToolSuites)],
+        why: "the shipped list declare reads and puts on the real desktop",
+    },
     // The Tauri crates' configs and assets are read by front-end tests as well.
     Rule {
         pat: Pat::UnderNotExt("app/src-tauri/", ".rs"),
@@ -348,6 +374,17 @@ pub const RULES: &[Rule] = &[
             PackageAt("app/src-tauri/"),
         ],
         why: "app source the desktop app compiles in as the words its notices keep private",
+    },
+    Rule {
+        pat: Pat::File("app/src/settings/settingLabels.json"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+            T(Tier::RealApp),
+            PackageAt("crates/hylla-settings/"),
+        ],
+        why: "the setting names hylla-settings writes; its test holds the file equal to its table",
     },
     Rule {
         pat: Pat::Under("app/src/"),
@@ -429,6 +466,8 @@ pub const READS: &[(&str, &str)] = &[
     // The desktop crate's tests hold its Rust to the front end's own copies. Nothing depends on
     // the desktop crate, so a compiled-in read selects everything it reaches as well.
     ("app/src-tauri/", ".claude/tools/focus.py"),
+    // The background launcher asks it for the declared scratch root its shared folder sits in.
+    ("app/src-tauri/", ".claude/tools/reap.py"),
     ("app/src-tauri/", "app/src/lib/appStore.ts"),
     (
         "app/src-tauri/",
@@ -1508,6 +1547,105 @@ mod tests {
             assert!(runs.contains(t), "{t}: {runs:?}");
         }
         assert!(!runs.contains("tests"), "{runs:?}");
+    }
+
+    /// Every `.rs` file under `dir`, root-relative.
+    fn rust_files(dir: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("read a source dir") {
+            let path = entry.expect("a dir entry").path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let rel = path.strip_prefix(root()).expect("under the root");
+                out.push(rel.to_string_lossy().into_owned());
+            }
+        }
+    }
+
+    /// The files that define what `lanes.py declare` and `pair` drive on the real desktop: each
+    /// command they invoke, the capability granting `plugin:app|identifier`, the row type the
+    /// save takes, and the shipped list they read. Found from the tool's own calls, so a command
+    /// it starts to invoke is held here without anyone naming it.
+    fn real_tier_files() -> BTreeSet<String> {
+        let lanes = std::fs::read_to_string(root().join(".claude/tools/lanes.py")).unwrap();
+        let mut commands = BTreeSet::new();
+        for (at, m) in lanes.match_indices("invoke(\"") {
+            let rest = &lanes[at + m.len()..];
+            commands.insert(rest[..rest.find('"').unwrap()].to_owned());
+        }
+        assert!(
+            commands.contains("plugin:app|identifier")
+                && commands.contains("remote_link_settings_save")
+                && commands.len() >= 6,
+            "the scan of lanes.py found too few commands: {commands:?}"
+        );
+        let mut sources = Vec::new();
+        rust_files(&root().join("app/src-tauri/src"), &mut sources);
+        let mut files = BTreeSet::new();
+        for cmd in &commands {
+            if let Some(plugin) = cmd.strip_prefix("plugin:") {
+                assert_eq!(
+                    plugin, "app|identifier",
+                    "a plugin command no rule here names"
+                );
+                let caps = "app/src-tauri/capabilities/default.json";
+                let text = std::fs::read_to_string(root().join(caps)).unwrap();
+                assert!(
+                    text.contains("\"core:default\""),
+                    "{caps} grants no core:default"
+                );
+                files.insert(caps.to_owned());
+                continue;
+            }
+            let defining: Vec<&String> = sources
+                .iter()
+                .filter(|f| {
+                    let text = std::fs::read_to_string(root().join(f)).unwrap();
+                    text.contains(&format!("fn {cmd}(")) || text.contains(&format!("fn {cmd}<"))
+                })
+                .collect();
+            assert!(
+                !defining.is_empty(),
+                "no file under app/src-tauri/src defines {cmd}"
+            );
+            files.extend(defining.into_iter().cloned());
+        }
+        let row = "crates/hylla-settings/src/phone_link.rs";
+        let text = std::fs::read_to_string(root().join(row)).unwrap();
+        assert!(
+            text.contains("pub struct PhoneLink {"),
+            "{row} no longer holds the row"
+        );
+        files.insert(row.to_owned());
+        let seed = "crates/hylla-settings/seed/phone_link_full_app.json";
+        assert!(lanes.contains("phone_link_full_app.json") && root().join(seed).is_file());
+        files.insert(seed.to_owned());
+        files
+    }
+
+    /// The declare and pair suites run the real desktop (`lanes_declare_test.py`,
+    /// `lanes_pair_test.py`), so a change to what they drive must run them, while another file of
+    /// the same crates does not.
+    #[test]
+    fn a_change_to_what_declare_and_pair_drive_runs_the_tool_suites() {
+        let pkgs = real();
+        let files = real_tier_files();
+        assert!(files.contains("app/src-tauri/src/lib.rs"), "{files:?}");
+        for f in &files {
+            let p = of(&pkgs, &[f.as_str()]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            let runs = run_set(&p);
+            assert!(runs.contains("tool-suites"), "{f}: {runs:?}");
+        }
+        for f in [
+            "app/src-tauri/src/cli_install.rs",
+            "app/src-tauri/capabilities/clipboard.json",
+            "crates/hylla-settings/src/lib.rs",
+        ] {
+            assert!(!files.contains(f), "{f} is one of them: {files:?}");
+            let runs = run_set(&of(&pkgs, &[f]));
+            assert!(!runs.contains("tool-suites"), "{f}: {runs:?}");
+        }
     }
 
     #[test]

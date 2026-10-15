@@ -8,10 +8,11 @@
 # The signed phone build finds the Apple team itself (mobile/scripts/apple-team.sh).
 #
 # The desktop is a lane test app for job <agent-tag>: identifier
-# app.hylla.test.<agent-tag>, data in <scratch root>/hylla-lanetest-<agent-tag>/data.
-# Built as `app.hylla` it would share the installed app's state that macOS
-# keys by identifier, outside HYLLA_DATA_DIR. Clear it afterwards with
-# `python3 -B .claude/tools/lanetest.py release <agent-tag>`.
+# app.hylla.test.slot<k>, the slot the job's test dir holds (as `lanes.py app`
+# names it), data in <scratch root>/hylla-lanetest-<agent-tag>/data. Built as
+# `app.hylla` it would share the installed app's state that macOS keys by
+# identifier, outside HYLLA_DATA_DIR. Clear it, and free the slot, afterwards
+# with `python3 -B .claude/tools/lanetest.py release <agent-tag>`.
 #
 # This script builds and launches; the pairing itself is `lanes.py pair`, the
 # one implementation, which an agent with a running lane desktop and a
@@ -67,17 +68,23 @@ tools="$repo/.claude/tools"
 # the desktop ships and the one declared.
 (( declaring == 0 )) ||
   python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --check --lane "$repo" >/dev/null
-# The tag is the lane test job, which a bundle identifier carries verbatim.
-python3 -B -c '
+# The tag is the lane test job. Its desktop runs as the job's SLOT, taken here
+# before the build that compiles it in, through the one function `lanes.py app`
+# names its desktop with: `lanes.py pair` and `declare` accept only that
+# identity. The data dir is minted and the identifier recorded with it, so
+# `lanetest.py release <tag>` clears both and frees the slot.
+ident_line=$(python3 -B -c '
 import sys
 sys.path.insert(0, sys.argv[1])
-import lanetest
+import lanes, lanetest
 try:
-    lanetest.check_job(sys.argv[2])
-except (lanetest.LaneTestError, lanetest.reap.ReapError) as e:
+    print("\t".join(lanes.desktop_identity(sys.argv[2])))
+except (lanes.LaneError, lanetest.LaneTestError, lanetest.reap.ReapError) as e:
     sys.exit(f"self-pair: {e}")
-' "$tools" "$tag"
-identifier="app.hylla.test.$tag"
+' "$tools" "$tag")
+IFS=$'\t' read -r identifier product data <<<"$ident_line"
+[[ -n "$identifier" && -n "$product" && -n "$data" ]] ||
+  { echo "self-pair: no lane desktop identity for $tag" >&2; exit 1; }
 work="$root/$tag"
 shots="$work/shots"
 mkdir -p "$shots"
@@ -108,7 +115,7 @@ say "building the desktop"
 (cd "$repo/app" && pnpm build)
 #    TAURI_CONFIG is merged over tauri.conf.json by tauri-build and the
 #    context macro alike, as `tauri build --config` does.
-tauri_config=$(jq -nc --arg id "$identifier" --arg name "Hylla Test $tag" \
+tauri_config=$(jq -nc --arg id "$identifier" --arg name "$product" \
   '{identifier: $id, productName: $name}')
 (cd "$repo/app" && TAURI_CONFIG="$tauri_config" CARGO_TARGET_DIR="$target" \
   cargo build --manifest-path src-tauri/Cargo.toml --features wdio,tauri/custom-protocol)
@@ -134,16 +141,6 @@ wd_port=$(free_port)
 # In the BACKGROUND: its window shows behind whatever the developer is using and
 # never takes his keyboard. focus.py wraps the binary in a bundle, launches it
 # with `open -g`, and fails if it takes the front anyway.
-#    Its data dir is minted by lanetest, and the identifier recorded, so
-#    `lanetest.py release <tag>` clears both.
-data=$(python3 -B -c '
-import sys
-sys.path.insert(0, sys.argv[1])
-import lanetest
-_, data = lanetest.ensure(sys.argv[2])
-lanetest.record_identifier(sys.argv[2], sys.argv[3])
-print(data)
-' "$tools" "$tag" "$identifier")
 say "starting the desktop $identifier in the background (webdriver $wd_port, data $data)"
 focus_rc=0
 #    `--job` gives it the tag's own HOME inside that test dir, never the

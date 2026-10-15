@@ -381,7 +381,7 @@ async fn real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_progra
     let bin = bin("real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_program");
     let data = short_dir("ul");
     let socket = data.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
-    let id = background::next_launch_id(&bin);
+    let id = background::next_launch_id();
     let wrapper = background::wrap(&bin, &id);
     let app_exe = wrapper.join("Contents/MacOS/hylla-app");
 

@@ -46,6 +46,13 @@ impl Sandbox {
             ":memory:",
             settings_rows::UNREACHABLE_EMBED_BASE_URL,
         );
+        // The largest file a card may attach, declared as the person declares
+        // it: an agent's MCP call would wait for their yes instead.
+        settings_rows::settings_set(
+            &data_dir,
+            hylla_settings::ATTACHMENT_LIMITS_KEY,
+            &json!({"max_bytes": 1024 * 1024}).to_string(),
+        );
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
         let work_db = Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8 work db");
@@ -215,10 +222,6 @@ async fn the_orchestrator_writes_on_a_card_it_names() {
 
     let written = sandbox.orchestrator(&[
         (
-            "hylla_settings_attachment_limits_set",
-            json!({"max_bytes": 1024 * 1024}),
-        ),
-        (
             "hylla_card_comment",
             json!({"card_key": CARD_B, "author": ORCH, "body": "gate is green"}),
         ),
@@ -231,13 +234,12 @@ async fn the_orchestrator_writes_on_a_card_it_names() {
             json!({"card_key": CARD_B, "author": ORCH, "paths": [file]}),
         ),
     ]);
-    ok(&written[0]);
-    let comment = ok(&written[1]);
+    let comment = ok(&written[0]);
     assert_eq!(comment["card_id"], json!(CARD_B), "{comment}");
     assert_eq!(comment["author"], json!(ORCH), "{comment}");
-    let outcome = ok(&written[2]);
+    let outcome = ok(&written[1]);
     assert_eq!(outcome["card_id"], json!(CARD_B), "{outcome}");
-    ok(&written[3]);
+    ok(&written[2]);
 
     let board = sandbox.board();
     let card = card_in(&board, CARD_B);
@@ -268,10 +270,6 @@ async fn the_orchestrator_writes_on_a_card_it_names() {
 async fn a_pinned_agent_naming_another_card_is_refused_and_writes_nothing() {
     let sandbox = Sandbox::new().await;
     let file = sandbox.file("stray.png");
-    ok(&sandbox.orchestrator(&[(
-        "hylla_settings_attachment_limits_set",
-        json!({"max_bytes": 1024 * 1024}),
-    )])[0]);
 
     let answers = sandbox.agent_on(
         CARD_A,
@@ -395,10 +393,6 @@ async fn the_orchestrator_naming_an_absent_card_is_refused_and_writes_nothing() 
 
     let answers = sandbox.orchestrator(&[
         (
-            "hylla_settings_attachment_limits_set",
-            json!({"max_bytes": 1024 * 1024}),
-        ),
-        (
             "hylla_card_comment",
             json!({"card_key": ABSENT_CARD, "author": ORCH, "body": "lost"}),
         ),
@@ -411,8 +405,7 @@ async fn the_orchestrator_naming_an_absent_card_is_refused_and_writes_nothing() 
             json!({"card_key": ABSENT_CARD, "author": ORCH, "paths": [file]}),
         ),
     ]);
-    ok(&answers[0]);
-    for (answer, tool) in answers[1..].iter().zip([
+    for (answer, tool) in answers.iter().zip([
         "hylla_card_comment",
         "hylla_card_outcome",
         "hylla_card_attach",
@@ -445,10 +438,6 @@ async fn the_orchestrator_naming_no_card_is_told_to_name_one() {
 
     let answers = sandbox.orchestrator(&[
         (
-            "hylla_settings_attachment_limits_set",
-            json!({"max_bytes": 1024 * 1024}),
-        ),
-        (
             "hylla_card_comment",
             json!({"author": ORCH, "body": "nowhere"}),
         ),
@@ -469,8 +458,7 @@ async fn the_orchestrator_naming_no_card_is_told_to_name_one() {
             json!({"author": ORCH, "paths": [file]}),
         ),
     ]);
-    ok(&answers[0]);
-    for (answer, tool) in answers[1..4].iter().zip([
+    for (answer, tool) in answers[0..3].iter().zip([
         "hylla_card_comment",
         "hylla_card_outcome",
         "hylla_card_comment",
@@ -480,21 +468,21 @@ async fn the_orchestrator_naming_no_card_is_told_to_name_one() {
     // A pin argument has no pin to be held to here, so it is refused rather
     // than ignored.
     refused(
-        &answers[4],
+        &answers[3],
         "pin-arg-without-pin",
         "hylla_card_comment",
         &["card_id", "card_key"],
     );
     // Only the orchestrator attaches, so its schema requires the card and the
     // call is refused when it is parsed.
-    let attach = &answers[5]["result"];
-    assert_eq!(attach["isError"], json!(true), "{}", answers[5]);
+    let attach = &answers[4]["result"];
+    assert_eq!(attach["isError"], json!(true), "{}", answers[4]);
     assert!(
         attach["content"][0]["text"]
             .as_str()
             .is_some_and(|text| text.contains("missing field `card_key`")),
         "the refusal must say the card is missing: {}",
-        answers[5]
+        answers[4]
     );
 
     assert_eq!(sandbox.written_on(CARD_A), (0, 0, 0));

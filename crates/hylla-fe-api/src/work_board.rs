@@ -22,6 +22,7 @@ use crate::dto::{
     KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
 };
 use hylla_work::BoardOrder;
+use hylla_work::settings_request::{DecidedAhead, DecisionsAhead};
 
 /// The scope `hylla-work` writes every node under. Restated because the crate
 /// keeps it private; a mismatch fails the step lookup an answer makes, which
@@ -48,7 +49,8 @@ pub enum KanbanBoardError {
     /// No attachment size limit is declared, so no file can be sized before
     /// it is read.
     #[error(
-        "No attachment size limit is set, so Hylla cannot check this file's size before reading it. Set \"Largest attachment\" in Settings."
+        "No attachment size limit is set, so Hylla cannot check this file's size before reading it. Set \"{}\" in Settings.",
+        hylla_settings::ATTACHMENT_LIMIT_NAME
     )]
     AttachmentLimitsUndeclared,
     /// The owner has not said this file may be opened, so its bytes are not
@@ -234,7 +236,138 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         body: node.body,
         to: node.to,
         sent_at: node.sent_at,
+        settings_decision: settings_decision(node.settings_approval.as_ref()),
     })
+}
+
+/// The decision an answer to a settings request records, as the board shows it.
+pub(crate) fn settings_decision(
+    approval: Option<&hylla_work::SettingsApproval>,
+) -> Option<crate::dto::KanbanSettingsDecision> {
+    match approval {
+        Some(hylla_work::SettingsApproval::Decision {
+            approved,
+            comment,
+            changed,
+        }) => Some(crate::dto::KanbanSettingsDecision {
+            approved: *approved,
+            comment: comment.clone(),
+            changed: *changed,
+        }),
+        _ => None,
+    }
+}
+
+/// The settings change a question asks the person to approve, as the board
+/// shows it: every setting from and to.
+pub(crate) fn settings_request(
+    approval: Option<&hylla_work::SettingsApproval>,
+) -> Option<crate::dto::KanbanSettingsRequest> {
+    match approval {
+        Some(hylla_work::SettingsApproval::Request {
+            reason,
+            calls,
+            shown,
+            ..
+        }) => Some(crate::dto::KanbanSettingsRequest {
+            reason: reason.clone(),
+            tools: calls.iter().map(|c| c.tool.clone()).collect(),
+            changes: shown
+                .iter()
+                .map(|s| {
+                    let words = s.words();
+                    crate::dto::KanbanSettingChange {
+                        setting: s.setting.clone(),
+                        field: s.field.clone(),
+                        from: s.from.clone(),
+                        to: s.to.clone(),
+                        words: crate::dto::KanbanSettingWords {
+                            name: words.name,
+                            place: words.place,
+                            from: words.from,
+                            to: words.to,
+                        },
+                        asked_from: None,
+                    }
+                })
+                .collect(),
+        }),
+        _ => None,
+    }
+}
+
+/// Each OPEN settings request among `questions` as it reads now: every
+/// change's `from` is what the setting holds at this moment, and one that
+/// changed after it was asked keeps what it held then in `asked_from`, so the
+/// person sees it before choosing Approve. A decided request is left as it
+/// was asked: that is its record.
+///
+/// # Errors
+/// A question id that does not parse; a work or settings read failure.
+pub(crate) async fn settings_requests_now(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    questions: &mut [KanbanQuestion],
+) -> Result<(), KanbanBoardError> {
+    for question in questions {
+        let Some(request) = question.settings_request.as_mut() else {
+            continue;
+        };
+        if !question.answers.is_empty() {
+            continue;
+        }
+        let id = crate::parse_node_id(&question.id).map_err(|e| KanbanBoardError::Corrupt {
+            id: question.id.clone(),
+            reason: e.to_string(),
+        })?;
+        let node = work.node(&id).await?;
+        let Some(hylla_work::SettingsApproval::Request { changes, .. }) = &node.settings_approval
+        else {
+            continue;
+        };
+        let now = settings.shown_now(changes).await?;
+        for change in &mut request.changes {
+            let Some(line) = now
+                .iter()
+                .find(|n| n.setting == change.setting && n.field == change.field)
+            else {
+                continue;
+            };
+            if line.from == change.from {
+                continue;
+            }
+            change.asked_from = Some(crate::dto::KanbanAskedFrom {
+                from: change.from.take(),
+                words: change.words.from.take(),
+            });
+            change.from = line.from.clone();
+            change.words.from = line.words().from;
+        }
+    }
+    Ok(())
+}
+
+/// [`kanban_card`] as the person reads it now: a request `settings.db` has
+/// decided reads decided ([`BoardView::read_now`]), and an open settings
+/// request on the card says what each setting holds at this moment
+/// ([`settings_requests_now`]). Every screen that shows a card reads it so.
+///
+/// # Errors
+/// As [`kanban_card`], or a settings read failure.
+pub async fn kanban_card_now(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card_id: &str,
+) -> Result<KanbanCardRead, KanbanBoardError> {
+    let view = BoardView::read_now(work, settings).await?;
+    let mut read = card_in(&view, card_id)?;
+    if let Some(card) = read.card.as_mut() {
+        settings_requests_now(work, settings, &mut card.questions).await?;
+    }
+    if let Some(card) = read.free_card.as_mut() {
+        settings_requests_now(work, settings, &mut card.questions).await?;
+    }
+    Ok(read)
 }
 
 /// How far `item` has got with each of its recipients, in the order recorded.
@@ -717,10 +850,11 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
             max_bytes,
         }) => (
             sentence(&format!(
-                "{} is {}, over the {} limit. To open it, raise \"Largest attachment\" in Settings.",
+                "{} is {}, over the {} limit. To open it, raise \"{}\" in Settings.",
                 the_file(path),
                 hylla_work::plain_size(*size),
-                hylla_work::plain_size(*max_bytes)
+                hylla_work::plain_size(*max_bytes),
+                hylla_settings::ATTACHMENT_LIMIT_NAME
             )),
             format!("File: {path}"),
         ),
@@ -780,6 +914,7 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
                 }
                 let caused_by = followed_up(head, &node.id)?;
                 thread.questions.push(KanbanQuestion {
+                    settings_request: settings_request(node.settings_approval.as_ref()),
                     attachments: attachments(head, &node.id)?,
                     receipts: receipts(head, &node.id)?,
                     id: node.id.as_str().to_owned(),
@@ -1023,7 +1158,7 @@ pub async fn kanban_board(
     let recipients_default = default_recipients(settings).await?;
     let people = board_people(settings).await?;
     let looks = board_looks(settings).await?;
-    let view = BoardView::read(work).await?;
+    let view = BoardView::read_now(work, settings).await?;
     for column in &mut columns {
         column.order = view
             .order
@@ -1062,6 +1197,13 @@ pub async fn kanban_board(
             .position(|id| id.as_str() == card.id)
     };
     archived_cards.sort_by_key(|card| archived_at(card));
+
+    for card in &mut cards {
+        settings_requests_now(work, settings, &mut card.questions).await?;
+    }
+    for card in free_cards.iter_mut().chain(archived_cards.iter_mut()) {
+        settings_requests_now(work, settings, &mut card.questions).await?;
+    }
 
     let mut runs: Vec<KanbanRun> = view.runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
@@ -1210,11 +1352,30 @@ pub(crate) struct BoardView {
     /// Run node id → (escaped key, run DTO).
     pub(crate) runs: BTreeMap<NodeId, (String, KanbanRun)>,
     pub(crate) created: BTreeMap<NodeId, WorkNodeVersion>,
-    /// "Your order" at the same write.
+    /// "Your order" at the same write, with every card a decision is ahead
+    /// on where its answer will put it.
     pub(crate) order: BoardOrder,
+    /// The decisions `settings.db` holds whose answers `work.db` does not yet.
+    pub(crate) ahead: DecisionsAhead,
 }
 
 impl BoardView {
+    /// The board as every screen shows it: `work.db` at one write, with each
+    /// decision `settings.db` already holds laid over its request
+    /// ([`DecisionsAhead`]), so no read shows a decided request still asking.
+    /// It writes nothing and never waits on `work.db`'s write lock.
+    pub(crate) async fn read_now(
+        work: &WorkGraph,
+        settings: &SettingsDb,
+    ) -> Result<Self, KanbanBoardError> {
+        let mut view = Self::read(work).await?;
+        view.ahead = DecisionsAhead::read(work, &view.head, settings).await?;
+        view.ahead.reorder(&view.head, &mut view.order)?;
+        Ok(view)
+    }
+
+    /// `work.db` alone, with no decision laid over it: for what is about the
+    /// stored rows, never for what a screen shows.
     pub(crate) async fn read(work: &WorkGraph) -> Result<Self, KanbanBoardError> {
         let head = work.head().await?;
         // Read after the view, so every card in it has its first version here.
@@ -1235,11 +1396,86 @@ impl BoardView {
             runs,
             created,
             order,
+            ahead: DecisionsAhead::default(),
         })
     }
 
     pub(crate) fn entry(&self, card: &NodeId) -> Result<Option<BoardEntry>, KanbanBoardError> {
-        board_entry(&self.head, card, &self.runs, &self.created, &self.order)
+        let mut entry = board_entry(&self.head, card, &self.runs, &self.created, &self.order)?;
+        if let Some(entry) = entry.as_mut()
+            && !self.ahead.is_empty()
+        {
+            lay_decisions(&self.ahead, &self.order, entry)?;
+        }
+        Ok(entry)
+    }
+}
+
+/// `entry` as it reads with the decisions in `ahead`: each decided request
+/// answered, and a board card's body the outcome, in the column and place the
+/// answer's write gives it.
+fn lay_decisions(
+    ahead: &DecisionsAhead,
+    order: &BoardOrder,
+    entry: &mut BoardEntry,
+) -> Result<(), KanbanBoardError> {
+    let questions = match entry {
+        BoardEntry::Run(card) => &mut card.questions,
+        BoardEntry::Free(card) | BoardEntry::Archived(card) => &mut card.questions,
+    };
+    for question in questions {
+        if !question.answers.is_empty() {
+            continue;
+        }
+        let id = crate::parse_node_id(&question.id).map_err(|e| KanbanBoardError::Corrupt {
+            id: question.id.clone(),
+            reason: e.to_string(),
+        })?;
+        if let Some(decided) = ahead.on_question(&id) {
+            question.answers.push(decided_answer(decided));
+        }
+    }
+    let (BoardEntry::Free(card) | BoardEntry::Archived(card)) = entry else {
+        return Ok(());
+    };
+    let id = crate::parse_node_id(&card.id).map_err(|e| KanbanBoardError::Corrupt {
+        id: card.id.clone(),
+        reason: e.to_string(),
+    })?;
+    let Some(decided) = ahead.on_card(&id) else {
+        return Ok(());
+    };
+    card.body.clone_from(&decided.outcome);
+    if let Some(column) = ahead.column_of(&id, Some(&card.column)) {
+        card.column = column.to_owned();
+    }
+    card.position = if card.archived {
+        None
+    } else {
+        order.position(&card.column, &id)
+    };
+    Ok(())
+}
+
+/// The answer `decided` will be on the board, as the board shows an answer.
+fn decided_answer(decided: &DecidedAhead) -> KanbanEntry {
+    KanbanEntry {
+        id: decided.answer_id.as_str().to_owned(),
+        kind: "answer".to_owned(),
+        label: None,
+        notify: Some(true),
+        change: None,
+        author: hylla_work::DEVELOPER.to_owned(),
+        body: decided.answer.clone(),
+        attachments: Vec::new(),
+        to: decided.to.clone(),
+        sent_at: Some(decided.decision.decided_at.clone()),
+        receipts: Vec::new(),
+        settings_decision: Some(crate::dto::KanbanSettingsDecision {
+            approved: decided.decision.approved,
+            comment: decided.decision.comment.clone(),
+            changed: decided.decision.changed,
+        }),
     }
 }
 
@@ -1331,10 +1567,13 @@ pub async fn kanban_board_mark(
         .flat_map(|(alias, to)| [alias.clone(), to.clone()])
         .collect();
     let looks = board_looks(settings).await?;
+    // A decision shows on the board before `work.db` holds its answer, so a
+    // decision recorded moves the mark as a write does.
+    let (decisions, newest) = settings.settings_decisions_mark().await?;
     let written = work.high_water().await?;
     Ok(KanbanBoardMark {
         mark: format!(
-            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}",
+            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{decisions}.{newest}",
             write_number(written),
             columns_fingerprint(&columns),
             names_fingerprint(&recipients),
@@ -1357,11 +1596,19 @@ pub async fn kanban_card(
     work: &WorkGraph,
     card_id: &str,
 ) -> Result<KanbanCardRead, KanbanBoardError> {
+    // Refused before the read, as it always was.
+    crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
+        id: card_id.to_owned(),
+    })?;
+    card_in(&BoardView::read(work).await?, card_id)
+}
+
+/// Card `card_id` as `view` shows it, as [`kanban_card`] says.
+fn card_in(view: &BoardView, card_id: &str) -> Result<KanbanCardRead, KanbanBoardError> {
     let not_a_card = || KanbanBoardError::NotACard {
         id: card_id.to_owned(),
     };
     let id = crate::parse_node_id(card_id).map_err(|_| not_a_card())?;
-    let view = BoardView::read(work).await?;
     let mut read = KanbanCardRead {
         card: None,
         free_card: None,
@@ -2185,6 +2432,7 @@ mod tests {
             to: Vec::new(),
             sent_at: sent(id),
             receipts: Vec::new(),
+            settings_decision: None,
         };
         let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
             id: id.as_str().to_owned(),
@@ -2199,6 +2447,7 @@ mod tests {
             to: Vec::new(),
             sent_at: sent(id),
             receipts: Vec::new(),
+            settings_request: None,
         };
         let alpha_card = &board.cards[0];
         assert_eq!(alpha_card.writers, ["board-test"]);
@@ -2417,11 +2666,13 @@ mod tests {
                         to: vec!["board-test".into()],
                         sent_at: a.sent_at.clone(),
                         receipts: Vec::new(),
+                        settings_decision: None,
                     }],
                     attachments: Vec::new(),
                     to: Vec::new(),
                     sent_at: q.sent_at.clone(),
                     receipts: Vec::new(),
+                    settings_request: None,
                 }],
                 outcomes: Vec::new(),
                 writers: vec!["orch".into(), "board-test".into()],

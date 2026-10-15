@@ -5,10 +5,11 @@
  * times, and every name in full, are on request, behind the one fold arrow
  * (DL-546 item 1), so the thread is not cluttered with them.
  *
- * A line takes one or two lines of text however narrow the pane: the state's
- * words, then the first name and how many more, which go under the words
- * where they do not fit beside them. A long name is cut short there, never
- * broken a letter a line; it is said in full under the arrow.
+ * A line reads in as few lines as the pane allows: the state's words, then
+ * the first name and how many more, which go under the words where they do
+ * not fit beside them. A long name is cut short there, to no fewer than its
+ * first few letters, never broken a letter a line, and "and N more" goes
+ * under it in a pane too narrow for both; it is said in full under the arrow.
  *
  * An item sent to no one shows nothing: it was never sent.
  */
@@ -83,16 +84,29 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
                     className="size-3.5"
                   />
                 </span>
-                <span className="flex min-w-0 flex-1 flex-wrap gap-x-1">
+                {/* One sentence that wraps as words do: each line it runs on
+                    to starts at the line's left, never under the name. */}
+                <span className="min-w-0 flex-1">
                   <span className="whitespace-nowrap">
                     {DELIVERY_LINE[g.state]}
                   </span>{" "}
-                  <span className="flex min-w-0 max-w-full">
-                    <span className="min-w-0 truncate">{g.names[0]}</span>
-                    <span className="shrink-0 whitespace-pre">
-                      {andMore(g.names)}
-                    </span>
+                  {/* Whole where a line holds it, else on a line of its own,
+                      cut short only where that line is narrower: never cut
+                      to nothing. */}
+                  <span
+                    data-delivery-first=""
+                    className="inline-block max-w-full truncate align-top"
+                  >
+                    {g.names[0]}
                   </span>
+                  {g.names.length > 1 && (
+                    <>
+                      {" "}
+                      <span className="whitespace-nowrap">
+                        {andMore(g.names).trimStart()}
+                      </span>
+                    </>
+                  )}
                 </span>
               </li>
             ))}

@@ -314,48 +314,108 @@ mod tests {
         assert!(db.concept_analogy_policy().await.expect("read").is_some());
     }
 
-    /// Writers racing from one read, through separate handles on one file:
-    /// exactly one lands and every other is refused as changed, so no write
-    /// is lost without its writer being told.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn racing_writers_from_one_read_have_one_winner() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path =
-            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let seed = SettingsDb::open(&path).await.expect("open");
-        seed.concept_analogy_policy_set(row(0.25), Json::Null)
-            .await
-            .expect("seed");
-        let writers = 8;
-        let barrier = Arc::new(Barrier::new(writers));
+    /// How one racing writer ended.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Outcome {
+        Won,
+        /// Refused by the compare: the row was no longer the one it read.
+        Lost,
+        /// Refused by the lock budget: a rival held the write lock through
+        /// every attempt. Loud, and nothing written, so no write is lost
+        /// silently.
+        Exhausted,
+    }
+
+    /// Writer `i`'s write: the row every writer read, plus its own model.
+    fn mine(i: usize) -> Json {
+        json!({
+            "thresholds": {
+                "m": {"embed": 0.25, "judge": 0.5},
+                format!("w{i}"): {"embed": 0.1, "judge": 0.1},
+            },
+            "budget": 3,
+        })
+    }
+
+    /// Writer `i` writes over `row(0.25)`, the row every writer read. Any end
+    /// but the three [`Outcome`]s fails the test.
+    async fn write(db: &SettingsDb, i: usize) -> Outcome {
+        match db.concept_analogy_policy_set(mine(i), row(0.25)).await {
+            Ok(_) => Outcome::Won,
+            Err(SettingsError::ConceptAnalogyPolicyChanged { none_stored: false }) => Outcome::Lost,
+            Err(SettingsError::LockRetryExhausted {
+                attempts,
+                primary_code: 5 | 6,
+            }) if attempts == crate::retry::LOCK_RETRY_MAX_ATTEMPTS => Outcome::Exhausted,
+            Err(other) => panic!("writer {i}: {other:?}"),
+        }
+    }
+
+    /// Writers `ids` racing from one read, each through its own handle on the
+    /// file at `path`.
+    async fn race(
+        path: &camino::Utf8Path,
+        ids: std::ops::Range<usize>,
+    ) -> Vec<(usize, SettingsDb, Outcome)> {
+        let barrier = Arc::new(Barrier::new(ids.len()));
         let mut tasks = Vec::new();
-        for i in 0..writers {
-            let db = SettingsDb::open(&path).await.expect("open writer");
+        for i in ids {
+            let db = SettingsDb::open(path).await.expect("open writer");
             let barrier = Arc::clone(&barrier);
             tasks.push(tokio::spawn(async move {
-                // Each writer adds its own model to the row it read.
-                let mine = json!({
-                    "thresholds": {
-                        "m": {"embed": 0.25, "judge": 0.5},
-                        format!("w{i}"): {"embed": 0.1, "judge": 0.1},
-                    },
-                    "budget": 3,
-                });
                 barrier.wait().await;
-                (i, db.concept_analogy_policy_set(mine, row(0.25)).await)
+                let outcome = write(&db, i).await;
+                (i, db, outcome)
             }));
         }
-        let mut won = Vec::new();
+        let mut ended = Vec::new();
         for task in tasks {
-            let (i, result) = task.await.expect("join");
-            match result {
-                Ok(_) => won.push(i),
-                Err(SettingsError::ConceptAnalogyPolicyChanged { .. }) => {}
-                Err(other) => panic!("writer {i}: {other:?}"),
+            ended.push(task.await.expect("join"));
+        }
+        ended
+    }
+
+    /// The race's verdict: exactly one writer landed, and the row kept is the
+    /// winner's whole. A writer whose lock budget ran out is a loud
+    /// non-winner, and its write, sent again from the same read once nothing
+    /// contends, is refused by the compare, so it could never land over the
+    /// winner.
+    ///
+    /// At least one writer must lose the compare in the race itself, unless
+    /// every non-winner ran out of budget. That case is allowed because the
+    /// writers are the only lock holders: a writer that exhausted its budget
+    /// met a rival's lock on every attempt, which proves the writers
+    /// overlapped. It happens when the winner is descheduled while holding the
+    /// lock for longer than the budget's backoff, as on a loaded host under
+    /// coverage. Refusing it would make the test fail on scheduling, not on
+    /// the compare, and the resent writes still drive the compare for every
+    /// one of them.
+    async fn one_winner_whole(path: &camino::Utf8Path, ended: Vec<(usize, SettingsDb, Outcome)>) {
+        let won: Vec<usize> = ended
+            .iter()
+            .filter(|(_, _, o)| *o == Outcome::Won)
+            .map(|(i, _, _)| *i)
+            .collect();
+        let outcomes: Vec<(usize, Outcome)> = ended.iter().map(|(i, _, o)| (*i, *o)).collect();
+        assert_eq!(won.len(), 1, "exactly one writer lands: {outcomes:?}");
+        let lost = ended.iter().any(|(_, _, o)| *o == Outcome::Lost);
+        let all_exhausted = ended
+            .iter()
+            .all(|(_, _, o)| matches!(o, Outcome::Won | Outcome::Exhausted));
+        assert!(
+            lost || all_exhausted,
+            "a writer neither won, lost the compare, nor ran out of budget: {outcomes:?}"
+        );
+        for (i, db, outcome) in &ended {
+            if *outcome == Outcome::Exhausted {
+                assert_eq!(
+                    write(db, *i).await,
+                    Outcome::Lost,
+                    "writer {i}'s write from the race's read, sent again"
+                );
             }
         }
-        assert_eq!(won.len(), 1, "exactly one writer lands: {won:?}");
-        let kept = SettingsDb::open(&path)
+        let kept = SettingsDb::open(path)
             .await
             .expect("reopen")
             .concept_analogy_policy()
@@ -367,5 +427,62 @@ mod tests {
             ["m".to_owned(), format!("w{}", won[0])],
             "the row kept is the winner's, whole"
         );
+    }
+
+    async fn seeded() -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        SettingsDb::open(&path)
+            .await
+            .expect("open")
+            .concept_analogy_policy_set(row(0.25), Json::Null)
+            .await
+            .expect("seed");
+        (dir, path)
+    }
+
+    /// Writers racing from one read, through separate handles on one file:
+    /// exactly one lands and every other is refused, as changed or as out of
+    /// lock budget, so no write is lost without its writer being told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn racing_writers_from_one_read_have_one_winner() {
+        let (_dir, path) = seeded().await;
+        let ended = race(&path, 0..8).await;
+        one_winner_whole(&path, ended).await;
+    }
+
+    /// The race's verdict holds when writers run out of lock budget, made
+    /// certain by a rival handle holding the write lock: some exhaust and the
+    /// rest race once it is released, or the winner lands first and every
+    /// other writer exhausts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_writer_out_of_lock_budget_is_a_loud_non_winner() {
+        use crate::retry::contention::{hold_write_lock_forever, release_write_lock};
+
+        let (_dir, path) = seeded().await;
+        let holder = SettingsDb::open(&path).await.expect("open holder");
+        hold_write_lock_forever(&holder).await;
+        let mut ended = race(&path, 0..2).await;
+        release_write_lock(&holder).await;
+        assert!(
+            ended.iter().all(|(_, _, o)| *o == Outcome::Exhausted),
+            "every writer under the held lock exhausts"
+        );
+        ended.extend(race(&path, 2..8).await);
+        one_winner_whole(&path, ended).await;
+
+        let (_dir, path) = seeded().await;
+        let first = SettingsDb::open(&path).await.expect("open winner");
+        let mut ended = vec![(0, first.clone(), write(&first, 0).await)];
+        let holder = SettingsDb::open(&path).await.expect("open holder");
+        hold_write_lock_forever(&holder).await;
+        ended.extend(race(&path, 1..8).await);
+        release_write_lock(&holder).await;
+        assert!(
+            ended[1..].iter().all(|(_, _, o)| *o == Outcome::Exhausted),
+            "every writer under the held lock exhausts"
+        );
+        one_winner_whole(&path, ended).await;
     }
 }

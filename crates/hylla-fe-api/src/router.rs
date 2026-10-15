@@ -317,6 +317,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
         .route("/board_search", post(board_search_route))
+        .route("/board_search_retry", post(board_search_retry_route))
         .route(
             "/board_search_settings",
             get(board_search_settings_get).post(board_search_settings_set),
@@ -579,7 +580,7 @@ async fn kanban_card_route(
     Query(q): Query<CardQuery>,
 ) -> Result<Json<crate::dto::KanbanCardRead>, SettingsHttpError> {
     Ok(Json(
-        crate::work_board::kanban_card(&state.work, &q.id).await?,
+        crate::work_board::kanban_card_now(&state.work, &state.settings, &q.id).await?,
     ))
 }
 
@@ -737,15 +738,37 @@ async fn board_search_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<crate::board_search::BoardSearchRequest>,
 ) -> Result<Json<crate::board_search::BoardSearchAnswer>, BoardSearchHttpError> {
-    Ok(Json(
-        crate::board_search::board_search(
-            &state.work,
-            &state.settings,
-            state.board_cascade.as_deref(),
-            req,
-        )
-        .await?,
-    ))
+    let cascade = state.board_cascade.as_deref();
+    Ok(Json(match &state.card_answer {
+        CardAnswerHost::Hosted(runner) => {
+            crate::board_search::board_search_hosted(
+                &state.work,
+                &state.settings,
+                cascade,
+                runner,
+                req,
+            )
+            .await?
+        }
+        CardAnswerHost::NotHosted(_) => {
+            crate::board_search::board_search(&state.work, &state.settings, cascade, req).await?
+        }
+    }))
+}
+
+/// `POST /board_search_retry`: the person's "Try again" after meaning search
+/// failed to get ready. Answers at once; the index is tried in the
+/// background, and the next search says how it went.
+async fn board_search_retry_route(
+    State(state): State<RouterState>,
+) -> Result<Json<serde_json::Value>, SettingsHttpError> {
+    match &state.card_answer {
+        CardAnswerHost::Hosted(runner) => {
+            runner.retry_meaning_index();
+            Ok(Json(serde_json::json!({ "retrying": true })))
+        }
+        CardAnswerHost::NotHosted(why) => Err(SettingsHttpError::NotHosted(why.to_string())),
+    }
 }
 
 /// `GET /board_search_settings`: `{ "settings": { … } | null }`.
@@ -792,20 +815,33 @@ impl From<crate::board_search::BoardSearchRefusal> for SettingsHttpError {
 /// A board search refusal on the devserver: the status the settings routes
 /// give it, and the body every host sends for it
 /// ([`crate::board_search::BoardSearchRefusalWire`]), so the front end reads
-/// one shape on every host.
-struct BoardSearchHttpError(crate::board_search::BoardSearchRefusal);
+/// one shape on every host. A refusal of the setting itself keeps the body
+/// its own path gives it.
+struct BoardSearchHttpError {
+    refusal: crate::board_search::BoardSearchRefusal,
+    wire: crate::board_search::BoardSearchRefusalWire,
+}
 
 impl From<crate::board_search::BoardSearchRefusal> for BoardSearchHttpError {
-    fn from(e: crate::board_search::BoardSearchRefusal) -> Self {
-        Self(e)
+    fn from(refusal: crate::board_search::BoardSearchRefusal) -> Self {
+        let wire = crate::board_search::BoardSearchRefusalWire::from(&refusal);
+        Self { refusal, wire }
+    }
+}
+
+impl From<crate::board_search::BoardSearchSettingsRefusal> for BoardSearchHttpError {
+    fn from(e: crate::board_search::BoardSearchSettingsRefusal) -> Self {
+        let wire = crate::board_search::BoardSearchRefusalWire::from(&e);
+        Self { refusal: e.0, wire }
     }
 }
 
 impl IntoResponse for BoardSearchHttpError {
     fn into_response(self) -> Response {
-        let wire = crate::board_search::BoardSearchRefusalWire::from(&self.0);
-        let (parts, _) = SettingsHttpError::from(self.0).into_response().into_parts();
-        (parts, Json(wire)).into_response()
+        let (parts, _) = SettingsHttpError::from(self.refusal)
+            .into_response()
+            .into_parts();
+        (parts, Json(self.wire)).into_response()
     }
 }
 
@@ -1116,16 +1152,7 @@ async fn card_answer_route(
             return SettingsHttpError::NotHosted(why.to_string()).into_response();
         }
     };
-    match runner
-        .answer_with_files(
-            &req.card_id,
-            &req.question_id,
-            &req.text,
-            req.attachments,
-            req.to,
-        )
-        .await
-    {
+    match runner.answer_request(req).await {
         Ok(outcome) => Json(outcome).into_response(),
         Err(e) => SettingsHttpError::from(e).into_response(),
     }
@@ -1677,7 +1704,16 @@ impl From<CardChangeError> for SettingsHttpError {
 impl From<CardAnswerError> for SettingsHttpError {
     fn from(e: CardAnswerError) -> Self {
         match e {
-            CardAnswerError::EmptyAnswer => SettingsHttpError::Bad(e.to_string()),
+            CardAnswerError::EmptyAnswer
+            | CardAnswerError::NeedsDecision
+            | CardAnswerError::NotASettingsRequest
+            | CardAnswerError::DecisionWithFiles => SettingsHttpError::Bad(e.to_string()),
+            // The settings moved since the request was asked: the state refuses it.
+            CardAnswerError::SettingsChanged { .. } => SettingsHttpError::Conflict(e.to_string()),
+            // The declaration the request writes cannot be used here: the
+            // same refusal the Settings window gives, before anything lands.
+            CardAnswerError::NotReady { .. } => SettingsHttpError::Bad(e.to_string()),
+            CardAnswerError::Decision(_) => SettingsHttpError::Internal(e.to_string()),
             // A question absent from the named card is, for that card, a question that does not
             // exist.
             CardAnswerError::UnknownCard { .. }
@@ -1877,7 +1913,14 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::BoardDeclarationInUse { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
-                    | SettingsError::ConceptAnalogyPolicyChanged { .. } => StatusCode::CONFLICT,
+                    | SettingsError::ConceptAnalogyPolicyChanged { .. }
+                    // A settings request whose settings changed since it was
+                    // asked, or that was already decided: the state refuses it.
+                    | SettingsError::ChangeStale { .. }
+                    | SettingsError::RequestDecided { .. } => StatusCode::CONFLICT,
+                    // A request naming what settings.db lacks: no write the
+                    // person can make applies it.
+                    SettingsError::ChangeSetRefused(_) => StatusCode::UNPROCESSABLE_ENTITY,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     // A stored row no request wrote: the operator declares it
@@ -4188,6 +4231,85 @@ mod tests {
         );
     }
 
+    /// Saving the setting is no search: when the devserver cannot write its
+    /// `work.db` while turning meaning on, Settings gets the host's own words
+    /// as `other`, never a search that could not finish, and nothing is saved.
+    #[tokio::test]
+    async fn board_search_settings_route_keeps_the_settings_own_refusal_when_work_db_is_unwritable()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cascade = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).expect("the shipped defaults");
+        cascade.push(
+            hylla_config::Layer::defaults(
+                "[models.embed_board]\nmodel = \"local/nomic-embed-text\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\n\n[providers.local]\nbase_url = \"http://127.0.0.1:9/v1\"\nauth_mode = \"none\"\ntimeout_ms = 1000\nconnect_timeout_ms = 500\n",
+            )
+            .expect("model"),
+        );
+        let work_db = dir.path().join("work.db");
+        let work = WorkGraph::open_at(
+            &camino::Utf8PathBuf::from_path_buf(work_db.clone()).expect("utf8"),
+            &cascade,
+        )
+        .await
+        .expect("work.db");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings.seed_default_board_search().await.expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), work)
+                .await
+                .expect("state")
+                .with_board_cascade(cascade),
+        );
+        let read_only = |on: bool| {
+            let mut perms = std::fs::metadata(&work_db).expect("work.db").permissions();
+            perms.set_readonly(on);
+            std::fs::set_permissions(&work_db, perms).expect("set work.db's permissions");
+        };
+
+        read_only(true);
+        let response = oneshot(
+            app,
+            axum::http::Request::post("/board_search_settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"embeddings":true,"embedding_model":"embed_board","similarity_threshold":0.3,"keyword_weight":1,"vector_weight":1}"#,
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("infallible");
+        read_only(false);
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let refused: serde_json::Value = serde_json::from_slice(&bytes).expect("a json body");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+        let words = refused["error"].as_str().unwrap_or_default();
+        assert!(words.contains("readonly"), "{refused}");
+        assert_eq!(
+            refused,
+            serde_json::json!({ "error": words, "refusal": "other" }),
+            "the setting's own refusal, with no search failure's cause"
+        );
+        assert!(
+            !settings
+                .board_search()
+                .await
+                .expect("read")
+                .is_some_and(|s| s.embeddings),
+            "a refused save writes nothing"
+        );
+    }
+
     /// Percent-encodes everything but unreserved characters, so an id or a
     /// path travels as one query value.
     fn urlencoding(raw: &str) -> String {
@@ -5451,6 +5573,40 @@ mod tests {
                 serde_json::json!({"card_id": "c", "question_id": "q", "text": "t", "to": ["o"]})
                     .to_string(),
             ))
+            .expect("request");
+        let response = oneshot(app, request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("runs no workflows")),
+            "{body}"
+        );
+    }
+
+    /// "Try again" for meaning search on a host that makes no index, having no answer runner, is
+    /// a typed 501 naming why, never a 200 that tries nothing.
+    #[tokio::test]
+    async fn board_search_retry_without_a_runner_is_refused_as_not_hosted() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let request = axum::http::Request::post("/board_search_retry")
+            .body(Body::empty())
             .expect("request");
         let response = oneshot(app, request).await.expect("infallible");
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);

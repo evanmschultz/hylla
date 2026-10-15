@@ -162,7 +162,7 @@ test.describe("the keychain speaks only when it fails", () => {
     await expect(page.getByRole("tab", { name: "Agents" })).toHaveCount(0);
     // Control: both of Hylla's own panels loaded from the real backend, so the
     // page shown is the one a user sees, not two error cards.
-    await expect(page.getByText("Add algo", { exact: true })).toBeVisible();
+    await expect(page.getByText("Add a model", { exact: true })).toBeVisible();
     await expect(page.locator('[data-tone="error"]')).toHaveCount(0);
 
     const file = testInfo.outputPath(

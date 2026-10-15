@@ -344,6 +344,60 @@ def library_state_cleared():
             fail(f"release deleted OS state of {ident}, which is not a lane test app")
 
 
+def user_dir_state_cleared():
+    """What a lane app's WebKit and Metal wrote under its identifier in the per-user temp and cache
+    dirs goes with the lane; another identifier's there, recorded by nobody, stays."""
+    root = new_root("tmpstate")
+    temp, cache = os.path.join(BOX, "user-T"), os.path.join(BOX, "user-C")
+    saved = lt.USER_DIRS
+    lt.USER_DIRS = [temp, cache]
+    try:
+        mine, dotted, other = ("app.hylla.test.slot7", "app.hylla.test.slot7.extra",
+                               "app.hylla.test.slot8")
+        for d in (temp, cache):
+            for ident in (mine, dotted, other, "app.hylla", "app.hylla.dev"):
+                os.makedirs(os.path.join(d, ident, "WebKit"), exist_ok=True)
+        lt.record_identifier("tmpstate", mine, root)
+        lt.record_identifier("tmpstate", dotted, root)
+        rep = lt.release("tmpstate", root, sim_runner=FakeSim([]), lsof=lsof_now)
+        for d in (temp, cache):
+            for ident in (mine, dotted):
+                if os.path.lexists(os.path.join(d, ident)):
+                    fail(f"release left {ident}'s state in {d}: {rep}")
+            for ident in (other, "app.hylla", "app.hylla.dev"):
+                if not os.path.isdir(os.path.join(d, ident, "WebKit")):
+                    fail(f"release deleted {ident}'s state in {d}, which it never recorded")
+        for d in (temp, cache):
+            if os.path.join(d, mine) not in rep["deleted"]:
+                fail(f"release did not report deleting {os.path.join(d, mine)}: {rep}")
+    finally:
+        lt.USER_DIRS = saved
+
+
+def user_dirs_follow_only_the_real_library():
+    """A suite that points LIBRARY into its box and sets no USER_DIRS reaches no per-user dir."""
+    saved = lt.USER_DIRS
+    lt.USER_DIRS = None
+    try:
+        if lt.LIBRARY == lt.HOME_LIBRARY:
+            return fail("control: this suite's LIBRARY is the real one")
+        if lt.user_dirs():
+            fail(f"with LIBRARY redirected, user_dirs() named {lt.user_dirs()}")
+        lt.LIBRARY = lt.HOME_LIBRARY
+        try:
+            got = lt.user_dirs()
+        finally:
+            lt.LIBRARY = os.path.join(BOX, "Library")
+        if sys.platform == "darwin":
+            tmp = os.path.realpath(subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"],
+                                                  capture_output=True, text=True).stdout.strip())
+            if len(got) != 2 or os.path.realpath(got[0]) != tmp:
+                fail(f"beside the real LIBRARY, user_dirs() named {got}, not the temp dir {tmp} "
+                     "and the cache dir")
+    finally:
+        lt.USER_DIRS = saved
+
+
 def job_names_map_one_to_one():
     """F1: only names an identifier carries verbatim; F5: no trailing newline slips through."""
     for bad in ("a.b", "a_b", "A", "A-B", "a-", "a.", "a_", "a--b", "-a", "a\n", "", "a b",
@@ -374,11 +428,13 @@ def identifiers_are_exact():
     """M5b: the prefix itself and a longer word are not test identifiers."""
     root = new_root("ids")
     for bad in ("app.hylla.test", "app.hylla.testfoo", "app.hylla.testfoo.x", "app.hylla.test.x\n",
-                "app.hylla.test.A", "app.hylla", "app.hylla.dev"):
+                "app.hylla.test.A", "app.hylla", "app.hylla.dev", "app.hylla.test.", "app.hylla.test.x.",
+                "app.hylla.test..x", "app.hylla.test.x/../y", "io.hylla.mobile", "io.hylla.mobile.x"):
         if _raises(lambda b=bad: lt.record_identifier("ids", b, root)) is None:
             fail(f"record_identifier accepted {bad!r}")
-    if _raises(lambda: lt.record_identifier("ids", "app.hylla.test.ids", root)) is not None:
-        fail("control: record_identifier refused a real test identifier")
+    for good in ("app.hylla.test.ids", "app.hylla.test.slot1.extra", "io.hylla.mobile.test.x"):
+        if _raises(lambda g=good: lt.record_identifier("ids", g, root)) is not None:
+            fail(f"control: record_identifier refused the test identifier {good!r}")
 
 
 def unusable_pids_refused():
@@ -813,6 +869,109 @@ def sweep_reports_orphans():
         lt.LIBRARY = saved_lib
 
 
+def app_slots_are_reused_never_shared():
+    """A lane app runs as its SLOT, never its job: live lanes never share a slot, a lane keeps its
+    own, and a released lane's slot goes to the next one, so the machine sees one test app per
+    slot instead of one per job ever run."""
+    root = new_root("slots")
+    a, b = lt.app_slot("job-a", root), lt.app_slot("job-b", root)
+    if a == b:
+        fail(f"two live lanes share slot {a}")
+    if lt.app_slot("job-a", root) != a:
+        fail("a lane asked again got a different slot")
+    if lt.recorded_slot("job-c", root) is not None:
+        fail("a lane that never asked has a slot")
+    lt.release("job-a", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    c = lt.app_slot("job-c", root)
+    if c != a:
+        fail(f"the released slot {a} was not reused: the next lane got {c}")
+    if lt.app_slot("job-b", root) != b:
+        fail("a live lane lost its slot when another was released")
+    for job in ("slot1", "slot12"):
+        if lt.valid_job(job):
+            fail(f"valid_job accepted {job!r}, which reads as a slot's identifier tail")
+    slots_race(new_root("slots-race"))
+
+
+# How long a lane that has picked its slot waits for the others to pick theirs. Without the lock
+# they all pick within moments of passing the start line together; with it, the others are blocked
+# on the lock, so each lane waits this long once.
+RACE_GRACE_S = 4
+RACE_LANES = 3
+# Each racer replaces lanetest's SLOT_HOOK with a barrier in a shared folder: every lane reaches the
+# lock together ("locking"), then a lane that has picked a slot waits for every other lane to have
+# picked one ("chosen") before writing its own. With the lock, at most one lane is past it, so the
+# barrier times out and each writes in turn; without it, every lane picks before any writes, so they
+# all pick the same slot, every time.
+RACER = r"""
+import os, sys, time
+tools, gate, n, grace, job, root = sys.argv[1:7]
+sys.path.insert(0, tools)
+import lanetest
+
+
+def barrier(stage):
+    open(os.path.join(gate, f"{stage}-{job}"), "w").close()
+    deadline = time.monotonic() + (60 if stage == "locking" else float(grace))
+    while time.monotonic() < deadline:
+        if sum(name.startswith(stage + "-") for name in os.listdir(gate)) >= int(n):
+            return
+        time.sleep(0.02)
+    if stage == "locking":
+        sys.exit(f"{job}: the other racers never reached the lock")
+
+
+lanetest.SLOT_HOOK = barrier
+print(lanetest.app_slot(job, root))
+"""
+
+
+def slots_race(root):
+    """Lanes started together take slots under one lock: never the same one."""
+    gate = tempfile.mkdtemp(dir=BOX, prefix="slots-gate-")
+    tools = os.path.dirname(os.path.abspath(__file__))
+    procs = [subprocess.Popen([sys.executable, "-B", "-c", RACER, tools, gate, str(RACE_LANES),
+                               str(RACE_GRACE_S), f"race-{i}", root],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+             for i in range(RACE_LANES)]
+    got = []
+    for p in procs:
+        out, err = p.communicate(timeout=120)
+        if p.returncode:
+            fail(f"a concurrent app_slot failed: {err.strip()}")
+        got.append(out.strip())
+    chosen = sorted(n for n in os.listdir(gate) if n.startswith("chosen-"))
+    if len(chosen) != RACE_LANES:
+        fail(f"control: not every racer reached the chosen stage, so the race was never run: "
+             f"{chosen}")
+    if len(set(got)) != len(got):
+        fail(f"lanes started together share slots: {got}")
+
+
+def slot_state_orphans():
+    """A slot's Library state is kept while a lane test dir holds the slot and is an orphan once
+    none does: the slot's tail is never read as a job name."""
+    saved_lib = lt.LIBRARY
+    try:
+        root = new_root("slotorph")
+        repo = lane_repo("alive")
+        lib = os.path.join(BOX, "Library-slots")
+        lt.LIBRARY = lib
+        held = lt.app_slot("holder", root)
+        state = {}
+        for slot in (held, held + 1):
+            p = os.path.join(lib, "Caches", lt.slot_identity(slot)[0])
+            os.makedirs(p)
+            state[slot] = p
+        rep = lt.orphans(root=root, repo=repo, lsof=lsof_now, execute=True)
+        if not os.path.isdir(state[held]):
+            fail(f"orphans deleted slot {held}'s state while lane holder holds it: {rep}")
+        if os.path.isdir(state[held + 1]):
+            fail(f"orphans kept slot {held + 1}'s state, which no lane holds: {rep}")
+    finally:
+        lt.LIBRARY = saved_lib
+
+
 def stop_role_stops_only_that_role():
     root = new_root("role")
     app = sleeper("role", root)
@@ -912,12 +1071,14 @@ def main():
     for case in (stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
                  one_watcher_per_lane,
                  release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
-                 held_dir_kept, library_state_cleared, keeper_needs_ttl,
+                 held_dir_kept, library_state_cleared, user_dir_state_cleared,
+                 user_dirs_follow_only_the_real_library, keeper_needs_ttl,
                  sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
                  recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
                  shared_backend_daemon_stopped, home_only_in_a_dir_minted_with_one, sweep_unmarked_leftovers, library_orphans,
-                 sweep_reports_orphans, orphans_recheck_at_delete):
+                 sweep_reports_orphans, orphans_recheck_at_delete,
+                 app_slots_are_reused_never_shared, slot_state_orphans):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

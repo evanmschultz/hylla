@@ -19601,3 +19601,60 @@ sight; the compact line loses a picker action or its accessible name.
 
 Broken if: a reply cannot take a reply; a card cannot hold sub-cards; a question shows as a second
 object beside its comment, or its text shows twice.
+
+## DL-643 · THE RECIPIENTS CHANGE WAITS FOR PROJECTS AND LEVELS; DL-438 IS NOT AMENDED FOR IT (dev-ruled 2026-10-15, card af83c84a, answer "A")
+
+1. **The stable-id recipients change ships together with projects and levels**, built right once.
+   No interim release puts every agent at one level.
+2. **DL-438 holds from day one**: an agent reaches only its own level and below, never siblings or
+   upward. Nothing amends it for the recipients change.
+3. **What waits with it:** the fix for false refusals and stale picks that the recipients change
+   carries. The design work (card 5055f69e) and its isolated probes continue meanwhile.
+
+Broken if: a recipients release ships with a flat, all-one-level list; a sibling or upward agent is
+reachable through the recipients field.
+
+## DL-644 · LINKS: `[[` PICKER, STRUCTURED REFS, LINE RANGES PINNED TO A COMMIT, SPACE PREVIEWS LIKE FINDER, A LINKED FILE BECOMES AN ATTACHMENT (dev-ruled 2026-10-15, card 6d2d4f68, answer "Yes"; answers the five tag/link questions on card 5055f69e)
+
+1. **Who can be tagged:** anyone already on the card (1A).
+2. **Tags and links are data:** a structured `refs` field beside the body; the Markdown text only
+   displays them and is never parsed back (2A, DL-638 item 3).
+3. **`[[` opens the picker** for a file, card, comment, person or agent (3A). Picking writes a plain
+   Markdown link.
+4. **A file link carries a start and end line, pinned to the git commit it was made at**, so it never
+   drifts; if the file has changed since, the link says so. His words: "linking should allow line
+   nums start and end".
+5. **The at-sign parse highlights a name on the card, display only** (5A, with DL-639).
+6. **Space previews like Finder** on the desktop: over a hovered or focused link, Space opens a
+   preview scrolled to the lines and highlighted; Space or Esc closes; Return or a click opens the
+   real thing. **Opening a link jumps to the exact card, comment, or file and lines.** Mac first; the
+   phone opens the same full screen.
+7. **Linking a file adds it to the card's attachments** — a pointer, never a duplicate, except a file
+   outside the project, which is copied as attaching already does, and the picker says so first. His
+   words: "so I am thinking picker adds the attachment".
+8. **The MCP tools explain linking** so agents use it: the tool descriptions say how to make a link
+   and that it attaches the file.
+9. **Links do not wait for projects and levels** (DL-643): they target ids that already exist.
+
+Broken if: a link or tag is read back out of the text; a file link drifts to other lines; Space does
+not preview a hovered link; opening a link lands anywhere but the exact spot; a linked file is not in
+the card's attachments; an agent's tool description does not say how to link.
+
+## DL-645 · EVERY TERMINAL LIVES IN THE SESSION DAEMON, WHEREVER IT WAS STARTED; "UPDATE NOW" IS NEVER SILENT; SHUTDOWN ASKS (dev-ruled 2026-10-15, card 3f01d214, answer "A" plus his comments)
+
+1. **The phone never owns a terminal.** His words: "Phone never owns the terminals. They are only on
+   the desktop. Any terminal should survive... The phone NEVER owns a session. So regardless of where
+   you start the session from it should act the same!" A terminal opened from the phone lives in
+   the session daemon like any other, and survives an app quit, an app update and a daemon update
+   (DL-391, DL-403, DL-516). Today's phone-owned (`Owner::Remote`) sessions that end on quit are a
+   defect.
+2. **"Update now" (option A):** any program of the user's may ask, never silently. The notice names who
+   asked, the request is recorded, and agents are blocked from sending it except through the install
+   tool. An update waits and asks if a file has unsaved changes.
+3. **Shutdown, restart and logout ask before quitting, like any terminal app** (his words: "Trying to
+   turn off computer or restart always prompts you to quit terminals like ghostty, why wouldn't hylla
+   do the same?"). The question says the terminals keep running.
+
+Broken if: any terminal, wherever it was started, ends when the app quits or updates; an update closes
+Hylla without naming who asked; an agent sends update-now outside the install tool; shutdown quits
+Hylla without asking.

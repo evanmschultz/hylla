@@ -402,15 +402,18 @@ impl Storage for StaleOnce {
 async fn staged(path: &Utf8PathBuf, keys: &[&str]) -> (Arc<StaleOnce>, WorkGraph, Vec<WorkNode>) {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
-    let inner: Arc<dyn Storage> = Arc::new(
-        hylla_work::open_sqlite_at(path, &cascade)
-            .await
-            .expect("open work storage"),
-    );
+    let sqlite = hylla_work::open_sqlite_at(path, &cascade)
+        .await
+        .expect("open work storage");
+    // The wrapped store waits on a lock as declared, so the graph over it
+    // rebuilds a refused landing for the same declared wait.
+    let policy = sqlite.write_contention();
+    let inner: Arc<dyn Storage> = Arc::new(sqlite);
     let stale = Arc::new(StaleOnce::new(inner));
     let work = WorkGraph::from_storage(Arc::clone(&stale) as Arc<dyn Storage>)
         .await
-        .expect("work graph");
+        .expect("work graph")
+        .with_lock_policy(policy);
     let columns = DeclaredColumns::new(["todo"]).expect("declared columns");
     let mut cards = Vec::new();
     for key in keys {

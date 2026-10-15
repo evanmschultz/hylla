@@ -22,6 +22,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import lanegraph  # noqa: E402
 import lanes  # noqa: E402
+import lanetest  # noqa: E402
 import reap  # noqa: E402
 
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="lanes-test-box-")
@@ -685,20 +686,29 @@ def refuses_what_it_did_not_mint():
 
 
 def identities_never_collide():
-    """F1: no two jobs share a bundle identifier; a job that cannot carry one verbatim is refused."""
+    """F1: live lanes never share a bundle identifier, and the identifier names the lane's SLOT,
+    never its job, so the Dock keeps one tile per slot instead of one per job ever run. A job a
+    test dir cannot carry is refused."""
+    repo, root = make_case("ident")
     for bad in ("a.b", "a_b", "A-B", "A", "a.", "a-", "a_"):
-        _, err = attempt(lambda b=bad: lanes.app_identity(b))
+        _, err = attempt(lambda b=bad: lanes.app_identity(b, root))
         if err is None:
-            fail(f"app_identity accepted {bad!r}, which collides with another job's identifier")
+            fail(f"app_identity accepted {bad!r}")
     seen = {}
     for job in ("a", "a-b", "ab", "a-b-c", "lane2"):
-        ident, _ = lanes.app_identity(job)
+        ident, product = lanes.app_identity(job, root)
         if ident in seen:
-            fail(f"{job!r} and {seen[ident]!r} share identifier {ident}")
+            fail(f"live lanes {job!r} and {seen[ident]!r} share identifier {ident}")
         seen[ident] = job
-        if ident != f"app.hylla.test.{job}":
-            fail(f"{job!r} did not carry verbatim into its identifier: {ident}")
-    repo, root = make_case("ident")
+        tail = ident.rsplit(".", 1)[-1]
+        if not lanetest.SLOT_TAIL.fullmatch(tail) or not lanetest.TEST_ID.fullmatch(ident):
+            fail(f"{job!r}'s identifier {ident} is not its slot's")
+        if not product.startswith("Hylla Test "):
+            fail(f"{job!r}'s product {product!r} lost the `Hylla Test ` prefix the window rules match")
+    first = lanes.app_identity("a", root)
+    lanetest.release("a", root, sims=False)
+    if lanes.app_identity("next", root) != first:
+        fail("a released lane's slot identity was not reused by the next lane")
     lanes.refresh(repo, ["workspace"], root)
     _, err = attempt(lambda: new(repo, "a_b", ["workspace"], root, pnpm=False))
     if err is None or os.path.lexists(lanes._lane_path(repo, "a_b")):
@@ -1724,7 +1734,7 @@ def app_wdio_builds_the_seeded_argv():
                 if [c["argv"] for c in calls] != [want[1:]] or \
                         not calls[0]["cwd"].endswith(os.sep + "app"):
                     fail(f"app (wdio={wdio}) ran {calls}, not the {step} step {want}")
-                if conf["identifier"] != "app.hylla.test.wdio" or not os.path.isdir(bundle):
+                if conf["identifier"] != "app.hylla.test.slot1" or not os.path.isdir(bundle):
                     fail(f"app (wdio={wdio}) wrote override {conf} and returned {bundle}")
         finally:
             lanes.STEPS = STEPS

@@ -109,8 +109,15 @@ export function keysFor(field: Element): KeyboardBarKeys {
  */
 export const KEEPS_BAR = "data-keeps-keyboard-bar";
 
-/** Whether the bar stands for `el` while it has focus. */
+/**
+ * Whether the bar stands for `el` while it has focus. Not for a box whose
+ * text is being sent (`aria-busy`): its keys have nothing to act on, and a
+ * bar standing through the send went with the box a reply replaces, after
+ * the card had brought the sent line into view, and left it under the
+ * thread's foot. It comes back where the box stands once the send lands.
+ */
 export function holdsBar(el: Element | null): el is HTMLElement {
+  if (el?.getAttribute("aria-busy") === "true") return false;
   return (
     raisesKeyboard(el) ||
     (el instanceof HTMLElement && el.hasAttribute(KEEPS_BAR))

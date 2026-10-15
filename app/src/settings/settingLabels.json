@@ -1,0 +1,84 @@
+{
+  "generated_by": "crates/hylla-settings/src/labels.rs; do not edit",
+  "fields": {
+    "attachmentLimit": {
+      "key": "board.attachment_limits",
+      "field": "value.max_bytes",
+      "name": "Largest attachment",
+      "tab": "board",
+      "value": "bytes"
+    },
+    "boardSessions": {
+      "key": "board.sessions",
+      "field": "value.shown_days",
+      "name": "Sessions listed for",
+      "tab": "board",
+      "value": "days"
+    },
+    "boardSearchOn": {
+      "key": "board.search",
+      "field": "value.embeddings",
+      "name": "Search by meaning",
+      "tab": "board",
+      "value": "on_off"
+    },
+    "boardSearchModel": {
+      "key": "board.search",
+      "field": "value.embedding_model",
+      "name": "Meaning model",
+      "tab": "board",
+      "value": "model_slot"
+    },
+    "boardSearchCloseness": {
+      "key": "board.search",
+      "field": "value.similarity_threshold",
+      "name": "Closeness needed",
+      "tab": "board",
+      "value": "plain"
+    },
+    "boardSearchKeywordWeight": {
+      "key": "board.search",
+      "field": "value.keyword_weight",
+      "name": "Weight of words in mixed search",
+      "tab": "board",
+      "value": "plain"
+    },
+    "boardSearchVectorWeight": {
+      "key": "board.search",
+      "field": "value.vector_weight",
+      "name": "Weight of meaning in mixed search",
+      "tab": "board",
+      "value": "plain"
+    }
+  },
+  "tabs": {
+    "board": "Board",
+    "models": "Models",
+    "pairing": "Pairing",
+    "harness": "Harnesses",
+    "prompts": "Prompts"
+  },
+  "models": {
+    "embed_content": "Content embedding model"
+  },
+  "model_fields": {
+    "model": "Model",
+    "reasoning_effort": "Reasoning effort",
+    "fallback_policy": "Fallback policy",
+    "max_input_tokens": "Max input tokens",
+    "max_batch_tokens": "Max batch tokens",
+    "max_batch_items": "Max batch items",
+    "max_batch_bytes": "Max batch size",
+    "margin": "Margin",
+    "tokenizer": "Tokenizer",
+    "embedding_dim": "Embedding size",
+    "request_dimensions": "Ask the model for this size"
+  },
+  "model_name_examples": {
+    "embed_content": "Content embedding model",
+    "summaries": "Summaries model",
+    "probe_act_summaries": "Probe act summaries model",
+    "_lead": "Lead model",
+    "x2": "X2 model"
+  }
+}

@@ -482,6 +482,10 @@ export default function KanbanPage({
   const search = useBoardSearch(seam, filter.text, searchMode, board);
   // Said when a mode the person chose stops being offered.
   const [modeNotice, setModeNotice] = useState<string | null>(null);
+  // The person chose to search by meaning, so the finder keeps a line for
+  // what that has to say. Only the person's own choice adds or takes it away,
+  // so nothing below moves when news comes or goes.
+  const [meaningChosen, setMeaningChosen] = useState(false);
   // A mode the host stopped offering, such as meaning turned off in Settings,
   // falls back to words, and the person is told why.
   useEffect(() => {
@@ -912,10 +916,17 @@ export default function KanbanPage({
                     onMode={(next) => {
                       setModeNotice(null);
                       setSearchMode(next);
+                      setMeaningChosen(next !== "keyword");
                     }}
-                    modeNotice={modeNotice}
                     searching={search.searching}
-                    searchError={search.error}
+                    line={meaningChosen}
+                    news={{
+                      modeNotice,
+                      searchError: search.error,
+                      gettingReady: search.gettingReady,
+                      meaningFailed: search.meaningFailed,
+                      onRetryMeaning: search.retryMeaning,
+                    }}
                     lead={
                       // The page title at the section size while the search
                       // shares its row, kept small beside it (DL-578 item 1):

@@ -1,15 +1,26 @@
-"""`lanes.py pair` against a fake desktop in THIS process and stand-in `idb` and `xcrun`.
+"""`lanes.py pair` against the REAL desktop up to the phone, and stand-in `idb` and `xcrun`.
 
-The desktop is `lanes_declare_test.FakeDesktop`, taught the pairing commands: this process listens
-on its port and holds the lane's settings.db open, so the real `lsof` the verb runs sees it. The
-stand-ins sit first on the child's PATH, answer from a device list and a label map this suite
-writes, and append every call they get to one event log the fake desktop appends to as well, so
-the ORDER of steps across desktop and phone is read from what each side received. The keeper that
-owns the simulator is a real `sleep` lanetest spawns and records, as `lanes.py sim` does.
+The real-desktop cases run this checkout's desktop, built for real by the declare suite's
+`real_desktops`, named and launched as self-pair.sh does: `pair` accepts the slot's build and
+refuses its pre-slot name, and refuses the real app built as another slot, as the per-job name and
+as the phone test app. Main's shared build (`lanes.py app --backend main`), bundled as that verb
+bundles it, is accepted as the job's own recorded app and refused as anything else. Every real
+desktop is paired in THIS process and stopped at acceptance (`pair_until_accepted`), never through
+the CLI: past it, pairing opens the link on this machine's networks and needs the signed phone app
+answering on a simulator, which no stand-in may play.
 
-Every case runs the real CLI in a child process, so exit codes are the ones an agent sees. Every
-scratch root is under the declare suite's BOX, and CASCADE_REAP_CONFINE_ROOT makes any path
-outside it raise. No cargo, no app, no simulator.
+Every other case needs a desktop that answers as a phone pairs with it, which the real app does
+only when a real phone pairs, or an identity no real build may take (`app.hylla`, `app.hylla.dev`):
+`PairDesktop` (the declare suite's stand-in, taught the pairing commands). This process listens on its port and holds the lane's settings.db open, so the real
+`lsof` the verb runs sees it. The phone stand-ins sit first on the child's PATH, answer from a
+device list and a label map this suite writes, and append every call they get to one event log the
+stand-in desktop appends to as well, so the ORDER of steps across desktop and phone is read from
+what each side received. The keeper that owns the simulator is a real `sleep` lanetest spawns and
+records, as `lanes.py sim` does.
+
+Every stand-in case runs the real CLI in a child process, so exit codes are the ones an agent
+sees. Every scratch root is under the declare suite's BOX, and
+CASCADE_REAP_CONFINE_ROOT makes any path outside it raise. No simulator.
 
     python3 -B .claude/tools/lanes_pair_test.py
 """
@@ -48,6 +59,8 @@ SCREEN = {"width": 200, "height": 240}
 
 failures = []
 ran = []
+# What `main` builds for this suite (`dt.real_desktops`); None when the tier does not run.
+REAL = None
 
 STUB = r'''#!{python} -B
 import json, os, sys
@@ -161,58 +174,181 @@ class PairDesktop(dt.FakeDesktop):
 
 
 @contextlib.contextmanager
+def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None):
+    """The stand-in `idb` and `xcrun` and a recorded keeper for `job` in `root`. Yields a dict
+    with the keeper, env, the event log's path and reader, and a work dir."""
+    work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
+    log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
+    open(log, "w").close()
+    bindir = os.path.join(work, "bin")
+    os.makedirs(bindir)
+    for who in ("idb", "xcrun"):
+        exe = os.path.join(bindir, who)
+        with open(exe, "w", encoding="utf-8") as fh:
+            fh.write(STUB.format(python=sys.executable, conf=CONF_VAR, log=LOG_VAR))
+        os.chmod(exe, 0o755)
+    kpid = lanetest.spawn_keeper(job, 300, root) if keeper else None
+    if devices is None:
+        devices = [("cas-sim-%s-{keeper}" % job, LANE_UDID, "Booted")]
+    entries = [{"name": n.replace("{keeper}", str(kpid)), "udid": u, "state": s,
+                "isAvailable": True} for n, u, s in devices]
+    with open(conf, "w", encoding="utf-8") as fh:
+        json.dump({"devices": {RUNTIME: entries},
+                   "labels": LABELS if labels is None else labels, "screen": SCREEN,
+                   "text_fails": text_fails}, fh)
+    env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
+           CONF_VAR: conf}
+
+    def events():
+        with open(log, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+    try:
+        yield {"keeper": kpid, "env": env, "events": events, "log": log, "work": work}
+    finally:
+        if kpid:
+            with contextlib.suppress(ProcessLookupError, ChildProcessError):
+                os.kill(kpid, signal.SIGTERM)
+                os.waitpid(kpid, 0)
+
+
+@contextlib.contextmanager
 def rig(job="x", identifier=None, devices=None, keeper=True, text_fails=False, labels=None,
         connected=False, **lane_kw):
-    """A lane test dir, a fake desktop holding its settings.db, a recorded keeper, the stand-ins.
+    """A lane test dir, a stand-in desktop holding its settings.db, a recorded keeper, the
+    stand-in phone tools.
 
     `devices` is the simulator list: a list of (name, udid, state), where "{keeper}" in a name is
     the keeper's pid. `labels` replaces the phone's label map; `connected` puts the phone on the
     link once enrolled. Yields a dict with the desktop, root, keeper, env and a reader of the
     log."""
-    with dt.lane(job, **lane_kw) as root:
-        work = tempfile.mkdtemp(dir=dt.BOX, prefix="pair-")
-        log, conf = os.path.join(work, "events.jsonl"), os.path.join(work, "conf.json")
-        open(log, "w").close()
-        bindir = os.path.join(work, "bin")
-        os.makedirs(bindir)
-        for who in ("idb", "xcrun"):
-            exe = os.path.join(bindir, who)
-            with open(exe, "w", encoding="utf-8") as fh:
-                fh.write(STUB.format(python=sys.executable, conf=CONF_VAR, log=LOG_VAR))
-            os.chmod(exe, 0o755)
-        kpid = lanetest.spawn_keeper(job, 300, root) if keeper else None
-        if devices is None:
-            devices = [("cas-sim-%s-{keeper}" % job, LANE_UDID, "Booted")]
-        entries = [{"name": n.replace("{keeper}", str(kpid)), "udid": u, "state": s,
-                    "isAvailable": True} for n, u, s in devices]
-        with open(conf, "w", encoding="utf-8") as fh:
-            json.dump({"devices": {RUNTIME: entries},
-                       "labels": LABELS if labels is None else labels, "screen": SCREEN,
-                       "text_fails": text_fails}, fh)
-        env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
-               CONF_VAR: conf}
-        d = PairDesktop(f"app.hylla.test.{job}" if identifier is None else identifier, log,
+    with dt.lane(job, **lane_kw) as root, \
+            phone(job, root, devices, keeper, text_fails, labels) as p:
+        # The fresh root's first lane holds slot 1 (`dt.lane`).
+        d = PairDesktop("app.hylla.test.slot1" if identifier is None else identifier, p["log"],
                         connected=connected)
-
-        def events():
-            with open(log, encoding="utf-8") as fh:
-                return [json.loads(line) for line in fh if line.strip()]
         try:
-            yield {"desktop": d, "root": root, "keeper": kpid, "env": env, "events": events,
-                   "work": work}
+            yield {"desktop": d, "root": root, **p}
         finally:
             d.close()
-            if kpid:
-                with contextlib.suppress(ProcessLookupError, ChildProcessError):
-                    os.kill(kpid, signal.SIGTERM)
-                    os.waitpid(kpid, 0)
 
 
 def pair(r, *argv):
-    p = subprocess.run([sys.executable, "-B", LANES, "pair", "x", "--port",
-                        str(r["desktop"].port), *argv], capture_output=True, text=True,
-                       timeout=300, env=r["env"])
+    """The real CLI, on the stand-in desktop of `r` (`rig`) alone: it has no stop at acceptance,
+    so a real desktop never reaches it (`pair_until_accepted`)."""
+    if not isinstance(r.get("desktop"), PairDesktop):
+        raise AssertionError("the pair CLI is run on a stand-in desktop alone")
+    port = r["desktop"].port
+    p = subprocess.run([sys.executable, "-B", LANES, "pair", "x", "--port", str(port), *argv],
+                       capture_output=True, text=True, timeout=300, env=r["env"])
     return p.returncode, p.stdout, p.stderr
+
+
+class AcceptedDesktop(Exception):
+    """Raised from `pair`'s first report, which it makes only once the desktop is accepted."""
+
+
+class PastAcceptance(Exception):
+    """Raised in place of a WebDriver command `pair` sends past the identity question."""
+
+
+# The one command `pair` sends a desktop before it accepts it (`lanes.lane_session`).
+IDENTITY_QUESTION = "plugin:app|identifier"
+
+
+def pair_until_accepted(p, port, root):
+    """`lanes.pair` for x on the real desktop at `port`, run in THIS process with the stand-in
+    phone `p`, stopped at acceptance. Every real desktop goes through here, never through the CLI,
+    which has no stop: past acceptance pairing turns the desktop's phone link on.
+
+    Two stops, each enough alone. `out` raises at `pair`'s first report, which it makes only once
+    the desktop passed every check. And every WebDriver command but IDENTITY_QUESTION raises
+    before it is sent, so even a `pair` changed to report later, or never, or to accept what it
+    should refuse, sends the desktop nothing that writes. Returns ("accepted", first report),
+    ("refused", why), or ("past acceptance", the command it was about to send)."""
+    import lanes
+    said, sessions = [], []
+    real_invoke, real_open = lanes.WebDriver.invoke, lanes.WebDriver.open
+
+    def invoke(self, cmd, args=None):
+        if cmd != IDENTITY_QUESTION:
+            raise PastAcceptance(cmd)
+        return real_invoke(self, cmd, args)
+
+    def open_session(self):
+        sessions.append(self)
+        return real_open(self)
+
+    def first_report(msg):
+        said.append(msg)
+        raise AcceptedDesktop(msg)
+    saved_env = dict(os.environ)
+    os.environ.update({k: p["env"][k] for k in ("PATH", LOG_VAR, CONF_VAR)})
+    lanes.WebDriver.invoke, lanes.WebDriver.open = invoke, open_session
+    try:
+        lanes.pair(reap.REPO, "x", port, root=root, out=first_report)
+        got = ("past acceptance", "pair returned")
+    except AcceptedDesktop:
+        got = ("accepted", said[0])
+    except PastAcceptance as e:
+        got = ("past acceptance", str(e))
+    except lanes.PairRefused as e:
+        got = ("refused", str(e))
+    finally:
+        lanes.WebDriver.invoke, lanes.WebDriver.open = real_invoke, real_open
+        os.environ.clear()
+        os.environ.update(saved_env)
+        # The stop leaves the accepted session open; a refusal already ended its own.
+        for wd in sessions:
+            with contextlib.suppress(lanes.LaneError):
+                wd.close()
+    return got
+
+
+def expect_refused(label, got, *needles):
+    kind, said = got
+    if kind != "refused":
+        return fail(f"{label}: {kind}, not refused: {said}")
+    for n in needles:
+        if n not in said:
+            fail(f"{label}: the refusal lacks {n!r}: {said}")
+
+
+def expect_accepted(label, got, want):
+    kind, said = got
+    if kind != "accepted" or not said.startswith(want):
+        fail(f"{label}: {kind} ({said}), not accepted as {want}")
+
+
+@case
+def pair_accepts_the_real_desktop_self_pair_names_and_refuses_its_old_name():
+    """self-pair.sh names its desktop through `lanes.desktop_identity` and launches it by `focus`
+    alone, on that job's data; `pair` must accept that real desktop. The first thing `pair` says,
+    and only once the desktop passed every check, is which desktop it took; the run is stopped
+    there (`pair_until_accepted`), since the pairing that follows opens the link on this machine's
+    networks and needs the signed phone app on a simulator. The name self-pair.sh gave before
+    slots (an identifier recorded, no slot taken) is refused before anything."""
+    if REAL is None:
+        return
+    bundle, ident, slot = REAL["slot"]
+    with dt.real_lane("x", bundle, ident, slot, recorded=False) as r, \
+            phone("x", r["root"]) as p:
+        port, root = r["port"], r["root"]
+        before = dt.ask(port, "remote_link_settings_show").get("settings")
+        slot_file = os.path.join(lanetest.testdir("x", root), lanetest.SLOT)
+        os.rename(slot_file, slot_file + ".away")
+        lanetest.record_identifier("x", "app.hylla.test.x", root)
+        expect_refused("real desktop, named as self-pair.sh named it before slots",
+                       pair_until_accepted(p, port, root), "no lane test app was built for x")
+        if phone_calls(p):
+            fail(f"real desktop, old name: acted on a device: {phone_calls(p)}")
+        os.rename(slot_file + ".away", slot_file)
+        expect_accepted("the real desktop self-pair.sh names", pair_until_accepted(p, port, root),
+                        f"ok desktop {ident} (pid {r['pid']}, {os.path.realpath(r['data'])})")
+        if phone_calls(p):
+            fail(f"pair acted on a device before the desktop was taken: {phone_calls(p)}")
+        after = dt.ask(port, "remote_link_settings_show").get("settings")
+        if after != before:
+            fail(f"pair changed the real desktop's link before it was stopped: {before} -> {after}")
 
 
 def expect(label, got, want_code, *needles):
@@ -247,51 +383,186 @@ def expect_untouched(label, r, asked=True):
 
 
 @case
+def refuses_the_real_desktop_built_as_any_other_app():
+    """The real wdio desktop as another slot's build (x holds the next slot), as the per-job name
+    lane apps ran as before slots, and as the phone test app, each on x's data and launched as
+    self-pair.sh launches it: refused by name before any device is touched, the real row
+    unchanged. Each runs stopped at acceptance (`pair_until_accepted`)."""
+    if REAL is None:
+        return
+    bundle, ident, slot = REAL["slot"]
+    for label, build, answers, holds in (
+            ("another slot's build", bundle, ident, slot + 1),
+            ("the per-job name", REAL[dt.PER_JOB_BUILD[0]], dt.PER_JOB_BUILD[0], 1),
+            ("the phone test app", REAL[dt.PHONE_BUILD[0]], dt.PHONE_BUILD[0], 1)):
+        with dt.real_lane("x", build, answers, holds, recorded=False) as r, \
+                phone("x", r["root"]) as p:
+            port = r["port"]
+            before = dt.ask(port, "remote_link_settings_show").get("settings")
+            own = lanetest.slot_identity(holds)[0]
+            expect_refused(f"real desktop as {label}", pair_until_accepted(p, port, r["root"]),
+                           f"'{answers}'", f"not the lane test app {own}")
+            if phone_calls(p):
+                fail(f"real desktop as {label}: acted on a device: {phone_calls(p)}")
+            after = dt.ask(port, "remote_link_settings_show").get("settings")
+            if after != before:
+                fail(f"real desktop as {label}: a refusal changed the row: {before} -> {after}")
+
+
+@case
 def refuses_every_desktop_but_the_jobs_lane_test_app():
-    for ident in ("app.hylla", "app.hylla.dev", "app.hylla.test.y", "io.hylla.mobile.test.x"):
+    """Answers no real build may give: the installed and dev identities, whose builds would share
+    the developer's own app state (the declare suite's FakeDesktop says why)."""
+    for ident in ("app.hylla", "app.hylla.dev"):
         with rig(identifier=ident) as r:
             expect(f"identifier {ident}", pair(r), 3, f"'{ident}'",
-                   "not the lane test app app.hylla.test.x")
+                   "not the lane test app app.hylla.test.slot1")
             expect_untouched(f"identifier {ident}", r)
 
 
 SHARED = "app.hylla.test.shared"
+# The bundle main's shared binary is wrapped in here: a test identity of its own, so it shares no
+# macOS state with a lane's app, which `lanes.py app --backend main` bundles under its slot. The
+# binary still answers SHARED, the identity it was compiled with.
+SHARED_BUNDLE = ("app.hylla.test.suites-shared", "Hylla Test suites shared")
+# What `main` sets up for the shared cases (`shared_desktop`); None when the tier does not run.
+SHARED_REAL = None
+
+
+@contextlib.contextmanager
+def shared_desktop(real):
+    """main's shared wdio build, as `lanes.py app --backend main` runs it (`lanes.shared_app`,
+    then `lanes.bundle_shared`): bundled with no compile into this checkout's desktops dir, its
+    front end this checkout's build served on a port of its own. Built only when the real tier
+    runs (`real`); a failure is a failure, never a skip. Yields {"bundle", "env"} or None."""
+    if real is None:
+        yield None
+        return
+    import lanes
+    app_dir = os.path.join(dt.CHECKOUT, lanes.TOOL_DIR["tauri"])
+    dest = os.path.join(lanes.desktops_target(dt.desktops_tauri_target()), "shared")
+    work = tempfile.mkdtemp(dir=dt.BOX, prefix="shared-")
+    server = None
+    try:
+        with open(os.path.join(work, "server.log"), "w", encoding="utf-8") as log:
+            with dt._real_state():
+                target, name = lanes.shared_app(reap.REPO, True, dt.REAL_ROOT)
+                lanetest.record_identifier(dt.holder_job(), SHARED_BUNDLE[0], dt.REAL_ROOT)
+            server, url = lanes._serve_front_end(app_dir, log)
+            os.makedirs(dest, exist_ok=True)
+            conf = {"identifier": SHARED_BUNDLE[0], "productName": SHARED_BUNDLE[1],
+                    "build": {"devUrl": url}}
+            bundle = lanes.bundle_shared(app_dir, target, name, os.path.join(work, "tauri.json"),
+                                         conf, True, dest)
+            print(f"shared tier: {bundle} on main's {name}, front end at {url}")
+            built = {"bundle": bundle, "env": {lanes.DEV_URL_VAR: url}}
+    except Exception as e:  # noqa: BLE001 - a build that fails is the tier failing
+        fail(f"the shared tier could not bundle main's shared build: {type(e).__name__}: {e}")
+        built = None
+    try:
+        yield built
+    finally:
+        if server is not None:
+            server.terminate()
+            try:
+                server.wait(10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
 
 
 @case
-def pairs_the_shared_backend_only_when_it_is_the_jobs_own_recorded_app():
-    """`lanes.py app --backend main` runs main's shared binary, which names itself
-    app.hylla.test.shared. Taken only when the process on the port is the app `lanes.py app x`
-    launched and recorded; the same identifier from any other process is refused."""
+def declares_on_the_shared_backend_after_pairing_when_it_is_the_jobs_own_recorded_app():
+    """`pair --declare` on main's shared build, recorded as x's app: the declaration proves the
+    desktop again on its own session, and takes the shared identity there too.
+
+    WHY A STAND-IN HERE, AND ONLY THIS: whether the real shared build is accepted, and every
+    refusal of it, run on that build, stopped at acceptance (the two cases below). Past
+    acceptance `pair` never asks which identity it took, so pairing itself is the slot cases'
+    (`pairs_in_order_on_the_lane_simulator_and_never_prints_the_link`). What is left is the
+    declaration, which runs only once pairing has turned the link on and needs the signed phone
+    app on a simulator: no real run may go there."""
     with rig(identifier=SHARED) as r:
         lanetest.record("x", os.getpid(), "app", r["root"])
-        got = pair(r)
-        expect("shared backend, recorded as x's app", got, 0)
-        if got[0] == 0 and steps_of(r) != PAIR_STEPS:
-            fail("shared backend: steps out of order or missing:\n  "
-                 + "\n  ".join(map(str, steps_of(r))))
-    with rig(identifier=SHARED) as r:
-        lanetest.record("x", os.getpid(), "app", r["root"])
-        expect("shared backend, then --declare", pair(r, "--declare", "full-app", "--lane",
-                                                       dt.LANE), 0)
-    with rig(identifier=SHARED) as r:
-        expect("shared backend, nothing recorded", pair(r), 3, f"'{SHARED}'",
-               "not the lane test app app.hylla.test.x")
-        expect_untouched("shared backend, nothing recorded", r)
-    with rig(identifier=SHARED) as r:
-        lanetest.record("x", os.getpid(), "frontend", r["root"])
-        expect("shared backend, recorded in another role", pair(r), 3, f"'{SHARED}'")
-        expect_untouched("shared backend, recorded in another role", r)
-    with rig(identifier=SHARED) as r:
-        lanetest.ensure("y", r["root"])
-        lanetest.record("y", os.getpid(), "app", r["root"])
-        expect("shared backend, another job's app", pair(r), 3, f"'{SHARED}'")
-        expect_untouched("shared backend, another job's app", r)
-    with rig(identifier=SHARED) as r:
-        lanetest.record("x", os.getpid(), "app", r["root"])
-        rewrite_record(r, os.getpid(), comm="/bin/not-the-app")
-        expect("shared backend, pid reused", pair(r), 3, f"'{SHARED}'")
-        expect_untouched("shared backend, pid reused", r)
+        got = pair(r, "--declare", "full-app", "--lane", dt.LANE)
+        expect("shared backend, then --declare", got, 0)
+        if got[0] == 0 and r["desktop"].invoked.count((IDENTITY_QUESTION, {})) != 2:
+            fail(f"shared backend, --declare: the app was not asked who it is twice: "
+                 f"{[c for c, _ in r['desktop'].invoked]}")
+
+
+@case
+def pairs_the_real_shared_build_when_it_is_the_jobs_own_recorded_app():
+    """main's real shared build on x's data, answering app.hylla.test.shared, launched and
+    recorded as `lanes.py app x` launches it: `pair` accepts it, as x's own slot, stopped at
+    acceptance (`pair_until_accepted`), the real row unchanged and no device touched. The control
+    for every refusal of the same build below."""
+    if SHARED_REAL is None:
+        return
+    with dt.real_lane("x", SHARED_REAL["bundle"], SHARED_BUNDLE[0], 1,
+                      env=SHARED_REAL["env"]) as r, phone("x", r["root"]) as p:
+        port, root = r["port"], r["root"]
+        said = dt.ask(port, IDENTITY_QUESTION)
+        if said != SHARED:
+            return fail(f"control: main's shared build answers {said!r}, not {SHARED}")
+        before = dt.ask(port, "remote_link_settings_show").get("settings")
+        expect_accepted("the real shared build, recorded as x's app",
+                        pair_until_accepted(p, port, root),
+                        f"ok desktop app.hylla.test.slot1 (pid {r['pid']}, "
+                        f"{os.path.realpath(r['data'])})")
+        if phone_calls(p):
+            fail(f"shared build accepted: acted on a device: {phone_calls(p)}")
+        after = dt.ask(port, "remote_link_settings_show").get("settings")
+        if after != before:
+            fail(f"shared build accepted: the row changed before the stop: {before} -> {after}")
+
+
+def _record_other_role(r):
+    lanetest.record("x", r["pid"], "frontend", r["root"])
+
+
+def _record_other_job(r):
+    lanetest.ensure("y", r["root"])
+    lanetest.record("y", r["pid"], "app", r["root"])
+
+
+def _reuse_pid(r):
+    rewrite_record(r, r["pid"], comm="/bin/not-the-app")
+
+
+@case
+def refuses_the_real_shared_build_unless_it_is_the_jobs_own_recorded_app():
+    """main's real shared build on x's data, answering app.hylla.test.shared, launched as
+    `lanes.py app` launches it but never recorded as x's app: launched by `focus` alone, then
+    recorded in another role, or as job y's app; or recorded as x's app and the record no longer
+    naming the process. Each is refused by name before any device is touched, the real row
+    unchanged, each run stopped at acceptance (`pair_until_accepted`). The control: the same build
+    recorded as x's app is accepted (the case above)."""
+    if SHARED_REAL is None:
+        return
+    bundle, env = SHARED_REAL["bundle"], SHARED_REAL["env"]
+    for label, recorded, change in (("nothing recorded", False, None),
+                                    ("recorded in another role", False, _record_other_role),
+                                    ("another job's app", False, _record_other_job),
+                                    ("pid reused", True, _reuse_pid)):
+        with dt.real_lane("x", bundle, SHARED_BUNDLE[0], 1, recorded=recorded, env=env) as r, \
+                phone("x", r["root"]) as p:
+            port, root = r["port"], r["root"]
+            said = dt.ask(port, IDENTITY_QUESTION)
+            if said != SHARED:
+                fail(f"control: main's shared build answers {said!r}, not {SHARED}")
+                continue
+            if change:
+                change(r)
+            before = dt.ask(port, "remote_link_settings_show").get("settings")
+            expect_refused(f"shared build, {label}", pair_until_accepted(p, port, root),
+                           f"'{SHARED}'", "not the lane test app app.hylla.test.slot1",
+                           "the shared build is taken only from the app `lanes.py app` launched")
+            if phone_calls(p):
+                fail(f"shared build, {label}: acted on a device: {phone_calls(p)}")
+            after = dt.ask(port, "remote_link_settings_show").get("settings")
+            if after != before:
+                fail(f"shared build, {label}: a refusal changed the row: {before} -> {after}")
 
 
 def rewrite_record(r, pid, **change):
@@ -539,7 +810,7 @@ def declare_runs_after_pairing_through_the_declare_verb():
             return fail(f"pair --declare: saves {saved}")
         if [saved[1]["enabled"], saved[1]["listen"]] != [True, saved[0]["listen"]]:
             fail(f"pair --declare did not keep the link it turned on: {saved}")
-        if f"declared full-app on app.hylla.test.x: {len(dt.SHIPPED)} commands" not in out:
+        if f"declared full-app on app.hylla.test.slot1: {len(dt.SHIPPED)} commands" not in out:
             fail(f"pair --declare did not report the declaration: {out}")
         # The declaration re-proves the desktop on its own session, after pairing ended its own.
         d = r["desktop"]
@@ -558,7 +829,7 @@ def pair_hands_the_declaration_to_the_one_declare_function():
 
     def fake_declare(repo, job, name, port, root=None):
         calls.append((repo, job, name, port))
-        return {"identifier": "app.hylla.test.x", "pid": os.getpid(), "data": "d",
+        return {"identifier": "app.hylla.test.slot1", "pid": os.getpid(), "data": "d",
                 "seed": "s", "commands": ["a"]}
     with rig() as r:
         saved_env, real = dict(os.environ), lanes.declare
@@ -578,15 +849,26 @@ def pair_hands_the_declaration_to_the_one_declare_function():
 
 
 def main():
-    for fn in ran:
-        try:
-            fn()
-        except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
-            fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
+    global REAL, SHARED_REAL
+    only = [n for n in os.environ.get(dt.CASES_VAR, "").split(",") if n]
+    unknown = sorted(set(only) - {fn.__name__ for fn in ran})
+    if unknown:
+        print(f"no case {unknown} in this suite ({dt.CASES_VAR})")
+        return 1
+    selected = [fn for fn in ran if not only or fn.__name__ in only]
+    with dt.real_desktops((dt.PER_JOB_BUILD, dt.PHONE_BUILD)) as REAL, \
+            shared_desktop(REAL) as SHARED_REAL:
+        for fn in selected:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
+                fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
+    # What the declare suite's helpers recorded (the real tier's build and release) is this run's.
+    failures.extend(dt.failures)
     for f in failures:
         print(f)
-    print(f"lanes_pair: {len(ran)} case(s), {len(failures)} failure(s)")
-    return 1 if failures or not ran else 0
+    print(f"lanes_pair: {len(selected)} case(s), {len(failures)} failure(s)")
+    return 1 if failures or not selected else 0
 
 
 if __name__ == "__main__":

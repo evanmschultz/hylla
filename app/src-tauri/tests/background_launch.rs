@@ -5,6 +5,13 @@
 //! `background::launch`. The others exec it directly, and each is listed below
 //! with why that is safe: measured under `lsappinfo listen +all`, none of them
 //! registered an app with LaunchServices, so there was nothing to activate.
+//!
+//! A suite that launches in the background runs no other program itself but
+//! its own test binary (a copy of it, in another build dir): every
+//! `Command::new` there takes its program through `background::this_suite`,
+//! which panics unless the file is this test binary byte for byte. The text is
+//! what this scan reads; the bytes are what `this_suite` checks, so a suite
+//! that names the app there is refused when it runs.
 
 mod background;
 
@@ -14,6 +21,99 @@ use std::path::{Path, PathBuf};
 const APP_BIN: &str = concat!("CARGO_BIN_EXE_", "hylla-app");
 const LAUNCH: &str = "background::launch(";
 const DIRECT: &str = concat!("Command::", "new(");
+const OWN_BINARY: &str = concat!("background::", "this_suite(");
+const COMMAND_AS: &str = concat!("Command ", "as ");
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The names `name` is given in `text`: `name as X` (an import or re-export
+/// renamed, grouped or not), and `type X = …name;`.
+fn renames_of(text: &str, name: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let renamed = format!("{name} as ");
+    for (at, m) in text.match_indices(&renamed) {
+        if text[..at].chars().next_back().is_some_and(is_ident) {
+            continue;
+        }
+        let new: String = text[at + m.len()..]
+            .chars()
+            .take_while(|c| is_ident(*c))
+            .collect();
+        if !new.is_empty() {
+            names.push(new);
+        }
+    }
+    for line in text.lines() {
+        let line = line.trim_start();
+        let Some(rest) = line
+            .strip_prefix("type ")
+            .or_else(|| line.strip_prefix("pub type "))
+            .or_else(|| line.strip_prefix("pub(crate) type "))
+        else {
+            continue;
+        };
+        let Some((new, target)) = rest.split_once('=') else {
+            continue;
+        };
+        let target = target.trim().trim_end_matches(';').trim_end();
+        if target == name || target.ends_with(&format!("::{name}")) {
+            names.push(new.trim().to_owned());
+        }
+    }
+    names
+}
+
+/// Every other name `files` give `Command`, in any of them: a suite's own, and
+/// one a shared module declares (`pub use …::Command as Proc;`), which every
+/// suite using that module may call by it, renamed again or not. Any rename
+/// counts, whichever module it names, `std::process::Command` or tokio's, and
+/// it counts in every suite: one too many makes the scan stricter, one too few
+/// lets the app run unseen.
+fn command_aliases(files: &[(String, String)]) -> Vec<String> {
+    let mut names = vec!["Command".to_owned()];
+    let mut next = 0;
+    while next < names.len() {
+        let name = names[next].clone();
+        next += 1;
+        for (_, text) in files {
+            for new in renames_of(text, &name) {
+                if !names.contains(&new) {
+                    names.push(new);
+                }
+            }
+        }
+    }
+    names.remove(0);
+    names
+}
+
+/// The line of each `Command::new(`, or the same call under one of `aliases`
+/// ([`command_aliases`]), in `text` whose program is not taken through
+/// [`OWN_BINARY`].
+fn foreign_execs(text: &str, aliases: &[String]) -> Vec<usize> {
+    let mut calls: Vec<(usize, usize)> = text
+        .match_indices(DIRECT)
+        .map(|(at, m)| (at, m.len()))
+        .collect();
+    for alias in aliases {
+        let call = format!("{alias}::new(");
+        calls.extend(
+            text.match_indices(&call)
+                .filter(|(at, _)| !text[..*at].chars().next_back().is_some_and(is_ident))
+                .map(|(at, m)| (at, m.len())),
+        );
+    }
+    let mut lines: Vec<usize> = calls
+        .into_iter()
+        .filter(|(at, len)| !text[at + len..].trim_start().starts_with(OWN_BINARY))
+        .map(|(at, _)| text[..at].matches('\n').count() + 1)
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
 
 /// Suites that run the app's event loop, so they must launch in the background.
 const IN_BACKGROUND: &[&str] = &[
@@ -55,6 +155,7 @@ const HEADLESS: &[(&str, &str)] = &[
 /// Every rule a suite breaks, naming the file.
 fn violations(files: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
+    let aliases = command_aliases(files);
     for (name, text) in files {
         if !text.contains(APP_BIN) {
             continue;
@@ -67,9 +168,11 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
                     "{name}: listed as launching in the background, never calls {LAUNCH}"
                 ));
             }
-            if text.contains(DIRECT) {
+            for line in foreign_execs(text, &aliases) {
                 found.push(format!(
-                    "{name}: launches in the background yet still calls {DIRECT}"
+                    "{name}:{line}: launches in the background yet calls {DIRECT} on a program \
+                     not taken through {OWN_BINARY}: the app goes through {LAUNCH}, and only \
+                     this suite's own binary runs directly"
                 ));
             }
         } else if !headless {
@@ -96,19 +199,29 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
     found
 }
 
+/// Every `.rs` under `tests/`, named by its path below it with `/`: the suites
+/// at the top, and the shared modules they declare (`background/mod.rs`),
+/// whose names for `Command` reach every suite using them.
 fn suites() -> Vec<(String, String)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(&dir).expect("read tests/") {
-        let path: PathBuf = entry.expect("a tests/ entry").path();
-        if path.extension().is_some_and(|e| e == "rs") {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .expect("a utf-8 name")
-                .to_owned();
-            let text = std::fs::read_to_string(&path).expect("read a suite");
-            files.push((name, text));
+    let mut dirs = vec![top.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read a tests/ dir") {
+            let path: PathBuf = entry.expect("a tests/ entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let name = path
+                    .strip_prefix(&top)
+                    .expect("a path under tests/")
+                    .components()
+                    .map(|c| c.as_os_str().to_str().expect("a utf-8 name"))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let text = std::fs::read_to_string(&path).expect("read a suite");
+                files.push((name, text));
+            }
         }
     }
     files
@@ -148,6 +261,159 @@ fn the_scan_fires_on_a_suite_that_execs_the_app_directly() {
         found.iter().any(|v| v.starts_with("startup_migration.rs")),
         "a background suite that also execs directly passed: {found:#?}"
     );
+
+    // The app named by a binding, and a named program: neither is the suite's own.
+    for exec in [
+        format!("let bin = env!(\"{APP_BIN}\");\nlet c = {DIRECT}bin);"),
+        format!("let c = std::process::{DIRECT}\"open\");"),
+    ] {
+        let mut files = suites();
+        for (name, text) in &mut files {
+            if name == "background_exit.rs" {
+                text.push_str(&exec);
+            }
+        }
+        let found = violations(&files);
+        assert!(
+            found.iter().any(|v| v.starts_with("background_exit.rs:")),
+            "a background suite running {exec:?} passed: {found:#?}"
+        );
+    }
+}
+
+/// `Command` under another name is still `Command`: an import renamed with
+/// `as`, std's or tokio's, or a type alias, runs the app as directly as the
+/// plain name does. The renamed one taking this suite's own binary passes.
+#[test]
+fn the_scan_fires_on_command_under_another_name() {
+    for exec in [
+        format!("use std::process::{COMMAND_AS}Run;\nlet c = Run::new(bin);"),
+        format!("use std::process::{{Stdio, {COMMAND_AS}Run}};\nlet c = Run::new(bin);"),
+        format!("use tokio::process::{COMMAND_AS}Spawn;\nlet c = Spawn::new(bin);"),
+        "type Run = std::process::Command;\nlet c = Run::new(bin);".to_owned(),
+    ] {
+        let mut files = suites();
+        for (name, text) in &mut files {
+            if name == "background_exit.rs" {
+                text.push_str(&exec);
+            }
+        }
+        let found = violations(&files);
+        assert!(
+            found.iter().any(|v| v.starts_with("background_exit.rs:")),
+            "a background suite running {exec:?} passed: {found:#?}"
+        );
+    }
+    let own = format!(
+        "use std::process::{COMMAND_AS}Run;\nlet a = Run::new(background::this_suite(&me));\n"
+    );
+    assert_eq!(execs_alone(&own), Vec::<usize>::new(), "{own}");
+    // A name that only ends in an alias is another type.
+    let other = format!("use std::process::{COMMAND_AS}Run;\nlet a = ReRun::new(bin);\n");
+    assert_eq!(execs_alone(&other), Vec::<usize>::new(), "{other}");
+}
+
+/// [`foreign_execs`] in `text` read as the only file there is.
+fn execs_alone(text: &str) -> Vec<usize> {
+    let files = [("alone.rs".to_owned(), text.to_owned())];
+    foreign_execs(text, &command_aliases(&files))
+}
+
+/// A name given to `Command` in a shared module (`tests/background/mod.rs`,
+/// which every background suite declares) reaches each suite that uses it,
+/// through the module path, a `use` of it, or a further rename or alias.
+#[test]
+fn the_scan_fires_on_command_renamed_in_a_shared_module() {
+    let shared = "background/mod.rs";
+    assert!(
+        suites().iter().any(|(name, _)| name == shared),
+        "the scan does not read the shared module {shared}"
+    );
+    for (declared, exec) in [
+        (
+            format!("pub use std::process::{COMMAND_AS}Proc;\n"),
+            "let c = background::Proc::new(bin);".to_owned(),
+        ),
+        (
+            format!("pub use std::process::{COMMAND_AS}Proc;\n"),
+            "use background::Proc;\nlet c = Proc::new(bin);".to_owned(),
+        ),
+        (
+            format!("pub use std::process::{COMMAND_AS}Proc;\n"),
+            "use background::Proc as Run;\nlet c = Run::new(bin);".to_owned(),
+        ),
+        (
+            "pub type Proc = std::process::Command;\n".to_owned(),
+            "type Run = background::Proc;\nlet c = Run::new(bin);".to_owned(),
+        ),
+    ] {
+        let mut files = suites();
+        if !files.iter().any(|(name, _)| name == shared) {
+            files.push((shared.to_owned(), String::new()));
+        }
+        for (name, text) in &mut files {
+            if name == shared {
+                text.push_str(&declared);
+            }
+            if name == "background_exit.rs" {
+                text.push_str(&exec);
+            }
+        }
+        let found = violations(&files);
+        assert!(
+            found.iter().any(|v| v.starts_with("background_exit.rs:")),
+            "{shared} declaring {declared:?}, a background suite running {exec:?} passed: \
+             {found:#?}"
+        );
+    }
+}
+
+/// A background suite running its own binary through `this_suite` passes the
+/// scan, however rustfmt lays the call out; one that also runs anything else
+/// is caught at that line alone.
+#[test]
+fn the_scan_passes_a_suite_that_runs_its_own_binary() {
+    let own = format!(
+        "background::launch(env!(\"{APP_BIN}\"));\n\
+         let a = {DIRECT}background::this_suite(&suite));\n\
+         let b = std::process::{DIRECT}\n    background::this_suite(other))\n    .output();\n"
+    );
+    let mut files = suites();
+    for (name, text) in &mut files {
+        if name == "background_exit.rs" {
+            *text = own.clone();
+        }
+    }
+    let found = violations(&files);
+    assert!(found.is_empty(), "{found:#?}");
+    assert_eq!(execs_alone(&own), Vec::<usize>::new());
+    let mixed = format!("{own}let c = {DIRECT}bin);\n");
+    assert_eq!(execs_alone(&mixed), [6], "{mixed}");
+}
+
+/// What the scan cannot read, `this_suite` checks when it runs: this test
+/// binary and a copy of it pass; any other file, the app among them, panics.
+#[test]
+fn this_suite_takes_only_this_test_binary() {
+    let me = std::env::current_exe().expect("this test binary");
+    assert_eq!(background::this_suite(&me), me.as_path());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let copy = dir.path().join("copy-of-this-suite");
+    std::fs::copy(&me, &copy).expect("copy this test binary");
+    assert_eq!(background::this_suite(&copy), copy.as_path());
+
+    let (other, _) = fake_binary(dir.path());
+    let mut bytes = std::fs::read(&me).expect("read this test binary");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    let altered = dir.path().join("altered");
+    std::fs::write(&altered, &bytes).expect("write an altered copy");
+    for wrong in [other, altered, dir.path().join("missing")] {
+        let refused = std::panic::catch_unwind(|| {
+            background::this_suite(&wrong);
+        });
+        assert!(refused.is_err(), "{} passed as this suite", wrong.display());
+    }
 }
 
 /// `lsappinfo info -only pid` before macOS 27: one quoted key per line.
@@ -611,6 +877,144 @@ fn a_launch_id_is_stable_per_test_and_the_cleanup_takes_it() {
     let long = background::launch_id_for(&"x".repeat(500), 1, 0);
     assert!(long.len() < 100, "{long}");
     assert!(background::is_launch_id(&long), "{long}");
+}
+
+/// One test is one app wherever it was built: the Dock keeps a tile per id,
+/// so an id or a wrapper folder that names the build dir gives every lane's
+/// build dir a tile set of its own.
+#[test]
+fn one_test_is_one_app_in_every_build_dir() {
+    let test = "real_app::Board specs/opens_a_card";
+    let one = background::site("hylla-app::real_app", test, 0);
+    assert_eq!(
+        one,
+        background::site("hylla-app::real_app", test, 0),
+        "one test gave two apps"
+    );
+    // The id is a pure function of suite, test and launch count, pinned here
+    // so nothing of the build dir can creep back into it.
+    assert_eq!(
+        one.id,
+        background::launch_id_for(test, 0xaaaa_b85e, 0),
+        "the id is no longer the suite and test alone"
+    );
+    let exe = std::env::current_exe().expect("this test's binary");
+    let build = exe
+        .ancestors()
+        .nth(2)
+        .expect("a test binary sits in <target>/<profile>/deps");
+    assert!(
+        !one.dir.starts_with(build),
+        "the wrapper folder {} is inside this build dir {}",
+        one.dir.display(),
+        build.display()
+    );
+    assert_eq!(one.dir, background::shared_dir());
+    assert!(
+        one.dir.ends_with(background::SHARED_DIR),
+        "{}",
+        one.dir.display()
+    );
+    assert!(background::is_launch_id(&one.id), "{}", one.id);
+    // Still one app per test, suite and launch.
+    for other in [
+        background::site("hylla-app::real_app", "real_app::other", 0),
+        background::site("hylla-app::background_exit", test, 0),
+        background::site("hylla-app::real_app", test, 1),
+    ] {
+        assert_ne!(other.id, one.id);
+    }
+}
+
+/// Another process holding a claim; ended with the test however it leaves.
+#[cfg(unix)]
+struct Holder(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for Holder {
+    fn drop(&mut self) {
+        // Best effort: it may have ended by itself already.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Holds an exclusive `flock` on `path` from another process, the way another
+/// lane's test process holds its claim; returns once it is held.
+#[cfg(unix)]
+fn hold_elsewhere(path: &Path, secs: f64) -> Holder {
+    use std::io::BufRead as _;
+    let mut child = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import fcntl, sys, time\n\
+             f = open(sys.argv[1], 'a+')\n\
+             fcntl.flock(f, fcntl.LOCK_EX)\n\
+             print('held', flush=True)\n\
+             time.sleep(float(sys.argv[2]))\n",
+        ])
+        .arg(path)
+        .arg(secs.to_string())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start a holder");
+    let mut line = String::new();
+    let read =
+        std::io::BufReader::new(child.stdout.as_mut().expect("its stdout")).read_line(&mut line);
+    let holder = Holder(child);
+    read.expect("read the holder");
+    assert_eq!(line.trim(), "held", "the holder never took the lock");
+    holder
+}
+
+/// Another lane running the same test holds its claim: this one waits until
+/// it is let go, and says so; a wait past its bound fails loud, naming why.
+#[cfg(unix)]
+#[test]
+fn a_launch_waits_for_another_lanes_run_of_the_same_test() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = "app.hylla.test.bg-take-turns-0";
+    let mut other = hold_elsewhere(&background::claim_path(dir.path(), id), 2.0);
+    let refused = background::claim(dir.path(), id, Duration::from_millis(300));
+    let why = refused
+        .err()
+        .expect("a claim held elsewhere was taken at once");
+    assert!(why.contains(id), "{why}");
+
+    let started = Instant::now();
+    let turn = background::claim(dir.path(), id, Duration::from_secs(60));
+    let waited = started.elapsed();
+    other.0.wait().expect("the holder ends");
+    assert!(turn.is_ok(), "{:?}", turn.err());
+    assert!(
+        waited >= Duration::from_millis(1000),
+        "the claim was taken after {waited:?}, while the other run still held it"
+    );
+}
+
+/// An owner that died holding its claim (a killed run) never blocks the next.
+#[cfg(unix)]
+#[test]
+fn a_dead_owners_claim_is_taken_at_once() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = "app.hylla.test.bg-dead-owner-0";
+    let mut owner = hold_elsewhere(&background::claim_path(dir.path(), id), 600.0);
+    assert!(
+        background::claim(dir.path(), id, Duration::from_millis(300)).is_err(),
+        "a live owner's claim was taken"
+    );
+    owner.0.kill().expect("kill the owner");
+    owner.0.wait().expect("reap the owner");
+    let started = Instant::now();
+    let turn = background::claim(dir.path(), id, Duration::from_secs(10));
+    assert!(turn.is_ok(), "{:?}", turn.err());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "a dead owner's claim took {:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

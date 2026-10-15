@@ -24,3 +24,42 @@ pub fn shipped_lock_policy() -> LockPolicy {
     )
     .expect("the resolver refuses every value the policy would")
 }
+
+/// A rival process's write lock on one database file, held until dropped.
+///
+/// A real writer on its own connection, so every Hylla handle on the file
+/// meets it as it meets another process: a write waits within its declared
+/// policy and then fails; reads go on.
+pub struct HeldWriteLock {
+    conn: rusqlite::Connection,
+}
+
+impl HeldWriteLock {
+    /// Takes the write lock on `path`.
+    ///
+    /// # Panics
+    /// If the file cannot be opened or the lock is not free within a second.
+    #[must_use]
+    pub fn take(path: &std::path::Path) -> Self {
+        let conn = rusqlite::Connection::open(path)
+            .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+        conn.busy_timeout(std::time::Duration::from_secs(1))
+            .expect("busy timeout");
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .unwrap_or_else(|e| panic!("take the write lock on {}: {e}", path.display()));
+        Self { conn }
+    }
+
+    /// Lets the lock go.
+    pub fn release(self) {
+        drop(self);
+    }
+}
+
+impl Drop for HeldWriteLock {
+    fn drop(&mut self) {
+        // Nothing was written under the lock, so ending it cannot fail in a
+        // way a test could act on.
+        let _ = self.conn.execute_batch("ROLLBACK");
+    }
+}

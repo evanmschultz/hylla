@@ -72,20 +72,25 @@ export function rendersDifferently(text: string): boolean {
  * The switch between a piece's rendered and raw text.
  *
  * @param of what it switches, heard with the two choices: "comment by Ada"
+ * @param compact each choice an icon named by its word, for a line with no
+ *   room for the words
  */
 export function ShownAsSwitch({
   shownAs,
   onChange,
   of,
+  compact = false,
 }: {
   shownAs: ShownAs;
   onChange: (next: ShownAs) => void;
   of: string;
+  compact?: boolean;
 }): ReactElement {
   return (
     <MarkdownViewToggle
       placement="inline"
       touch={isPhoneBuild()}
+      compact={compact}
       mode={shownAs}
       onChange={onChange}
       label={`Show ${of} as`}
