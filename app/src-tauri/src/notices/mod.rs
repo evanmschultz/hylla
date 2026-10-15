@@ -708,8 +708,11 @@ fn show_on_desktop(app: &tauri::AppHandle, request: &NoticeRequest) -> Result<()
     )
 }
 
-/// The bundle identifiers `lanes.py app <job>` gives the builds an agent
-/// drives (`app.hylla.test.<job>`).
+/// The prefix of every bundle identifier a build an agent drives runs as: a
+/// lane's slot (`app.hylla.test.slot<k>`), the shared front-end build
+/// (`app.hylla.test.shared`) and a test suite's background launch
+/// (`app.hylla.test.bg-…`). One prefix, so a test build never needs a list
+/// of its kinds to be told from the developer's own app.
 const TEST_BUILD_PREFIX: &str = "app.hylla.test.";
 
 /// Whether `identifier` names a lane's test build.

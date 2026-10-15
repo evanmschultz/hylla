@@ -60,6 +60,9 @@ pub struct Reaped {
     made_log: bool,
     /// When the launch began, so its exit is looked for no further back.
     launched: Instant,
+    /// The claim on the id ([`claim`]), let go only after the drop has ended
+    /// the app: fields drop after [`Drop::drop`] runs.
+    claim: Option<Claim>,
 }
 
 impl Reaped {
@@ -68,9 +71,22 @@ impl Reaped {
         &self.home
     }
 
+    /// Leaves the app running and drops nothing else of the launch, as a run
+    /// killed before its drop does; its claim goes, as a dead process's lock
+    /// does.
+    pub fn abandon(mut self) {
+        drop(self.claim.take());
+        std::mem::forget(self);
+    }
+
     /// The bundle id macOS keeps this launch's state under, when it has one.
     pub fn bundle_id(&self) -> Option<&str> {
         self.wrapper.as_ref().map(|(_, id)| id.as_str())
+    }
+
+    /// The `.app` this launch ran, when it ran one.
+    pub fn wrapper_path(&self) -> Option<&Path> {
+        self.wrapper.as_ref().map(|(path, _)| path.as_path())
     }
 
     /// Ends the app and waits for it, leaving what it wrote in place until
@@ -221,10 +237,10 @@ impl Drop for Reaped {
             for pid in pids_running(&wrapper.join("Contents/MacOS/hylla-app")) {
                 signal("-TERM", pid);
             }
-            // The wrapper stays, so the next launch of this id replaces it
-            // ([`wrap`]) at the same path. Measured: with the id stable per
-            // test the Dock reuses the tile it keeps for that id, so the tile
-            // count stays flat across runs.
+            // The wrapper stays, so the next launch of this id, from any lane,
+            // replaces it ([`wrap_in`]) at the same path. Measured: with the id
+            // stable per test the Dock reuses the tile it keeps for that id, so
+            // the tile count stays flat across runs.
             forget_bundle_state(&self.home, id);
         }
         if let Some(home) = &self.made_home {
@@ -273,14 +289,205 @@ pub fn is_launch_id(id: &str) -> bool {
     })
 }
 
-/// The bundle id of a launch: the same on every run of the same test, so the
-/// Dock and LaunchServices see one app per launch site, never a new one per
-/// run. Named for the running test (nextest runs each test in a process of
-/// its own and names it in `NEXTEST_TEST_NAME`), with a hash of the test binary
-/// and the wrapper's folder so two suites or two build dirs never share an id,
-/// and this process's launch count so a test's several launches each have
-/// one. Outside nextest the thread names the test, else a free port does.
-fn launch_id(wrapper_dir: &Path) -> String {
+/// The folder under the declared build-scratch root that holds every lane's
+/// launch wrappers: one app per test on the whole machine, whichever lane or
+/// build dir launches it.
+pub const SHARED_DIR: &str = "hylla-test-apps";
+
+/// How long a launch waits for another lane's run of the same test to end.
+/// Past it the launch fails, naming the holder: a wait never goes unsaid.
+pub const CLAIM_WAIT: Duration = Duration::from_secs(300);
+
+/// How often a waiting launch says it is still waiting.
+const CLAIM_REPORT: Duration = Duration::from_secs(15);
+
+/// Where a launch's wrapper goes, and the id it runs as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Site {
+    pub id: String,
+    pub dir: PathBuf,
+}
+
+/// The [`Site`] of launch `n` of `test` in suite `binary`. The id is the same
+/// on every run of the same test, so the Dock and LaunchServices see one app
+/// per launch site, never one per run, lane or build dir: it is named for the
+/// test, hashed with its suite so two suites never share an id, and counted so
+/// a test's several launches each have one. Nothing of the build dir enters
+/// it, and the wrapper goes to the one [`shared_dir`].
+pub fn site(binary: &str, test: &str, n: u32) -> Site {
+    let hash = fnv1a(format!("{binary}\n{test}").as_bytes());
+    Site {
+        id: launch_id_for(test, hash, n),
+        dir: shared_dir().to_path_buf(),
+    }
+}
+
+/// [`SHARED_DIR`] under the root `reap.py root` declares, made on first use.
+/// With no root declared (hosted CI), one folder under the system temp dir,
+/// said once: still one folder for every build dir on the host. A root that
+/// is declared but refused fails loud, since the launch would otherwise land
+/// where nothing sweeps it.
+pub fn shared_dir() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let declared = std::env::var_os("CASCADE_SCRATCH_ROOT").is_some_and(|v| !v.is_empty());
+        let root = if declared {
+            let tool = manifest_dir().join("../../.claude/tools/reap.py");
+            let out = Command::new("python3")
+                .arg("-B")
+                .arg(&tool)
+                .arg("root")
+                .output()
+                .unwrap_or_else(|e| panic!("run {} root: {e}", tool.display()));
+            assert!(
+                out.status.success(),
+                "CASCADE_SCRATCH_ROOT is declared but `reap.py root` refuses it, so there is no \
+                 shared folder for test apps: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+        } else {
+            let tmp = std::env::temp_dir();
+            eprintln!(
+                "NOTE: no CASCADE_SCRATCH_ROOT declared; test apps share {} instead",
+                tmp.join(SHARED_DIR).display()
+            );
+            tmp
+        };
+        let dir = root.join(SHARED_DIR);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
+        dir
+    })
+}
+
+/// A launch's hold on its id: an exclusive lock on [`claim_path`], released
+/// when the claim drops or its process dies, however it dies.
+pub struct Claim {
+    file: std::fs::File,
+}
+
+/// The file whose lock is the claim on `id` in `dir`. Never removed: a lock
+/// file deleted while another process waits on it lets two runs both hold "it".
+pub fn claim_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.lock"))
+}
+
+/// Takes the claim on `id` in `dir`, waiting at most `wait` while another
+/// run (another lane's, of the same test) holds it, and saying so every
+/// [`CLAIM_REPORT`]. A holder that died released it with its process, so a
+/// killed run never blocks the next.
+///
+/// # Errors
+/// The lock file cannot be opened or locked, or another run still holds it
+/// after `wait`; the message names the holder.
+pub fn claim(dir: &Path, id: &str, wait: Duration) -> Result<Claim, String> {
+    use std::fs::TryLockError;
+    use std::io::Write as _;
+    let path = claim_path(dir, id);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("open the claim {}: {e}", path.display()))?;
+    let started = Instant::now();
+    let mut said: Option<Instant> = None;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(e)) => {
+                return Err(format!("lock the claim {}: {e}", path.display()))
+            }
+        }
+        let holder = std::fs::read_to_string(&path).unwrap_or_default();
+        let holder = holder.trim();
+        if started.elapsed() >= wait {
+            return Err(format!(
+                "{id} is still held after {}s by another run of this test ({holder}): a lane \
+                 runs it there. Refusing to launch beside it",
+                wait.as_secs_f32()
+            ));
+        }
+        if said.is_none_or(|at| at.elapsed() >= CLAIM_REPORT) {
+            eprintln!(
+                "WAITING: {id} is held by another run of this test ({holder}); waiting up to \
+                 {}s for it to end",
+                wait.as_secs_f32()
+            );
+            said = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if said.is_some() {
+        eprintln!(
+            "WAITED {:.1}s for {id}; launching",
+            started.elapsed().as_secs_f32()
+        );
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    // Read only by a waiter's message; a launch never depends on it.
+    let _ = file
+        .set_len(0)
+        .and_then(|()| write!(file, "pid {} from {}", std::process::id(), exe.display()));
+    Ok(Claim { file })
+}
+
+/// `path`, once it is shown to be this test binary or a copy of it, byte for
+/// byte: the one program a background suite may run itself, which
+/// `background_launch.rs`'s scan holds every such suite to. Any other file,
+/// the app binary first among them, panics here before it can run.
+pub fn this_suite(path: &Path) -> &Path {
+    let me = std::env::current_exe().expect("this test binary");
+    assert!(
+        same_bytes(&me, path),
+        "{} is not this test binary ({}) or a copy of it: a background suite runs only its own \
+         binary itself, and the app only through `launch`",
+        path.display(),
+        me.display()
+    );
+    path
+}
+
+/// Whether the files at `a` and `b` hold the same bytes; an unreadable one
+/// does not.
+pub fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read as _;
+    let open = |p: &Path| std::fs::File::open(p).ok();
+    let (Some(fa), Some(fb)) = (open(a), open(b)) else {
+        return false;
+    };
+    let len = |f: &std::fs::File| f.metadata().map(|m| m.len()).ok();
+    if len(&fa).is_none() || len(&fa) != len(&fb) {
+        return false;
+    }
+    let (mut ra, mut rb) = (std::io::BufReader::new(fa), std::io::BufReader::new(fb));
+    let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+    loop {
+        let Ok(n) = ra.read(&mut ba) else {
+            return false;
+        };
+        if n == 0 {
+            return true;
+        }
+        if rb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
+    }
+}
+
+/// The [`Site`] of the launch this call makes.
+fn launch_site() -> Site {
+    let (binary, test, n) = launch_parts();
+    site(&binary, &test, n)
+}
+
+/// The suite, the test and this process's launch count, for [`launch_site`].
+/// nextest runs each test in a process of its own and names it in
+/// `NEXTEST_TEST_NAME`; outside nextest the thread names the test, else a
+/// free port does.
+fn launch_parts() -> (String, String, u32) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static LAUNCHES: AtomicU32 = AtomicU32::new(0);
     let n = LAUNCHES.fetch_add(1, Ordering::Relaxed);
@@ -301,8 +508,7 @@ fn launch_id(wrapper_dir: &Path) -> String {
         let name = stem.rsplit_once('-').map_or(&*stem, |(name, _)| name);
         name.to_owned()
     });
-    let hash = fnv1a(format!("{binary}\n{test}\n{}", wrapper_dir.display()).as_bytes());
-    launch_id_for(&test, hash, n)
+    (binary, test, n)
 }
 
 /// [`launch_id`] from its parts: `test` folded to what [`is_launch_id`]
@@ -487,20 +693,25 @@ fn own_home(bin: &Path, tag: &str, env: &[(&str, String)]) -> OwnHome {
 /// binary, kept until the drop ([`Reaped::output`]).
 #[cfg(target_os = "macos")]
 pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped {
-    // One bundle id per launch site ([`launch_id`]): nextest runs tests in
+    // One bundle id per launch site ([`site`]): nextest runs tests in
     // parallel, and the pid is found by the id LaunchServices tracks the app
     // under.
-    launch_as(bin, env, log, &launch_id(&beside(bin)))
+    launch_as(bin, env, log, &launch_site().id)
 }
 
 /// [`launch`] under the bundle id `id`, which must be one [`launch`] mints.
+/// Its wrapper goes to the [`shared_dir`]; while another lane runs the same
+/// test there, this waits its turn ([`claim`]).
 #[cfg(target_os = "macos")]
 pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &str) -> Reaped {
     let launched = Instant::now();
     assert!(is_launch_id(id), "{id:?} is not a launch's own bundle id");
     let id = id.to_owned();
-    end_leftover(bin, &id);
-    let wrapper = wrap(bin, &id);
+    let dir = shared_dir();
+    let claim = claim(dir, &id, CLAIM_WAIT).unwrap_or_else(|e| panic!("{e}"));
+    end_leftover(dir, &id);
+    let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
+    let wrapper = wrap_in(&canon, dir, &id);
     let own = own_home(bin, &id, env);
     let (out, made_log) = match log {
         Some(log) => (log.to_path_buf(), false),
@@ -542,6 +753,7 @@ pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &st
         log: Some(out.clone()),
         made_log,
         launched,
+        claim: Some(claim),
     };
     assert!(status.success(), "open -g {}: {status}", bin.display());
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -564,20 +776,21 @@ pub fn launch_as(bin: &Path, env: &[(&str, String)], log: Option<&Path>, id: &st
     }
 }
 
-/// Ends an app already running as `id` before a launch of it. The id names the
-/// test, its binary and this build dir ([`launch_id`]), so such an app is a
-/// leftover of a run of this same test that was killed before its drop ran
-/// (nextest's slow-timeout terminate); refusing for it would fail every later
-/// run. Said loudly, since it should be rare. An app under `id` running any
-/// other executable than this build dir's wrapper is refused, never ended:
-/// the pid would be a guess, and its wrapper must not be replaced under it.
+/// Ends an app already running as `id` before a launch of it. The caller holds
+/// the claim on `id` ([`claim`]), which a live run of this test in any lane
+/// would hold, so such an app is a leftover of a run whose process died before
+/// its drop ran (nextest's slow-timeout terminate); refusing for it would fail
+/// every later run. Said loudly, since it should be rare. An app under `id`
+/// running any other executable than the shared wrapper in `dir` is refused,
+/// never ended: the pid would be a guess, and its wrapper must not be replaced
+/// under it.
 #[cfg(target_os = "macos")]
-fn end_leftover(bin: &Path, id: &str) {
+fn end_leftover(dir: &Path, id: &str) {
     let running = app_pids(id);
     if running.is_empty() {
         return;
     }
-    let exe = beside(bin)
+    let exe = dir
         .join(format!("{id}.app"))
         .join("Contents/MacOS/hylla-app");
     let ours = pids_running(&exe);
@@ -644,7 +857,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         ),
         None => Stdio::null(),
     };
-    let own = own_home(bin, &launch_id(&beside(bin)), env);
+    let own = own_home(bin, &launch_site().id, env);
     let mut command = Command::new(bin);
     // What `open` never forwards on macOS, so both paths start the app alike.
     command.env_remove("RUST_LOG");
@@ -666,6 +879,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         log: log.map(Path::to_path_buf),
         made_log: false,
         launched,
+        claim: None,
     }
 }
 
@@ -695,15 +909,8 @@ fn keep_parked(pid: u32, log: &Path) -> Child {
         .unwrap_or_else(|e| panic!("start the window watcher {}: {e}", tool.display()))
 }
 
-/// A minimal `.app` around `bin`, because `open` launches bundles only. Placed
-/// beside the binary, and beside its bundle when it already sits in one, so the
-/// clone stays on the binary's volume and no bundle nests another.
-pub fn wrap(bin: &Path, id: &str) -> PathBuf {
-    let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
-    wrap_in(&canon, &beside(bin), id)
-}
-
-/// The folder beside `bin`, or beside the bundle it sits in.
+/// The folder beside `bin`, or beside the bundle it sits in: where a launch's
+/// own home and log go, on the binary's volume.
 fn beside(bin: &Path) -> PathBuf {
     let bin = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     let mut dir = bin.parent().expect("a binary has a parent").to_path_buf();
@@ -716,7 +923,8 @@ fn beside(bin: &Path) -> PathBuf {
     dir
 }
 
-/// [`wrap`] into `dir`. The executable is a file of the wrapper's own, never a
+/// A minimal `.app` around `bin` in `dir`, because `open` launches bundles
+/// only; no bundle nests another. The executable is a file of the wrapper's own, never a
 /// hard link to `bin`: macOS assesses each launch by the path the kernel gives
 /// its executable, and a file with several links is named by whichever link
 /// was last looked up, so one test removing its wrapper while another's

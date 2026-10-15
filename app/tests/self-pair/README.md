@@ -49,8 +49,11 @@ It refuses (exit 3, nothing saved) unless all of these hold:
 - `hylla-lanetest-<job>` is a dir lanetest minted for `<job>`
 - one process listens on the port, and every settings.db it holds is in that
   dir's `data`
-- the app says it is `app.hylla.test.<job>` — never `app.hylla` or
-  `app.hylla.dev`
+- the app says it is its lane's slot, `app.hylla.test.slot<k>`, the slot
+  `hylla-lanetest-<job>` holds — never `app.hylla` or `app.hylla.dev`. Both
+  `lanes.py app <job>` and `self-pair.sh <job>` take the slot and build the
+  desktop under it (`lanes.desktop_identity`); a desktop named any other way
+  is refused
 
 It then saves the list, keeping the link's on/off and address, checks the save
 held, and prints every command. Tests: `.claude/tools/lanes_declare_test.py`.
