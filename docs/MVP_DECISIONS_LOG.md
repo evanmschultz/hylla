@@ -19601,3 +19601,15 @@ sight; the compact line loses a picker action or its accessible name.
 
 Broken if: a reply cannot take a reply; a card cannot hold sub-cards; a question shows as a second
 object beside its comment, or its text shows twice.
+
+## DL-643 · THE RECIPIENTS CHANGE WAITS FOR PROJECTS AND LEVELS; DL-438 IS NOT AMENDED FOR IT (dev-ruled 2026-10-15, card af83c84a, answer "A")
+
+1. **The stable-id recipients change ships together with projects and levels**, built right once.
+   No interim release puts every agent at one level.
+2. **DL-438 holds from day one**: an agent reaches only its own level and below, never siblings or
+   upward. Nothing amends it for the recipients change.
+3. **What waits with it:** the fix for false refusals and stale picks that the recipients change
+   carries. The design work (card 5055f69e) and its isolated probes continue meanwhile.
+
+Broken if: a recipients release ships with a flat, all-one-level list; a sibling or upward agent is
+reachable through the recipients field.
