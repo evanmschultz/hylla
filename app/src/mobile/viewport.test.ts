@@ -1132,6 +1132,85 @@ describe("the caret inside a box that scrolls itself", () => {
   });
 });
 
+describe("a box pinned under lines its pane holds over its top", () => {
+  /**
+   * A board composer pinned under a card, a refusal showing and the keyboard
+   * up, laid out by its own fit (`fitPinned`): the label line held over the
+   * pane's top, 44 px, said by the box's scroll margin as the composer says
+   * it; the refusal from 48, the box from 206, and Send's foot at 514, 6 px
+   * above the 520 px the keyboard leaves. Every part is in sight.
+   */
+  function pinnedComposer() {
+    const p = pane(206, () => {
+      const form = document.createElement("form");
+      const said = document.createElement("div");
+      said.setAttribute("data-shown-with-field", "");
+      said.append(document.createElement("p"));
+      const box = document.createElement("textarea");
+      box.style.scrollMarginTop = "44px";
+      const send = document.createElement("button");
+      send.type = "submit";
+      form.append(said, box, send);
+      return form;
+    });
+    const at = (el: Element, top: number, height: number) => {
+      el.getBoundingClientRect = () =>
+        new DOMRect(0, top - p.scroller.scrollTop, 390, height);
+    };
+    const said = p.field.querySelector(
+      "[data-shown-with-field]",
+    ) as HTMLElement;
+    const field = p.field.querySelector("textarea") as HTMLTextAreaElement;
+    const send = p.field.querySelector("button") as HTMLButtonElement;
+    at(said, 48, 152);
+    at(field, 206, 194);
+    at(send, 470, 44);
+    return { ...p, said, field, send };
+  }
+
+  it("typing in the box moves nothing: the refusal stays clear of the held lines", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = pinnedComposer();
+    // The browser reads the margin the composer sets, as the pane's owner
+    // means it.
+    expect(getComputedStyle(p.field).scrollMarginTop).toBe("44px");
+    p.field.focus();
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+    expect(p.scroller.scrollTop).toBe(0);
+
+    // A key typed mid-text. Kept a margin from the pane's foot, Send moved
+    // up 6 px, and with it the refusal, under the held label line.
+    p.field.dispatchEvent(new Event("input", { bubbles: true }));
+    runFrames();
+    expect(p.scroller.scrollTop).toBe(0);
+    expect(p.said.getBoundingClientRect().top).toBeGreaterThanOrEqual(44);
+    expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
+    stop();
+    p.remove();
+  });
+
+  it("a refusal under the held lines is brought out from under them, not just to the pane's top", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = pinnedComposer();
+    // Scrolled 20 px: the refusal's top is at 28, under the 44 px held.
+    p.scroller.scrollTop = 20;
+    p.field.focus();
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+    expect(p.said.getBoundingClientRect().top).toBeGreaterThanOrEqual(44);
+    expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
+    stop();
+    p.remove();
+  });
+});
+
 describe("the focused field once released", () => {
   it("stops following focus once released", () => {
     const fake = install(874);

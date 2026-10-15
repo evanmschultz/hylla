@@ -41,6 +41,7 @@ import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
+import { PHONE_TAB_BAR } from "@/modules/phoneNav/PhoneTabBar";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import {
@@ -99,12 +100,56 @@ const HELD_COVERS =
   "-mx-1 bg-card px-1 shadow-[0_-0.25rem_0_var(--color-card)]";
 
 /**
- * A capped refusal's box: the alert's own edge, drawn by the box that scrolls
- * it, so all four sides show whatever is scrolled into view. The alerts in it
- * give up theirs, which would draw a second edge inside.
+ * A capped refusal's edge: the alert's own border and the room inside it,
+ * drawn by a box that does not scroll and clips what does. Its padding keeps
+ * the scrolled words clear of the border: scrolled by a box drawing the
+ * border itself, they ran on to it, and on the phone past it, every way up.
+ * Its focus ring is the scrolling box's, drawn outside the edge, where the
+ * clip leaves it whole.
  */
-const CAPPED_SAID =
-  "rounded-2xl border bg-card *:data-[slot=alert]:rounded-none *:data-[slot=alert]:border-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring";
+const CAPPED_EDGE =
+  "isolate flex shrink-0 flex-col overflow-hidden rounded-2xl border bg-card py-3 has-[[data-composer-alerts]:focus-visible]:outline-2 has-[[data-composer-alerts]:focus-visible]:outline-solid has-[[data-composer-alerts]:focus-visible]:outline-ring";
+
+/**
+ * What scrolls inside `CAPPED_EDGE`. The alerts in it give up their edge and
+ * the room inside it, which the edge now draws: kept, they drew a second
+ * border inside, and their room scrolled away with the words.
+ */
+const CAPPED_SCROLL =
+  "min-h-0 overflow-y-auto overscroll-contain focus-visible:outline-none *:data-[slot=alert]:rounded-none *:data-[slot=alert]:border-0 *:data-[slot=alert]:py-0";
+
+/** A length a computed style gives, px; 0 where it gives none. */
+function px(value: string): number {
+  return Number.parseFloat(value) || 0;
+}
+
+/**
+ * What an element's border and padding take on one side, px. A border with
+ * no style draws nothing, whatever width is computed for it.
+ */
+function edgeAt(el: Element | null, side: "Top" | "Bottom"): number {
+  if (el === null) return 0;
+  const style = getComputedStyle(el);
+  const border = ["", "none", "hidden"].includes(style[`border${side}Style`])
+    ? 0
+    : px(style[`border${side}Width`]);
+  return border + px(style[`padding${side}`]);
+}
+
+/**
+ * How much of `area`'s foot the phone's tab bar is drawn over, px. Where the
+ * card runs on under the bar, the area's own height counts room nobody can
+ * see, and Send went under the bar. Measured: the bar's height varies with
+ * the text size, and it steps aside while a keyboard is up.
+ */
+export function coveredFoot(area: HTMLElement): number {
+  const bar = document.querySelector<HTMLElement>(PHONE_TAB_BAR);
+  if (bar === null || bar.offsetHeight === 0) return 0;
+  const foot =
+    area.getBoundingClientRect().top + area.clientTop + area.clientHeight;
+  const covered = foot - bar.getBoundingClientRect().top;
+  return Math.max(0, Math.min(covered, area.clientHeight));
+}
 
 /**
  * The Send row of a pinned box is not drawn while the card leaves the box
@@ -185,7 +230,10 @@ export function revealTyping(
   const foot = Math.max(r.bottom, send?.getBoundingClientRect().bottom ?? 0);
   const top = heldFoot(box, area);
   const bottom =
-    area.getBoundingClientRect().top + area.clientTop + area.clientHeight;
+    area.getBoundingClientRect().top +
+    area.clientTop +
+    area.clientHeight -
+    coveredFoot(area);
   // Down far enough for the foot, never so far the typed line goes under
   // what is held at the top.
   if (foot > bottom) area.scrollTop += Math.min(foot - bottom, lineTop - top);
@@ -222,7 +270,7 @@ export function revealRefusal(
   ) ?? [])
     if (el.offsetHeight > 0)
       top = Math.max(top, stuckAt + el.offsetHeight + gap);
-  const bottom = areaTop + area.clientHeight;
+  const bottom = areaTop + area.clientHeight - coveredFoot(area);
   const foot = Math.max(
     box.getBoundingClientRect().bottom,
     send !== null && send.offsetHeight > 0
@@ -322,9 +370,11 @@ export function fitPinned(p: PinnedParts): PinnedFit {
 const RESIZE_SETTLE_MS = 200;
 
 /**
- * From the foot of a form's box to the foot of its Send, past what lies
- * between, as files waiting to go: what must show under the box for Send to.
- * 0 where Send is not drawn.
+ * From the foot of a form's box to the foot of the row Send is on, past what
+ * lies between, as files waiting to go: what must show under the box for
+ * Send and the words beside it to. The row, not Send alone: where files go
+ * wraps to two lines beside Send on a phone, and its second went under the
+ * tab bar. 0 where Send is not drawn.
  */
 function sendFoot(form: HTMLElement, gap: number): number {
   const body = form.querySelector<HTMLElement>("[data-composer-body]");
@@ -339,7 +389,7 @@ function sendFoot(form: HTMLElement, gap: number): number {
       continue;
     }
     if (!past || part.offsetHeight === 0) continue;
-    if (part.contains(send)) return foot + gap + send.offsetHeight;
+    if (part.contains(send)) return foot + gap + part.offsetHeight;
     foot += gap + part.offsetHeight;
   }
   return 0;
@@ -1183,10 +1233,12 @@ export function Composer({
         box !== null &&
         box.offsetHeight > 0;
       const headLine = top.querySelector<HTMLElement>("[data-composer-head]");
-      // Held, a sticky line sits inside the area's top padding.
+      // Held, a sticky line sits inside the area's top padding. What the
+      // phone's tab bar is drawn over is no room.
       const room =
         area.clientHeight -
-        (Number.parseFloat(getComputedStyle(area).paddingTop) || 0);
+        (Number.parseFloat(getComputedStyle(area).paddingTop) || 0) -
+        coveredFoot(area);
       // Over the phone's keyboard the "To" row is hidden and the label line
       // says who it goes to (`phoneInputs.css`): that line is then what must
       // stay in sight, and is held as the row would be.
@@ -1215,13 +1267,23 @@ export function Composer({
             : title.getBoundingClientRect().bottom -
               said.getBoundingClientRect().top +
               said.scrollTop;
+        // Capped, the edge round the words and the room inside it are drawn
+        // by the box holding them (`CAPPED_EDGE`); whole, by the alert in
+        // them. Counted alike either way, so capping moves no measure.
+        const edgeTop = edgeAt(said.parentElement, "Top");
+        const edgeBottom = edgeAt(said.parentElement, "Bottom");
+        const lastBottom = edgeAt(said.lastElementChild, "Bottom");
         fit = fitPinned({
           room,
           gap,
           head: restRoom,
           row: whoRoom,
-          said: said.scrollHeight,
-          saidLeast: Math.ceil(titleFoot > 0 ? titleFoot + gap : whoRoom),
+          said: said.scrollHeight + edgeTop + edgeBottom,
+          saidLeast: Math.ceil(
+            titleFoot > 0
+              ? edgeTop + titleFoot + gap + lastBottom + edgeBottom
+              : whoRoom,
+          ),
           box: Math.max(box.offsetHeight, boxTall.current),
           boxLeast: boxRoom.current - gap,
           send: sendFoot(form, gap),
@@ -1264,6 +1326,9 @@ export function Composer({
     observer.observe(top);
     observer.observe(form);
     observer.observe(area);
+    // The tab bar coming back as the keyboard goes covers the area's foot.
+    const bar = document.querySelector(PHONE_TAB_BAR);
+    if (bar !== null) observer.observe(bar);
     place();
     return () => observer.disconnect();
   }, [top, refusing]);
@@ -1298,6 +1363,10 @@ export function Composer({
   // would otherwise take the line being typed out of sight, and the browser
   // brings the caret into view before the box has grown, not after.
   const [sendButton, setSendButton] = useState<HTMLButtonElement | null>(null);
+  // What must show under the box: Send's whole row, where files go beside it
+  // too, which can wrap to a second line.
+  const sendRow =
+    sendButton?.closest<HTMLElement>("[data-composer-send-row]") ?? sendButton;
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when what is held changes, as well as on every resize it watches.
   useLayoutEffect(() => {
     const b = box.current;
@@ -1309,7 +1378,7 @@ export function Composer({
       // view inside the box the way a typed key does: with the caret at the
       // end, the box's own text is scrolled to its end.
       if (b.selectionEnd === b.value.length) b.scrollTop = b.scrollHeight;
-      revealTyping(b, sendButton, area);
+      revealTyping(b, sendRow, area);
     };
     keep();
     // Moving into the box: the browser shows the box, not Send under it.
@@ -1334,7 +1403,7 @@ export function Composer({
       b.removeEventListener("input", typed);
       observer?.disconnect();
     };
-  }, [pinned, top, sendButton, held, heldHeight]);
+  }, [pinned, top, sendRow, held, heldHeight]);
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
   // as either changes size, as the refusal's own lines settle.
@@ -1344,7 +1413,13 @@ export function Composer({
     const area = top?.parentElement?.parentElement;
     if (!pinned || !refusing || b === null || area == null || alerts === null)
       return;
-    const reveal = () => revealRefusal(b, alerts, area, sendButton);
+    // Capped, the words' edge is the box holding them, its top border above
+    // the first words: that edge is what must show clear of what is held.
+    const shown =
+      saidMax !== null && alerts.parentElement !== null
+        ? alerts.parentElement
+        : alerts;
+    const reveal = () => revealRefusal(b, shown, area, sendRow);
     reveal();
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
@@ -1352,7 +1427,7 @@ export function Composer({
     observer?.observe(b);
     observer?.observe(area);
     return () => observer?.disconnect();
-  }, [pinned, refusing, top, alerts, held, sendButton, saidMax, boxMax]);
+  }, [pinned, refusing, top, alerts, held, sendRow, saidMax, boxMax]);
 
   // A refusal, or the cap that makes it scroll, shows from its first words,
   // its title and Dismiss: WebKit left a second refusal scrolled to its end.
@@ -1486,26 +1561,32 @@ export function Composer({
         </span>
       )}
       {/* Takes no room until something is said in it. Capped, it scrolls
-          its words inside itself, and takes focus so a keyboard can scroll
-          them too; it is then named, as a focusable box must be. Capped, it
-          draws the alert's border itself, so the box shows where it ends:
-          the alert's own bottom edge is scrolled out of sight under it. */}
+          its words inside an edge that does not scroll (`CAPPED_EDGE`), so
+          the box shows where it ends and no word runs past it, and takes
+          focus so a keyboard can scroll them too; it is then named, as a
+          focusable box must be. Whole, the edge is no box at all. Always
+          drawn, so capping never remounts what is said in it. */}
       <div
-        ref={setAlerts}
-        data-composer-alerts=""
-        // Brought up with the box over the phone's keyboard (`viewport.ts`).
-        data-shown-with-field=""
-        {...(saidMax === null
-          ? {}
-          : {
-              role: "region",
-              "aria-label": "What went wrong",
-              tabIndex: 0,
-            })}
+        data-composer-said-edge=""
         style={saidMax === null ? undefined : { maxHeight: `${saidMax}px` }}
-        className={`flex flex-col gap-1.5 empty:hidden ${saidMax === null ? "" : `shrink-0 overflow-y-auto overscroll-contain ${CAPPED_SAID}`}`}
+        className={saidMax === null ? "contents" : CAPPED_EDGE}
       >
-        {refused}
+        <div
+          ref={setAlerts}
+          data-composer-alerts=""
+          // Brought up with the box over the phone's keyboard (`viewport.ts`).
+          data-shown-with-field=""
+          {...(saidMax === null
+            ? {}
+            : {
+                role: "region",
+                "aria-label": "What went wrong",
+                tabIndex: 0,
+              })}
+          className={`flex flex-col gap-1.5 empty:hidden ${saidMax === null ? "" : CAPPED_SCROLL}`}
+        >
+          {refused}
+        </div>
       </div>
       <div
         id={`${boxId}-body`}

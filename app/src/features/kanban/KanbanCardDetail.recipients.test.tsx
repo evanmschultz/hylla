@@ -780,7 +780,14 @@ describe("the pinned box's To row on a narrow screen", () => {
    * keyboard hiding the "To" row (`phoneInputs.css`) changes it.
    */
   function smallestWindow(
-    area: { room: number; rowShown?: boolean; head?: number; box?: number } = {
+    area: {
+      room: number;
+      rowShown?: boolean;
+      head?: number;
+      box?: number;
+      /** Send's row, where files go beside Send can take two lines. */
+      sendRow?: number;
+    } = {
       room: 349,
     },
   ): () => void {
@@ -807,7 +814,10 @@ describe("the pinned box's To row on a narrow screen", () => {
         if (this instanceof HTMLTextAreaElement) return area.box ?? 134;
         if (said(this)) {
           if (this.childElementCount === 0) return 0;
-          const cap = Number.parseFloat(this.style.maxHeight);
+          // Capped by the edge round it (`CAPPED_EDGE`).
+          const cap = Number.parseFloat(
+            (this.parentElement as HTMLElement).style.maxHeight,
+          );
           return Number.isNaN(cap) ? SAID : Math.min(cap, SAID);
         }
         if (this.dataset.composerTo !== undefined)
@@ -817,6 +827,8 @@ describe("the pinned box's To row on a narrow screen", () => {
         if (this.dataset.composerToSummary !== undefined)
           return area.rowShown === false ? 20 : 0;
         if (this.dataset.composerHead !== undefined) return area.head ?? 44;
+        if (this.dataset.composerSendRow !== undefined)
+          return area.sendRow ?? 44;
         return 44;
       });
     const scroll = vi
@@ -876,7 +888,7 @@ describe("the pinned box's To row on a narrow screen", () => {
       expect(box.tabIndex).toBe(0);
       expect(box.className).toContain("overflow-y-auto");
       // Send, 44 px under the box, is inside the area too.
-      const cap = Number.parseFloat(box.style.maxHeight);
+      const cap = Number.parseFloat(capOf(form));
       expect(cap).toBeGreaterThanOrEqual(44);
       expect(cap).toBeLessThan(360);
       expect(44 + cap + 134 + 44).toBeLessThanOrEqual(349);
@@ -895,7 +907,7 @@ describe("the pinned box's To row on a narrow screen", () => {
       const alerts = form.querySelector(
         "[data-composer-alerts]",
       ) as HTMLElement;
-      expect(alerts.style.maxHeight).toBe("");
+      expect(capOf(form)).toBe("");
       expect(alerts.hasAttribute("tabindex")).toBe(false);
       expect(alerts.getAttribute("role")).toBeNull();
     } finally {
@@ -924,7 +936,7 @@ describe("the pinned box's To row on a narrow screen", () => {
   }
 
   const capOf = (form: HTMLElement) =>
-    (form.querySelector("[data-composer-alerts]") as HTMLElement).style
+    (form.querySelector("[data-composer-said-edge]") as HTMLElement).style
       .maxHeight;
 
   it("measures again as the window is resized: grown, nothing is capped, and back at 800x600 the cap is what it was", async () => {
@@ -1053,7 +1065,7 @@ describe("the pinned box's To row on a narrow screen", () => {
       const alerts = form.querySelector(
         "[data-composer-alerts]",
       ) as HTMLElement;
-      expect(alerts.style.maxHeight).toBe("");
+      expect(capOf(form)).toBe("");
       expect(alerts.getAttribute("role")).toBeNull();
       expect(
         (form.querySelector("[data-composer-top]") as HTMLElement).className,
@@ -1124,13 +1136,17 @@ describe("the pinned box's To row on a narrow screen", () => {
       const text = within(form).getByRole("textbox");
       // Out of the box, so only the refusal brings things into view.
       text.blur();
-      const send = within(form).getByRole("button", { name: "Send comment" });
+      // Send's row, which is what must show: where files go beside Send can
+      // run to a second line.
+      const send = within(form)
+        .getByRole("button", { name: "Send comment" })
+        .closest("[data-composer-send-row]") as HTMLElement;
       const alerts = form.querySelector(
         "[data-composer-alerts]",
       ) as HTMLElement;
       // In flow under the 44 px held lines: the words at 100, the box's foot
-      // at 600, and Send's at 700, past the area's 649 px foot. Each moves
-      // up as the area scrolls.
+      // at 600, and Send's row's at 700, past the area's 649 px foot. Each
+      // moves up as the area scrolls.
       const at = (el: HTMLElement, top: number, bottom: number) =>
         vi.spyOn(el, "getBoundingClientRect").mockImplementation(
           () =>
@@ -1303,32 +1319,155 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
-  it("draws a capped refusal's whole edge, its foot too, around the words it scrolls", async () => {
+  /**
+   * A ten-name refusal of text that grew the box to its six lines, 134 px,
+   * sent from outside the box, so only the fit moves what shows.
+   */
+  async function refuseSixLines(area: { box?: number }): Promise<HTMLElement> {
+    const comment = vi.fn(() => {
+      throw {
+        error:
+          "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+      };
+    });
+    const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+      hylla_card_comment: () => comment(),
+    });
+    panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+    // Measured at one line before the text grew it to six.
+    area.box = 44;
+    opened();
+    area.box = 134;
+    const form = screen.getByTestId("kanban-comment-form");
+    const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(text, {
+      target: { value: "Ping @alpha-reviewer and nine more." },
+    });
+    text.blur();
+    await act(async () => {
+      fireEvent.click(
+        within(form).getByRole("button", { name: "Send comment" }),
+      );
+    });
+    await within(form).findByRole("alert");
+    opened();
+    return form;
+  }
+
+  /**
+   * The phone's tab bar, its top `over` px above the 349 px pinned area's
+   * foot, as a card that runs on under it puts it. jsdom lays the area out
+   * from the screen's top.
+   */
+  function tabBarOver(over: number): () => void {
+    const bar = document.createElement("nav");
+    bar.setAttribute("data-phone-tab-bar", "");
+    bar.getBoundingClientRect = () => new DOMRect(0, 349 - over, 402, 83);
+    document.body.append(bar);
+    return () => bar.remove();
+  }
+
+  it("keeps Send out from under the phone's tab bar with the keyboard down, the bar measured", async () => {
+    // Keyboard down: the To row shown, 44 px, and held. The words and the
+    // box share what the row, the gap and Send leave of the area. Of 349 px,
+    // with no bar over it: words 131, box 130.
+    const control = { room: 349 } as { room: number; box?: number };
+    let restore = smallestWindow(control);
+    try {
+      const form = await refuseSixLines(control);
+      expect(capOf(form)).toBe("131px");
+    } finally {
+      restore();
+      cleanup();
+    }
+    // The bar drawn over the area's last 40 px: that is no room, and the
+    // words give it up, 111 px, so Send's foot meets the bar's top.
+    const area = { room: 349 } as { room: number; box?: number };
+    restore = smallestWindow(area);
+    const unbar = tabBarOver(40);
+    try {
+      const form = await refuseSixLines(area);
+      const said = Number.parseFloat(capOf(form));
+      expect(said).toBe(111);
+      // The row, the words, the box at what the fit leaves it, and Send, in
+      // the 309 px the bar leaves.
+      expect(44 + said + 110 + 44).toBeLessThanOrEqual(349 - 40);
+    } finally {
+      unbar();
+      restore();
+    }
+  });
+
+  it("counts Send's whole row, where files go wrapping to a second line beside it", async () => {
+    // The keyboard up, as in the budget above, but where files go takes two
+    // lines beside Send: its row is 64 px, not Send's 44. Counted as Send's
+    // 44, that second line went under the area's foot.
+    const area = {
+      room: 349,
+      head: 30,
+      rowShown: false,
+      box: 134,
+      sendRow: 64,
+    };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseSixLines(area);
+      expect(Number.parseFloat(capOf(form))).toBe(349 - 30 - 134 - 64);
+    } finally {
+      restore();
+    }
+  });
+
+  it("clips a capped refusal's scrolled words inside its edge, clear of the border, its foot too", async () => {
     const design = await loadAppDesign();
     const css = (token: string) => design.candidatesToCss([token])[0] ?? "";
+    // What a box's own classes draw, at rest: no variant, no child rule.
+    const atRest = (el: Element) =>
+      [...el.classList]
+        .filter((t) => !t.replace(/\[[^\]]*\]/g, "").includes(":"))
+        .map(css)
+        .join("\n");
     const restore = smallestWindow({ room: 349 });
     try {
       const form = await refuseLong();
       const region = within(form).getByRole("region", {
         name: "What went wrong",
       });
-      const tokens = [...region.classList];
-      // Tailwind's own compiler is the judge: jsdom draws no border.
-      // The scrolling box itself has a border on every side, at rest.
-      const own = tokens.filter(
-        (t) => !t.replace(/\[[^\]]*\]/g, "").includes(":"),
+      // Tailwind's own compiler is the judge: jsdom draws and clips nothing.
+      // The words scroll in a box that draws no edge of its own...
+      const scroll = atRest(region);
+      expect(scroll).toMatch(/overflow-y:\s*auto/);
+      expect(scroll).not.toMatch(/border-width/);
+      expect(scroll).not.toMatch(/padding/);
+      // ...inside one that does not scroll: it draws the border on every
+      // side, clips what is in it, and keeps room between the border and
+      // where the scrolled words are cut off, above and below. Scrolled by
+      // the box drawing the border, the words ran on to it and past it.
+      const edge = region.parentElement as HTMLElement;
+      expect(edge.dataset.composerSaidEdge).toBe("");
+      expect(edge.style.maxHeight).not.toBe("");
+      const drawn = atRest(edge);
+      expect(drawn).toMatch(/border-width:\s*1px/);
+      expect(drawn).toMatch(/overflow:\s*hidden/);
+      expect(drawn).not.toMatch(/overflow-y:\s*auto/);
+      expect(drawn).toMatch(
+        /padding-block:\s*calc\(var\(--spacing\)\s*\*\s*3\)/,
       );
-      expect(own.map(css).join("\n")).toMatch(/border-width:\s*1px/);
-      expect(own.map(css).join("\n")).toMatch(/overflow-y:\s*auto/);
-      // The alert in it gives up its own, scrolled out of sight under it.
+      // The alert in it gives up its own edge and the room inside it, which
+      // the edge draws instead.
       const alert = within(region).getByRole("alert");
       expect(alert.parentElement).toBe(region);
-      const strip = tokens.find((t) =>
-        /^\*:data-\[slot=alert\]:border-0$/.test(t),
-      );
-      expect(strip).toBeDefined();
-      expect(css(strip as string)).toMatch(/\[data-slot="?alert"?\]/);
-      expect(css(strip as string)).toMatch(/border-width:\s*0/);
+      for (const [token, rule] of [
+        ["*:data-[slot=alert]:border-0", /border-width:\s*0/],
+        [
+          "*:data-[slot=alert]:py-0",
+          /padding-block:\s*calc\(var\(--spacing\)\s*\*\s*0\)|padding-block:\s*0/,
+        ],
+      ] as const) {
+        expect([...region.classList]).toContain(token);
+        expect(css(token)).toMatch(/\[data-slot="?alert"?\]/);
+        expect(css(token)).toMatch(rule);
+      }
     } finally {
       restore();
     }
