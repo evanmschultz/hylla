@@ -19481,3 +19481,33 @@ Broken if: an at-sign in text routes or refuses an entry; a rename moves past en
 else, or audit shows only the readable name; an item for an ended agent disappears or moves without
 the declared rule; a caller reassigns where its workflow says escalate; dependent work proceeds
 before the declared resolution, or a restart releases a block.
+
+## DL-637 · RECIPIENTS ARE BUILT AS ONE COMBINED CHANGE; "ENDED" IS PROVISIONALLY A CONFIRMED LOCAL PROCESS EXIT, AND BECOMES DECLARED (dev-ruled 2026-10-15, card 5055f69e; supersedes DL-619's typed-name addressing, DL-438 item 4, DL-534 item 6, DL-633 item 1's "a mention always arrives"; narrows DL-534 item 7)
+
+1. **One combined recipients change, checked in small steps inside one lane.** There is no interim
+   name-based release and no routing-only patch. It delivers DL-636: a structured field of
+   recipient ids that the body never feeds; one shared list of live recipients for the picker, the
+   MCP tools and workflows; stable ids beside renamable names; nothing inherited by name.
+2. **Typed names no longer address anything.** DL-619's typed-name addressing, DL-438 item 4 and
+   DL-534 item 6 are superseded. DL-633 item 1 now reads "a recipient in the field always arrives".
+3. **A new send to an ended recipient is refused and the draft is kept** (DL-534 item 7, now only
+   for new sends). Items already waiting for it stay addressed to it, marked ended, and the sender
+   is told (DL-636 item 4).
+4. **Provisional rule for "ended", for now:**
+   - A local agent session ends when its process has exited, confirmed as an owner exit, not
+     merely a released lock.
+   - A dropped connection is not an end. A session resumes its id only with proof that it is the
+     same session.
+   - A workflow agent ends when its run ends.
+   - A session on another machine ends only when removed.
+   The rule ships as a declared default, so changing it needs no recompile.
+5. **Roadmap, with a prerelease review if the gap matters sooner:** a missing end notice does not
+   prove an agent is still working. Users declare, in settings and workflow definitions, the
+   signals and limits that count, and the action on each (kill, escalate, or another declared
+   action). This is planned with Valv first, which must be able to observe the agent's process.
+   No blanket timeout or automatic kill is implied.
+
+Broken if: an interim name-based recipient release ships; typed text addresses an entry; a new
+send to an ended recipient goes through or loses the draft; a dropped connection marks a session
+ended; a new session under an old name receives its items; the ended rule is compiled in with no
+declared default; a timeout or kill fires that no declaration asked for.
