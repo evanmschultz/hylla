@@ -813,11 +813,30 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       (await title.textContent()) ?? "",
     );
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
-    await expect(detail.locator("form [data-composer-head]")).toBeHidden();
+    // The box's label line stays, and on it who the reply goes to (DL-641),
+    // inside the strip.
+    const who = detail.locator(
+      'form [data-composer-head] [data-testid="composer-to-line"]',
+    );
+    await expect(who).toBeVisible();
+    const whoAt = await who.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    });
+    expect(whoAt.top, JSON.stringify(whoAt)).toBeGreaterThanOrEqual(0);
+    expect(whoAt.bottom, JSON.stringify(whoAt)).toBeLessThanOrEqual(STRIP);
     await expectLineShown(page, "on opening the keyboard");
 
     await typeLines(page);
     await expect.poll(inStrip, { timeout: 3_000 }).toBe("shown");
+    await expect
+      .poll(() =>
+        who.evaluate((el, strip) => {
+          const r = el.getBoundingClientRect();
+          return r.height > 0 && r.top >= 0 && r.bottom <= strip;
+        }, STRIP),
+      )
+      .toBe(true);
     await expect(send).toBeEnabled();
     await page.screenshot({
       path: testInfo.outputPath(

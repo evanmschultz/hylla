@@ -207,13 +207,20 @@ describe.skipIf(WEBDRIVER === undefined)(
     }
 
     /**
-     * How much of the pinned box's "To" row and Send shows inside the pinned
+     * How much of who the pinned box goes to and Send shows inside the pinned
      * area, px, once it has settled, with what the box or its preview takes
-     * and where the area is scrolled.
+     * and where the area is scrolled. Who it goes to is the "To" row, or the
+     * label line's button where the row is folded into it (DL-641). While the
+     * box has focus, how much of the line being typed shows clear of what is
+     * held over it.
      */
     async function pinnedSight(form: string): Promise<{
       toSeen: number;
       toHeight: number;
+      /** `row` or `line`: how who it goes to is drawn. */
+      toWho: string;
+      typedSeen: number;
+      typedHeight: number;
       /** The refusal's title, where one shows. */
       saidSeen: number;
       saidHeight: number;
@@ -235,7 +242,19 @@ describe.skipIf(WEBDRIVER === undefined)(
              const r = el.getBoundingClientRect();
              return { seen: Math.max(0, Math.min(r.bottom, bottom) - Math.max(r.top, top)), height: r.height };
            };
-           const to = seen(form.querySelector("[data-composer-to]"));
+           const drawn = (el) => el !== null && el.offsetHeight > 0;
+           const row = form.querySelector("[data-composer-to]");
+           const line = form.querySelector('[data-testid="composer-to-line"]');
+           const who = drawn(row) ? row : drawn(line) ? line : null;
+           const to = who === null ? { seen: 0, height: 0 } : seen(who);
+           const box = form.querySelector("textarea");
+           const style = getComputedStyle(box);
+           const lh = Number.parseFloat(style.lineHeight);
+           const lineTop = box.getBoundingClientRect().bottom - Number.parseFloat(style.paddingBottom) - lh;
+           const heldFoot = Math.max(top, ...[...form.querySelectorAll("[data-composer-held]")].filter(drawn).map((e) => e.getBoundingClientRect().bottom));
+           const typedSeen = document.activeElement === box && drawn(box)
+             ? Math.max(0, Math.min(lineTop + lh, bottom) - Math.max(lineTop, heldFoot))
+             : 0;
            const title = form.querySelector('[data-composer-alerts] [data-slot="alert-title"]');
            const said = title === null ? { seen: 0, height: 0 } : seen(title);
            const send = seen(form.querySelector('[data-composer-send-row] button[type="submit"]'));
@@ -247,6 +266,8 @@ describe.skipIf(WEBDRIVER === undefined)(
              held: [...form.querySelectorAll("[data-composer-held]")].map((e) => e.hasAttribute("data-composer-top") ? "top" : "row"),
              rects: { head: r(form.querySelector("[data-composer-head]")), to: r(form.querySelector("[data-composer-to]")), box: r(form.querySelector("textarea")), preview: r(form.querySelector('section[aria-label^="Preview of"]')), send: r(form.querySelector('[data-composer-send-row]')) },
              toSeen: to.seen, toHeight: to.height,
+             toWho: who === row ? "row" : who === line ? "line" : "none",
+             typedSeen: Math.round(typedSeen * 100) / 100, typedHeight: lh,
              saidSeen: said.seen, saidHeight: said.height,
              sendSeen: send.seen, sendHeight: send.height,
              scrollTop: area.scrollTop,
@@ -709,12 +730,12 @@ describe.skipIf(WEBDRIVER === undefined)(
       await press("Back", '[data-testid="kanban-card-back"]');
     }, 120_000);
 
-    // The same ruling while the person writes: the "To" row whole and Send in
-    // sight as the box grows to its most lines, and again on Rendered, which
-    // must leave the pinned area where it was, never back at its top. The
-    // preview is no taller than the box at its most: taller, it put Send
-    // under the area's foot.
-    it("at 420x280, typing and Rendered keep the To row whole and Send in sight, the preview as tall as the box", async () => {
+    // The same ruling while the person writes, and DL-641: who it goes to
+    // whole, the line being typed and Send in sight as the box grows to its
+    // most lines, and again on Rendered, which must leave the pinned area
+    // where it was, never back at its top. The preview is no taller than the
+    // box at its most: taller, it put Send under the area's foot.
+    it("at 420x280, typing and Rendered keep who it goes to, the typed line and Send in sight, the preview as tall as the box", async () => {
       const form = '[data-testid="kanban-comment-form"]';
       const was = await wd.size();
       try {
@@ -770,16 +791,27 @@ describe.skipIf(WEBDRIVER === undefined)(
         await shot("compose-9-typing-420x280");
         note("compose-9-typing-420x280", { without, withSwitch });
         // The switch moves nothing while the box is typed in: what shows of
-        // the "To" row and Send, and where the area is scrolled, are main's.
+        // who it goes to and Send, and where the area is scrolled, are main's.
         const sight = (s: unknown) => {
           const p = s as Awaited<ReturnType<typeof pinnedSight>>;
           return [p.toSeen, p.sendSeen, p.scrollTop];
         };
         expect(sight(withSwitch.two)).toEqual(sight(without.two));
         expect(sight(withSwitch.nine)).toEqual(sight(without.nine));
-        expect(typing.sendSeen, "Send in sight while typing").toBe(
-          typing.sendHeight,
-        );
+        // DL-641: the area cannot hold the "To" row, a line and Send, so the
+        // row is folded into the label line, and at two lines and at nine who
+        // it goes to, the line being typed and Send are all wholly in sight.
+        for (const [lines, s] of Object.entries(withSwitch)) {
+          const p = s as Awaited<ReturnType<typeof pinnedSight>>;
+          const said = `${lines} lines: ${JSON.stringify(p)}`;
+          expect(p.toWho, said).toBe("line");
+          expect(p.toHeight, said).toBeGreaterThan(0);
+          expect(p.toSeen, `who it goes to in sight, ${said}`).toBe(p.toHeight);
+          expect(p.typedSeen, `the line being typed in sight, ${said}`).toBe(
+            p.typedHeight,
+          );
+          expect(p.sendSeen, `Send in sight, ${said}`).toBe(p.sendHeight);
+        }
         // Grown to its most, so the preview of the same lines is too.
         expect(typing.shown.height).toBeLessThan(
           await wd.run<number>(
@@ -808,8 +840,147 @@ describe.skipIf(WEBDRIVER === undefined)(
         expect(rendered.sendSeen, "Send in sight on Rendered").toBe(
           rendered.sendHeight,
         );
+        expect(rendered.toSeen, "who it goes to in sight on Rendered").toBe(
+          rendered.toHeight,
+        );
         expect(await axe(form)).toEqual([]);
       } finally {
+        await leaveBox(form);
+        await wd.setSize(was.width, was.height);
+      }
+      await press("Back", '[data-testid="kanban-card-back"]');
+    }, 120_000);
+
+    // DL-641 item 2: folded into the label line, who it goes to keeps the
+    // whole list. From the keyboard, as a person without a mouse reaches it,
+    // a name is added and taken off again; the line's name says every name.
+    // Seen light and dark, for the developer to read.
+    it("at 420x280, the label line's To opens the whole list by keyboard: a name added and taken off, named in full, axe clean, light and dark", async () => {
+      const form = '[data-testid="kanban-comment-form"]';
+      const line = `${form} [data-testid="composer-to-line"]`;
+      const was = await wd.size();
+      // The theme the window had, put back after: a setting the window hears
+      // as from another window, never saved.
+      const stored = await wd.run<string | null>(
+        "return window.localStorage.getItem('hylla-ui-theme-shadow');",
+      );
+      const theme = async (mode: string) => {
+        const sent = await wd.invoke("plugin:event|emit", {
+          event: "hylla://prefs-changed",
+          payload: { key: "theme", value: mode },
+        });
+        if (!("ok" in sent)) throw new Error(`theme ${mode}: ${sent.err}`);
+        if (mode === "system") return;
+        await wd.until(`the ${mode} theme`, async () =>
+          (await wd.run<boolean>(
+            "return document.documentElement.classList.contains(arguments[0]);",
+            mode,
+          ))
+            ? true
+            : null,
+        );
+      };
+      const picked = () =>
+        wd.run<string[]>(
+          "return JSON.parse(document.querySelector(arguments[0])?.getAttribute('data-recipients') ?? 'null');",
+          line,
+        );
+      try {
+        await wd.setSize(420, 280);
+        await openMadeCard();
+        await leaveBox(form);
+        await wd.click(
+          await wd.until("the comment box", () => wd.find(`${form} textarea`)),
+        );
+        await wd.run(
+          "document.execCommand('insertText', false, arguments[0]); return true;",
+          "Who gets this?",
+        );
+        await wd.until("the To line in the label line", () => wd.find(line));
+        const sight = await pinnedSight(form);
+        expect(sight.toWho).toBe("line");
+        expect(sight.toSeen).toBe(sight.toHeight);
+        for (const mode of ["light", "dark"]) {
+          await theme(mode);
+          await settled(form);
+          await shot(`compose-11-to-line-420x280-${mode}`);
+        }
+        const before = await picked();
+        expect(before.length).toBeGreaterThan(0);
+        expect(
+          await wd.run<string | null>(
+            "return document.querySelector(arguments[0]).getAttribute('aria-label');",
+            line,
+          ),
+        ).toBe(
+          `To ${before.join(", ").replace(/, ([^,]*)$/, " and $1")}. Change who gets this`,
+        );
+
+        // Reached by the keyboard: a tab stop, then Enter opens the list.
+        expect(
+          await wd.run<boolean>(
+            `const b = document.querySelector(arguments[0]);
+             b.focus();
+             return document.activeElement === b && b.tabIndex >= 0 && !b.disabled;`,
+            line,
+          ),
+        ).toBe(true);
+        await wd.press("");
+        await wd.until("the list, open", () =>
+          wd.find('[role="menu"] [role="menuitemcheckbox"]'),
+        );
+        // Focus is on the list's first name. Space takes it off where it is
+        // picked, or picks it where not; Space again puts it back as it was.
+        const first = await wd.until("the first name, focused", () =>
+          wd.run<{ name: string; checked: string } | null>(
+            `const a = document.activeElement;
+             return a?.getAttribute("role") === "menuitemcheckbox"
+               ? { name: a.textContent.trim(), checked: a.getAttribute("aria-checked") }
+               : null;`,
+          ),
+        );
+        const toggled =
+          first.checked === "true"
+            ? before.filter((n) => n !== first.name)
+            : [...before, first.name];
+        await wd.press("");
+        await wd.until(`${first.name} toggled`, async () =>
+          JSON.stringify(await picked()) === JSON.stringify(toggled)
+            ? true
+            : null,
+        );
+        // The line says the change, and every name, or that no one is picked.
+        expect(
+          await wd.run<string | null>(
+            "return document.querySelector(arguments[0]).getAttribute('aria-label');",
+            line,
+          ),
+        ).toBe(
+          toggled.length === 0
+            ? "To: no one yet. Pick who gets this, or type @name."
+            : `To ${toggled.join(", ").replace(/, ([^,]*)$/, " and $1")}. Change who gets this`,
+        );
+        await shot("compose-12-to-line-list-420x280");
+        expect(await axe(form)).toEqual([]);
+        await wd.press("");
+        await wd.until(`${first.name} back as it was`, async () =>
+          JSON.stringify(await picked()) === JSON.stringify(before)
+            ? true
+            : null,
+        );
+        // Escape closes the list and gives focus back to the line.
+        await wd.press("");
+        await wd.until("the list closed, focus on the line", async () =>
+          (await wd.run<boolean>(
+            "return document.querySelector('[role=\"menu\"]') === null && document.activeElement === document.querySelector(arguments[0]);",
+            line,
+          ))
+            ? true
+            : null,
+        );
+        expect(await axe(form)).toEqual([]);
+      } finally {
+        await theme(stored ?? "system");
         await leaveBox(form);
         await wd.setSize(was.width, was.height);
       }

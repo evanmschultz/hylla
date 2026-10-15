@@ -546,6 +546,164 @@ for (const size of [
   });
 }
 
+/**
+ * What of the pinned box is in sight while it is typed in, above the bar over
+ * the keyboard: who it goes to (the "To" row, or the line it folds into), the
+ * line being typed, and Send. Each is in sight only where it is drawn whole
+ * inside the card's pinned area, above the bar, and is what a finger at its
+ * middle touches: a held line drawn over the typed one hides it.
+ */
+async function writingSight(page: Page): Promise<{
+  to: string;
+  typed: string;
+  send: string;
+  shown: Record<string, unknown>;
+}> {
+  return page.evaluate(() => {
+    const box = document.activeElement;
+    if (!(box instanceof HTMLTextAreaElement))
+      return { to: "no box focused", typed: "", send: "", shown: {} };
+    const form = box.form as HTMLFormElement;
+    const dock = form.closest("[data-card-dock]") as HTMLElement;
+    const d = dock.getBoundingClientRect();
+    const bar = document.querySelector('[data-testid="keyboard-bar"]');
+    const top = d.top + dock.clientTop;
+    const bottom = Math.min(
+      top + dock.clientHeight,
+      bar === null ? window.innerHeight : bar.getBoundingClientRect().top,
+    );
+    const drawn = (el: Element | null): el is HTMLElement =>
+      el instanceof HTMLElement && el.offsetHeight > 0;
+    const sight = (el: HTMLElement, y: number, x: number): string => {
+      const r = el.getBoundingClientRect();
+      if (r.top < top - 0.5 || r.bottom > bottom + 0.5)
+        return `outside ${Math.round(top)}..${Math.round(bottom)}: ${Math.round(r.top)}..${Math.round(r.bottom)}`;
+      const hit = document.elementFromPoint(x, y);
+      return hit !== null && (el.contains(hit) || hit.contains(el))
+        ? "in sight"
+        : `covered by ${hit?.outerHTML.slice(0, 80)}`;
+    };
+    const row = form.querySelector("[data-composer-to]");
+    const line = form.querySelector('[data-testid="composer-to-line"]');
+    const who = drawn(row) ? row : drawn(line) ? line : null;
+    const middle = (el: HTMLElement) => {
+      const r = el.getBoundingClientRect();
+      return sight(
+        el,
+        r.top + r.height / 2,
+        r.left + Math.min(12, r.width / 2),
+      );
+    };
+    const style = getComputedStyle(box);
+    const b = box.getBoundingClientRect();
+    const lh = Number.parseFloat(style.lineHeight);
+    const lineTop = b.bottom - Number.parseFloat(style.paddingBottom) - lh;
+    let typed = "in sight";
+    if (lineTop < top - 0.5 || lineTop + lh > bottom + 0.5)
+      typed = `outside ${Math.round(top)}..${Math.round(bottom)}: ${Math.round(lineTop)}..${Math.round(lineTop + lh)}`;
+    else {
+      const hit = document.elementFromPoint(b.left + 24, lineTop + lh / 2);
+      if (hit !== box) typed = `covered by ${hit?.outerHTML.slice(0, 80)}`;
+    }
+    const send = form.querySelector(
+      '[data-composer-send-row] button[type="submit"]',
+    );
+    return {
+      to: who === null ? "not drawn" : middle(who),
+      typed,
+      send: drawn(send) ? middle(send) : "not drawn",
+      shown: {
+        area: [Math.round(top), Math.round(bottom)],
+        who: who?.getAttribute("data-testid"),
+        box: [Math.round(b.top), Math.round(b.bottom)],
+        lineTop: Math.round(lineTop),
+      },
+    };
+  });
+}
+
+/**
+ * DL-641 on a phone held sideways: with the keyboard up, the strip above it
+ * still shows who the comment goes to, the line being typed and Send, at two
+ * lines and at nine, and who it goes to is the label line's one button, which
+ * opens the same list.
+ */
+for (const size of [
+  { width: 844, height: 390 },
+  { width: 874, height: 402 },
+  { width: 932, height: 430 },
+]) {
+  test(`card, sideways ${size.width}x${size.height}, keyboard up: who it goes to, the line being typed and Send stay in sight at 2 and 9 lines`, async ({
+    page,
+  }, info) => {
+    phoneAndTabletOnly(info);
+    const key = `e2e-bar-sideways-to-${info.project.name}-${size.width}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      column: "backlog",
+      title: "Sideways writing",
+      body: "Minted by phone-keyboard-bar.spec.ts.",
+    }) as { node_id: string };
+
+    await page.setViewportSize(size);
+    await page.addInitScript(fakeKeyboard);
+    await page.goto("/kanban.html", { waitUntil: "load" });
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeVisible({ timeout: 30_000 });
+    await opener.click();
+    await mountPhoneHandling(page);
+    await page.addScriptTag({
+      type: "module",
+      content:
+        'import { mountTabBar } from "/tests/e2e/mount/tabBar.tsx"; mountTabBar(21);',
+    });
+    await addTheBar(page);
+    const detail = page.getByTestId("kanban-card-detail");
+    await openPinnedBox(detail);
+    const form = detail.getByTestId("kanban-comment-form");
+    const box = form.getByRole("textbox");
+
+    await box.click();
+    // Sideways, the keyboard takes about half the height.
+    await showKeyboard(page, Math.round(size.height * 0.5));
+    await expect(keysBar(page)).toBeVisible();
+    const lines = (from: number, to: number) =>
+      Array.from(
+        { length: to - from + 1 },
+        (_, i) => `${from + i === 1 ? "" : "\n"}Line ${from + i}`,
+      ).join("");
+    await page.keyboard.type(lines(1, 2));
+    await transitionsDone(page);
+    await picture(page, info, `sideways-${size.width}-to-2-lines`);
+    const two = await writingSight(page);
+    await page.keyboard.type(lines(3, 9));
+    await transitionsDone(page);
+    await picture(page, info, `sideways-${size.width}-to-9-lines`);
+    const nine = await writingSight(page);
+    const want = { to: "in sight", typed: "in sight", send: "in sight" };
+    expect
+      .soft(
+        { to: two.to, typed: two.typed, send: two.send },
+        `two lines: ${JSON.stringify(two.shown)}`,
+      )
+      .toEqual(want);
+    expect(
+      { to: nine.to, typed: nine.typed, send: nine.send },
+      `nine lines: ${JSON.stringify(nine.shown)}`,
+    ).toEqual(want);
+    // Who it goes to is the line's one button, named with every name.
+    const line = form.getByTestId("composer-to-line");
+    await expect(line).toBeVisible();
+    await expect(line).toHaveAttribute("aria-haspopup", "menu");
+    const scan = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-comment-form"]')
+      .withTags(WCAG_TAGS)
+      .analyze();
+    expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+  });
+}
+
 test("the terminal's Compose keeps the terminal's own keys, with no second bar", async ({
   page,
 }, info) => {

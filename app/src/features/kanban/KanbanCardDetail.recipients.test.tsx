@@ -755,17 +755,61 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
-  it("holds nothing at the top where even the To row would cover the box", () => {
+  // DL-641: where even the row would leave the box no room, the row folds
+  // into the label line, which is held, and the line keeps the whole list.
+  it("folds the To row into the held label line where even the row would leave the box no room", async () => {
     const restore = pinnedAreaOf(80);
     try {
       panel(boardCard());
       opened();
       const form = screen.getByTestId("kanban-comment-form");
-      expect(form.querySelectorAll(".sticky")).toHaveLength(0);
-      // Who it goes to is still on its row, above the box.
+      const top = form.querySelector("[data-composer-top]") as HTMLElement;
+      expect(top.className).toContain("sticky");
+      expect(top.hasAttribute("data-composer-held")).toBe(true);
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      // No row: who it goes to is the label line's one button.
+      expect(within(form).queryByRole("group", { name: "To" })).toBeNull();
+      const line = within(form).getByTestId("composer-to-line");
+      expect(top.querySelector("[data-composer-head]")?.contains(line)).toBe(
+        true,
+      );
+      expect(line.dataset.recipients).toBe(JSON.stringify(DEFAULT_TO));
+      expect(line.getAttribute("aria-label")).toBe(
+        "To lead. Change who gets this",
+      );
+      expect(line.textContent).toBe("To: lead");
+      // The box keeps its name, from a label no longer drawn on the line.
+      expect(within(form).getByRole("textbox", { name: "Comment" })).toBe(
+        form.querySelector("textarea"),
+      );
+      // The same list as the row's, from the keyboard, with a tick by each
+      // one picked: a name added, then the first taken off.
+      fireEvent.keyDown(line, { key: "Enter" });
+      const menu = await screen.findByRole("menu");
       expect(
-        within(form).getByRole("group", { name: "To" }).dataset.recipients,
-      ).toBe(JSON.stringify(DEFAULT_TO));
+        within(menu)
+          .getAllByRole("menuitemcheckbox")
+          .map((o) => [o.textContent, o.getAttribute("aria-checked")]),
+      ).toEqual([
+        ["lead", "true"],
+        ["builder", "false"],
+        ["planner", "false"],
+      ]);
+      fireEvent.click(
+        within(menu).getByRole("menuitemcheckbox", { name: "builder" }),
+      );
+      await waitFor(() =>
+        expect(line.getAttribute("aria-label")).toBe(
+          "To lead and builder. Change who gets this",
+        ),
+      );
+      expect(line.textContent).toBe("To: lead and 1 more");
+      fireEvent.click(
+        within(menu).getByRole("menuitemcheckbox", { name: "lead" }),
+      );
+      await waitFor(() =>
+        expect(line.dataset.recipients).toBe(JSON.stringify(["builder"])),
+      );
     } finally {
       restore();
     }
@@ -1090,7 +1134,13 @@ describe("the pinned box's To row on a narrow screen", () => {
       const summary = top.querySelector(
         "[data-composer-to-summary]",
       ) as HTMLElement;
-      expect(summary.textContent).toContain("To lead");
+      // The line's one button, which opens the row's list (DL-641).
+      expect(summary.textContent).toBe("To: lead");
+      expect(
+        within(summary)
+          .getByRole("button", { name: "To lead. Change who gets this" })
+          .getAttribute("aria-haspopup"),
+      ).toBe("menu");
       expect(form.style.getPropertyValue("--composer-top")).toBe("30px");
       // The keyboard goes: the row is back, and it alone is held.
       area.rowShown = true;

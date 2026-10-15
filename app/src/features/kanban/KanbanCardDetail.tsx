@@ -3095,8 +3095,11 @@ export function KanbanCardDetail({
             // item 2); anything else that comes first keeps a little.
             // The floor gives way too while a refusal in the box needs the
             // room to show with who it was for, the kept text and Send
-            // (`fitPinned`), until it is dismissed or sent.
-            className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0"
+            // (`fitPinned`), until it is dismissed or sent, and while the box
+            // whose "To" row is folded into its label line is written in or
+            // its list is open (DL-641): who it goes to, the line being typed
+            // and Send then all need the room.
+            className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
           >
             {isBoardCard(card) && card.body.trim() !== "" && (
               <More

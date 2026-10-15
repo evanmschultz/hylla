@@ -313,7 +313,8 @@ export interface PinnedParts {
 }
 
 export interface PinnedFit {
-  held: "both" | "row" | "none";
+  /** `line`: the "To" row folded into the label line, which is held. */
+  held: "both" | "row" | "line" | "none";
   /** The most the refusal's words may take; null where they show whole. */
   saidMax: number | null;
   /** The most the box may take; null where it is as tall as its text asks. */
@@ -549,6 +550,13 @@ export interface ComposerRecipients {
   onChange: (picked: string[]) => void;
 }
 
+/** A composer with no "To" row still calls the picker's hooks. */
+const NO_RECIPIENTS: ComposerRecipients = {
+  picked: [],
+  choices: [],
+  onChange: () => {},
+};
+
 /**
  * Says, beside the "To" row, why Send waits when no one is picked, and the
  * other way to address it (DL-619 item 1).
@@ -594,26 +602,18 @@ export function wrapsLines(items: readonly HTMLElement[]): boolean {
 }
 
 /**
- * The "To" row: each recipient a chip that takes them off, and "Add", which
- * offers everyone who may be picked with a tick by each one picked.
- *
- * `oneLine`, for a box pinned under a thread: where the chips would take a
- * second line, the row is one button instead, "orchestrator and 2 more",
- * which opens the same list. A taller row pushed the box out of the pinned
- * area, which then scrolled the "To" and the first names out of sight, so a
- * send could go to someone the person never saw. One name and "Add" can
- * take two lines in a narrow pane too, so one name folds as well.
+ * The list of who gets it, opened from the "To" row or from the box's label
+ * line where that row is folded into it (DL-641): one list, so the label
+ * line keeps every action the row has. `menu` wraps the button that opens
+ * it; `said` is what taking a session off the list said, shown under the
+ * row or the line.
  */
-function ToRow({
-  recipients,
-  disabled,
-  oneLine,
-}: {
-  recipients: ComposerRecipients;
-  disabled: boolean;
-  oneLine: boolean;
-}): ReactElement {
-  const toId = useId();
+interface ToPicker {
+  menu: (trigger: ReactElement) => ReactElement;
+  said: ReactNode;
+}
+
+function useToPicker(recipients: ComposerRecipients): ToPicker {
   const { picked, choices, onChange } = recipients;
   // A name picked by a button stays offered, so it can be taken off here too.
   const offered = [...choices, ...picked.filter((n) => !choices.includes(n))];
@@ -647,48 +647,6 @@ function ToRow({
         }),
     );
   };
-
-  // Folded for this set of names only: a new set is tried in full first.
-  const names = picked.join("\n");
-  const [foldedFor, setFoldedFor] = useState<string | null>(null);
-  const folded = oneLine && picked.length > 0 && foldedFor === names;
-  const row = useRef<HTMLFieldSetElement | null>(null);
-  const label = useRef<HTMLSpanElement | null>(null);
-  const items = useRef<HTMLDivElement | null>(null);
-  // The row's width the chips took on one line, when they last did not fit.
-  const needs = useRef(0);
-  const [, remeasure] = useState(0);
-  // Every render, before paint: a fold or unfold never shows for a frame.
-  useLayoutEffect(() => {
-    if (!oneLine || folded || picked.length === 0) return;
-    const r = row.current;
-    const l = label.current;
-    const list = items.current;
-    if (r === null || l === null || list === null) return;
-    const shown = [...list.children] as HTMLElement[];
-    if (!wrapsLines(shown)) return;
-    const gap = (el: Element) =>
-      Number.parseFloat(getComputedStyle(el).columnGap) || 0;
-    const width =
-      l.offsetWidth +
-      gap(r) +
-      shown.reduce((sum, el) => sum + el.offsetWidth, 0) +
-      gap(list) * (shown.length - 1);
-    // It did not fit at this width, whatever the sum says: never unfold back
-    // into a row that wraps again.
-    needs.current = Math.max(Math.ceil(width), r.clientWidth + 1);
-    setFoldedFor(names);
-  });
-  useLayoutEffect(() => {
-    const r = row.current;
-    if (!oneLine || r === null || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (r.dataset.composerToFolded === undefined) remeasure((n) => n + 1);
-      else if (r.clientWidth >= needs.current) setFoldedFor(null);
-    });
-    observer.observe(r);
-    return () => observer.disconnect();
-  }, [oneLine]);
 
   // The same list turns to the sessions to take off, in place: a second list
   // beside it would run off a phone's screen.
@@ -782,6 +740,98 @@ function ToRow({
     </DropdownMenu>
   );
 
+  return {
+    menu,
+    said:
+      said === null ? null : said.error ? (
+        <p
+          role="alert"
+          data-tone="error"
+          data-testid="composer-session-said"
+          className="text-body text-destructive"
+        >
+          {said.text}
+        </p>
+      ) : (
+        <p
+          role="status"
+          data-testid="composer-session-said"
+          className="text-body text-muted-foreground"
+        >
+          {said.text}
+        </p>
+      ),
+  };
+}
+
+/**
+ * The "To" row: each recipient a chip that takes them off, and "Add", which
+ * offers everyone who may be picked with a tick by each one picked.
+ *
+ * `oneLine`, for a box pinned under a thread: where the chips would take a
+ * second line, the row is one button instead, "orchestrator and 2 more",
+ * which opens the same list. A taller row pushed the box out of the pinned
+ * area, which then scrolled the "To" and the first names out of sight, so a
+ * send could go to someone the person never saw. One name and "Add" can
+ * take two lines in a narrow pane too, so one name folds as well.
+ */
+function ToRow({
+  recipients,
+  picker,
+  disabled,
+  oneLine,
+}: {
+  recipients: ComposerRecipients;
+  picker: ToPicker;
+  disabled: boolean;
+  oneLine: boolean;
+}): ReactElement {
+  const toId = useId();
+  const { picked, onChange } = recipients;
+  const { menu } = picker;
+
+  // Folded for this set of names only: a new set is tried in full first.
+  const names = picked.join("\n");
+  const [foldedFor, setFoldedFor] = useState<string | null>(null);
+  const folded = oneLine && picked.length > 0 && foldedFor === names;
+  const row = useRef<HTMLFieldSetElement | null>(null);
+  const label = useRef<HTMLSpanElement | null>(null);
+  const items = useRef<HTMLDivElement | null>(null);
+  // The row's width the chips took on one line, when they last did not fit.
+  const needs = useRef(0);
+  const [, remeasure] = useState(0);
+  // Every render, before paint: a fold or unfold never shows for a frame.
+  useLayoutEffect(() => {
+    if (!oneLine || folded || picked.length === 0) return;
+    const r = row.current;
+    const l = label.current;
+    const list = items.current;
+    if (r === null || l === null || list === null) return;
+    const shown = [...list.children] as HTMLElement[];
+    if (!wrapsLines(shown)) return;
+    const gap = (el: Element) =>
+      Number.parseFloat(getComputedStyle(el).columnGap) || 0;
+    const width =
+      l.offsetWidth +
+      gap(r) +
+      shown.reduce((sum, el) => sum + el.offsetWidth, 0) +
+      gap(list) * (shown.length - 1);
+    // It did not fit at this width, whatever the sum says: never unfold back
+    // into a row that wraps again.
+    needs.current = Math.max(Math.ceil(width), r.clientWidth + 1);
+    setFoldedFor(names);
+  });
+  useLayoutEffect(() => {
+    const r = row.current;
+    if (!oneLine || r === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (r.dataset.composerToFolded === undefined) remeasure((n) => n + 1);
+      else if (r.clientWidth >= needs.current) setFoldedFor(null);
+    });
+    observer.observe(r);
+    return () => observer.disconnect();
+  }, [oneLine]);
+
   return (
     <>
       {/* Named by its visible "To" rather than a legend, which a flex row
@@ -873,26 +923,60 @@ function ToRow({
           </div>
         )}
       </fieldset>
-      {said !== null &&
-        (said.error ? (
-          <p
-            role="alert"
-            data-tone="error"
-            data-testid="composer-session-said"
-            className="text-body text-destructive"
-          >
-            {said.text}
-          </p>
-        ) : (
-          <p
-            role="status"
-            data-testid="composer-session-said"
-            className="text-body text-muted-foreground"
-          >
-            {said.text}
-          </p>
-        ))}
+      {picker.said}
     </>
+  );
+}
+
+/**
+ * The "To" row folded into the box's label line (DL-641): "To: developer ▾",
+ * or the first name and how many more, one button that opens the same list
+ * as the row, so every name can still be added or taken off from here. Its
+ * name says every recipient, never a name cut short unsaid.
+ */
+function ToLine({
+  recipients,
+  picker,
+  disabled,
+}: {
+  recipients: ComposerRecipients;
+  picker: ToPicker;
+  disabled: boolean;
+}): ReactElement {
+  const { picked } = recipients;
+  return picker.menu(
+    <Button
+      type="button"
+      variant="outline"
+      size="touch"
+      disabled={disabled}
+      aria-label={
+        picked.length === 0
+          ? `To: no one yet. ${PICK_RECIPIENT}`
+          : `${toWords(picked)}. Change who gets this`
+      }
+      data-testid="composer-to-line"
+      data-recipients={JSON.stringify(picked)}
+      // Shrinks to the room the line leaves it, its first name cut short
+      // there; the rest are counted, and every name is in its name.
+      className="min-w-0 max-w-full shrink justify-start gap-1 px-2"
+    >
+      <span className="flex min-w-0">
+        {picked.length === 0 ? (
+          <span className="min-w-0 truncate">To: no one yet</span>
+        ) : (
+          <>
+            <span className="min-w-0 truncate">To: {picked[0]}</span>
+            <span className="shrink-0 whitespace-pre">{andMore(picked)}</span>
+          </>
+        )}
+      </span>
+      <HugeiconsIcon
+        icon={ArrowDown01Icon}
+        aria-hidden="true"
+        className="shrink-0"
+      />
+    </Button>,
   );
 }
 
@@ -1208,8 +1292,14 @@ export function Composer({
   );
 
   const pinned = fold !== undefined;
+  const picker = useToPicker(recipients ?? NO_RECIPIENTS);
   const toRow = recipients !== undefined && !closed && (
-    <ToRow recipients={recipients} disabled={sending} oneLine={pinned} />
+    <ToRow
+      recipients={recipients}
+      picker={picker}
+      disabled={sending}
+      oneLine={pinned}
+    />
   );
   // Pinned, the label line and the "To" row stay at the top of the pinned
   // area while what is under them scrolls, so who it goes to is always in
@@ -1218,13 +1308,25 @@ export function Composer({
   // Held there only while the box's first line still shows under them. Where
   // both leave it no room, as in a short desktop window, the "To" row alone
   // is held and the label's line scrolls away: who it goes to matters more
-  // than the box's name. Where even the row leaves it none, as on a sideways
-  // phone's strip, nothing is held: held, it would cover the box itself.
+  // than the box's name. Where even the row leaves it none, the row folds
+  // into the label line (`line`, DL-641), which is held: who it goes to, the
+  // line being typed and Send all stay in sight, the thread giving way while
+  // the box is written in (`KanbanCardDetail`). Nothing is held only where
+  // there is no "To" row to fold, or the label line already says who and
+  // still leaves no room, as on a sideways phone's strip.
   const [top, setTop] = useState<HTMLDivElement | null>(null);
   const [heldHeight, setHeldHeight] = useState(0);
   // Laid out in full until measured otherwise, as it is where nothing is laid
   // out to measure.
-  const [held, setHeld] = useState<"both" | "row" | "none">("both");
+  const [held, setHeld] = useState<"both" | "row" | "line" | "none">("both");
+  // As last laid out, and whether there is a "To" row to fold, for the
+  // measure that decides the next.
+  const heldNow = useRef(held);
+  heldNow.current = held;
+  const hasTo = useRef(false);
+  hasTo.current = recipients !== undefined && !closed;
+  // Focus is in the form: the box, or anything beside it, is being used.
+  const [writing, setWriting] = useState(false);
   // The "To" row's height and the gap above it, as last laid out: 0 while the
   // phone's keyboard hides it (`phoneInputs.css`); kept while the box is
   // folded, which takes the row away.
@@ -1364,13 +1466,25 @@ export function Composer({
         const under =
           (Number.isFinite(boxRoom.current) ? boxRoom.current : 0) +
           Math.max(0, sendBelow(shown, form) - gap);
+        // Folded into the label line, it stays folded while the box is
+        // written in or its list is open: the thread gives the area its room
+        // then, and unfolding into that room would take it back, folding the
+        // row again under the person's eyes.
+        const writing =
+          form.contains(document.activeElement) ||
+          form.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') !==
+            null;
         fit = {
           held:
-            room >= restRoom + whoRoom + under
-              ? "both"
-              : room >= whoRoom + under
-                ? "row"
-                : "none",
+            heldNow.current === "line" && writing && !lineSaysWho
+              ? "line"
+              : room >= restRoom + whoRoom + under
+                ? "both"
+                : room >= whoRoom + under
+                  ? "row"
+                  : hasTo.current && !lineSaysWho
+                    ? "line"
+                    : "none",
           saidMax: null,
           boxMax: null,
           squeeze: false,
@@ -1388,9 +1502,11 @@ export function Composer({
       setHeldHeight(
         fit.held === "both"
           ? (headLine?.offsetHeight ?? 0) + gap + rowRoom.current
-          : fit.held === "row"
-            ? rowRoom.current
-            : 0,
+          : fit.held === "line"
+            ? (headLine?.offsetHeight ?? 0) + gap
+            : fit.held === "row"
+              ? rowRoom.current
+              : 0,
       );
     };
     const observer = new ResizeObserver(place);
@@ -1569,8 +1685,13 @@ export function Composer({
       of={previewOf}
     />
   );
+  // The "To" row folded into the label line (DL-641): the label's words give
+  // the line to who it goes to, and still name the box, unseen. The switch
+  // goes beside Send, so the names are read whole: sharing the line, they
+  // were cut to their first letter.
+  const lineShown = held === "line" && fold?.folded !== true;
   const headExtra =
-    shownAs === false ? (
+    shownAs === false || lineShown ? (
       labelExtra
     ) : (
       <>
@@ -1578,39 +1699,38 @@ export function Composer({
         {labelExtra}
       </>
     );
+  // Off the line while the "To" row is on it: unseen, and outside the line,
+  // whose parts are all laid out, so it takes none of the names' room.
   const labelLine = (
     <Label
       htmlFor={boxId}
-      className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
+      className={
+        lineShown
+          ? "sr-only"
+          : "block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
+      }
     >
       {label}
     </Label>
   );
   const toSummary = recipients !== undefined && !closed && (
-    // Shown in place of the "To" row while the box is typed in above a
-    // phone's keyboard (`phoneInputs.css`): the thread needs that row's
-    // room, and who it goes to is still said, on a line already drawn.
-    // The first name and how many more, never a name cut off unsaid;
-    // every name is the box's description, so a screen reader hears them.
+    // The "To" row on this line: where the area cannot hold the row, and
+    // while the box is typed in above a phone's keyboard (`phoneInputs.css`),
+    // where the thread needs that row's room.
     <span
       data-composer-to-summary=""
-      className="hidden max-w-[55%] min-w-0 shrink text-small text-muted-foreground"
+      className={
+        lineShown ? "flex min-w-0 shrink" : "hidden max-w-[55%] min-w-0 shrink"
+      }
     >
-      <span id={`${boxId}-recipients`} className="sr-only">
-        {toWords(recipients.picked)}
-      </span>
-      <span aria-hidden="true" className="flex min-w-0">
-        {recipients.picked.length === 0 ? (
-          <span className="truncate">{PICK_RECIPIENT}</span>
-        ) : (
-          <>
-            <span className="min-w-0 truncate">To {recipients.picked[0]}</span>
-            <span className="shrink-0 whitespace-pre">
-              {andMore(recipients.picked)}
-            </span>
-          </>
-        )}
-      </span>
+      <ToLine recipients={recipients} picker={picker} disabled={sending} />
+    </span>
+  );
+  // Every name, the box's description, so a screen reader hears who it goes
+  // to from the box whichever way the row is drawn.
+  const recipientsWords = recipients !== undefined && !closed && (
+    <span id={`${boxId}-recipients`} hidden>
+      {toWords(recipients.picked)}
     </span>
   );
   const head =
@@ -1633,7 +1753,7 @@ export function Composer({
         pressTestId="composer-fold"
         className="flex-nowrap gap-x-2"
       >
-        {labelLine}
+        {!lineShown && labelLine}
         {toSummary}
       </FoldBar>
     );
@@ -1647,6 +1767,21 @@ export function Composer({
       data-composer-empty={text.trim() === "" ? "" : undefined}
       // The card's thread gives its room up to it (`KanbanCardDetail`).
       data-composer-squeezed={squeezed ? "" : undefined}
+      // The "To" row is on the label line: the thread gives way while the box
+      // is written in (`KanbanCardDetail`). Written in while focus is in the
+      // form, as the page says it, not the window: a window behind others
+      // matches no `:focus` and still has the box being typed in.
+      data-composer-line={lineShown ? "" : undefined}
+      data-composer-writing={writing ? "" : undefined}
+      onFocus={() => setWriting(true)}
+      onBlur={(e) => {
+        const form = e.currentTarget;
+        // Where focus went is known once the blur is over; a window going
+        // behind another keeps it in the box.
+        requestAnimationFrame(() =>
+          setWriting(form.contains(document.activeElement)),
+        );
+      }}
       // Positioned: the sign for files dragged over it covers it.
       className={`relative flex flex-col gap-1.5 ${className}`}
       style={
@@ -1661,25 +1796,31 @@ export function Composer({
           <div
             ref={setTop}
             data-composer-top=""
-            data-composer-held={held === "both" ? "" : undefined}
-            className={`flex flex-col gap-1.5 ${held === "both" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""}`}
+            data-composer-held={
+              held === "both" || held === "line" ? "" : undefined
+            }
+            className={`flex flex-col gap-1.5 ${held === "both" || held === "line" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""}`}
           >
             {head}
+            {lineShown && labelLine}
             {/* Folded, only the label line shows. */}
             {held === "both" && !fold.folded && toRow}
+            {lineShown && picker.said}
           </div>
           {/* A child of the form itself: held, it stays in sight for as long
               as the form scrolls under it. */}
-          {held !== "both" && !fold.folded && toRow !== false && (
-            <div
-              data-composer-held={held === "row" ? "" : undefined}
-              className={
-                held === "row" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""
-              }
-            >
-              {toRow}
-            </div>
-          )}
+          {(held === "row" || held === "none") &&
+            !fold.folded &&
+            toRow !== false && (
+              <div
+                data-composer-held={held === "row" ? "" : undefined}
+                className={
+                  held === "row" ? `sticky top-0 z-10 ${HELD_COVERS}` : ""
+                }
+              >
+                {toRow}
+              </div>
+            )}
         </>
       ) : (
         <>
@@ -1855,6 +1996,7 @@ export function Composer({
               </Button>
               {!filesInFull && addFiles}
             </span>
+            {lineShown && shownAs}
             {!filesInFull && (
               // Beside Send where its row has room. Where files go, with the
               // way to change it, takes a line of its own under Send: beside
@@ -1880,6 +2022,7 @@ export function Composer({
         {/* Under Send, so Send stays right under the box it sends. */}
         {notices}
       </div>
+      {recipientsWords}
     </form>
   );
 }
