@@ -5,17 +5,9 @@ export const BOARD_DOWN = "Board unavailable";
 export const FEED_DOWN = "Workflow feed unavailable";
 
 /**
- * Why every read fails on a phone the computer removed. No read will land
- * again, so nothing may promise one will: pairing again is the way back.
- */
-export const LINK_REMOVED =
-  "This computer removed this device. Pair again to reach it.";
-
-/**
  * A read that failed, said where the reader is: above the board, or inside an
  * open card. The pollers keep trying, so it says that too, and it clears
- * itself on the next read that lands. On a removed phone no read can land, so
- * that line promises nothing.
+ * itself on the next read that lands.
  */
 export function LoadError({
   testId,
@@ -31,9 +23,7 @@ export function LoadError({
   return (
     <Alert variant="destructive" data-tone="error" data-testid={testId}>
       <AlertTitle>{title}</AlertTitle>
-      <AlertDescription>
-        {error === LINK_REMOVED ? error : `${error} — retrying…`}
-      </AlertDescription>
+      <AlertDescription>{`${error} — retrying…`}</AlertDescription>
     </Alert>
   );
 }

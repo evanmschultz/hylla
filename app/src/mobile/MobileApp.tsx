@@ -1,6 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { keepBoardCopiesIn } from "@/lib/boardReader";
+import { hasSavedBoard, keepBoardCopiesIn } from "@/lib/boardReader";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -12,6 +12,7 @@ import { forgetSavedBoard, phoneBoardCopyStore } from "./boardCache";
 import { RPC_PATH } from "./desktopLink";
 import { LockScreen, PrivacyCover } from "./LockScreen";
 import { localNetworkFix } from "./localNetwork";
+import { useFollowSystemTheme } from "./mobileTheme";
 import { PairScreen } from "./PairScreen";
 import { PhoneDesktop } from "./PhoneDesktop";
 import { phoneStore } from "./phoneStore";
@@ -71,11 +72,19 @@ async function linkStatus(): Promise<Paired | null> {
 
 type State =
   | { kind: "loading" }
-  | { kind: "unpaired"; error: string | null }
+  /**
+   * `back`: the pairing this screen was opened from with Pair again. It is
+   * still pinned, and its saved board still kept, until a new pairing starts,
+   * so the screen offers the way back to it.
+   */
+  | { kind: "unpaired"; error: string | null; back?: Back }
   /** `removed`: this computer told the phone it was removed, on an earlier launch. */
   | { kind: "paired"; desktop: Paired; removed: boolean }
   /** `stuck`: the forget offered as the way out did not land either. */
   | { kind: "failed"; stuck: boolean };
+
+/** The pairing Pair again left in place, and whether a board of it is saved here. */
+type Back = { desktop: Paired; saved: boolean };
 
 /**
  * The stored pairing itself is what failed, so the fault text names internals
@@ -191,10 +200,12 @@ function PairedPhone({
   desktop,
   removed,
   onForget,
+  onPairAgain,
 }: {
   desktop: Paired;
   removed: boolean;
   onForget: () => void;
+  onPairAgain: () => void;
 }): React.ReactElement {
   const [gate, setGate] = React.useState<Gate>({ kind: "checking" });
   const [covered, setCovered] = React.useState(
@@ -230,6 +241,8 @@ function PairedPhone({
   React.useEffect(() => {
     if (open) setShown(true);
   }, [open]);
+  // The lock screen draws before anything that follows the device's mode.
+  useFollowSystemTheme(!shown);
 
   async function unlock(): Promise<void> {
     setGate({ kind: "locked", error: null, busy: true });
@@ -255,6 +268,7 @@ function PairedPhone({
           <PhoneDesktop
             desktop={desktop}
             onForget={onForget}
+            onPairAgain={onPairAgain}
             locked={!open}
             removed={removed}
           />
@@ -307,9 +321,29 @@ function keepBoardOf(desktop: Paired | null): void {
   }
 }
 
+/**
+ * Forgets the pinned desktop and what this phone kept of it. Throws when the
+ * native forget fails, which leaves the pairing in place.
+ */
+async function dropPairing(desktop: Paired | null): Promise<void> {
+  await invoke("link_forget");
+  // After, never before: a forget that failed leaves the pairing, and the
+  // typing it lost is still the reader's to see.
+  endPairing();
+  // The saved board was that desktop's; it goes with the pairing.
+  keepBoardOf(null);
+  if (desktop !== null) {
+    await forgetSavedBoard(desktop).catch((e: unknown) => {
+      console.error("hylla: the saved board could not be deleted:", e);
+    });
+  }
+}
+
 export function MobileApp(): React.ReactElement {
   usePhoneZoom();
   const [state, setState] = React.useState<State>({ kind: "loading" });
+  // Pairing and its failures draw with no app behind them to follow the mode.
+  useFollowSystemTheme(state.kind !== "paired");
   /** What this phone shows while it waits; the computer lists it under the same code. */
   const [matchCode, setMatchCode] = React.useState<string | null>(null);
 
@@ -349,6 +383,7 @@ export function MobileApp(): React.ReactElement {
     // from the same computer. Cleared before pairing, never after: a mark
     // that will not clear stops the pairing here, while nothing is paired,
     // rather than calling a new pairing removed on the next launch.
+    const back = state.kind === "unpaired" ? state.back : undefined;
     try {
       await clearRemoved();
     } catch (e) {
@@ -356,8 +391,20 @@ export function MobileApp(): React.ReactElement {
       setState({
         kind: "unpaired",
         error: `Couldn't start pairing: this device could not clear that its last computer removed it. ${message(e)}`,
+        back,
       });
       return;
+    }
+    // Opened with Pair again, the old pairing is let go only now, as the new
+    // one starts: until then Back reached it, its board and all.
+    if (back !== undefined) {
+      try {
+        await dropPairing(back.desktop);
+      } catch (e) {
+        setState(failed(e, true));
+        return;
+      }
+      setState({ kind: "unpaired", error: null });
     }
     const onCode = new Channel<string>();
     onCode.onmessage = setMatchCode;
@@ -395,21 +442,31 @@ export function MobileApp(): React.ReactElement {
 
   async function forget(): Promise<void> {
     try {
-      await invoke("link_forget");
-      // After, never before: a forget that failed leaves the pairing, and the
-      // typing it lost is still the reader's to see.
-      endPairing();
-      // The saved board was that desktop's; it goes with the pairing.
-      keepBoardOf(null);
-      if (state.kind === "paired") {
-        await forgetSavedBoard(state.desktop).catch((e: unknown) => {
-          console.error("hylla: the saved board could not be deleted:", e);
-        });
-      }
+      await dropPairing(state.kind === "paired" ? state.desktop : null);
       setState({ kind: "unpaired", error: null });
     } catch (e) {
       setState(failed(e, true));
     }
+  }
+
+  /**
+   * Pair again: the pair screen, with the way back to this pairing. Nothing
+   * is forgotten yet; that waits for a new pairing to start.
+   */
+  async function pairAgain(): Promise<void> {
+    if (state.kind !== "paired") return;
+    const desktop = state.desktop;
+    const saved = await hasSavedBoard().catch(() => false);
+    setState({ kind: "unpaired", error: null, back: { desktop, saved } });
+  }
+
+  async function goBack(back: Back): Promise<void> {
+    // Read again rather than carried: a removal said after this pairing's
+    // screen was mounted is in the mark, not in the state that opened it.
+    const removed = await removedBy(back.desktop.fingerprint).catch(
+      () => false,
+    );
+    setState({ kind: "paired", desktop: back.desktop, removed });
   }
 
   switch (state.kind) {
@@ -426,6 +483,16 @@ export function MobileApp(): React.ReactElement {
           onCancel={cancelPair}
           error={state.error}
           matchCode={matchCode}
+          back={
+            state.back === undefined
+              ? undefined
+              : {
+                  label: state.back.saved ? "Back to saved board" : "Back",
+                  onBack: () => {
+                    if (state.back) void goBack(state.back);
+                  },
+                }
+          }
         />
       );
     case "paired":
@@ -434,6 +501,7 @@ export function MobileApp(): React.ReactElement {
           desktop={state.desktop}
           removed={state.removed}
           onForget={forget}
+          onPairAgain={() => void pairAgain()}
         />
       );
   }

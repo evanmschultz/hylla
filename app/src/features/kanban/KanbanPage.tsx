@@ -98,7 +98,7 @@ import {
   refusalReason,
 } from "./KanbanCardDetail";
 import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
-import { BOARD_DOWN, FEED_DOWN, LINK_REMOVED, LoadError } from "./LoadError";
+import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
 import {
@@ -114,12 +114,7 @@ import type { MoveOutcome } from "./useCardMover";
 import { useFitsSticky } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
-import {
-  STALE_REMOVED,
-  WRITES_OFF,
-  WRITES_REMOVED,
-  WritesOffNote,
-} from "./WritesOff";
+import { WRITES_OFF, WRITES_REMOVED, WritesOffNote } from "./WritesOff";
 
 /** Short, stable run-id suffix (last 6 chars) — disambiguates duplicate
  * workflow names in the run selector without dumping the full ULID. */
@@ -180,6 +175,13 @@ function cardOnBoard(root: HTMLElement, cardId: string): HTMLElement | null {
 }
 
 const WRITES_OFF_ID = "kanban-writes-off";
+
+/**
+ * The room a line above a shown card keeps. A card takes the page edge to
+ * edge, so a line over it gets the board's own side padding back, and a little
+ * above and below, rather than sitting on the screen's edge.
+ */
+const CARD_LINE_ROOM = "px-4 py-1.5 @min-[48rem]:px-6";
 
 /** When a saved board last matched the computer, in the reader's own words. */
 function savedLabel(savedAt: string | null): string {
@@ -282,11 +284,12 @@ export default function KanbanPage({
     onLinkStatus,
     () => linkStatus() === "lost",
   );
-  // Removed by the computer, no read lands again and none is coming: the
-  // views say so in place of a failure that promises a retry.
+  // Removed by the computer, no read lands again and none is coming. The
+  // band above says why, once and in full, with Pair again: every view here
+  // says only its own effect, in a few words, or nothing.
   const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
-  const boardDown = removed ? LINK_REMOVED : linkDown ? null : boardError;
-  const feedDown = removed ? LINK_REMOVED : linkDown ? null : feedError;
+  const boardDown = removed || linkDown ? null : boardError;
+  const feedDown = removed || linkDown ? null : feedError;
   // The desktop is the only truth and nothing is queued: with no way to reach
   // it, every change is off, and says why, rather than failing on a press.
   const writesOff = removed
@@ -1014,8 +1017,14 @@ export default function KanbanPage({
             notice === null
               ? "sr-only"
               : // A card's title may be one unbroken word, which must break
-                // rather than run past the board's edge.
-                "wrap-anywhere text-body focus-visible:outline-2 focus-visible:outline-ring"
+                // rather than run past the board's edge. Its focus ring keeps
+                // clear of the words: drawn inside the side room a shown card
+                // gives it, else just outside the box the board pads.
+                `wrap-anywhere text-body focus-visible:outline-2 focus-visible:outline-ring ${
+                  cardShown
+                    ? `${CARD_LINE_ROOM} focus-visible:-outline-offset-2`
+                    : "focus-visible:outline-offset-2"
+                }`
           }
         >
           {notice}
@@ -1052,10 +1061,10 @@ export default function KanbanPage({
           <p
             role="status"
             data-testid="kanban-stale"
-            className="text-small text-muted-foreground"
+            className={`text-small text-muted-foreground ${cardShown ? CARD_LINE_ROOM : ""}`}
           >
             {removed
-              ? `Saved ${savedLabel(savedAt)}. ${STALE_REMOVED}`
+              ? `Saved ${savedLabel(savedAt)}.`
               : boardError === null && !linkDown
                 ? "Updating from your computer…"
                 : `Saved ${savedLabel(savedAt)}. Not connected to your computer, so this may be out of date.`}

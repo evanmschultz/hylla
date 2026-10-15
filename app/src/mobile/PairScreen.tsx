@@ -3,6 +3,8 @@ import { Button } from "@/components/ui/button";
 import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
+import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   checkPermissions,
   Format,
@@ -37,6 +39,11 @@ type Props = {
   /** Shown while waiting; the computer's Allow card carries the same code. */
   matchCode?: string | null;
   scanner?: Scanner;
+  /**
+   * The way back to the pairing this screen was opened from, still in place
+   * until a new one starts; `label` names where it goes.
+   */
+  back?: { label: string; onBack: () => void };
 };
 
 function message(e: unknown): string {
@@ -52,6 +59,7 @@ export function PairScreen({
   error,
   matchCode = null,
   scanner = camera,
+  back,
 }: Props): React.ReactElement {
   const [code, setCode] = React.useState("");
   // The computer asks the owner about the phone by this name.
@@ -139,6 +147,20 @@ export function PairScreen({
 
   return (
     <main className="flex flex-1 flex-col gap-5 overflow-y-auto p-5 pt-8">
+      {/* First in reading order, where a back sits on every phone screen, and
+          named for where it goes rather than a bare arrow. */}
+      {back ? (
+        <Button
+          variant="outline"
+          size="touch"
+          className="self-start"
+          data-testid="pair-back"
+          onClick={back.onBack}
+        >
+          <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
+          {back.label}
+        </Button>
+      ) : null}
       <h1 className="text-page">Pair with your computer</h1>
       <p className="text-body">On the computer: Settings, then Pairing.</p>
 

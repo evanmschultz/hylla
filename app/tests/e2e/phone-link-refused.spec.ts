@@ -367,6 +367,27 @@ for (const scheme of ["light", "dark"] as const) {
     await page.screenshot({
       path: testInfo.outputPath(`removed-relaunch-${scheme}-375x667.png`),
     });
+
+    // Pair again opens the pair screen with a named way back, and nothing
+    // drawn before the app does is left in a mode the device has left.
+    await band.getByRole("button", { name: "Pair again" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Pair with your computer" }),
+    ).toBeVisible();
+    const back = page.getByTestId("pair-back");
+    await expect(back).toBeVisible();
+    await expect(back).toHaveAccessibleName(/^Back/);
+    const other = scheme === "dark" ? "light" : "dark";
+    await page.emulateMedia({ colorScheme: other });
+    await expect(page.locator("html")).toHaveClass(
+      new RegExp(`\\b${other}\\b`),
+    );
+    await page.screenshot({
+      path: testInfo.outputPath(`pair-again-${other}-375x667.png`),
+    });
+    await back.click();
+    await expect(band).toBeVisible();
+    expect(await dials()).toBe(0);
   });
 
   test(`a computer that paused the link is waited on with nothing to tap, ${scheme}`, async ({

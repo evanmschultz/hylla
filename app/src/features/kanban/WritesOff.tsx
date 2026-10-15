@@ -6,18 +6,11 @@ export const WRITES_OFF =
   "Not connected to your computer. Changes need the connection, so they are off until it is back.";
 
 /**
- * Why they are off once the computer removed this device: no connection is
- * coming back by itself, so the line names the one act that brings it.
+ * The effect alone once the computer removed this device. The phone's band
+ * says why, once and in full, beside Pair again; saying it again here is the
+ * same sentence five times on one screen.
  */
-export const WRITES_REMOVED =
-  "This computer removed this device, so changes are off. Pair again to turn them back on.";
-
-/**
- * Why a saved board stays out of date once the computer removed this device:
- * no update is coming by itself, so it names the act that brings one.
- */
-export const STALE_REMOVED =
-  "This computer removed this device, so this may be out of date. Pair again to update it.";
+export const WRITES_REMOVED = "Changes are off.";
 
 /**
  * The line every switched-off board change names as its reason, through

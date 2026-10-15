@@ -135,7 +135,8 @@ export function MirrorNotLive({
   const removed = React.useSyncExternalStore(onLinkRemoved, linkRemoved);
   if (removed) {
     // No dial brings it back, so nothing here says it will or offers one.
-    // Pair again is the band's, the one way back.
+    // The band says why, once, beside Pair again: this says only what the
+    // reader is looking at.
     return (
       <TerminalCover
         testId="mirror-not-live"
@@ -143,14 +144,9 @@ export function MirrorNotLive({
         wash="bg-background/60"
         attrs={{ "data-removed": "true" }}
       >
-        <span className="text-body font-bold text-foreground">
-          This computer removed this device.
-        </span>
+        <span className="text-body font-bold text-foreground">Not live.</span>
         <span className="text-small text-muted-foreground">
           This is the last screen from {computer ?? "the computer"}.
-        </span>
-        <span className="text-small text-muted-foreground">
-          Pair again to use it.
         </span>
       </TerminalCover>
     );

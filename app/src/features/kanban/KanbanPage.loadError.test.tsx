@@ -60,12 +60,15 @@ function unreachable() {
 }
 
 /**
- * The ruling: under the removed band nothing says "retrying". No read will
- * land again, so the board and the feed say what the band says: the computer
- * removed this device.
+ * The ruling (Rule Zero density): the removal is explained once, in full, on
+ * the phone's band with Pair again. Every surface under it says only its own
+ * effect in a few words, never the cause again, and nothing says "retrying"
+ * or "not connected", since no read will land and no connection is coming.
  */
+const CAUSE = /removed this device|pair again/i;
+
 describe("KanbanPage on a phone the computer removed", () => {
-  it("the board and the feed say the computer removed this device, and promise no retry", async () => {
+  it("the board and the feed say nothing: no failure, no retry, no cause", async () => {
     unreachable();
     act(() => {
       setLinkStatus("lost");
@@ -73,17 +76,25 @@ describe("KanbanPage on a phone the computer removed", () => {
     });
     render(<KanbanPage />);
 
-    const board = await screen.findByTestId("kanban-error");
-    const feed = screen.getByTestId("kanban-feed-error");
-    for (const said of [board, feed]) {
-      expect(said.getAttribute("role")).toBe("alert");
-      expect(said.textContent).toContain("This computer removed this device");
-    }
-    expect(document.body.textContent).not.toMatch(/retrying/i);
-    expect(document.body.textContent).not.toMatch(/not declared/i);
+    await screen.findByTestId("kanban-writes-off");
+    // Both reads have settled: a failure line had its chance to show.
+    await new Promise((r) => setTimeout(r, 50));
+    expect({
+      board: screen.queryByTestId("kanban-error"),
+      feed: screen.queryByTestId("kanban-feed-error"),
+      retrying: /retrying/i.test(document.body.textContent ?? ""),
+      undeclared: /not declared/i.test(document.body.textContent ?? ""),
+      cause: CAUSE.test(document.body.textContent ?? ""),
+    }).toEqual({
+      board: null,
+      feed: null,
+      retrying: false,
+      undeclared: false,
+      cause: false,
+    });
   });
 
-  it("the line saying why changes are off names the removal and Pair again, never a connection coming back", async () => {
+  it("the line for the switched-off changes says only that they are off", async () => {
     unreachable();
     act(() => {
       setLinkStatus("lost");
@@ -93,17 +104,16 @@ describe("KanbanPage on a phone the computer removed", () => {
 
     const why = await screen.findByTestId("kanban-writes-off");
     expect({
-      removed: why.textContent?.includes("This computer removed this device"),
-      pairAgain: why.textContent?.includes("Pair again"),
+      said: why.textContent,
       promise: /until it is back|not connected/i.test(
         document.body.textContent ?? "",
       ),
-    }).toEqual({ removed: true, pairAgain: true, promise: false });
+    }).toEqual({ said: "Changes are off.", promise: false });
   });
 
-  // With a board saved on this device the saved line shows too, and it is the
-  // removal that keeps it out of date, never a connection that may come back.
-  it("with a saved board, the saved line says the computer removed this device, never not connected", async () => {
+  // With a board saved on this device the saved line shows too: when it was
+  // saved, and nothing more, the band above having said why.
+  it("with a saved board, the saved line says only when it was saved", async () => {
     unreachable();
     keepBoardCopiesIn({
       load: async () => ({
@@ -122,16 +132,12 @@ describe("KanbanPage on a phone the computer removed", () => {
       await screen.findByRole("button", { name: /^Open Release name/ });
       const stale = await screen.findByTestId("kanban-stale");
       expect({
-        saved: /^Saved .+\./.test(stale.textContent ?? ""),
-        removed: stale.textContent?.includes(
-          "This computer removed this device",
-        ),
-        pairAgain: stale.textContent?.includes("Pair again"),
+        saved: /^Saved [^.]+\.$/.test(stale.textContent ?? ""),
+        cause: CAUSE.test(document.body.textContent ?? ""),
         notConnected: /not connected/i.test(document.body.textContent ?? ""),
       }).toEqual({
         saved: true,
-        removed: true,
-        pairAgain: true,
+        cause: false,
         notConnected: false,
       });
     } finally {
@@ -139,7 +145,39 @@ describe("KanbanPage on a phone the computer removed", () => {
     }
   });
 
-  it("with a card open, the card says it too, and no retry", async () => {
+  // A shown card takes the page edge to edge, so the saved line above it
+  // keeps the board's own side room rather than sitting on the screen's edge.
+  it("with a card open over a saved board, the saved line keeps the board's side room", async () => {
+    unreachable();
+    keepBoardCopiesIn({
+      load: async () => ({
+        copy: applyChanges(null, wholeChanges(BOARD)),
+        savedAt: "2026-10-12T08:00:00Z",
+      }),
+      save: async () => {},
+    });
+    try {
+      act(() => {
+        setLinkStatus("lost");
+        setLinkRemoved(true);
+      });
+      render(<KanbanPage />);
+      const onBoard = await screen.findByTestId("kanban-stale");
+      expect(onBoard.className).not.toMatch(/\bpx-4\b/);
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Open Release name/ }),
+      );
+      await screen.findByTestId("kanban-card-body");
+      const overCard = screen.getByTestId("kanban-stale");
+      expect(overCard.className.split(/\s+/)).toEqual(
+        expect.arrayContaining(["px-4", "@min-[48rem]:px-6"]),
+      );
+    } finally {
+      keepBoardCopiesIn(null);
+    }
+  });
+
+  it("with a card open, the card says no failure, no retry and no cause", async () => {
     const d = goingDown();
     render(<KanbanPage client={d.client} />);
     const body = await openCard();
@@ -149,12 +187,12 @@ describe("KanbanPage on a phone the computer removed", () => {
       setLinkRemoved(true);
     });
 
-    for (const id of ["kanban-card-load-error", "kanban-card-feed-error"]) {
-      expect(within(body).getByTestId(id).textContent).toContain(
-        "This computer removed this device",
-      );
-    }
-    expect(document.body.textContent).not.toMatch(/retrying/i);
+    expect({
+      board: within(body).queryByTestId("kanban-card-load-error"),
+      feed: within(body).queryByTestId("kanban-card-feed-error"),
+      retrying: /retrying/i.test(document.body.textContent ?? ""),
+      cause: CAUSE.test(document.body.textContent ?? ""),
+    }).toEqual({ board: null, feed: null, retrying: false, cause: false });
   });
 });
 

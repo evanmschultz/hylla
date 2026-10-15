@@ -32,7 +32,7 @@ import {
 } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PhoneDesktop } from "./PhoneDesktop";
+import { PhoneDesktop, resetPushDismissal } from "./PhoneDesktop";
 import {
   mockPhoneShell,
   PHONE_STORE,
@@ -253,6 +253,7 @@ beforeEach(() => {
   // Module scope outlives a spec: one that ended lost would hand the next a
   // "lost" it never said, and a spec reading it would pass on that alone.
   setLinkStatus("connecting");
+  resetPushDismissal();
   desktop = new FakeDesktop();
   dialMs = 0;
   storeDown = false;
@@ -368,6 +369,43 @@ describe("Apple push registration", () => {
     expect(hint.getAttribute("data-tone")).not.toBe("error");
     expect(screen.queryByRole("alert")).toBe(null);
     expect(touchSized(within(hint).getByRole("button"))).toBe(true);
+  });
+
+  // Every link registers again, and pairing again mounts a new screen: a
+  // notice the person put away stays away through both. A different notice
+  // is new news, and shows.
+  it("a dismissed notice stays away through a relink and a new screen, and a new one still shows", async () => {
+    pushToken = () => Promise.reject({ kind: "denied", message: "no" });
+    const first = boot();
+    await live();
+    const hint = await screen.findByRole("status", { name: "Notifications" });
+    fireEvent.click(within(hint).getByRole("button", { name: /dismiss/i }));
+
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+    await sleep(20);
+    const afterRelink = screen.queryByRole("status", { name: "Notifications" });
+
+    first.unmount();
+    render(phone(false));
+    await live();
+    await sleep(20);
+    const afterRepair = screen.queryByRole("status", { name: "Notifications" });
+
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    pushToken = () => Promise.reject({ kind: "refused", message: "new news" });
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    const failed = await screen.findByRole("alert", { name: "Notifications" });
+    expect({
+      afterRelink,
+      afterRepair,
+      failed: failed.textContent?.includes("Why: new news"),
+    }).toEqual({ afterRelink: null, afterRepair: null, failed: true });
   });
 
   it("a shell with no push side sends the desktop nothing and leaves the link up", async () => {
@@ -609,6 +647,32 @@ describe("the phone reconnects by itself", () => {
     expect(forget).toHaveBeenCalledTimes(1);
   });
 
+  // Pair again opens the pair screen with a way back; only Forget forgets.
+  it("given a Pair again of its own, the band's Pair again calls it and forgets nothing", async () => {
+    const forget = vi.fn();
+    const pairAgain = vi.fn();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        onForget={forget}
+        onPairAgain={pairAgain}
+        removed
+        loadApp={async () => Stub}
+      />,
+    );
+    fireEvent.click(
+      (await waitFor(() => {
+        const again = button(/^pair again$/i);
+        expect(again).not.toBe(null);
+        return again;
+      })) as HTMLElement,
+    );
+    expect({
+      pairAgain: pairAgain.mock.calls.length,
+      forget: forget.mock.calls.length,
+    }).toEqual({ pairAgain: 1, forget: 0 });
+  });
+
   // Told while live, the answer holds for the life of this pairing. An unlock
   // and a terminal's Reconnect are both a person's word, and neither may dial:
   // the computer would answer the same, or, if it accepts, a removed phone is
@@ -704,10 +768,12 @@ describe("the phone reconnects by itself", () => {
     expect(linkStatus()).toBe("lost");
   });
 
-  // The ruling: once removed, nothing on the screen promises the link comes
-  // back. A terminal's cover says the device was removed, holds no Reconnect,
-  // and leaves the way back to the band's Pair again.
-  it("removed, a terminal's cover says so and promises nothing comes back", async () => {
+  // The rulings: once removed, nothing on the screen promises the link comes
+  // back, and the cause is said once, on the band with Pair again. A
+  // terminal's cover says only that it is not live, holds no Reconnect, and
+  // leaves the cause and the way back to the band; the sidebar's link row
+  // names the removal, never a link that dropped.
+  it("removed, a terminal's cover says only it is not live, and the sidebar row names the removal", async () => {
     const Terminal = () => (
       <div data-testid="desktop-app">
         <PhoneLinkSection />
@@ -740,12 +806,24 @@ describe("the phone reconnects by itself", () => {
       { timeout: NOT_LIVE_AFTER_MS * 4 },
     );
     const said = cover.textContent ?? "";
+    const row = screen.getByTestId("phone-drawer-link").textContent ?? "";
     expect({
-      removed: said.includes("This computer removed this device."),
+      notLive: said.startsWith("Not live."),
+      cause: /removed|pair again/i.test(said),
       promise: /once it is back|until it is back|reconnect/i.test(said),
       buttons: within(cover).queryAllByRole("button").length,
       pairAgain: button(/^pair again$/i) !== null,
-    }).toEqual({ removed: true, promise: false, buttons: 0, pairAgain: true });
+      row: row.includes("Removed"),
+      dropped: /disconnected/i.test(row),
+    }).toEqual({
+      notLive: true,
+      cause: false,
+      promise: false,
+      buttons: 0,
+      pairAgain: true,
+      row: true,
+      dropped: false,
+    });
   });
 
   // A paused computer answers each dial with "paused" (after holding it, on

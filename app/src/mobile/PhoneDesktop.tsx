@@ -37,6 +37,7 @@ import {
   faultTitle,
 } from "./lastFault";
 import { localNetworkFix } from "./localNetwork";
+import { useFollowSystemTheme } from "./mobileTheme";
 import { loadLinkDeclaration } from "./phoneStore";
 import { type PushNotice, registerPush } from "./push";
 import {
@@ -92,6 +93,11 @@ type Props = {
   /** The pinned desktop; the native link dials it, this side only names it. */
   desktop: { host: string; fingerprint: string };
   onForget?: () => void;
+  /**
+   * The band's Pair again: the pair screen, with a way back here. Without
+   * it, Pair again forgets this computer first, as Forget does.
+   */
+  onPairAgain?: () => void;
   dialOptions?: DialOptions;
   /** The phone is locked: no dial starts, since the native gate would refuse it. */
   locked?: boolean;
@@ -153,6 +159,27 @@ class AppCrash extends React.Component<
       </div>
     );
   }
+}
+
+/**
+ * The notification notice the person put away, for the life of this launch.
+ * Every link registers again, and a pairing again mounts a new screen, so a
+ * notice kept only in the screen's state came back on each: the same words,
+ * already dismissed. A different notice is new news and shows.
+ */
+let pushPutAway: string | null = null;
+
+function pushKey(notice: PushNotice): string {
+  return notice.kind === "denied" ? "denied" : `failed\n${notice.why}`;
+}
+
+function dismissedPush(notice: PushNotice | null): boolean {
+  return notice !== null && pushKey(notice) === pushPutAway;
+}
+
+/** Test seam: a fresh launch, with nothing put away. */
+export function resetPushDismissal(): void {
+  pushPutAway = null;
 }
 
 /** A run of failed dials: how many, and how many of them the desktop refused. */
@@ -220,6 +247,11 @@ function dotOf(
   if (state.kind === "held") return ["Locked", "off"];
   if (state.kind === "paused") return ["Paused", "off"];
   if (state.kind === "awaiting") return ["Paused on computer", "off"];
+  // A removal is no dropped link: the sidebar's row names it, never a word
+  // that says the link may come back by itself.
+  if (state.kind === "lost" && state.stopped === "removed") {
+    return ["Removed", "off"];
+  }
   if (state.kind === "lost" && state.trying !== true) {
     return ["Disconnected", "off"];
   }
@@ -264,6 +296,7 @@ function bodyOf(state: Link): string | null {
 export function PhoneDesktop({
   desktop,
   onForget,
+  onPairAgain = onForget,
   dialOptions,
   locked = false,
   removed: removedBefore = false,
@@ -292,6 +325,8 @@ export function PhoneDesktop({
   const appLoader = React.useRef(loadApp);
   appLoader.current = loadApp;
   const mounted = App !== null;
+  // Until the app is up, its theme is not there to follow the device's mode.
+  useFollowSystemTheme(!mounted);
   const mountedRef = React.useRef(mounted);
   mountedRef.current = mounted;
 
@@ -334,6 +369,10 @@ export function PhoneDesktop({
   // person may put it away, and the next registration replaces it.
   const [push, setPush] = React.useState<PushNotice | null>(null);
   const pushDenied = push?.kind === "denied";
+  const putPushAway = React.useCallback(() => {
+    if (push !== null) pushPutAway = pushKey(push);
+    setPush(null);
+  }, [push]);
   const [appLabel, setAppLabel] = React.useState("Hylla");
   React.useEffect(() => {
     if (!blocked && !pushDenied) return;
@@ -554,7 +593,7 @@ export function PhoneDesktop({
       installRpcLink(link);
       client.current = link;
       void registerPush(link).then((notice) => {
-        if (live) setPush(notice);
+        if (live) setPush(dismissedPush(notice) ? null : notice);
       });
       link.onClose((reason) => down(reason.message, reason.close));
       if (!mountedRef.current) {
@@ -942,8 +981,8 @@ export function PhoneDesktop({
           </span>
           {/* Unpaired, a dial can only be told so again: pairing is the one way back. */}
           {state.stopped === "removed" ? (
-            onForget ? (
-              <Button size="touch" onClick={onForget}>
+            onPairAgain ? (
+              <Button size="touch" onClick={onPairAgain}>
                 Pair again
               </Button>
             ) : null
@@ -966,8 +1005,8 @@ export function PhoneDesktop({
               back: the button says the same. A saved board under the band is
               read-only, so the button is no wrong reach there; only tabs a
               live link brought up this launch keep it off. */}
-          {!everLive.current && onForget && state.stopped !== "removed" ? (
-            <Button size="touch" variant="outline" onClick={onForget}>
+          {!everLive.current && onPairAgain && state.stopped !== "removed" ? (
+            <Button size="touch" variant="outline" onClick={onPairAgain}>
               Pair again
             </Button>
           ) : null}
@@ -1022,7 +1061,7 @@ export function PhoneDesktop({
             Notifications are off. Turn them on in Settings &gt; Notifications
             &gt; {appLabel}.
           </p>
-          <Button variant="outline" size="touch" onClick={() => setPush(null)}>
+          <Button variant="outline" size="touch" onClick={putPushAway}>
             Dismiss
           </Button>
         </div>
@@ -1040,7 +1079,7 @@ export function PhoneDesktop({
             </p>
             <p>Why: {push.why}</p>
           </div>
-          <Button variant="outline" size="touch" onClick={() => setPush(null)}>
+          <Button variant="outline" size="touch" onClick={putPushAway}>
             Dismiss
           </Button>
         </div>

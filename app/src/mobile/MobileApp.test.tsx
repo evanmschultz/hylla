@@ -557,6 +557,85 @@ describe("mobile entry", () => {
     ]);
   });
 
+  // Pair again opens the pair screen with a clearly named way back to the
+  // saved board. Nothing is forgotten until a new pairing starts: Back finds
+  // the pairing, its removal and its board as they were.
+  it("Pair again offers Back to the saved board, forgets nothing until a new pairing starts", async () => {
+    const disk: Record<string, unknown> = {
+      "link.removed_by": PINNED.fingerprint,
+    };
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.pairAnswer = PINNED;
+    const calls = mockPhoneShell({
+      files: { [PHONE_STORE]: disk },
+      link,
+      answer: (cmd) => {
+        if (cmd === "link_open") return new Promise(() => {});
+        if (cmd === "plugin:app|name") return "Hylla Dev";
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    const board = await import("@/lib/boardReader");
+    render(<App />);
+    const cmds = () => calls.map((c) => c.cmd);
+    const pairAgain = await screen.findByRole("button", {
+      name: /^pair again$/i,
+    });
+    // A board of this computer saved on this device, laid over the store the
+    // app opened at launch.
+    board.keepBoardCopiesIn({
+      load: async () => ({
+        copy: {} as never,
+        savedAt: "2026-10-12T08:00:00Z",
+      }),
+      save: async () => {},
+    });
+
+    fireEvent.click(pairAgain);
+    const back = await screen.findByRole("button", {
+      name: /back to saved board/i,
+    });
+    const onPairScreen = {
+      heading:
+        screen.queryByRole("heading", { name: /pair with your computer/i }) !==
+        null,
+      forgot: cmds().includes("link_forget"),
+      mark: disk["link.removed_by"],
+    };
+
+    fireEvent.click(back);
+    await screen.findByRole("button", { name: /^pair again$/i });
+    const backHome = {
+      removed: screen
+        .queryAllByRole("alert")
+        .some((n) =>
+          n.textContent?.includes("This computer removed this device"),
+        ),
+      forgot: cmds().includes("link_forget"),
+    };
+
+    fireEvent.click(screen.getByRole("button", { name: /^pair again$/i }));
+    await screen.findByRole("button", { name: /back to saved board/i });
+    await pairWith(LINK);
+    await screen.findByText(/connecting to the computer/i);
+    const order = cmds().filter(
+      (c) => c === "link_forget" || c === "link_pair",
+    );
+
+    expect({ onPairScreen, backHome, order }).toEqual({
+      onPairScreen: {
+        heading: true,
+        forgot: false,
+        mark: PINNED.fingerprint,
+      },
+      backHome: { removed: true, forgot: false },
+      order: ["link_forget", "link_pair"],
+    });
+    board.keepBoardCopiesIn(null);
+  });
+
   // The ruling: the lock does not offer to reach a computer that removed this
   // device. It says what happened, and what the unlock is for now.
   it("removed, the lock screen says the computer removed this device and never offers to reach it", async () => {
@@ -579,6 +658,42 @@ describe("mobile entry", () => {
       `The computer at ${PINNED.host} removed this device. Unlock to pair again.`,
     );
     expect(screen.queryByText(/unlock to reach/i)).toBeNull();
+  });
+
+  // The lock screen draws before the app, whose theme follows the device. A
+  // switch to light while it shows must reach it: left dark, the status bar
+  // turns light and its black clock sits on black.
+  it("the lock screen follows a live switch between dark and light", async () => {
+    let dark = true;
+    const heard = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return query.includes("dark") ? dark : false;
+      },
+      media: query,
+      addEventListener: (_: string, fn: () => void) => heard.add(fn),
+      removeEventListener: (_: string, fn: () => void) => heard.delete(fn),
+    }));
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.lock = { locked: true, enabled: true };
+    mockPhone({}, link);
+    const App = await freshMobileApp();
+    render(<App />);
+    await screen.findByRole("heading", { name: /hylla is locked/i });
+    const root = document.documentElement;
+    const before = root.classList.contains("dark");
+
+    dark = false;
+    act(() => {
+      for (const fn of [...heard]) fn();
+    });
+    expect({
+      before,
+      light: root.classList.contains("light"),
+      dark: root.classList.contains("dark"),
+      scheme: root.style.colorScheme,
+    }).toEqual({ before: true, light: true, dark: false, scheme: "light" });
   });
 
   it("removes a pairing link an older build left in the store", async () => {

@@ -1,5 +1,10 @@
 import { Button } from "@/components/ui/button";
-import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  linkRemoved,
+  linkStatus,
+  onLinkRemoved,
+  onLinkStatus,
+} from "@/lib/remote/linkStatus";
 // The store alone: the module's index pulls in the terminal, whose import
 // binds a Tauri listener.
 import { useAttentionByTab } from "@/modules/agents/store/attention";
@@ -62,6 +67,9 @@ export function TerminalsList({
     onLinkStatus,
     () => linkStatus() === "lost",
   );
+  // The computer removed this device: no listing is coming and no refresh
+  // brings one. The phone's band says why, once; the list says its effect.
+  const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
 
   return (
     <section
@@ -101,13 +109,23 @@ export function TerminalsList({
               })
             }
           />
-        ) : desktop !== null &&
-          (listing.kind === "loading" || listing.kind === "waiting") ? null : (
+        ) : removed ||
+          (desktop !== null &&
+            (listing.kind === "loading" ||
+              listing.kind === "waiting")) ? null : (
           <p className="px-4 py-2 text-body text-muted-foreground">
             No terminals yet. New starts one {runsOn(computer)}.
           </p>
         )}
-        {desktop === null ? null : listing.kind === "loading" ? (
+        {desktop === null ? null : removed ? (
+          <p
+            role="status"
+            data-testid="terminals-off"
+            className="px-4 py-2 text-body text-muted-foreground"
+          >
+            Terminals are off.
+          </p>
+        ) : listing.kind === "loading" ? (
           <p
             role="status"
             className="px-4 py-2 text-body text-muted-foreground"
@@ -132,7 +150,7 @@ export function TerminalsList({
             Could not list the terminals {runsOn(computer)}. Try Refresh.
           </p>
         ) : null}
-        {desktop === null ? null : (
+        {desktop === null || removed ? null : (
           <div className="px-2 pt-1">
             {/* 44 pt: the smallest target a finger hits reliably. */}
             <button
