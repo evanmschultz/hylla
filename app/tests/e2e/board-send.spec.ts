@@ -186,8 +186,9 @@ async function toRowInSight(form: Locator, names: string[]) {
     await expect(folded).toHaveAccessibleName(
       `To ${words}. Change who gets this`,
     );
-    await expect(folded).toContainText(
-      `${names[0]} and ${names.length - 1} more`,
+    // Worded as the label line's "To" is, beside the row's own "To".
+    await expect(folded).toHaveText(
+      `${names[0]}${names.length < 2 ? "" : ` +${names.length - 1}`}`,
     );
   }
 }

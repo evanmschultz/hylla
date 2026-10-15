@@ -617,8 +617,17 @@ interface ToPicker {
 
 function useToPicker(recipients: ComposerRecipients): ToPicker {
   const { picked, choices, onChange } = recipients;
-  // A name picked by a button stays offered, so it can be taken off here too.
-  const offered = [...choices, ...picked.filter((n) => !choices.includes(n))];
+  // Who was picked as the list opened.
+  const [pickedAtOpen, setPickedAtOpen] = useState<readonly string[]>([]);
+  // A name picked by a button stays offered, so it can be taken off here too,
+  // and stays until the list shuts once it is: gone from under the press, a
+  // keyboard's focus would go with it, and a slip could not be put back.
+  const offered = [
+    ...choices,
+    ...[...pickedAtOpen, ...picked].filter(
+      (n, i, all) => !choices.includes(n) && all.indexOf(n) === i,
+    ),
+  ];
   const board = useBoardSessions();
   // Only a session can be taken off the list: the person, the defaults and
   // the card's writers are no session to forget.
@@ -672,6 +681,7 @@ function useToPicker(recipients: ComposerRecipients): ToPicker {
       modal={false}
       onOpenChange={(next) => {
         setOpen(next);
+        setPickedAtOpen(next ? picked : []);
         if (!next) setRemoving(false);
       }}
     >
@@ -774,11 +784,12 @@ function useToPicker(recipients: ComposerRecipients): ToPicker {
  * offers everyone who may be picked with a tick by each one picked.
  *
  * `oneLine`, for a box pinned under a thread: where the chips would take a
- * second line, the row is one button instead, "orchestrator and 2 more",
- * which opens the same list. A taller row pushed the box out of the pinned
- * area, which then scrolled the "To" and the first names out of sight, so a
- * send could go to someone the person never saw. One name and "Add" can
- * take two lines in a narrow pane too, so one name folds as well.
+ * second line, the row is one button beside its "To" instead, "orchestrator
+ * +2", worded as the label line's (`ToNames`), which opens the same list. A
+ * taller row pushes the box out of the pinned area, which then scrolls the
+ * "To" and the first names out of sight, so a send could go to someone the
+ * person never saw. One name and "Add" can take two lines in a narrow pane
+ * too, so one name folds as well.
  */
 function ToRow({
   recipients,
@@ -868,18 +879,10 @@ function ToRow({
               disabled={disabled}
               aria-label={`${toWords(picked)}. Change who gets this`}
               data-testid="composer-to-folded"
-              // It shrinks to the room beside "To", its first name cut short
-              // there; a button keeps its width otherwise and runs off the edge.
-              className="min-w-0 max-w-full shrink justify-start"
+              title={namesInWords(picked)}
+              className={TO_NAMES_BUTTON}
             >
-              {/* One part of the button, so its gap does not double the space
-                before "and". */}
-              <span className="flex min-w-0">
-                <span className="min-w-0 truncate">{picked[0]}</span>
-                <span className="shrink-0 whitespace-pre">
-                  {andMore(picked)}
-                </span>
-              </span>
+              <ToNames picked={picked} said={false} />
               <HugeiconsIcon
                 icon={ArrowDown01Icon}
                 aria-hidden="true"
@@ -934,20 +937,20 @@ function ToRow({
 }
 
 /**
- * The most letters of the first name the label line's "To" keeps in sight,
- * however narrow the line: enough to tell one name from another, and few
- * enough that "To:", they and "+n" fit the line of the smallest window, 420
- * px wide with the sidebar open. A shorter name keeps all of it.
+ * The most letters of the first name a folded "To" keeps in sight, however
+ * narrow the line: enough to tell one name from another, and few enough that
+ * "To:", they and "+n" fit the line of the smallest window, 420 px wide with
+ * the sidebar open. A shorter name keeps all of it.
  */
 export const FIRST_NAME_LEAST = 6;
 
 /**
- * How the first name on the label line's "To" gives way to a narrow line. A
- * name of `FIRST_NAME_LEAST` letters or fewer never does. A longer one is cut
- * short, never narrower than that many letters, in `ch`, with half a `ch`
- * over for letters wider than the digit a `ch` is. Shrunk past it, the name
- * was cut to nothing and the line read "To: … and 1 more". A least on a short
- * name stood wider than the name, a gap after it.
+ * How the first name on a folded "To" gives way to a narrow line. A name of
+ * `FIRST_NAME_LEAST` letters or fewer never does: a least wider than the name
+ * would leave a gap after it. A longer one is cut short, never narrower than
+ * that many letters, in `ch`, with half a `ch` over for letters wider than
+ * the digit a `ch` is: with no least, the button's other words keep their
+ * width and the name alone gives way, down to nothing, "To: … +1".
  */
 function firstNameFit(name: string): {
   className: string;
@@ -963,8 +966,49 @@ function firstNameFit(name: string): {
 }
 
 /**
- * The "To" row folded into the box's label line (DL-641): "To: developer ▾",
- * or the first name and how many more, "To: orch +1 ▾", one button that
+ * A folded "To" button's frame. It shrinks to the room it is left, the first
+ * name cut short there, never past its least (`firstNameFit`), the rest
+ * counted, every name in its name. Shrinkable all the way down: a flex item's
+ * least is otherwise its words' whole width, cut short or not, and a long
+ * name would carry the button past the card's edge.
+ */
+const TO_NAMES_BUTTON = "min-w-0 max-w-full shrink justify-start gap-1 px-2";
+
+/**
+ * What a folded "To" says, on the label line and on the folded row alike:
+ * the first name and how many more, "orch +1". `said` puts "To: " before
+ * them, where no "To" is drawn beside the button, as on the label line.
+ */
+function ToNames({
+  picked,
+  said,
+}: {
+  picked: readonly string[];
+  said: boolean;
+}): ReactElement {
+  return (
+    <span className="flex min-w-0">
+      {picked.length === 0 ? (
+        <span className="min-w-0 truncate">To: no one yet</span>
+      ) : (
+        <>
+          {said && <span className="shrink-0 whitespace-pre">To: </span>}
+          <span data-composer-to-first="" {...firstNameFit(picked[0])}>
+            {picked[0]}
+          </span>
+          {picked.length > 1 && (
+            <span className="shrink-0 whitespace-pre">
+              {` +${picked.length - 1}`}
+            </span>
+          )}
+        </>
+      )}
+    </span>
+  );
+}
+
+/**
+ * The "To" row folded into the box's label line (DL-641): one button that
  * opens the same list as the row, so every name can still be added or taken
  * off from here. Its name says every recipient, never a name cut short
  * unsaid.
@@ -994,30 +1038,9 @@ function ToLine({
       data-recipients={JSON.stringify(picked)}
       // Every name for a pointer resting on it too.
       title={picked.length === 0 ? undefined : namesInWords(picked)}
-      // Shrinks to the room the line leaves it, the first name cut short
-      // there, never past its least (`firstNameFit`), the rest counted, every
-      // name in its name. Shrinkable all the way down: a name's whole width
-      // counts in what each box round it needs, cut short or not, and the
-      // line ran past the card.
-      className="min-w-0 max-w-full shrink justify-start gap-1 px-2"
+      className={TO_NAMES_BUTTON}
     >
-      <span className="flex min-w-0">
-        {picked.length === 0 ? (
-          <span className="min-w-0 truncate">To: no one yet</span>
-        ) : (
-          <>
-            <span className="shrink-0 whitespace-pre">To: </span>
-            <span data-composer-to-first="" {...firstNameFit(picked[0])}>
-              {picked[0]}
-            </span>
-            {picked.length > 1 && (
-              <span className="shrink-0 whitespace-pre">
-                {` +${picked.length - 1}`}
-              </span>
-            )}
-          </>
-        )}
-      </span>
+      <ToNames picked={picked} said />
       <HugeiconsIcon
         icon={ArrowDown01Icon}
         aria-hidden="true"
@@ -1107,7 +1130,7 @@ export interface ComposerProps {
   /**
    * Send's words where the "To" row is folded into the label line (DL-641):
    * there the Rendered / Raw switch shares Send's row, and beside "Send
-   * comment" it ran past the row's end. Send is still named `sendLabel`.
+   * comment" it runs past the row's end. Send is still named `sendLabel`.
    */
   sendLabelShort?: string;
   onSend: () => void;
@@ -1405,9 +1428,9 @@ export function Composer({
   const refusing = Boolean(refused);
   // Measured again as writing starts or ends and as who it goes to's list
   // opens or shuts: folded into the label line, the row is kept there only
-  // while one of them lasts, and nothing is resized as it ends. Unmeasured
-  // then, a fold made while typing stayed after the window grew and the box
-  // was left.
+  // while one of them lasts, and its end resizes nothing, so no observer
+  // hears it. Unmeasured, a fold made while typing would outlast the writing
+  // in a window grown meanwhile.
   const pickerOpen = picker.open;
   // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as a refusal shows or goes, and as writing or the list starts or ends, before it is drawn.
   useLayoutEffect(() => {
@@ -1748,7 +1771,7 @@ export function Composer({
   // The "To" row folded into the label line (DL-641): the label's words give
   // the line to who it goes to, and still name the box, unseen. The switch
   // goes beside Send, so the names are read whole: sharing the line, they
-  // were cut to their first letter.
+  // would be cut to their first letter.
   const lineShown = held === "line" && fold?.folded !== true;
   // Where the switch shares Send's row: only Send's short words fit beside it.
   const sendShort =
@@ -2061,8 +2084,8 @@ export function Composer({
                 {sendShort ? sendLabelShort : sendLabel}
               </Button>
               {!filesInFull && addFiles}
-              {/* In the part that never wraps: wrapped under Send, it went
-                  past the pinned area's foot, a sliver of it in sight. */}
+              {/* In the part that never wraps: wrapped under Send, it would
+                  sit past the pinned area's foot, a sliver of it in sight. */}
               {lineShown && shownAs}
             </span>
             {!filesInFull && (

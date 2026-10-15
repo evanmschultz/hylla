@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -17,9 +16,9 @@ import { WebDriver } from "./webdriver";
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
  *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
- *   HYLLA_REALAPP_CLI        the `hylla` binary built from the same tree, and
- *   HYLLA_REALAPP_DATA_DIR   the app's HYLLA_DATA_DIR: the label line's "To"
- *                            with several long names needs both
+ *
+ * The app alone: nobody else writes on its board, and every test runs with
+ * nothing more than the window.
  *
  * The folder the app works in is made a git repository's root, so the file
  * has a declared place to go; the app's data is the lane's throwaway data.
@@ -46,38 +45,13 @@ const NATIVE_REPORT = path.join(
 
 const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
 const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
-const CLI = process.env.HYLLA_REALAPP_CLI;
-const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
 
-/** Runs the CLI on the app's data, failing loud on a refusal. */
-function cli(args: readonly string[]): string {
-  const run = spawnSync(CLI as string, args, {
-    env: { PATH: process.env.PATH ?? "", HYLLA_DATA_DIR: DATA as string },
-    cwd: tmpdir(),
-    encoding: "utf8",
-    timeout: 60_000,
-  });
-  if (run.status !== 0)
-    throw new Error(`hylla ${args.join(" ")}: ${run.stderr ?? ""}`);
-  return run.stdout;
-}
-
-/** The default recipients `board.recipients` declares now. */
-function recipientsDefault(): string[] {
-  const got = JSON.parse(
-    cli(["--json", "settings", "get", "board.recipients"]),
-  ) as { fields: { key: string; value: unknown }[] };
-  const field = got.fields.find((f) => f.key === "board.recipients.default");
-  return Array.isArray(field?.value) ? (field.value as string[]) : [];
-}
-
-function setRecipientsDefault(names: readonly string[]): void {
-  cli([
-    "settings",
-    "set",
-    "board.recipients",
-    JSON.stringify({ default: names }),
-  ]);
+/**
+ * Where the comment box keeps who a card's comment goes to on the device
+ * (`keptRecipients.ts`, `fieldDraft.ts`): what the box reads as it opens.
+ */
+function keptToKey(cardId: string): string {
+  return `hylla:field-draft:board-comment-to:${encodeURIComponent(cardId)}`;
 }
 
 /** A one-pixel PNG, as a person's screenshot would be, only smaller. */
@@ -1105,211 +1079,250 @@ describe.skipIf(WEBDRIVER === undefined)(
     // however long. From the keyboard, as a person without a mouse reaches
     // it, names are taken off, and a different one added and taken off
     // again; the line's name says every name. Seen light and dark, for the
-    // developer to read. Four default recipients, a long name first, are
-    // declared through the CLI, so it needs one.
-    it.skipIf(CLI === undefined || DATA === undefined)(
-      "at 420x280, the label line's To keeps 4, 2 and 1 long names read and opens the whole list by keyboard: names taken off, a different one added and taken off, named in full, axe clean, light and dark",
-      async () => {
-        const form = '[data-testid="kanban-comment-form"]';
-        const line = `${form} [data-testid="composer-to-line"]`;
-        const was = await wd.size();
-        const declared = recipientsDefault();
-        // The theme the window had, put back after: a setting the window hears
-        // as from another window, never saved.
-        const stored = await wd.run<string | null>(
-          "return window.localStorage.getItem('hylla-ui-theme-shadow');",
+    // developer to read. The four names, a long one first, are the ones the
+    // box keeps on the device for this card's comment, as a person's earlier
+    // picks are: no window of the app adds a name to the board's own list,
+    // which only a session connecting or the CLI's settings do.
+    it("at 420x280, the label line's To keeps 4, 2 and 1 long names read and opens the whole list by keyboard: names taken off, a different one added and taken off, named in full, axe clean, light and dark", async () => {
+      const form = '[data-testid="kanban-comment-form"]';
+      const line = `${form} [data-testid="composer-to-line"]`;
+      const was = await wd.size();
+      const board = await wd.invoke("hylla_kanban_board");
+      if (!("ok" in board)) throw new Error(JSON.stringify(board));
+      const read = board.ok as {
+        free_cards: { id: string; title: string }[];
+        recipients_default?: string[];
+      };
+      const cardId = read.free_cards.find(
+        (c) => c.title === `Made in the real app ${stamp}`,
+      )?.id;
+      if (cardId === undefined)
+        throw new Error("the card the first test made is not on the board");
+      const declared = read.recipients_default ?? [];
+      // The theme the window had, put back after: a setting the window hears
+      // as from another window, never saved.
+      const stored = await wd.run<string | null>(
+        "return window.localStorage.getItem('hylla-ui-theme-shadow');",
+      );
+      const theme = async (mode: string) => {
+        const sent = await wd.invoke("plugin:event|emit", {
+          event: "hylla://prefs-changed",
+          payload: { key: "theme", value: mode },
+        });
+        if (!("ok" in sent)) throw new Error(`theme ${mode}: ${sent.err}`);
+        if (mode === "system") return;
+        await wd.until(`the ${mode} theme`, async () =>
+          (await wd.run<boolean>(
+            "return document.documentElement.classList.contains(arguments[0]);",
+            mode,
+          ))
+            ? true
+            : null,
         );
-        const theme = async (mode: string) => {
-          const sent = await wd.invoke("plugin:event|emit", {
-            event: "hylla://prefs-changed",
-            payload: { key: "theme", value: mode },
-          });
-          if (!("ok" in sent)) throw new Error(`theme ${mode}: ${sent.err}`);
-          if (mode === "system") return;
-          await wd.until(`the ${mode} theme`, async () =>
-            (await wd.run<boolean>(
-              "return document.documentElement.classList.contains(arguments[0]);",
-              mode,
-            ))
-              ? true
-              : null,
-          );
-        };
-        const picked = () =>
-          wd.run<string[]>(
-            "return JSON.parse(document.querySelector(arguments[0])?.getAttribute('data-recipients') ?? 'null');",
-            line,
-          );
-        const focused = () =>
-          wd.run<{ name: string; checked: string } | null>(
-            `const a = document.activeElement;
+      };
+      const picked = () =>
+        wd.run<string[]>(
+          "return JSON.parse(document.querySelector(arguments[0])?.getAttribute('data-recipients') ?? 'null');",
+          line,
+        );
+      const focused = () =>
+        wd.run<{ name: string; checked: string } | null>(
+          `const a = document.activeElement;
              return a?.getAttribute("role") === "menuitemcheckbox"
                ? { name: a.textContent.trim(), checked: a.getAttribute("aria-checked") }
                : null;`,
-          );
-        const named = (names: readonly string[]) =>
-          `To ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}. Change who gets this`;
-        const lineName = () =>
-          wd.run<string | null>(
-            "return document.querySelector(arguments[0]).getAttribute('aria-label');",
-            line,
-          );
-        try {
-          await wd.setSize(420, 280);
-          // A long name first, then the declared ones, a long one and a short.
-          setRecipientsDefault([
-            LONG_NAMES[0],
-            ...declared.filter((n) => !LONG_NAMES.includes(n)),
-            LONG_NAMES[1],
-            "reviewer",
-          ]);
-          await openMadeCard();
-          await leaveBox(form);
-          await wd.click(
-            await wd.until("the comment box", () =>
-              wd.find(`${form} textarea`),
-            ),
-          );
-          await wd.run(
-            "document.execCommand('insertText', false, arguments[0]); return true;",
-            "Who gets this?",
-          );
-          await wd.until("the To line in the label line", () => wd.find(line));
-          const sight = await pinnedSight(form);
-          expect(sight.toWho).toBe("line");
-          expect(sight.toSeen).toBe(sight.toHeight);
-          const all = await wd.until("four names on the line", async () => {
-            const now = await picked();
-            return now !== null && now.length === 4 ? now : null;
-          });
-          expect(all[0]).toBe(LONG_NAMES[0]);
-          const four = await lineShows();
-          note("compose-11-to-line-4-420x280", { all, four });
-          expectFirstNameSeen(four, all);
-          for (const mode of ["light", "dark"]) {
-            await theme(mode);
-            await settled(form);
-            await shot(`compose-11-to-line-4-420x280-${mode}`);
-          }
-          expect(await lineName()).toBe(named(all));
+        );
+      const named = (names: readonly string[]) =>
+        `To ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}. Change who gets this`;
+      const lineName = () =>
+        wd.run<string | null>(
+          "return document.querySelector(arguments[0]).getAttribute('aria-label');",
+          line,
+        );
+      try {
+        await wd.setSize(420, 280);
+        // A long name first, then one the board offers, a long one and a
+        // short one, as the box keeps a person's picks.
+        const offered = declared.filter(
+          (n) => !LONG_NAMES.includes(n) && n !== "reviewer",
+        );
+        const keep = [
+          LONG_NAMES[0],
+          offered[0] ?? "orchestrator",
+          LONG_NAMES[1],
+          "reviewer",
+        ];
+        await wd.run(
+          "window.localStorage.setItem(arguments[0], arguments[1]); return true;",
+          keptToKey(cardId),
+          JSON.stringify(keep),
+        );
+        await openMadeCard();
+        await leaveBox(form);
+        await wd.click(
+          await wd.until("the comment box", () => wd.find(`${form} textarea`)),
+        );
+        // Plainly the person's own words, never read as a label.
+        await wd.run(
+          "document.execCommand('insertText', false, arguments[0]); return true;",
+          "Typed by the person.",
+        );
+        await wd.until("the To line in the label line", () => wd.find(line));
+        const sight = await pinnedSight(form);
+        expect(sight.toWho).toBe("line");
+        expect(sight.toSeen).toBe(sight.toHeight);
+        const all = await wd.until("four names on the line", async () => {
+          const now = await picked();
+          return now !== null && now.length === 4 ? now : null;
+        });
+        // The board's own name is shown by the name it goes by now, which
+        // an alias may change.
+        expect([all[0], ...all.slice(2)]).toEqual([keep[0], ...keep.slice(2)]);
+        const four = await lineShows();
+        note("compose-11-to-line-4-420x280", { all, four });
+        expectFirstNameSeen(four, all);
+        for (const mode of ["light", "dark"]) {
+          await theme(mode);
+          await settled(form);
+          await shot(`compose-11-to-line-4-420x280-${mode}`);
+        }
+        expect(await lineName()).toBe(named(all));
 
-          // Reached by the keyboard: a real Tab from the bar the line sits
-          // on, the stop before it (`tab`), then Enter opens the list.
-          await wd.run(
-            "document.querySelector(arguments[0] + ' [data-testid=\"composer-fold\"]').focus(); return true;",
+        // Reached by the keyboard from where the person is, the box being
+        // typed in: real Tabs only (`tab`), on round the window to the
+        // line. AppKit's carries no Shift, so it is the long way round.
+        const path: string[] = [];
+        const whereFocus = () =>
+          wd.run<string>(
+            `const a = document.activeElement;
+               if (a === document.querySelector(arguments[0])) return "line";
+               if (a === document.querySelector(arguments[1] + " textarea")) return "box";
+               return a === null || a === document.body ? "body" : a.tagName + " " + (a.getAttribute("aria-label") ?? a.getAttribute("data-testid") ?? (a.textContent ?? "").trim().slice(0, 30));`,
+            line,
             form,
           );
+        expect(await whereFocus()).toBe("box");
+        for (let i = 0; i < 80 && path.at(-1) !== "line"; i += 1) {
           await tab();
-          await wd.until("the line, reached by Tab", async () =>
-            (await wd.run<boolean>(
-              "return document.activeElement === document.querySelector(arguments[0]);",
-              line,
-            ))
-              ? true
-              : null,
-          );
-          await wd.press(ENTER);
-          await wd.until("the list, open", () =>
-            wd.find('[role="menu"] [role="menuitemcheckbox"]'),
-          );
-          await menuSettled();
-          expect(await axe('[role="menu"]'), "the open list").toEqual([]);
-          // Down the list, Space taking off every name but the first.
-          const items = await wd.run<number>(
-            'return document.querySelectorAll(\'[role="menu"] [role="menuitemcheckbox"]\').length;',
-          );
-          for (let i = 0; i < items; i += 1) {
-            const at = await wd.until("a name, focused", focused);
-            if (at.checked === "true" && at.name !== all[0]) {
-              const left = (await picked()).filter((n) => n !== at.name);
-              await wd.press(SPACE);
-              await wd.until(`${at.name} taken off`, async () =>
-                JSON.stringify(await picked()) === JSON.stringify(left)
-                  ? true
-                  : null,
-              );
-            }
-            if (i < items - 1) await wd.press(ARROW_DOWN);
-          }
-          const before = await picked();
-          expect(before).toEqual([all[0]]);
-          expect(await lineName()).toBe(named(before));
-          await menuSettled();
-          const one = await lineShows();
-          note("compose-11-to-line-1-420x280", { before, one });
-          expectFirstNameSeen(one, before);
-          for (const mode of ["light", "dark"]) {
-            await theme(mode);
-            await menuSettled();
-            await shot(`compose-11-to-line-1-list-420x280-${mode}`);
-          }
-          // Up the list past the name just taken off, to another not picked:
-          // Space picks it, a second name beside the first; Space again takes
-          // it off. Arrows only: the driver sends Home as a letter, which the
-          // list takes as typing to find a name, and swallows the Space after.
-          await wd.press(ARROW_UP);
-          for (let step = 0; ; step += 1) {
-            const at = await wd.until("a name, focused", focused);
-            if (at.checked === "false") break;
-            if (step > 20) throw new Error("no name in the list is unpicked");
-            await wd.press(ARROW_UP);
-          }
-          const first = await wd.until("an unpicked name, focused", focused);
-          expect(first.checked).toBe("false");
-          expect(before).not.toContain(first.name);
-          const toggled = [...before, first.name];
-          await wd.press(SPACE);
-          await wd.until(`${first.name} picked`, async () =>
-            JSON.stringify(await picked()) === JSON.stringify(toggled)
-              ? true
-              : null,
-          );
-          // The line says the change, and every name.
-          expect(await lineName()).toBe(named(toggled));
-          // Two names: the first still read on the line, the rest counted.
-          await menuSettled();
-          const two = await lineShows();
-          note("compose-12-to-line-2-420x280", { toggled, two });
-          expectFirstNameSeen(two, toggled);
-          for (const mode of ["light", "dark"]) {
-            await theme(mode);
-            await menuSettled();
-            await shot(`compose-12-to-line-2-list-420x280-${mode}`);
-          }
-          expect(await axe('[role="menu"]'), "the open list").toEqual([]);
-          expect(await axe(form)).toEqual([]);
-          await wd.press(SPACE);
-          await wd.until(`${first.name} taken off again`, async () =>
-            JSON.stringify(await picked()) === JSON.stringify(before)
-              ? true
-              : null,
-          );
-          // Escape closes the list and gives focus back to the line.
-          await wd.press(ESCAPE);
-          await wd.until("the list closed, focus on the line", async () =>
-            (await wd.run<boolean>(
-              "return document.querySelector('[role=\"menu\"]') === null && document.activeElement === document.querySelector(arguments[0]);",
-              line,
-            ))
-              ? true
-              : null,
-          );
-          await settled(form);
-          for (const mode of ["light", "dark"]) {
-            await theme(mode);
-            await settled(form);
-            await shot(`compose-12-to-line-1-420x280-${mode}`);
-          }
-          expect(await axe(form)).toEqual([]);
-        } finally {
-          setRecipientsDefault(declared);
-          await theme(stored ?? "system");
-          await leaveBox(form);
-          await wd.setSize(was.width, was.height);
+          path.push(await whereFocus());
         }
-        await press("Back", '[data-testid="kanban-card-back"]');
-      },
-      120_000,
-    );
+        note("compose-11-tab-from-box-to-line", path);
+        expect(path.at(-1), JSON.stringify(path)).toBe("line");
+        await wd.press(ENTER);
+        await wd.until("the list, open", () =>
+          wd.find('[role="menu"] [role="menuitemcheckbox"]'),
+        );
+        await menuSettled();
+        expect(await axe('[role="menu"]'), "the open list").toEqual([]);
+        for (const mode of ["light", "dark"]) {
+          await theme(mode);
+          await menuSettled();
+          await shot(`compose-11-to-line-4-list-420x280-${mode}`);
+        }
+        // Down the list, Space taking off every name but the first. Each
+        // stays listed, unticked, while the list is open, those the board
+        // does not offer too, so the count holds.
+        const listed = () =>
+          wd.run<string[]>(
+            `return [...document.querySelectorAll('[role="menu"] [role="menuitemcheckbox"]')].map((i) => i.textContent.trim());`,
+          );
+        const names = await listed();
+        for (const name of all) expect(names).toContain(name);
+        const items = names.length;
+        for (let i = 0; i < items; i += 1) {
+          const at = await wd.until("a name, focused", focused);
+          if (at.checked === "true" && at.name !== all[0]) {
+            const left = (await picked()).filter((n) => n !== at.name);
+            await wd.press(SPACE);
+            await wd.until(`${at.name} taken off`, async () =>
+              JSON.stringify(await picked()) === JSON.stringify(left)
+                ? true
+                : null,
+            );
+          }
+          if (i < items - 1) await wd.press(ARROW_DOWN);
+        }
+        const before = await picked();
+        expect(before).toEqual([all[0]]);
+        expect(await listed()).toEqual(names);
+        expect(await lineName()).toBe(named(before));
+        await menuSettled();
+        const one = await lineShows();
+        note("compose-11-to-line-1-420x280", { before, one });
+        expectFirstNameSeen(one, before);
+        for (const mode of ["light", "dark"]) {
+          await theme(mode);
+          await menuSettled();
+          await shot(`compose-11-to-line-1-list-420x280-${mode}`);
+        }
+        // Up the list past the name just taken off, to another not picked:
+        // Space picks it, a second name beside the first; Space again takes
+        // it off. Arrows only: the driver sends Home as a letter, which the
+        // list takes as typing to find a name, and swallows the Space after.
+        await wd.press(ARROW_UP);
+        for (let step = 0; ; step += 1) {
+          const at = await wd.until("a name, focused", focused);
+          if (at.checked === "false") break;
+          if (step > 20) throw new Error("no name in the list is unpicked");
+          await wd.press(ARROW_UP);
+        }
+        const first = await wd.until("an unpicked name, focused", focused);
+        expect(first.checked).toBe("false");
+        expect(before).not.toContain(first.name);
+        const toggled = [...before, first.name];
+        await wd.press(SPACE);
+        await wd.until(`${first.name} picked`, async () =>
+          JSON.stringify(await picked()) === JSON.stringify(toggled)
+            ? true
+            : null,
+        );
+        // The line says the change, and every name.
+        expect(await lineName()).toBe(named(toggled));
+        // Two names: the first still read on the line, the rest counted.
+        await menuSettled();
+        const two = await lineShows();
+        note("compose-12-to-line-2-420x280", { toggled, two });
+        expectFirstNameSeen(two, toggled);
+        for (const mode of ["light", "dark"]) {
+          await theme(mode);
+          await menuSettled();
+          await shot(`compose-12-to-line-2-list-420x280-${mode}`);
+        }
+        expect(await axe('[role="menu"]'), "the open list").toEqual([]);
+        expect(await axe(form)).toEqual([]);
+        await wd.press(SPACE);
+        await wd.until(`${first.name} taken off again`, async () =>
+          JSON.stringify(await picked()) === JSON.stringify(before)
+            ? true
+            : null,
+        );
+        // Escape closes the list and gives focus back to the line.
+        await wd.press(ESCAPE);
+        await wd.until("the list closed, focus on the line", async () =>
+          (await wd.run<boolean>(
+            "return document.querySelector('[role=\"menu\"]') === null && document.activeElement === document.querySelector(arguments[0]);",
+            line,
+          ))
+            ? true
+            : null,
+        );
+        await settled(form);
+        for (const mode of ["light", "dark"]) {
+          await theme(mode);
+          await settled(form);
+          await shot(`compose-12-to-line-1-420x280-${mode}`);
+        }
+        expect(await axe(form)).toEqual([]);
+      } finally {
+        await wd.run(
+          "window.localStorage.removeItem(arguments[0]); return true;",
+          keptToKey(cardId),
+        );
+        await theme(stored ?? "system");
+        await leaveBox(form);
+        await wd.setSize(was.width, was.height);
+      }
+      await press("Back", '[data-testid="kanban-card-back"]');
+    }, 120_000);
   },
 );

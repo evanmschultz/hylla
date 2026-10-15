@@ -18,6 +18,7 @@ import { namesInWords } from "./Composer";
 import { unfold } from "./cardOpening.test-support";
 import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { commentToKey, keepRecipients } from "./keptRecipients";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
@@ -251,6 +252,54 @@ describe("the comment box's recipients", () => {
       [],
       [],
     );
+  });
+
+  // A kept pick the board no longer offers, as a session gone quiet, is
+  // listed only while it is picked. Taken off with the list open, it stays
+  // there, unticked, until the list shuts: gone from under the press, the
+  // keyboard's focus went with it and a slip could not be put back.
+  it("keep a picked name the board does not offer in the open list once taken off, until the list shuts", async () => {
+    keepRecipients(commentToKey(CARD), ["lead", "stranger"]);
+    panel(boardCard());
+    const form = screen.getByTestId("kanban-comment-form");
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    const menu = await screen.findByRole("menu");
+    const listed = () =>
+      within(menu)
+        .getAllByRole("menuitemcheckbox")
+        .map((o) => [o.textContent, o.getAttribute("aria-checked")]);
+    expect(listed()).toContainEqual(["stranger", "true"]);
+    const stranger = within(menu).getByRole("menuitemcheckbox", {
+      name: "stranger",
+    });
+    act(() => stranger.focus());
+    fireEvent.click(stranger);
+    await waitFor(() => expect(chips()).toEqual(["lead"]));
+    expect(listed()).toContainEqual(["stranger", "false"]);
+    // The same item, still where focus was, so the keyboard goes on from it.
+    expect(
+      within(menu).getByRole("menuitemcheckbox", { name: "stranger" }),
+    ).toBe(stranger);
+    expect(document.activeElement).toBe(stranger);
+    // A slip put back from the same place.
+    fireEvent.click(stranger);
+    await waitFor(() => expect(chips()).toEqual(["lead", "stranger"]));
+    fireEvent.click(stranger);
+    await waitFor(() => expect(chips()).toEqual(["lead"]));
+    // Shut, it is offered no more: nobody picks it, and the board does not.
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    const again = await screen.findByRole("menu");
+    expect(
+      within(again).queryByRole("menuitemcheckbox", { name: "stranger" }),
+    ).toBeNull();
   });
 
   it("show an older name once, by the name it goes by now", async () => {
@@ -656,7 +705,13 @@ describe("the pinned box's To row on a narrow screen", () => {
       const folded = within(to).getByRole("button", {
         name: "To lead, builder and planner. Change who gets this",
       });
-      expect(folded.textContent).toBe("lead and 2 more");
+      // Worded as the label line's "To", beside the row's own "To", the
+      // first name kept to its least.
+      expect(to.textContent).toBe("Tolead +2");
+      expect(folded.textContent).toBe("lead +2");
+      expect(
+        folded.querySelector("[data-composer-to-first]")?.textContent,
+      ).toBe("lead");
       expect(to.querySelectorAll("[data-recipient]")).toHaveLength(0);
       // Every name is the box's description too.
       const box = within(form).getByRole("textbox");
@@ -682,7 +737,7 @@ describe("the pinned box's To row on a narrow screen", () => {
           within(to).getByRole("button", {
             name: "To lead and planner. Change who gets this",
           }).textContent,
-        ).toBe("lead and 1 more"),
+        ).toBe("lead +1"),
       );
       await sendComment("Both.");
       expect(c.comment).toHaveBeenCalledWith(
@@ -864,9 +919,21 @@ describe("the pinned box's To row on a narrow screen", () => {
       panel(boardCard());
       opened();
       const form = screen.getByTestId("kanban-comment-form");
+      // Typed in first, then the list opened from the line: focus goes into
+      // the list, drawn outside the form, so the form is no longer written
+      // in, and the list's own shutting is all that changes after.
+      const box = within(form).getByRole("textbox", { name: "Comment" });
+      act(() => box.focus());
+      expect(form.hasAttribute("data-composer-writing")).toBe(true);
       const line = within(form).getByTestId("composer-to-line");
       fireEvent.keyDown(line, { key: "Enter" });
-      await screen.findByRole("menu");
+      const menu = await screen.findByRole("menu");
+      await waitFor(() =>
+        expect(menu.contains(document.activeElement)).toBe(true),
+      );
+      await waitFor(() =>
+        expect(form.hasAttribute("data-composer-writing")).toBe(false),
+      );
       area.room = 600;
       opened();
       expect(form.hasAttribute("data-composer-line")).toBe(true);
@@ -874,6 +941,7 @@ describe("the pinned box's To row on a narrow screen", () => {
       fireEvent.pointerDown(document.body);
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       expect(form.contains(document.activeElement)).toBe(false);
+      expect(form.hasAttribute("data-composer-writing")).toBe(false);
       await waitFor(() =>
         expect(form.hasAttribute("data-composer-line")).toBe(false),
       );
@@ -1723,6 +1791,42 @@ describe("the pinned box's To row on a narrow screen", () => {
     } finally {
       top.mockRestore();
       height.mockRestore();
+    }
+  });
+
+  it("keeps a long first name to its least on the folded row, as the label line does", async () => {
+    const LONG = "orchestrator-of-the-whole-board";
+    const restore = chipsWrapAt("lead");
+    try {
+      panel(boardCard(), client(), { participants: [LONG] });
+      const form = screen.getByTestId("kanban-comment-form");
+      fireEvent.keyDown(
+        within(form).getByRole("button", { name: "Add recipient" }),
+        { key: "Enter" },
+      );
+      const menu = await screen.findByRole("menu");
+      fireEvent.click(
+        within(menu).getByRole("menuitemcheckbox", { name: "lead" }),
+      );
+      fireEvent.click(
+        within(menu).getByRole("menuitemcheckbox", { name: LONG }),
+      );
+      fireEvent.click(
+        within(menu).getByRole("menuitemcheckbox", { name: "lead" }),
+      );
+      const folded = await within(form).findByTestId("composer-to-folded");
+      expect(folded.textContent).toBe(`${LONG} +1`);
+      expect(folded.getAttribute("aria-label")).toBe(
+        `To ${LONG} and lead. Change who gets this`,
+      );
+      const first = folded.querySelector<HTMLElement>(
+        "[data-composer-to-first]",
+      );
+      expect(first?.textContent).toBe(LONG);
+      expect(first?.className).toContain("truncate");
+      expect(first?.style.minWidth).toBe("6.5ch");
+    } finally {
+      restore();
     }
   });
 
