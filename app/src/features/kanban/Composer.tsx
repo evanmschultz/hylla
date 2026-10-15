@@ -77,6 +77,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { formatSize, LinkMark } from "./Attachments";
 import { useBoardSessions } from "./boardNames";
 import { CardText, ShownAsSwitch } from "./CardText";
@@ -1189,6 +1190,18 @@ function firstNameFit(name: string): {
 }
 
 /**
+ * Whether a first name held to its least (`firstNameFit`) is drawn no wider
+ * than that least, so the least, not the name, decides its width and leaves a
+ * gap before "+n". `scrollWidth` is the name's whole width, cut short or not,
+ * and never less than the least it is drawn at; whole pixels; 0 where nothing
+ * is laid out, as while it is hidden.
+ */
+function drawnNoWiderThanLeast(el: HTMLElement): boolean {
+  const least = px(getComputedStyle(el).minWidth);
+  return least > 0 && el.scrollWidth > 0 && el.scrollWidth <= Math.ceil(least);
+}
+
+/**
  * A folded "To" button's frame. It shrinks to the room it is left, the first
  * name cut short there, never past its least (`firstNameFit`), the rest
  * counted, every name in its name. Shrinkable all the way down: a flex item's
@@ -1220,14 +1233,29 @@ function ToNames({
   // folds into it, a name has no width to measure until it shows.
   useLayoutEffect(() => {
     const el = firstRef.current;
-    if (el === null || narrow === first) return;
-    const least = px(getComputedStyle(el).minWidth);
-    // `scrollWidth` is the name's whole width, cut short or not, and never
-    // less than the least it is drawn at; whole pixels; 0 where nothing is
-    // laid out.
-    if (least > 0 && el.scrollWidth > 0 && el.scrollWidth <= Math.ceil(least))
+    if (el !== null && narrow !== first && drawnNoWiderThanLeast(el))
       setNarrow(first);
   });
+  // And whenever it is laid out again with no render of its own: the label
+  // line a phone's keyboard shows by a style alone (`phoneInputs.css`), and a
+  // font that loads late. Rendered at once, inside the observer's turn, so
+  // the frame it shows in is painted without the gap; that render lets the
+  // observer go before the name's new width can be observed.
+  useLayoutEffect(() => {
+    const el = firstRef.current;
+    if (
+      el === null ||
+      narrow === first ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+    const observer = new ResizeObserver(() => {
+      if (!drawnNoWiderThanLeast(el)) return;
+      flushSync(() => setNarrow(first));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [first, narrow]);
   const fit =
     narrow === first
       ? { className: "shrink-0 whitespace-pre" }
