@@ -184,6 +184,27 @@ DENIED = [
     f"source /dev/stdin <<< 'kill {DAEMON}'",
     f". /dev/stdin <<< 'kill {DAEMON}'",
     f"echo 'kill {DAEMON}' | source /dev/stdin",
+    # zsh: `=kill` runs kill by its path, and its glob qualifiers build a word.
+    f"=kill {DAEMON}",
+    f"=env kill {DAEMON}",
+    f"command =kill -9 {DAEMON}",
+    f"/bin/kil(l) {DAEMON}",
+    f"/bin/kill(N) {DAEMON}",
+    f"/bin/kil#l {DAEMON}",
+    f"/bin/k^xll {DAEMON}",
+    f"/bin/kill<-> {DAEMON}",
+    # A built program word inside text handed to a shell, eval or source.
+    f"bash -c '$X {DAEMON}'",
+    f"sh -c 'k${{X}}ill {DAEMON}'",
+    f"zsh -fc '/bin/k?ll {DAEMON}'",
+    f"bash -c 'echo a; {{kill,}} {DAEMON}'",
+    f"eval '$X {DAEMON}'",
+    f"eval 'k${{X}}ill {DAEMON}'",
+    f"bash <<< '$X {DAEMON}'",
+    f"bash -s <<<'k${{X}}ill {DAEMON}'",
+    f"source /dev/stdin <<< '{{kill,}} {DAEMON}'",
+    f"=bash -c '$X {DAEMON}'",
+    "bash -c \"$(printf ls)\"",
 ]
 
 ALLOWED = [
@@ -239,6 +260,21 @@ ALLOWED = [
     "cat <<EOF > f\n* a\n$X\nEOF",
     "python3 - <<'PY'\nprint(*[1])\nPY",
     "cat <<'EOF'\n$(k${X}ill 4101)\nEOF",
+    # zsh's `=` names a program by path; written out, it is read like any other.
+    "=ls -la",
+    f"=kill {OTHER}",
+    # A comment is not a program; a glob qualifier in an argument builds nothing that runs.
+    "# list the files\nls",
+    "ls # the files",
+    "ls *.rs(N)",
+    "ls x <-> a^b x#",
+    # Text handed to a shell, eval or source whose programs are written out.
+    "bash -c 'echo $HOME *.rs'",
+    "bash -c 'for f in *.rs; do echo $f; done'",
+    "eval 'echo $X'",
+    "bash <<< 'ls *.rs'",
+    "cat <<< '$X {a,b}'",
+    "rg -n '$X kill' .claude",
 ]
 
 

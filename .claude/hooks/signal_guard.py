@@ -38,19 +38,24 @@ WHAT IS REFUSED:
   What such text runs is not read word by word; it is refused whole;
 - while any Hylla process runs, ANY command whose program word the shell builds at run time, with
   or without a signalling word on the line: a variable (`$X`, `${X}`, `$@`), a substitution
-  (`$(...)`, backticks), a brace list (`{kill,}`) or a glob (`/bin/k?ll`). The test builtin's `[`
-  and `[[` are words, and a lone glob closed by `)` on a line with `case` is read as a case
-  pattern. A here-document's body counts only where it runs: fed to a shell or `source`, and the
-  substitutions of an unquoted one.
+  (`$(...)`, backticks), a brace list (`{kill,}`) or a glob (`/bin/k?ll`, and zsh's `( ) ^ # <`
+  forms: `/bin/kil(l)`, `/bin/kill(N)`). The same holds for the program words of text handed to
+  a shell's `-c`, `eval`, or a here-string or here-document fed to a shell or `source`. The test
+  builtin's `[` and `[[` are words, a word opening with `#` opens a comment, and a lone glob
+  closed by `)` on a line with `case` is read as a case pattern. A here-document's body counts
+  only where it runs: fed to a shell or `source`, and the substitutions of an unquoted one.
 
 Each is found where the shell runs it: in command position, behind launchers (`env`, `command`,
 `exec`, `nohup`, `nice`, `time`, `timeout`, `xargs`, `sudo`), inside a subshell's parentheses,
 `sh -c`, `eval`, `$(...)`, backticks and `find -exec`. Words are read as the shell reads them:
 quotes and backslashes removed and `$'...'` decoded, so `ki''ll`, `k\\ill` and `$'\\x6bill'` are
-all `kill`.
+all `kill`, and zsh's `=kill`, which runs kill by its path, is `kill`.
 
 Input this cannot read, and any failure of its own, refuse: a hook that crashes or exits other
 than with a decision lets the call run.
+
+IT TARGETS ACCIDENTAL SIGNALS, NOT ADVERSARIES: an agent that signals a Hylla process by mistake,
+as when the daemon was ended for a stuck app. A program written to get past it will.
 
 KNOWN OPEN, looked for and never a proof there are no others:
 - a signal sent from an inline interpreter (`python3 -c 'os.kill(...)'`, `perl -e kill`,
@@ -60,6 +65,10 @@ KNOWN OPEN, looked for and never a proof there are no others:
   signalling word while a Hylla process runs;
 - a program that signals under another name: a multi-call binary (`busybox kill`, `toybox
   kill`), a copy or link of `kill` named otherwise, or any launcher this does not model;
+- text built at run time and handed to a shell with no signalling word and no built program word
+  on the line (`echo a2lsbA== | base64 -d | bash`, `rev <<< 'llik' | sh`,
+  `printf '\\153ill 1' | bash`): what the shell runs is not on the line. A `-c` script that is
+  itself a substitution (`bash -c "$(printf ...)"`) is a built program word, refused;
 - a program word built at run time when no Hylla process runs, so none can be its target;
 - a lone glob closed by `)` on a line holding `case`, read as a case pattern even where it is a
   subshell's program;
@@ -111,8 +120,9 @@ SIGNAL_WORD = re.compile(r"(?<![\w-])(?:kill|pkill|killall|launchctl|osascript)(
 HANDS_OFF = frozenset({"eval", "trap", "coproc", "repeat", "watch", "parallel", "script",
                        "xargs", "source", "."})
 # What the shell expands in a command word before it runs it: a variable, a substitution, a
-# brace list or a glob. The test builtin's `[` and `[[` are words, not globs.
-BUILT_WORD = re.compile(r"\$|\{[^{}]*(?:,|\.\.)[^{}]*\}|[*?]|\[.*\]")
+# brace list or a glob, zsh's glob operators and qualifiers (`( ) ^ # <`) among them. The test
+# builtin's `[` and `[[` are words, not globs.
+BUILT_WORD = re.compile(r"\$|\{[^{}]*(?:,|\.\.)[^{}]*\}|[*?()^#<]|\[.*\]")
 TEST_WORDS = frozenset({"[", "[["})
 CASE_WORD = re.compile(r"(?<![\w-])case(?![\w-])")
 # Launchers that run the rest of their words as a command, with the options each takes a value
@@ -336,6 +346,12 @@ def _killall_hit(args: list[str], live: Live) -> str | None:
     return None
 
 
+def _program(word: str) -> str:
+    """The program a command word names: its file name, read past zsh's `=`, which runs a
+    program by its path, so `=kill` is `kill`."""
+    return os.path.basename(word[1:] if word.startswith("=") and len(word) > 1 else word)
+
+
 def _command(tokens: list[str], start: int):
     """(index of the command word from `start`, whether xargs feeds it), skipping assignments,
     redirections, keywords and launchers; None when no word is left."""
@@ -349,7 +365,7 @@ def _command(tokens: list[str], start: int):
         if span is not None:
             i = span
             continue
-        name = os.path.basename(t)
+        name = _program(t)
         if name in LAUNCHERS:
             fed |= name == "xargs"
             values = LAUNCHERS[name]
@@ -406,7 +422,7 @@ def _hands_off(tokens: list[str]) -> str | None:
         if span is not None:
             i = span
             continue
-        name = os.path.basename(t)
+        name = _program(t)
         args = tokens[i + 1:]
         if name in SHELLS or name in HANDS_OFF:
             return name
@@ -463,6 +479,28 @@ def _handed_off(command: str, depth: int = 0) -> str | None:
     return None
 
 
+def _handed_text(group: list[str], k: int | None, reader: str | None) -> list[str]:
+    """The text a segment hands to a shell, `eval` or `source` to run as commands: a shell's
+    `-c` script, `eval`'s words, and a here-string fed to a shell or `source`."""
+    if k is None:
+        return []
+    args = group[k + 1:]
+    texts = []
+    if reader in SHELLS:
+        script = _shell_script(args)
+        if script is not None:
+            texts.append(script)
+    elif reader == "eval":
+        texts.append(" ".join(args))
+    if reader in SHELLS or reader in ("source", "."):
+        for i, t in enumerate(group):
+            op = t.lstrip("0123456789")
+            if op.startswith("<<<"):
+                operand = op[3:] or (group[i + 1] if i + 1 < len(group) else "")
+                texts.append(operand)
+    return texts
+
+
 def _built_program(command: str, depth: int = 0, heredocs: dict | None = None) -> str | None:
     """The first command word anywhere in `command`, substitutions and subshells included, that
     the shell builds at run time, so the program it runs cannot be read here; None when every
@@ -497,7 +535,11 @@ def _built_program(command: str, depth: int = 0, heredocs: dict | None = None) -
             if not group:
                 continue
             k, _ = _command(group, 0)
-            reader = os.path.basename(group[k]) if k is not None else None
+            reader = _program(group[k]) if k is not None else None
+            for text in _handed_text(group, k, reader):
+                found = _built_program(text, depth + 1, heredocs)
+                if found:
+                    return found
             for t in group:
                 for mark in HEREDOC_MARK.finditer(t):
                     quoted, body = heredocs.get(int(mark.group(1)), (True, ""))
@@ -508,7 +550,8 @@ def _built_program(command: str, depth: int = 0, heredocs: dict | None = None) -
                         found = _built_program(text, depth + 1, heredocs)
                         if found:
                             return found
-            if k is None or group[k] in TEST_WORDS:
+            # A word opening with `#` in command position opens a comment.
+            if k is None or group[k] in TEST_WORDS or group[k].startswith("#"):
                 continue
             word = group[k]
             if SUBST not in word and not BUILT_WORD.search(word):
@@ -527,7 +570,7 @@ def _segment(tokens: list[str], line: str, live: Live, depth: int):
         # The shell runs a program this cannot name, on a line that signals.
         _unread(f"the program `{tokens[k].replace(SUBST, '$(...)')}`", line, live)
         return
-    name = os.path.basename(tokens[k])
+    name = _program(tokens[k])
     args = tokens[k + 1:]
     if name in SHELLS:
         script = _shell_script(args)
@@ -570,7 +613,7 @@ def _pgrep_feeds_kill(line: str, live: Live) -> str | None:
         for seg in split_segments(text):
             tokens = split_tokens(seg.strip()) or []
             k, _ = _command(tokens, 0)
-            if k is not None and os.path.basename(tokens[k]) in ("pgrep", "pidof"):
+            if k is not None and _program(tokens[k]) in ("pgrep", "pidof"):
                 hit = _pgrep_like("pgrep", tokens[k + 1:], live)
                 if hit:
                     return hit

@@ -6,9 +6,9 @@ as bundles; their daemon program is a stand-in script that answers `identify`, `
 `handover` from a state file, as the real `hylla-sessions` answers from its socket. The daemon's
 pid, the pid a handover names as the new daemon, and every shell are real processes of the test's
 own that write down every signal they can catch; after every case each must have heard none and
-still be running, so a signal sent any way at all fails it. The running app is a stand-in that listens on the update socket as the real app
-does, checks the token, answers and exits. Nothing of the developer's is read, signalled or
-launched (`--no-launch`).
+still be running, so a signal sent any way at all fails it. The running app is a stand-in that
+listens on the update socket as the real app does, checks the token, answers and exits. Nothing
+of the developer's is read, signalled or launched (`--no-launch`).
 """
 
 from __future__ import annotations
