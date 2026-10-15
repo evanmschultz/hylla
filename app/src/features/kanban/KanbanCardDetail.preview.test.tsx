@@ -332,7 +332,14 @@ describe("on the desktop, a Rendered / Raw switch on the comment box", () => {
       });
       expect(desk.sent).toEqual([{ text: "Sent by keys.", to: DEFAULT_TO }]);
       // Held while it goes: said, and what is typed meanwhile is not taken.
-      expect(sendButton(form).disabled).toBe(true);
+      // Send says it cannot be pressed, and stays pressable, so a press on it
+      // lands on it and not on what is under it.
+      expect(sendButton(form).disabled).toBe(false);
+      expect(sendButton(form).getAttribute("aria-disabled")).toBe("true");
+      // A second press while it goes takes no focus and sends nothing.
+      expect(fireEvent.mouseDown(sendButton(form))).toBe(false);
+      fireEvent.click(sendButton(form));
+      expect(desk.sent).toHaveLength(1);
       expect(box.getAttribute("aria-busy")).toBe("true");
       expect(box.getAttribute("aria-readonly")).toBe("true");
       fireEvent.change(box, { target: { value: "Sent by keys. More" } });

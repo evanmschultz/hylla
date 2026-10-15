@@ -17,7 +17,7 @@ import {
   showKeyboard,
 } from "./fake-keyboard";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
-import { workWrite } from "./work-writes";
+import { workWrite, workWrites } from "./work-writes";
 
 /**
  * EVERY TEXT SCREEN OF THE PHONE HAS HYLLA'S BAR ABOVE THE KEYBOARD. iOS's
@@ -384,6 +384,167 @@ test("card: Markdown keys act on the selection, and Preview is the posted card's
   await expect(box).toHaveValue(TEXT);
   // Never sent: the card is this case's own and is left as it is.
 });
+
+/** Where an element is drawn, in CSS px; null where it is not drawn. */
+async function edges(
+  el: Locator,
+): Promise<{ top: number; bottom: number } | null> {
+  if ((await el.count()) === 0) return null;
+  return el.evaluate((e) => {
+    if ((e as HTMLElement).offsetHeight === 0) return null;
+    const r = e.getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom };
+  });
+}
+
+/**
+ * A sideways phone with the keyboard down: the card ends on the tab bar, or,
+ * while the bar over the keyboard stands for the preview, on that bar. Send's
+ * whole row stays above whichever bar is the bottom row, and what is written
+ * shows whole under the "To" row, Write and Preview alike. The card's height
+ * is the phone's: the home indicator's inset under the tab bar, and the line
+ * a sent comment leaves under the title.
+ */
+for (const size of [
+  { width: 844, height: 390 },
+  // The simulator's iPhone 17 Pro, held sideways.
+  { width: 874, height: 402 },
+  { width: 932, height: 430 },
+]) {
+  test(`card, sideways ${size.width}x${size.height}, keyboard down: Send stays above the tab bar and the bar over the keyboard, Write and Preview`, async ({
+    page,
+  }, info) => {
+    phoneAndTabletOnly(info);
+    const key = `e2e-bar-sideways-${info.project.name}-${size.width}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      column: "backlog",
+      title: "Sideways send",
+      body: "Minted by phone-keyboard-bar.spec.ts.",
+    }) as { node_id: string };
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          { card_id: key, agent_id: "builder", body: "A comment above." },
+        ],
+      ],
+      { cardKey: key, agentId: "builder" },
+    );
+
+    await page.setViewportSize(size);
+    await page.addInitScript(fakeKeyboard);
+    await page.goto("/kanban.html", { waitUntil: "load" });
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeVisible({ timeout: 30_000 });
+    await opener.click();
+    await mountPhoneHandling(page);
+    await page.addScriptTag({
+      type: "module",
+      content:
+        'import { mountTabBar } from "/tests/e2e/mount/tabBar.tsx"; mountTabBar(21);',
+    });
+    const tabBar = page.getByTestId("phone-tab-bar");
+    await expect(tabBar).toBeVisible();
+    await addTheBar(page);
+    const detail = page.getByTestId("kanban-card-detail");
+    await openPinnedBox(detail);
+    const form = detail.getByTestId("kanban-comment-form");
+    const box = form.getByRole("textbox");
+    const send = form.getByRole("button", { name: "Send comment" });
+    const toRow = form.getByTestId("composer-to");
+
+    // One comment sent first, as on the simulator: its saved line takes a
+    // line of the card's height.
+    await box.click();
+    await page.keyboard.type("Sent first");
+    await expect(keysBar(page)).toBeVisible();
+    await transitionsDone(page);
+    await picture(page, info, `sideways-${size.width}-write-typing`);
+    const typingAt = {
+      send: await edges(send),
+      bar: await edges(page.getByTestId("keyboard-bar")),
+    };
+    expect(
+      typingAt.send?.bottom ?? Number.POSITIVE_INFINITY,
+      `Send's foot above the bar's top while typing: ${JSON.stringify(typingAt)}`,
+    ).toBeLessThanOrEqual((typingAt.bar?.top ?? 0) + 0.5);
+    // Sent from the box: the subject here is where things are drawn, and a
+    // press on Send is `board-send-once.spec.ts`'s.
+    await page.keyboard.press("Control+Enter");
+    await expect(detail.getByText("Comment saved.")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(box).toHaveValue("");
+
+    // Written, then the keyboard put away: the box lets go, and the bar
+    // over the keyboard goes for the tab bar.
+    await box.click();
+    await page.keyboard.type("Draft **bold** text");
+    await keysBar(page).getByRole("button", { name: "Hide keyboard" }).click();
+    expect(await focusedIn(box)).toBe(false);
+    await expect(keysBar(page)).toHaveCount(0);
+    await expect(tabBar).toBeVisible();
+    await transitionsDone(page);
+    await picture(page, info, `sideways-${size.width}-write-kbdown`);
+    const writeAt = {
+      send: await edges(send),
+      tabBar: await edges(tabBar),
+      to: await edges(toRow),
+      box: await edges(box),
+    };
+    expect(writeAt.send, "Send is drawn").not.toBeNull();
+    expect(writeAt.tabBar, "the tab bar is drawn").not.toBeNull();
+    // Soft, so the preview below is judged too where this fails.
+    expect
+      .soft(
+        writeAt.send?.bottom ?? Number.POSITIVE_INFINITY,
+        `Send's foot above the tab bar's top: ${JSON.stringify(writeAt)}`,
+      )
+      .toBeLessThanOrEqual((writeAt.tabBar?.top ?? 0) + 0.5);
+    // The text written shows whole, under the "To" row.
+    expect(writeAt.box, "the box is drawn").not.toBeNull();
+    expect
+      .soft(
+        writeAt.box?.top ?? 0,
+        `the box under the "To" row: ${JSON.stringify(writeAt)}`,
+      )
+      .toBeGreaterThanOrEqual((writeAt.to?.bottom ?? 0) - 0.5);
+    expect
+      .soft(writeAt.box?.bottom ?? Number.POSITIVE_INFINITY)
+      .toBeLessThanOrEqual(writeAt.send?.top ?? 0);
+
+    // Preview, the keyboard still down: the bar over the keyboard stands for
+    // it, the tab bar steps aside.
+    await box.click();
+    await keysBar(page).getByRole("button", { name: "Preview" }).click();
+    const preview = form.getByRole("region", {
+      name: "Preview of your comment",
+    });
+    await expect(preview).toBeVisible();
+    await expect(tabBar).toBeHidden();
+    await transitionsDone(page);
+    await picture(page, info, `sideways-${size.width}-preview-kbdown`);
+    const previewAt = {
+      send: await edges(send),
+      bar: await edges(page.getByTestId("keyboard-bar")),
+      to: await edges(toRow),
+      preview: await edges(preview),
+    };
+    expect(previewAt.bar, "the bar over the keyboard is drawn").not.toBeNull();
+    expect
+      .soft(
+        previewAt.send?.bottom ?? Number.POSITIVE_INFINITY,
+        `Send's foot above the bar's top: ${JSON.stringify(previewAt)}`,
+      )
+      .toBeLessThanOrEqual((previewAt.bar?.top ?? 0) + 0.5);
+    expect(
+      previewAt.preview?.top ?? 0,
+      `the preview's top border under the "To" row: ${JSON.stringify(previewAt)}`,
+    ).toBeGreaterThanOrEqual((previewAt.to?.bottom ?? 0) - 0.5);
+  });
+}
 
 test("the terminal's Compose keeps the terminal's own keys, with no second bar", async ({
   page,

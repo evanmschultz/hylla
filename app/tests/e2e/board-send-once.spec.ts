@@ -15,7 +15,8 @@ import { workWrite } from "./work-writes";
  * (HYLLA.md §9). The developer had to press Send twice on a card, and a long
  * reply looked sent when it was not.
  *
- * A mouse press is the engine's own: down, focus leaving the box, up, click.
+ * A mouse press is the engine's own: down, up, click, with focus kept in the
+ * box.
  * A finger's tap is the press and the lift with no click after them, which is
  * how iOS WebKit delivered taps on the terminal's keys: no desktop browser
  * raises a phone's keyboard or holds a click back, so the tap is dispatched
@@ -258,6 +259,58 @@ test.describe("one press of Send sends, once (live devserver)", () => {
     const item = detail.locator(`[data-question-id="${card.questionId}"]`);
     await expect(item.getByTestId("kanban-answer-sent")).toHaveText(SENT, {
       timeout: 15_000,
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  // A second press on Send while the first send is still on its way, as an
+  // impatient person makes one. Through to what is under Send, it would take
+  // focus out of the box, and the phone's keyboard with it. The press is the
+  // engine's own, so its default, moving focus, is what is judged.
+  test("a second press on Send while the reply is sent keeps focus in the box and sends nothing more", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const sends = countSends(page);
+    const card = mint(testInfo.project.name, "second-press");
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    await page.route("**/card_answer", async (route) => {
+      await released;
+      await route.continue();
+    });
+    const phone = !/1280x800/.test(testInfo.project.name);
+    const { detail, box } = await openCard(page, card, phone);
+    const words = "Yes. Ship it today.";
+    await page.keyboard.type(words);
+    const send = detail.getByRole("button", { name: "Send reply" });
+    if (phone) await tapNoClick(send);
+    else await send.click();
+    await expect(box).toHaveAttribute("aria-busy", "true");
+    await expect(box).toBeFocused();
+    // Its words say it is sending: found by what it is, not by them.
+    const sending = detail.locator('[data-composer] button[type="submit"]');
+    await expect(sending).toHaveCount(1);
+
+    const r = await sending.boundingBox();
+    if (r === null) throw new Error("Send reply is not laid out");
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(120);
+    await page.mouse.up();
+    await expect(box).toBeFocused();
+    await expect(box).toHaveAttribute("aria-busy", "true");
+    // Said as not pressable while it sends, to a screen reader too.
+    await expect(sending).toHaveAttribute("aria-disabled", "true");
+
+    release();
+    await sentOnce(page, detail, card, sends, words);
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `send-second-press-${testInfo.project.name}.png`,
+      ),
     });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

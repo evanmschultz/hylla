@@ -396,6 +396,28 @@ function sendFoot(form: HTMLElement, gap: number): number {
 }
 
 /**
+ * How far the foot of the row Send is on lies below `shown`'s, the box or
+ * its preview, as drawn now, px; 0 where either is not drawn. Measured, not
+ * summed: sideways over a phone's keyboard Send stands beside the box
+ * (`phoneInputs.css`) and takes nothing under it.
+ */
+export function sendBelow(
+  shown: HTMLElement | null,
+  form: HTMLElement,
+): number {
+  const send = form.querySelector<HTMLElement>(
+    '[data-composer-body] button[type="submit"]',
+  );
+  if (shown == null || send == null) return 0;
+  if (shown.offsetHeight === 0 || send.offsetHeight === 0) return 0;
+  const row = send.closest<HTMLElement>("[data-composer-send-row]") ?? send;
+  return Math.max(
+    0,
+    row.getBoundingClientRect().bottom - shown.getBoundingClientRect().bottom,
+  );
+}
+
+/**
  * Focus a text box with the caret after its text: a kept draft is carried on
  * from where it stopped, and WebKit would put the caret before its first word.
  */
@@ -1031,8 +1053,11 @@ export function Composer({
   const boxId = useId();
   // A typed @name addresses too (DL-619 item 1); the desktop resolves it and
   // refuses one nobody has, keeping the text.
+  // Never while a send is on its way: Send stays pressable then
+  // (`aria-disabled`), and a second press must send nothing.
   const sendable =
     callerSendable &&
+    !sending &&
     (recipients === undefined ||
       recipients.picked.length > 0 ||
       typesAName(text));
@@ -1333,8 +1358,12 @@ export function Composer({
         });
       } else {
         // The box at its shortest, so a box that grows as text is typed
-        // never moves the "To" about under the person's eyes.
-        const under = Number.isFinite(boxRoom.current) ? boxRoom.current : 0;
+        // never moves the "To" about under the person's eyes, and Send's
+        // row under it: held over a box with no room left for Send, the
+        // label line put Send under a sideways phone's tab bar.
+        const under =
+          (Number.isFinite(boxRoom.current) ? boxRoom.current : 0) +
+          Math.max(0, sendBelow(shown, form) - gap);
         fit = {
           held:
             room >= restRoom + whoRoom + under
@@ -1416,7 +1445,23 @@ export function Composer({
     const area = top?.parentElement?.parentElement;
     if (!pinned || b === null || area == null) return;
     const keep = () => {
-      if (document.activeElement !== b) return;
+      if (document.activeElement !== b) {
+        // Not written in, as once the phone's keyboard is put away: the box
+        // and Send under it still stay in sight as the area changes size,
+        // as the tab bar coming back shortens it. The preview, and a
+        // refusal, keep their own (below). Nothing moves while the box is
+        // folded or Send is away (`SEND_ROW_AWAY_AT_REST`).
+        if (
+          previewing ||
+          refusing ||
+          b.offsetHeight === 0 ||
+          sendRow === null ||
+          sendRow.offsetHeight === 0
+        )
+          return;
+        revealTyping(b, sendRow, area);
+        return;
+      }
       // Text put in by the page, as a Markdown key does, moves no caret into
       // view inside the box the way a typed key does: with the caret at the
       // end, the box's own text is scrolled to its end.
@@ -1446,7 +1491,7 @@ export function Composer({
       b.removeEventListener("input", typed);
       observer?.disconnect();
     };
-  }, [pinned, top, sendRow, held, heldHeight]);
+  }, [pinned, top, sendRow, held, heldHeight, previewing, refusing]);
   // The preview stands where the box was, and its rendering can be taller or
   // shorter than the text: its foot and Send under it stay in sight as the
   // box's do while it is written in. Nothing else brings them back: on a
@@ -1792,7 +1837,17 @@ export function Composer({
               <Button
                 ref={setSendButton}
                 type="submit"
-                disabled={!sendable}
+                // While its text is sent it only says so, never disabled: a
+                // disabled button lets a press through to what is under it,
+                // and a second tap there took focus out of the box, and the
+                // phone's keyboard with it. The press acts on nothing then
+                // (`onSend` waits on `sendable`).
+                disabled={!sendable && !sending}
+                aria-disabled={sending || undefined}
+                // A press keeps focus where it is, in the box being written
+                // in: taken, the bar over the keyboard went from under the
+                // pointer, the page moved, and the release missed Send.
+                onMouseDown={(e) => e.preventDefault()}
                 {...tap}
                 onClick={onSendClick}
               >
