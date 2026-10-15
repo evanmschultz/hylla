@@ -12,6 +12,7 @@ import {
 import {
   ALIVE_KEY,
   type LinkDeclaration,
+  PATH_KEY,
   RETRY_KEYS,
   SETTING_WORDS,
 } from "./reconnect";
@@ -20,8 +21,11 @@ function file(at: string): string {
   return readFileSync(path.resolve(__dirname, "../../../", at), "utf8");
 }
 
-const shipped = (): Record<string, unknown> =>
-  JSON.parse(file("mobile/src-tauri/defaults/phone-link.json"));
+/** Every shipped declaration the phone's boot seeds into its store. */
+const shipped = (): Record<string, unknown> => ({
+  ...JSON.parse(file("mobile/src-tauri/defaults/phone-link.json")),
+  ...JSON.parse(file("mobile/src-tauri/defaults/phone-route.json")),
+});
 
 /** The phone's store file as the shell holds it, and whether it can be read. */
 let values: Record<string, unknown> = {};
@@ -88,13 +92,13 @@ describe("the phone reads its own declaration", () => {
   it("reads every declared key and nothing else", async () => {
     await load();
     expect([...read()].sort()).toEqual(
-      [...Object.values(RETRY_KEYS), ALIVE_KEY].sort(),
+      [...Object.values(RETRY_KEYS), ALIVE_KEY, PATH_KEY].sort(),
     );
   });
 
   // The positive control: without it every refusal below could be the harness
   // reading nothing rather than the loader refusing something.
-  it("the shipped default declares both halves", async () => {
+  it("the shipped default declares every part", async () => {
     expect(await load()).toEqual({
       retry: {
         ok: true,
@@ -105,7 +109,18 @@ describe("the phone reads its own declaration", () => {
         },
       },
       alive: { ok: true, ms: shipped()[ALIVE_KEY] },
+      path: { ok: true, ms: shipped()[PATH_KEY] },
     });
+  });
+
+  it("a store without the network check leaves only switching undeclared", async () => {
+    delete values[PATH_KEY];
+    const declared = await load();
+    expect([declared.path, declared.retry.ok, declared.alive.ok]).toEqual([
+      { ok: false, problem: `${SETTING_WORDS[PATH_KEY]} is not set` },
+      true,
+      true,
+    ]);
   });
 
   it("a key the store does not hold leaves its own half undeclared", async () => {

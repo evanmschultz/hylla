@@ -8,7 +8,7 @@
 //! is refused naming the setting.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use hylla_config::{Cascade, ConfigError, resolve_weights_config};
 use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings, SettingsDb, SettingsError};
@@ -96,6 +96,32 @@ pub enum BoardSearchRefusal {
     /// The ranking weights mixed search fuses under do not resolve.
     #[error("mixed board search needs the declared ranking weights: {0}")]
     Weights(#[source] Box<ConfigError>),
+    /// Meaning search is on, and the board's vector index is still being
+    /// made: the approval that turned it on is recorded, and the index comes
+    /// after, never in the person's wait.
+    #[error(
+        "{} board search is getting ready: the board's vector index is still being made. Search by keyword until it is ready.",
+        mode.as_str()
+    )]
+    GettingReady {
+        /// The refused mode.
+        mode: SearchMode,
+    },
+    /// Meaning search is on, and the host's last try to make the board's
+    /// vector index failed for a reason other than another writer's lock.
+    /// Nothing is trying again until asked.
+    #[error(
+        "{} board search could not get ready: the board's vector index could not be made: {reason}. Try again, or search by keyword.",
+        mode.as_str()
+    )]
+    IndexFailed {
+        /// The refused mode.
+        mode: SearchMode,
+        /// What kind of failure it was, read from the typed error.
+        cause: IndexFailCause,
+        /// Why the index could not be made, in the failure's own words.
+        reason: String,
+    },
     /// A limit of zero.
     #[error("limit must be greater than zero")]
     ZeroLimit,
@@ -127,12 +153,77 @@ impl From<SettingsError> for BoardSearchRefusal {
     }
 }
 
+/// What kind of failure stopped the board's vector index for meaning search
+/// being made, so a screen can say it in plain words without reading the
+/// failure's message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexFailCause {
+    /// `work.db`, or its folder, cannot be written.
+    ReadOnly,
+    /// The disk holding `work.db` is full.
+    DiskFull,
+    /// `work.db` cannot be opened.
+    CannotOpen,
+    /// `work.db` is damaged.
+    Damaged,
+    /// Reading or writing the disk failed.
+    Disk,
+    /// The embedding model could not be used or did not answer.
+    Model,
+    /// Anything else; the reason says what.
+    Other,
+}
+
+impl IndexFailCause {
+    /// The kind of failure `refusal` is, read from its type.
+    #[must_use]
+    pub fn of(refusal: &BoardSearchRefusal) -> Self {
+        use hylla_storage_sqlite::StoreFault;
+        match refusal {
+            BoardSearchRefusal::Model(_) | BoardSearchRefusal::ModelsNotWired => Self::Model,
+            BoardSearchRefusal::Work(e) => match e.store_fault() {
+                Some(StoreFault::ReadOnly) => Self::ReadOnly,
+                Some(StoreFault::Full) => Self::DiskFull,
+                Some(StoreFault::CannotOpen) => Self::CannotOpen,
+                Some(StoreFault::Damaged) => Self::Damaged,
+                Some(StoreFault::Disk) => Self::Disk,
+                None if matches!(**e, WorkError::Embedding { .. }) => Self::Model,
+                None => Self::Other,
+            },
+            BoardSearchRefusal::IndexFailed { cause, .. } => *cause,
+            _ => Self::Other,
+        }
+    }
+
+    /// What is wrong, in plain words, for a reader who should not have to
+    /// read the storage's own message to know what to fix.
+    #[must_use]
+    pub fn plain(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "Hylla is not allowed to change the board's file, work.db",
+            Self::DiskFull => "the disk is full",
+            Self::CannotOpen => "Hylla could not open the board's file, work.db",
+            Self::Damaged => "the board's file, work.db, is damaged",
+            Self::Disk => "reading or writing the disk failed",
+            Self::Model => "the meaning model could not be used",
+            Self::Other => "something went wrong while making it",
+        }
+    }
+}
+
 impl BoardSearchRefusal {
     /// Whether the caller's request, not the host, is at fault.
     #[must_use]
     pub fn is_caller_error(&self) -> bool {
         match self {
-            Self::EmbeddingsOff { .. } | Self::Model(_) | Self::ZeroLimit => true,
+            // A meaning search before its index is made is answered with
+            // what to do instead, as one while embeddings are off is; the
+            // host is not failing.
+            Self::EmbeddingsOff { .. }
+            | Self::GettingReady { .. }
+            | Self::Model(_)
+            | Self::ZeroLimit => true,
             Self::Work(e) => matches!(
                 **e,
                 WorkError::EmptyQuery
@@ -146,7 +237,7 @@ impl BoardSearchRefusal {
                 e.is_declaration_refusal()
                     || matches!(**e, SettingsError::UnreadableBoardSearch { .. })
             }
-            Self::ModelsNotWired | Self::Weights(_) => false,
+            Self::ModelsNotWired | Self::Weights(_) | Self::IndexFailed { .. } => false,
         }
     }
 }
@@ -184,14 +275,23 @@ pub async fn board_search_setting(
     }
 }
 
+/// The board's vector side for a `mode` search. The declaration is checked
+/// first, so a model that cannot be used is named as such; then an index
+/// not made yet is said plainly and never made here: a search is a read,
+/// and the host that applied the setting makes the index.
 async fn vectors(
     work: &WorkGraph,
     cascade: Option<&Cascade>,
     (algo, min_similarity): (&str, f64),
+    mode: SearchMode,
 ) -> Result<BoardVectors, BoardSearchRefusal> {
     let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
     let embedder = BoardEmbedder::resolve(cascade, algo)?;
-    Ok(BoardVectors::open(work, cascade, embedder, min_similarity).await?)
+    crate::embed::cosine(min_similarity)?;
+    if work.vector_index_width().await?.is_none() {
+        return Err(BoardSearchRefusal::GettingReady { mode });
+    }
+    Ok(BoardVectors::reading(work, cascade, embedder, min_similarity).await?)
 }
 
 /// Mixed search's weights: the setting's leg weights on the corpus's
@@ -212,7 +312,10 @@ fn mixed_weights(
     })
 }
 
-/// Runs one board search under the declared setting.
+/// Runs one board search under the declared setting, on the board every read
+/// shows: each settings decision `settings` holds laid over its request, so a
+/// decided request's card is found in the column and state its answer will
+/// leave it in ([`WorkGraph::search_board_deciding`]).
 ///
 /// # Errors
 /// [`BoardSearchRefusal`] naming what refused.
@@ -281,7 +384,7 @@ pub async fn search_board_withholding(
     };
     let vectors = match (&query, embedding) {
         (Some(q), Some(embedding)) if q.needs_vectors() => {
-            Some(vectors(work, cascade, embedding).await?)
+            Some(vectors(work, cascade, embedding, mode).await?)
         }
         _ => None,
     };
@@ -294,7 +397,9 @@ pub async fn search_board_withholding(
         after: req.cursor,
         withheld,
     };
-    let page = work.search_board(&search, vectors.as_ref()).await?;
+    let page = work
+        .search_board_deciding(&search, vectors.as_ref(), settings)
+        .await?;
     Ok(BoardSearchAnswer {
         at_seq: page.at.value() / hylla_model::Snapshot::SCALE,
         cards: page.cards,
@@ -318,9 +423,134 @@ pub async fn declare_board_search(
     cascade: Option<&Cascade>,
     declared: BoardSearchSettings,
 ) -> Result<BoardSearchSettings, BoardSearchRefusal> {
-    if let Some(embedding) = declared.embedding()? {
-        vectors(work, cascade, embedding).await?;
+    if let Some((algo, min_similarity)) = declared.embedding()? {
+        let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+        let embedder = BoardEmbedder::resolve(cascade, algo)?;
+        BoardVectors::open(work, cascade, embedder, min_similarity).await?;
     }
+    write_board_search(settings, declared).await
+}
+
+/// Declares the setting after every check that touches nothing outside
+/// `settings`: the named model resolves and its threshold is a cosine. The
+/// board's vector index is not made; [`ready_board_search`] makes it before
+/// the declaration is applied for real, so a declaration only tried, or
+/// waiting for the person's yes, writes nothing to `work.db` and calls no
+/// model.
+///
+/// # Errors
+/// [`BoardSearchRefusal`] naming what refused; nothing is written then.
+pub async fn declare_board_search_unready(
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+    declared: BoardSearchSettings,
+) -> Result<BoardSearchSettings, BoardSearchRefusal> {
+    if let Some((algo, min_similarity)) = declared.embedding()? {
+        let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+        BoardEmbedder::resolve(cascade, algo)?;
+        crate::embed::cosine(min_similarity)?;
+    }
+    write_board_search(settings, declared).await
+}
+
+/// The width the board's vector index must have for `declared`, `None` when
+/// embeddings are off. Only the declaration is read, never a provider's key:
+/// the host applying a request need not hold the key the serve that searches
+/// uses, and a search refuses a key it lacks, naming the variable.
+fn declared_width(
+    cascade: Option<&Cascade>,
+    declared: &BoardSearchSettings,
+) -> Result<Option<NonZeroU32>, BoardSearchRefusal> {
+    let Some((algo, min_similarity)) = declared.embedding()? else {
+        return Ok(None);
+    };
+    let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+    crate::embed::cosine(min_similarity)?;
+    match hylla_config::models::resolve_optional_embedding_dim(cascade, algo) {
+        Ok(Some(dim)) => Ok(Some(dim.value)),
+        Ok(None) => Err(ContentRuntimeError::MissingEmbeddingDim {
+            algo: algo.to_owned(),
+        }
+        .into()),
+        Err(source) => Err(ContentRuntimeError::ProviderRouteUnresolved {
+            algo: algo.to_owned(),
+            source: Box::new(source),
+        }
+        .into()),
+    }
+}
+
+/// Checks, before `declared` is applied, that the board's vector index it
+/// needs can be made: the named model resolves with a declared width, its
+/// threshold is a cosine, and any index `work.db` already holds has that
+/// width. It only reads, so another writer's lock on `work.db` never holds
+/// it up; [`ready_board_search`] makes the index after. Nothing when
+/// embeddings are off.
+///
+/// # Errors
+/// [`BoardSearchRefusal`] naming what refused: no model declarations, a
+/// model or width that is not declared, a threshold no cosine can be, or an
+/// index of another width.
+pub async fn check_board_search(
+    work: &WorkGraph,
+    cascade: Option<&Cascade>,
+    declared: &BoardSearchSettings,
+) -> Result<(), BoardSearchRefusal> {
+    let Some(model) = declared_width(cascade, declared)? else {
+        return Ok(());
+    };
+    match work.vector_index_width().await? {
+        Some(index) if index != model => {
+            Err(WorkError::VectorWidthMismatch { index, model }.into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Makes what `declared` needs in `work.db`: with embeddings on, the board's
+/// vector index at the named model's declared width. Making it writes
+/// `work.db`, so it waits on another writer's lock as the declared policy
+/// says. Nothing when embeddings are off.
+///
+/// # Errors
+/// As [`check_board_search`], or a write to `work.db` that failed.
+pub async fn ready_board_search(
+    work: &WorkGraph,
+    cascade: Option<&Cascade>,
+    declared: &BoardSearchSettings,
+) -> Result<(), BoardSearchRefusal> {
+    let (Some(dim), Some(cascade)) = (declared_width(cascade, declared)?, cascade) else {
+        return Ok(());
+    };
+    work.with_vectors(cascade, dim).await?;
+    Ok(())
+}
+
+/// Makes the board's vector index the `board.search` setting now in
+/// `settings` needs, when it is on and `work.db` holds none yet: the work an
+/// approval leaves for after it is recorded. Returns whether it made one.
+///
+/// # Errors
+/// As [`ready_board_search`], or a settings.db failure.
+pub async fn ready_declared_board_search(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+) -> Result<bool, BoardSearchRefusal> {
+    let Some(declared) = settings.board_search().await? else {
+        return Ok(false);
+    };
+    if declared.embedding()?.is_none() || work.vector_index_width().await?.is_some() {
+        return Ok(false);
+    }
+    ready_board_search(work, cascade, &declared).await?;
+    Ok(true)
+}
+
+async fn write_board_search(
+    settings: &SettingsDb,
+    declared: BoardSearchSettings,
+) -> Result<BoardSearchSettings, BoardSearchRefusal> {
     settings.board_search_set(&declared).await?;
     settings.board_search().await?.ok_or_else(|| {
         SettingsError::CorruptRow(format!(

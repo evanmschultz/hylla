@@ -186,7 +186,7 @@ describe("a new file on a card", () => {
       ["/work/hylla/app", "layout.png"],
     ]);
     const send = within(form).getByRole("button", { name: "Send comment" });
-    expect(send.hasAttribute("disabled")).toBe(true);
+    expect(send.hasAttribute("aria-disabled")).toBe(true);
 
     fireEvent.change(within(form).getByRole("textbox"), {
       target: { value: "The layout I mean" },

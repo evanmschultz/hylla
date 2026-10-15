@@ -194,7 +194,7 @@ describe("the desktop's phone-link indicator", () => {
     await click("Devices paused");
 
     expect(screen.getByRole("dialog").textContent).toContain(
-      "until Hylla restarts",
+      "No device can reach this computer until you resume, or until Hylla restarts.",
     );
   });
 

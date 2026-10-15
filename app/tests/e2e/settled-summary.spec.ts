@@ -207,6 +207,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-send-once.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-send-sidebar.spec.ts": "not-readiness",
+  // A settings request decided on the board; it reads no renderer state.
+  "board-settings-request.spec.ts": "not-readiness",
   "board-sort-filter.spec.ts": "not-readiness",
   "board-touch-drag.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.

@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
@@ -14,7 +15,8 @@ import { workWrite } from "./work-writes";
  * (HYLLA.md §9). The developer had to press Send twice on a card, and a long
  * reply looked sent when it was not.
  *
- * A mouse press is the engine's own: down, focus leaving the box, up, click.
+ * A mouse press is the engine's own: down, up, click, with focus kept in the
+ * box.
  * A finger's tap is the press and the lift with no click after them, which is
  * how iOS WebKit delivered taps on the terminal's keys: no desktop browser
  * raises a phone's keyboard or holds a click back, so the tap is dispatched
@@ -203,6 +205,112 @@ test.describe("one press of Send sends, once (live devserver)", () => {
     await sentOnce(page, detail, card, sends, LONG);
     await page.screenshot({
       path: testInfo.outputPath(`send-once-mouse-${testInfo.project.name}.png`),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  // The box is held, read-only, while its text is sent. axe judges a
+  // read-only box as it would any text, so its words keep AA contrast for
+  // the whole send, not only once it lands.
+  test("while a reply is being sent, the held box's text keeps AA contrast", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const card = mint(testInfo.project.name, "held-contrast");
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    await page.route("**/card_answer", async (route) => {
+      await released;
+      await route.continue();
+    });
+    const phone = !/1280x800/.test(testInfo.project.name);
+    const { detail, box } = await openCard(page, card, phone);
+    const words = "Yes. Ship it today.";
+    await page.keyboard.type(words);
+    const send = detail.getByRole("button", { name: "Send reply" });
+    await expect(send).toBeEnabled();
+    if (phone) await tapNoClick(send);
+    else await send.click();
+    await expect(box).toHaveAttribute("aria-busy", "true");
+    await expect(box).toHaveValue(words);
+    const scan = await new AxeBuilder({ page })
+      .include("[data-composer-box]")
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `send-held-contrast-${testInfo.project.name}.png`,
+      ),
+    });
+    // The scan ran against the held box, not one already sent and cleared.
+    await expect(box).toHaveAttribute("aria-busy", "true");
+    expect(scan.violations, JSON.stringify(scan.violations, null, 2)).toEqual(
+      [],
+    );
+    // And it judged the box's own text: a scan that read nothing passes too.
+    const boxId = `#${await box.getAttribute("id")}`;
+    const judged = [...scan.passes, ...scan.violations]
+      .filter((r) => r.id === "color-contrast")
+      .flatMap((r) => r.nodes.map((n) => String(n.target[0])));
+    expect(judged, "axe judged no contrast for the held box").toContain(boxId);
+    release();
+    const item = detail.locator(`[data-question-id="${card.questionId}"]`);
+    await expect(item.getByTestId("kanban-answer-sent")).toHaveText(SENT, {
+      timeout: 15_000,
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  // A second press on Send while the first send is still on its way, as an
+  // impatient person makes one. Through to what is under Send, it would take
+  // focus out of the box, and the phone's keyboard with it. The press is the
+  // engine's own, so its default, moving focus, is what is judged.
+  test("a second press on Send while the reply is sent keeps focus in the box and sends nothing more", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const sends = countSends(page);
+    const card = mint(testInfo.project.name, "second-press");
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    await page.route("**/card_answer", async (route) => {
+      await released;
+      await route.continue();
+    });
+    const phone = !/1280x800/.test(testInfo.project.name);
+    const { detail, box } = await openCard(page, card, phone);
+    const words = "Yes. Ship it today.";
+    await page.keyboard.type(words);
+    const send = detail.getByRole("button", { name: "Send reply" });
+    if (phone) await tapNoClick(send);
+    else await send.click();
+    await expect(box).toHaveAttribute("aria-busy", "true");
+    await expect(box).toBeFocused();
+    // Its words say it is sending: found by what it is, not by them.
+    const sending = detail.locator('[data-composer] button[type="submit"]');
+    await expect(sending).toHaveCount(1);
+
+    const r = await sending.boundingBox();
+    if (r === null) throw new Error("Send reply is not laid out");
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(120);
+    await page.mouse.up();
+    await expect(box).toBeFocused();
+    await expect(box).toHaveAttribute("aria-busy", "true");
+    // Said as not pressable while it sends, to a screen reader too.
+    await expect(sending).toHaveAttribute("aria-disabled", "true");
+
+    release();
+    await sentOnce(page, detail, card, sends, words);
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `send-second-press-${testInfo.project.name}.png`,
+      ),
     });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

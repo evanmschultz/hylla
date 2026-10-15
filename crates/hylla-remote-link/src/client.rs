@@ -97,6 +97,8 @@ pub struct SealedClient {
     pacer: InputPacer,
     addr: SocketAddr,
     also: Vec<SocketAddr>,
+    /// The address this link actually runs over.
+    reached: SocketAddr,
     bounds: LinkBounds,
 }
 
@@ -143,8 +145,10 @@ impl SealedClient {
         .await
     }
 
-    /// Every address still untried is dialled at once and the first to take TCP carries one
-    /// handshake, so a black-holed network costs no more than a refused one. A failure before
+    /// Every address still untried is dialled at once and one that took TCP carries one
+    /// handshake: the earliest-listed among those that answer within [`connect_first`]'s grace,
+    /// so the order the desktop listed its networks in is the preference, and a black-holed
+    /// network costs no more than a refused one. A failure before
     /// the reply proves the desktop's key — another host holding that address, a stale route, a
     /// silent peer — passes over to the rest with a fresh handshake. Once the key is proven the
     /// desktop has answered as itself, and its refusal or silence is final: re-dialling it over
@@ -161,7 +165,7 @@ impl SealedClient {
         let mut untried = listed.clone();
         let mut unreached: Vec<Unreached> = Vec::new();
         let mut last: Option<ClientError> = None;
-        let (ws, codec, bounds) = loop {
+        let ((ws, codec, bounds), reached) = loop {
             let deadline = tokio::time::Instant::now() + handshake_timeout;
             let Some((tcp, reached)) = connect_first(&untried, deadline, &mut unreached).await
             else {
@@ -178,7 +182,7 @@ impl SealedClient {
             .await
             .unwrap_or(Err(ClientError::HandshakeTimeout(handshake_timeout)));
             match outcome {
-                Ok(linked) => break linked,
+                Ok(linked) => break (linked, reached),
                 Err(e) if proven || untried.is_empty() => return Err(e),
                 Err(e) => last = Some(e),
             }
@@ -190,8 +194,14 @@ impl SealedClient {
             pacer: InputPacer::new(bounds.keystrokes, Box::new(tail)),
             addr,
             also,
+            reached,
             bounds,
         })
+    }
+
+    /// The address this link runs over: which of the desktop's networks answered.
+    pub fn reached(&self) -> SocketAddr {
+        self.reached
     }
 
     /// Remote static key and handshake hash, for pinning and channel binding.
@@ -399,23 +409,66 @@ async fn handshake(
     Ok((ws, codec, bounds))
 }
 
-/// The first address to take TCP; every one that failed first lands in `failed` with its own OS
-/// reason. Past `deadline` every address still dialling is added as timed out, so a caller
-/// learns every network's own answer.
+/// Every address dialled at once; the earliest-listed one to take TCP wins. Once any address
+/// answers, an earlier-listed one still dialling is waited for only as long again as the first
+/// answer took, so a preferred network that is there wins and one that is not costs at most the
+/// time the fastest network already showed. Every address that failed lands in `failed` with its
+/// own OS reason; past `deadline`, with nothing connected, every address still dialling is added
+/// as timed out, so a caller learns every network's own answer.
 async fn connect_first(
     addrs: &[SocketAddr],
     deadline: tokio::time::Instant,
     failed: &mut Vec<Unreached>,
 ) -> Option<(TcpStream, SocketAddr)> {
+    race(addrs, deadline, failed, TcpStream::connect).await
+}
+
+/// [`connect_first`] over any dial, so the choice it makes can be driven on a schedule.
+async fn race<T, F, Fut>(
+    addrs: &[SocketAddr],
+    deadline: tokio::time::Instant,
+    failed: &mut Vec<Unreached>,
+    dial: F,
+) -> Option<(T, SocketAddr)>
+where
+    F: Fn(SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<T>>,
+{
+    let started = tokio::time::Instant::now();
+    let dial = &dial;
     let mut dialling: futures::stream::FuturesUnordered<_> = addrs
         .iter()
-        .map(|&addr| async move { (addr, TcpStream::connect(addr).await) })
+        .enumerate()
+        .map(|(rank, &addr)| async move { (rank, addr, dial(addr).await) })
         .collect();
+    let mut pending: Vec<usize> = (0..addrs.len()).collect();
+    let mut best: Option<(usize, T, SocketAddr)> = None;
+    let mut grace: Option<tokio::time::Instant> = None;
     loop {
-        match tokio::time::timeout_at(deadline, dialling.next()).await {
-            Ok(Some((addr, Ok(tcp)))) => return Some((tcp, addr)),
-            Ok(Some((addr, Err(error)))) => failed.push(Unreached { addr, error }),
-            Ok(None) => return None,
+        if let Some((rank, ..)) = &best
+            && pending.iter().all(|p| p > rank)
+        {
+            return best.map(|(_, tcp, addr)| (tcp, addr));
+        }
+        let until = grace.map_or(deadline, |g| g.min(deadline));
+        match tokio::time::timeout_at(until, dialling.next()).await {
+            Ok(Some((rank, addr, outcome))) => {
+                pending.retain(|p| *p != rank);
+                match outcome {
+                    Ok(tcp) => {
+                        if grace.is_none() {
+                            let now = tokio::time::Instant::now();
+                            grace = Some(now + (now - started));
+                        }
+                        if best.as_ref().is_none_or(|(r, ..)| rank < *r) {
+                            best = Some((rank, tcp, addr));
+                        }
+                    }
+                    Err(error) => failed.push(Unreached { addr, error }),
+                }
+            }
+            Ok(None) => return best.map(|(_, tcp, addr)| (tcp, addr)),
+            Err(_) if best.is_some() => return best.map(|(_, tcp, addr)| (tcp, addr)),
             Err(_) => {
                 for &addr in addrs {
                     if !failed.iter().any(|t| t.addr == addr) {
@@ -464,5 +517,78 @@ async fn next_binary(ws: &mut Socket, phase: Phase) -> Result<Vec<u8>, ClientErr
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Two networks on a schedule: index 0 is the one listed first (home Wi-Fi), index 1 the
+    /// other (Tailscale). Each answers after its delay, or fails then when `None`.
+    async fn pick(answers: [(u64, bool); 2]) -> (Option<usize>, Duration) {
+        let addrs: Vec<SocketAddr> = vec![
+            "192.168.1.20:4960".parse().expect("addr"),
+            "100.64.0.9:4960".parse().expect("addr"),
+        ];
+        let started = tokio::time::Instant::now();
+        let mut failed = Vec::new();
+        let won = race(
+            &addrs,
+            started + Duration::from_secs(5),
+            &mut failed,
+            |addr| {
+                let rank = usize::from(addr != addrs[0]);
+                let (after, ok) = answers[rank];
+                async move {
+                    tokio::time::sleep(Duration::from_millis(after)).await;
+                    if ok {
+                        Ok(rank)
+                    } else {
+                        Err(std::io::ErrorKind::HostUnreachable.into())
+                    }
+                }
+            },
+        )
+        .await;
+        (won.map(|(rank, _)| rank), started.elapsed())
+    }
+
+    /// Both answer: the first-listed wins even when the other answered first, as long as it
+    /// answers within as long again as the first answer took.
+    #[tokio::test]
+    async fn the_first_listed_network_wins_when_both_answer() {
+        let (won, _) = pick([(300, true), (200, true)]).await;
+        assert_eq!(won, Some(0));
+    }
+
+    /// The first-listed network is gone (left home): the other wins, and the wait for the first
+    /// costs no more than the other's own answer time again.
+    #[tokio::test]
+    async fn a_silent_first_network_costs_at_most_the_others_answer_time_again() {
+        let (won, took) = pick([(4_000, true), (200, true)]).await;
+        assert_eq!(won, Some(1));
+        assert!(
+            took < Duration::from_millis(1_500),
+            "waited {took:?} for a network that was not there"
+        );
+    }
+
+    /// A first-listed network that fails outright is not waited for at all.
+    #[tokio::test]
+    async fn a_failed_first_network_hands_over_at_once() {
+        let (won, took) = pick([(50, false), (200, true)]).await;
+        assert_eq!(won, Some(1));
+        assert!(took < Duration::from_millis(390), "took {took:?}");
+    }
+
+    /// The first-listed network answering first is taken without waiting for the other.
+    #[tokio::test]
+    async fn the_first_listed_network_answering_first_is_taken_at_once() {
+        let (won, took) = pick([(50, true), (2_000, true)]).await;
+        assert_eq!(won, Some(0));
+        assert!(took < Duration::from_millis(1_000), "took {took:?}");
     }
 }

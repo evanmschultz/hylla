@@ -106,7 +106,7 @@ describe("a new card", () => {
       within(screen.getByTestId("kanban-new-card-column")).getByText("To do"),
     ).toBeTruthy();
     const create = within(form).getByRole("button", { name: "Create card" });
-    expect(create.hasAttribute("disabled")).toBe(true);
+    expect(create.hasAttribute("aria-disabled")).toBe(true);
 
     fireEvent.change(within(form).getByLabelText("Title"), {
       target: { value: "  Fix the login  " },
@@ -280,13 +280,13 @@ describe("a new card", () => {
       target: { value: "Plan" },
     });
     const create = within(form).getByRole("button", { name: "Create card" });
-    expect(create.hasAttribute("disabled")).toBe(false);
+    expect(create.hasAttribute("aria-disabled")).toBe(false);
     for (const name of DEFAULT_TO) {
       fireEvent.click(
         within(form).getByRole("button", { name: `Remove ${name}` }),
       );
     }
-    expect(create.hasAttribute("disabled")).toBe(true);
+    expect(create.hasAttribute("aria-disabled")).toBe(true);
     expect(within(form).getByTestId("composer-to-none").textContent).toBe(
       "Pick who gets this, or type @name.",
     );
@@ -395,11 +395,11 @@ describe("a new card", () => {
       );
     }
     const create = within(form).getByRole("button", { name: "Create card" });
-    expect(create.hasAttribute("disabled")).toBe(true);
+    expect(create.hasAttribute("aria-disabled")).toBe(true);
     fireEvent.change(within(form).getByLabelText("Details"), {
       target: { value: "@planner can you take this?" },
     });
-    expect(create.hasAttribute("disabled")).toBe(false);
+    expect(create.hasAttribute("aria-disabled")).toBe(false);
     fireEvent.click(create);
     await waitFor(() =>
       expect(d.calls("hylla_card_create")).toEqual([

@@ -40,6 +40,7 @@ mod board_recipients;
 mod board_search;
 mod board_sessions;
 mod board_sync;
+mod change_set;
 mod composite;
 mod concept_analogy;
 mod db;
@@ -51,6 +52,7 @@ mod file_trust;
 mod gate;
 mod granularity;
 mod harness;
+mod labels;
 mod lagom_assets;
 mod lsp;
 mod lsp_session;
@@ -59,6 +61,9 @@ mod node_type;
 mod notices;
 mod phone_link;
 mod phone_link_addresses;
+mod phone_link_network;
+mod phone_link_removed;
+mod phone_link_routes;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -110,6 +115,10 @@ pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
 pub use board_sessions::{BOARD_SESSIONS_KEY, BoardSessions, shipped_board_sessions};
 pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
+pub use change_set::{
+    DecidedRequest, RowChange, ScratchCopy, SettingsChangeSet, SettingsDecision, ShownChange,
+    SqlRow, SqlValue,
+};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -129,6 +138,11 @@ pub use harness::{
     SEED_HARNESS_PROFILES, shipped_harness_profiles,
 };
 pub use hylla_sqlite::LockPolicy;
+pub use labels::{
+    ATTACHMENT_LIMIT_NAME, ChangeWords, FieldLabel, SETTING_LABELS, SettingLabel, SettingsTab,
+    ValueWords, app_json as setting_labels_app_json, bytes_words, days_words, setting_words,
+    settings_key_words,
+};
 pub use lagom_assets::{
     AssetListing, AssetOrigin, CorruptAsset, DENY_SET_PREFIX, DenySetDocument, DenySetEntry,
     FLOOR_ENV_SWITCH_ON, FLOOR_ENV_SWITCHES, LAGOM_POLICY_PREFIX, LagomAsset, LagomPolicyEntry,
@@ -147,13 +161,19 @@ pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
-    FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
-    TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
+    FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkCasError, PhoneLinkError,
+    PhoneLinkTuning, TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
     shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
     shipped_tailscale_lookup,
 };
 pub use phone_link_addresses::{
     AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,
+};
+pub use phone_link_network::{NetworkCheck, PHONE_LINK_NETWORK_CHECK_KEY, shipped_network_check};
+pub use phone_link_removed::{PHONE_LINK_REMOVED_KEY, RemovedDevices};
+pub use phone_link_routes::{
+    InvalidRoutes, PHONE_LINK_ROUTES_KEY, PhoneLinkRoutes, Route, RoutesError,
+    shipped_phone_link_routes,
 };
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
@@ -336,6 +356,14 @@ impl SettingsDb {
         })
     }
 
+    /// A handle over `conn`, which is already at [`SCHEMA_VERSION`].
+    pub(crate) fn over(conn: Connection) -> Self {
+        Self {
+            conn,
+            lock_budget: None,
+        }
+    }
+
     /// Borrows the underlying connection (crate-internal repo modules only).
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
@@ -366,7 +394,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 57);
+        assert_eq!(v, 58);
 
         for table in [
             "settings",
@@ -400,6 +428,7 @@ mod tests {
             "board_colours",
             "board_card_kinds",
             "board_entry_labels",
+            "settings_decisions",
         ] {
             let mut rows = db
                 .conn()

@@ -8,6 +8,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { act } from "react";
@@ -15,9 +16,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Answer,
   clearDesktop,
+  NETWORK_CHECK_SHIPPED,
   NEVER,
   type PairingDesktop,
   pairingDesktop,
+  ROUTES_SHIPPED,
+  routesRow,
 } from "./desktop.test-support";
 import {
   type AutoRevoked,
@@ -75,6 +79,7 @@ function on(
   devices: PairedDevice[] = [IPAD, IPHONE],
   autoRevoked: AutoRevoked[] = [],
   requests: PairRequest[] = [],
+  removedProblem: string | null = null,
 ): PairingView {
   return {
     state: "on",
@@ -85,6 +90,7 @@ function on(
     devices,
     autoRevoked,
     requests,
+    removedProblem,
   };
 }
 
@@ -121,6 +127,8 @@ const QUIET_SETTINGS: Record<string, Answer> = {
   remote_link_settings_show: () => settingsView(),
   remote_link_settings_save: NEVER,
   remote_link_addresses: NEVER,
+  remote_link_routes_show: () => ROUTES_SHIPPED,
+  remote_link_network_check_show: () => NETWORK_CHECK_SHIPPED,
 };
 
 /**
@@ -348,6 +356,94 @@ describe("PairingPanel: a phone that scanned", () => {
       mounted: [{ shown: true }],
       after: [{ shown: true }, { shown: false }],
     });
+  });
+
+  // The computer listens on the next pairing's networks only while a code is
+  // on screen: the panel says when it draws one and when it stops.
+  it("says the code is shown while it is drawn, and gone once unmounted", async () => {
+    const d = desktop(on([]));
+    await mount();
+    const drawn = {
+      qr: screen.queryByTestId("pairing-qr") !== null,
+      calls: d.calls("remote_pairing_offering"),
+    };
+    cleanup();
+    expect({ drawn, after: d.calls("remote_pairing_offering") }).toEqual({
+      drawn: { qr: true, calls: [{ shown: true }] },
+      after: [{ shown: true }, { shown: false }],
+    });
+  });
+
+  it("with a phone on the link says no code is shown until Pair another device draws one", async () => {
+    const d = desktop(on([IPHONE]), [
+      { connection: 1, deviceId: IPHONE.id, label: "iphone" },
+    ]);
+    await mount();
+    const hidden = {
+      qr: screen.queryByTestId("pairing-qr"),
+      calls: d.calls("remote_pairing_offering"),
+    };
+    await click("Pair another device");
+    expect({
+      hidden,
+      shown: d.calls("remote_pairing_offering"),
+      qr: screen.queryByTestId("pairing-qr") !== null,
+    }).toEqual({
+      hidden: { qr: null, calls: [] },
+      shown: [{ shown: true }],
+      qr: true,
+    });
+  });
+
+  it("names why the computer cannot listen for the code it shows", async () => {
+    const d = desktop(on([]));
+    const why =
+      "Can't listen on 192.0.2.1:4960. It isn't this computer's home network or Tailscale address now. Choose Change address.";
+    d.answer("remote_pairing_offering", () => {
+      throw why;
+    });
+    await mount();
+    expect(
+      screen
+        .getAllByRole("alert")
+        .map((a) => a.textContent)
+        .some((t) => t?.includes("Can't listen on 192.0.2.1:4960")),
+    ).toBe(true);
+  });
+
+  // The ruling: an address on no network is named, with the act that fixes it,
+  // before any code is shown. These are the backend's own answers to the
+  // panel's reads (`an_address_this_machine_lacks_is_named_with_change_address_
+  // whether_or_not_a_code_shows` in `src-tauri/src/lib.rs`).
+  it("an address on no network is named once with Change address, never Join Wi-Fi, and no code is offered", async () => {
+    const why =
+      "Can't listen on 192.0.2.1:4960. It isn't this computer's home network or Tailscale address now. Choose Change address.";
+    const d = desktop(on([]), [], {
+      ...QUIET_SETTINGS,
+      remote_link_settings_show: () =>
+        settingsView({
+          settings: { ...LISTENING_ROW, listen: "192.0.2.1:4960" },
+          listening: false,
+          problem: why,
+        }),
+    });
+    d.answer("remote_pairing_show", () => {
+      throw why;
+    });
+    await mount();
+    await waitFor(() =>
+      expect(screen.getByTestId("pairing-switch-problem").textContent).toBe(
+        why,
+      ),
+    );
+    const said = screen.getAllByRole("alert").map((a) => a.textContent ?? "");
+    expect({
+      named: said.filter((t) => t.includes("192.0.2.1:4960")).length,
+      wifi: document.body.textContent?.includes("Wi-Fi"),
+      change: screen.queryByRole("button", { name: "Change address" }) !== null,
+      qr: screen.queryByTestId("pairing-qr"),
+      offered: d.calls("remote_pairing_offering"),
+    }).toEqual({ named: 1, wifi: false, change: true, qr: null, offered: [] });
   });
 
   // Names are whatever a phone sends: two cards named alike differ only by
@@ -627,6 +723,45 @@ describe("PairingPanel: paired phones", () => {
     });
   });
 
+  // The ruling: a record of removed devices that cannot be read is shown
+  // loudly here, never only logged; the setting and its error sit under
+  // Details.
+  it("says in red when the record of removed devices can't be read", async () => {
+    const headline =
+      "The list of removed devices can't be read. A device removed while it was off may not be told so.";
+    desktop(
+      on(
+        [IPHONE],
+        [],
+        [],
+        `${headline}\nsettings \`phone_link_removed\`: not a 64-hex device key: not-a-key`,
+      ),
+    );
+    await mount();
+    const alert = screen
+      .getAllByRole("alert")
+      .find((a) => a.textContent === headline);
+
+    expect({
+      tone: alert?.getAttribute("data-tone"),
+      details: screen.getByTestId("problem-details").textContent,
+    }).toEqual({
+      tone: "error",
+      details: expect.stringContaining("phone_link_removed"),
+    });
+  });
+
+  it("says nothing about the record while it reads", async () => {
+    desktop(on([IPHONE]));
+    await mount();
+    expect(
+      screen
+        .queryAllByRole("alert")
+        .map((a) => a.textContent)
+        .filter((t) => t?.includes("removed devices")),
+    ).toEqual([]);
+  });
+
   const AT = 1_800_000_500;
   const LAST_TRIED = `Last tried ${new Date(AT * 1000).toLocaleString()}`;
 
@@ -660,7 +795,7 @@ describe("PairingPanel: paired phones", () => {
       [
         [
           "You had devices held off.",
-          "Open Hylla on the device to reconnect.",
+          "It reconnects by itself once Hylla is open on it.",
           LAST_TRIED,
         ],
         [],
@@ -697,7 +832,7 @@ describe("PairingPanel: paired phones", () => {
       [
         [
           "You had devices held off.",
-          "Open Hylla on the device to reconnect.",
+          "It reconnects by itself once Hylla is open on it.",
           LAST_TRIED,
         ],
       ],
@@ -1040,5 +1175,138 @@ describe("PairingPanel: allowing a phone that may start nothing", () => {
       asked: true,
       alerts: ["Couldn't read what the device may start."],
     });
+  });
+});
+
+describe("PairingPanel: the networks a device connects on", () => {
+  /** The desktop with `rows` answering routes, and nothing paired yet. */
+  function withRoutes(
+    view: PairingView,
+    rows = routesRow(),
+  ): { d: PairingDesktop; rows: ReturnType<typeof routesRow> } {
+    const d = desktop(view, [], { ...QUIET_SETTINGS, ...rows.answers });
+    return { d, rows };
+  }
+
+  const radio = (scope: HTMLElement, name: RegExp) =>
+    within(scope).getByRole("radio", { name });
+
+  it("offers Wi-Fi and Tailscale by default, home Wi-Fi first, and says what that does", async () => {
+    withRoutes(on([]));
+    await mount();
+
+    const choice = await screen.findByTestId("pairing-next-routes");
+    expect(
+      within(choice)
+        .getAllByRole("radio")
+        .map((r) => [r.getAttribute("aria-checked"), r.id.split("-").pop()]),
+    ).toEqual([
+      ["true", "both"],
+      ["false", "lan"],
+      ["false", "tailscale"],
+    ]);
+    expect(choice.textContent).toContain(
+      "Connects on your Wi-Fi at home, through Tailscale when you're away.",
+    );
+    // The choice sits above the code it decides.
+    const qr = screen.getByTestId("pairing-qr");
+    expect(
+      choice.compareDocumentPosition(qr) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("picking one network saves it for the next device and shows the code again", async () => {
+    const { d, rows } = withRoutes(on([]));
+    await mount();
+    const choice = await screen.findByTestId("pairing-next-routes");
+    const shownBefore = d.calls("remote_pairing_show").length;
+
+    await act(async () => {
+      fireEvent.click(radio(choice, /tailscale only/i));
+    });
+
+    expect(rows.row()).toEqual({ next: ["tailscale"], devices: {} });
+    expect(d.calls("remote_pairing_show").length).toBeGreaterThan(shownBefore);
+    expect(screen.getByTestId("pairing-next-routes").textContent).toContain(
+      "Connects through Tailscale, at home and away.",
+    );
+    expect(d.refused()).toEqual([]);
+  });
+
+  it("a picked network this computer is not on says so, in words", async () => {
+    withRoutes(
+      on([]),
+      routesRow({ ...ROUTES_SHIPPED, onThisComputer: ["lan"] }),
+    );
+    await mount();
+    const choice = await screen.findByTestId("pairing-next-routes");
+    expect(choice.textContent).toContain(
+      "Tailscale isn't running on this computer right now.",
+    );
+  });
+
+  it("each paired device keeps its own networks, and changing one changes only it", async () => {
+    const { rows } = withRoutes(
+      on([
+        { ...IPAD, routes: ["lan", "tailscale"] },
+        { ...IPHONE, routes: ["tailscale"] },
+      ]),
+      routesRow({
+        ...ROUTES_SHIPPED,
+        routes: {
+          next: ["lan", "tailscale"],
+          devices: {
+            [IPAD.id]: ["lan", "tailscale"],
+            [IPHONE.id]: ["tailscale"],
+          },
+        },
+      }),
+    );
+    await mount();
+    const folds = await screen.findAllByTestId("pairing-device-routes");
+    expect(folds.map((f) => f.textContent?.split("Networks for")[0])).toEqual([
+      expect.stringContaining("Connects on: Wi-Fi and Tailscale"),
+      expect.stringContaining("Connects on: Tailscale only"),
+    ]);
+
+    const iphoneRow = screen.getAllByTestId("pairing-device")[1];
+    await act(async () => {
+      fireEvent.click(within(iphoneRow).getByText(/^Connects on:/));
+    });
+    expect(
+      foldOpen(within(iphoneRow).getByTestId("pairing-device-routes")),
+    ).toBe(true);
+    const iphone = within(iphoneRow).getByTestId("pairing-device-route-choice");
+    await act(async () => {
+      fireEvent.click(radio(iphone, /home wi-fi only/i));
+    });
+
+    expect(rows.row().devices).toEqual({
+      [IPAD.id]: ["lan", "tailscale"],
+      [IPHONE.id]: ["lan"],
+    });
+  });
+
+  it("a refused save says why and keeps what was there", async () => {
+    const rows = routesRow();
+    const { d } = withRoutes(on([]), rows);
+    d.answer("remote_link_routes_save", () => {
+      throw { errors: ["The network choices for pairing can't be read."] };
+    });
+    await mount();
+    const choice = await screen.findByTestId("pairing-next-routes");
+    await act(async () => {
+      fireEvent.click(radio(choice, /home wi-fi only/i));
+    });
+    expect(
+      screen
+        .getAllByRole("alert")
+        .some((a) =>
+          a.textContent?.includes(
+            "The network choices for pairing can't be read.",
+          ),
+        ),
+    ).toBe(true);
+    expect(rows.row().next).toEqual(["lan", "tailscale"]);
   });
 });

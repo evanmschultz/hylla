@@ -136,6 +136,7 @@ const PAIRING_ON: PairingOn = {
   devices: [],
   autoRevoked: [],
   requests: [],
+  removedProblem: null,
 };
 
 /** Every row the pairing panel can draw at once. */
@@ -149,12 +150,29 @@ const PAIRING_BUSY: PairingOn = {
       expiresAt: NOW + 30 * 86_400,
       fingerprint: FINGERPRINT,
       lastFault: { kind: "wrongKey", atUnix: NOW - 60 },
+      routes: ["tailscale"],
     },
   ],
   autoRevoked: [{ label: "Old iPad", fingerprint: FINGERPRINT, failures: 5 }],
   requests: [
     { id: "req-1", label: "iPhone 17", fingerprint: FINGERPRINT, code: "4829" },
   ],
+  // `REMOVED_UNREAD` in `src-tauri/src/lib.rs`, then the setting and its error.
+  removedProblem:
+    "The list of removed devices can't be read. A device removed while it was off may not be told so.\nsettings `phone_link_removed`: corrupt row: not a 64-hex device key: not-a-key",
+};
+
+const NETWORK_CHECK_SHIPPED = { everyMs: 1000, shippedMs: 1000, problem: null };
+
+/** A stored check under the 250 ms advice line, as Settings › Pairing shows it. */
+const NETWORK_CHECK_COSTLY = { everyMs: 100, shippedMs: 1000, problem: null };
+
+/** The network check row missing, as Settings › Pairing names it. */
+const NETWORK_CHECK_MISSING = {
+  everyMs: null,
+  shippedMs: 1000,
+  problem:
+    "The network check is missing, so a network change is seen late.\nsettings `phone_link_network_check` has no row. Save a value to add it.",
 };
 
 /**
@@ -177,8 +195,21 @@ function nativeAnswers(
       { kind: "tailscale", ip: "100.101.102.103", take: true },
       { kind: "lan", ip: "192.168.1.20", take: true },
     ],
+    // `RoutesView` in `src-tauri/src/lib.rs`: the shipped row, a paired device's
+    // own, on a computer on both networks.
+    remote_link_routes_show: {
+      routes: {
+        next: ["lan", "tailscale"],
+        devices: { "dev-1": ["tailscale"] },
+      },
+      shipped: { next: ["lan", "tailscale"], devices: {} },
+      onThisComputer: ["lan", "tailscale"],
+    },
+    // `NetworkCheckView` in `src-tauri/src/lib.rs`: the shipped row.
+    remote_link_network_check_show: NETWORK_CHECK_SHIPPED,
     remote_pairing_show: pairing ?? { __reject: link.problem },
     remote_pairing_panel: null,
+    remote_pairing_offering: null,
     remote_connections: [],
     remote_paused: false,
     remote_link_fault: link.listening ? null : link.problem,
@@ -349,11 +380,27 @@ test.describe("settings and pairing accessibility floor", () => {
           pairing: null,
           hasError: true,
         },
+        {
+          name: "network-check-missing",
+          link: LINK_ON,
+          pairing: PAIRING_ON,
+          hasError: true,
+          over: { remote_link_network_check_show: NETWORK_CHECK_MISSING },
+        },
+        {
+          // Advice, not a fault: the cost line is read, and no error is drawn.
+          name: "network-check-costly",
+          link: LINK_ON,
+          pairing: PAIRING_ON,
+          hasError: false,
+          over: { remote_link_network_check_show: NETWORK_CHECK_COSTLY },
+        },
       ] satisfies {
         name: string;
         link: PhoneLinkView;
         pairing: Pairing;
         hasError: boolean;
+        over?: Record<string, unknown>;
       }[]) {
         test(`pairing ${state.name}: zero WCAG A/AA and target-size violations`, async ({
           page,
@@ -364,6 +411,7 @@ test.describe("settings and pairing accessibility floor", () => {
             "Pairing",
             state.link,
             state.pairing,
+            "over" in state ? state.over : {},
           );
           const more = page.getByTestId("pairing-more");
           await pressOn(page, more.getByText("More settings", { exact: true }));
@@ -373,6 +421,21 @@ test.describe("settings and pairing accessibility floor", () => {
           if (state.name === "asking") {
             await expect(page.getByTestId("pairing-request")).toBeVisible();
             await expect(page.getByTestId("pairing-device")).toBeVisible();
+          }
+          if (state.name === "network-check-missing") {
+            await expect(
+              page.getByTestId("network-check-problem"),
+            ).toBeVisible();
+          }
+          if (state.name === "network-check-costly") {
+            const cost = page.getByTestId("network-check-cost");
+            await expect(cost).toBeVisible();
+            await expect(cost).toHaveText(
+              "Under 250 ms uses more CPU. At 1 ms it used about 30% of one core.",
+            );
+            await page.getByTestId("network-check").screenshot({
+              path: testInfo.outputPath(`network-check-costly-${scheme}.png`),
+            });
           }
           // An error surface exactly where this state is meant to draw one.
           await expect(page.locator(ERRORS).first()).toBeAttached({

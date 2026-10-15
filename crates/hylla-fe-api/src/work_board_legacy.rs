@@ -70,6 +70,7 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBo
         body: node.body,
         to: node.to,
         sent_at: node.sent_at,
+        settings_decision: crate::work_board::settings_decision(node.settings_approval.as_ref()),
     })
 }
 
@@ -144,6 +145,9 @@ async fn card_thread(
                 }
                 let caused_by = followed_up(work, &node.id).await?;
                 thread.questions.push(KanbanQuestion {
+                    settings_request: crate::work_board::settings_request(
+                        node.settings_approval.as_ref(),
+                    ),
                     attachments: attachments(work, &node.id).await?,
                     receipts: receipts(work, &node.id).await?,
                     id: node.id.as_str().to_owned(),

@@ -5,7 +5,7 @@ import { applyChanges } from "@/lib/boardSync";
 import { TEST_BOARD_SYNC, wholeChanges } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard } from "@/lib/hylla";
-import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { setLinkRemoved, setLinkStatus } from "@/lib/remote/linkStatus";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -41,7 +41,181 @@ afterEach(() => {
   cleanup();
   clearMocks();
   setLinkStatus("connecting");
+  setLinkRemoved(false);
   vi.unstubAllGlobals();
+});
+
+/** A computer the phone cannot reach: every read fails on the link. */
+function unreachable() {
+  const away = (cmd: string) => () => {
+    throw new RemoteNotConnected(cmd);
+  };
+  desktop({
+    hylla_kanban_board: away("hylla_kanban_board"),
+    hylla_kanban_board_mark: away("hylla_kanban_board_mark"),
+    hylla_kanban_board_since: away("hylla_kanban_board_since"),
+    hylla_board_sync_settings: away("hylla_board_sync_settings"),
+    hylla_workflow_events: away("hylla_workflow_events"),
+  });
+}
+
+/**
+ * The ruling (Rule Zero density): the removal is explained once, in full, on
+ * the phone's band with Pair again. Every surface under it says only its own
+ * effect in a few words, never the cause again, and nothing says "retrying"
+ * or "not connected", since no read will land and no connection is coming.
+ */
+const CAUSE = /removed this device|pair again/i;
+
+describe("KanbanPage on a phone the computer removed", () => {
+  it("the board and the feed say nothing: no failure, no retry, no cause", async () => {
+    unreachable();
+    act(() => {
+      setLinkStatus("lost");
+      setLinkRemoved(true);
+    });
+    render(<KanbanPage />);
+
+    await screen.findByTestId("kanban-writes-off");
+    // Both reads have settled: a failure line had its chance to show.
+    await new Promise((r) => setTimeout(r, 50));
+    expect({
+      board: screen.queryByTestId("kanban-error"),
+      feed: screen.queryByTestId("kanban-feed-error"),
+      retrying: /retrying/i.test(document.body.textContent ?? ""),
+      undeclared: /not declared/i.test(document.body.textContent ?? ""),
+      cause: CAUSE.test(document.body.textContent ?? ""),
+    }).toEqual({
+      board: null,
+      feed: null,
+      retrying: false,
+      undeclared: false,
+      cause: false,
+    });
+  });
+
+  it("the line for the switched-off changes says only that they are off", async () => {
+    unreachable();
+    act(() => {
+      setLinkStatus("lost");
+      setLinkRemoved(true);
+    });
+    render(<KanbanPage />);
+
+    const why = await screen.findByTestId("kanban-writes-off");
+    expect({
+      said: why.textContent,
+      promise: /until it is back|not connected/i.test(
+        document.body.textContent ?? "",
+      ),
+    }).toEqual({ said: "Changes are off.", promise: false });
+  });
+
+  // With a board saved on this device the saved line shows too: when it was
+  // saved, and nothing more, the band above having said why.
+  it("with a saved board, the saved line says only when it was saved", async () => {
+    unreachable();
+    keepBoardCopiesIn({
+      load: async () => ({
+        copy: applyChanges(null, wholeChanges(BOARD)),
+        savedAt: "2026-10-12T08:00:00Z",
+      }),
+      save: async () => {},
+    });
+    try {
+      act(() => {
+        setLinkStatus("lost");
+        setLinkRemoved(true);
+      });
+      render(<KanbanPage />);
+
+      await screen.findByRole("button", { name: /^Open Release name/ });
+      const stale = await screen.findByTestId("kanban-stale");
+      expect({
+        saved: /^Saved [^.]+\.$/.test(stale.textContent ?? ""),
+        cause: CAUSE.test(document.body.textContent ?? ""),
+        notConnected: /not connected/i.test(document.body.textContent ?? ""),
+      }).toEqual({
+        saved: true,
+        cause: false,
+        notConnected: false,
+      });
+    } finally {
+      keepBoardCopiesIn(null);
+    }
+  });
+
+  // A shown card takes the page edge to edge, so the saved line above it
+  // keeps the board's own side room rather than sitting on the screen's edge.
+  it("with a card open over a saved board, the saved line keeps the board's side room", async () => {
+    unreachable();
+    keepBoardCopiesIn({
+      load: async () => ({
+        copy: applyChanges(null, wholeChanges(BOARD)),
+        savedAt: "2026-10-12T08:00:00Z",
+      }),
+      save: async () => {},
+    });
+    try {
+      act(() => {
+        setLinkStatus("lost");
+        setLinkRemoved(true);
+      });
+      render(<KanbanPage />);
+      const onBoard = await screen.findByTestId("kanban-stale");
+      expect(onBoard.className).not.toMatch(/\bpx-4\b/);
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Open Release name/ }),
+      );
+      await screen.findByTestId("kanban-card-body");
+      const overCard = screen.getByTestId("kanban-stale");
+      expect(overCard.className.split(/\s+/)).toEqual(
+        expect.arrayContaining(["px-4", "@min-[48rem]:px-6"]),
+      );
+    } finally {
+      keepBoardCopiesIn(null);
+    }
+  });
+
+  it("with a card open, the card says no failure, no retry and no cause", async () => {
+    const d = goingDown();
+    render(<KanbanPage client={d.client} />);
+    const body = await openCard();
+    d.down();
+    act(() => {
+      setLinkStatus("lost");
+      setLinkRemoved(true);
+    });
+
+    expect({
+      board: within(body).queryByTestId("kanban-card-load-error"),
+      feed: within(body).queryByTestId("kanban-card-feed-error"),
+      retrying: /retrying/i.test(document.body.textContent ?? ""),
+      cause: CAUSE.test(document.body.textContent ?? ""),
+    }).toEqual({ board: null, feed: null, retrying: false, cause: false });
+  });
+});
+
+/**
+ * The link was not up yet, so no declaration was ever asked: the feed's
+ * failure is the link's, and it says so in the link's words.
+ */
+describe("KanbanPage before the phone's first link", () => {
+  it("the workflow feed names the link as the cause, never a missing declaration", async () => {
+    unreachable();
+    render(<KanbanPage />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-feed-error").textContent).toContain(
+        "Can't reach the computer",
+      ),
+    );
+    // Both reads have settled: the declaration's failure had its chance.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByTestId("kanban-feed-error").textContent).not.toMatch(
+      /not declared/i,
+    );
+  });
 });
 
 const BOARD_DOWN = "the board's store is locked";

@@ -268,7 +268,9 @@ pub(crate) async fn resume_then_bad_confirm(
     ws.send(Message::Binary(hello.into()))
         .await
         .expect("the hello");
-    first_answer(&mut ws).await.expect("the desktop replies");
+    if let Err(refused) = first_answer(&mut ws).await {
+        return refused;
+    }
     // Right length for a sealed CONFIRM, wrong bytes: only the phone that ran
     // this exchange can produce the one that opens.
     ws.send(Message::Binary(vec![0u8; 17].into()))
@@ -278,6 +280,18 @@ pub(crate) async fn resume_then_bad_confirm(
         Ok(Some(Ok(Message::Close(Some(f))))) => (u16::from(f.code), f.reason.to_string()),
         other => (0, format!("{other:?}")),
     }
+}
+
+/// What the desktop answers a genuine RESUME hello for `key` with, and nothing
+/// after it: what a replayed recording of that hello looks like. `Ok` is a reply.
+pub(crate) async fn resume_hello(
+    addr: SocketAddr,
+    path: &str,
+    key: &StaticKeypair,
+    desktop: &[u8; KEY_LEN],
+) -> Result<(), Ended> {
+    let (_, hello) = Initiator::resume(key, desktop, path.as_bytes()).expect("a hello");
+    answer_to(addr, path, Message::Binary(hello.into())).await
 }
 
 /// What the desktop answers `first` with, sent as the first message.
@@ -515,6 +529,11 @@ mod proofs {
 
     fn rejected() -> Ended {
         (4000, "rejected".to_owned())
+    }
+
+    /// What a phone that proved a key this desktop unpaired is told.
+    fn removed() -> Ended {
+        (4011, "device_removed".to_owned())
     }
 
     async fn server() -> Served {
@@ -1140,9 +1159,9 @@ mod proofs {
                 a_pty.alive(),
             ),
             (
-                rejected(),
+                removed(),
                 true,
-                Err(rejected()),
+                Err(removed()),
                 Ok(()),
                 vec![*b_key.public()],
                 true,
@@ -1207,8 +1226,10 @@ mod proofs {
             ),
             (
                 true,
-                rejected(),
-                Err(rejected()),
+                // Both links proved their phones, so each is told it was removed; a later dial
+                // under either desktop key cannot prove the pairing and is refused uniformly.
+                removed(),
+                Err(removed()),
                 (
                     Err(rejected()),
                     Err(rejected()),

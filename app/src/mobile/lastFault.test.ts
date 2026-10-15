@@ -39,6 +39,12 @@ describe("why this phone's last connection failed", () => {
     expect(faultOf(decodeClose(CLOSE.PAUSED, "desktop_paused"))).toBe(
       "desktopPaused",
     );
+    expect(faultOf(decodeClose(CLOSE.REMOVED, "device_removed"))).toBe(
+      "removed",
+    );
+    expect(faultText("removed")).toBe(
+      "Why: this computer removed this device. Pair again.",
+    );
     // 1006 is the phone's own "the link failed"; nothing answered it.
     expect(faultOf(decodeClose(1006, "websocket failed"))).toBe("networkLost");
     expect(faultOf(undefined)).toBe("networkLost");

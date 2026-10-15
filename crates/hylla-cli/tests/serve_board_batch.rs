@@ -266,12 +266,13 @@ fn one_invalid_item_refuses_the_batch_and_writes_nothing() {
 }
 
 /// Declares the largest file a card may attach, which an attach needs before it
-/// can size anything.
+/// can size anything, as the person declares it: an agent's MCP call would wait
+/// for their yes on a card of its own.
 fn declare_attachment_limit(data_dir: &Path) {
-    ok(
+    settings_rows::settings_set(
         data_dir,
-        "hylla_settings_attachment_limits_set",
-        json!({"max_bytes": 1024 * 1024}),
+        hylla_settings::ATTACHMENT_LIMITS_KEY,
+        &json!({"max_bytes": 1024 * 1024}).to_string(),
     );
 }
 

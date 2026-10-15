@@ -15,6 +15,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
+mod settings_approval;
 mod settings_rows;
 
 /// Writes one JSON-RPC line and drains stdout until that exact id answers.
@@ -116,10 +117,17 @@ impl Serve {
         )
     }
 
-    /// Calls and asserts success, returning `result.structuredContent`.
+    /// Calls and asserts success, returning `result.structuredContent`. A
+    /// settings write waits for the person; it is approved as the app does,
+    /// and what the call answered is what it then did.
     fn ok(&mut self, name: &str, args: Value) -> Value {
         let response = self.call(name, args);
         assert!(response.get("error").is_none(), "{name} failed: {response}");
+        if hylla_mcp::tools::settings_request::needs_approval(name)
+            && response.pointer("/result/isError") == Some(&json!(true))
+        {
+            return settings_approval::approve(&self._config.path().join("state"), &response);
+        }
         response
             .pointer("/result/structuredContent")
             .unwrap_or_else(|| panic!("{name} carried no structuredContent: {response}"))

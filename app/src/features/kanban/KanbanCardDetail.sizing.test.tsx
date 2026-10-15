@@ -187,8 +187,10 @@ describe.each([
 
   // Six lines and a file left the thread a sliver on a phone. The thread
   // keeps a floor of its own, in rem, and the box scrolls inside what is left.
-  // Only a refusal that cannot otherwise show takes it (`fitPinned`): no
-  // class sets it to nothing unless the box says so.
+  // Only a refusal that cannot otherwise show takes it (`fitPinned`), or a
+  // box whose "To" row is folded into its label line while it is written in
+  // or its list is open (DL-641): no class sets it to nothing unless the box
+  // says so.
   it("leaves the thread a usable least height however tall the box grows", () => {
     renderPanel();
     const thread = screen.getByTestId("kanban-card-body");
@@ -197,6 +199,10 @@ describe.each([
     expect(classes.filter((c) => /(^|:)(min-h-0|basis-0)$/.test(c))).toEqual([
       "[[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0",
       "[[data-card-panel]:has([data-composer-squeezed])_&]:basis-0",
+      "[[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0",
+      "[[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0",
+      "[[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0",
+      "[[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0",
     ]);
   });
 

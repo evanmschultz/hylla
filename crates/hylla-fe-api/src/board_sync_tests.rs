@@ -921,6 +921,113 @@ async fn the_light_list_at_a_working_boards_size() {
     );
 }
 
+/// An archived card whose settings request `settings.db` has decided, while
+/// the board's rows still ask, reads decided in the Archived lane as on the
+/// board: the outcome as its body, the decided column, the request answered.
+/// The card's own rows are untouched.
+#[tokio::test]
+async fn the_archived_lane_shows_a_decision_settings_db_holds() {
+    let dir = tempfile::tempdir().expect("dir");
+    let work = work_on_disk(dir.path()).await;
+    let settings = SettingsDb::open_in_memory().await.expect("settings");
+    let columns = hylla_work::board_columns(&settings).await.expect("columns");
+    let waiting = columns
+        .list()
+        .iter()
+        .find(|c| c.needs_human)
+        .expect("a column asks the person")
+        .name
+        .clone();
+    let done = hylla_work::settings_request::decided_column(&settings)
+        .await
+        .expect("declared");
+    let card = work
+        .create_card(
+            hylla_work::NewCard {
+                key: "archived-ask".into(),
+                author: Author::new("orch").unwrap(),
+                title: "Change setting: Probe".into(),
+                column: waiting.clone(),
+                body: "orch asks to change settings.".into(),
+                to: Vec::new(),
+            },
+            &columns.declared().expect("declared"),
+        )
+        .await
+        .expect("card");
+    let copy = settings.scratch_copy().await.expect("copy");
+    copy.db()
+        .setting_set("probe.archived", &serde_json::json!(true))
+        .await
+        .expect("write the copy");
+    let changes = copy.changes().await.expect("compare");
+    let limits = hylla_work::WorkLimits::resolve(&{
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"),
+        );
+        cascade
+    })
+    .expect("limits");
+    let question = work
+        .ask_settings(
+            &card.id,
+            hylla_work::NewQuestion {
+                key: "archived-ask".into(),
+                author: Author::new("orch").unwrap(),
+                title: "Approve changing Probe?".into(),
+                body: "One setting.".into(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            hylla_work::AskedChange {
+                reason: None,
+                calls: Vec::new(),
+                changes: changes.clone(),
+            },
+            &limits,
+        )
+        .await
+        .expect("ask");
+    let shown = work.node(&card.id).await.unwrap().uuid.to_string();
+    kanban_card_archive(&work, &settings, card.id.as_str(), &shown, true, evan())
+        .await
+        .expect("archive");
+    let page = kanban_archived_page(&work, &settings, None, usize::MAX)
+        .await
+        .expect("page");
+    assert_eq!(page.cards[0].column, waiting, "asks before deciding");
+
+    settings
+        .settings_request_decide(
+            question.id.as_str(),
+            hylla_settings::SettingsDecision::Approve,
+            &changes,
+        )
+        .await
+        .expect("record only");
+    let rows_before = work.history(&card.id).await.expect("history");
+    let page = kanban_archived_page(&work, &settings, None, usize::MAX)
+        .await
+        .expect("page");
+    assert_eq!(page.cards.len(), 1);
+    let decided = &page.cards[0];
+    assert_eq!(decided.id, card.id.as_str());
+    assert!(decided.archived);
+    assert_eq!(
+        decided.column, done,
+        "in the column its answer will leave it"
+    );
+    assert_eq!(decided.body, "Approved: 1 change applied.");
+    assert_eq!(decided.position, None, "an archived card has no place");
+    assert_eq!(
+        work.history(&card.id).await.expect("history"),
+        rows_before,
+        "the record is the rows; reading wrote nothing"
+    );
+}
+
 /// The Archived lane reads page by page, newest archived first, every card
 /// once, each page within the budget unless one card alone is larger, and
 /// says where the next page starts and how many the lane holds.
@@ -944,7 +1051,7 @@ async fn the_archived_lane_pages_every_card_once_within_the_budget() {
         archived_order.push(card.id.as_str().to_owned());
     }
     archived_order.reverse();
-    let one = kanban_archived_page(&work, None, 1)
+    let one = kanban_archived_page(&work, &settings, None, 1)
         .await
         .expect("one card");
     assert_eq!(one.cards.len(), 1, "a page always holds one card");
@@ -953,7 +1060,7 @@ async fn the_archived_lane_pages_every_card_once_within_the_budget() {
     let mut cursor: Option<String> = None;
     let mut pages = 0;
     loop {
-        let page = kanban_archived_page(&work, cursor.as_deref(), budget)
+        let page = kanban_archived_page(&work, &settings, cursor.as_deref(), budget)
             .await
             .expect("page");
         assert_eq!(page.total, ARCHIVED);
@@ -974,7 +1081,7 @@ async fn the_archived_lane_pages_every_card_once_within_the_budget() {
     assert_eq!(read, archived_order, "every card once, newest first");
     assert!(pages > 1, "the budget split the lane");
     assert!(matches!(
-        kanban_archived_page(&work, Some("not a cursor"), budget).await,
+        kanban_archived_page(&work, &settings, Some("not a cursor"), budget).await,
         Err(KanbanBoardError::BadCursor { .. })
     ));
 
@@ -994,7 +1101,7 @@ async fn the_archived_lane_pages_every_card_once_within_the_budget() {
     let declared = kanban_archived(&work, &settings, None).await.expect("page");
     assert_eq!(
         declared,
-        kanban_archived_page(&work, None, budget)
+        kanban_archived_page(&work, &settings, None, budget)
             .await
             .expect("page")
     );

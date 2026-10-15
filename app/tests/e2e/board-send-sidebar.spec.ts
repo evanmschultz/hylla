@@ -289,7 +289,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("each delivery line takes one or two readable lines in the narrow pane", async ({
+  test("each delivery line takes at most three readable lines in the narrow pane", async ({
     page,
   }, info) => {
     test.setTimeout(120_000);
@@ -304,6 +304,33 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     const form = detail.getByTestId("kanban-comment-form");
     const text = `Everyone ${stamp(info)}`;
     await form.getByRole("textbox").fill(text);
+    // Folded to one button in the narrow pane: the first name takes no more
+    // room than its letters, so "+2" follows it with no gap.
+    const folded = form
+      .locator(
+        '[data-testid="composer-to-folded"], [data-testid="composer-to-line"]',
+      )
+      .filter({ visible: true })
+      .first();
+    await expect(folded).toBeVisible();
+    await expect(folded).toContainText("+2");
+    const gap = await folded.evaluate((b) => {
+      const first = b.querySelector("[data-composer-to-first]") as HTMLElement;
+      const range = document.createRange();
+      range.selectNodeContents(first);
+      const words = range.getBoundingClientRect();
+      const cut = first.scrollWidth > first.clientWidth;
+      return {
+        name: first.textContent,
+        cut,
+        after: first.getBoundingClientRect().right - words.right,
+      };
+    });
+    if (!gap.cut)
+      expect(
+        gap.after,
+        `room after the first name: ${JSON.stringify(gap)}`,
+      ).toBeLessThanOrEqual(1);
     await form.getByRole("textbox").press("Control+Enter");
     const mine = detail.locator("[data-entry-id]").filter({ hasText: text });
     const line = mine.locator("[data-delivery-state]");
@@ -316,27 +343,75 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       // lines as words.
       const walk = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
       const tops: number[] = [];
+      const words: { top: number; left: number }[] = [];
       for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
         const range = document.createRange();
         range.selectNodeContents(n);
         for (const r of range.getClientRects())
-          if (r.width > 0) tops.push(r.top);
+          if (r.width > 0) {
+            tops.push(r.top);
+            if (n.textContent?.trim() !== "")
+              words.push({ top: r.top, left: r.left });
+          }
       }
       tops.sort((a, b) => a - b);
       const lines = tops.filter(
         (t, i) => i === 0 || t - tops[i - 1] > lineHeight / 2,
       ).length;
+      // Where each line of words starts.
+      words.sort((a, b) => a.top - b.top);
+      const lefts: number[] = [];
+      let lineTop = Number.NEGATIVE_INFINITY;
+      for (const w of words) {
+        if (w.top - lineTop > lineHeight / 2) {
+          lineTop = w.top;
+          lefts.push(Math.round(w.left));
+        } else
+          lefts[lefts.length - 1] = Math.min(
+            lefts[lefts.length - 1],
+            Math.round(w.left),
+          );
+      }
+      const name = li.querySelector("[data-delivery-first]") as HTMLElement;
+      const box = name.getBoundingClientRect();
+      const probe = document.createElement("span");
+      probe.textContent = "0".repeat(10);
+      probe.style.font = getComputedStyle(name).font;
+      probe.style.position = "absolute";
+      probe.style.whiteSpace = "pre";
+      document.body.append(probe);
+      const ten = probe.getBoundingClientRect().width;
+      probe.remove();
       return {
         lines,
+        lefts,
         height: li.getBoundingClientRect().height,
         lineHeight,
         width: li.getBoundingClientRect().width,
+        name: box.width,
+        nameWhole: name.scrollWidth <= name.clientWidth,
+        room: li.getBoundingClientRect().right - box.left,
+        ten,
       };
     });
-    expect(shape.lines, JSON.stringify(shape)).toBeLessThanOrEqual(2);
+    // The words, the name and "and 2 more": in a pane too narrow for the
+    // name's first letters beside "and 2 more", that goes under it.
+    expect(shape.lines, JSON.stringify(shape)).toBeLessThanOrEqual(3);
+    // Each line it runs on to starts where the first does, never part way
+    // along under the name.
+    expect(
+      new Set(shape.lefts).size,
+      `every line starts at one left: ${JSON.stringify(shape)}`,
+    ).toBe(1);
     expect(shape.height, JSON.stringify(shape)).toBeLessThanOrEqual(
-      shape.lineHeight * 2 + 2,
+      shape.lineHeight * 3 + 2,
     );
+    // The name is never cut to nothing: whole, or its first ten letters, or
+    // the whole of a line narrower than that.
+    if (!shape.nameWhole)
+      expect(shape.name, JSON.stringify(shape)).toBeGreaterThanOrEqual(
+        Math.min(shape.ten, shape.room) - 1,
+      );
     const delivery = mine.getByTestId("delivery");
     await delivery.scrollIntoViewIfNeeded();
     await transitionsDone(page);

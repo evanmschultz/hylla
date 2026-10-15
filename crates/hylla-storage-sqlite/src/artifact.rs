@@ -192,7 +192,7 @@ impl SqliteStorage {
     pub async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, SqliteError> {
         let r = r.clone();
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT display_name, latest_version, split_label_json, structural_only
                  FROM artifacts
@@ -260,7 +260,7 @@ impl SqliteStorage {
     /// written by something other than `upsert_artifact`).
     pub async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, SqliteError> {
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT artifact_id, branch, display_name, latest_version, split_label_json,
                         structural_only

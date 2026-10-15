@@ -319,6 +319,20 @@ impl SqliteStorage {
             .await
     }
 
+    /// The width of the vector index the FILE holds, `None` when it holds
+    /// none, read without writing and without waiting behind this store's
+    /// writes, whatever width this handle is configured at. A caller that
+    /// must not wait on a held write lock asks this before making an index.
+    ///
+    /// # Errors
+    /// [`SqliteError::VectorSchemaUnparseable`] for a table whose width
+    /// cannot be read; driver failures.
+    pub async fn stored_vector_width(&self) -> Result<Option<usize>, SqliteError> {
+        self.conn
+            .with_read(|conn| Self::existing_embedding_dim(conn))
+            .await
+    }
+
     /// Vector-schema body for an operation that already holds the connection.
     pub(crate) fn ensure_vector_schema_ungated(
         &self,
@@ -1217,7 +1231,7 @@ impl SqliteStorage {
         let embedding = embedding.to_vec();
         let scope = scope.cloned();
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let (query, where_clause, scope_params) =
                     this.vector_query_parts(conn, &embedding, scope.as_ref())?;
 
@@ -2106,7 +2120,7 @@ fn embedding_row_to_hit(row: &Row<'_>) -> Result<SearchHit, SqliteError> {
         // Cosine similarity: monotone-decreasing in distance so score-order
         // and distance-order agree. `f32` to match `SearchHit::score`. NULL
         // (undefined cosine, zero-magnitude vector) ⇒ worst score, ranked last.
-        score: distance.map_or(0.0, |d| (1.0 - d) as f32),
+        score: crate::distance::score_of(distance),
         veracity: crate::search::hit_veracity(veracity, &node_id)?,
         matched_facet: Some(facet),
         approximate: Some(false),

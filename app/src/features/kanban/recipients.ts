@@ -102,6 +102,8 @@ function onceEach(
   const out: string[] = [];
   for (const name of names) {
     const current = currentName(name, { aliases });
+    // A blank name is no one: a line saying it went to "" names nobody.
+    if (current.trim() === "") continue;
     if (current !== me && !out.includes(current)) out.push(current);
   }
   return out;
@@ -116,6 +118,26 @@ export function defaultRecipients(
   person: string | null,
 ): string[] {
   return onceEach(names.defaults, person, names.aliases);
+}
+
+/**
+ * Who the next comment goes to once one is sent to `sent`: the defaults
+ * again, in the order the person put them in, so a send never shuffles the
+ * names under them. Defaults they had left off follow, in their own order.
+ * `null` where that is the defaults' own order, so the next starts from them.
+ * Both sides come in by their current names, as the comment box holds them.
+ */
+export function nextAfterSend(
+  defaults: readonly string[],
+  sent: readonly string[],
+): string[] | null {
+  const ours = onceEach(defaults, null, NO_ALIASES);
+  const theirs = onceEach(sent, null, NO_ALIASES);
+  const next = [
+    ...theirs.filter((n) => ours.includes(n)),
+    ...ours.filter((n) => !theirs.includes(n)),
+  ];
+  return next.every((n, i) => n === ours[i]) ? null : next;
 }
 
 /**
@@ -241,7 +263,7 @@ export function deliveryGroups(
 
 /** Whether `item` went to someone who has not said they received it. */
 export function unreceived(item: Sent, aliases: Aliases = NO_ALIASES): boolean {
-  return (item.to ?? []).some(
+  return sentTo(item, aliases).some(
     (name) => deliveryOf(item, name, aliases) !== "received",
   );
 }

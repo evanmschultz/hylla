@@ -23,7 +23,7 @@ export function LoadError({
   return (
     <Alert variant="destructive" data-tone="error" data-testid={testId}>
       <AlertTitle>{title}</AlertTitle>
-      <AlertDescription>{error} — retrying…</AlertDescription>
+      <AlertDescription>{`${error} — retrying…`}</AlertDescription>
     </Alert>
   );
 }

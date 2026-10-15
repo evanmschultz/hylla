@@ -709,7 +709,7 @@ impl SqliteStorage {
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote;
     /// [`SqliteError::Backend`] on a driver failure.
     pub async fn schema_version(&self) -> Result<i64, SqliteError> {
-        self.conn.with_conn(|conn| read_schema_version(conn)).await
+        self.conn.with_read(|conn| read_schema_version(conn)).await
     }
 }
 

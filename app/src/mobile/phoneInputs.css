@@ -241,19 +241,25 @@ html[data-keyboard="open"]
 }
 
 /*
- * While the pinned box is typed in above the keyboard, who it goes to is said
- * on the box's own label line rather than in a row of finger-sized chips: the
- * thread above needs that row. The chips come back when focus leaves the box,
- * as the keyboard goes.
+ * While the pinned box is typed in above the keyboard, who it goes to is on
+ * the box's own label line, one button that opens the same list, rather than
+ * in a row of finger-sized chips: the thread above needs that row (DL-641).
+ * The chips come back when focus leaves the box, as the keyboard goes. While
+ * the line's own list is open the line stays, focus being in the list: gone,
+ * the list would hang from a button no longer drawn.
  */
 html[data-keyboard="open"]
   [data-card-panel]:has([data-composer-box] :focus)
+  [data-composer-to],
+[data-card-panel]:has([data-composer-to-summary] [aria-expanded="true"])
   [data-composer-to] {
   display: none;
 }
 
 html[data-keyboard="open"]
   [data-card-panel]:has([data-composer-box] :focus)
+  [data-composer-to-summary],
+[data-card-panel]:has([data-composer-to-summary] [aria-expanded="true"])
   [data-composer-to-summary] {
   display: block;
 }
@@ -324,10 +330,10 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
   /*
    * Controls hidden from sight must not take focus either. The shortcut hint
    * names keys a phone has none of; the box still reads it as its description.
+   * The box's label line stays: it says who the text goes to (DL-641).
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
   html[data-keyboard="open"] [data-card-panel] [data-card-head-bar],
-  html[data-keyboard="open"] [data-card-panel] [data-composer-head],
   html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
     display: none;
   }

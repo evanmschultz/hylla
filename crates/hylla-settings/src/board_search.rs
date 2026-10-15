@@ -197,9 +197,70 @@ impl SettingsDb {
     }
 }
 
+impl crate::SettingsChangeSet {
+    /// The board search declaration this change set writes, when it writes
+    /// one, so whoever applies it can make ready what that declaration needs
+    /// first. `None` when it leaves the declaration alone or removes it.
+    ///
+    /// # Errors
+    /// [`SettingsError::UnreadableBoardSearch`] for a written value that does
+    /// not parse or validate.
+    pub fn board_search_written(&self) -> Result<Option<BoardSearchSettings>, SettingsError> {
+        let unreadable = |e: String| SettingsError::UnreadableBoardSearch { reason: e };
+        for row in &self.rows {
+            let names_it = row.table == "settings"
+                && row.key.get("key") == Some(&crate::SqlValue::Text(BOARD_SEARCH_KEY.to_owned()));
+            if !names_it {
+                continue;
+            }
+            let Some(after) = &row.after else {
+                return Ok(None);
+            };
+            let Some(crate::SqlValue::Text(value)) = after.get("value") else {
+                return Err(unreadable("the written row holds no text value".to_owned()));
+            };
+            let parsed: BoardSearchSettings =
+                serde_json::from_str(value).map_err(|e| unreadable(e.to_string()))?;
+            parsed.validate().map_err(|e| unreadable(e.to_string()))?;
+            return Ok(Some(parsed));
+        }
+        Ok(None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_change_set_names_the_board_search_it_writes_and_nothing_else() {
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        let copy = db.scratch_copy().await.unwrap();
+        copy.db()
+            .setting_set("board.other", &serde_json::json!(1))
+            .await
+            .unwrap();
+        assert_eq!(
+            copy.changes()
+                .await
+                .unwrap()
+                .board_search_written()
+                .unwrap(),
+            None
+        );
+        copy.db()
+            .board_search_set(&on("embed_board"))
+            .await
+            .unwrap();
+        assert_eq!(
+            copy.changes()
+                .await
+                .unwrap()
+                .board_search_written()
+                .unwrap(),
+            Some(on("embed_board"))
+        );
+    }
 
     fn on(model: &str) -> BoardSearchSettings {
         BoardSearchSettings {

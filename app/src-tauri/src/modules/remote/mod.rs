@@ -11,6 +11,7 @@ mod link_contract;
 mod link_store;
 mod pairing;
 mod presence;
+mod removed;
 mod requests;
 mod rpc;
 mod server;
@@ -19,19 +20,23 @@ mod terminal;
 #[cfg(test)]
 pub(crate) mod testing;
 
+#[cfg(test)]
+pub(crate) use auth::AUTH_TIMEOUT;
 pub use link_store::{Device, LinkStore, LinkStoreError, LinkTtls, Offer, DEVICE_TTL_KEY};
 pub use pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
 pub use presence::{live as live_connections, on_change as on_connections_change, LiveConnection};
+pub use removed::RemovedBook;
 pub use requests::{
     decide as decide_pair_request, on_change as on_pair_requests_change, waiting as pair_requests,
     Decided as PairDecided, NotWaiting, PairRequest,
 };
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{
-    declared_expiry_recheck, start_if_declared, RemoteError, RemoteServer, ALSO_BIND_KEY, BIND_KEY,
-    EXPIRY_RECHECK_KEY, FAILED_AUTHS_KEY, HANDSHAKES_PER_SOURCE_KEY, HANDSHAKE_WINDOW_SECS_KEY,
-    KEYSTROKE_CHAFF_MAX_KEY, KEYSTROKE_CHAFF_MIN_KEY, KEYSTROKE_RECORD_KEY, KEYSTROKE_TICK_KEY,
-    ORIGINS_KEY, PENDING_HANDSHAKES_KEY, RECORD_BUCKETS_KEY,
+    declared_expiry_recheck, start_if_declared, start_unbound_if_declared, RemoteError,
+    RemoteServer, ALSO_BIND_KEY, BIND_KEY, EXPIRY_RECHECK_KEY, FAILED_AUTHS_KEY,
+    HANDSHAKES_PER_SOURCE_KEY, HANDSHAKE_WINDOW_SECS_KEY, KEYSTROKE_CHAFF_MAX_KEY,
+    KEYSTROKE_CHAFF_MIN_KEY, KEYSTROKE_RECORD_KEY, KEYSTROKE_TICK_KEY, ORIGINS_KEY,
+    PENDING_HANDSHAKES_KEY, RECORD_BUCKETS_KEY,
 };
 pub(crate) use share::{desktop_resize_held, is_interaction, typed_locally};
 pub use share::{
@@ -82,6 +87,19 @@ pub(crate) mod log_capture {
             installed,
             "another logger owns this process; nothing is captured"
         );
+    }
+
+    /// Every thread's lines that contain `needle`, drained: for a line a
+    /// server task logs, which runs on no thread the test owns. The needle
+    /// must name something only this test made, such as a device id.
+    pub(crate) fn take_containing(needle: &str) -> Vec<String> {
+        let mut all = LINES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mine, rest): (Vec<_>, Vec<_>) =
+            all.drain(..).partition(|(_, line)| line.contains(needle));
+        *all = rest;
+        mine.into_iter().map(|(_, line)| line).collect()
     }
 
     /// This thread's lines, drained.

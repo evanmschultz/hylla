@@ -194,17 +194,7 @@ pub(crate) async fn unpicked_recipients(
     person: &Author,
     asker: Option<&str>,
 ) -> Result<Vec<String>, KanbanBoardError> {
-    let names = settings.board_names().await?;
-    let defaults = default_recipients(settings).await?;
-    let me = names.current(person.as_str());
-    let mut to: Vec<String> = Vec::new();
-    for name in asker.map(str::to_owned).into_iter().chain(defaults) {
-        let current = names.current(&name);
-        if current != me && !to.iter().any(|t| t == current) {
-            to.push(current.to_owned());
-        }
-    }
-    Ok(to)
+    Ok(hylla_work::settings_request::declared_recipients(settings, person.as_str(), asker).await?)
 }
 
 /// The current names a write by `person` on `card_id` (a new card when

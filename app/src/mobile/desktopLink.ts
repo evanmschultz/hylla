@@ -1,4 +1,8 @@
-import { ConnectionError, type WebSocketLike } from "@/lib/remote/connection";
+import {
+  ConnectionError,
+  type LinkRoute,
+  type WebSocketLike,
+} from "@/lib/remote/connection";
 import { type CloseInfo, decodeClose } from "@/lib/remote/frames";
 import {
   LocalNetworkBlocked,
@@ -6,6 +10,7 @@ import {
   PhoneLinkError,
 } from "@/lib/remote/nativeLink";
 import { createRpcClient, type RpcClient } from "@/lib/remote/rpcClient";
+import { invoke } from "@tauri-apps/api/core";
 
 /** The desktop's command endpoint; the sealed handshake binds it. */
 export const RPC_PATH = "/rpc";
@@ -33,11 +38,38 @@ export class PhoneDialError extends ConnectionError {
 export class LocalNetworkDialError extends ConnectionError {}
 
 /**
+ * Where this phone would leave from to reach each address its desktop is
+ * pinned at, as one line (`link_path` in
+ * `mobile/src-tauri/src/link_commands.rs`). It changes exactly when the
+ * phone's networks do.
+ */
+export function linkPath(): Promise<string> {
+  return invoke<string>("link_path");
+}
+
+/**
+ * Asks the desktop, over the live link, where this phone should dial it
+ * (`rpc_routes`), and pins that. Nothing listed keeps the pin as it is: a
+ * desktop that cannot say leaves the phone dialling what already worked.
+ */
+export async function refreshRoutes(client: RpcClient): Promise<void> {
+  const answer = await client.invoke<{ addrs?: unknown }>("rpc_routes");
+  const addrs = Array.isArray(answer?.addrs)
+    ? answer.addrs.filter((a): a is string => typeof a === "string")
+    : [];
+  if (addrs.length === 0) return;
+  await invoke("link_repin", { addrs });
+}
+
+/** A live link, and which of the desktop's networks it runs over. */
+export type DesktopClient = RpcClient & { readonly route: LinkRoute | null };
+
+/**
  * Opens the pinned desktop's `/rpc` over the native sealed link. The handshake
  * is the admission, so the client is live as soon as the link opens; a link
  * that never opens rejects here with the native side's reason.
  */
-export function dialDesktop(options: DialOptions = {}): Promise<RpcClient> {
+export function dialDesktop(options: DialOptions = {}): Promise<DesktopClient> {
   const open = options.openLink ?? openNativeLink;
   return new Promise((resolve, reject) => {
     let socket: WebSocketLike;
@@ -66,7 +98,12 @@ export function dialDesktop(options: DialOptions = {}): Promise<RpcClient> {
             "the link opened without the desktop's frame bound, so nothing can be framed to it",
           );
         }
-        resolve(createRpcClient(socket, { maxFrame, acceptSplits: true }));
+        resolve(
+          Object.assign(
+            createRpcClient(socket, { maxFrame, acceptSplits: true }),
+            { route: socket.route ?? null },
+          ),
+        );
       } catch (e) {
         socket.close(1000);
         reject(e);
@@ -89,7 +126,7 @@ export function dialDesktop(options: DialOptions = {}): Promise<RpcClient> {
         phone === null
           ? new ConnectionError(
               "closed-before-auth",
-              `the desktop did not answer (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
+              `the computer did not answer (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
               close,
             )
           : new PhoneDialError(phone, close),

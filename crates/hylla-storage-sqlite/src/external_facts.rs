@@ -90,7 +90,7 @@ impl SqliteStorage {
     pub async fn list_external_facts(&self, doi: &str) -> Result<Vec<ExternalFact>, SqliteError> {
         let doi = doi.to_owned();
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT doi, fact_kind, source, payload_json, retrieved_at
                  FROM external_facts WHERE doi = ?1
@@ -161,7 +161,7 @@ impl SqliteStorage {
     pub async fn doi_bindings(&self, doi: &str) -> Result<Vec<DoiBinding>, SqliteError> {
         let doi = doi.to_owned();
         self.conn
-            .with_conn(move |conn| {
+            .with_read(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT scope_kind, artifact_id, branch, node_id
                  FROM doi_nodes WHERE doi = ?1

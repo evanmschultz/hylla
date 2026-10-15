@@ -264,6 +264,9 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # the drag removes among them, and reads what the shell was typed and the kept copy's bytes.
 # `real_app_card_drop` drops files on an open board card, one of them while a comment is
 # still sending, and reads the files waiting in the box and the saved copies.
+# `real_app_card_drop_entropy` drops on a card the careless ways (forty at once, a folder, 100 MB,
+# one file five times, a drag whose card closes under it), then relaunches on the same data and
+# home and checks the project, the thread and a new drop are all still there.
 # `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose}.test.ts`, each on an
 # app of its own, one after another; the board specs' orchestrator writes through `hylla serve` on
 # that app's data dir, with the app binary as the CLI. `board-meaning.test.ts` is in no tier: it
@@ -275,6 +278,8 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `real_app_client_commands_reach_the_stores_over_ipc` calls the client's other commands: the
 # card and board reads and writes, files and their trust, harness and model settings, the
 # workflow events, and an ingest the app refuses.
+# `real_app_settings_request` asks for a settings change through `hylla serve`, quits the app
+# through its own exit, relaunches it and approves in the UI: the change applies exactly once.
 # The binary embeds the front end, so the front end is built first. The WebDriver build shares
 # the Tauri dir: features are part of cargo's unit hash, so neither build evicts the other's
 # artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
@@ -283,7 +288,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "${GATE_BASE:-origin/main}")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_board_control) | binary(real_app_board_specs)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request)'
 if runs real-app; then
   step real-app-frontend env -C app pnpm build
   if [ "$GATE_BACKEND" = shared ]; then

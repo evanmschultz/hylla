@@ -6,19 +6,22 @@
 //! developer resume, so the engine records the answer event and the next step's `caused_by`
 //! names it.
 
-use std::sync::Arc;
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex};
+
+use futures::FutureExt;
 
 use hylla_audit::AuditDb;
 use hylla_config::{Cascade, ConfigError, DataDirs};
 use hylla_runtime::GateProgram;
 use hylla_runtime::run::{DeclaredRunError, DeclaredRunHost, resume_as_developer};
-use hylla_settings::{GateStatus, SettingsDb, SettingsError};
+use hylla_settings::{GateStatus, SettingsDb, SettingsDecision, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 use crate::attachment_save::{self, AttachmentSaveError};
 use crate::card_write::{RecipientError, addressed, unpicked_recipients};
-use crate::dto::CardAnswerOutcome;
+use crate::dto::{CardAnswerOutcome, CardAnswerRequest, CardDecision};
 use crate::parse_node_id;
 use crate::work_board::{KanbanBoardError, card_run_step};
 use crate::workflow_start::run_status_wire;
@@ -49,8 +52,9 @@ pub enum CardAnswerError {
         /// The card named.
         card_id: String,
     },
-    /// A board card's question takes one answer, and it has one.
-    #[error("question {question_id:?} is already answered")]
+    /// A board card's question takes one answer, and it has one: an Approve
+    /// or Deny that lost to an earlier decision gets this too.
+    #[error("This was already answered, so nothing more was done. The card shows the answer.")]
     AlreadyAnswered {
         /// The question named.
         question_id: String,
@@ -97,6 +101,41 @@ pub enum CardAnswerError {
     /// The recipients picked were refused, before the answer is written.
     #[error(transparent)]
     Recipients(#[from] RecipientError),
+    /// The question asks the person to approve a settings change, which only
+    /// Approve or Deny answers.
+    #[error("this asks you to approve a settings change; choose Approve or Deny")]
+    NeedsDecision,
+    /// Approve or Deny was sent for a question that asks no settings change.
+    #[error("this question asks for a reply, not Approve or Deny")]
+    NotASettingsRequest,
+    /// Approve or Deny carries no files.
+    #[error("Approve or Deny carries no files; nothing was decided")]
+    DecisionWithFiles,
+    /// A setting the request changes is not what it was when it was asked,
+    /// so nothing was applied and the request stays open.
+    #[error(
+        "{setting} changed after this was asked, so nothing was applied. Deny it, and the agent can ask again."
+    )]
+    SettingsChanged {
+        /// The setting, by the name the Settings window gives it.
+        setting: String,
+    },
+    /// `settings.db` refused or failed the decision; nothing was applied.
+    #[error("the decision could not be recorded, so nothing was applied: {0}")]
+    Decision(String),
+    /// What an approved setting needs could not be made ready, so nothing
+    /// was applied and the request stays open.
+    #[error(
+        "{name} could not be made ready, so nothing was applied: {reason}. Deny it, and the agent can ask again."
+    )]
+    NotReady {
+        /// The setting, by its key.
+        setting: &'static str,
+        /// The setting, by the name the Settings window gives it.
+        name: String,
+        /// Why, in the refusal's own words.
+        reason: String,
+    },
 }
 
 impl From<AttachmentSaveError> for CardAnswerError {
@@ -110,12 +149,219 @@ impl From<AttachmentSaveError> for CardAnswerError {
 pub struct CardAnswerRunner {
     host: DeclaredRunHost,
     settings: SettingsDb,
-    work: WorkGraph,
+    /// Shared with the catch-ups this host leaves running.
+    work: Arc<WorkGraph>,
     developer: Author,
+    /// The host's governing cascade: an approved setting is made ready under
+    /// the same declarations the host then uses it by.
+    cascade: Cascade,
     /// Why every resume would fail on a run bound, `None` when none would. Resolved at open
     /// because a cascade's layers are fixed when it is built, so the answer-time value is the same;
     /// shared because every refused answer returns it.
     undeclared: Option<Arc<ConfigError>>,
+    /// The one catch-up this host may have running, which nothing waits on
+    /// but [`caught_up`](Self::caught_up).
+    catching_up: SingleFlight,
+    /// Why the last try to make meaning search's index failed, if it did.
+    meaning_index: MeaningIndex,
+}
+
+/// Where meaning search stands while its index is not made yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeaningIndexState {
+    /// Being made, or about to be.
+    GettingReady,
+    /// The last try failed, and nothing is trying now.
+    Failed {
+        /// What kind of failure it was.
+        cause: hylla_work::IndexFailCause,
+        /// Why, in the failure's own words.
+        reason: String,
+    },
+}
+
+/// A job that runs at most once at a time. Asked for while it runs, it runs
+/// once more after, however many times it was asked meanwhile: every ask is
+/// covered by a run that starts after it, and asks never pile up runs that
+/// each wait on the same lock.
+#[derive(Default)]
+struct SingleFlight {
+    state: Arc<Mutex<Flight>>,
+    /// Told whenever the runs stop, for [`SingleFlight::idle`].
+    ended: Arc<tokio::sync::Notify>,
+}
+
+#[derive(Default)]
+struct Flight {
+    /// A run is under way, or about to check for another.
+    running: bool,
+    /// Asked for while running: one more run follows.
+    again: bool,
+}
+
+impl SingleFlight {
+    fn flight(state: &Mutex<Flight>) -> std::sync::MutexGuard<'_, Flight> {
+        state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Runs `job` now, or once more after the run under way.
+    fn request<F, Fut>(&self, job: F)
+    where
+        F: Fn() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        {
+            let mut flight = Self::flight(&self.state);
+            if flight.running {
+                flight.again = true;
+                return;
+            }
+            flight.running = true;
+        }
+        let (state, ended) = (Arc::clone(&self.state), Arc::clone(&self.ended));
+        // Detached: `idle` waits on `ended`, and a run that panics is caught
+        // so `running` is always cleared.
+        drop(tokio::spawn(async move {
+            loop {
+                if let Err(panic) = AssertUnwindSafe(job()).catch_unwind().await {
+                    tracing::warn!(
+                        panic = panic_words(panic.as_ref()),
+                        "a settings catch-up ended without finishing"
+                    );
+                }
+                let mut flight = Self::flight(&state);
+                if flight.again {
+                    flight.again = false;
+                    continue;
+                }
+                flight.running = false;
+                break;
+            }
+            ended.notify_waiters();
+        }));
+    }
+
+    /// Whether a run is under way or owed.
+    fn running(&self) -> bool {
+        Self::flight(&self.state).running
+    }
+
+    /// Waits until no run is under way or owed.
+    async fn idle(&self) {
+        loop {
+            let ended = self.ended.notified();
+            tokio::pin!(ended);
+            // Registered before the check, so an end between the two is seen.
+            ended.as_mut().enable();
+            if !Self::flight(&self.state).running {
+                return;
+            }
+            ended.await;
+        }
+    }
+}
+
+/// Why the board's vector index for meaning search could not be made, kept
+/// so a meaning search says so rather than "getting ready" for ever. Cleared
+/// by a pass that makes it, finds it made, or is asked to try again.
+#[derive(Clone, Default)]
+struct MeaningIndex(Arc<Mutex<Option<(hylla_work::IndexFailCause, String)>>>);
+
+impl MeaningIndex {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(hylla_work::IndexFailCause, String)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn failed(&self, refusal: &hylla_work::BoardSearchRefusal) {
+        *self.slot() = Some((hylla_work::IndexFailCause::of(refusal), refusal.to_string()));
+    }
+
+    fn clear(&self) {
+        *self.slot() = None;
+    }
+
+    fn failure(&self) -> Option<(hylla_work::IndexFailCause, String)> {
+        self.slot().clone()
+    }
+}
+
+/// Why one catch-up pass stopped short.
+enum CatchUp {
+    /// `work.db` was held by another writer: try again.
+    Held(Box<dyn std::error::Error + Send + Sync>),
+    /// Anything else, each failure already logged: left for the next
+    /// decision, answer or start.
+    Failed,
+}
+
+/// Logs a catch-up leg that failed for a reason other than a held lock.
+fn leg_failed(leg: &'static str, e: &dyn std::error::Error) {
+    tracing::warn!(
+        leg,
+        error = %e,
+        "a settings decision is recorded but what it owes work.db could not be written; board \
+         reads show the decision, and the next decision or answer tries again"
+    );
+}
+
+/// One catch-up pass: every recorded decision's answer onto the board, then
+/// the vector index an approved meaning search needs. The two are owed
+/// apart, so the index is made even when an answer could not be written:
+/// meaning search never stays "getting ready" behind an unrelated fault. A
+/// held lock on either leg tries the whole pass again.
+async fn catch_up_once(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    developer: &Author,
+    cascade: &Cascade,
+    index: &MeaningIndex,
+) -> Result<(), CatchUp> {
+    let mut failed = false;
+    match hylla_work::settings_request::finish_decided(work, settings, developer).await {
+        Ok(done) if !done.is_empty() => tracing::info!(
+            answered = done.len(),
+            "settings decisions caught up on the board"
+        ),
+        Ok(_) => {}
+        Err(e) if e.is_lock_contention() => return Err(CatchUp::Held(Box::new(e))),
+        Err(e) => {
+            leg_failed("answers", &e);
+            failed = true;
+        }
+    }
+    match hylla_work::ready_declared_board_search(work, settings, Some(cascade)).await {
+        Ok(made) => {
+            index.clear();
+            if made {
+                tracing::info!("the board's vector index for meaning search is made");
+            }
+        }
+        Err(e)
+            if matches!(&e, hylla_work::BoardSearchRefusal::Work(inner)
+                if inner.is_lock_contention()) =>
+        {
+            return Err(CatchUp::Held(Box::new(e)));
+        }
+        Err(e) => {
+            leg_failed("meaning-search index", &e);
+            index.failed(&e);
+            failed = true;
+        }
+    }
+    if failed { Err(CatchUp::Failed) } else { Ok(()) }
+}
+
+/// What a caught panic said, when it said it as text.
+fn panic_words(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a panic with no message")
 }
 
 impl CardAnswerRunner {
@@ -123,6 +369,11 @@ impl CardAnswerRunner {
     /// answer and the run's board rows share one graph. `developer` authors every answer and the
     /// rows the resumed run projects; `gate` is the host's own binary, which every spawned agent's
     /// MCP entry launches.
+    ///
+    /// A settings request `settings.db` holds a decision on whose answer is not on the board
+    /// (the process stopped between the two writes) starts catching up here, without holding the
+    /// start, to whom the decision's row names: until it lands, every board read shows the
+    /// decision from `settings.db`.
     ///
     /// # Errors
     /// `work.db` cannot be opened, or its write-contention declaration is absent or invalid.
@@ -145,17 +396,108 @@ impl CardAnswerRunner {
             settings.clone(),
             audit,
             dirs,
-            cascade,
+            cascade.clone(),
             developer.clone(),
             gate,
         );
-        Ok(Self {
+        let runner = Self {
             host,
             settings,
-            work,
+            work: Arc::new(work),
             developer,
+            cascade,
             undeclared,
-        })
+            catching_up: SingleFlight::default(),
+            meaning_index: MeaningIndex::default(),
+        };
+        runner.catch_up();
+        Ok(runner)
+    }
+
+    /// Asks for what every decision `settings.db` holds still owes `work.db`,
+    /// and returns at once: nobody waits on it, since every board read
+    /// already shows the decision. That is each answer the board's rows do
+    /// not hold yet, written to whom the decision's own row names, and the
+    /// board's vector index when an approval turned meaning search on (until
+    /// it is made, a meaning search says it is getting ready). At most one
+    /// catch-up runs at a time; asked for while one runs, it runs once more
+    /// after.
+    ///
+    /// `work.db` held by another writer past the declared wait is no fault of
+    /// the decision, so the catch-up logs it and tries again at once, each try
+    /// waiting as the declared lock policy says, until the lock goes. Any
+    /// other failure is logged and left for the next decision or answer, or
+    /// the next start.
+    fn catch_up(&self) {
+        let work = Arc::clone(&self.work);
+        let settings = self.settings.clone();
+        let developer = self.developer.clone();
+        let cascade = Arc::new(self.cascade.clone());
+        let index = self.meaning_index.clone();
+        self.catching_up.request(move || {
+            let (work, settings, developer, cascade, index) = (
+                Arc::clone(&work),
+                settings.clone(),
+                developer.clone(),
+                Arc::clone(&cascade),
+                index.clone(),
+            );
+            async move {
+                loop {
+                    match catch_up_once(&work, &settings, &developer, &cascade, &index).await {
+                        Ok(()) => return,
+                        Err(CatchUp::Held(e)) => {
+                            tracing::warn!(
+                                error = %e,
+                                "a settings decision is recorded but work.db is held by another \
+                                 writer; board reads show the decision, and the catch-up tries \
+                                 again"
+                            );
+                            // Spaced by the declared policy's longest backoff,
+                            // so a policy that waits on nothing still does
+                            // not spin.
+                            if let Some(policy) = work.lock_policy() {
+                                tokio::time::sleep(policy.max_backoff()).await;
+                            }
+                        }
+                        Err(CatchUp::Failed) => return,
+                    }
+                }
+            }
+        });
+    }
+
+    /// Waits until no catch-up is running or owed, each landed or logged.
+    /// Nothing a person does waits on this; a test or a host closing down
+    /// does.
+    pub async fn caught_up(&self) {
+        self.catching_up.idle().await;
+    }
+
+    /// Where meaning search stands while a search found its index not made:
+    /// failed, with the reason, when the last try failed and none is under
+    /// way; otherwise getting ready, and a try is asked for when none is
+    /// under way, so "getting ready" always has something making it.
+    #[must_use]
+    pub fn meaning_index_state(&self) -> MeaningIndexState {
+        if self.catching_up.running() {
+            return MeaningIndexState::GettingReady;
+        }
+        match self.meaning_index.failure() {
+            Some((cause, reason)) => MeaningIndexState::Failed { cause, reason },
+            None => {
+                self.catch_up();
+                MeaningIndexState::GettingReady
+            }
+        }
+    }
+
+    /// The person's "Try again" after meaning search failed to get ready:
+    /// the failure is set aside and the index is tried again, in the
+    /// background like every catch-up.
+    pub fn retry_meaning_index(&self) {
+        self.meaning_index.clear();
+        self.catch_up();
     }
 
     /// Records the developer's `text` as the answer to `question_id` on `card_id`, addressed to
@@ -206,18 +548,204 @@ impl CardAnswerRunner {
             .await
     }
 
-    /// The one answer path; `to` of `None` addresses the asker and the default recipients.
-    async fn answer_to(
+    /// Answers as `request` says: the person's Approve or Deny on a settings
+    /// request, or their written answer to any other question. Every host,
+    /// the phone's included, answers through here.
+    ///
+    /// # Errors
+    /// As [`answer_with_files`](Self::answer_with_files) and
+    /// [`decide`](Self::decide).
+    pub async fn answer_request(
+        &self,
+        request: CardAnswerRequest,
+    ) -> Result<CardAnswerOutcome, CardAnswerError> {
+        match request.decision {
+            Some(decision) => {
+                if !request.attachments.is_empty() {
+                    return Err(CardAnswerError::DecisionWithFiles);
+                }
+                self.decide(
+                    &request.card_id,
+                    &request.question_id,
+                    decision,
+                    &request.text,
+                    request.to,
+                )
+                .await
+            }
+            None => {
+                self.answer_to(
+                    &request.card_id,
+                    &request.question_id,
+                    &request.text,
+                    request.attachments,
+                    request.to,
+                )
+                .await
+            }
+        }
+    }
+
+    /// The person's Approve or Deny on the settings request `question_id` on
+    /// `card_id`. An approval applies every change in one write, or none when
+    /// a setting changed since it was asked; a denial applies nothing and
+    /// carries `text`, their words, back to the agent that asked.
+    ///
+    /// # Errors
+    /// [`CardAnswerError::NotASettingsRequest`],
+    /// [`CardAnswerError::SettingsChanged`], [`CardAnswerError::Decision`],
+    /// or as [`answer`](Self::answer).
+    pub async fn decide(
         &self,
         card_id: &str,
         question_id: &str,
+        decision: CardDecision,
         text: &str,
-        attachments: Vec<String>,
         to: Option<Vec<String>>,
     ) -> Result<CardAnswerOutcome, CardAnswerError> {
-        if text.trim().is_empty() {
-            return Err(CardAnswerError::EmptyAnswer);
+        let decided = self
+            .decide_once(card_id, question_id, decision, text, to)
+            .await;
+        // Whatever this call did, a decision's row still behind gets its try.
+        self.catch_up();
+        decided
+    }
+
+    /// [`decide`](Self::decide), with no catch-up after it.
+    async fn decide_once(
+        &self,
+        card_id: &str,
+        question_id: &str,
+        decision: CardDecision,
+        text: &str,
+        to: Option<Vec<String>>,
+    ) -> Result<CardAnswerOutcome, CardAnswerError> {
+        let (_card, question) = self.question_on(card_id, question_id).await?;
+        if question.settings_approval.is_none() {
+            return Err(CardAnswerError::NotASettingsRequest);
         }
+        let to = match to {
+            Some(to) => to,
+            None => {
+                unpicked_recipients(
+                    &self.settings,
+                    &self.developer,
+                    Some(question.author.as_str()),
+                )
+                .await?
+            }
+        };
+        let to = addressed::<CardAnswerError>(
+            &self.work,
+            &self.settings,
+            &self.developer,
+            Some(card_id),
+            &to,
+            text,
+        )
+        .await?;
+        if decision == CardDecision::Approve {
+            self.ready_for_approval(&question).await?;
+        }
+        let comment = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
+        let decision = match decision {
+            CardDecision::Approve => SettingsDecision::Approve,
+            CardDecision::Deny => SettingsDecision::Deny { comment },
+        };
+        // Whom the answer goes to is recorded in the decision's own row, in
+        // the same write, so whichever pass or process writes the answer,
+        // after a restart included, reaches them; a call that lost records
+        // nothing, its pick included.
+        let recorded = hylla_work::settings_request::record(
+            &self.work,
+            &self.settings,
+            &question.id,
+            &self.developer,
+            decision,
+            Some(to),
+        )
+        .await;
+        let refused = |e: WorkError| match e {
+            WorkError::AlreadyAnswered { .. } => CardAnswerError::AlreadyAnswered {
+                question_id: question_id.to_owned(),
+            },
+            WorkError::NotASettingsRequest { .. } => CardAnswerError::NotASettingsRequest,
+            WorkError::SettingsDecision(inner) => match *inner {
+                SettingsError::ChangeStale { setting } => {
+                    CardAnswerError::SettingsChanged { setting }
+                }
+                SettingsError::RequestDecided { .. } => CardAnswerError::AlreadyAnswered {
+                    question_id: question_id.to_owned(),
+                },
+                other => CardAnswerError::Decision(other.to_string()),
+            },
+            other => other.into(),
+        };
+        // settings.db is the truth about a decision, and every board read
+        // shows what it holds, so the call returns once it is recorded; the
+        // card's row is the catch-up's. Only the call settings.db recorded is
+        // told it decided; any other was already answered, whatever it
+        // asked, since the board already shows the decision held.
+        let recorded = recorded.map_err(refused)?;
+        if !recorded.own {
+            return Err(CardAnswerError::AlreadyAnswered {
+                question_id: question_id.to_owned(),
+            });
+        }
+        Ok(CardAnswerOutcome {
+            answer_id: recorded.answer_id.as_str().to_owned(),
+            run_id: None,
+            step_key: None,
+            run_status: None,
+        })
+    }
+
+    /// Checks, before an approval applies the request on `question`, that
+    /// what it needs outside `settings.db` can be made: a board search turned
+    /// on needs a vector index at the named model's declared width. It only
+    /// reads, so a held `work.db` never holds the approval up; the index is
+    /// the catch-up's to make once the approval is recorded. Asking made none
+    /// of it; a request already decided needs none.
+    ///
+    /// # Errors
+    /// [`CardAnswerError::NotReady`] naming the setting; nothing is applied.
+    async fn ready_for_approval(&self, question: &WorkNode) -> Result<(), CardAnswerError> {
+        let Some(hylla_work::SettingsApproval::Request { changes, .. }) =
+            &question.settings_approval
+        else {
+            return Ok(());
+        };
+        let not_ready = |reason: String| CardAnswerError::NotReady {
+            setting: hylla_settings::BOARD_SEARCH_KEY,
+            name: hylla_settings::settings_key_words(hylla_settings::BOARD_SEARCH_KEY),
+            reason,
+        };
+        if self
+            .settings
+            .settings_request_decision(question.id.as_str())
+            .await
+            .map_err(|e| CardAnswerError::Decision(e.to_string()))?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let Some(board) = changes
+            .board_search_written()
+            .map_err(|e| not_ready(e.to_string()))?
+        else {
+            return Ok(());
+        };
+        hylla_work::check_board_search(&self.work, Some(&self.cascade), &board)
+            .await
+            .map_err(|e| not_ready(e.to_string()))
+    }
+
+    /// The card and the question on it the ids name.
+    async fn question_on(
+        &self,
+        card_id: &str,
+        question_id: &str,
+    ) -> Result<(WorkNode, WorkNode), CardAnswerError> {
         let card = self
             .node_of(card_id, WorkNodeKind::Card)
             .await?
@@ -241,6 +769,44 @@ impl CardAnswerRunner {
                 question_id: question_id.to_owned(),
                 card_id: card_id.to_owned(),
             });
+        }
+        Ok((card, question))
+    }
+
+    /// The one answer path; `to` of `None` addresses the asker and the default recipients.
+    async fn answer_to(
+        &self,
+        card_id: &str,
+        question_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        to: Option<Vec<String>>,
+    ) -> Result<CardAnswerOutcome, CardAnswerError> {
+        let answered = self
+            .answer_once(card_id, question_id, text, attachments, to)
+            .await;
+        // Whatever this call did, a decision's row still behind gets its try.
+        self.catch_up();
+        answered
+    }
+
+    /// [`answer_to`](Self::answer_to), with no catch-up after it.
+    async fn answer_once(
+        &self,
+        card_id: &str,
+        question_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        to: Option<Vec<String>>,
+    ) -> Result<CardAnswerOutcome, CardAnswerError> {
+        if text.trim().is_empty() {
+            return Err(CardAnswerError::EmptyAnswer);
+        }
+        let (card, question) = self.question_on(card_id, question_id).await?;
+        // Refused before anything is checked or written: only Approve or
+        // Deny answers a settings request.
+        if question.settings_approval.is_some() {
+            return Err(CardAnswerError::NeedsDecision);
         }
         let picked = match to {
             Some(to) => to,
@@ -406,4 +972,96 @@ fn now_unix_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Long enough that only a broken flight reaches it, so a hang fails loud.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// How many runs overlap, the most that ever did, and how many ran.
+    #[derive(Default)]
+    struct Runs {
+        active: AtomicUsize,
+        most: AtomicUsize,
+        done: AtomicUsize,
+    }
+
+    /// A run that takes a while, as a catch-up waiting on a held lock does.
+    fn slow_job(
+        runs: &Arc<Runs>,
+    ) -> impl Fn() -> futures::future::BoxFuture<'static, ()> + Send + use<> {
+        let runs = Arc::clone(runs);
+        move || {
+            let runs = Arc::clone(&runs);
+            async move {
+                let now = runs.active.fetch_add(1, Ordering::SeqCst) + 1;
+                runs.most.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                runs.active.fetch_sub(1, Ordering::SeqCst);
+                runs.done.fetch_add(1, Ordering::SeqCst);
+            }
+            .boxed()
+        }
+    }
+
+    async fn idle(flight: &SingleFlight) {
+        tokio::time::timeout(PATIENCE, flight.idle())
+            .await
+            .expect("the flight ends");
+    }
+
+    /// Many asks while a run is under way, from many tasks at once, make one
+    /// more run after it, never a second run beside it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn asks_during_a_run_make_one_more_run_and_never_two_at_once() {
+        let flight = Arc::new(SingleFlight::default());
+        let runs = Arc::new(Runs::default());
+        flight.request(slow_job(&runs));
+        let asks = (0..16).map(|_| {
+            let (flight, runs) = (Arc::clone(&flight), Arc::clone(&runs));
+            tokio::spawn(async move {
+                for _ in 0..8 {
+                    flight.request(slow_job(&runs));
+                    tokio::task::yield_now().await;
+                }
+            })
+        });
+        for ask in futures::future::join_all(asks).await {
+            ask.expect("asked");
+        }
+        idle(&flight).await;
+        assert_eq!(runs.most.load(Ordering::SeqCst), 1, "never two at once");
+        assert_eq!(
+            runs.done.load(Ordering::SeqCst),
+            2,
+            "the run under way, then one more for every ask during it"
+        );
+
+        flight.request(slow_job(&runs));
+        idle(&flight).await;
+        assert_eq!(
+            runs.done.load(Ordering::SeqCst),
+            3,
+            "an ask after the runs end starts one"
+        );
+        assert_eq!(runs.most.load(Ordering::SeqCst), 1);
+    }
+
+    /// A run that panics still ends the flight, so the next ask runs.
+    #[tokio::test]
+    async fn a_run_that_panics_leaves_the_flight_free_for_the_next_ask() {
+        let flight = SingleFlight::default();
+        flight.request(|| async { panic!("the run failed") });
+        idle(&flight).await;
+        let runs = Arc::new(Runs::default());
+        flight.request(slow_job(&runs));
+        idle(&flight).await;
+        assert_eq!(runs.done.load(Ordering::SeqCst), 1);
+    }
 }

@@ -200,7 +200,9 @@ async fn project_unprojected_runs(
     let author = Author::new(PROJECTION_AUTHOR)?;
     for run in &fresh {
         let mut projection = WorkProjection::new(
-            WorkGraph::from_storage(work.storage().clone()).await?,
+            WorkGraph::from_storage(work.storage().clone())
+                .await?
+                .with_lock_policy(work.lock_policy()),
             settings.clone(),
             author.clone(),
             run.clone(),

@@ -147,6 +147,34 @@ describe("the pair screen a reader meets first", () => {
     expect(onPair.mock.calls[0][0]).toBe(link);
   });
 
+  // The ruling: a refused link is spent. The field empties, so whatever lands
+  // in it next, by a paste or by the keyboard's own insert, is the only link.
+  it("a refused link leaves the field empty, so the next one is all it holds", async () => {
+    const onPair = vi.fn(async (_link: string, _label: string) => {});
+    show({ onPair, error: "That link is not a Hylla pairing link." });
+    openMore();
+    const first = "http://10.0.0.2:4960/#v=2&k=aa";
+    const second = "http://10.0.0.2:4960/#v=2&k=bb";
+    const field = () =>
+      screen.getByLabelText(/pairing link/i) as HTMLInputElement;
+    fireEvent.paste(field(), { clipboardData: { getData: () => first } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    });
+    const after = field().value;
+    // An insert with no paste event, as a keyboard's own paste can be.
+    fireEvent.change(field(), {
+      target: { value: `${field().value}${second}` },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    });
+    expect({ after, sent: onPair.mock.calls.map((c) => c[0]) }).toEqual({
+      after: "",
+      sent: [first, second],
+    });
+  });
+
   it("scans even with the name cleared, sending the platform name instead", async () => {
     const onPair = vi.fn(async (_link: string, _label: string) => {});
     show({ onPair, scanner: camera({ scan: async () => "LINK" }) });

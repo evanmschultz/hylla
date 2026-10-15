@@ -20,7 +20,7 @@ impl SqliteStorage {
         validate_artifact(artifact)?;
         let artifact = artifact.clone();
         self.conn
-            .with_conn(move |conn| mutation_epoch_in_transaction(conn, &artifact))
+            .with_read(move |conn| mutation_epoch_in_transaction(conn, &artifact))
             .await
     }
 }

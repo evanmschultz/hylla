@@ -166,7 +166,7 @@ describe("retryDelay", () => {
 
   /**
    * A desktop that restarts takes minutes to answer again. A budget spent
-   * before then leaves a paired phone on "Can't reach the desktop" until a
+   * before then leaves a paired phone on "Can't reach the computer" until a
    * person taps, for a drop nobody on the phone caused.
    */
   it("the shipped budget keeps redialling through a desktop restart of five minutes", () => {
