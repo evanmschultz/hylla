@@ -644,7 +644,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [I1](#i1) | People, agents, authors | People and agents as two lists; each write keeps id + name | [P1](#p1) |
 | [I2](#i2) | What one agent is | Answered (DL-535 item 1): ids are UUIDv7; a restarted or compacted agent keeps its id, each restart logged. Open: when a terminal agent's id is minted | [I1](#i1) [T1](#t1) |
 | [I3](#i3) | Names | Default template; freed at session end (unique everywhere is ruled); names may repeat over time (DL-534 item 7, DL-438 item 5) | [I2](#i2) |
-| [I4](#i4) | Recipients (To:) | DL-636: structured field only; stable ids; ended recipients retained; recovery, escalation and restart-safe blocking follow declarations | [I2](#i2) [L3](#l3) [L5](#l5) [I3](#i3) [I5](#i5) [I8](#i8) [B1](#b1) [B8](#b8) |
+| [I4](#i4) | Recipients (To:) | DL-636/637: one combined change; shared structured recipients and stable ids; provisional declared ended rule; pending items retained; declared recovery and restart-safe blocks | [I2](#i2) [L3](#l3) [L5](#l5) [I3](#i3) [I5](#i5) [I8](#i8) [B1](#b1) [B8](#b8) |
 | [I5](#i5) | Headless delivery | Run a small test first: does an addressed item reach an agent with no terminal through the channel | — |
 | [I6](#i6) | Target before Send | Preview all selected recipients and projects; declared reach governs choices; cross-project picker layout open | [I3](#i3) [B8](#b8) [S1](#s1) [S7](#s7) |
 | [I7](#i7) | Pinning an agent | The app locks the agent in each Hylla terminal; an agent started outside Hylla is matched by its exact folder | [P1](#p1) [P2](#p2) [P3](#p3) [I2](#i2) [K8](#k8) [T5](#t5) |
@@ -2347,23 +2347,30 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 <a id="i4"></a>
 ### I4 · Recipients (To:)
 
-- **In short:** recipients are structured data, separate from the Markdown body (DL-636).
+- **In short:** one combined recipient change, checked in small internal steps; no interim name-based release or routing-only patch (DL-636, DL-637). Recipients are structured data, separate from the Markdown body.
+  - The picker, MCP tools and workflows use one shared live-recipient source and the same permission checks. JSON/key-value is the boundary analogy, not a mandate for a literal SQL column.
   - People use the app's picker. Agents use the explicit `to` field. Only those recipients receive the entry.
   - An at-sign in prose, an email, a quote or a code example is text. It must neither route nor refuse an entry.
   - Show **To:** from the stored recipient field, without requiring a duplicate line in the body.
 - **Identity:** each recipient has a stable id and a reusable readable name. A rename changes the label, never who received past entries. Audit keeps the actual id, not only the name.
   - Retired names leave the picker. A stale selection fails plainly and offers a refresh; it never redirects silently.
   - A Hylla workflow registers its agents when it launches, within the user's project and level rules. Its declaration determines their lifecycle; temporary run agents leave the picker when the run ends.
-- **New send to an ended agent:** refuse and keep the text (DL-534 item 7, DL-636). Offer forwarding only where the declared rules permit it. A new holder of the same name has a separate id and is never an automatic recipient.
+- **When an agent ends (DL-637):** a declared, provisional default, not a compiled blanket policy.
+  - Local session: confirmed process-owner exit, not merely a released name lock. A dropped connection is not an end. Resume the same id only with same-session proof.
+  - Workflow agent: its run ends. A session on another machine ends only when removed under the provisional rule.
+  - A missing API end notice does not prove continued work. Plan process visibility with the developer and Valv first; then carry the agreed design into Hylla ([K](#sec-k)).
+- **New send to an ended agent:** refuse and keep the text (DL-534 item 7, DL-636, DL-637). Offer forwarding only where the declared rules permit it. A new holder of the same name has a separate id and is never an automatic recipient.
 - **An existing unanswered item when its agent ends:** keep it addressed to that agent, show ended, tell the sender at once, and preserve the recipient history (DL-636).
   - Reassignment, starting or restarting an agent must obey the declared user, project, level and Hylla workflow permissions.
   - If the caller cannot recover or reassign, escalate to the declared target: an orchestrator, a higher agent or a person. No fixed 'one level up' rule and no automatic permission grant.
   - Work that depends on the unresolved item stays blocked until the workflow and board declarations' resolution condition is met. Blocks survive restart.
   - Done and archive are possible declared resolutions, never universal release rules. Card grouping alone does not create a wait; [B10](#b10) keeps that choice separate.
 - **Delivery:** at once through the MCP channel, never typed into a terminal. Receipts distinguish handed to the connection from acknowledged by the agent (DL-439). Respond / Respond all use actual stored recipients (DL-554, DL-636).
-- **Evidence boundary:** the board communication test exercised explicit MCP recipients. Card `7c063522` records body-text routing as a defect. DL-636 is the required replacement, not proof it shipped; the concrete design still needs checked research against the existing app, MCP, phone, workflow and audit paths.
+- **Evidence boundary:** the board communication test exercised explicit MCP recipients. Cards `7c063522` and `5055f69e` record the defect and combined replacement. DL-636 and DL-637 are requirements, not proof they shipped; orch's storage recommendation remains subject to implementation checks across app, MCP, phone, workflow and audit paths.
 - **Acceptance owed:** plain text cannot send or reject; rename cannot move old entries; stale picks cannot redirect; forbidden recovery escalates without changing identity; declared dependent work cannot proceed before resolution; restart cannot release the block. Prove the permitted recovery and resolution paths too.
-- **Card:** `7c063522`, `0c9b28da`.
+  - Prove the real picker excludes the stale `planner-oai` recipient while preserving historical attribution. Removing past writers from one source is not sufficient evidence.
+  - Prove owner exit versus lock release, connection loss without exit, same-session resume, workflow run end and the remote limit. Prove the provisional default can change through declaration without recompiling.
+- **Card:** `5055f69e`, `7c063522`, `0c9b28da`.
 - **Unblocks:** Wave 3, Rust lane B: explicit recipients with receipts, after the channel test.
 - **Depends on:** [L5](#l5) — reach and action authority stay separate; workflow recovery cannot grant access above the caller's declared scope.
 - **Depends on:** [B8](#b8) — several recipients per send, each with its own receipt.
@@ -2963,7 +2970,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Required: a2, b2, c1.** One send may have several structured recipients; unsent text never enters the board file; an answer closes a question (DL-534, DL-636).
   - *Why:* recipients are explicit, and half-typed text stays away from agents, embeddings and search by construction, not by a filter.
 - **Card:** `192b5d09`.
-- **Answered (DL-534 item 6, clarified by DL-636):** one send may address several recipients, never an unintended one.
+- **Answered (DL-636, DL-637, superseding DL-534 item 6's typed addressing):** one send may address several recipients, never an unintended one.
   - The app's picker and agents' `to` field are the only routing inputs. An at-sign name in Markdown is plain text, not a second addressing route.
   - Store stable recipient ids; show To: and Respond / Respond all from that data. Reusable names do not transfer past entries or unresolved work to a new agent.
   - b2: agents never see text you saved but did not send.
@@ -2972,6 +2979,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - You create cards (title, Details, column, '+ attach') and comment on any card, on desktop and phone, through the SAME composer as the answer box (DL-540 item 3).
   - The thread is comments. The input box writes a comment, stays pinned at the bottom while the thread scrolls, starts as one line, grows only to a cap, and folds with the ONE up/down arrow at the right edge that Details and each comment also use (DL-546 items 1-2).
   - Text padding is fixed in the shared components (card 28bf1880).
+  - The shared composer owes an unobtrusive **Raw / Rendered** Markdown preview on desktop and phone (card `7c063522`). Switching views keeps the unsent text and selected recipients; preview never sends or changes routing. Existing support is unverified, not assumed absent.
+  - Acceptance: type prose, an email and code containing at-signs; switch views, edit again and send to the selected recipients only. Prove draft retention, keyboard/focus behaviour and screen-reader names in the real app; run accessibility and careless-use checks.
   - Every entry has a declared type; watch filters decide notification. A sender cannot silence it with a notify flag (DL-634, amending DL-582 item 1).
   - The reply box is sticky at the bottom; on a phone it starts closed (DL-610 item 4).
   - An open card shows what it holds: its last comment, or Details if it has none (DL-613).
@@ -4321,7 +4330,14 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 <a id="sec-k"></a>
 ## K · Keys, egress and capture (valv)
 
-- **In short:** What is asked: context: what valv is and what it guards. It is ruled (DL-621, DL-622, DL-624, DL-626); one walkthrough item is left.
+- **Process visibility and declared actions (DL-637):** plan with the developer and Valv first, then Hylla. This extends the planning agenda; it does not authorize Valv implementation.
+  - Distinguish process state, connection state and API/run completion. Show observed facts separately from inference and unknown outcomes; no schema is selected by that distinction.
+  - A missing API completion notice is not proof that work continues. Valv must support visibility into the agent process so the declared policy can act on useful evidence.
+  - Settings and workflow definitions must let users declare the relevant signals, timer limits and actions: kill, escalate or another declared action. No fixed timeout value, blanket timeout or automatic kill is implied.
+  - Roadmap, with a prerelease review if the lifecycle gap matters sooner. The [I4](#i4) process-exit default remains provisional, not the final universal policy.
+  - Acceptance to design: actual completion with a missing notice; a live process with a dropped connection; a declared timer firing and escalating; a kill only when declared; restart and unknown outcomes without invented success. Check ordinary completion as well as each failure path.
+  - **Cards:** `5055f69e`; `25325868` (Valv planning discussion).
+- **In short:** Valv's vault and guard requirements are ruled (DL-621, DL-622, DL-624, DL-626). The local-CA walkthrough and process-observation design still need joint planning.
   - **What valv is (ruled):**
     - A vault for your secrets, inside Hylla. Not a router, not a network gate, not a second "auto mode" (DL-621 item 2, DL-624 item 4).
     - A crate in Hylla's process. Its own repository exists only so others can use and harden it. A separate process comes only if evidence after MVP warrants it (DL-622 item 2, DL-624 item 1). Mac only (DL-553 item 2).
