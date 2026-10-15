@@ -22,14 +22,70 @@ const APP_BIN: &str = concat!("CARGO_BIN_EXE_", "hylla-app");
 const LAUNCH: &str = "background::launch(";
 const DIRECT: &str = concat!("Command::", "new(");
 const OWN_BINARY: &str = concat!("background::", "this_suite(");
+const COMMAND_AS: &str = concat!("Command ", "as ");
 
-/// The line of each `Command::new(` in `text` whose program is not taken
-/// through [`OWN_BINARY`].
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Every other name `text` gives `Command`: `Command as X` (an import renamed,
+/// grouped or not, from std or tokio), and `type X = …Command;`. Any rename
+/// counts, whichever module it names: one too many makes the scan stricter,
+/// one too few lets the app run unseen.
+fn command_aliases(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for (at, m) in text.match_indices(COMMAND_AS) {
+        let name: String = text[at + m.len()..]
+            .chars()
+            .take_while(|c| is_ident(*c))
+            .collect();
+        if !name.is_empty() {
+            names.push(name);
+        }
+    }
+    for line in text.lines() {
+        let line = line.trim_start();
+        let Some(rest) = line
+            .strip_prefix("type ")
+            .or_else(|| line.strip_prefix("pub type "))
+        else {
+            continue;
+        };
+        let Some((name, target)) = rest.split_once('=') else {
+            continue;
+        };
+        let target = target.trim().trim_end_matches(';').trim_end();
+        if target == "Command" || target.ends_with("::Command") {
+            names.push(name.trim().to_owned());
+        }
+    }
+    names
+}
+
+/// The line of each `Command::new(`, or the same call under a name
+/// [`command_aliases`] finds, in `text` whose program is not taken through
+/// [`OWN_BINARY`].
 fn foreign_execs(text: &str) -> Vec<usize> {
-    text.match_indices(DIRECT)
-        .filter(|(at, m)| !text[at + m.len()..].trim_start().starts_with(OWN_BINARY))
+    let mut calls: Vec<(usize, usize)> = text
+        .match_indices(DIRECT)
+        .map(|(at, m)| (at, m.len()))
+        .collect();
+    for alias in command_aliases(text) {
+        let call = format!("{alias}::new(");
+        calls.extend(
+            text.match_indices(&call)
+                .filter(|(at, _)| !text[..*at].chars().next_back().is_some_and(is_ident))
+                .map(|(at, m)| (at, m.len())),
+        );
+    }
+    let mut lines: Vec<usize> = calls
+        .into_iter()
+        .filter(|(at, len)| !text[at + len..].trim_start().starts_with(OWN_BINARY))
         .map(|(at, _)| text[..at].matches('\n').count() + 1)
-        .collect()
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
 }
 
 /// Suites that run the app's event loop, so they must launch in the background.
@@ -185,6 +241,38 @@ fn the_scan_fires_on_a_suite_that_execs_the_app_directly() {
             "a background suite running {exec:?} passed: {found:#?}"
         );
     }
+}
+
+/// `Command` under another name is still `Command`: an import renamed with
+/// `as`, std's or tokio's, or a type alias, runs the app as directly as the
+/// plain name does. The renamed one taking this suite's own binary passes.
+#[test]
+fn the_scan_fires_on_command_under_another_name() {
+    for exec in [
+        format!("use std::process::{COMMAND_AS}Run;\nlet c = Run::new(bin);"),
+        format!("use std::process::{{Stdio, {COMMAND_AS}Run}};\nlet c = Run::new(bin);"),
+        format!("use tokio::process::{COMMAND_AS}Spawn;\nlet c = Spawn::new(bin);"),
+        "type Run = std::process::Command;\nlet c = Run::new(bin);".to_owned(),
+    ] {
+        let mut files = suites();
+        for (name, text) in &mut files {
+            if name == "background_exit.rs" {
+                text.push_str(&exec);
+            }
+        }
+        let found = violations(&files);
+        assert!(
+            found.iter().any(|v| v.starts_with("background_exit.rs:")),
+            "a background suite running {exec:?} passed: {found:#?}"
+        );
+    }
+    let own = format!(
+        "use std::process::{COMMAND_AS}Run;\nlet a = Run::new(background::this_suite(&me));\n"
+    );
+    assert_eq!(foreign_execs(&own), Vec::<usize>::new(), "{own}");
+    // A name that only ends in an alias is another type.
+    let other = format!("use std::process::{COMMAND_AS}Run;\nlet a = ReRun::new(bin);\n");
+    assert_eq!(foreign_execs(&other), Vec::<usize>::new(), "{other}");
 }
 
 /// A background suite running its own binary through `this_suite` passes the

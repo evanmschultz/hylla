@@ -20,7 +20,7 @@ use crate::ci_job::{self, PYTHON};
 pub const DIR: &str = ".claude/tools";
 
 /// Tells a suite the gate selected it, so its real tier must run (`lanes_declare_test.py`).
-pub const REQUIRE_VAR: &str = "HYLLA_TOOL_SUITES_REQUIRE_REAL";
+pub const REQUIRE_VAR: &str = "XTASK_TOOL_SUITES_REQUIRE_REAL";
 
 /// Every `*_test.py` in [`DIR`], sorted. None found is an error: an empty or unreadable
 /// directory must not pass as "every suite green".
@@ -175,7 +175,7 @@ mod tests {
         let (dir, all) = fake_root(&[(
             "real_test.py",
             "import os, sys\n\
-             if os.environ.get('HYLLA_TOOL_SUITES_REQUIRE_REAL') != '1':\n\
+             if os.environ.get('XTASK_TOOL_SUITES_REQUIRE_REAL') != '1':\n\
              \x20   print('SKIP the real tier: not required')\n\
              \x20   sys.exit(0)\n\
              sys.exit(3)\n",

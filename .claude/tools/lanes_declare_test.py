@@ -9,6 +9,8 @@ Three kinds of case, each the narrowest that can see what it checks:
   Every declaration, every refusal that needs the app's own answers (its identity, its whole-app
   list) and what the app saved are read from that app. The gate's tool-suites step requires it
   (REQUIRE_VAR); elsewhere it SKIPs, loudly, where no scratch root or build dir is declared.
+  A run killed mid-case leaves its desktop running; the next run ends it (LAUNCHES,
+  `lanes_real_tier_test.py`).
 - A refusal that must come before the app is asked anything needs only a port something listens on
   (`Listener`): any connection to it is the failure.
 - `FakeDesktop` stays only for answers no real build may give: the installed (`app.hylla`) or dev
@@ -61,7 +63,8 @@ try:
 except reap.ReapError:
     REAL_ROOT = None
 
-BOX = os.path.realpath(tempfile.mkdtemp(prefix="lanes-declare-test-box-"))
+BOX_PREFIX = "lanes-declare-test-box-"
+BOX = os.path.realpath(tempfile.mkdtemp(prefix=BOX_PREFIX))
 atexit.register(shutil.rmtree, BOX, True)
 os.environ[reap.CONFINE_VAR] = BOX
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
@@ -279,7 +282,7 @@ def lane(job, minted=True, marker=None, held=("data",), slotted=True):
 
 # Set by `cargo xtask tool-suites` (xtask/src/tool_suites.rs): the gate selected these suites, so
 # the real-desktop tier must run, and a run that cannot build its desktops FAILS instead of SKIPping.
-REQUIRE_VAR = "HYLLA_TOOL_SUITES_REQUIRE_REAL"
+REQUIRE_VAR = "XTASK_TOOL_SUITES_REQUIRE_REAL"
 REAL_WAIT_S = 90
 CHECKOUT = os.path.dirname(os.path.dirname(TOOLS))
 # The identities the verbs must refuse, each a real wdio build: the phone test app's, a lookalike
@@ -362,6 +365,8 @@ def real_desktops(extras=()):
         built = None
         try:
             with _real_state():
+                for line in reclaim_killed_runs(target):
+                    print(line)
                 ident, product, _ = lanes.desktop_identity(holder, REAL_ROOT)
                 slot = lanetest.recorded_slot(holder, REAL_ROOT)
                 for extra, _ in extras:
@@ -412,12 +417,17 @@ def ask(port, cmd, args=None):
 
 
 def _wait_webdriver(port, pid):
+    """Until the app answers a command through its page: the WebDriver server answers /status
+    before the page has loaded, and a dev build loading its front end from a server was measured
+    answering 500 to a command then."""
     deadline = time.monotonic() + REAL_WAIT_S
     while True:
         try:
             wd(port, "GET", "/status")
+            ask(port, "plugin:app|identifier")
             return
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, OSError, ValueError, AssertionError, TypeError,
+                KeyError):
             pass
         if lanetest.identity(pid) is None:
             raise AssertionError(f"the real desktop pid {pid} ended before its WebDriver answered")
@@ -427,36 +437,159 @@ def _wait_webdriver(port, pid):
         time.sleep(0.5)
 
 
-def _end_ours(pid, bundle, path):
-    """TERM `pid`, then whatever the bundle's own executable left holding the test dir `path`
-    (the app's terminal-sessions daemon detaches and outlives it), each only while it is still
-    a process of this bundle."""
-    exe_dir = os.path.realpath(os.path.join(bundle, "Contents", "MacOS")) + os.sep
+def _exe_dir(bundle):
+    return os.path.realpath(os.path.join(bundle, "Contents", "MacOS")) + os.sep
 
-    def ours(p):
-        now = lanetest.identity(p) if p > 1 and p != os.getpid() else None
-        return now is not None and os.path.realpath(now[1]).startswith(exe_dir)
+
+def _inside(pid, exe_dir):
+    """True while `pid` is a process whose executable lies in `exe_dir`: never this one."""
+    now = lanetest.identity(pid) if isinstance(pid, int) and pid > 1 and pid != os.getpid() \
+        else None
+    return now is not None and os.path.realpath(now[1]).startswith(exe_dir)
+
+
+def _holding(path):
+    """The pids `lsof` shows holding a file in `path`; none when it no longer exists."""
+    if not os.path.isdir(path):
+        return set()
     out = subprocess.run(["lsof", "-nP", "-Fpn", "+D", path], capture_output=True, text=True,
                          timeout=60).stdout
-    mine = [p for p in sorted({pid} | lanetest._holders(out, path)) if ours(p)]
+    return lanetest._holders(out, path)
+
+
+def _term_inside(pids, exe_dir):
+    """TERM each of `pids` that is a process of the bundle whose executables are in `exe_dir`,
+    and wait until none is. Every other pid is left alone. Returns the pids signalled."""
+    mine = [p for p in sorted(pids) if _inside(p, exe_dir)]
     for p in mine:
         with contextlib.suppress(ProcessLookupError):
             os.kill(p, signal.SIGTERM)
     deadline = time.monotonic() + 30
-    while any(ours(p) for p in mine):
+    while any(_inside(p, exe_dir) for p in mine):
         if time.monotonic() >= deadline:
             raise AssertionError(f"the real desktop's processes {mine} outlived TERM")
         time.sleep(0.25)
+    return mine
+
+
+def _end_ours(pid, bundle, path):
+    """TERM `pid`, then whatever the bundle's own executable left holding the test dir `path`
+    (the app's terminal-sessions daemon detaches and outlives it), each only while it is still
+    a process of this bundle."""
+    _term_inside({pid} | _holding(path), _exe_dir(bundle))
+
+
+# ------------------------------------------------------------------ what a killed run leaves
+
+# A run killed mid-case (SIGKILL runs no handler) leaves its real desktop running, and the next
+# run's launch of that identity is refused. Every launch is noted here, in the holder's test dir on
+# the REAL scratch root, before it starts; the next run, holding the build dir's lock, ends what a
+# dead run noted (`reclaim_killed_runs`). A note under BOX alone would be lost with the run.
+LAUNCHES = "real-tier-launches.json"
+# Set only by lanes_real_tier_test.py: the file a run writes once its real desktop answers, then
+# waits there to be killed, as a run killed mid-case is.
+HOLD_VAR = "LANES_REAL_TIER_HOLD"
+HOLD_S = 600
+# Comma-separated case names: the run runs only these (lanes_real_tier_test.py).
+CASES_VAR = "LANES_DECLARE_TEST_CASES"
+
+
+def _launches_path():
+    return os.path.join(lanetest.testdir(holder_job(), REAL_ROOT), LAUNCHES)
+
+
+def _read_launches():
+    try:
+        with open(_launches_path(), encoding="utf-8") as fh:
+            notes = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(notes, dict):
+        raise AssertionError(f"{_launches_path()} is not a map of launches")
+    return notes
+
+
+def _write_launches(notes):
+    path = _launches_path()
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(notes, fh, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def _note_launch(key, **fields):
+    notes = _read_launches()
+    notes[key] = {**notes.get(key, {}), **fields}
+    _write_launches(notes)
+
+
+def _forget_launch(key):
+    notes = _read_launches()
+    notes.pop(key, None)
+    _write_launches(notes)
+
+
+def reclaim_killed_runs(desktops):
+    """End what a killed run of this tier left running, from its notes (LAUNCHES). Called with
+    the build dir's lock held, so no live run of this checkout's tier exists; the note's own run is
+    still proven dead (its pid no longer runs as recorded). Signalled: only processes whose
+    executable lies inside the noted bundle, itself inside `desktops`, found as the noted pid, as
+    a running app of the bundle's identifier, or as a holder of the dead run's test dir. Returns
+    one line per launch ended; a note it may not act on is a failure, kept."""
+    said = []
+    notes = _read_launches()
+    inside = os.path.realpath(desktops) + os.sep
+    for key, note in sorted(notes.items()):
+        owner, owner_id = note.get("owner"), note.get("owner_id")
+        if isinstance(owner, int) and owner > 1 and owner_id is not None \
+                and list(lanetest.identity(owner) or ()) == owner_id:
+            fail(f"real-tier launch {key}: its run, pid {owner}, still runs; kept")
+            continue
+        bundle = os.path.realpath(note.get("bundle") or "")
+        if not bundle.startswith(inside):
+            fail(f"real-tier launch {key}: bundle {bundle} is not inside {desktops}; kept")
+            continue
+        found = {note["pid"]} if isinstance(note.get("pid"), int) else set()
+        with contextlib.suppress(focus.FocusError):
+            found |= set(focus.app_pids(focus.bundle_id(bundle)))
+        found |= _holding(note.get("testdir") or "")
+        ended = _term_inside(found, _exe_dir(bundle))
+        box = note.get("box") or ""
+        if os.path.basename(box).startswith(BOX_PREFIX) and not os.path.islink(box) \
+                and os.path.dirname(os.path.realpath(box)) == os.path.dirname(BOX) \
+                and os.path.realpath(box) != BOX:
+            shutil.rmtree(box, ignore_errors=True)
+        del notes[key]
+        _write_launches(notes)
+        said.append(f"real-tier: a killed run's {os.path.basename(bundle)} ended "
+                    f"(pids {ended or 'none left'})")
+    return said
+
+
+_launch_count = 0
+
+
+def _hold_if_asked(pid, bundle):
+    """Under HOLD_VAR alone: say which real desktop runs, then wait to be killed."""
+    hold = os.environ.get(HOLD_VAR)
+    if not hold:
+        return
+    with open(hold + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump({"pid": pid, "bundle": bundle, "box": BOX}, fh)
+    os.replace(hold + ".tmp", hold)
+    time.sleep(HOLD_S)
+    fail(f"held {HOLD_S}s under {HOLD_VAR} and never killed")
 
 
 @contextlib.contextmanager
-def real_lane(job, bundle, ident, slot, recorded=True):
+def real_lane(job, bundle, ident, slot, recorded=True, env=None):
     """A scratch root where `job` holds slot `slot`, named by `lanes.desktop_identity` (as
-    `lanes.py app` and self-pair.sh name a desktop), with the real desktop `bundle`, which answers
-    `ident`, running on that job's data and a WebDriver port. `ident` is the slot's own for the
-    lane's build, another for a build the verbs must refuse. `recorded` launches it as `lanes.py
-    app` does (`lanes.launch_app`, which records it as the job's app); otherwise as self-pair.sh
-    does, by `focus` alone. Yields {"root", "port", "pid", "data"}."""
+    `lanes.py app` and self-pair.sh name a desktop), with the real desktop `bundle`, whose bundle
+    identifier is `ident`, running on that job's data and a WebDriver port, given `env` as well.
+    `ident` is the slot's own for the lane's build, another for a build the verbs must refuse.
+    `recorded` launches it as `lanes.py app` does (`lanes.launch_app`, which records it as the
+    job's app); otherwise as self-pair.sh does, by `focus` alone. Noted for the next run before it
+    starts (LAUNCHES). Yields {"root", "port", "pid", "data"}."""
+    global _launch_count
     with scratch_root() as root:
         # Lanes holding the slots below: a fresh root's lane takes the lowest free slot.
         for n in range(1, slot):
@@ -465,23 +598,30 @@ def real_lane(job, bundle, ident, slot, recorded=True):
         if got != lanetest.slot_identity(slot)[0]:
             raise AssertionError(f"{job} took {got}, not slot {slot}")
         port = lanes._free_port()
-        env = {"TAURI_WEBDRIVER_PORT": str(port)}
+        env = {**(env or {}), "TAURI_WEBDRIVER_PORT": str(port)}
         path = lanetest.testdir(job, root)
         pid = None
+        _launch_count += 1
+        key = f"{os.getpid()}-{_launch_count}"
+        _note_launch(key, owner=os.getpid(), owner_id=list(lanetest.identity(os.getpid())),
+                     bundle=os.path.realpath(bundle), testdir=path, box=BOX, pid=None)
         try:
             if recorded:
                 pid, verdict, _ = lanes.launch_app(job, bundle, {"identifier": ident}, data,
                                                    root, env=env)
-                if focus.failed(verdict):
-                    fail(f"the real desktop took the front: {focus.describe(verdict)}")
             else:
                 app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **env}, root)
                 pid = focus.launch(bundle, app_env, os.path.join(path, "app.log"), args=args)
+            _note_launch(key, pid=pid)
+            if recorded and focus.failed(verdict):
+                fail(f"the real desktop took the front: {focus.describe(verdict)}")
             _wait_webdriver(port, pid)
+            _hold_if_asked(pid, bundle)
             yield {"root": root, "port": port, "pid": pid, "data": data}
         finally:
             if pid is not None:
                 _end_ours(pid, bundle, path)
+            _forget_launch(key)
             report = lanetest.release(job, root, sims=False)
             if report["failed"] or report["kept"]:
                 fail(f"the real desktop's lane was not released: {report}")
@@ -775,16 +915,24 @@ def the_default_lane_checkout_is_the_worktree_the_app_is_built_from():
 
 def main():
     global REAL
-    with real_desktops(REFUSED_BUILDS) as REAL:
-        for fn in ran:
+    only = [n for n in os.environ.get(CASES_VAR, "").split(",") if n]
+    unknown = sorted(set(only) - {fn.__name__ for fn in ran})
+    if unknown:
+        print(f"no case {unknown} in this suite ({CASES_VAR})")
+        return 1
+    selected = [fn for fn in ran if not only or fn.__name__ in only]
+    # The refused identities are built only for the case that runs them.
+    extras = REFUSED_BUILDS if refuses_the_real_desktop_built_as_any_other_app in selected else ()
+    with real_desktops(extras) as REAL:
+        for fn in selected:
             try:
                 fn()
             except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
                 fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
     for f in failures:
         print(f)
-    print(f"lanes_declare: {len(ran)} case(s), {len(failures)} failure(s)")
-    return 1 if failures or not ran else 0
+    print(f"lanes_declare: {len(selected)} case(s), {len(failures)} failure(s)")
+    return 1 if failures or not selected else 0
 
 
 if __name__ == "__main__":

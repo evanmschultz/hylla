@@ -1980,23 +1980,31 @@ def shared_bundle(repo, job, root=None, wdio=False, base="main"):
     lane = _lane_path(repo, job)
     target, name = shared_app(repo, wdio, root, base)
     override, conf, data, port = write_override(job, root)
+    app_dir = os.path.join(lane, TOOL_DIR["tauri"])
+    _run(["pnpm", "build"], app_dir, cargo_env(os.devnull))
+    dest = bundle_shared(app_dir, target, name, override, conf, wdio, os.path.dirname(override))
+    pid = lanetest.spawn(job, server_argv(app_dir, port), "frontend", root, cwd=app_dir)
+    _wait_port(port, pid)
+    return dest, conf, data, {DEV_URL_VAR: conf["build"]["devUrl"]}
+
+
+def bundle_shared(app_dir, target, name, override, conf, wdio, dest_dir):
+    """The shared binary `name` in `target` bundled by `tauri bundle`, no compile, under `conf`'s
+    identity (written to `override`, its binary named), then moved into `dest_dir`. The binary
+    keeps the identity it was compiled with (SHARED_IDENTITY); the bundle's is `conf`'s. Returns
+    the .app."""
     conf["mainBinaryName"] = name
     with open(override, "w", encoding="utf-8") as fh:
         json.dump(conf, fh, indent=1)
-    app_dir = os.path.join(lane, TOOL_DIR["tauri"])
-    _run(["pnpm", "build"], app_dir, cargo_env(os.devnull))
-    features = SHARED_VARIANTS[wdio][1]
-    dest = os.path.join(os.path.dirname(override), conf["productName"] + ".app")
-    with _shared_lock(root, exclusive=False):
+    dest = os.path.join(dest_dir, conf["productName"] + ".app")
+    with _dir_lock(target, exclusive=False):
         _run(["pnpm", "tauri", "bundle", "--debug", "--bundles", "app", "--config", override,
-              *features], app_dir, cargo_env(target))
+              *SHARED_VARIANTS[wdio][1]], app_dir, cargo_env(target))
         built = os.path.join(target, "debug", "bundle", "macos", conf["productName"] + ".app")
         if os.path.lexists(dest):
             shutil.rmtree(dest)
         os.rename(built, dest)
-    pid = lanetest.spawn(job, server_argv(app_dir, port), "frontend", root, cwd=app_dir)
-    _wait_port(port, pid)
-    return dest, conf, data, {DEV_URL_VAR: conf["build"]["devUrl"]}
+    return dest
 
 
 def app_backend(repo, job, choice="auto", base="main"):

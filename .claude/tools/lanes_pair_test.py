@@ -3,9 +3,10 @@
 The real-desktop cases run this checkout's desktop, built for real by the declare suite's
 `real_desktops`, named and launched as self-pair.sh does: `pair` accepts the slot's build and
 refuses its pre-slot name, and refuses the real app built as another slot, as the per-job name and
-as the phone test app. It stops at the acceptance: past it, pairing opens the link on this
-machine's networks and needs the signed phone app answering on a simulator, which no stand-in may
-play.
+as the phone test app. Main's shared build (`lanes.py app --backend main`), bundled as that verb
+bundles it, is refused unless it is the job's own recorded app. It stops at the acceptance: past
+it, pairing opens the link on this machine's networks and needs the signed phone app answering on
+a simulator, which no stand-in may play.
 
 Every other case needs a desktop that answers as a phone pairs with it, which the real app does
 only when a real phone pairs, or an identity no real build may take (`app.hylla`, `app.hylla.dev`):
@@ -364,13 +365,65 @@ def refuses_every_desktop_but_the_jobs_lane_test_app():
 
 
 SHARED = "app.hylla.test.shared"
+# The bundle main's shared binary is wrapped in here: a test identity of its own, so it shares no
+# macOS state with a lane's app, which `lanes.py app --backend main` bundles under its slot. The
+# binary still answers SHARED, the identity it was compiled with.
+SHARED_BUNDLE = ("app.hylla.test.suites-shared", "Hylla Test suites shared")
+# What `main` sets up for the shared cases (`shared_desktop`); None when the tier does not run.
+SHARED_REAL = None
+
+
+@contextlib.contextmanager
+def shared_desktop(real):
+    """main's shared wdio build, as `lanes.py app --backend main` runs it (`lanes.shared_app`,
+    then `lanes.bundle_shared`): bundled with no compile into this checkout's desktops dir, its
+    front end this checkout's build served on a port of its own. Built only when the real tier
+    runs (`real`); a failure is a failure, never a skip. Yields {"bundle", "env"} or None."""
+    if real is None:
+        yield None
+        return
+    import lanes
+    app_dir = os.path.join(dt.CHECKOUT, lanes.TOOL_DIR["tauri"])
+    dest = os.path.join(lanes.desktops_target(dt.desktops_tauri_target()), "shared")
+    work = tempfile.mkdtemp(dir=dt.BOX, prefix="shared-")
+    server = None
+    try:
+        with open(os.path.join(work, "server.log"), "w", encoding="utf-8") as log:
+            with dt._real_state():
+                target, name = lanes.shared_app(reap.REPO, True, dt.REAL_ROOT)
+                lanetest.record_identifier(dt.holder_job(), SHARED_BUNDLE[0], dt.REAL_ROOT)
+            server, url = lanes._serve_front_end(app_dir, log)
+            os.makedirs(dest, exist_ok=True)
+            conf = {"identifier": SHARED_BUNDLE[0], "productName": SHARED_BUNDLE[1],
+                    "build": {"devUrl": url}}
+            bundle = lanes.bundle_shared(app_dir, target, name, os.path.join(work, "tauri.json"),
+                                         conf, True, dest)
+            print(f"shared tier: {bundle} on main's {name}, front end at {url}")
+            built = {"bundle": bundle, "env": {lanes.DEV_URL_VAR: url}}
+    except Exception as e:  # noqa: BLE001 - a build that fails is the tier failing
+        fail(f"the shared tier could not bundle main's shared build: {type(e).__name__}: {e}")
+        built = None
+    try:
+        yield built
+    finally:
+        if server is not None:
+            server.terminate()
+            try:
+                server.wait(10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
 
 
 @case
 def pairs_the_shared_backend_only_when_it_is_the_jobs_own_recorded_app():
     """`lanes.py app --backend main` runs main's shared binary, which names itself
     app.hylla.test.shared. Taken only when the process on the port is the app `lanes.py app x`
-    launched and recorded; the same identifier from any other process is refused."""
+    launched and recorded; the same identifier from any other process is refused.
+
+    WHY A STAND-IN HERE: both cases are accepted, and past acceptance pairing turns the link on
+    and needs the signed phone app on a simulator; whether a real run may go past it waits on the
+    developer's ruling. Every refusal runs on the real shared build (the case below)."""
     with rig(identifier=SHARED) as r:
         lanetest.record("x", os.getpid(), "app", r["root"])
         got = pair(r)
@@ -382,24 +435,61 @@ def pairs_the_shared_backend_only_when_it_is_the_jobs_own_recorded_app():
         lanetest.record("x", os.getpid(), "app", r["root"])
         expect("shared backend, then --declare", pair(r, "--declare", "full-app", "--lane",
                                                        dt.LANE), 0)
-    with rig(identifier=SHARED) as r:
-        expect("shared backend, nothing recorded", pair(r), 3, f"'{SHARED}'",
-               "not the lane test app app.hylla.test.slot1")
-        expect_untouched("shared backend, nothing recorded", r)
-    with rig(identifier=SHARED) as r:
-        lanetest.record("x", os.getpid(), "frontend", r["root"])
-        expect("shared backend, recorded in another role", pair(r), 3, f"'{SHARED}'")
-        expect_untouched("shared backend, recorded in another role", r)
-    with rig(identifier=SHARED) as r:
-        lanetest.ensure("y", r["root"])
-        lanetest.record("y", os.getpid(), "app", r["root"])
-        expect("shared backend, another job's app", pair(r), 3, f"'{SHARED}'")
-        expect_untouched("shared backend, another job's app", r)
-    with rig(identifier=SHARED) as r:
-        lanetest.record("x", os.getpid(), "app", r["root"])
-        rewrite_record(r, os.getpid(), comm="/bin/not-the-app")
-        expect("shared backend, pid reused", pair(r), 3, f"'{SHARED}'")
-        expect_untouched("shared backend, pid reused", r)
+
+
+def _record_other_role(r):
+    lanetest.record("x", r["pid"], "frontend", r["root"])
+
+
+def _record_other_job(r):
+    lanetest.ensure("y", r["root"])
+    lanetest.record("y", r["pid"], "app", r["root"])
+
+
+def _reuse_pid(r):
+    rewrite_record(r, r["pid"], comm="/bin/not-the-app")
+
+
+@case
+def refuses_the_real_shared_build_unless_it_is_the_jobs_own_recorded_app():
+    """main's real shared build on x's data, answering app.hylla.test.shared, launched as
+    `lanes.py app` launches it but never recorded as x's app: launched by `focus` alone, then
+    recorded in another role, or as job y's app; or recorded as x's app and the record no longer
+    naming the process. Each is refused by name before any device is touched, the real row
+    unchanged. The control: the same record, before it stops naming the process, is what makes
+    the identity acceptable (`lanes.lane_identities`, which pairs nothing)."""
+    if SHARED_REAL is None:
+        return
+    import lanes
+    bundle, env = SHARED_REAL["bundle"], SHARED_REAL["env"]
+    for label, recorded, change in (("nothing recorded", False, None),
+                                    ("recorded in another role", False, _record_other_role),
+                                    ("another job's app", False, _record_other_job),
+                                    ("pid reused", True, _reuse_pid)):
+        with dt.real_lane("x", bundle, SHARED_BUNDLE[0], 1, recorded=recorded, env=env) as r, \
+                phone("x", r["root"]) as p:
+            port, root = r["port"], r["root"]
+            said = dt.ask(port, "plugin:app|identifier")
+            if said != SHARED:
+                fail(f"control: main's shared build answers {said!r}, not {SHARED}")
+                continue
+            if recorded and SHARED not in lanes.lane_identities("x", root, r["pid"]):
+                fail(f"control: x's recorded shared app is not acceptable before {label}")
+            if change:
+                change(r)
+            # The identities `pair` would accept, asked first: one the case must refuse is never
+            # handed to `pair`, which past acceptance turns the real desktop's link on.
+            if SHARED in lanes.lane_identities("x", root, r["pid"]):
+                fail(f"shared build, {label}: its identity is acceptable; pair not run")
+                continue
+            before = dt.ask(port, "remote_link_settings_show").get("settings")
+            expect(f"shared build, {label}", pair(p, port=port), 3, f"'{SHARED}'",
+                   "not the lane test app app.hylla.test.slot1")
+            if phone_calls(p):
+                fail(f"shared build, {label}: acted on a device: {phone_calls(p)}")
+            after = dt.ask(port, "remote_link_settings_show").get("settings")
+            if after != before:
+                fail(f"shared build, {label}: a refusal changed the row: {before} -> {after}")
 
 
 def rewrite_record(r, pid, **change):
@@ -686,9 +776,16 @@ def pair_hands_the_declaration_to_the_one_declare_function():
 
 
 def main():
-    global REAL
-    with dt.real_desktops((dt.PER_JOB_BUILD, dt.PHONE_BUILD)) as REAL:
-        for fn in ran:
+    global REAL, SHARED_REAL
+    only = [n for n in os.environ.get(dt.CASES_VAR, "").split(",") if n]
+    unknown = sorted(set(only) - {fn.__name__ for fn in ran})
+    if unknown:
+        print(f"no case {unknown} in this suite ({dt.CASES_VAR})")
+        return 1
+    selected = [fn for fn in ran if not only or fn.__name__ in only]
+    with dt.real_desktops((dt.PER_JOB_BUILD, dt.PHONE_BUILD)) as REAL, \
+            shared_desktop(REAL) as SHARED_REAL:
+        for fn in selected:
             try:
                 fn()
             except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
@@ -697,8 +794,8 @@ def main():
     failures.extend(dt.failures)
     for f in failures:
         print(f)
-    print(f"lanes_pair: {len(ran)} case(s), {len(failures)} failure(s)")
-    return 1 if failures or not ran else 0
+    print(f"lanes_pair: {len(selected)} case(s), {len(failures)} failure(s)")
+    return 1 if failures or not selected else 0
 
 
 if __name__ == "__main__":

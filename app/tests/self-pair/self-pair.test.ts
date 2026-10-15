@@ -167,7 +167,7 @@ function suiteEnv(): NodeJS.ProcessEnv {
   for (const key of [
     "CASCADE_SCRATCH_ROOT",
     "CARGO_TARGET_DIR",
-    "HYLLA_TOOL_SUITES_REQUIRE_REAL",
+    "XTASK_TOOL_SUITES_REQUIRE_REAL",
   ])
     delete env[key];
   return env;
