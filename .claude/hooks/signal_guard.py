@@ -34,8 +34,14 @@ WHAT IS REFUSED:
   the text, read as below, holds `kill`, `pkill`, `killall`, `launchctl` or `osascript`: a shell
   (`bash`, `sh`, `zsh` and the rest, with `-c` in any option order or after `--`, `-s`, a pipe or
   here-string into it), `eval`, `trap`, `coproc`, `repeat`, `env -S`, `watch`, `parallel`,
-  `script`, `xargs` and `find -exec`. What such text runs is not read word by word; it is
-  refused whole.
+  `script`, `xargs`, `find -exec`, and `source` or `.` (of `<(...)`, `/dev/stdin` or any file).
+  What such text runs is not read word by word; it is refused whole;
+- while any Hylla process runs, ANY command whose program word the shell builds at run time, with
+  or without a signalling word on the line: a variable (`$X`, `${X}`, `$@`), a substitution
+  (`$(...)`, backticks), a brace list (`{kill,}`) or a glob (`/bin/k?ll`). The test builtin's `[`
+  and `[[` are words, and a lone glob closed by `)` on a line with `case` is read as a case
+  pattern. A here-document's body counts only where it runs: fed to a shell or `source`, and the
+  substitutions of an unquoted one.
 
 Each is found where the shell runs it: in command position, behind launchers (`env`, `command`,
 `exec`, `nohup`, `nice`, `time`, `timeout`, `xargs`, `sudo`), inside a subshell's parentheses,
@@ -46,10 +52,18 @@ all `kill`.
 Input this cannot read, and any failure of its own, refuse: a hook that crashes or exits other
 than with a decision lets the call run.
 
-KNOWN OPEN, looked for and never a proof there are no others: a signal sent from inline code
-(`python3 -c 'os.kill(...)'`, `perl -e kill`), from a script file, or by a program this does not
-model; a word built at run time from pieces (`k=ki; ${k}ll`) when no Hylla process runs; a pid
-file whose contents change after the check.
+KNOWN OPEN, looked for and never a proof there are no others:
+- a signal sent from an inline interpreter (`python3 -c 'os.kill(...)'`, `perl -e kill`,
+  `node -e`, `ruby -e`), whose code is not read;
+- a signal sent from a script file (`bash x.sh`, `python3 x.py`, `source x.sh`, `make`): its
+  contents are not on the line. `source` and `.` are refused only on a line holding a
+  signalling word while a Hylla process runs;
+- a program that signals under another name: a multi-call binary (`busybox kill`, `toybox
+  kill`), a copy or link of `kill` named otherwise, or any launcher this does not model;
+- a program word built at run time when no Hylla process runs, so none can be its target;
+- a lone glob closed by `)` on a line holding `case`, read as a case pattern even where it is a
+  subshell's program;
+- a pid file whose contents change after the check.
 """
 
 from __future__ import annotations
@@ -63,6 +77,8 @@ import sys
 
 from shell_words import (SUBST, _has_unquoted_paren, _mask_substitutions, _prerender,
                          _redirection_span, _word_break, split_segments, split_tokens)
+# A here-document's body is input, not commands, as tcc_guard reads it.
+from tcc_guard import HEREDOC_MARK, _body_substitutions, _cut_heredocs
 
 # Program names that are Hylla's own.
 PROTECTED_NAME = re.compile(
@@ -93,7 +109,12 @@ SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "
 SIGNAL_WORD = re.compile(r"(?<![\w-])(?:kill|pkill|killall|launchctl|osascript)(?![\w-])")
 # Programs and builtins that run text they are handed as a command of their own.
 HANDS_OFF = frozenset({"eval", "trap", "coproc", "repeat", "watch", "parallel", "script",
-                       "xargs"})
+                       "xargs", "source", "."})
+# What the shell expands in a command word before it runs it: a variable, a substitution, a
+# brace list or a glob. The test builtin's `[` and `[[` are words, not globs.
+BUILT_WORD = re.compile(r"\$|\{[^{}]*(?:,|\.\.)[^{}]*\}|[*?]|\[.*\]")
+TEST_WORDS = frozenset({"[", "[["})
+CASE_WORD = re.compile(r"(?<![\w-])case(?![\w-])")
 # Launchers that run the rest of their words as a command, with the options each takes a value
 # for. An option this does not know is read as taking none, so the next word may be read as the
 # command: that can only find MORE commands, never fewer.
@@ -442,6 +463,62 @@ def _handed_off(command: str, depth: int = 0) -> str | None:
     return None
 
 
+def _built_program(command: str, depth: int = 0, heredocs: dict | None = None) -> str | None:
+    """The first command word anywhere in `command`, substitutions and subshells included, that
+    the shell builds at run time, so the program it runs cannot be read here; None when every
+    program is written out. A lone glob word closed by `)` on a line with `case` is read as a case
+    pattern, not a program. A here-document's body is read as commands only where they run: fed to
+    a shell or `source`, and the substitutions of an unquoted one."""
+    if depth > MAX_DEPTH:
+        return "commands nested too deep to read"
+    heredocs = {} if heredocs is None else heredocs
+    masked, bodies = _mask_substitutions(_prerender(_cut_heredocs(command, heredocs)))
+    for body in bodies:
+        found = _built_program(body, depth + 1, heredocs)
+        if found:
+            return found
+    in_case = bool(CASE_WORD.search(masked))
+    for seg in split_segments(masked):
+        tokens = split_tokens(seg.strip())
+        if tokens is None:
+            continue
+        # (words, whether a `)` closes them)
+        groups = [(tokens, False)]
+        if _has_unquoted_paren(seg):
+            groups, current = [], []
+            for t in _word_break(tokens):
+                if t in ("(", ")"):
+                    groups.append((current, t == ")"))
+                    current = []
+                else:
+                    current.append(t)
+            groups.append((current, False))
+        for group, closed in groups:
+            if not group:
+                continue
+            k, _ = _command(group, 0)
+            reader = os.path.basename(group[k]) if k is not None else None
+            for t in group:
+                for mark in HEREDOC_MARK.finditer(t):
+                    quoted, body = heredocs.get(int(mark.group(1)), (True, ""))
+                    texts = [] if quoted else _body_substitutions(body)
+                    if reader in SHELLS or reader in ("source", "."):
+                        texts.append(body)
+                    for text in texts:
+                        found = _built_program(text, depth + 1, heredocs)
+                        if found:
+                            return found
+            if k is None or group[k] in TEST_WORDS:
+                continue
+            word = group[k]
+            if SUBST not in word and not BUILT_WORD.search(word):
+                continue
+            if in_case and closed and len(group) == 1 and "$" not in word and SUBST not in word:
+                continue
+            return word.replace(SUBST, "$(...)")
+    return None
+
+
 def _segment(tokens: list[str], line: str, live: Live, depth: int):
     k, fed = _command(tokens, 0)
     if k is None:
@@ -531,10 +608,16 @@ def _analyze(command: str, line: str, live: Live, depth: int):
 def refusal(command: str, rows=None) -> str | None:
     """Why `command` is refused, or None. `rows` stands in for the process table."""
     said = SIGNAL_WORD.search(normalise(command))
-    if not said:
+    # Read before the process table, so a line with neither costs no `ps`.
+    built = _built_program(command)
+    if not said and not built:
         return None
     live = Live(_running() if rows is None else rows)
     try:
+        if live.pids and built:
+            raise Refused(_BUILT.format(word=built, running=live.summary()))
+        if not said:
+            return None
         if live.pids:
             launcher = _handed_off(command)
             if launcher:
@@ -550,7 +633,8 @@ def refusal(command: str, rows=None) -> str | None:
 
 
 _LAYER = ("This guard is a safety layer for agents with known limits (inline interpreters, script "
-          "files), never a boundary: never look for a way past it.")
+          "files, multi-call binaries such as busybox), never a boundary: never look for a way "
+          "past it.")
 
 _REFUSED = ("Refused: this would signal a Hylla app or its terminal-session daemon ({what}). "
             "The daemon holds every open terminal, and ending it ends them all. Never signal "
@@ -564,6 +648,12 @@ _HANDED = ("Refused: this hands text to another shell or launcher (`{launcher}`)
            "the terminal-session daemon ends every open terminal. To signal a process of your "
            "own, run `kill <pid>` as a plain command of its own, with the pid written out and "
            "looked up first (`ps -o pid,comm -p <pid>`). " + _LAYER)
+
+_BUILT = ("Refused: the program `{word}` is built at run time (a variable, a substitution, a "
+          "brace list or a glob), and Hylla processes are running ({running}). This guard cannot "
+          "read which program that runs, so it cannot be shown not to signal one of them; "
+          "signalling the terminal-session daemon ends every open terminal. Write the program "
+          "name out. " + _LAYER)
 
 _UNREAD = ("Refused: this signals a target this guard cannot read ({what}), and Hylla processes "
            "are running ({running}), so it cannot be shown not to be one of them. Signalling the "

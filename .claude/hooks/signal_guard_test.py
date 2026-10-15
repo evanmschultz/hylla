@@ -34,7 +34,8 @@ OTHER = 5001
 ROWS = [
     (DAEMON, "/Applications/Hylla.app/Contents/MacOS/hylla-sessions",
      "/Applications/Hylla.app/Contents/MacOS/hylla-sessions serve --socket /x/sessions.sock"),
-    (APP, "/Applications/Hylla.app/Contents/MacOS/Hylla", "/Applications/Hylla.app/Contents/MacOS/Hylla"),
+    (APP, "/Applications/Hylla.app/Contents/MacOS/Hylla",
+     "/Applications/Hylla.app/Contents/MacOS/Hylla"),
     (DEV, "/Applications/Hylla Dev.app/Contents/MacOS/Hylla Dev", "Hylla Dev"),
     (TEST_APP, "/Volumes/B/hylla-lanetest-x/Hylla Test x.app/Contents/MacOS/Hylla Test x",
      "Hylla Test x"),
@@ -159,6 +160,30 @@ DENIED = [
     f"(sh -c 'kill {DAEMON}')",
     "bash -c 'launchctl list'",
     "sh -c \"osascript -e 'beep'\"",
+    # A program word built at run time while a Hylla process runs, signalling word or not.
+    f"k${{X}}ill {DAEMON}",
+    f"k$@ill {DAEMON}",
+    f"$(printf k)ill {DAEMON}",
+    f"`printf k`ill {DAEMON}",
+    f"{{kill,{DAEMON}}}",
+    f"{{kill,}} {DAEMON}",
+    f"/bin/k?ll {DAEMON}",
+    f"/bin/k[i]ll {DAEMON}",
+    f"$X {DAEMON}",
+    f"env FOO=1 k${{X}}ill {DAEMON}",
+    f"(k${{X}}ill {DAEMON})",
+    f"echo $(k${{X}}ill {DAEMON})",
+    f"echo a && {{kill,}} {DAEMON}",
+    f"bash <<EOF\nk${{X}}ill {DAEMON}\nEOF",
+    f"bash <<'EOF'\n$X {DAEMON}\nEOF",
+    f"cat <<EOF\n$(k${{X}}ill {DAEMON})\nEOF",
+    f"source /dev/stdin <<EOF\n{{kill,}} {DAEMON}\nEOF",
+    # A script read by `source` or `.`.
+    f"source <(echo kill {DAEMON})",
+    f". <(echo kill {DAEMON})",
+    f"source /dev/stdin <<< 'kill {DAEMON}'",
+    f". /dev/stdin <<< 'kill {DAEMON}'",
+    f"echo 'kill {DAEMON}' | source /dev/stdin",
 ]
 
 ALLOWED = [
@@ -195,6 +220,25 @@ ALLOWED = [
     # A signalling word on a line that hands nothing to another shell.
     f"echo 'kill' && kill {OTHER}",
     "rg -n 'bash -c kill' .claude",
+    # Commands whose program word is written out pass, whatever their arguments expand to.
+    "ls -la",
+    "cargo build -p hylla-sessions",
+    "echo ${HOME} {a,b} *.rs $(pwd)",
+    "[ -f x ] && echo y",
+    "[[ -f x ]] && echo y",
+    "for f in *.rs; do echo $f; done",
+    "case $x in a|b) echo hi;; *) echo no;; esac",
+    "f() { echo hi; }; f",
+    "{ echo a; echo b; }",
+    "X=$(pwd) cargo build",
+    "cd \"$SCRATCHPAD\" && ls",
+    "source ~/.cargo/env && cargo build",
+    ". ./venv/bin/activate",
+    # A here-document's body is input, not commands, unless a shell or `source` reads it.
+    "git commit -m \"$(cat <<'EOF'\nfix: x\n\n* item one\n$HOME stuff\nEOF\n)\"",
+    "cat <<EOF > f\n* a\n$X\nEOF",
+    "python3 - <<'PY'\nprint(*[1])\nPY",
+    "cat <<'EOF'\n$(k${X}ill 4101)\nEOF",
 ]
 
 
@@ -209,6 +253,9 @@ ALLOWED_WITH_NO_HYLLA = [
     "bash -c 'kill 5001'",
     "echo 'kill 5001' | bash",
     "ki''ll 5001",
+    "k${X}ill 5001",
+    "{kill,} 5001",
+    "source <(echo kill 5001)",
 ]
 # ...but one that names Hylla is still refused.
 DENIED_WITH_NO_HYLLA = [
@@ -405,6 +452,10 @@ def main() -> int:
     said = signal_guard.refusal(f"echo 'kill {DAEMON}' | bash", ROWS) or ""
     if "`bash`" not in said or "`kill <pid>`" not in said:
         failures.append(f"a hand-off's refusal should name the shell and the safe way: {said!r}")
+    said = signal_guard.refusal(f"k${{X}}ill {DAEMON}", ROWS) or ""
+    if ("k${X}ill" not in said or "write the program name out" not in said.lower()
+            or "never a boundary" not in said):
+        failures.append(f"a built program's refusal should name the word and the fix: {said!r}")
     if "never a boundary" not in (signal_guard.__doc__ or "").lower():
         failures.append("the guard's docstring should say it is a layer, never a boundary")
     cases = (len(DENIED) + len(ALLOWED) + len(ALLOWED_WITH_NO_HYLLA) + len(DENIED_WITH_NO_HYLLA)
