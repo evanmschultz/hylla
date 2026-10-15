@@ -114,7 +114,7 @@ import type { MoveOutcome } from "./useCardMover";
 import { useFitsSticky } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
-import { WRITES_OFF, WritesOffNote } from "./WritesOff";
+import { WRITES_OFF, WRITES_REMOVED, WritesOffNote } from "./WritesOff";
 
 /** Short, stable run-id suffix (last 6 chars) — disambiguates duplicate
  * workflow names in the run selector without dumping the full ULID. */
@@ -284,8 +284,11 @@ export default function KanbanPage({
   const feedDown = removed ? LINK_REMOVED : linkDown ? null : feedError;
   // The desktop is the only truth and nothing is queued: with no way to reach
   // it, every change is off, and says why, rather than failing on a press.
-  const writesOff =
-    linkDown || (stale && boardError !== null) ? WRITES_OFF : null;
+  const writesOff = removed
+    ? WRITES_REMOVED
+    : linkDown || (stale && boardError !== null)
+      ? WRITES_OFF
+      : null;
 
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);

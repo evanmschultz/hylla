@@ -366,6 +366,9 @@ export function PhoneDesktop({
   // that quietly started minutes of them would take the band, and the way to
   // pair elsewhere, off the screen for all that time.
   const asked = React.useRef(false);
+  // The screen lags the tap: the dial effect has started, yet the render that
+  // marks it running is still queued. A second tap read from the screen would
+  // dial again and drop the first half done, so the tap itself is the mark.
   const tryAgain = React.useCallback(() => {
     if (asked.current) return;
     asked.current = true;
@@ -947,12 +950,13 @@ export function PhoneDesktop({
           ) : (
             // Kept mounted through its own try, so focus stays where the
             // person tapped, and said to be running so a second tap is not
-            // wondered about.
+            // wondered about. Its words say it is busy, so it keeps the full
+            // fill: the default fade drops the label below AA.
             <Button
               size="touch"
               onClick={tryAgain}
               aria-disabled={state.asked === true ? true : undefined}
-              className="aria-disabled:opacity-60"
+              className="aria-disabled:opacity-100"
             >
               {state.asked === true ? "Trying again…" : "Try again"}
             </Button>

@@ -12,6 +12,7 @@ import {
   onLinkStatus,
   requestRedial,
   sayLinkNotice,
+  setLinkStatus,
 } from "@/lib/remote/linkStatus";
 import { PhoneLinkSection } from "@/lib/remote/PhoneLinkSection";
 import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
@@ -32,7 +33,11 @@ import {
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhoneDesktop } from "./PhoneDesktop";
-import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
+import {
+  mockPhoneShell,
+  PHONE_STORE,
+  type ShellCall,
+} from "./phoneShell.test-support";
 import { ALIVE_KEY, PATH_KEY, RETRY_KEYS, type RetryPolicy } from "./reconnect";
 
 const PINNED = { host: "127.0.0.1:4953", fingerprint: "ab12-cd34" };
@@ -215,6 +220,13 @@ let dialMs = 0;
 let pushToken: () => Promise<unknown> = () =>
   Promise.reject({ kind: "unsupported", message: "not an iPhone" });
 
+/**
+ * Every command the phone sent its shell, as it was sent: a dial shows here
+ * the moment it starts, before `dialMs` lets the desktop count it.
+ */
+let shellCalls: ShellCall[] = [];
+const dialsAsked = () => shellCalls.filter((c) => c.cmd === "link_open").length;
+
 function setVisibility(state: DocumentVisibilityState): void {
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
@@ -238,13 +250,16 @@ function tapDot(): void {
 }
 
 beforeEach(() => {
+  // Module scope outlives a spec: one that ended lost would hand the next a
+  // "lost" it never said, and a spec reading it would pass on that alone.
+  setLinkStatus("connecting");
   desktop = new FakeDesktop();
   dialMs = 0;
   storeDown = false;
   declare();
   pushToken = () =>
     Promise.reject({ kind: "unsupported", message: "not an iPhone" });
-  mockPhoneShell({
+  shellCalls = mockPhoneShell({
     files: { [PHONE_STORE]: phoneFile },
     delayMs: (cmd) => (cmd === "link_open" ? dialMs : 0),
     answer: (cmd, args) => {
@@ -1196,6 +1211,49 @@ describe("the phone reconnects by itself", () => {
     expect(desktop.dials).toBe(spent + 1);
     expect(button(/^pair again$/i)).not.toBe(null);
     expectStopped();
+  });
+
+  // The window the tap's own mark closes: the first tap has rendered and its
+  // dial has started, but the render saying the dial runs is still queued.
+  // The screen read then shows no dial, so only the mark stops a second.
+  it("a double tap whose second lands after the dial starts, before the screen says so, adds no dial", async () => {
+    desktop.link.unreachable = true;
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Stub}
+        onForget={() => {}}
+      />,
+    );
+    await waitFor(expectStopped, { timeout: 2000 });
+    const spent = desktop.dials;
+    const asked = dialsAsked();
+    dialMs = 100;
+
+    const again = button(/^try again$/i) as HTMLElement;
+    // Outside act, as a real tap is: React renders it in a microtask and
+    // queues the effect's own update behind a task.
+    again.click();
+    // Microtasks only: the queued render is a task, so it cannot run here.
+    for (let i = 0; i < 500 && dialsAsked() === asked; i += 1) {
+      await new Promise<void>((r) => queueMicrotask(r));
+    }
+    const between = {
+      dialStarted: dialsAsked() === asked + 1,
+      screenSaysRunning: button(/^trying again…$/i) !== null,
+    };
+    again.click();
+
+    await waitFor(() => expect(button(/^try again$/i)).not.toBe(null), {
+      timeout: 2000,
+    });
+    await sleep(POLICY.maxMs * 4);
+    expect({ between, asked: dialsAsked(), dials: desktop.dials }).toEqual({
+      between: { dialStarted: true, screenSaysRunning: false },
+      asked: asked + 1,
+      dials: spent + 1,
+    });
   });
 
   // A stop that spent no redials, here a cause the native side could not

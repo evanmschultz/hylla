@@ -120,6 +120,7 @@ async function openPhone(
           invoke: (cmd: string, args?: unknown) => Promise<unknown>;
         };
         __dials: number;
+        __hold?: boolean;
       };
       w.__dials = 0;
       const inner = w.__TAURI_INTERNALS__.invoke;
@@ -132,6 +133,8 @@ async function openPhone(
         }
         if (cmd === "link_open") {
           w.__dials += 1;
+          // A dial a spec holds open, as a radio mid-handshake does.
+          if (w.__hold === true) return new Promise(() => {});
           if (mode === "paused") throw structuredClone(paused);
           if (mode === "removed") throw structuredClone(removed);
           const no = mode === "every" || w.__dials === last;
@@ -215,7 +218,86 @@ test("a run of drops whose last redial is refused stops as out of reach, never a
   });
 });
 
+/**
+ * WCAG 1.4.3 contrast of `target` as painted: the most common pixel is its
+ * fill, the pixel furthest from it in luminance is its text. Read off the
+ * screenshot, so an opacity, a blend or a fade is measured, not assumed; axe
+ * skips a control marked disabled, so it cannot judge this one.
+ */
+async function paintedContrast(page: Page, target: Locator): Promise<number> {
+  const png = (await target.screenshot()).toString("base64");
+  return page.evaluate(async (data) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext("2d");
+    if (ctx === null) throw new Error("no 2d canvas to read the screenshot");
+    ctx.drawImage(img, 0, 0);
+    const px = ctx.getImageData(0, 0, img.width, img.height).data;
+    const lum = (r: number, g: number, b: number) => {
+      const lin = (c: number) => {
+        const s = c / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+    const counts = new Map<number, number>();
+    for (let i = 0; i < px.length; i += 4) {
+      const key = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const fill = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    const bg = lum((fill >> 16) & 255, (fill >> 8) & 255, fill & 255);
+    let best = 1;
+    for (const key of counts.keys()) {
+      const l = lum((key >> 16) & 255, (key >> 8) & 255, key & 255);
+      const ratio = (Math.max(l, bg) + 0.05) / (Math.min(l, bg) + 0.05);
+      if (ratio > best) best = ratio;
+    }
+    return best;
+  }, png);
+}
+
 for (const scheme of ["light", "dark"] as const) {
+  // The try a tap started runs behind a button that says so. It cannot be
+  // pressed again, yet it is the one line saying what the phone is doing, so
+  // its words are held to AA like any other.
+  test(`"Trying again…" keeps AA contrast while its try runs, ${scheme}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    await page.emulateMedia({ colorScheme: scheme });
+    const { dials } = await openPhone(page, "last");
+    const band = page.locator('[role="alert"]').filter({
+      hasText: "Can't reach the computer",
+    });
+    await expect(band).toBeVisible({ timeout: 90_000 });
+    const before = await dials();
+
+    await page.evaluate(() => {
+      (window as { __hold?: boolean }).__hold = true;
+    });
+    await band.getByRole("button", { name: "Try again" }).click();
+    const trying = band.getByRole("button", { name: "Trying again…" });
+    await expect(trying).toBeVisible();
+    await expect(trying).toHaveAttribute("aria-disabled", "true");
+    expect(await dials()).toBe(before + 1);
+    // Past any fade a theme might run, so the settled paint is what is read.
+    await page.waitForTimeout(500);
+
+    const ratio = await paintedContrast(page, trying);
+    console.info(
+      `MEASURED "Trying again…" painted contrast, ${scheme}: ${ratio.toFixed(2)}:1`,
+    );
+    await page.screenshot({
+      path: testInfo.outputPath(`trying-again-${scheme}-375x667.png`),
+    });
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+  });
+
   test(`a computer that unpaired this phone is said plainly, with Pair again and no redial, ${scheme}`, async ({
     page,
   }, testInfo) => {

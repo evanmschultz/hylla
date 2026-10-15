@@ -83,6 +83,24 @@ describe("KanbanPage on a phone the computer removed", () => {
     expect(document.body.textContent).not.toMatch(/not declared/i);
   });
 
+  it("the line saying why changes are off names the removal and Pair again, never a connection coming back", async () => {
+    unreachable();
+    act(() => {
+      setLinkStatus("lost");
+      setLinkRemoved(true);
+    });
+    render(<KanbanPage />);
+
+    const why = await screen.findByTestId("kanban-writes-off");
+    expect({
+      removed: why.textContent?.includes("This computer removed this device"),
+      pairAgain: why.textContent?.includes("Pair again"),
+      promise: /until it is back|not connected/i.test(
+        document.body.textContent ?? "",
+      ),
+    }).toEqual({ removed: true, pairAgain: true, promise: false });
+  });
+
   it("with a card open, the card says it too, and no retry", async () => {
     const d = goingDown();
     render(<KanbanPage client={d.client} />);
