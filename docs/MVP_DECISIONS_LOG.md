@@ -19697,3 +19697,12 @@ first unlock without being on the written list.
 
 Broken if: an offline move, edit, pin or archive is lost silently or appears to succeed; an offline
 Send is not queued.
+
+## DL-650 · DL-644'S STRUCTURED LINK FIELD IS NAMED `links`, NOT `refs` (orchestrator-ruled 2026-10-15, card 6d2d4f68; names DL-644 item 2's field)
+
+1. `WorkNode.refs` and the MCP `refs` parameter already mean corpus references. Reusing the name would
+   give one word two meanings, so the per-entry field for links and tags is `links`.
+2. Its meaning is unchanged from DL-644 item 2: structured data beside the body, never parsed back
+   out of the text.
+
+Broken if: `refs` carries board links or tags; any link or tag is read from the Markdown text.
