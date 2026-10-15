@@ -490,15 +490,23 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     }
     // Meaning search an approval turned on whose index the deciding host
     // never made (it stopped first): made once here, so a meaning search is
-    // not left saying it is getting ready. A failure is logged; a meaning
-    // search keeps saying so, and keyword search works.
-    if let Err(e) = hylla_work::ready_declared_board_search(&work, &settings, Some(&cascade)).await
-    {
-        tracing::warn!(
-            error = %e,
-            "meaning search is on but the board's vector index could not be made yet"
-        );
-    }
+    // not left saying it is getting ready. A failure is logged and kept, so a
+    // meaning search on this serve says it could not get ready and why; a
+    // held lock is another writer at work, which may make it. Keyword search
+    // works either way.
+    let board_index_failed =
+        match hylla_work::ready_declared_board_search(&work, &settings, Some(&cascade)).await {
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "meaning search is on but the board's vector index could not be made yet"
+                );
+                let held = matches!(&e, hylla_work::BoardSearchRefusal::Work(inner)
+                    if inner.is_lock_contention());
+                (!held).then_some(e)
+            }
+        };
     let work_limits =
         hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
     // The desktop's terminals: the service on this data root, under the reply
@@ -621,6 +629,10 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
         .with_settings(settings);
     let server = match commit_identity {
         Some(identity) => server.with_commit_identity(identity),
+        None => server,
+    };
+    let server = match &board_index_failed {
+        Some(refusal) => server.with_board_index_failure(refusal),
         None => server,
     };
     // An agent's harness starts this server in the project it works in, so

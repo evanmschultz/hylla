@@ -29,9 +29,9 @@ pub use board::{
     check_entry_label,
 };
 pub use declared::{
-    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, board_search_setting,
-    check_board_search, declare_board_search, declare_board_search_unready, offered_modes,
-    ready_board_search, ready_declared_board_search, search_board_as_declared,
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
+    board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
+    offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
     search_board_withholding,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
@@ -411,6 +411,17 @@ impl WorkError {
                 Some(hylla_storage_sqlite::SqliteError::WriteContention { .. })
             ),
             _ => false,
+        }
+    }
+
+    /// The fault in `work.db`'s file itself this error reports, if it is one.
+    #[must_use]
+    pub fn store_fault(&self) -> Option<hylla_storage_sqlite::StoreFault> {
+        match self {
+            Self::Storage(StorageError::Backend(source)) => source
+                .downcast_ref::<hylla_storage_sqlite::SqliteError>()
+                .and_then(hylla_storage_sqlite::SqliteError::store_fault),
+            _ => None,
         }
     }
 

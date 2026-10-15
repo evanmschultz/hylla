@@ -24,6 +24,16 @@ export type BoardSearchRefusalKind =
   | "model"
   | "other";
 
+/** Mirror of `hylla_work::IndexFailCause`. */
+export type IndexFailCause =
+  | "read_only"
+  | "disk_full"
+  | "cannot_open"
+  | "damaged"
+  | "disk"
+  | "model"
+  | "other";
+
 /** A refusal as the desktop typed it. */
 export interface BoardSearchRefusal {
   kind: BoardSearchRefusalKind;
@@ -31,6 +41,8 @@ export interface BoardSearchRefusal {
   field: string | null;
   /** Why search by meaning could not get ready, for `index_failed`. */
   reason: string | null;
+  /** What kind of failure that was, for `index_failed`. */
+  cause: IndexFailCause | null;
   /** The desktop's own words. */
   words: string;
 }
@@ -45,15 +57,37 @@ const KINDS: readonly string[] = [
   "other",
 ];
 
+/**
+ * Why search by meaning could not get ready, in plain words, for each kind
+ * of failure the desktop names. Each says what is wrong, never how the
+ * storage put it.
+ */
+export const INDEX_FAIL_WORDS: Readonly<Record<IndexFailCause, string>> = {
+  read_only: "Hylla is not allowed to change the board's file.",
+  disk_full: "The disk is full.",
+  cannot_open: "Hylla could not open the board's file.",
+  damaged: "The board's file is damaged.",
+  disk: "Reading or writing the disk failed.",
+  model: "The meaning model could not be used.",
+  other: "Something went wrong while getting it ready.",
+};
+
+function isCause(value: unknown): value is IndexFailCause {
+  return (
+    typeof value === "string" && Object.keys(INDEX_FAIL_WORDS).includes(value)
+  );
+}
+
 /** The typed refusal `err` carries, or `null` when it carries none. */
 export function boardSearchRefusal(err: unknown): BoardSearchRefusal | null {
   if (!(err instanceof HyllaClientError) || err.body === undefined) return null;
-  const { refusal, field, reason } = err.body;
+  const { refusal, field, reason, cause } = err.body;
   if (typeof refusal !== "string" || !KINDS.includes(refusal)) return null;
   return {
     kind: refusal as BoardSearchRefusalKind,
     field: typeof field === "string" ? field : null,
     reason: typeof reason === "string" ? reason : null,
+    cause: isCause(cause) ? cause : null,
     words: err.body.error,
   };
 }
@@ -61,6 +95,9 @@ export function boardSearchRefusal(err: unknown): BoardSearchRefusal | null {
 /** What the person is told, and the desktop's words when they add to it. */
 export interface PlainWords {
   said: string;
+  /** Why, in plain words, when the desktop said what kind of fault it was. */
+  why?: string | null;
+  /** The desktop's own words, shown only when asked for. */
   detail: string | null;
 }
 
@@ -108,6 +145,7 @@ export function boardSearchWords(err: unknown): PlainWords {
     case "index_failed":
       return {
         said: "Search by meaning could not get ready. Try again, or search by words.",
+        why: INDEX_FAIL_WORDS[refusal.cause ?? "other"],
         detail: hostWords(refusal.reason ?? refusal.words),
       };
     case "model":

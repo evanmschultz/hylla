@@ -60,6 +60,7 @@ const APP_WORDS = [
   "Column:",
   "Created by:",
   "Try again",
+  "More",
 ];
 
 interface Look {
@@ -431,8 +432,9 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
       "Search by meaning is getting ready. Search by words until it is.";
     const FAILED = {
       said: "Search by meaning could not get ready. Try again, or search by words.",
+      why: "Hylla is not allowed to change the board's file.",
       detail:
-        "Storage backend error: attempt to write a readonly database (code 8)",
+        "Storage backend error: sqlite backend error: attempt to write a readonly database",
     };
     /** Where every control the pointer can be on sits now. */
     const places = async (panel: Locator) => {
@@ -472,24 +474,52 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         if (folded) await panel.getByTestId("kanban-filters-toggle").click();
         const set = (next: object) =>
           page.evaluate((n) => window.setFinderNotices?.(n), next);
+        /** Where the card below the finder sits now. */
+        const card = async () => {
+          const box = await panel.getByTestId("finder-follower").boundingBox();
+          if (box === null) throw new Error("the card below is not drawn");
+          return Math.round(box.y);
+        };
         const before = await places(panel);
         expect(Object.keys(before).length).toBeGreaterThan(3);
+        let below = await card();
+        /**
+         * After a notice clears, the card below is where it was: nothing
+         * below the finder rises. A notice coming may push it down.
+         */
+        const cleared = async (step: string) => {
+          expect(await card(), `the card below, ${step}, ${width}px`).toBe(
+            below,
+          );
+        };
+        const came = async (step: string) => {
+          const now = await card();
+          expect(
+            now,
+            `the card below, ${step}, ${width}px`,
+          ).toBeGreaterThanOrEqual(below);
+          below = now;
+        };
         // Getting ready, then ready.
         await set({ gettingReady: null, meaningFailed: null });
         await expect(
           panel.getByTestId("kanban-search-getting-ready"),
         ).toHaveText("");
         expect(await places(panel), `ready, ${width}px`).toEqual(before);
+        await cleared("ready");
         // Could not get ready, then trying again, then ready.
         await set({ gettingReady: null, meaningFailed: FAILED });
         await expect(
           panel.getByTestId("kanban-search-meaning-failed"),
         ).toBeVisible();
         expect(await places(panel), `failed, ${width}px`).toEqual(before);
+        await came("failed");
         await set({ gettingReady: READY, meaningFailed: null });
         expect(await places(panel), `retrying, ${width}px`).toEqual(before);
+        await cleared("retrying");
         await set({ gettingReady: null, meaningFailed: null });
         expect(await places(panel), `ready again, ${width}px`).toEqual(before);
+        await cleared("ready again");
         if (!folded && [WIDTHS[0], viewport].includes(width))
           await panel.screenshot({
             path: testInfo.outputPath(`finder-no-jump-${width}-${project}.png`),
@@ -508,8 +538,9 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
       const viewport = page.viewportSize()?.width ?? 1280;
       const FAILED = {
         said: "Search by meaning could not get ready. Try again, or search by words.",
+        why: "Hylla is not allowed to change the board's file.",
         detail:
-          "Storage backend error: attempt to write a readonly database (code 8)",
+          "Storage backend error: sqlite backend error: attempt to write a readonly database",
       };
       for (const width of [WIDTHS[0], WIDTHS[2], viewport]) {
         const panel = await mountFinder(page, {
@@ -525,9 +556,14 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         await expect(alert).toHaveAttribute("role", "alert");
         await expect(alert).toHaveAttribute("data-tone", "error");
         await expect(alert).toContainText(FAILED.said);
+        // Why in plain words; the storage's own words only on asking.
         await expect(
           panel.getByTestId("kanban-search-meaning-failed-why"),
-        ).toHaveText(`Why: ${FAILED.detail}`);
+        ).toHaveText(`Why: ${FAILED.why}`);
+        const raw = alert.getByText(FAILED.detail);
+        await expect(raw).toBeHidden();
+        const ask = alert.getByRole("button", { name: "Show more" });
+        await expect(ask).toHaveAttribute("aria-expanded", "false");
         const retry = panel.getByRole("button", { name: "Try again" });
         await expect(retry).toBeVisible();
         // A full touch target, as tall as the search box.
@@ -540,6 +576,9 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         await retry.focus();
         await page.keyboard.press("Enter");
         expect(await page.evaluate(() => window.finderRetries)).toBe(1);
+        // Asked for, the storage's own words show, whole, in the panel.
+        await ask.click();
+        await expect(raw).toBeVisible();
         const [left, right] = await contentEdges(panel);
         expect(
           await cuts(panel.getByTestId("kanban-finder"), left, right),

@@ -336,35 +336,15 @@ fn refuse_foreign(artifact: &ArtifactRef, id: &NodeId) -> Result<(), WorkError> 
     }
 }
 
-/// One vector scan's hits, refused when any is foreign or when they fill all
-/// `k` slots. Scope is checked first: a scan that ignored the scope also
-/// overfills, and the leak is the fault to name.
 /// One vector hit as the ranking reads it.
 struct Found {
     id: NodeId,
     score: f32,
 }
 
-/// The score the index's exact scan gives `piece` against `query`, worked
-/// the same way: cosine similarity in `f64`, and 0 where either vector has
-/// no length.
-fn cosine_score(query: &[f32], piece: &[f32]) -> f32 {
-    let (mut dot, mut q_norm, mut p_norm) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for (q, p) in query.iter().zip(piece) {
-        let (q, p) = (f64::from(*q), f64::from(*p));
-        dot += q * p;
-        q_norm += q * q;
-        p_norm += p * p;
-    }
-    if q_norm == 0.0 || p_norm == 0.0 {
-        return 0.0;
-    }
-    let distance = 1.0 - dot / (q_norm * p_norm).sqrt();
-    #[allow(clippy::cast_possible_truncation)]
-    let score = (1.0 - distance) as f32;
-    score
-}
-
+/// One vector scan's hits, refused when any is foreign or when they fill all
+/// `k` slots. Scope is checked first: a scan that ignored the scope also
+/// overfills, and the leak is the fault to name.
 fn checked_scan(
     artifact: &ArtifactRef,
     hits: Vec<SearchHit>,
@@ -982,7 +962,11 @@ impl WorkGraph {
                     outcome: match outcome {
                         EmbedOutcome::Embedded(v) => {
                             report.embedded_now += 1;
-                            in_hand.push(((*id).clone(), cosine_score(&query, &v)));
+                            // Scored by the index's own formula, so the
+                            // score is the one the scan gives once saved.
+                            let score = hylla_storage_sqlite::vector_score(&query, &v)
+                                .map_err(|e| WorkError::Storage(e.into()))?;
+                            in_hand.push(((*id).clone(), score));
                             EmbeddingOutcome::Embedded(v)
                         }
                         EmbedOutcome::TooLong { .. } => EmbeddingOutcome::RejectedOverCap,

@@ -94,6 +94,10 @@ export function useBoardSearch(
   // Kept the same way: failed until a search by meaning is answered, or the
   // person asks to try again.
   const [failed, setFailed] = useState<PlainWords | null>(null);
+  // The host refused the person's Try again. Said until they try again or
+  // a search by meaning is answered: a search that only says the index is
+  // still not made is no answer to it.
+  const [retryRefused, setRetryRefused] = useState<PlainWords | null>(null);
   const [tries, setTries] = useState(0);
 
   // Every answer says what the host offers; only the newest asked counts, so
@@ -149,6 +153,7 @@ export function useBoardSearch(
             if (asking !== "keyword") {
               setReadying(null);
               setFailed(null);
+              setRetryRefused(null);
             }
             if (ask !== asked.current) return;
             setSettled({
@@ -192,17 +197,27 @@ export function useBoardSearch(
 
   const current = key !== "" && settled?.key === key ? settled : null;
   const meaningAsked = asking !== "keyword" && key !== "";
-  const gettingReady = readying !== null && meaningAsked ? readying : null;
-  const meaningFailed = failed !== null && meaningAsked ? failed : null;
+  const notReady = retryRefused ?? failed;
+  const meaningFailed = notReady !== null && meaningAsked ? notReady : null;
+  // Never beside a failure: what failed is what is true until an answer.
+  const gettingReady =
+    readying !== null && meaningAsked && meaningFailed === null
+      ? readying
+      : null;
 
   // Said as getting ready at once, so the person sees the try start; the
-  // search is asked again, and the host's answer says how the try went.
+  // search is asked again, and the host's answer says how the try went. A
+  // refused try is no try: getting ready goes, and the refusal is said.
   const retryMeaning = useCallback(() => {
     setFailed(null);
+    setRetryRefused(null);
     setReadying(GETTING_READY_WORDS);
     client.boardSearchRetry().then(
       () => setTries((t) => t + 1),
-      (err: unknown) => setFailed(boardSearchWords(err)),
+      (err: unknown) => {
+        setReadying(null);
+        setRetryRefused(boardSearchWords(err));
+      },
     );
   }, [client]);
 

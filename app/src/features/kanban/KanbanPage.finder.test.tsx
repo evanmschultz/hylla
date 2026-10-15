@@ -53,11 +53,14 @@ let answer: (
 let markMoves: boolean;
 /** How many times the page asked the desktop to try meaning search again. */
 let retries: number;
+/** What the desktop refuses a Try again with, or `null` when it takes it. */
+let retryRefusal: string | null;
 beforeEach(() => {
   stubDraftStorage();
   board = five();
   asked = [];
   retries = 0;
+  retryRefusal = null;
   markMoves = true;
   answer = () => ({
     at_seq: 1,
@@ -85,6 +88,7 @@ beforeEach(() => {
       }
       case "hylla_board_search_retry":
         retries += 1;
+        if (retryRefusal !== null) throw retryRefusal;
         return null;
       default: {
         const read = answerBoardRead(cmd, args, board);
@@ -665,6 +669,7 @@ describe("the search box asks the one board search (DL-531)", () => {
           error: `vector board search could not get ready: ${WHY}. Try again, or search by keyword.`,
           refusal: "index_failed",
           reason: WHY,
+          cause: "read_only",
         };
       return meaningOn(request);
     };
@@ -678,9 +683,14 @@ describe("the search box asks the one board search (DL-531)", () => {
     expect(failed.textContent).toContain(
       "Search by meaning could not get ready. Try again, or search by words.",
     );
+    // Why, in plain words; the storage's own words only on asking.
     expect(
       screen.getByTestId("kanban-search-meaning-failed-why").textContent,
-    ).toBe(`Why: ${WHY.charAt(0).toUpperCase()}${WHY.slice(1)}`);
+    ).toBe("Why: Hylla is not allowed to change the board's file.");
+    const detail = within(failed).getByText(/readonly/);
+    expect(detail.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(within(failed).getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(detail.closest("[hidden]")).toBeNull());
     // Not getting ready, and not the search's own error.
     expect(screen.getByTestId("kanban-search-getting-ready").textContent).toBe(
       "",
@@ -705,6 +715,56 @@ describe("the search box asks the one board search (DL-531)", () => {
       "",
     );
     expect(asked.length).toBeGreaterThan(settled);
+  }, 60_000);
+
+  it("says a refused Try again alone, never beside getting ready, and the board's own asking again does not hide it", async () => {
+    // The board's mark moves on every read, so each poll searches again.
+    meaningWhile(() => true);
+    const meaningOn = answer;
+    const WHY =
+      "the board's vector index could not be made: attempt to write a readonly database";
+    answer = (request) => {
+      if (request.mode === "vector")
+        throw {
+          error: `vector board search could not get ready: ${WHY}. Try again, or search by keyword.`,
+          refusal: "index_failed",
+          reason: WHY,
+          cause: "read_only",
+        };
+      return meaningOn(request);
+    };
+    // As a host that runs no workflows refuses it.
+    const REFUSED = "this host runs no workflows, so no answer can resume one";
+    retryRefusal = REFUSED;
+    page();
+    await chooseMeaning();
+    const box = screen.getByRole("searchbox", { name: "Search cards" });
+    fireEvent.change(box, { target: { value: "bird watching" } });
+    await screen.findByTestId("kanban-search-meaning-failed");
+    const ready = screen.getByTestId("kanban-search-getting-ready");
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retries).toBe(1);
+    const said = `${REFUSED.charAt(0).toUpperCase()}${REFUSED.slice(1)}`;
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("kanban-search-meaning-failed").textContent,
+      ).toContain(said),
+    );
+    expect(ready.textContent).toBe("");
+
+    // The board reads again and searches again; the host still says the
+    // index failed. The refused Try again stays what is said, alone.
+    const settled = asked.length;
+    await waitFor(() => expect(asked.length).toBeGreaterThan(settled + 1), {
+      timeout: GETTING_READY_RETRY_MS * 4,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(
+      screen.getByTestId("kanban-search-meaning-failed").textContent,
+    ).toContain(said);
+    expect(ready.textContent).toBe("");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
   }, 60_000);
 
   it("never lets an old answer bring back a mode turned off since", async () => {

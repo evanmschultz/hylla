@@ -10,7 +10,7 @@
 use hylla_config::Cascade;
 use hylla_settings::{BoardSearchSettings, SettingsDb, SettingsError};
 use hylla_work::WorkGraph;
-pub use hylla_work::{BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest};
+pub use hylla_work::{BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause};
 
 use crate::card_answer::{CardAnswerRunner, MeaningIndexState};
 use serde::Serialize;
@@ -56,13 +56,20 @@ pub struct BoardSearchRefusalWire {
     /// [`BoardSearchRefusalKind::IndexFailed`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What kind of failure it was, for
+    /// [`BoardSearchRefusalKind::IndexFailed`], so a screen says it in plain
+    /// words and keeps `reason` for whoever asks for the detail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<IndexFailCause>,
 }
 
 impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
     fn from(e: &BoardSearchRefusal) -> Self {
-        let reason = match e {
-            BoardSearchRefusal::IndexFailed { reason, .. } => Some(reason.clone()),
-            _ => None,
+        let (reason, cause) = match e {
+            BoardSearchRefusal::IndexFailed { reason, cause, .. } => {
+                (Some(reason.clone()), Some(*cause))
+            }
+            _ => (None, None),
         };
         let (refusal, field) = match e {
             BoardSearchRefusal::EmbeddingsOff { .. } => {
@@ -87,6 +94,7 @@ impl From<&BoardSearchRefusal> for BoardSearchRefusalWire {
             refusal,
             field,
             reason,
+            cause,
         }
     }
 }
@@ -129,9 +137,11 @@ pub async fn board_search_hosted(
     match board_search(work, settings, cascade, req).await {
         Err(BoardSearchRefusal::GettingReady { mode }) => match host.meaning_index_state() {
             MeaningIndexState::GettingReady => Err(BoardSearchRefusal::GettingReady { mode }),
-            MeaningIndexState::Failed(reason) => {
-                Err(BoardSearchRefusal::IndexFailed { mode, reason })
-            }
+            MeaningIndexState::Failed { cause, reason } => Err(BoardSearchRefusal::IndexFailed {
+                mode,
+                cause,
+                reason,
+            }),
         },
         other => other,
     }

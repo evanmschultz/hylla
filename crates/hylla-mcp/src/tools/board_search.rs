@@ -359,6 +359,9 @@ impl From<BoardSearchToolError> for rmcp::ErrorData {
         if let Some(field) = err.field() {
             data["field"] = serde_json::Value::String(field.to_owned());
         }
+        if let BoardSearchToolError::Search(BoardSearchRefusal::IndexFailed { cause, .. }) = &err {
+            data["cause"] = serde_json::json!(cause);
+        }
         if err.is_internal() {
             rmcp::ErrorData::internal_error(err.to_string(), Some(data))
         } else {
@@ -560,8 +563,24 @@ impl HyllaServer {
             withheld,
         )
         .await
-        .map_err(|e| self.naming_unreadable(e))?;
+        .map_err(|e| self.naming_unreadable(e))
+        .map_err(|e| self.naming_index_failure(e))?;
         Ok(output(page))
+    }
+
+    /// An index not made yet, on a serve whose own try to make it failed, is
+    /// that failure: nothing here is getting it ready.
+    fn naming_index_failure(&self, refusal: BoardSearchRefusal) -> BoardSearchRefusal {
+        match (refusal, self.board_index_failure()) {
+            (BoardSearchRefusal::GettingReady { mode }, Some((cause, reason))) => {
+                BoardSearchRefusal::IndexFailed {
+                    mode,
+                    cause: *cause,
+                    reason: reason.clone(),
+                }
+            }
+            (other, _) => other,
+        }
     }
 
     /// A board model refused for a key that lies under a settings.db row this

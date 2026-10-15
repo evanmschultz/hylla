@@ -71,6 +71,100 @@ use thiserror::Error;
 
 use crate::conn::Conn;
 pub use contention::WriteContention;
+pub use distance::vector_score;
+
+/// What kind of fault the database file itself has, read from SQLite's
+/// result code, so a person can be told in plain words what is wrong without
+/// anyone reading the driver's message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreFault {
+    /// The file, or its folder, cannot be written.
+    ReadOnly,
+    /// The disk holding it is full.
+    Full,
+    /// The file cannot be opened.
+    CannotOpen,
+    /// The file is damaged, or is not a database.
+    Damaged,
+    /// Reading or writing the disk failed.
+    Disk,
+}
+
+impl StoreFault {
+    /// The fault SQLite's primary result `code` names, if it names one.
+    fn of_primary(code: i32) -> Option<Self> {
+        // SQLite's primary result codes, from its C API.
+        const SQLITE_PERM: i32 = 3;
+        const SQLITE_READONLY: i32 = 8;
+        const SQLITE_IOERR: i32 = 10;
+        const SQLITE_CORRUPT: i32 = 11;
+        const SQLITE_FULL: i32 = 13;
+        const SQLITE_CANTOPEN: i32 = 14;
+        const SQLITE_NOTADB: i32 = 26;
+        match code {
+            SQLITE_PERM | SQLITE_READONLY => Some(Self::ReadOnly),
+            SQLITE_FULL => Some(Self::Full),
+            SQLITE_CANTOPEN => Some(Self::CannotOpen),
+            SQLITE_CORRUPT | SQLITE_NOTADB => Some(Self::Damaged),
+            SQLITE_IOERR => Some(Self::Disk),
+            _ => None,
+        }
+    }
+}
+
+impl SqliteError {
+    /// The fault in the database file this error reports, if it is one.
+    #[must_use]
+    pub fn store_fault(&self) -> Option<StoreFault> {
+        match self {
+            Self::Backend(source) => source
+                .code()
+                .and_then(|code| StoreFault::of_primary(code.primary)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod store_fault_tests {
+    use super::*;
+
+    /// A write to a database SQLite opened read-only is named as such from
+    /// its code, and a fault of another kind is not.
+    #[test]
+    fn a_write_to_a_read_only_database_is_a_read_only_fault() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("store.db");
+        rusqlite::Connection::open(&path)
+            .expect("create")
+            .execute_batch("CREATE TABLE t (v INTEGER)")
+            .expect("table");
+        let read_only = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open read-only");
+        let refused = SqliteError::from(
+            read_only
+                .execute("INSERT INTO t VALUES (1)", [])
+                .expect_err("a read-only database refuses a write"),
+        );
+        assert_eq!(
+            refused.store_fault(),
+            Some(StoreFault::ReadOnly),
+            "{refused}"
+        );
+        // The control: a statement that is wrong, on a database that can be
+        // written, names no fault in the file.
+        let wrong = SqliteError::from(
+            rusqlite::Connection::open(&path)
+                .expect("open")
+                .execute("INSERT INTO missing VALUES (1)", [])
+                .expect_err("no such table"),
+        );
+        assert_eq!(wrong.store_fault(), None, "{wrong}");
+    }
+}
 
 /// Which vector search the operator declared for this corpus.
 ///

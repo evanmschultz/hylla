@@ -171,8 +171,13 @@ pub struct CardAnswerRunner {
 pub enum MeaningIndexState {
     /// Being made, or about to be.
     GettingReady,
-    /// The last try failed for this reason, and nothing is trying now.
-    Failed(String),
+    /// The last try failed, and nothing is trying now.
+    Failed {
+        /// What kind of failure it was.
+        cause: hylla_work::IndexFailCause,
+        /// Why, in the failure's own words.
+        reason: String,
+    },
 }
 
 /// A job that runs at most once at a time. Asked for while it runs, it runs
@@ -262,24 +267,24 @@ impl SingleFlight {
 /// so a meaning search says so rather than "getting ready" for ever. Cleared
 /// by a pass that makes it, finds it made, or is asked to try again.
 #[derive(Clone, Default)]
-struct MeaningIndex(Arc<Mutex<Option<String>>>);
+struct MeaningIndex(Arc<Mutex<Option<(hylla_work::IndexFailCause, String)>>>);
 
 impl MeaningIndex {
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(hylla_work::IndexFailCause, String)>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn failed(&self, reason: String) {
-        *self.slot() = Some(reason);
+    fn failed(&self, refusal: &hylla_work::BoardSearchRefusal) {
+        *self.slot() = Some((hylla_work::IndexFailCause::of(refusal), refusal.to_string()));
     }
 
     fn clear(&self) {
         *self.slot() = None;
     }
 
-    fn failure(&self) -> Option<String> {
+    fn failure(&self) -> Option<(hylla_work::IndexFailCause, String)> {
         self.slot().clone()
     }
 }
@@ -343,7 +348,7 @@ async fn catch_up_once(
         }
         Err(e) => {
             leg_failed("meaning-search index", &e);
-            index.failed(e.to_string());
+            index.failed(&e);
             failed = true;
         }
     }
@@ -479,7 +484,7 @@ impl CardAnswerRunner {
             return MeaningIndexState::GettingReady;
         }
         match self.meaning_index.failure() {
-            Some(reason) => MeaningIndexState::Failed(reason),
+            Some((cause, reason)) => MeaningIndexState::Failed { cause, reason },
             None => {
                 self.catch_up();
                 MeaningIndexState::GettingReady

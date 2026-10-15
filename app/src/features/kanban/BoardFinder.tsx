@@ -39,7 +39,14 @@ import {
   Sorting05Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, useId } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { columnLabel } from "./board";
 import {
   BOARD_SORTS,
@@ -504,47 +511,58 @@ export function BoardFinder({
       >
         {modeNotice}
       </p>
-      {/* Last in the finder, so that when it clears no control above it
-          moves under the pointer. A passing state, not a failure, so it is a
-          quiet status. Always mounted: a live region inserted with its text
-          is not announced. */}
-      <p
-        role="status"
-        data-testid="kanban-search-getting-ready"
-        className={
-          gettingReady === null
-            ? "sr-only"
-            : "text-body text-muted-foreground [overflow-wrap:anywhere]"
-        }
-      >
-        {gettingReady}
-      </p>
-      {meaningFailed !== null && (
-        <div
-          role="alert"
-          data-tone="error"
-          data-testid="kanban-search-meaning-failed"
-          className="flex flex-col items-start gap-1 text-body [overflow-wrap:anywhere]"
+      {/* Last in the finder, so that when they clear no control above them
+          moves under the pointer; and they keep the room they took while the
+          search is on, so nothing below, the board's columns and cards,
+          moves either. */}
+      <KeptRoom keep={filter.text.trim() !== "" && mode !== "keyword"}>
+        {/* A passing state, not a failure, so a quiet status. Always
+            mounted: a live region inserted with its text is not announced. */}
+        <p
+          role="status"
+          data-testid="kanban-search-getting-ready"
+          className={
+            gettingReady === null
+              ? "sr-only"
+              : "text-body text-muted-foreground [overflow-wrap:anywhere]"
+          }
         >
-          <p className="font-bold text-destructive">{meaningFailed.said}</p>
-          {meaningFailed.detail !== null && (
-            <p data-testid="kanban-search-meaning-failed-why">
-              {`Why: ${meaningFailed.detail}`}
-            </p>
-          )}
-          {onRetryMeaning !== undefined && (
-            <Button
-              variant="outline"
-              size="touch"
-              data-testid="kanban-search-meaning-retry"
-              className={WRAPS}
-              onClick={onRetryMeaning}
-            >
-              Try again
-            </Button>
-          )}
-        </div>
-      )}
+          {gettingReady}
+        </p>
+        {meaningFailed !== null && (
+          <div
+            role="alert"
+            data-tone="error"
+            data-testid="kanban-search-meaning-failed"
+            className="flex flex-col items-start gap-1 text-body [overflow-wrap:anywhere]"
+          >
+            <p className="font-bold text-destructive">{meaningFailed.said}</p>
+            {meaningFailed.why != null && (
+              <p data-testid="kanban-search-meaning-failed-why">
+                {`Why: ${meaningFailed.why}`}
+              </p>
+            )}
+            {meaningFailed.detail !== null && (
+              // The storage's own words, for whoever needs them. One short
+              // word on the bar, so it stays whole in the narrowest panel.
+              <div className="w-full">
+                <More title="More">{meaningFailed.detail}</More>
+              </div>
+            )}
+            {onRetryMeaning !== undefined && (
+              <Button
+                variant="outline"
+                size="touch"
+                data-testid="kanban-search-meaning-retry"
+                className={WRAPS}
+                onClick={onRetryMeaning}
+              >
+                Try again
+              </Button>
+            )}
+          </div>
+        )}
+      </KeptRoom>
       {searchError !== null && (
         <div
           role="alert"
@@ -565,5 +583,54 @@ export function BoardFinder({
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * Holds the most room its notices have taken while `keep` holds, so a notice
+ * clearing moves nothing that follows. The room is given back only when
+ * `keep` ends, which is the person changing what is searched: the board
+ * changes then anyway.
+ */
+function KeptRoom({
+  keep,
+  children,
+}: {
+  keep: boolean;
+  children: ReactNode;
+}): ReactElement {
+  const inner = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(0);
+  const [kept, setKept] = useState(keep);
+  if (kept !== keep) {
+    setKept(keep);
+    if (!keep) setRoom(0);
+  }
+  // Measured after every render, before it is painted, so a notice that
+  // grows is held at once; and on every change of size, such as text
+  // wrapping in a panel made narrower.
+  useLayoutEffect(() => {
+    const el = inner.current;
+    if (el === null || !keep) return;
+    const measure = () => {
+      const now = el.offsetHeight;
+      setRoom((was) => (now > was ? now : was));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  });
+  return (
+    // With nothing shown yet it takes no room, not even the finder's gap.
+    <div
+      className={keep && room > 0 ? undefined : "-mt-2"}
+      style={keep && room > 0 ? { minHeight: room } : undefined}
+    >
+      <div ref={inner} className="flex flex-col gap-2">
+        {children}
+      </div>
+    </div>
   );
 }

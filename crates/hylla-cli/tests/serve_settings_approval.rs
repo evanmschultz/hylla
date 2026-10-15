@@ -1315,14 +1315,20 @@ async fn a_meaning_search_index_that_cannot_be_made_is_said_with_its_reason_and_
 
     for _ in 0..2 {
         let failed = search().await.expect_err("not ready");
-        let BoardSearchRefusal::IndexFailed { ref reason, .. } = failed else {
+        let BoardSearchRefusal::IndexFailed {
+            ref reason, cause, ..
+        } = failed
+        else {
             panic!("{failed:?}");
         };
         assert!(reason.contains("readonly"), "{reason}");
+        // The kind is read from the typed error, so a screen says it plainly.
+        assert_eq!(cause, hylla_work::IndexFailCause::ReadOnly, "{reason}");
         assert!(!failed.is_caller_error(), "the host failed, not the asker");
         let wire = serde_json::to_value(BoardSearchRefusalWire::from(&failed)).expect("json");
         assert_eq!(wire["refusal"], json!("index_failed"), "{wire}");
         assert_eq!(wire["reason"], json!(reason), "{wire}");
+        assert_eq!(wire["cause"], json!("read_only"), "{wire}");
         assert_eq!(
             BoardSearchRefusalWire::from(&failed).refusal,
             BoardSearchRefusalKind::IndexFailed
@@ -1342,6 +1348,59 @@ async fn a_meaning_search_index_that_cannot_be_made_is_said_with_its_reason_and_
             Err(BoardSearchRefusal::GettingReady { .. } | BoardSearchRefusal::IndexFailed { .. })
         ),
         "ready once the index is made: {ready:?}"
+    );
+}
+
+/// `hylla serve` makes meaning search's index once, at its start, and nothing
+/// on it tries again. When that try fails for a reason that is no lock, its
+/// meaning search says it could not get ready, with the kind of failure and
+/// the reason, as the desktop's does, rather than "getting ready" for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_own_index_build_failed_says_so_rather_than_getting_ready() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let (embed, _embed_hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let fixture = Fixture::new(&sink);
+    settings_rows::declare_embedding_at(fixture.path(), &format!("{embed}/v1"));
+    let settings = fixture.settings().await;
+    drop(work_graph(fixture.path()).await);
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_content".to_owned()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+        })
+        .await
+        .expect("meaning search on");
+    let work_db = fixture.path().join("work.db");
+    read_only(&work_db, true);
+
+    let mut serve = Serve::spawn(fixture.path());
+    let asked = || json!({"query": "herons", "mode": "vector"});
+    for _ in 0..2 {
+        let answer = serve.call("hylla_board_search", asked());
+        let data = &answer["error"]["data"];
+        assert_eq!(
+            data["hylla_error"],
+            json!("board-search-index-failed"),
+            "{answer}"
+        );
+        assert_eq!(data["cause"], json!("read_only"), "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("readonly")),
+            "the reason rides along: {answer}"
+        );
+    }
+    serve.finish();
+    read_only(&work_db, false);
+    assert!(
+        !has_board_index(fixture.path()),
+        "work.db could not be written"
     );
 }
 

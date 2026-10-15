@@ -2120,7 +2120,7 @@ fn embedding_row_to_hit(row: &Row<'_>) -> Result<SearchHit, SqliteError> {
         // Cosine similarity: monotone-decreasing in distance so score-order
         // and distance-order agree. `f32` to match `SearchHit::score`. NULL
         // (undefined cosine, zero-magnitude vector) ⇒ worst score, ranked last.
-        score: distance.map_or(0.0, |d| (1.0 - d) as f32),
+        score: crate::distance::score_of(distance),
         veracity: crate::search::hit_veracity(veracity, &node_id)?,
         matched_facet: Some(facet),
         approximate: Some(false),

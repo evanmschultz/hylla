@@ -101,21 +101,45 @@ describe("a refused board search in the person's words", () => {
     });
   });
 
-  it("says meaning search could not get ready, with the reason alone", async () => {
+  it("says why meaning search could not get ready in plain words from its kind, the storage's words kept for asking", async () => {
     const reason =
-      "the board's vector index could not be made: attempt to write a readonly database";
+      "Storage backend error: sqlite backend error: attempt to write a readonly database";
     const err = await refused({
-      error: `vector board search could not get ready: ${reason}. Try again, or search by keyword.`,
+      error: `vector board search could not get ready: the board's vector index could not be made: ${reason}. Try again, or search by keyword.`,
       refusal: "index_failed",
       reason,
+      cause: "read_only",
     });
     expect(boardSearchRefusal(err)?.kind).toBe("index_failed");
     expect(boardSearchRefusal(err)?.reason).toBe(reason);
+    expect(boardSearchRefusal(err)?.cause).toBe("read_only");
     expect(boardSearchWords(err)).toEqual({
       said: "Search by meaning could not get ready. Try again, or search by words.",
-      detail:
-        "The board's vector index could not be made: attempt to write a readonly database",
+      why: "Hylla is not allowed to change the board's file.",
+      detail: reason,
     });
+  });
+
+  it("reads the kind, never the message: the same words under another kind say that kind", async () => {
+    const reason = "attempt to write a readonly database";
+    for (const [cause, why] of [
+      ["disk_full", "The disk is full."],
+      ["model", "The meaning model could not be used."],
+      // A kind from later, or none, is said as something that went wrong.
+      ["a kind from later", "Something went wrong while getting it ready."],
+      [undefined, "Something went wrong while getting it ready."],
+    ] as const) {
+      const err = await refused({
+        error: `vector board search could not get ready: ${reason}`,
+        refusal: "index_failed",
+        reason,
+        cause,
+      });
+      expect(boardSearchWords(err).why).toBe(why);
+      expect(boardSearchWords(err).detail).toBe(
+        "Attempt to write a readonly database",
+      );
+    }
   });
 
   it("says a failure of no known kind in the desktop's own words", async () => {

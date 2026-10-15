@@ -476,6 +476,10 @@ pub struct HyllaServer {
     /// board search setting turns embeddings on. `None` = vector and mixed
     /// board search refuse by name.
     board_cascade: Option<std::sync::Arc<hylla_config::Cascade>>,
+    /// Why this serve's own try to make the board's vector index failed, so
+    /// a meaning search says so rather than "getting ready" for ever: nothing
+    /// on this serve tries again. `None` when it did not fail.
+    board_index_failed: Option<std::sync::Arc<(hylla_work::IndexFailCause, String)>>,
     /// settings.db rows left out of `board_cascade` as unreadable, row key to
     /// reason. Empty when every row read.
     unreadable_declarations: std::sync::Arc<std::collections::BTreeMap<String, String>>,
@@ -763,6 +767,7 @@ impl HyllaServer {
             work: None,
             work_limits: None,
             board_cascade: None,
+            board_index_failed: None,
             unreadable_declarations: std::sync::Arc::default(),
             notify: None,
             apns: notify::apns::ApnsSender::apple(),
@@ -1007,6 +1012,22 @@ impl HyllaServer {
 
     pub(crate) fn board_cascade(&self) -> Option<&hylla_config::Cascade> {
         self.board_cascade.as_deref()
+    }
+
+    /// Records why this serve's own try to make the board's vector index
+    /// failed. Until the index is made elsewhere, a meaning search then says
+    /// it could not get ready, with this reason, instead of "getting ready".
+    #[must_use]
+    pub fn with_board_index_failure(mut self, refusal: &hylla_work::BoardSearchRefusal) -> Self {
+        self.board_index_failed = Some(std::sync::Arc::new((
+            hylla_work::IndexFailCause::of(refusal),
+            refusal.to_string(),
+        )));
+        self
+    }
+
+    pub(crate) fn board_index_failure(&self) -> Option<&(hylla_work::IndexFailCause, String)> {
+        self.board_index_failed.as_deref()
     }
 
     /// The settings.db rows left out of the board cascade because they could

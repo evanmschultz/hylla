@@ -57,7 +57,8 @@ function Finder({ start }: { start: FinderMount }) {
   });
   window.setFinderNotices = setNotices;
   return (
-    <BoardFinder
+    <>
+      <BoardFinder
       sort={sort}
       onSort={setSort}
       filter={filter}
@@ -76,7 +77,19 @@ function Finder({ start }: { start: FinderMount }) {
       onRetryMeaning={() => {
         window.finderRetries = (window.finderRetries ?? 0) + 1;
       }}
-    />
+      />
+      {/* What follows the finder on the board: a column and its first card,
+          in the same flow, so a spec sees whatever the finder pushes. */}
+      <section aria-label="Backlog" className="mt-4 flex flex-col gap-2">
+        <p className="text-body font-bold">Backlog</p>
+        <article
+          data-testid="finder-follower"
+          className="rounded-md border p-2 text-body"
+        >
+          A card below the search
+        </article>
+      </section>
+    </>
   );
 }
 

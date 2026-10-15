@@ -117,6 +117,8 @@ pub enum BoardSearchRefusal {
     IndexFailed {
         /// The refused mode.
         mode: SearchMode,
+        /// What kind of failure it was, read from the typed error.
+        cause: IndexFailCause,
         /// Why the index could not be made, in the failure's own words.
         reason: String,
     },
@@ -148,6 +150,50 @@ impl From<WorkError> for BoardSearchRefusal {
 impl From<SettingsError> for BoardSearchRefusal {
     fn from(e: SettingsError) -> Self {
         Self::Settings(Box::new(e))
+    }
+}
+
+/// What kind of failure stopped the board's vector index for meaning search
+/// being made, so a screen can say it in plain words without reading the
+/// failure's message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexFailCause {
+    /// `work.db`, or its folder, cannot be written.
+    ReadOnly,
+    /// The disk holding `work.db` is full.
+    DiskFull,
+    /// `work.db` cannot be opened.
+    CannotOpen,
+    /// `work.db` is damaged.
+    Damaged,
+    /// Reading or writing the disk failed.
+    Disk,
+    /// The embedding model could not be used or did not answer.
+    Model,
+    /// Anything else; the reason says what.
+    Other,
+}
+
+impl IndexFailCause {
+    /// The kind of failure `refusal` is, read from its type.
+    #[must_use]
+    pub fn of(refusal: &BoardSearchRefusal) -> Self {
+        use hylla_storage_sqlite::StoreFault;
+        match refusal {
+            BoardSearchRefusal::Model(_) | BoardSearchRefusal::ModelsNotWired => Self::Model,
+            BoardSearchRefusal::Work(e) => match e.store_fault() {
+                Some(StoreFault::ReadOnly) => Self::ReadOnly,
+                Some(StoreFault::Full) => Self::DiskFull,
+                Some(StoreFault::CannotOpen) => Self::CannotOpen,
+                Some(StoreFault::Damaged) => Self::Damaged,
+                Some(StoreFault::Disk) => Self::Disk,
+                None if matches!(**e, WorkError::Embedding { .. }) => Self::Model,
+                None => Self::Other,
+            },
+            BoardSearchRefusal::IndexFailed { cause, .. } => *cause,
+            _ => Self::Other,
+        }
     }
 }
 

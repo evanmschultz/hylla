@@ -115,20 +115,52 @@ pub(crate) fn cos_distance(left: &[u8], right: &[u8]) -> Result<Option<f64>, Cos
         });
     }
 
+    Ok(distance(left.iter().zip(right).map(|(l, r)| {
+        (f32::from_le_bytes(*l), f32::from_le_bytes(*r))
+    })))
+}
+
+/// The one cosine formula every score is worked by: in SQL through
+/// [`cos_distance`], and in hand through [`vector_score`], so a vector scored
+/// before it is saved scores exactly as the scan will score it.
+fn distance(pairs: impl Iterator<Item = (f32, f32)>) -> Option<f64> {
     let (mut dot, mut left_norm, mut right_norm) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for (l, r) in left.iter().zip(right) {
-        let (l, r) = (
-            f64::from(f32::from_le_bytes(*l)),
-            f64::from(f32::from_le_bytes(*r)),
-        );
+    for (l, r) in pairs {
+        let (l, r) = (f64::from(l), f64::from(r));
         dot += l * r;
         left_norm += l * l;
         right_norm += r * r;
     }
     if left_norm == 0.0 || right_norm == 0.0 {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(1.0 - dot / (left_norm * right_norm).sqrt()))
+    Some(1.0 - dot / (left_norm * right_norm).sqrt())
+}
+
+/// A hit's score from its distance: cosine similarity, so score order and
+/// distance order agree. No distance (a vector with no direction) scores
+/// worst.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn score_of(distance: Option<f64>) -> f32 {
+    distance.map_or(0.0, |d| (1.0 - d) as f32)
+}
+
+/// The score an exact vector scan gives `piece` against `query`, worked
+/// without the store, bit for bit as the scan works it.
+///
+/// # Errors
+/// [`SqliteError::EmbeddingDimensionMismatch`](crate::SqliteError::EmbeddingDimensionMismatch)
+/// when the widths differ, as the scan refuses them.
+pub fn vector_score(query: &[f32], piece: &[f32]) -> Result<f32, crate::SqliteError> {
+    if query.len() != piece.len() {
+        return Err(crate::SqliteError::EmbeddingDimensionMismatch {
+            expected: query.len(),
+            actual: piece.len(),
+        });
+    }
+    Ok(score_of(distance(
+        query.iter().copied().zip(piece.iter().copied()),
+    )))
 }
 
 /// A stored vector as its 4-byte components, refusing a trailing part of one.
