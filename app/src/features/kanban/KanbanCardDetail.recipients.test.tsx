@@ -1194,6 +1194,115 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
+  it("leaves a capped box where it was while the caret is in the middle of its text", async () => {
+    const area = { room: 349, box: 134 };
+    const restore = smallestWindow(area);
+    try {
+      const comment = vi.fn(() => {
+        throw {
+          error:
+            "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+        };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      area.box = 44;
+      opened();
+      area.box = 134;
+      const form = screen.getByTestId("kanban-comment-form");
+      const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(text, {
+        target: { value: "Ping @alpha-reviewer and nine more." },
+      });
+      // Being edited in its middle, the caret on its fifth character, with
+      // the browser showing the lines around it, as the send is refused and
+      // the cap comes.
+      act(() => {
+        text.focus();
+        text.setSelectionRange(5, 5);
+      });
+      text.scrollTop = 120;
+      await act(async () => {
+        fireEvent.click(
+          within(form).getByRole("button", { name: "Send comment" }),
+        );
+      });
+      await within(form).findByRole("alert");
+      opened();
+      expect(capOf(form)).not.toBe("");
+      expect(document.activeElement).toBe(text);
+      expect(text.selectionEnd).toBe(5);
+      // The cap moves nothing out from under the caret.
+      expect(text.scrollTop).toBe(120);
+    } finally {
+      restore();
+    }
+  });
+
+  it("budgets the label line, not the hidden To row, when it says who the send is for in a tight area", async () => {
+    // 800x600's pinned area with the phone's keyboard up: the row hidden,
+    // the 30 px label line saying who. The words and the box share what the
+    // label line, the gap under the box and Send leave, and no more: the
+    // label line's 30 px is the row's, not room the caps may take.
+    const area = { room: 349, head: 30, rowShown: false, box: 134 };
+    const restore = smallestWindow(area);
+    try {
+      const comment = vi.fn(() => {
+        throw {
+          error:
+            "No one here is called @alpha-reviewer, @bravo-builder, @charlie-planner, @delta-tester, @echo-auditor, @foxtrot-checker, @golf-designer, @hotel-writer, @india-researcher or @juliet-verifier. Nothing was sent.",
+        };
+      });
+      const d = replyDesktop(vi.fn<AnswerDesk>(), undefined, {
+        hylla_card_comment: () => comment(),
+      });
+      panel(boardCard(), { client: d.client, comment, answer: vi.fn() });
+      // Measured at one line before the text grew it to six.
+      area.box = 44;
+      opened();
+      area.box = 134;
+      const form = screen.getByTestId("kanban-comment-form");
+      const text = within(form).getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(text, {
+        target: { value: "Ping @alpha-reviewer and nine more." },
+      });
+      text.blur();
+      await act(async () => {
+        fireEvent.click(
+          within(form).getByRole("button", { name: "Send comment" }),
+        );
+      });
+      await within(form).findByRole("alert");
+      opened();
+      const said = Number.parseFloat(capOf(form));
+      // Send's foot, measured from the box's: the parts between, 44 px each.
+      const body = form.querySelector("[data-composer-body]") as HTMLElement;
+      const send = within(form).getByRole("button", { name: "Send comment" });
+      let sendFoot = 0;
+      let past = false;
+      for (const part of body.children) {
+        if (!(part instanceof HTMLElement)) continue;
+        if (part.matches("[data-composer-box]")) {
+          past = true;
+          continue;
+        }
+        if (!past || part.offsetHeight === 0) continue;
+        sendFoot += 44;
+        if (part.contains(send)) break;
+      }
+      expect(sendFoot).toBe(44);
+      // The box keeps its six lines, 134 px, and the words take the rest:
+      // the held 30 px label line, the words, the box and Send fill the area
+      // exactly. Counted as the hidden row's 0 px, the words would take 30
+      // px more and push Send under the area's foot.
+      expect(said).toBe(349 - 30 - 134 - 44);
+    } finally {
+      restore();
+    }
+  });
+
   it("draws a capped refusal's whole edge, its foot too, around the words it scrolls", async () => {
     const design = await loadAppDesign();
     const css = (token: string) => design.candidatesToCss([token])[0] ?? "";
