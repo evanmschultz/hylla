@@ -680,6 +680,14 @@ fn read_step(channel: &UnixStream, deadline: Instant, child: &mut Child) -> Resu
     match read_step_raw(channel, deadline) {
         Ok(step) => Ok(step),
         Err(e) => {
+            // A process's descriptors close a moment before its exit can be
+            // read, so a channel that closed waits, up to the deadline, for
+            // the exit that closed it: the reason names how it ended.
+            if matches!(e, ChannelError::Gone(_)) {
+                while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
             let e = String::from(e);
             match child.try_wait() {
                 Ok(Some(status)) => Err(format!("the new terminal service exited ({status}): {e}")),

@@ -24,7 +24,7 @@ SETTINGS = HERE.parent / "settings.json"
 REPO = HERE.parent.parent
 TOOL = REPO / ".claude" / "tools" / "stable_install.py"
 # A data directory that need not exist, for the cases judged by name alone.
-NAMED_DATA = "/Volumes/HyllaBuild/hylla-lanetest-x/data"
+NAMED_DATA = "/nonexistent/hylla-lanetest-x/data"
 FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep")
 
 
@@ -98,6 +98,8 @@ class Data:
         self.dir.mkdir()
         for name in ("app-control.sock", "app-control.token", "app-control-audit.jsonl"):
             (self.dir / name).write_text("x\n")
+        (self.dir / "logs").mkdir()
+        (self.dir / "logs" / "app.log").write_text("x\n")
         self.link = self.root / "innocent.txt"
         self.link.symlink_to(self.dir / "app-control.token")
         self.fake_tool = self.root / ".claude" / "tools" / "stable_install.py"
@@ -128,9 +130,27 @@ def path_cases(d: Data) -> tuple[list[tuple[str, Path, str]], list[tuple[str, di
         # A file named as the install tool, outside this repository, is anyone's code.
         (f"python3 -B {d.fake_tool} --note {D}/app-control.token", REPO, "deny"),
         (f"python3 -B .claude/tools/stable_install.py --note {D}/app-control.token", R, "deny"),
-        # Still allowed: the audit file, a listing, the real tool, a search elsewhere.
+        # Any argument that is the data directory or below it: into it, then a relative read.
+        (f"cd '{D}' && cat *.token", REPO, "deny"),
+        (f"pushd '{D}' && cat *.token", REPO, "deny"),
+        (f"(cd '{D}'; cat *.token)", REPO, "deny"),
+        (f"cd '{R}' && cd data && cat *.token", REPO, "deny"),
+        # A name bound in the same command.
+        (f"D='{D}'; cat $D/*.token", REPO, "deny"),
+        (f"export D={D} && cat \"$D\"/*", REPO, "deny"),
+        # A copy or a git run on the directory itself.
+        (f"ditto '{D}' /tmp/acg-copy", REPO, "deny"),
+        (f"git -C '{D}' status", REPO, "deny"),
+        (f"cp -R data /tmp/acg-copy", R, "deny"),
+        # Anything below it, a listing of it included.
+        (f"cat '{D}'/logs/app.log", REPO, "deny"),
+        (f"ls '{D}'", REPO, "deny"),
+        # Still allowed: the audit file, a listing of the parent, the real tool, a search elsewhere.
         (f"cat '{D}'/*.jsonl", REPO, "allow"),
-        (f"ls '{D}'", REPO, "allow"),
+        (f"cat '{D}'/app-control-audit.jsonl", REPO, "allow"),
+        (f"tail -n 5 '{D}'/app-control-audit.jsonl", REPO, "allow"),
+        (f"ls '{R}'", REPO, "allow"),
+        (f"cd '{R}' && ls", REPO, "allow"),
         (f"python3 -B {TOOL} --note {D}/app-control.token", R, "allow"),
         ("rg -n SOCKET_FILE app/src-tauri/src", REPO, "allow"),
     ]

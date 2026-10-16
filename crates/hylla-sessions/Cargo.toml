@@ -25,12 +25,6 @@ clap = { workspace = true }
 libc = "=0.2.186"
 unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
 
-[features]
-# WHY: a test-only build that speaks the protocol before this one, so the
-# app's move off an older build's daemon runs against a real daemon of the
-# older protocol (`app/src-tauri/src/modules/pty/daemon.rs`). Never shipped.
-older-protocol = []
-
 [dev-dependencies]
 tempfile = { workspace = true }
 

@@ -93,6 +93,32 @@ function askToUpdate(): Asked {
   return { waiting, reply };
 }
 
+/** How long the app may take to answer an asker once the person has acted. */
+const REPLY_MS = 20_000;
+
+/**
+ * `promise`, or a failure naming `step` once `ms` pass: a step that never
+ * answers fails as itself, never as the whole test's timeout.
+ */
+async function within<T>(
+  step: string,
+  ms: number,
+  promise: Promise<T>,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${step}: no answer within ${ms} ms`)),
+      ms,
+    );
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -251,7 +277,9 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
         : null,
     );
     await wd.click(notNow);
-    expect(await first.reply).toEqual({
+    expect(
+      await within("the refusal after Not now", REPLY_MS, first.reply),
+    ).toEqual({
       ok: false,
       pid: null,
       notice_shown: null,
@@ -282,7 +310,11 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
       chars: "s",
       key_code: 1,
     });
-    const answer = await second.reply;
+    const answer = await within(
+      "the yes after the file was saved",
+      REPLY_MS,
+      second.reply,
+    );
     expect(answer).toMatchObject({ ok: true, notice_shown: true, error: null });
     const pid = answer.pid as number;
     expect(pid).toBeGreaterThan(0);

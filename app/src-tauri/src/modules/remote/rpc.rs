@@ -309,7 +309,7 @@ impl Held {
                     return DesktopFrame::Error {
                         id,
                         message: e.to_string(),
-                    };
+                    }
                 }
             },
             Reply::Raw(bytes) if bytes.len() > self.limits.part_bytes => {
@@ -634,7 +634,7 @@ impl Allowlist {
                 }
                 Some(_) => return Err(invalid("a `|*` pattern needs a plain prefix")),
                 None if entry.contains('*') => {
-                    return Err(invalid("`*` is only allowed as a trailing `|*`"));
+                    return Err(invalid("`*` is only allowed as a trailing `|*`"))
                 }
                 None => {
                     allow.exact.insert(entry.to_owned());
@@ -1134,17 +1134,9 @@ mod tests {
                 err_naming(
                     &unimplemented,
                     4,
-                    &[
-                        "\"plugin:dialog|open\"",
-                        COMMANDS_PLACE,
-                        "not yet remotable"
-                    ]
+                    &["\"plugin:dialog|open\"", COMMANDS_PLACE, "not yet remotable"]
                 ),
-                err_naming(
-                    &bare_prefix,
-                    5,
-                    &["\"plugin:dialog|\"", "is not declared in"]
-                ),
+                err_naming(&bare_prefix, 5, &["\"plugin:dialog|\"", "is not declared in"]),
                 foreign,
                 wrong_token,
                 revoked,

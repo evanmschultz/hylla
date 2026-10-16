@@ -227,15 +227,29 @@ impl Link {
     /// Moves every terminal to this app's own terminal service when the one
     /// running was started from an older build of this same program: the
     /// shells keep running, and the new service speaks this app's version.
-    /// Once per launch, before any terminal is listed or opened.
-    fn move_to_this_version(&self) {
+    /// Once per launch, before any terminal is listed or opened. True when
+    /// this call was that once, so whoever answers must be asked again.
+    fn move_to_this_version(&self) -> bool {
         let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
         if *checked {
-            return;
+            return false;
         }
         *checked = true;
+        self.move_once();
+        true
+    }
+
+    fn move_once(&self) {
         let identity = match hylla_sessions::identify(&self.socket, self.timeout()) {
             Ok(identity) => identity,
+            // It answered a moment ago; gone now, it stopped since, and
+            // any terminal it held ended with it.
+            Err(e) if self.gone(&e) => {
+                let words = ended_words(None);
+                log::warn!("terminal sessions: {words}");
+                *self.notice.lock().unwrap_or_else(PoisonError::into_inner) = Some(words);
+                return;
+            }
             Err(e) => {
                 log::warn!(
                     "terminal sessions: the running terminal service cannot say what it is, so \
@@ -247,6 +261,11 @@ impl Link {
         let Some(theirs) = handover_from(&identity, &self.exe, &self.program) else {
             return;
         };
+        // What it runs before the move, when it speaks this app's protocol,
+        // so a move it does not survive can name what ended.
+        let before = hylla_sessions::list(&self.socket, self.timeout())
+            .ok()
+            .map(|listed| running_names(&listed));
         let b = &self.bounds;
         let request = hylla_sessions::Handover {
             exe: theirs,
@@ -264,10 +283,64 @@ impl Link {
                 identity.pid
             ),
             Err(e) => {
-                let words = handover_failed_words(&e);
+                let Some(words) = self.after_failed_move(identity.pid, before, &e) else {
+                    return;
+                };
                 log::warn!("terminal sessions: {words}");
                 *self.notice.lock().unwrap_or_else(PoisonError::into_inner) = Some(words);
             }
+        }
+    }
+
+    /// Whether the service that just failed with `e` has stopped: nothing
+    /// listens on its socket, now or when `e` was raised.
+    fn gone(&self, e: &ClientError) -> bool {
+        matches!(e, ClientError::DaemonNotRunning { .. })
+            || matches!(
+                hylla_sessions::identify(&self.socket, self.timeout()),
+                Err(ClientError::DaemonNotRunning { .. })
+            )
+    }
+
+    /// What is true once a move did not report success, read from whoever
+    /// answers now: the old service still serving, a new one serving what
+    /// was handed to it, or nobody. `None` when no terminal is known lost:
+    /// what a new service lists is what reached it, and what an older
+    /// protocol held before the move cannot be read.
+    fn after_failed_move(
+        &self,
+        old_pid: u32,
+        before: Option<Vec<String>>,
+        e: &ClientError,
+    ) -> Option<String> {
+        match hylla_sessions::identify(&self.socket, self.timeout()) {
+            Ok(now) if now.pid == old_pid => Some(handover_failed_words(e)),
+            // The old service stopped after handing its terminals over: the
+            // new one serves whatever reached it.
+            Ok(now) => match hylla_sessions::list(&self.socket, self.timeout()) {
+                Ok(listed) => {
+                    let kept = running_names(&listed);
+                    let ended: Vec<String> = before?
+                        .into_iter()
+                        .filter(|name| !kept.contains(name))
+                        .collect();
+                    if ended.is_empty() {
+                        log::info!(
+                            "terminal sessions: the move to this version finished in pid {} \
+                             after the old service stopped ({e})",
+                            now.pid
+                        );
+                        return None;
+                    }
+                    Some(ended_words(Some(&ended)))
+                }
+                Err(listing) => Some(unknown_words(&listing)),
+            },
+            Err(asking) if self.gone(&asking) => match before {
+                Some(names) if names.is_empty() => None,
+                names => Some(ended_words(names.as_deref())),
+            },
+            Err(asking) => Some(unknown_words(&asking)),
         }
     }
 
@@ -416,11 +489,15 @@ impl Link {
     fn serving(&self) -> Result<bool, String> {
         match self.answering()? {
             Answering::Nobody => return Ok(false),
+            // A move tried just now may have ended the service that answered.
             Answering::Ours => {
-                self.move_to_this_version();
-                return Ok(true);
+                if !self.move_to_this_version() {
+                    return Ok(true);
+                }
             }
-            Answering::Other(_) => self.move_to_this_version(),
+            Answering::Other(_) => {
+                self.move_to_this_version();
+            }
         }
         match self.answering()? {
             Answering::Nobody => Ok(false),
@@ -553,6 +630,38 @@ fn handover_failed_words(e: &ClientError) -> String {
          not move to this version: {}.",
         why.trim_end_matches('.')
     )
+}
+
+/// Read by the person who just updated Hylla, when the older service stopped
+/// during the move: the terminals it held ended, named when they are known.
+fn ended_words(names: Option<&[String]>) -> String {
+    match names {
+        Some(names) if !names.is_empty() => format!(
+            "The older terminal service stopped while moving to this version, and these \
+             terminals ended with it: {}.",
+            names.join(", ")
+        ),
+        _ => "The older terminal service stopped while moving to this version, and any \
+              terminals it held ended with it."
+            .to_owned(),
+    }
+}
+
+/// When nothing can be learned of what survived the move, said as that.
+fn unknown_words(e: &ClientError) -> String {
+    format!(
+        "The terminal service stopped answering while moving to this version ({e}), so \
+         terminals may have ended."
+    )
+}
+
+/// The sessions whose shells still run.
+fn running_names(listed: &[Listed]) -> Vec<String> {
+    listed
+        .iter()
+        .filter(|l| l.exited.is_none())
+        .map(|l| l.session.clone())
+        .collect()
 }
 
 /// Who answers on the daemon's socket.
@@ -753,58 +862,16 @@ mod tests {
         }
     }
 
-    /// A stand-in daemon on `link`'s socket: each connection gets `answer`'s
-    /// frames for the first frame it sent, until `n` connections are served
-    /// or ten seconds pass, so a test expecting more than came never hangs.
-    /// Returns what each connection sent first.
-    ///
-    /// Kept because what it plays is a daemon no build of this tree is: one
-    /// of a NEWER protocol, or an older build whose move failed. A daemon of
-    /// the older protocol is real (`sessions_program`), and the real daemon of
-    /// this build answers in `hylla-sessions`' own suites.
-    fn stand_in(
-        link: &Link,
-        n: usize,
-        answer: impl Fn(Tag, &[u8]) -> Vec<(Tag, Vec<u8>)> + Send + 'static,
-    ) -> thread::JoinHandle<Vec<(Tag, Vec<u8>)>> {
-        let listener = UnixListener::bind(&link.socket).expect("bind");
-        listener.set_nonblocking(true).expect("nonblocking");
-        thread::spawn(move || {
-            let mut firsts = Vec::new();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while firsts.len() < n && Instant::now() < deadline {
-                let mut stream = match listener.accept() {
-                    Ok((stream, _)) => stream,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                    Err(e) => panic!("accept: {e}"),
-                };
-                stream.set_nonblocking(false).expect("blocking");
-                let (tag, body) = proto::read_frame(&mut stream)
-                    .expect("a frame")
-                    .expect("not a bare close");
-                for (reply, payload) in answer(tag, &body) {
-                    proto::write_frame(&mut stream, reply, &payload).expect("reply");
-                }
-                firsts.push((tag, body));
-            }
-            firsts
-        })
-    }
-
-    fn json<T: serde::Serialize>(value: &T) -> Vec<u8> {
-        serde_json::to_vec(value).expect("json")
-    }
-
     /// The person at the terminal reads these words, so they are the whole
     /// of what is checked: the version each side speaks, that the move was
-    /// tried, and that running terminals are safe. Here the service is
-    /// another program entirely, which this app never moves. The service's
-    /// pid is never offered, as ending it ends every shell.
+    /// tried, and that running terminals are safe. Here the service is a REAL
+    /// daemon of a NEWER protocol, started from another program entirely,
+    /// which this app never moves: it keeps its pid and its shell. The
+    /// service's pid is never offered, as ending it ends every shell.
     #[test]
     fn a_daemon_of_another_version_is_named_in_plain_words_and_never_offers_its_pid() {
+        let ours = hylla_sessions::PROTOCOL;
+        let newer = sessions_program(Some(ours + 1));
         let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
         let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
         let link = test_support::starting(
@@ -814,27 +881,14 @@ mod tests {
             PathBuf::from("/nonexistent"),
         );
         let elsewhere = dir.path().join("another-program");
-        std::fs::write(&elsewhere, "x").expect("write");
-        let theirs = identity_of(&elsewhere, true);
-        let daemon = stand_in(&link, 3, move |tag, _| match tag {
-            Tag::Hello => {
-                let theirs = hylla_sessions::proto::Mismatch {
-                    protocol: hylla_sessions::PROTOCOL + 1,
-                    pid: 4242,
-                };
-                vec![(Tag::Mismatch, json(&theirs))]
-            }
-            Tag::Identify => vec![(Tag::Identity, json(&theirs))],
-            other => panic!("the stand-in got {other:?}"),
-        });
+        std::fs::copy(&newer, &elsewhere).expect("the newer program");
+        let mut reap = Reap(Vec::new());
+        let theirs = serve_real(&elsewhere, link.socket(), &[], &mut reap);
+        assert_eq!(theirs.protocol, ours + 1, "{theirs:?}");
+        let shell = open_shell(link.socket(), theirs.protocol, "desktop-3");
+        reap.0.push(shell.pid);
+
         let err = link.list().expect_err("another version");
-        let tags: Vec<Tag> = daemon
-            .join()
-            .expect("the stand-in")
-            .iter()
-            .map(|(t, _)| *t)
-            .collect();
-        let ours = hylla_sessions::PROTOCOL;
         assert_eq!(
             err,
             format!(
@@ -844,12 +898,18 @@ mod tests {
                 ours + 1
             )
         );
-        assert_eq!(
-            tags,
-            [Tag::Hello, Tag::Identify, Tag::Hello],
-            "asked, never moved"
+        assert!(
+            !err.contains(&theirs.pid.to_string()),
+            "the service's pid is offered: {err}"
         );
-        assert!(!err.contains("4242"), "the service's pid is offered: {err}");
+        let after = hylla_sessions::identify(link.socket(), link.timeout()).expect("still there");
+        assert_eq!(after.pid, theirs.pid, "asked, never moved");
+        assert!(alive(shell.pid), "its shell did not keep running");
+        assert_eq!(
+            link.take_notice(),
+            None,
+            "no move was tried, so none failed"
+        );
     }
 
     fn identity_of(exe: &Path, can_hand_over: bool) -> hylla_sessions::Identity {
@@ -921,15 +981,16 @@ mod tests {
 
     /// A launch after an update asks the running daemon to move to this
     /// build, with the declared bounds and no compiled one; when it cannot,
-    /// the person is told once, in plain words, and the old daemon is kept.
+    /// the person is told once, in plain words, and the old daemon is kept
+    /// with its shell. The old daemon is a REAL build of this tree; the
+    /// update puts in its place a real program that records what it was
+    /// started with and exits 3.
     #[test]
     fn a_launch_after_an_update_asks_to_move_with_the_declared_bounds_and_says_why_it_could_not() {
+        let current = sessions_program(None);
         let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
-        let exe = dir.path().join(hylla_sessions::serve::PROGRAM);
-        std::fs::write(&exe, "old build").expect("write");
-        let old = identity_of(&exe, true);
-        std::fs::remove_file(&exe).expect("remove");
-        std::fs::write(&exe, "new build").expect("write");
+        let program = dir.path().join(hylla_sessions::serve::PROGRAM);
+        std::fs::copy(&current, &program).expect("the older install's program");
         let bounds = TerminalSessionBounds {
             handover_timeout_ms: ms(7123),
             client_write_timeout_ms: ms(4111),
@@ -937,72 +998,89 @@ mod tests {
             input_timeout_ms: ms(4333),
             ..hylla_settings::shipped_terminal_sessions().expect("the shipped bounds")
         };
-        let link =
-            test_support::starting(dir.path(), bounds, dir.path().join("Hylla"), exe.clone());
-        let daemon = stand_in(&link, 6, move |tag, _| match tag {
-            Tag::Hello => vec![(Tag::Listing, json(&Vec::<Listed>::new()))],
-            Tag::Identify => vec![(Tag::Identity, json(&old))],
-            Tag::Handover => {
-                let result = hylla_sessions::HandoverResult {
-                    new_pid: None,
-                    failed: Some("the new service exited (exit status: 3).".into()),
-                };
-                vec![(Tag::HandoverResult, json(&result))]
-            }
-            other => panic!("the stand-in got {other:?}"),
-        });
-        link.list().expect("the old daemon still serves");
+        let link = test_support::starting(
+            dir.path(),
+            bounds,
+            dir.path().join("Hylla"),
+            program.clone(),
+        );
+        let mut reap = Reap(Vec::new());
+        let old = serve_real(&program, link.socket(), &[], &mut reap);
+        let shell = open_shell(link.socket(), old.protocol, "desktop-5");
+        reap.0.push(shell.pid);
+
+        // The update: a new file where the old program was, one that fails.
+        std::fs::remove_file(&program).expect("remove the older program");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexit 3\n",
+        )
+        .expect("write the failing program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let listed = link.list().expect("the old daemon still serves");
         link.list().expect("and is asked only once");
-        let firsts = daemon.join().expect("the stand-in");
-        let tags: Vec<Tag> = firsts.iter().map(|(t, _)| *t).collect();
-        assert_eq!(
-            tags,
-            [
-                Tag::Hello,
-                Tag::Identify,
-                Tag::Handover,
-                Tag::Hello,
-                Tag::Hello,
-                Tag::Hello
-            ],
-            "check, identify, move, then the listing; the second call only checks and lists"
-        );
-        let asked: hylla_sessions::Handover =
-            serde_json::from_slice(&firsts[2].1).expect("the request");
-        assert_eq!(
-            asked,
-            hylla_sessions::Handover {
-                exe: exe.display().to_string(),
-                timeout_ms: 7123,
-                client_write_timeout_ms: Some(4111),
-                open_timeout_ms: Some(4222),
-                input_timeout_ms: Some(4333),
-            }
-        );
-        assert_eq!(
-            link.take_notice().as_deref(),
-            Some(
+        let args = std::fs::read_to_string(
+            dir.path()
+                .join(format!("{}.args", hylla_sessions::serve::PROGRAM)),
+        )
+        .expect("the failing program ran, once");
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args.first().copied(), Some("import"), "{args:?}");
+        for (flag, value) in [
+            ("--timeout-ms", "7123"),
+            ("--client-write-timeout-ms", "4111"),
+            ("--open-timeout-ms", "4222"),
+            ("--input-timeout-ms", "4333"),
+        ] {
+            let at = args.iter().position(|a| *a == flag);
+            assert_eq!(
+                at.and_then(|i| args.get(i + 1)).copied(),
+                Some(value),
+                "{flag} in {args:?}"
+            );
+        }
+        let notice = link.take_notice().expect("the person is told");
+        assert!(
+            notice.starts_with(
                 "Your terminals keep running on the older terminal service until they close. It \
-                 could not move to this version: the new service exited (exit status: 3)."
-            )
+                 could not move to this version: the new terminal service exited (exit status: \
+                 3)"
+            ),
+            "{notice}"
         );
         assert_eq!(link.take_notice(), None, "said once");
+        // And what it says is so.
+        let now = hylla_sessions::identify(link.socket(), link.timeout()).expect("still serving");
+        assert_eq!(now.pid, old.pid, "the old daemon was replaced");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|l| (l.session.as_str(), l.pid, l.exited.is_none()))
+                .collect::<Vec<_>>(),
+            [("desktop-5", shell.pid, true)]
+        );
+        assert!(alive(shell.pid), "the shell ended");
     }
 
     /// `hylla-sessions` built from this tree into a folder of its own under
-    /// this test's target directory, speaking the older protocol when `older`.
-    /// Built with the locked dependencies and no network, as the gate builds.
-    fn sessions_program(older: bool) -> PathBuf {
+    /// this test's target directory, speaking `protocol` when given (a build
+    /// made through `hylla_sessions::proto::TEST_PROTOCOL_VAR`), else the
+    /// shipped one. Built with the locked dependencies and no network, as the
+    /// gate builds.
+    fn sessions_program(protocol: Option<u32>) -> PathBuf {
         let exe = std::env::current_exe().expect("this test's executable");
         // <target>/<profile>/deps/<this test>
         let target = exe
             .ancestors()
             .nth(3)
             .expect("the test runs from a cargo target directory");
-        let into = target
-            .join("protocol-test")
-            .join(if older { "older" } else { "current" });
+        let into = target.join("protocol-test").join(match protocol {
+            Some(n) => format!("protocol-{n}"),
+            None => "current".to_owned(),
+        });
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let var = hylla_sessions::proto::TEST_PROTOCOL_VAR;
         let mut build = Command::new(env!("CARGO"));
         build
             .current_dir(&root)
@@ -1010,17 +1088,92 @@ mod tests {
             .arg(hylla_sessions::serve::PROGRAM)
             .arg("--target-dir")
             .arg(&into);
-        if older {
-            build.args(["--features", "older-protocol"]);
-        }
+        match protocol {
+            Some(n) => build.env(var, n.to_string()),
+            None => build.env_remove(var),
+        };
         let out = build.output().expect("run cargo");
         assert!(
             out.status.success(),
-            "building {} (older: {older}) failed:\n{}",
+            "building {} (protocol {protocol:?}) failed:\n{}",
             hylla_sessions::serve::PROGRAM,
             String::from_utf8_lossy(&out.stderr)
         );
         into.join("debug").join(hylla_sessions::serve::PROGRAM)
+    }
+
+    /// A real daemon from `program` serving `socket`, with `env` added to its
+    /// own, once it answers. Ended when `reap` is dropped.
+    fn serve_real(
+        program: &Path,
+        socket: &Path,
+        env: &[(&str, &str)],
+        reap: &mut Reap,
+    ) -> hylla_sessions::Identity {
+        let mut serve = Command::new(program);
+        serve
+            .args(["serve", "--socket"])
+            .arg(socket)
+            .args([
+                "--client-write-timeout-ms",
+                "2000",
+                "--open-timeout-ms",
+                "2000",
+                "--input-timeout-ms",
+                "2000",
+            ])
+            .envs(env.iter().copied())
+            .stdin(Stdio::null());
+        let daemon = serve.spawn().expect("start the daemon");
+        reap.0.push(daemon.id());
+        reap_later(daemon);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(identity) = hylla_sessions::identify(socket, Duration::from_secs(2)) {
+                return identity;
+            }
+            assert!(Instant::now() < deadline, "the daemon never served");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A shell opened as an app speaking `protocol` opens one.
+    fn open_shell(socket: &Path, protocol: u32, name: &str) -> hylla_sessions::Attached {
+        let mut opener = std::os::unix::net::UnixStream::connect(socket).expect("connect");
+        let hello = hylla_sessions::proto::Hello { protocol };
+        proto::write_json(&mut opener, Tag::Hello, &hello).expect("hello");
+        let open = Open {
+            session: name.into(),
+            argv: vec!["/bin/sh".into()],
+            cwd: None,
+            env: vec![("PS1".into(), "$ ".into())],
+            cols: 80,
+            rows: 24,
+            ring_bytes: 64 * 1024,
+        };
+        proto::write_json(&mut opener, Tag::Open, &open).expect("open");
+        let (tag, body) = proto::read_frame(&mut opener)
+            .expect("a frame")
+            .expect("an answer");
+        assert_eq!(tag, Tag::Attached, "{}", String::from_utf8_lossy(&body));
+        proto::parse(tag, &body).expect("attached")
+    }
+
+    fn alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only asks whether the pid exists.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    /// Whether `pid` is gone within `within`: a hung-up shell takes a moment.
+    fn ends_within(pid: u32, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while alive(pid) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        true
     }
 
     /// Ends the daemons a test started, whoever started them, once it leaves.
@@ -1039,12 +1192,13 @@ mod tests {
     /// older protocol, still moves every terminal to this version: Identify
     /// and Handover never change shape, so the mismatch is a reason to move,
     /// never an end. Run against a REAL daemon of the older protocol, this
-    /// crate built with `older-protocol`, holding a real shell; then the
-    /// install's program is replaced by this version's, as an update does.
+    /// crate built speaking the protocol before this one, holding a real
+    /// shell; then the install's program is replaced by this version's, as
+    /// an update does.
     #[test]
     fn a_daemon_of_an_older_protocol_is_moved_to_this_version_and_keeps_its_shell() {
-        let older = sessions_program(true);
-        let current = sessions_program(false);
+        let older = sessions_program(Some(hylla_sessions::PROTOCOL - 1));
+        let current = sessions_program(None);
         let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
         let program = dir.path().join(hylla_sessions::serve::PROGRAM);
         std::fs::copy(&older, &program).expect("the older install's program");
@@ -1056,55 +1210,11 @@ mod tests {
             program.clone(),
         );
         let mut reap = Reap(Vec::new());
-        let old = Command::new(&program)
-            .args(["serve", "--socket"])
-            .arg(link.socket())
-            .args([
-                "--client-write-timeout-ms",
-                "2000",
-                "--open-timeout-ms",
-                "2000",
-                "--input-timeout-ms",
-                "2000",
-            ])
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("start the older daemon");
-        reap.0.push(old.id());
-        reap_later(old);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let before = loop {
-            if let Ok(identity) = hylla_sessions::identify(link.socket(), link.timeout()) {
-                break identity;
-            }
-            assert!(Instant::now() < deadline, "the older daemon never served");
-            thread::sleep(Duration::from_millis(20));
-        };
+        let before = serve_real(&program, link.socket(), &[], &mut reap);
         assert_eq!(before.protocol, hylla_sessions::PROTOCOL - 1, "{before:?}");
-
         // A shell in it, opened as the older build's app opened one: its own
         // protocol in the greeting.
-        let mut opener = std::os::unix::net::UnixStream::connect(link.socket()).expect("connect");
-        let older_hello = hylla_sessions::proto::Hello {
-            protocol: before.protocol,
-        };
-        proto::write_json(&mut opener, Tag::Hello, &older_hello).expect("hello");
-        let open = Open {
-            session: "desktop-5".into(),
-            argv: vec!["/bin/sh".into()],
-            cwd: None,
-            env: vec![("PS1".into(), "$ ".into())],
-            cols: 80,
-            rows: 24,
-            ring_bytes: 64 * 1024,
-        };
-        proto::write_json(&mut opener, Tag::Open, &open).expect("open");
-        let (tag, body) = proto::read_frame(&mut opener)
-            .expect("a frame")
-            .expect("an answer");
-        assert_eq!(tag, Tag::Attached, "{}", String::from_utf8_lossy(&body));
-        let shell: hylla_sessions::Attached = proto::parse(tag, &body).expect("attached");
-        drop(opener);
+        let shell = open_shell(link.socket(), before.protocol, "desktop-5");
 
         // The update: a new file where the older program was.
         std::fs::remove_file(&program).expect("remove the older program");
@@ -1127,12 +1237,144 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("desktop-5", shell.pid, true)]
         );
-        // SAFETY: signal 0 only asks whether the pid exists.
-        assert!(
-            unsafe { libc::kill(shell.pid as libc::pid_t, 0) } == 0,
-            "the shell died in the move"
-        );
+        assert!(alive(shell.pid), "the shell died in the move");
         reap.0.push(shell.pid);
+    }
+
+    /// An installed older build, a real daemon of this tree started from the
+    /// install's program with `faults`, holding the shell `desktop-5`; then
+    /// the update puts this version's program in its place.
+    struct Updated {
+        link: Link,
+        _dir: tempfile::TempDir,
+        old: hylla_sessions::Identity,
+        shell: hylla_sessions::Attached,
+        reap: Reap,
+    }
+
+    fn updated(faults: Option<&str>) -> Updated {
+        let current = sessions_program(None);
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let program = dir.path().join(hylla_sessions::serve::PROGRAM);
+        std::fs::copy(&current, &program).expect("the older install's program");
+        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        let link = test_support::starting(
+            dir.path(),
+            bounds,
+            dir.path().join("Hylla"),
+            program.clone(),
+        );
+        let mut reap = Reap(Vec::new());
+        let env: Vec<(&str, &str)> = faults
+            .map(|f| (hylla_config::sessions_env::SESSIONS_TEST_FAULT_VAR, f))
+            .into_iter()
+            .collect();
+        let old = serve_real(&program, link.socket(), &env, &mut reap);
+        let shell = open_shell(link.socket(), old.protocol, "desktop-5");
+        reap.0.push(shell.pid);
+        std::fs::remove_file(&program).expect("remove the older program");
+        std::fs::copy(&current, &program).expect("this version's program");
+        Updated {
+            link,
+            _dir: dir,
+            old,
+            shell,
+            reap,
+        }
+    }
+
+    /// The old service dying partway through the move is never said to keep
+    /// the terminals: what is said is read from what runs afterwards. Before
+    /// it passed its terminals on, its shell ended with it, and is named;
+    /// after, the new service serves the shell, and nothing is said.
+    #[test]
+    fn an_old_service_that_dies_mid_move_says_which_terminals_ended() {
+        let mut u = updated(Some("old-dies-before-fds"));
+        u.link.list().expect("a new service, holding nothing");
+        if let Ok(now) = hylla_sessions::identify(u.link.socket(), u.link.timeout()) {
+            u.reap.0.push(now.pid);
+        }
+        assert!(!alive(u.old.pid), "the fault did not end the old service");
+        assert!(
+            ends_within(u.shell.pid, Duration::from_secs(5)),
+            "the shell outlived its service"
+        );
+        assert_eq!(
+            u.link.take_notice().as_deref(),
+            Some(
+                "The older terminal service stopped while moving to this version, and these \
+                 terminals ended with it: desktop-5."
+            )
+        );
+
+        let mut u = updated(Some("old-dies-after-fds"));
+        let listed = u.link.list().expect("the new service");
+        let now = hylla_sessions::identify(u.link.socket(), u.link.timeout()).expect("serving");
+        u.reap.0.push(now.pid);
+        assert_ne!(now.pid, u.old.pid);
+        assert!(!alive(u.old.pid), "the fault did not end the old service");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|l| (l.session.as_str(), l.pid, l.exited.is_none()))
+                .collect::<Vec<_>>(),
+            [("desktop-5", u.shell.pid, true)]
+        );
+        assert!(alive(u.shell.pid), "the shell died in the move");
+        assert_eq!(
+            u.link.take_notice(),
+            None,
+            "nothing ended, so nothing is said"
+        );
+    }
+
+    /// The old service killed at any moment from 0 to 40 ms into the move,
+    /// while the new one is held back so the move cannot finish first: the
+    /// person is told the terminals ended, never that they keep running. At
+    /// 0 ms it is gone before the move can ask what it is, the path right
+    /// after the first listing saw it answer.
+    #[test]
+    fn an_old_service_killed_early_in_the_move_is_said_to_have_ended_its_terminals() {
+        for after_ms in [0u64, 2, 5, 10, 20, 40] {
+            let u = updated(Some("slow-watch"));
+            assert!(
+                matches!(u.link.answering(), Ok(Answering::Ours)),
+                "{after_ms} ms: the old service does not answer"
+            );
+            let old = u.old.pid;
+            let killer = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(after_ms));
+                // SAFETY: kill(2) on the daemon this test started.
+                unsafe { libc::kill(old as libc::pid_t, libc::SIGKILL) };
+            });
+            let killer = if after_ms == 0 {
+                killer.join().expect("the kill");
+                assert!(
+                    ends_within(old, Duration::from_secs(5)),
+                    "the old service lived"
+                );
+                None
+            } else {
+                Some(killer)
+            };
+            u.link.move_to_this_version();
+            if let Some(killer) = killer {
+                killer.join().expect("the kill");
+            }
+            let notice = u.link.take_notice();
+            assert!(
+                ends_within(u.shell.pid, Duration::from_secs(5)),
+                "{after_ms} ms: the shell outlived its service"
+            );
+            let notice = notice.unwrap_or_else(|| panic!("{after_ms} ms: nothing was said"));
+            assert!(
+                notice.starts_with(
+                    "The older terminal service stopped while moving to this version, and"
+                ) && notice.contains("ended with it")
+                    && !notice.contains("keep running"),
+                "{after_ms} ms: {notice}"
+            );
+        }
     }
 
     /// An install missing the daemon's own program opens no terminal, and

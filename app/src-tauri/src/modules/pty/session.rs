@@ -1115,7 +1115,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                     match reader.next_event() {
                         Ok(hylla_sessions::Event::Output(bytes)) => take(&bytes),
                         Ok(hylla_sessions::Event::Exit(exit)) => {
-                            break Ended::Exit(exit_code(exit));
+                            break Ended::Exit(exit_code(exit))
                         }
                         Err(e) if let_go.load(Ordering::Acquire) => {
                             log::debug!("pty id={id}: let go of its session: {e}");

@@ -4,22 +4,43 @@ Hylla quits for an update when a program of the user's asks on `app-control.sock
 launch's token from `app-control.token` (`app/src-tauri/src/update_now.rs`). Any program the user
 runs may ask, and the app names who asked; agents may ask only through
 `.claude/tools/stable_install.py`, which checks every terminal survives the update (DL-645 item
-2). So a tool call is refused when it reaches either file:
+2). The data directory is any directory holding either file.
 
-- by name, in any spelling a shell or a case-insensitive volume reads as one of them;
-- by path: every argument, after the shell's globbing, `~` and `$VAR` expansion and `realpath`
-  (so through a symlink too), is checked against the two names;
-- by searching a data directory: Grep, Glob, and a searching command (`rg`, `grep`, `find`, ...)
-  pointed at a directory that holds either file within two levels below it.
+WHAT IT REFUSES:
 
-The install tool is let through only when the script run is, by `realpath`, THIS repository's
-`.claude/tools/stable_install.py`: a file of the same name elsewhere is anyone's code.
+- any tool call naming either file, in any spelling a shell or a case-insensitive volume reads as
+  one of them;
+- any Read, Write, Edit, MultiEdit or NotebookEdit whose path, through `realpath`, is either file;
+- any Grep or Glob whose root holds either file within two levels below it, or whose glob names
+  them;
+- any shell command with an argument that, after the shell's globbing, `~` and `$VAR` expansion
+  and `realpath`, is either file, the data directory, or anything below it. Arguments include
+  `cd`/`pushd` targets (a later relative path is judged from where the move lands), the value of a
+  `NAME=value` word, a variable bound earlier in the same command, and the path part of
+  `UNIX-CONNECT:<path>` or `--opt=<path>`. So `cd <data> && cat *.token`, `D=<data>; cat $D/*`,
+  `ditto <data> x` and `git -C <data> ...` are all refused;
+- a searching command (`rg`, `grep`, `find`, `cp`, `tar`, ...) pointed at a directory holding
+  either file within two levels below it.
 
-The audit file `app-control-audit.jsonl` stays readable: it is where every request is recorded.
+WHAT IT LETS THROUGH:
 
-A CONVENIENCE, NOT A BOUNDARY. A name spelled out at run time from pieces no tool call shows, a
-program that opens the socket itself, or a search deeper than two levels is not seen. The boundary
-is the app's own record of every request, with the asker's pid and program, in
+- the install tool, only when the script run is, by `realpath`, THIS repository's
+  `.claude/tools/stable_install.py`: a file of the same name elsewhere is anyone's code;
+- the audit file `app-control-audit.jsonl`: it is where every request is recorded.
+
+WHAT IT DOES NOT SEE. A CONVENIENCE, LIKE signal_guard.py, NOT A BOUNDARY:
+
+- a name or path built at run time from pieces no tool call shows (`$(printf ...)`, a variable
+  set by an earlier call or by a script, a path read from a file);
+- a program that opens the socket or walks the directory itself (a script, `python3 -c` with a
+  computed path);
+- a search deeper than two levels below the directory it is given;
+- a `cd` inside `( ... )`, which it treats as lasting past the `)`, and `cd -`, `CDPATH`,
+  `popd`, which it does not follow;
+- a Read or file-tool call on another file inside the data directory, which only the shell rule
+  refuses.
+
+The boundary is the app's own record of every request, with the asker's pid and program, in
 `app-control-audit.jsonl`.
 """
 
@@ -40,6 +61,9 @@ NAMED = re.compile(r"app-control[.*?\[]")
 DROPPED = re.compile(r"[\"'\\]")
 # The two files' real names, compared lowercased: the volume may ignore case.
 SECRETS = frozenset({"app-control.sock", "app-control.token"})
+AUDIT = "app-control-audit.jsonl"
+# The commands that move the shell, so a later relative path is judged from where it lands.
+MOVERS = frozenset({"cd", "pushd"})
 GLOB_CHARS = re.compile(r"[*?\[]")
 
 TOOL = Path(__file__).resolve().parent.parent / "tools" / "stable_install.py"
@@ -81,12 +105,30 @@ def resolve(word: str, cwd: str) -> list[str]:
             found.append(match)
             if len(found) >= GLOB_CAP:
                 break
-    found.append(path)
+    # The shell passes a glob on as written only when it matches nothing; past the cap, what was
+    # not read is judged by the pattern itself.
+    if not found or len(found) >= GLOB_CAP:
+        found.append(path)
     return [os.path.realpath(p) for p in found]
 
 
 def is_secret(path: str) -> bool:
     return os.path.basename(path).lower() in SECRETS
+
+
+def in_data_dir(path: str) -> bool:
+    """Whether `path` is a data directory, one holding either file, or anything below one. The
+    audit file is not: it is where every request is recorded, so it stays readable."""
+    if os.path.basename(path).lower() == AUDIT:
+        return False
+    here = path
+    while True:
+        if os.path.isdir(here) and any(os.path.exists(os.path.join(here, n)) for n in SECRETS):
+            return True
+        parent = os.path.dirname(here)
+        if parent == here:
+            return False
+        here = parent
 
 
 def holds_secret(directory: str) -> bool:
@@ -110,16 +152,19 @@ def holds_secret(directory: str) -> bool:
     return os.path.isdir(directory) and look(directory, LEVELS)
 
 
-def reaches(word: str, cwd: str, searching: bool) -> bool:
+def reaches(word: str, cwd: str, searching: bool, shell: bool = False) -> bool:
     """Whether `word` reaches either file: by name, by real path, or, for a command that reads a
-    whole directory, by holding one."""
+    whole directory, by holding one. A shell word also reaches them by naming the data directory
+    or anything below it."""
     if names_it(word):
         return True
-    # `UNIX-CONNECT:<path>`, `--file=<path>`: the path part is opened too.
+    # `UNIX-CONNECT:<path>`, `--file=<path>`, `D=<path>`: the path part is opened too.
     parts = {word, *re.split(r"[:=]", word)}
     for part in filter(None, parts):
         for path in resolve(part, cwd):
             if is_secret(path) or (searching and holds_secret(path)):
+                return True
+            if shell and in_data_dir(path):
                 return True
     return False
 
@@ -136,24 +181,37 @@ def runs_the_install_tool(tokens: list[str], cwd: str) -> bool:
     return os.path.realpath(path) == str(TOOL)
 
 
-def offending_segment(segment: str, cwd: str) -> bool:
+def offending_segment(segment: str, cwd: str) -> tuple[bool, str]:
+    """Whether `segment` reaches either file, and where the shell stands after it."""
     tokens = _segment_tokens(segment)
     if not tokens:
         # Not tokenizable: judged by name alone.
-        return names_it(segment)
+        return names_it(segment), cwd
     runs_inside = any(opener in segment for opener in ("$(", "`", "<(", ">("))
     if not runs_inside and runs_the_install_tool(tokens, cwd):
-        return False
-    words = [t for t in tokens if not re.match(r"^\w+=", t)]
+        return False, cwd
+    words = [t.lstrip("(") for t in tokens if not re.match(r"^\(?\w+=", t)]
+    words = [w for w in words if w]
     program = os.path.basename(words[0]) if words else ""
     searching = program in SEARCHERS
-    return names_it(segment) or any(reaches(t, cwd, searching) for t in tokens)
+    if names_it(segment) or any(reaches(t, cwd, searching, shell=True) for t in tokens):
+        return True, cwd
+    if program in MOVERS:
+        target = next((w for w in words[1:] if not w.startswith("-")), "~")
+        landed = resolve(target, cwd)
+        if landed and os.path.isdir(landed[0]):
+            cwd = landed[0]
+    return False, cwd
 
 
 def offending_command(command: str, cwd: str) -> bool:
     for text in filter(None, (command, bound_expansion(command))):
+        # A move is carried to every later segment, even past the `)` that undoes it: the
+        # docstring lists that as a spelling not judged truly.
+        here = cwd
         for segment in split_segments(text):
-            if offending_segment(segment, cwd):
+            refused, here = offending_segment(segment, here)
+            if refused:
                 return True
     return False
 

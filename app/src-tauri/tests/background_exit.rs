@@ -101,7 +101,7 @@ fn the_same_test_from_two_build_dirs_takes_turns() {
         other.path().join(background::DAEMON_PROGRAM),
     )
     .expect("the daemon's program in the second build dir");
-    let path =|p: &Path| p.to_str().expect("a utf-8 temp dir").to_owned();
+    let path = |p: &Path| p.to_str().expect("a utf-8 temp dir").to_owned();
     // What `launch` gives this test in either build dir: nothing of the dir
     // enters it.
     let id = background::site("hylla-app::background_exit", "take-turns", 0).id;
