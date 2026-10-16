@@ -1924,6 +1924,14 @@ impl EdgeMoves {
     }
 }
 
+/// Whether `links` link the card or comment `id`.
+fn links_item(links: &[Link], id: &NodeId) -> bool {
+    links.iter().any(|l| match &l.target {
+        LinkTarget::Card { id: to } | LinkTarget::Comment { id: to } => to == id,
+        LinkTarget::File { .. } | LinkTarget::Person { .. } => false,
+    })
+}
+
 /// Whether `e` is drift on the column node `guard` read.
 fn drift_on(e: &WorkError, guard: &ColumnGuard) -> bool {
     matches!(e, WorkError::Drift { id, .. } if *id == guard.id)
@@ -2716,21 +2724,43 @@ impl WorkGraph {
         related: &[NodeId],
         parent: Option<&NodeId>,
     ) -> Result<WorkNode, WorkError> {
-        limits.check_title(&new.title)?;
-        limits.check_body("body", &new.body)?;
         Ok(self
-            .insert_card(
+            .create_card_linking(
                 new,
                 columns,
+                limits,
                 refs,
                 related,
                 parent,
-                Vec::new(),
-                None,
                 ItemLinks::none(),
             )
             .await?
             .0)
+    }
+
+    /// [`create_card_referencing`](Self::create_card_referencing) carrying `links`, in the same
+    /// ONE write, as [`entry_with_links`](Self::entry_with_links) writes them. Answers the card
+    /// and the attachments its links add.
+    ///
+    /// # Errors
+    /// As [`create_card_referencing`](Self::create_card_referencing) and
+    /// [`create_card_with_links`](Self::create_card_with_links), plus [`LinkError::AlsoRelated`]
+    /// for a target both linked and in `related`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_card_linking(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        limits: &WorkLimits,
+        refs: Vec<CorpusRef>,
+        related: &[NodeId],
+        parent: Option<&NodeId>,
+        links: ItemLinks,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        limits.check_title(&new.title)?;
+        limits.check_body("body", &new.body)?;
+        self.insert_card(new, columns, refs, related, parent, Vec::new(), None, links)
+            .await
     }
 
     /// Creates the card `new` describes in one guarded write with its links,
@@ -2781,10 +2811,12 @@ impl WorkGraph {
             .await?;
         riders.extend(resolved.riders);
         for edge in resolved.edges {
-            // A link to a card this card also refers to is one edge.
-            if !links.contains(&edge) {
-                links.push(edge);
+            // A card's edit closes the edges its links opened; one shared with a related ref
+            // could not be told apart, so it would close under the ref.
+            if related.contains(&edge.1) {
+                return Err(LinkError::AlsoRelated { id: edge.1 }.into());
             }
+            links.push(edge);
         }
         let mut guard = match guard {
             Some(guard) => guard,
@@ -2980,9 +3012,26 @@ impl WorkGraph {
     pub async fn follow_up(
         &self,
         question: &NodeId,
+        new: NewQuestion,
+        limits: &WorkLimits,
+        related: &[NodeId],
+    ) -> Result<WorkNode, WorkError> {
+        self.follow_up_with_links(question, new, limits, related, ItemLinks::none())
+            .await
+    }
+
+    /// [`follow_up`](Self::follow_up) carrying `links`, in the same ONE write, as
+    /// [`ask_with_links`](Self::ask_with_links) writes them.
+    ///
+    /// # Errors
+    /// As [`follow_up`](Self::follow_up) and [`ask_with_links`](Self::ask_with_links).
+    pub async fn follow_up_with_links(
+        &self,
+        question: &NodeId,
         mut new: NewQuestion,
         limits: &WorkLimits,
         related: &[NodeId],
+        links: ItemLinks,
     ) -> Result<WorkNode, WorkError> {
         let original = self.read_node(question).await?;
         expect_kind(&original, WorkNodeKind::Question)?;
@@ -3001,7 +3050,7 @@ impl WorkGraph {
             })?
             .to;
         let replies_to = vec![(WorkEdgeKind::CausedBy, question.clone())];
-        self.insert_question(card, replies_to, new, limits, related, None)
+        self.insert_question_with_links(card, replies_to, new, limits, related, None, links)
             .await
     }
 
@@ -4663,22 +4712,14 @@ impl WorkGraph {
 
     /// The `refers_to` edges an edit of `card` moves so they match `wanted`,
     /// the edges its new links carry. An edge opens for each wanted target
-    /// not already referred to; an edge closes only where the card's old
-    /// links named its target and the new ones do not, so an edge the card
-    /// was made with for another reason stays.
+    /// not already referred to; an edge closes only where a link opened it
+    /// and the new links no longer name its target, so an edge the card was
+    /// made with as a related ref stays.
     async fn link_edge_moves(
         &self,
         card: &WorkNode,
         wanted: &[(WorkEdgeKind, NodeId)],
     ) -> Result<EdgeMoves, WorkError> {
-        let linked_before: BTreeSet<&NodeId> = card
-            .links
-            .iter()
-            .filter_map(|l| match &l.target {
-                LinkTarget::Card { id } | LinkTarget::Comment { id } => Some(id),
-                LinkTarget::File { .. } | LinkTarget::Person { .. } => None,
-            })
-            .collect();
         let wanted: BTreeSet<&NodeId> = wanted
             .iter()
             .filter(|(kind, _)| *kind == WorkEdgeKind::RefersTo)
@@ -4691,11 +4732,30 @@ impl WorkGraph {
             .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::RefersTo.as_str()))
             .collect();
         let referred: BTreeSet<&NodeId> = open.iter().map(|e| &e.to).collect();
-        let close = open
+        let unwanted: Vec<&Edge> = open
             .iter()
-            .filter(|e| linked_before.contains(&e.to) && !wanted.contains(&e.to))
-            .cloned()
+            .filter(|e| links_item(&card.links, &e.to) && !wanted.contains(&e.to))
             .collect();
+        // The card version an edge opened with is the one written in the same
+        // write, so whether that version linked the target says whether a link
+        // opened the edge. Related refs are made only with a card, and no path
+        // makes a card with both related refs and links, so this needs nothing
+        // stored beyond what every card already holds, old cards included.
+        let close = if unwanted.is_empty() {
+            Vec::new()
+        } else {
+            let history = self.history(&card.id).await?;
+            unwanted
+                .into_iter()
+                .filter(|e| {
+                    history.iter().any(|v| {
+                        v.window.version_start == e.version.version_start
+                            && links_item(&v.node.links, &e.to)
+                    })
+                })
+                .cloned()
+                .collect()
+        };
         Ok(EdgeMoves {
             from: card.id.clone(),
             open: wanted
@@ -5315,6 +5375,38 @@ impl WorkGraph {
         meta: EntryMeta,
         links: ItemLinks,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        self.linked_entry(new, card, files, meta, links, false)
+            .await
+    }
+
+    /// [`escalate_entry`](Self::escalate_entry) carrying `links`, in the same ONE write, as
+    /// [`entry_with_links`](Self::entry_with_links) writes them.
+    ///
+    /// # Errors
+    /// As [`escalate_entry`](Self::escalate_entry) and
+    /// [`entry_with_links`](Self::entry_with_links).
+    pub async fn escalate_with_links(
+        &self,
+        new: NewWorkNode,
+        card: &NodeId,
+        meta: EntryMeta,
+        links: ItemLinks,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        self.linked_entry(new, card, Vec::new(), meta, links, true)
+            .await
+    }
+
+    /// The one write of a comment with its files and links, sent as an escalation when
+    /// `escalated`.
+    async fn linked_entry(
+        &self,
+        new: NewWorkNode,
+        card: &NodeId,
+        files: Vec<NewAttachment>,
+        meta: EntryMeta,
+        links: ItemLinks,
+        escalated: bool,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         let id = self.id_for(new.kind, &new.key)?;
         if new.kind != WorkNodeKind::Comment {
             return Err(WorkError::WrongKind {
@@ -5359,6 +5451,7 @@ impl WorkGraph {
         let mut fresh = WorkNode::fresh(id, WorkNodeKind::Comment, new.author, new.body);
         fresh.to = new.to;
         fresh.links = resolved.links;
+        fresh.escalated = escalated;
         Self::mark_entry(&mut fresh, meta)?;
         riders.extend(resolved.riders);
         let mut edges = vec![(WorkEdgeKind::On, card.clone())];

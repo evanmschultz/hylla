@@ -2018,8 +2018,8 @@ pub struct LinkLines {
     pub end: u32,
 }
 
-/// One link an item's text makes, as the board shows it: the text holds
-/// `[label](./ref/<key>)`, and this says what `key` points at. The text is never read for links.
+/// One link an item's text makes, as the board shows it: the text holds `[label](./ref/<key>)`,
+/// and this says what `key` points at. The text is never read for links.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanLink {
     /// Unique within the item.

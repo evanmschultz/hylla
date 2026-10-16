@@ -1,8 +1,7 @@
-//! An item's links are data beside its text: a linked file becomes one of
-//! the card's attachments, once; a linked card or comment is a `refers_to`
-//! edge; a person is tagged only when already on the card, by id; and a
-//! file pinned to a
-//! commit is opened as that commit holds it, whatever the disk holds now.
+//! An item's links are data beside its text: a linked file becomes one of the card's attachments,
+//! once; a linked card or comment is a `refers_to` edge; a person is tagged only when already on
+//! the card, by id; and a file pinned to a commit is opened as that commit holds it, whatever the
+//! disk holds now.
 //!
 //! Real git repositories written through gix, real `work.db` and
 //! `settings.db` files, real files on disk.
@@ -14,7 +13,7 @@ use camino::Utf8PathBuf;
 use futures::TryStreamExt;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_ingest::testing::git_repo::GitRepo;
-use hylla_model::{Edge, EdgeQuery, Snapshot, SnapshotPredicate};
+use hylla_model::{Edge, EdgeQuery, NodeId, Snapshot, SnapshotPredicate};
 use hylla_settings::{AttachmentFolderDefault, AttachmentLimits, BoardNames, SettingsDb};
 use hylla_work::{
     AttachPolicy, Author, BoardChange, CardChange, ChangeLine, DeclaredColumns, EntryMeta,
@@ -192,7 +191,12 @@ impl World {
     /// Edits the card, as it reads now, to hold exactly `links`, changing
     /// nothing else.
     async fn edit_links(&self, links: Vec<NewLink>) -> Result<WorkNode, WorkError> {
-        let now = self.work.node(&self.card.id).await.expect("the card");
+        self.edit_links_on(&self.card.id, links).await
+    }
+
+    /// Edits the card `id`, as it reads now, to hold exactly `links`.
+    async fn edit_links_on(&self, id: &NodeId, links: Vec<NewLink>) -> Result<WorkNode, WorkError> {
+        let now = self.work.node(id).await.expect("the card");
         self.work
             .change_card_with_links(
                 &now,
@@ -495,6 +499,86 @@ async fn a_card_edit_moves_its_refers_to_edges_in_the_same_write() {
         .expect("nothing links the other card now");
 }
 
+/// The open `refers_to` targets of `id`.
+async fn refers_from(work: &WorkGraph, id: &NodeId) -> Vec<NodeId> {
+    work.edges_from(id)
+        .await
+        .expect("edges")
+        .into_iter()
+        .filter(|e| e.kind == WorkEdgeKind::RefersTo)
+        .map(|e| e.to)
+        .collect()
+}
+
+/// A card made referring to `related` work nodes keeps those edges whatever
+/// its links do: linking a related card and then editing the link away
+/// leaves the related edge open and the card undeletable, while an edge a
+/// link opened on the same card still closes with its link.
+#[tokio::test]
+async fn a_related_edge_outlives_a_link_to_the_same_card() {
+    let w = World::new().await;
+    let columns = DeclaredColumns::new(["todo"]).expect("columns");
+    let limits = hylla_work::WorkLimits::resolve(&shipped_limits()).expect("limits");
+    let new = |key: &str| NewCard {
+        key: key.into(),
+        author: by("orchestrator"),
+        title: key.into(),
+        column: "todo".into(),
+        body: "a card".into(),
+        to: Vec::new(),
+    };
+    let x = w.work.create_card(new("x"), &columns).await.expect("x");
+    let y = w.work.create_card(new("y"), &columns).await.expect("y");
+    let b = w
+        .work
+        .create_card_referencing(
+            new("b"),
+            &columns,
+            &limits,
+            Vec::new(),
+            std::slice::from_ref(&x.id),
+            None,
+        )
+        .await
+        .expect("b, related to x");
+
+    w.edit_links_on(
+        &b.id,
+        vec![
+            link("x", NewLinkTarget::Card(x.id.clone())),
+            link("y", NewLinkTarget::Card(y.id.clone())),
+        ],
+    )
+    .await
+    .expect("b links x and y");
+    let mut both = refers_from(&w.work, &b.id).await;
+    both.sort();
+    let mut expected = vec![x.id.clone(), y.id.clone()];
+    expected.sort();
+    assert_eq!(both, expected, "one edge per target");
+
+    w.edit_links_on(&b.id, Vec::new())
+        .await
+        .expect("b's links edited away");
+    assert_eq!(
+        refers_from(&w.work, &b.id).await,
+        vec![x.id.clone()],
+        "the related edge stays and the link-made one closes"
+    );
+    let x_now = w.work.node(&x.id).await.expect("x");
+    let held = w.work.delete_card(&x_now).await;
+    assert!(
+        matches!(&held, Err(WorkError::StillReferenced { node, by })
+            if *node == x.id && by.contains(&b.id)),
+        "{held:?}"
+    );
+    let y_now = w.work.node(&y.id).await.expect("y");
+    w.work
+        .delete_card(&y_now)
+        .await
+        .expect("nothing refers to y once its link is gone");
+}
+
 /// An edit that changes nothing writes nothing: no new version of the card,
 /// no thread line.
 #[tokio::test]
@@ -729,6 +813,154 @@ async fn a_new_card_and_an_answer_carry_links() {
         *attachment,
         "the file it links is attached to the answer"
     );
+}
+
+/// A card made with corpus refs, related work nodes, a parent and links lands all of them in one
+/// write. A link and a related ref naming the same target would share one edge, and an edit
+/// dropping the link could not tell whose it was, so that card is refused with nothing written.
+#[tokio::test]
+async fn a_card_made_with_links_and_related_refs_keeps_each_apart() {
+    let w = World::new().await;
+    let columns = DeclaredColumns::new(["todo"]).expect("columns");
+    let limits = hylla_work::WorkLimits::resolve(&shipped_limits()).expect("limits");
+    let new = |key: &str| NewCard {
+        key: key.into(),
+        author: by("orchestrator"),
+        title: key.into(),
+        column: "todo".into(),
+        body: "[the code](./ref/r1)".into(),
+        to: Vec::new(),
+    };
+    let x = w.work.create_card(new("x"), &columns).await.expect("x");
+    let (card, added) = w
+        .work
+        .create_card_linking(
+            new("both"),
+            &columns,
+            &limits,
+            Vec::new(),
+            std::slice::from_ref(&x.id),
+            Some(&w.card.id),
+            w.links(vec![link(
+                "r1",
+                file(w.pin(FILE, range(2, 4)).await, range(2, 4)),
+            )])
+            .await,
+        )
+        .await
+        .expect("a card with a related ref, a parent and a link");
+    assert_eq!(added.len(), 1, "the linked file is attached with the card");
+    assert_eq!(card.links.len(), 1);
+    assert_eq!(refers_from(&w.work, &card.id).await, vec![x.id.clone()]);
+
+    let shared = w
+        .work
+        .create_card_linking(
+            new("shared"),
+            &columns,
+            &limits,
+            Vec::new(),
+            std::slice::from_ref(&x.id),
+            None,
+            w.links(vec![link("x", NewLinkTarget::Card(x.id.clone()))])
+                .await,
+        )
+        .await;
+    assert!(
+        matches!(&shared, Err(WorkError::Link(LinkError::AlsoRelated { id })) if *id == x.id),
+        "{shared:?}"
+    );
+    let id = w.work.id_for(WorkNodeKind::Card, "shared").expect("id");
+    assert!(w.work.node(&id).await.is_err(), "nothing was written");
+}
+
+/// A follow-up question and an escalation carry links as a comment does: the file is attached to
+/// the item, and the escalation is still an escalation.
+#[tokio::test]
+async fn a_follow_up_and_an_escalation_carry_links() {
+    let w = World::new().await;
+    let limits = hylla_work::WorkLimits::resolve(&shipped_limits()).expect("limits");
+    let question = w
+        .work
+        .ask(
+            &w.card.id,
+            hylla_work::NewQuestion {
+                key: "q1".into(),
+                author: by("builder"),
+                title: "Which lines?".into(),
+                body: "Which lines?".into(),
+                refs: Vec::new(),
+                to: vec!["developer".to_owned()],
+                terminal: None,
+            },
+            &limits,
+            &[],
+        )
+        .await
+        .expect("question");
+    let follow_up = w
+        .work
+        .follow_up_with_links(
+            &question.id,
+            hylla_work::NewQuestion {
+                key: "q2".into(),
+                author: by("orchestrator"),
+                title: "These?".into(),
+                body: "[these](./ref/r1)".into(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &limits,
+            &[],
+            w.links(vec![link(
+                "r1",
+                file(w.pin(FILE, range(7, 9)).await, range(7, 9)),
+            )])
+            .await,
+        )
+        .await
+        .expect("a follow-up with a link");
+    assert_eq!(follow_up.links.len(), 1);
+    assert_eq!(
+        w.work
+            .attachments_of(&follow_up.id)
+            .await
+            .expect("files")
+            .len(),
+        1,
+        "the linked file is attached to the follow-up"
+    );
+    assert!(
+        w.work
+            .edges_from(&follow_up.id)
+            .await
+            .expect("edges")
+            .iter()
+            .any(|e| e.kind == WorkEdgeKind::CausedBy && e.to == question.id),
+        "it still replies to the question"
+    );
+
+    let (escalation, added) = w
+        .work
+        .escalate_with_links(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "e1".into(),
+                author: by("orchestrator"),
+                body: "[look](./ref/r1)".into(),
+                to: Vec::new(),
+            },
+            &w.card.id,
+            EntryMeta::default(),
+            w.links(vec![link("r1", file(w.pin("README.md", None).await, None))])
+                .await,
+        )
+        .await
+        .expect("an escalation with a link");
+    assert!(escalation.escalated);
+    assert_eq!(escalation.links.len(), 1);
+    assert_eq!(added.len(), 1);
 }
 
 fn shipped_limits() -> Cascade {

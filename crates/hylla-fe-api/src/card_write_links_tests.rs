@@ -907,8 +907,8 @@ async fn a_person_linked_file_is_attached_trusted_and_read_by_its_pin() {
     assert_eq!(w.attachment_count().await, 1);
 }
 
-/// A file an agent links asks first, with nothing read; once trusted it reads by its pin, and a change or a delete on disk
-/// neither asks again nor refuses.
+/// A file an agent links asks first, with nothing read; once trusted it reads by its pin, and a
+/// change or a delete on disk neither asks again nor refuses.
 #[tokio::test]
 async fn an_agent_linked_file_asks_first_then_reads_its_pin() {
     let w = world().await;

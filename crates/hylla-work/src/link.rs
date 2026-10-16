@@ -20,8 +20,8 @@ use uuid::Uuid;
 use crate::new_file::{self, NewFileError};
 use crate::{AttachPolicy, AttachmentFile, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
-/// One link an item carries beside its text. The text shows `[label](./ref/<key>)`; what the key points at is said here
-/// and only here, so nothing is ever read back out of the text.
+/// One link an item carries beside its text. The text shows `[label](./ref/<key>)`; what the key
+/// points at is said here and only here, so nothing is ever read back out of the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Link {
@@ -346,6 +346,14 @@ pub enum LinkError {
         id: String,
         /// Why not.
         reason: String,
+    },
+    /// A new card that both links `id` and names it among its related work nodes. The two would
+    /// share one edge, and an edit dropping the link could not tell whether the edge was the
+    /// link's to close.
+    #[error("{id} is both linked and named as related; give it once")]
+    AlsoRelated {
+        /// The target named twice.
+        id: NodeId,
     },
     /// A card or comment target that names another kind of node.
     #[error("{id} is a {found:?}, not a {expected}")]
