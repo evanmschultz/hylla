@@ -19715,6 +19715,8 @@ Broken if: `refs` carries board links or tags; any link or tag is read from the 
    the `[[` picker, line choosing, the rendered link, the Space preview at the lines, the
    changed-since and can't-show states, and the phone picker and full-screen view. The built
    surfaces match them.
+3. **No hidden refs (card 22d61bde, answer "No."):** Hylla never writes into the user's git repos to
+   keep a linked commit alive. A link whose commit is gone says "Can't show the linked version".
 
 Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
 because it has uncommitted edits.
