@@ -83,7 +83,7 @@ export type DesktopSessionInfo = {
  * answer, so it is never "could not reach"; what it sent is for a developer.
  */
 export const SESSIONS_UNREADABLE =
-  "Your computer sent a terminal list this phone cannot read.";
+  "Your computer sent a terminal list this device cannot read.";
 
 /** The computer answered `remote_sessions` with something that is not a list of terminals. */
 export class DesktopSessionsMalformed extends Error {

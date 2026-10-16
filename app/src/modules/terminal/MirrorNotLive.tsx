@@ -32,24 +32,41 @@ export const NOT_LIVE_AFTER_MS = 800;
  */
 export type MirrorShown = "live" | "connecting" | "away" | "unreached";
 
-export function useMirrorShown(connection: RemoteConnection): MirrorShown {
+/** What a view not live is, from whether a screen came and where the link is. */
+function notLive(came: boolean): MirrorShown {
+  return came ? "away" : linkStatus() === "lost" ? "unreached" : "connecting";
+}
+
+/**
+ * What a mirrored terminal's screen is, and whether the desktop has answered
+ * its attach. The answer declares how long the desktop holds typing, so only
+ * an answered view holds what is typed while the link is away.
+ */
+export function useMirrorShown(connection: RemoteConnection): {
+  shown: MirrorShown;
+  answered: boolean;
+} {
   const [shown, setShown] = React.useState<MirrorShown>("live");
+  const [answered, setAnswered] = React.useState(false);
   React.useEffect(() => {
     if (connection.onStreaming === undefined) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    // Whether any screen has reached this view: until one has, the grid is
-    // empty and nothing may call it a last screen.
-    let came = connection.streaming === true;
+    // Whether a screen has been drawn in this view. An answered attach is not
+    // one: until a frame comes the grid is empty, and nothing may call it a
+    // last screen.
+    let came = false;
     let waited = false;
-    const away = (): MirrorShown =>
-      came ? "away" : linkStatus() === "lost" ? "unreached" : "connecting";
+    const away = (): MirrorShown => notLive(came);
+    const offFrame = connection.on("frame", (frame) => {
+      if (frame.kind === "output" && frame.data.length > 0) came = true;
+    });
     // A view not attached yet is waiting for its stream too: its tab draws
     // this before the attach, and an attach that never answers says nothing
     // more, so the wait starts here rather than at a change that may not come.
     const read = (streaming: boolean) => {
       if (timer !== null) clearTimeout(timer);
       timer = null;
-      if (streaming) came = true;
+      if (streaming) setAnswered(true);
       if (streaming || connection.state === "closed") {
         waited = false;
         setShown("live");
@@ -74,12 +91,38 @@ export function useMirrorShown(connection: RemoteConnection): MirrorShown {
     read(connection.streaming === true);
     return () => {
       if (timer !== null) clearTimeout(timer);
+      offFrame();
       offStream();
       offClose();
       offLink();
     };
   }, [connection]);
-  return shown;
+  return { shown, answered };
+}
+
+/**
+ * One cover for every state of a screen that is not live, so a change of
+ * words keeps the computer's name rather than asking for it again.
+ * `typing` is what typing does while the link is away; `waiting`, what it does
+ * before the first screen comes.
+ */
+function NotLiveCover({
+  shown,
+  typing,
+  waiting,
+}: {
+  shown: Exclude<MirrorShown, "live">;
+  typing: string;
+  waiting?: string;
+}): React.ReactElement {
+  return (
+    <MirrorNotLive
+      connecting={shown === "connecting"}
+      nothingCame={shown !== "away"}
+      typing={typing}
+      waiting={waiting}
+    />
+  );
 }
 
 /**
@@ -95,17 +138,14 @@ export function MirrorLiveCover({
   connection: RemoteConnection;
   children?: React.ReactNode;
 }): React.ReactNode {
-  const shown = useMirrorShown(connection);
+  const { shown, answered } = useMirrorShown(connection);
   if (shown === "live") return children;
-  // One element for every state, so a change of words keeps the computer's
-  // name rather than asking for it again.
   return (
-    <MirrorNotLive
-      connecting={shown === "connecting"}
-      nothingCame={shown !== "away"}
+    <NotLiveCover
+      shown={shown}
       // Typing before the first answer is dropped when the link goes, and the
       // band says so: nothing holds it.
-      typing={shown === "unreached" ? TYPING_NOT_SENT : TYPING_HELD}
+      typing={answered ? TYPING_HELD : TYPING_NOT_SENT}
     />
   );
 }
@@ -119,19 +159,34 @@ export function LinkLiveCover({
 }: {
   children?: React.ReactNode;
 }): React.ReactNode {
-  const [live, setLive] = React.useState(true);
+  const [shown, setShown] = React.useState<MirrorShown>("live");
   React.useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
+    // Its screen comes over the link, so one has come once the link has been
+    // live; before the first dial lands the grid is empty.
+    let came = false;
+    let waited = false;
     const read = (status: LinkStatus) => {
       if (timer !== null) clearTimeout(timer);
       timer = null;
       if (status === "live") {
-        setLive(true);
+        came = true;
+        waited = false;
+        setShown("live");
+        return;
+      }
+      // A cover already up follows the link at once; only the first moment
+      // without it waits.
+      if (waited) {
+        setShown(notLive(came));
         return;
       }
       timer = setTimeout(() => {
         timer = null;
-        if (linkStatus() !== "live") setLive(false);
+        if (linkStatus() !== "live") {
+          waited = true;
+          setShown(notLive(came));
+        }
       }, NOT_LIVE_AFTER_MS);
     };
     const off = onLinkStatus(read);
@@ -141,9 +196,19 @@ export function LinkLiveCover({
       off();
     };
   }, []);
+  if (shown === "live") return children;
   // Its writes go over the link and fail while it is away: nothing holds them.
-  return live ? children : <MirrorNotLive typing={TYPING_NOT_SENT} />;
+  return (
+    <NotLiveCover
+      shown={shown}
+      typing={TYPING_NOT_SENT}
+      waiting={TYPING_NOT_SENT_YET}
+    />
+  );
 }
+
+/** A terminal this phone started sends nothing until its link first connects. */
+const TYPING_NOT_SENT_YET = "Typing is not sent until it connects.";
 
 /**
  * A mirrored desktop terminal holds what is typed until the link is back,
@@ -160,10 +225,17 @@ const TYPING_HELD = "Typing waits until it is back.";
  */
 export function MirrorNotLive({
   typing = TYPING_HELD,
+  waiting = "Typing waits until it connects.",
   nothingCame = false,
   connecting = false,
 }: {
   typing?: string;
+  /**
+   * What typing does while connecting, before the first screen came. A
+   * mirrored view holds it for the first answer; a link lost first drops it,
+   * and the band says so.
+   */
+  waiting?: string;
   /** No screen ever reached this view, so its grid is empty, not a last screen. */
   nothingCame?: boolean;
   /** No screen yet, and the link is up or dialling. */
@@ -218,11 +290,7 @@ export function MirrorNotLive({
           <span className="text-body font-bold text-foreground">
             Connecting to {computer}…
           </span>
-          {/* Held until the first answer; a link lost first drops it, and the
-              band says so. */}
-          <span className="text-small text-muted-foreground">
-            Typing waits until it connects.
-          </span>
+          <span className="text-small text-muted-foreground">{waiting}</span>
         </>
       ) : (
         <>

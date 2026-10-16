@@ -1953,6 +1953,53 @@ describe("the phone reconnects by itself", () => {
     ]).toEqual([true, 1, "touch"]);
   });
 
+  // The whole road: the app's real launch mirror asks the computer for its
+  // terminals over the real link, the answer is not a list, and the person
+  // sees it said on this screen's band, never only in the console.
+  it("says a terminal list it cannot read, at launch, in an alert on screen", async () => {
+    desktop.sessions = { not: "a list" } as unknown as typeof desktop.sessions;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Loaded once the shell is mocked: the terminal modules it pulls in
+    // listen for desktop events as they load.
+    const { usePhoneLaunchMirror } = await import(
+      "@/app/hooks/useTerminalTargets"
+    );
+    const { SESSIONS_UNREADABLE } = await import(
+      "@/modules/sidebar/lib/desktopSession"
+    );
+    function MirroringApp() {
+      usePhoneLaunchMirror(
+        true,
+        { current: [] },
+        () => {},
+        () => {},
+      );
+      return <Stub />;
+    }
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        locked={false}
+        loadApp={async () => MirroringApp}
+      />,
+    );
+    await live();
+    const band = await waitFor(() => {
+      const found = screen
+        .getAllByRole("alert")
+        .find((n) => n.textContent?.includes(SESSIONS_UNREADABLE));
+      if (found === undefined) throw new Error("no band says it");
+      return found;
+    });
+    logged.mockRestore();
+    expect({
+      asked: desktop.asked.includes("remote_sessions"),
+      tone: band.getAttribute("data-tone"),
+      developerText: /remote_sessions|not a list/.test(band.textContent ?? ""),
+    }).toEqual({ asked: true, tone: "error", developerText: false });
+  });
+
   // The state this leg must not have: a dot reading Connected over a socket
   // that answers nothing, with no banner, no button, and every call the mounted
   // app makes hanging silently behind it. The band names it and its button is

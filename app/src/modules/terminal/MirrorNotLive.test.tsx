@@ -49,6 +49,14 @@ async function view(answerAttach = true) {
         await vi.advanceTimersByTimeAsync(0);
       }),
     end: () => act(() => session.end()),
+    /** The desktop sends a screen, which the grid draws. */
+    draw: () =>
+      act(() =>
+        session.desktop.send({
+          kind: "output",
+          data: new TextEncoder().encode("$ "),
+        }),
+      ),
   };
 }
 
@@ -86,6 +94,7 @@ describe("a mirrored terminal whose stream is away", () => {
       </MirrorLiveCover>,
     );
     expect([cover(), owner() !== null]).toEqual([null, true]);
+    await v.draw();
 
     // The stream goes: the link dropped, or its attach has not answered yet.
     await v.stream(false);
@@ -159,6 +168,23 @@ describe("a mirrored terminal whose stream is away", () => {
     // A link that is dialling again is a view on its way again.
     act(() => setLinkStatus("connecting"));
     expect(lines()[0]).toBe("Connecting to Evans-MacBook-Pro…");
+  });
+
+  // An answered attach is not a screen: the grid stays empty until a frame
+  // is drawn, so a link lost after the answer still has no last screen. The
+  // answer did declare the desktop's hold, so typing waits.
+  it("says nothing came when its attach answered but no frame was drawn", async () => {
+    const v = await view();
+    render(<MirrorLiveCover connection={v.connection} />);
+    await v.stream(true);
+    expect(v.connection.streaming).toBe(true);
+    await v.stream(false);
+    await pass(NOT_LIVE_AFTER_MS + 1);
+    expect(lines()).toEqual([
+      "Not live.",
+      "Nothing has come from Evans-MacBook-Pro yet.",
+      "Typing waits until it is back.",
+    ]);
   });
 
   // A tab draws its cover before its view attaches, so the attach itself is
@@ -263,5 +289,29 @@ describe("a terminal this phone started, which rides the link itself", () => {
       "Typing is not sent. Type it again once it is back.",
     );
     expect(lines.join(" ")).not.toContain("waits");
+  });
+
+  // Before the first dial lands nothing has come over the link, so the grid
+  // is empty: it is on its way, and only a link that is lost is Not live.
+  it("says it is connecting during the first dial, and never calls an empty grid the last screen", async () => {
+    setLinkStatus("connecting");
+    render(<LinkLiveCover />);
+    await pass(NOT_LIVE_AFTER_MS + 1);
+    expect(lines()).toEqual([
+      "Connecting to Evans-MacBook-Pro…",
+      "Typing is not sent until it connects.",
+    ]);
+    act(() => setLinkStatus("lost"));
+    expect(lines()).toEqual([
+      "Not live.",
+      "Nothing has come from Evans-MacBook-Pro yet.",
+      "Typing is not sent. Type it again once it is back.",
+    ]);
+    // Once the link has been live, its screen did come.
+    act(() => setLinkStatus("live"));
+    expect(cover()).toBeNull();
+    act(() => setLinkStatus("lost"));
+    await pass(NOT_LIVE_AFTER_MS + 1);
+    expect(lines()[1]).toBe("This is the last screen from Evans-MacBook-Pro.");
   });
 });

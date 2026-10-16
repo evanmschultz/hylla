@@ -529,7 +529,7 @@ describe("a tapped phone push", () => {
     await act(() => openTappedTerminal(9, 900, deps));
 
     const title = await screen.findByText(
-      "Your computer sent a terminal list this phone cannot read.",
+      "Your computer sent a terminal list this device cannot read.",
     );
     const toastEl = title.closest("[data-sonner-toast]");
     logged.mockRestore();
