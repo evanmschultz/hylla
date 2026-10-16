@@ -324,6 +324,9 @@ pub fn router(state: RouterState) -> Router {
         )
         .route("/attachment", get(attachment_route))
         .route("/link_read", get(link_read_route))
+        .route("/link_probe", post(link_probe_route))
+        .route("/link_candidates", post(link_candidates_route))
+        .route("/link_status", get(link_status_route))
         .route(
             "/attachment_trust",
             get(attachment_trust_route).post(attachment_trust_set_route),
@@ -659,6 +662,64 @@ async fn link_read_route(
     match crate::work_board::link_read(&state.work, &state.settings, &q.id).await {
         Ok(read) => Ok(Json(read).into_response()),
         Err(e) => attachment_refused(e),
+    }
+}
+
+/// `POST /link_probe`: what linking a file would pin, read by the line
+/// chooser before the person picks lines; nothing is written. The file is a
+/// path the caller names, so one outside the open folders is refused first.
+async fn link_probe_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::dto::LinkProbeRequest>,
+) -> Response {
+    if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
+        |real| state.open_folders.contains(real),
+        std::slice::from_ref(&req.path),
+    ) {
+        return outside_open_folders(refusal);
+    }
+    match crate::card_write::link_probe(&state.work, &state.settings, req).await {
+        Ok(probe) => Json(probe).into_response(),
+        Err(e) => write_refused(&e),
+    }
+}
+
+/// `POST /link_candidates`: one page of what the `[[` picker may offer,
+/// saying where it starts and how many match in all.
+async fn link_candidates_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::links::LinkCandidatesRequest>,
+) -> Result<Response, SettingsHttpError> {
+    crate::links::link_candidates(&state.work, &state.settings, req)
+        .await
+        .map(|page| Json(page).into_response())
+        .map_err(links_refused)
+}
+
+#[derive(serde::Deserialize)]
+struct LinkStatusQuery {
+    card_id: String,
+}
+
+/// `GET /link_status?card_id=`: whether each file linked on a card changed
+/// since its link, computed now; a file not trusted is read for nothing.
+async fn link_status_route(
+    State(state): State<RouterState>,
+    Query(q): Query<LinkStatusQuery>,
+) -> Result<Response, SettingsHttpError> {
+    crate::links::link_status(&state.work, &state.settings, &q.card_id)
+        .await
+        .map(|status| Json(status).into_response())
+        .map_err(links_refused)
+}
+
+fn links_refused(e: crate::links::LinksError) -> SettingsHttpError {
+    use crate::links::LinksError as E;
+    match e {
+        E::NotACard { .. } => SettingsHttpError::NotFound(e.to_string()),
+        E::EmptyPage | E::BadCursor { .. } => SettingsHttpError::Bad(e.to_string()),
+        E::Settings(inner) => SettingsHttpError::Settings(inner),
+        E::Files { .. } | E::Board(_) | E::Work(_) => SettingsHttpError::Internal(e.to_string()),
     }
 }
 
@@ -1056,7 +1117,13 @@ async fn card_pin_route(
 async fn card_edit_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<CardEditRequest>,
-) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
+) -> Result<Response, SettingsHttpError> {
+    if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
+        |real| state.open_folders.contains(real),
+        &req.sent_paths(),
+    ) {
+        return Ok(outside_open_folders(refusal));
+    }
     let person = board_person(&state)?;
     let cascade = state.board_cascade.as_deref().ok_or_else(|| {
         SettingsHttpError::NotHosted(
@@ -1068,7 +1135,8 @@ async fn card_edit_route(
     Ok(Json(
         crate::board_control::kanban_card_edit(&state.work, &state.settings, &limits, req, person)
             .await?,
-    ))
+    )
+    .into_response())
 }
 
 /// `POST /card_style`: the person sets a card's kind or colour.
@@ -1158,7 +1226,7 @@ async fn card_answer_route(
 ) -> Response {
     if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
         |real| state.open_folders.contains(real),
-        &req.attachments,
+        &req.sent_paths(),
     ) {
         return outside_open_folders(refusal);
     }
@@ -1394,7 +1462,7 @@ async fn card_create_route(
 ) -> Response {
     if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
         |real| state.open_folders.contains(real),
-        &req.attachments,
+        &req.sent_paths(),
     ) {
         return outside_open_folders(refusal);
     }
@@ -1713,6 +1781,10 @@ impl From<CardChangeError> for SettingsHttpError {
                 SettingsHttpError::Conflict(e.to_string())
             }
             CardChangeError::Declaration(inner) => SettingsHttpError::Settings(inner),
+            // A link the person made that cannot be made, in their words.
+            CardChangeError::Link(inner) => {
+                SettingsHttpError::Bad(crate::card_write::card_write_refusal(&inner).error)
+            }
             CardChangeError::Refused(_) | CardChangeError::NotApproved(_) => {
                 SettingsHttpError::Bad(e.to_string())
             }
@@ -3538,6 +3610,52 @@ mod tests {
                     }),
                 ),
                 outside("file", &open.join("src/leads-out/secret.txt")),
+            ),
+            // A file a link names is a path the caller names too.
+            (
+                post(
+                    "/card_create",
+                    serde_json::json!({
+                        "key": "k", "title": "T", "column": "todo", "to": ["someone"],
+                        "links": [{"key": "r1", "target": {"kind": "file", "path": secret}}],
+                    }),
+                ),
+                outside("file", &secret),
+            ),
+            (
+                post(
+                    "/card_comment",
+                    serde_json::json!({
+                        "card_id": "card", "key": "c", "text": "Look.", "to": ["someone"],
+                        "links": [{"key": "r1", "target": {"kind": "file", "path": secret}}],
+                    }),
+                ),
+                outside("file", &secret),
+            ),
+            (
+                post(
+                    "/card_answer",
+                    serde_json::json!({
+                        "card_id": "card", "question_id": "question", "text": "This one.",
+                        "to": ["someone"],
+                        "links": [{"key": "r1", "target": {"kind": "file", "path": secret}}],
+                    }),
+                ),
+                outside("file", &secret),
+            ),
+            (
+                post("/link_probe", serde_json::json!({ "path": secret })),
+                outside("file", &secret),
+            ),
+            (
+                post(
+                    "/card_edit",
+                    serde_json::json!({
+                        "card_id": "card", "card_version": "v", "body": "Look.",
+                        "links": [{"key": "r1", "target": {"kind": "file", "path": secret}}],
+                    }),
+                ),
+                outside("file", &secret),
             ),
         ];
         for (request, want) in refused {

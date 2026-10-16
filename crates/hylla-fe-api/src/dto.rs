@@ -1698,6 +1698,18 @@ pub struct CardEditRequest {
     /// The new text; absent leaves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// What the card's new text links to, replacing what it linked; absent
+    /// leaves the links as they are. See [`LinkRequest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<LinkRequest>>,
+}
+
+impl CardEditRequest {
+    /// Every desktop path the edit would attach: each file it links.
+    #[must_use]
+    pub fn sent_paths(&self) -> Vec<String> {
+        self.links.as_deref().map(linked_paths).unwrap_or_default()
+    }
 }
 
 /// The person sets a board card's kind or colour.
@@ -1983,6 +1995,18 @@ pub enum LinkRequestTarget {
         /// Their board identity, a UUID.
         id: String,
     },
+}
+
+/// The line chooser asks what linking a file would pin, before any lines are
+/// picked and with nothing written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkProbeRequest {
+    /// Absolute path of the file on the desktop.
+    pub path: String,
+    /// As [`LinkRequestTarget::File`]'s `branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// A range of lines, 1-based and inclusive.

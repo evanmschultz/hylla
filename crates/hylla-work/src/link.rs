@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use hylla_ingest::{CheckedOut, PinnedGitError};
 use hylla_model::NodeId;
 use hylla_settings::{BoardNames, FileTrust, SettingsDb};
@@ -370,9 +370,11 @@ pub enum LinkError {
         /// How many lines the pinned bytes hold.
         lines: u64,
     },
-    /// `HEAD` is on no branch and none was named, so "changed since" would
-    /// have no branch to compare with.
-    #[error("{path}'s repository has HEAD on no branch; name the branch the link is made on")]
+    /// `HEAD` is on no branch and the request named none, so "changed
+    /// since" would have no branch to compare with. Never guessed.
+    #[error(
+        "{path} is in a repository whose HEAD is on no branch, and the link names no branch to compare with"
+    )]
     NoBranch {
         /// The file.
         path: String,
@@ -503,12 +505,16 @@ pub struct PinnedFile {
     /// How many lines the pinned bytes hold.
     pub lines: u64,
     /// The file had edits, staged or not, that the pinned commit does not
-    /// hold, so they are not in the link (DL-651 item 1). Always `false` for
-    /// a file pinned by its bytes, whose pin is the bytes on disk.
+    /// hold, so they are not in the link. Always `false` for a file pinned
+    /// by its bytes, whose pin is the bytes on disk.
     pub uncommitted_edits: bool,
-    /// `HEAD` was on no branch, so the branch recorded is the fallback the
-    /// caller gave, not one the person checked out.
+    /// `HEAD` was on no branch, so the branch recorded is the one the
+    /// request named, not one the person checked out.
     pub branch_is_fallback: bool,
+    /// This pin saved a new copy into the project, which its write must
+    /// remove when it does not land. `false` when no copy was made, or when
+    /// a copy of the same bytes already made was reused.
+    pub made_copy: bool,
 }
 
 pub(crate) fn revision_reason(e: &PinnedGitError) -> Option<RevisionReason> {
@@ -577,6 +583,85 @@ pub async fn pin_file(
     lines: Option<LineRange>,
     detached_branch: Option<&str>,
 ) -> Result<PinnedFile, NewFileError> {
+    pin_file_reusing(
+        work,
+        settings,
+        project_dir,
+        path,
+        lines,
+        detached_branch,
+        &[],
+    )
+    .await
+}
+
+/// [`pin_file`], reusing a copy already made of the same bytes: a file from
+/// outside the project whose bytes one of `copies` holds is pinned to that
+/// copy, and nothing new is saved, so one file linked twice, in one item or
+/// across a card, is never a duplicate. A copy reused must
+/// still hold those bytes on disk; one that does not is passed over.
+///
+/// # Errors
+/// As [`pin_file`].
+pub async fn pin_file_reusing(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    project_dir: &str,
+    path: &str,
+    lines: Option<LineRange>,
+    detached_branch: Option<&str>,
+    copies: &[AttachmentFile],
+) -> Result<PinnedFile, NewFileError> {
+    let found = locate(work, settings, project_dir, path).await?;
+    if found.outside {
+        return copy_in(
+            work,
+            settings,
+            project_dir,
+            path,
+            lines,
+            found.policy,
+            copies,
+        )
+        .await;
+    }
+    found.pin_inside(lines, detached_branch).await
+}
+
+/// Where a file a link names lies, against the project `project_dir` is in.
+struct Located {
+    real: PathBuf,
+    repo: Option<PathBuf>,
+    outside: bool,
+    policy: AttachPolicy,
+}
+
+impl Located {
+    /// [`pin_inside`] off the async runtime.
+    async fn pin_inside(
+        self,
+        lines: Option<LineRange>,
+        detached_branch: Option<&str>,
+    ) -> Result<PinnedFile, NewFileError> {
+        let detached = detached_branch.map(str::to_owned);
+        let Self {
+            real, repo, policy, ..
+        } = self;
+        let from = real.clone();
+        tokio::task::spawn_blocking(move || {
+            pin_inside(&from, repo.as_deref(), lines, detached.as_deref(), &policy)
+        })
+        .await
+        .map_err(|e| stopped(&real, &e))?
+    }
+}
+
+async fn locate(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    project_dir: &str,
+    path: &str,
+) -> Result<Located, NewFileError> {
     let given = PathBuf::from(path);
     if !given.is_absolute() {
         return Err(refused(&given, "the path must be absolute"));
@@ -592,13 +677,48 @@ pub async fn pin_file(
         )
     })?;
     let policy = work.attach_policy(AttachPolicy::new(new_file::max_bytes(settings).await?));
-    if !real.starts_with(&root) {
-        return copy_in(work, settings, project_dir, path, lines, policy).await;
+    Ok(Located {
+        outside: !real.starts_with(&root),
+        real,
+        repo,
+        policy,
+    })
+}
+
+/// What linking `path` would pin, as [`pin_file`] judges it, with nothing
+/// written: a file outside the project is read and its lines counted, but
+/// not copied, and its record names the file where it lies. The line
+/// chooser reads this before the person picks lines, so it can say first
+/// that a file will be copied in, that its uncommitted edits are left out,
+/// or which branch a detached `HEAD` records.
+///
+/// # Errors
+/// As [`pin_file`], the copy's own write aside.
+pub async fn probe_link(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    project_dir: &str,
+    path: &str,
+    detached_branch: Option<&str>,
+) -> Result<PinnedFile, NewFileError> {
+    let found = locate(work, settings, project_dir, path).await?;
+    if !found.outside {
+        return found.pin_inside(None, detached_branch).await;
     }
-    let detached = detached_branch.map(str::to_owned);
-    let from = real.clone();
+    let (name, bytes) = new_file::read_for_copy(work, settings, path).await?;
+    // Every check the copy's save makes before a byte is written.
+    new_file::admit(work, settings, project_dir, &name, bytes.len() as u64).await?;
+    let from = path.to_owned();
+    let Located { real, policy, .. } = found;
+    let at = real.clone();
     tokio::task::spawn_blocking(move || {
-        pin_inside(&from, repo.as_deref(), lines, detached.as_deref(), &policy)
+        let file = AttachmentFile::probe(&at, None, &policy)?;
+        finish(
+            file.pin_content(Some(from)),
+            &bytes,
+            None,
+            FilePlace::CopiedIn,
+        )
     })
     .await
     .map_err(|e| stopped(&real, &e))?
@@ -704,11 +824,29 @@ fn finish(
         lines: line_count(bytes),
         uncommitted_edits: false,
         branch_is_fallback: false,
+        made_copy: false,
+    })
+}
+
+/// The first of `copies` that is a copy brought in from outside the project
+/// with exactly `size` bytes hashing to `sha256`.
+fn copy_of_bytes<'a>(
+    copies: &'a [AttachmentFile],
+    size: u64,
+    sha256: &str,
+) -> impl Iterator<Item = &'a AttachmentFile> {
+    copies.iter().filter(move |f| {
+        matches!(
+            f.pinned(),
+            Some(LinkPin::Content { size: s, sha256: h, copied_from: Some(_) })
+                if *s == size && h == sha256
+        )
     })
 }
 
 /// [`pin_file`] for a file outside the project: copied in, as attaching
-/// copies one, after its lines are checked.
+/// copies one, after its lines are checked; or pinned to one of `copies`
+/// that already holds its bytes.
 async fn copy_in(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -716,27 +854,108 @@ async fn copy_in(
     path: &str,
     lines: Option<LineRange>,
     policy: AttachPolicy,
+    copies: &[AttachmentFile],
 ) -> Result<PinnedFile, NewFileError> {
     let (name, bytes) = new_file::read_for_copy(work, settings, path).await?;
     if let Some(range) = lines {
         range.check(&bytes).map_err(WorkError::Link)?;
     }
-    let admitted = new_file::admit(work, settings, project_dir, &name, bytes.len() as u64).await?;
+    let size = bytes.len() as u64;
+    let sha256 = crate::attachment::sha256_hex(&bytes);
+    let candidates: Vec<AttachmentFile> = copy_of_bytes(copies, size, &sha256).cloned().collect();
+    if !candidates.is_empty() {
+        let check = policy.clone();
+        let kept = tokio::task::spawn_blocking(move || {
+            candidates
+                .into_iter()
+                .find(|copy| copy.read_verified(&check).is_ok())
+        })
+        .await
+        .map_err(|e| stopped(Path::new(path), &e))?;
+        if let Some(copy) = kept {
+            return finish(copy, &bytes, None, FilePlace::CopiedIn);
+        }
+    }
+    let admitted = new_file::admit(work, settings, project_dir, &name, size).await?;
     let from = path.to_owned();
     tokio::task::spawn_blocking(move || {
         let saved = new_file::save(&admitted, &bytes)?;
         // The copy as it now lies on disk is what the pin names, so its own
         // bytes are what the lines are counted on.
         let copy = saved.read_verified(&policy)?;
-        finish(
+        let mut pinned = finish(
             saved.pin_content(Some(from)),
             &copy,
             None,
             FilePlace::CopiedIn,
-        )
+        )?;
+        pinned.made_copy = true;
+        Ok(pinned)
     })
     .await
     .map_err(|e| stopped(Path::new(path), &e))?
+}
+
+/// Whether each of `files` differs today from what it pins, in order:
+/// `None` for a file no link pinned, [`Changed::NotTracked`] for one pinned
+/// by its bytes, which nothing reads. A `Git` pin compares the head of its
+/// own branch, never the work tree; every pin into one repository is
+/// compared through ONE open of it, and no blob is read. The caller has
+/// checked trust for each file it passes.
+///
+/// Blocking.
+#[must_use]
+pub fn changes_since(files: &[AttachmentFile]) -> Vec<Option<Changed>> {
+    let mut out: Vec<Option<Changed>> = files
+        .iter()
+        .map(|f| match f.pinned() {
+            None => None,
+            Some(LinkPin::Content { .. }) => Some(Changed::NotTracked),
+            Some(LinkPin::Git { .. }) => Some(Changed::Unknown {
+                reason: UnknownReason::RepoUnreadable,
+            }),
+        })
+        .collect();
+    let mut repos: std::collections::BTreeMap<&str, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, f) in files.iter().enumerate() {
+        if let Some(LinkPin::Git { repo_root, .. }) = f.pinned() {
+            repos.entry(repo_root.as_str()).or_default().push(i);
+        }
+    }
+    for (root, at) in repos {
+        let pins: Vec<(&str, &str, &str)> = at
+            .iter()
+            .filter_map(|&i| match files[i].pinned() {
+                Some(LinkPin::Git {
+                    repo_path,
+                    blob,
+                    branch,
+                    ..
+                }) => Some((branch.as_str(), repo_path.as_str(), blob.as_str())),
+                _ => None,
+            })
+            .collect();
+        let wanted: Vec<(&str, &str)> = pins.iter().map(|(b, p, _)| (*b, *p)).collect();
+        let Ok(found) = hylla_ingest::blob_oids_at_branch_heads(Utf8Path::new(root), &wanted)
+        else {
+            // Every pin there stays "can't tell": the repository did not open.
+            continue;
+        };
+        for ((&i, (_, _, blob)), today) in at.iter().zip(&pins).zip(found) {
+            out[i] = Some(match today {
+                Ok(Some(today)) if today == *blob => Changed::Unchanged,
+                Ok(Some(_)) => Changed::Edited,
+                Ok(None) => Changed::Gone,
+                Err(PinnedGitError::BranchGone { .. }) => Changed::Unknown {
+                    reason: UnknownReason::BranchGone,
+                },
+                Err(_) => Changed::Unknown {
+                    reason: UnknownReason::RepoUnreadable,
+                },
+            });
+        }
+    }
+    out
 }
 
 impl WorkGraph {
@@ -801,6 +1020,50 @@ mod tests {
             git_opens_on_this_thread() - before,
             3,
             "HEAD once (commit and branch together), the blob once, the status once"
+        );
+    }
+
+    /// Every link into one repository is compared through one open of it,
+    /// and each answers as its own branch says; a file pinned by its bytes
+    /// and an unpinned one open nothing.
+    #[test]
+    fn a_cards_changes_open_each_repository_once() {
+        use hylla_ingest::testing::{git_opens_on_this_thread, git_repo::GitRepo};
+        let dir = tempfile::tempdir().expect("dir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonical");
+        let repo = GitRepo::init(&root);
+        let files: [(&str, &[u8]); 2] = [("a.txt", b"a\n"), ("b.txt", b"b\n")];
+        let first = repo.commit("main", None, &files);
+        repo.checkout("main", &files);
+        let policy = AttachPolicy::new(std::num::NonZeroU64::new(1 << 20).expect("non-zero"));
+        let pin = |name: &str| {
+            AttachmentFile::probe_git(&root, &first, name, "main", &policy)
+                .expect("pinned")
+                .0
+        };
+        let (a, b) = (pin("a.txt"), pin("b.txt"));
+        repo.commit(
+            "main",
+            Some(&first),
+            &[("a.txt", b"a2\n"), ("b.txt", b"b\n")],
+        );
+        let plain = AttachmentFile::probe(&root.join("a.txt"), None, &policy).expect("probe");
+        let by_bytes = plain.clone().pin_content(None);
+        let before = git_opens_on_this_thread();
+        let got = changes_since(&[a, plain, b, by_bytes]);
+        assert_eq!(
+            git_opens_on_this_thread() - before,
+            1,
+            "one open for both pins"
+        );
+        assert_eq!(
+            got,
+            [
+                Some(Changed::Edited),
+                None,
+                Some(Changed::Unchanged),
+                Some(Changed::NotTracked)
+            ]
         );
     }
 

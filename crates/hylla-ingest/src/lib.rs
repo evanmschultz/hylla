@@ -74,8 +74,8 @@ pub use embedding::{EmbeddingUnits, EmbeddingUnitsError};
 pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};
 pub use git::{
     CheckedOut, CommitProvenance, CommittedBlob, GitError, HeadState, PinnedGitError, blob_at,
-    blob_oid_at_branch_head, checked_out_branch, first_parent_ordinal, head_hash, head_provenance,
-    head_state, is_dirty, is_lfs_pointer, uncommitted_edits,
+    blob_oid_at_branch_head, blob_oids_at_branch_heads, checked_out_branch, first_parent_ordinal,
+    head_hash, head_provenance, head_state, is_dirty, is_lfs_pointer, uncommitted_edits,
 };
 pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{
@@ -126,6 +126,6 @@ pub use unparseable::{
     paste_ignores,
 };
 pub use walker::{
-    Walk, WalkError, WalkedFile, walk, walk_declared, walk_source, walk_source_declared,
-    walk_source_routed,
+    Walk, WalkError, WalkedFile, project_files, walk, walk_declared, walk_source,
+    walk_source_declared, walk_source_routed,
 };

@@ -224,6 +224,31 @@ pub fn walk_source_routed(
 /// calls this before it builds its walker.
 ///
 /// A root that cannot be stat'ed is left to the walk, which fails on it.
+/// Every file a person could link under `root`, root-relative, in path
+/// order: what `.gitignore`, `.ignore` and the git excludes leave in, with
+/// dot paths and the repository store left out, since no one links into
+/// those. Nothing is routed or read: this lists names only.
+///
+/// # Errors
+/// As [`walk_declared`].
+pub fn project_files(root: &Utf8Path) -> Result<Vec<Utf8PathBuf>, WalkError> {
+    refuse_file_root(root)?;
+    let mut builder = WalkBuilder::new(root.as_std_path());
+    builder.sort_by_file_name(|a, b| a.cmp(b));
+    builder.require_git(false);
+    builder.hidden(true);
+    let mut files = Vec::new();
+    for entry in builder.build() {
+        let entry = entry?;
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let walked = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
+        files.push(root_relative(root, &walked)?);
+    }
+    Ok(files)
+}
+
 pub(crate) fn refuse_file_root(root: &Utf8Path) -> Result<(), WalkError> {
     if std::fs::metadata(root).is_ok_and(|meta| !meta.is_dir()) {
         return Err(WalkError::RootNotADirectory {
@@ -294,6 +319,29 @@ mod tests {
         std::fs::write(root.join(".github/workflows/ci.yml"), "name: ci\n").expect("write ci.yml");
 
         dir
+    }
+
+    /// The files a person may link: everything git would show, lockfiles and
+    /// files Hylla cannot parse included, in path order, with gitignored
+    /// files and dot paths left out.
+    #[test]
+    fn project_files_lists_what_git_shows_in_path_order() {
+        let dir = fixture_repo();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        std::fs::write(dir.path().join(".env"), "SECRET=1\n").expect(".env");
+        let files = project_files(&root).expect("listed");
+        let names: Vec<&str> = files.iter().map(|f| f.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Cargo.lock",
+                "Cargo.toml",
+                "Dockerfile",
+                "lib.rs",
+                "node_modules/pkg/index.js",
+                "package.json",
+            ]
+        );
     }
 
     /// EXCLUSIVE routing (S4 seal): a Dockerfile and a root `.github/workflows`

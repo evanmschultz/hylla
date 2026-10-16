@@ -219,6 +219,514 @@ impl World {
             .expect("attachments")
             .len()
     }
+
+    /// Opens the repository as the project, so a file outside it is copied
+    /// into its attachments folder.
+    async fn open_project(&self) {
+        self.settings
+            .open_project_set(Some(self.repo.root().to_str().expect("utf8")))
+            .await
+            .expect("open project");
+    }
+
+    /// Every file in the project's attachments folder, by name, sorted.
+    fn copies(&self) -> Vec<String> {
+        let folder = self.repo.root().join(".hylla/attachments");
+        let mut names: Vec<String> = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => panic!("list {}: {e}", folder.display()),
+        };
+        names.sort();
+        names
+    }
+
+    /// A file outside the project, `n` numbered lines long.
+    fn outside_file(&self, name: &str, n: usize) -> PathBuf {
+        let path = self.outside.join(name);
+        std::fs::write(&path, numbered(n)).expect("outside file");
+        path
+    }
+}
+
+/// The attachment id each file link of `entry` points at, in key order.
+fn linked_ids(entry: &crate::dto::KanbanEntry) -> Vec<String> {
+    entry
+        .links
+        .iter()
+        .filter_map(|l| match &l.target {
+            KanbanLinkTarget::File { attachment_id, .. } => Some(attachment_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn probe_request(path: &Path, branch: Option<&str>) -> crate::dto::LinkProbeRequest {
+    crate::dto::LinkProbeRequest {
+        path: path.to_str().expect("utf8").to_owned(),
+        branch: branch.map(str::to_owned),
+    }
+}
+
+/// What the line chooser reads before the person picks lines: a committed
+/// file's commit and branch and whether its
+/// uncommitted edits are left out; the branch a detached `HEAD` records
+/// from the request; an outside file that would be copied in; and none of
+/// it writes anything.
+#[tokio::test]
+async fn the_line_chooser_reads_what_a_link_would_pin_with_nothing_written() {
+    let w = world().await;
+    w.open_project().await;
+
+    let clean = link_probe(&w.work, &w.settings, probe_request(&w.path(FILE), None))
+        .await
+        .expect("a committed file");
+    assert_eq!(clean.place, hylla_work::FilePlace::Committed);
+    assert_eq!(clean.lines, 600);
+    assert_eq!(clean.file_name, "attachment.rs");
+    assert_eq!(clean.commit.as_deref(), Some(w.commit.as_str()));
+    assert_eq!(clean.branch.as_deref(), Some("main"));
+    assert!(!clean.uncommitted_edits && !clean.branch_is_fallback);
+
+    std::fs::write(w.path(FILE), numbered(700)).expect("edit");
+    let edited = link_probe(&w.work, &w.settings, probe_request(&w.path(FILE), None))
+        .await
+        .expect("an edited file");
+    assert!(edited.uncommitted_edits, "the edits are not in the link");
+    assert_eq!(edited.lines, 600, "the commit's lines, not the disk's");
+
+    std::fs::write(w.repo.root().join(".git/HEAD"), format!("{}\n", w.commit))
+        .expect("detach HEAD");
+    let named = link_probe(
+        &w.work,
+        &w.settings,
+        probe_request(&w.path(FILE), Some("release")),
+    )
+    .await
+    .expect("a branch named");
+    assert!(named.branch_is_fallback);
+    assert_eq!(named.branch.as_deref(), Some("release"));
+    let unnamed = link_probe(&w.work, &w.settings, probe_request(&w.path(FILE), None))
+        .await
+        .expect_err("no branch named");
+    assert_eq!(
+        card_write_refusal(&unnamed).error,
+        "This folder isn't on a branch. Switch to a branch, then link again."
+    );
+
+    let notes = w.outside_file("notes.md", 18);
+    let outside = link_probe(&w.work, &w.settings, probe_request(&notes, None))
+        .await
+        .expect("an outside file");
+    assert_eq!(outside.place, hylla_work::FilePlace::CopiedIn);
+    assert_eq!((outside.lines, outside.commit), (18, None));
+    assert_eq!(w.copies(), Vec::<String>::new(), "nothing was copied");
+    assert_eq!(w.attachment_count().await, 0, "nothing was attached");
+}
+
+/// An edit of a card's text carries its links like any write: a linked file
+/// joins the card's files, trusted as the person's pick; an edit naming no
+/// links leaves them as they were; a refused link leaves the card as it was
+/// and no copy behind.
+#[tokio::test]
+async fn a_card_edit_carries_its_links() {
+    let w = world().await;
+    w.open_project().await;
+    let edit = |links: Option<Vec<LinkRequest>>, body: &str, version: String| {
+        crate::dto::CardEditRequest {
+            card_id: w.card_id.clone(),
+            card_version: version,
+            title: None,
+            body: Some(body.to_owned()),
+            links,
+        }
+    };
+    let card = || async {
+        kanban_card(&w.work, &w.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card")
+    };
+    crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(
+            Some(vec![w.file_link("r1", &w.path(FILE), (540, 585))]),
+            "see [the lines](./ref/r1)",
+            card().await.version,
+        ),
+        person(),
+    )
+    .await
+    .expect("an edit with a link");
+    let read = card().await;
+    assert_eq!(read.attachments.len(), 1, "the linked file is on the card");
+    let id = read.attachments[0].attachment_id.clone();
+    assert_eq!(
+        read.links,
+        vec![KanbanLink {
+            key: "r1".to_owned(),
+            target: KanbanLinkTarget::File {
+                attachment_id: id.clone(),
+                lines: Some(LinkLines {
+                    start: 540,
+                    end: 585
+                }),
+            },
+        }]
+    );
+    assert_eq!(
+        attachment_trust(&w.work, &w.settings, &id)
+            .await
+            .expect("facts")
+            .state,
+        "trusted"
+    );
+
+    crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(
+            None,
+            "see [the lines](./ref/r1), again",
+            read.version.clone(),
+        ),
+        person(),
+    )
+    .await
+    .expect("an edit naming no links");
+    let kept = card().await;
+    assert_eq!(kept.links, read.links, "no links named leaves them");
+
+    let notes = w.outside_file("notes.md", 18);
+    let refused = crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(
+            Some(vec![
+                w.file_link("r1", &notes, (3, 18)),
+                w.file_link("r2", &w.path(FILE), (9000, 9000)),
+            ]),
+            "changed",
+            kept.version.clone(),
+        ),
+        person(),
+    )
+    .await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(w.copies(), Vec::<String>::new(), "the copy goes");
+    let after = card().await;
+    assert_eq!((&after.body, &after.links), (&kept.body, &kept.links));
+
+    // A card the edited text links to is named by the card's links.
+    let other = card_create(
+        &w.work,
+        &w.settings,
+        &person(),
+        CardCreateRequest {
+            key: "other".to_owned(),
+            title: "Other".to_owned(),
+            body: String::new(),
+            column: "todo".to_owned(),
+            to: Some(vec!["builder".to_owned()]),
+            attachments: Vec::new(),
+            links: Vec::new(),
+        },
+    )
+    .await
+    .expect("other card");
+    let card_link = || LinkRequest {
+        key: "c".to_owned(),
+        target: LinkRequestTarget::Card {
+            id: other.card_id.clone(),
+        },
+    };
+    let version = card().await.version;
+    crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(Some(vec![card_link()]), "see [other](./ref/c)", version),
+        person(),
+    )
+    .await
+    .expect("an edit linking a card");
+    assert_eq!(
+        card().await.links,
+        vec![KanbanLink {
+            key: "c".to_owned(),
+            target: KanbanLinkTarget::Card {
+                id: other.card_id.clone(),
+            },
+        }],
+        "the links are replaced, the file link with them"
+    );
+}
+
+fn limits() -> hylla_work::WorkLimits {
+    hylla_work::WorkLimits::resolve(&{
+        let mut c = hylla_config::Cascade::new();
+        c.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"),
+        );
+        c
+    })
+    .expect("limits")
+}
+
+/// A question carries its links like any item: the board reads them by key
+/// beside the question's text, and the file it links is on the question.
+#[tokio::test]
+async fn the_board_reads_a_questions_links() {
+    let w = world().await;
+    let card = crate::parse_node_id(&w.card_id).expect("card id");
+    let pinned = pin_file(
+        &w.work,
+        &w.settings,
+        w.repo.root().to_str().expect("utf8"),
+        w.path(FILE).to_str().expect("utf8"),
+        None,
+        None,
+    )
+    .await
+    .expect("pinned");
+    let asked = w
+        .work
+        .ask_with_links(
+            &card,
+            hylla_work::NewQuestion {
+                key: "q-links".to_owned(),
+                author: Author::new("builder").expect("author"),
+                title: "Which lines?".to_owned(),
+                body: "These [lines](./ref/f) on [this card](./ref/c)?".to_owned(),
+                refs: Vec::new(),
+                to: vec!["developer".to_owned()],
+                terminal: None,
+            },
+            &limits(),
+            &[],
+            ItemLinks {
+                links: vec![
+                    NewLink {
+                        key: "f".to_owned(),
+                        target: NewLinkTarget::File {
+                            pinned: Box::new(pinned),
+                            lines: Some(hylla_work::LineRange::new(3, 4).expect("range")),
+                        },
+                    },
+                    NewLink {
+                        key: "c".to_owned(),
+                        target: NewLinkTarget::Card(card.clone()),
+                    },
+                ],
+                names: w.settings.board_names().await.expect("names"),
+            },
+        )
+        .await
+        .expect("a question with links");
+
+    let read = kanban_card(&w.work, &w.card_id)
+        .await
+        .expect("read")
+        .free_card
+        .expect("card");
+    let question = read
+        .questions
+        .iter()
+        .find(|q| q.id == asked.id.as_str())
+        .expect("the question");
+    assert_eq!(question.attachments.len(), 1, "the file is on the question");
+    assert_eq!(
+        question.links,
+        vec![
+            KanbanLink {
+                key: "f".to_owned(),
+                target: KanbanLinkTarget::File {
+                    attachment_id: question.attachments[0].attachment_id.clone(),
+                    lines: Some(LinkLines { start: 3, end: 4 }),
+                },
+            },
+            KanbanLink {
+                key: "c".to_owned(),
+                target: KanbanLinkTarget::Card {
+                    id: w.card_id.clone(),
+                },
+            },
+        ]
+    );
+}
+
+/// A link made while the folder's `HEAD` is on no branch records the branch
+/// the request names; naming none is refused in words that say what to do
+/// now and name no control the person cannot find.
+#[tokio::test]
+async fn a_link_on_a_detached_head_names_its_branch_or_is_refused() {
+    let w = world().await;
+    std::fs::write(w.repo.root().join(".git/HEAD"), format!("{}\n", w.commit))
+        .expect("detach HEAD");
+
+    let refused = w
+        .comment(
+            "c1",
+            &["planner"],
+            vec![w.file_link("r1", &w.path(FILE), (1, 2))],
+        )
+        .await
+        .expect_err("no branch named");
+    assert!(
+        matches!(
+            refused,
+            CardWriteError::Work(WorkError::Link(LinkError::NoBranch { .. }))
+        ),
+        "{refused:?}"
+    );
+    let said = card_write_refusal(&refused);
+    assert_eq!(
+        said.error,
+        "This folder isn't on a branch. Switch to a branch, then link again."
+    );
+    let detail = said.detail.expect("more");
+    assert!(!detail.contains("Pick"), "names no picker: {detail}");
+    assert!(w.comments().await.is_empty());
+
+    let mut named = w.file_link("r1", &w.path(FILE), (1, 2));
+    if let LinkRequestTarget::File { branch, .. } = &mut named.target {
+        *branch = Some("release".to_owned());
+    }
+    let made = w
+        .comment("c2", &["planner"], vec![named])
+        .await
+        .expect("the request names the branch");
+    let comments = w.comments().await;
+    let id = linked_ids(comments.iter().find(|c| c.id == made.node_id).expect("it"))
+        .pop()
+        .expect("a file link");
+    match link_read(&w.work, &w.settings, &id).await.expect("read") {
+        LinkRead::Pinned { branch, .. } => assert_eq!(branch.as_deref(), Some("release")),
+        other => panic!("pinned, not {other:?}"),
+    }
+}
+
+/// A link refused after an earlier link in the same item copied a file in
+/// takes that copy with it, on a new card and on a comment alike: every
+/// refusal removes every copy made for that write.
+#[tokio::test]
+async fn a_link_refused_after_a_copy_removes_the_copy() {
+    let w = world().await;
+    w.open_project().await;
+    let notes = w.outside_file("notes.md", 18);
+    let links = || {
+        vec![
+            w.file_link("r1", &notes, (3, 18)),
+            w.file_link("r2", &w.path(FILE), (9000, 9000)),
+        ]
+    };
+
+    let commented = w.comment("c1", &["planner"], links()).await;
+    assert!(
+        matches!(
+            commented,
+            Err(CardWriteError::Work(WorkError::Link(
+                LinkError::LinesOutOfRange { lines: 600, .. }
+            )))
+        ),
+        "{commented:?}"
+    );
+    assert_eq!(w.copies(), Vec::<String>::new(), "the comment's copy goes");
+
+    let created = card_create(
+        &w.work,
+        &w.settings,
+        &person(),
+        CardCreateRequest {
+            key: "refused".to_owned(),
+            title: "Refused".to_owned(),
+            body: "see [notes](./ref/r1)".to_owned(),
+            column: "todo".to_owned(),
+            to: Some(vec!["builder".to_owned()]),
+            attachments: Vec::new(),
+            links: links(),
+        },
+    )
+    .await;
+    assert!(created.is_err(), "{created:?}");
+    assert_eq!(w.copies(), Vec::<String>::new(), "the card's copy goes");
+    assert!(w.comments().await.is_empty());
+    assert_eq!(w.attachment_count().await, 0);
+}
+
+/// The same outside file linked twice in one item is copied once and
+/// attached once; a later item on the card linking the same bytes reuses
+/// that copy and that attachment: never a duplicate.
+#[tokio::test]
+async fn the_same_outside_file_is_copied_and_attached_once() {
+    let w = world().await;
+    w.open_project().await;
+    let notes = w.outside_file("notes.md", 18);
+
+    let made = w
+        .comment(
+            "c1",
+            &["planner"],
+            vec![
+                w.file_link("r1", &notes, (3, 18)),
+                w.file_link("r2", &notes, (1, 2)),
+            ],
+        )
+        .await
+        .expect("two links to one outside file");
+    assert_eq!(made.attached, 1, "one attachment");
+    assert_eq!(w.copies(), ["notes.md"], "one copy");
+    let comments = w.comments().await;
+    let first = linked_ids(&comments[0]);
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0], first[1], "both links point at the one attachment");
+
+    let again = w
+        .comment("c2", &["planner"], vec![w.file_link("r1", &notes, (5, 6))])
+        .await
+        .expect("a later link to the same bytes");
+    assert_eq!(again.attached, 0, "no second attachment");
+    assert_eq!(w.copies(), ["notes.md"], "no second copy");
+    assert_eq!(w.attachment_count().await, 1);
+    let comments = w.comments().await;
+    let later = comments
+        .iter()
+        .find(|c| c.id == again.node_id)
+        .expect("the later comment");
+    assert_eq!(linked_ids(later), [first[0].clone()]);
+
+    // Other bytes under the same name are another file.
+    std::fs::write(&notes, numbered(19)).expect("edit the outside file");
+    let changed = w
+        .comment(
+            "c3",
+            &["planner"],
+            vec![w.file_link("r1", &notes, (19, 19))],
+        )
+        .await
+        .expect("a link to the changed file");
+    assert_eq!(changed.attached, 1);
+    assert_eq!(w.copies(), ["notes (2).md", "notes.md"]);
+
+    // A copy that no longer holds the bytes is never reused for them.
+    std::fs::write(
+        w.repo.root().join(".hylla/attachments/notes (2).md"),
+        b"tampered\n",
+    )
+    .expect("change the copy");
+    let fresh = w
+        .comment("c4", &["planner"], vec![w.file_link("r1", &notes, (1, 1))])
+        .await
+        .expect("a link once the copy changed");
+    assert_eq!(fresh.attached, 1);
+    assert_eq!(w.copies(), ["notes (2).md", "notes (3).md", "notes.md"]);
 }
 
 /// T3, with the second-link reuse: a file the person links is attached with

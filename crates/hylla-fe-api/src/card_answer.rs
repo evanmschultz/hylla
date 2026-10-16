@@ -850,9 +850,10 @@ impl CardAnswerRunner {
         if card.column.is_none() && !links.is_empty() {
             return Err(CardAnswerError::LinksOnRunCard);
         }
-        let (links, copies) = crate::card_write::item_links(&self.work, &self.settings, links)
-            .await
-            .map_err(|e| CardAnswerError::Link(Box::new(e)))?;
+        let (links, copies) =
+            crate::card_write::item_links(&self.work, &self.settings, Some(&card.id), links)
+                .await
+                .map_err(|e| CardAnswerError::Link(Box::new(e)))?;
 
         // A card with its own column is a board card: no gate waits on it, so it needs neither
         // the run declarations nor a gate's key for its answer.
@@ -1008,6 +1009,10 @@ fn now_unix_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
+
+#[cfg(test)]
+#[path = "card_answer_links_tests.rs"]
+mod links_tests;
 
 #[cfg(test)]
 mod tests {

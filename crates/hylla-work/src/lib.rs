@@ -40,7 +40,8 @@ pub use head::{BoardOrder, WorkHead, added_order};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
-    carries_links, check_link_keys, line_count, people_on, pin_file,
+    carries_links, changes_since, check_link_keys, line_count, people_on, pin_file,
+    pin_file_reusing, probe_link,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use search::{
@@ -2857,6 +2858,27 @@ impl WorkGraph {
             .await
     }
 
+    /// [`ask`](Self::ask) carrying `links`, in the same ONE write, as
+    /// [`entry_with_links`](Self::entry_with_links) writes them: each linked
+    /// file not already on the card is attached to the question, and each
+    /// linked card or comment gets a `refers_to` edge. Every link is checked
+    /// before anything is written.
+    ///
+    /// # Errors
+    /// As [`ask`](Self::ask), plus every refusal of [`LinkError`] a link
+    /// meets.
+    pub async fn ask_with_links(
+        &self,
+        card: &NodeId,
+        new: NewQuestion,
+        limits: &WorkLimits,
+        related: &[NodeId],
+        links: ItemLinks,
+    ) -> Result<WorkNode, WorkError> {
+        self.insert_question_with_links(card.clone(), Vec::new(), new, limits, related, None, links)
+            .await
+    }
+
     /// Raises the question a board card asks about ITSELF: the card's title
     /// and text as the question's, hung on the card and `caused_by` it, so the
     /// card is answerable exactly as any question on it is.
@@ -2976,6 +2998,29 @@ impl WorkGraph {
         related: &[NodeId],
         approval: Option<SettingsApproval>,
     ) -> Result<WorkNode, WorkError> {
+        self.insert_question_with_links(
+            card,
+            caused_by,
+            new,
+            limits,
+            related,
+            approval,
+            ItemLinks::none(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_question_with_links(
+        &self,
+        card: NodeId,
+        caused_by: Vec<(WorkEdgeKind, NodeId)>,
+        new: NewQuestion,
+        limits: &WorkLimits,
+        related: &[NodeId],
+        approval: Option<SettingsApproval>,
+        item_links: ItemLinks,
+    ) -> Result<WorkNode, WorkError> {
         let on = self.read_node(&card).await?;
         expect_kind(&on, WorkNodeKind::Card)?;
         if on.column.is_none() {
@@ -2992,24 +3037,31 @@ impl WorkGraph {
                 reason,
             });
         }
+        let id = self.id_for(WorkNodeKind::Question, &new.key)?;
+        let resolved = self
+            .resolve_links(&id, &new.author, Some(&card), item_links)
+            .await?;
         let mut links = vec![(WorkEdgeKind::On, card)];
         links.extend(caused_by);
         self.push_related(&mut links, related).await?;
-        let mut fresh = WorkNode::fresh(
-            self.id_for(WorkNodeKind::Question, &new.key)?,
-            WorkNodeKind::Question,
-            new.author,
-            new.body,
-        );
+        for edge in resolved.edges {
+            if !links.contains(&edge) {
+                links.push(edge);
+            }
+        }
+        let mut fresh = WorkNode::fresh(id, WorkNodeKind::Question, new.author, new.body);
         fresh.title = Some(new.title);
         fresh.refs = new.refs;
         fresh.to = new.to;
         fresh.terminal = new.terminal;
         fresh.settings_approval = approval;
+        fresh.links = resolved.links;
         // A question is asked to be answered: it always notifies whoever it
         // reaches.
         fresh.notify = Some(true);
-        self.insert(fresh, &new.key, &links).await
+        self.insert_with(fresh, &new.key, &links, resolved.riders, None)
+            .await
+            .map(|(question, _)| question)
     }
 
     /// Appends one `refers_to` link per `related` node, refusing a repeat or a
@@ -4444,12 +4496,55 @@ impl WorkGraph {
             .await
     }
 
+    /// [`change_card`](Self::change_card) with the links the card's text
+    /// makes, replacing the ones it had, in the same ONE write: each linked
+    /// file not already on the card is attached to it. Every link is checked
+    /// before anything is written, as a new item's are.
+    ///
+    /// # Errors
+    /// As [`change_card`](Self::change_card), plus every refusal of
+    /// [`LinkError`] a link meets.
+    pub async fn change_card_with_links(
+        &self,
+        expected: &WorkNode,
+        change: CardChange,
+        line: ChangeLine,
+        columns: &DeclaredColumns,
+        links: ItemLinks,
+    ) -> Result<WorkNode, WorkError> {
+        self.change_card_landing(
+            expected,
+            change,
+            Some(links),
+            Vec::new(),
+            line,
+            columns,
+            None,
+        )
+        .await
+    }
+
     /// [`change_card`](Self::change_card), a move landing with the node of
     /// the column it moves into as `guard` read it, or as read now.
     pub(crate) async fn change_card_read_at(
         &self,
         expected: &WorkNode,
         change: CardChange,
+        orders: Vec<OrderWrite>,
+        line: ChangeLine,
+        columns: &DeclaredColumns,
+        guard: Option<ColumnGuard>,
+    ) -> Result<WorkNode, WorkError> {
+        self.change_card_landing(expected, change, None, orders, line, columns, guard)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn change_card_landing(
+        &self,
+        expected: &WorkNode,
+        change: CardChange,
+        links: Option<ItemLinks>,
         orders: Vec<OrderWrite>,
         line: ChangeLine,
         columns: &DeclaredColumns,
@@ -4477,6 +4572,13 @@ impl WorkGraph {
         for write in &orders {
             columns.admit(&write.column)?;
         }
+        let resolved = match links {
+            Some(links) => Some(
+                self.resolve_links(&expected.id, &line.author, Some(&expected.id), links)
+                    .await?,
+            ),
+            None => None,
+        };
         // Known by id once every check on the request has passed, so a refused
         // change keeps no new id, and before the card's next version is copied
         // from it, so the version handed back is the one stored.
@@ -4485,12 +4587,21 @@ impl WorkGraph {
         let into = change.column.clone();
         let author = line.author.clone();
 
+        let mut riders = Vec::new();
         let mut revisions: Vec<(WorkNode, WorkNode)> = Vec::new();
-        let card_after = if change.is_empty() {
+        let card_after = if change.is_empty() && resolved.is_none() {
             self.current(expected).await?
         } else {
             let mut next = self.current(expected).await?;
             change.apply(&mut next);
+            if let Some(resolved) = resolved {
+                // The `refers_to` edges a new item gets do not ride an edit:
+                // a write lands edges only from a node it creates, and an
+                // edit creates none of the card. The links themselves name
+                // every target.
+                next.links = resolved.links;
+                riders.extend(resolved.riders);
+            }
             next.author = line.author.clone();
             next.uuid = Uuid::new_v4();
             revisions.push((expected.clone(), next.clone()));
@@ -4504,16 +4615,11 @@ impl WorkGraph {
             next.uuid = Uuid::new_v4();
             revisions.push((read, next));
         }
-        let rider = self.change_rider(&expected.id, line)?;
-        self.land_into(
-            revisions,
-            vec![rider],
-            into.as_deref(),
-            columns,
-            &author,
-            guard,
-        )
-        .await?;
+        // The thread line first: a write that creates nodes is anchored on
+        // its first rider.
+        riders.insert(0, self.change_rider(&expected.id, line)?);
+        self.land_into(revisions, riders, into.as_deref(), columns, &author, guard)
+            .await?;
         Ok(card_after)
     }
 
@@ -5184,6 +5290,26 @@ impl WorkGraph {
         Ok(people_on(&self.card_thread(card).await?, names))
     }
 
+    /// Every attachment on `card` now: the card's own and each on an item in
+    /// its thread, in thread order. A link to a file one of them already
+    /// pins reuses it rather than adding another.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn card_files(&self, card: &NodeId) -> Result<Vec<WorkNode>, WorkError> {
+        let thread = self.card_thread(card).await?;
+        self.files_on(&thread).await
+    }
+
+    /// The attachments on each of `thread`'s nodes, in order.
+    async fn files_on(&self, thread: &[WorkNode]) -> Result<Vec<WorkNode>, WorkError> {
+        let mut files = Vec::new();
+        for node in thread {
+            files.extend(self.attachments_of(&node.id).await?);
+        }
+        Ok(files)
+    }
+
     /// `given` checked and made ready for the write of the item `item` by
     /// `author` on `card` (`None` for a new card, which no one is on yet):
     /// its stored links, the attachments it adds, and its `refers_to` edges.
@@ -5205,10 +5331,7 @@ impl WorkGraph {
             None => Vec::new(),
         };
         let people = people_on(&thread, &given.names);
-        let mut on_card: Vec<WorkNode> = Vec::new();
-        for node in &thread {
-            on_card.extend(self.attachments_of(&node.id).await?);
-        }
+        let on_card = self.files_on(&thread).await?;
         let mut keys = Self::ordered_keys(given.links.len());
         let mut related: Vec<NodeId> = Vec::new();
         for NewLink { key, target } in given.links {
@@ -5875,6 +5998,73 @@ mod tests {
         let old = serde_json::json!({"uuid": uuid, "author": "a", "body": "b"});
         let read = decode(&row_of(WorkNodeKind::Comment, old)).expect("an item from before");
         assert!(read.to.is_empty() && read.sent_at.is_none());
+    }
+
+    /// Links ride a card and every thread entry; links on any other kind, a
+    /// key the text could not name, or one key twice, are rows no write here
+    /// makes and read as corruption. A row from before links reads with none.
+    #[test]
+    fn a_stored_row_with_misplaced_or_bad_links_fails_decode() {
+        let uuid = Uuid::new_v4();
+        let person = |key: &str| {
+            let id = Uuid::new_v4();
+            serde_json::json!({"key": key, "target": {"kind": "person", "id": id}})
+        };
+        let payload = |links: serde_json::Value| {
+            serde_json::json!({"uuid": uuid, "author": "a", "body": "b", "title": "t",
+                               "links": links})
+        };
+        for kind in [
+            WorkNodeKind::Card,
+            WorkNodeKind::Comment,
+            WorkNodeKind::Question,
+            WorkNodeKind::Answer,
+            WorkNodeKind::Outcome,
+        ] {
+            let read = decode(&row_of(kind, payload(serde_json::json!([person("r1")]))))
+                .unwrap_or_else(|e| panic!("{kind:?} carries links: {e}"));
+            assert_eq!(read.links.len(), 1, "{kind:?}");
+        }
+        for kind in [
+            WorkNodeKind::Run,
+            WorkNodeKind::Branch,
+            WorkNodeKind::Column,
+        ] {
+            let refused = decode(&row_of(kind, payload(serde_json::json!([person("r1")]))));
+            assert!(
+                matches!(&refused, Err(WorkError::Corrupt { reason, .. })
+                    if reason.contains("carries links")),
+                "{kind:?}: {refused:?}"
+            );
+        }
+        for (what, links) in [
+            (
+                "a key twice",
+                serde_json::json!([person("r1"), person("r1")]),
+            ),
+            ("an empty key", serde_json::json!([person("")])),
+            (
+                "a key the text cannot name",
+                serde_json::json!([person("r 1")]),
+            ),
+            (
+                "a key too long",
+                serde_json::json!([person(&"k".repeat(LINK_KEY_MAX_CHARS + 1))]),
+            ),
+            (
+                "a person by name",
+                serde_json::json!([{"key": "r1", "target": {"kind": "person", "id": "planner"}}]),
+            ),
+        ] {
+            let refused = decode(&row_of(WorkNodeKind::Comment, payload(links)));
+            assert!(
+                matches!(refused, Err(WorkError::Corrupt { .. })),
+                "{what}: {refused:?}"
+            );
+        }
+        let old = serde_json::json!({"uuid": uuid, "author": "a", "body": "b"});
+        let read = decode(&row_of(WorkNodeKind::Comment, old)).expect("a row from before links");
+        assert!(read.links.is_empty());
     }
 
     /// A question keeps the terminal it was asked from; a question stored

@@ -532,6 +532,26 @@ impl<'a> Board<'a> {
         body: Option<String>,
         limits: &WorkLimits,
     ) -> Result<WorkNode, BoardControlError> {
+        self.edit_with_links(card, by, title, body, None, limits)
+            .await
+    }
+
+    /// [`edit`](Self::edit), with the links the card's new text makes, which
+    /// replace the ones it had, in the same write: a linked file not already
+    /// on the card is attached to it. `None` leaves the links as they are.
+    ///
+    /// # Errors
+    /// As [`edit`](Self::edit), plus every refusal of
+    /// [`LinkError`](crate::LinkError) a link meets.
+    pub async fn edit_with_links(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        title: Option<String>,
+        body: Option<String>,
+        links: Option<crate::ItemLinks>,
+        limits: &WorkLimits,
+    ) -> Result<WorkNode, BoardControlError> {
         let column = Self::column_of(card)?.to_owned();
         let title = title.filter(|t| card.title.as_deref() != Some(t.as_str()));
         let body = body.filter(|b| *b != card.body);
@@ -545,7 +565,8 @@ impl<'a> Board<'a> {
             }
         }
         let line_text = match (&title, &body) {
-            (None, None) => return Ok(self.work.node(&card.id).await?),
+            (None, None) if links.is_none() => return Ok(self.work.node(&card.id).await?),
+            (None, None) => "Edited the links.".to_owned(),
             (Some(title), None) => format!(
                 "Renamed from “{}” to “{title}”.",
                 card.title.as_deref().unwrap_or_default()
@@ -571,7 +592,13 @@ impl<'a> Board<'a> {
             body,
             ..CardChange::default()
         };
-        self.write(card, change, Vec::new(), line, &columns).await
+        match links {
+            None => self.write(card, change, Vec::new(), line, &columns).await,
+            Some(links) => Ok(self
+                .work
+                .change_card_with_links(card, change, line, &columns.declared()?, links)
+                .await?),
+        }
     }
 
     /// Sets `card`'s kind, its colour, or both; `Some(None)` clears one. A

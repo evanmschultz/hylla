@@ -34,6 +34,11 @@ use std::path::{Path, PathBuf};
 /// the live route today. No settings screen offers the lease yet, and Rule Zero
 /// bars shipping one nobody has run and looked at, so the pair is named here
 /// rather than wired to a surface invented to satisfy this lock.
+///
+/// `hylla_link_read`, `hylla_link_candidates` and `hylla_link_status` serve
+/// the links plan's `[[` picker, Space preview and "changed since" badge,
+/// whose screens wait on their own surface slices; Rule Zero bars wiring a
+/// screen nobody has run and looked at.
 const NO_CALLER_YET: &[&str] = &[
     "hylla_enrichment_claim_policy_get",
     "hylla_enrichment_claim_policy_set",
@@ -41,6 +46,9 @@ const NO_CALLER_YET: &[&str] = &[
     "hylla_group_delete",
     "hylla_group_get",
     "hylla_group_list",
+    "hylla_link_candidates",
+    "hylla_link_read",
+    "hylla_link_status",
     "hylla_prompt_get",
     "hylla_routes_list",
     "hylla_routes_set",

@@ -247,6 +247,16 @@ jobs:
             - name: pdfium
               uses: ./.github/actions/pdfium
 
+            # This job has no `container:`, so it runs on the hosted VM as its
+            # own user (it needs `sudo` above), where permission bits are
+            # obeyed: a test that proves "nothing was read" by a mode-000
+            # folder must fail here, not skip. Skipped under act, whose
+            # container runs as root and lists any folder. Were the hosted
+            # runner ever root, those tests would fail loud, never pass.
+            - name: Prepare obeyed file modes
+              if: ${{ !env.ACT }}
+              run: echo "FILE_MODES_TEST_REQUIRED=1" >> "$GITHUB_ENV"
+
             # Build, run (foundation excluded), then the foundation known-red
             # ratchet, each its own banner in the log. The language servers are
             # a checked prerequisite of this entry point.

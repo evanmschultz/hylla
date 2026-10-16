@@ -171,6 +171,10 @@ export CARGO_PROFILE_TEST_DEBUG=0
 # those tests; nextest would count their skip as a pass.
 PDFIUM_TEST_LIB_DIR="${PDFIUM_TEST_LIB_DIR:-$(python3 -B .claude/tools/lanes.py pdfium-dir)}" || exit 1
 export PDFIUM_TEST_LIB_DIR PDFIUM_TEST_REQUIRED=1
+# This recipe runs as an ordinary user on a file system that obeys permission bits, so a test that
+# proves "nothing was read" by a mode-000 folder (`hylla_test_support::file_modes`) FAILS here
+# rather than skipping. Never set it where tests run as root, as in an act container.
+export FILE_MODES_TEST_REQUIRED=1
 mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG PDFIUM_TEST_LIB_DIR=$PDFIUM_TEST_LIB_DIR"
 GATE_FAILURES=""
 GATE_SKIPS=""

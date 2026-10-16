@@ -1740,6 +1740,25 @@ def app_wdio_builds_the_seeded_argv():
             lanes.STEPS = STEPS
 
 
+def file_modes_flag_rides_every_lane_and_the_gate():
+    """A lane's env line and the gate recipe both set the flag that turns a mode-000 test's skip
+    into a failure, under the name the Rust check reads: a lane runs as the developer, whose file
+    system obeys permission bits, so a skip there would hide a test that proves nothing."""
+    source = read(os.path.join(CHECKOUT, "crates", "hylla-config", "src", "file_modes_test_env.rs"))
+    if f'"{lanes.FILE_MODES_REQUIRED_VAR}"' not in source:
+        fail(f"hylla-config does not read {lanes.FILE_MODES_REQUIRED_VAR}")
+    if lanes.FILE_MODES_REQUIRED_VAR.startswith("HYLLA_"):
+        fail(f"{lanes.FILE_MODES_REQUIRED_VAR} is in the product's namespace")
+    if lanes.file_modes_env() != {lanes.FILE_MODES_REQUIRED_VAR: "1"}:
+        fail(f"file_modes_env() is {lanes.file_modes_env()}")
+    repo, root = make_case("filemodesenv")
+    first = lanes.env_lines("filemodesenv", root, repo=repo)[0]
+    if f"{lanes.FILE_MODES_REQUIRED_VAR}=1" not in first.split():
+        fail(f"the lane's export line lacks {lanes.FILE_MODES_REQUIRED_VAR}=1: {first}")
+    if not re.search(rf"^export [^\n]*\b{lanes.FILE_MODES_REQUIRED_VAR}=1\b", gate_recipe(), re.M):
+        fail(f"the gate recipe does not export {lanes.FILE_MODES_REQUIRED_VAR}=1")
+
+
 def pdfium_env_points_every_lane_at_the_integration_checkout():
     """A lane's env line and the gate recipe hand tests the same two pdfium variables, the names
     the Rust finder reads, with the dir in the integration checkout: a lane has no `vendor/` of its
@@ -2684,6 +2703,7 @@ def main():
                  steps_cover_what_lanes_build, app_wdio_builds_the_seeded_argv,
                  gate_env_is_the_lane_env,
                  pdfium_env_points_every_lane_at_the_integration_checkout,
+                 file_modes_flag_rides_every_lane_and_the_gate,
                  seed_stamp_records_profile_tables,
                  reseed_swaps_a_moved_lane_for_the_new_seed):
         try:

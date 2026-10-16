@@ -177,6 +177,10 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         // What a linked file reads as by its pin, by attachment id only; its
         // bytes come in parts through `hylla_attachment_read`.
         attachments::hylla_link_read("attachmentId"),
+        // The `[[` picker's pages and a card's link status: names and
+        // facts only, never a file's bytes.
+        attachments::hylla_link_candidates("request"),
+        attachments::hylla_link_status("cardId"),
         settings_cmds::hylla_harness_list(),
         settings_cmds::hylla_harness_upsert("profile"),
         settings_cmds::hylla_harness_delete("name"),
@@ -214,7 +218,6 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         // desktop: the phone uses the board fully (DL-570 item 1).
         settings_cmds::hylla_card_restore("request"),
         settings_cmds::hylla_card_pin("request"),
-        settings_cmds::hylla_card_edit("request"),
         settings_cmds::hylla_card_style("request"),
         settings_cmds::hylla_card_history("cardId"),
         settings_cmds::hylla_board_column("request"),
@@ -340,6 +343,28 @@ fn register_new_attachments<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
             let request = arg("hylla_card_answer", "request", &args)?;
             let (state, registry) = (managed(&app)?, open_folders(&app)?);
             answer(hylla::hylla_card_answer(state, registry, request).await)
+        }
+    });
+    // An edit's links name paths, checked against the open folders as the
+    // files a comment links are.
+    let edit_app = app.clone();
+    table.add("hylla_card_edit", move |args: Args, _| {
+        let app = edit_app.clone();
+        async move {
+            let request = arg("hylla_card_edit", "request", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(settings_cmds::hylla_card_edit(state, registry, request).await)
+        }
+    });
+    // A path the phone names, so it is checked against the open folders as
+    // a file it attaches is.
+    let probe_app = app.clone();
+    table.add("hylla_link_probe", move |args: Args, _| {
+        let app = probe_app.clone();
+        async move {
+            let request = arg("hylla_link_probe", "request", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(attachments::hylla_link_probe(state, registry, request).await)
         }
     });
     let place_app = app.clone();
@@ -1023,6 +1048,28 @@ mod tests {
             seen_typed(attachments::hylla_link_read(st(), attachment.id.as_str().to_owned()).await);
         assert!(r.is_err(), "an attached file has no pin: {r:?}");
         pairs.push(("hylla_link_read", r, d));
+        // The picker's page, a card's link status, and the line chooser's
+        // facts answer the phone as they answer the desktop.
+        let page = json!({"query": "", "limit": 10});
+        let r = p
+            .call("hylla_link_candidates", json!({"request": page}))
+            .await;
+        let d = seen(attachments::hylla_link_candidates(st(), from(&page)).await);
+        assert!(r.is_ok(), "{r:?}");
+        pairs.push(("hylla_link_candidates", r, d));
+        let card = "hylla.work@main/card/no-such-card";
+        let r = p.call("hylla_link_status", json!({"cardId": card})).await;
+        let d = seen(attachments::hylla_link_status(st(), card.to_owned()).await);
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_link_status", r, d));
+        let probe = json!({"path": "/nowhere/open/notes.md"});
+        let r = p.call("hylla_link_probe", json!({"request": probe})).await;
+        let d = seen_typed(
+            attachments::hylla_link_probe(st(), handle.state::<WorkspaceRegistry>(), from(&probe))
+                .await,
+        );
+        assert!(r.is_err(), "no folder is open: {r:?}");
+        pairs.push(("hylla_link_probe", r, d));
         let r = p
             .call(
                 "hylla_attachment_trust_set",
@@ -1584,7 +1631,10 @@ mod tests {
             "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "title": "t",
         });
         let r = p.call("hylla_card_edit", json!({"request": edit})).await;
-        let d = seen(settings_cmds::hylla_card_edit(st(), from(&edit)).await);
+        let d = seen(
+            settings_cmds::hylla_card_edit(st(), handle.state::<WorkspaceRegistry>(), from(&edit))
+                .await,
+        );
         assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
         pairs.push(("hylla_card_edit", r, d));
         let style = json!({
@@ -2433,6 +2483,316 @@ mod tests {
         assert!(
             matches!(&refused, Err(m) if m.contains("changed after it was attached")),
             "{refused:?}"
+        );
+    }
+
+    /// The `[[` picker over the phone in a 5,000-file project: a page says
+    /// "50 of 5000" and fits one frame; all 5,000 in one page still fit one
+    /// frame, so no page the picker asks for outgrows the link. The line
+    /// chooser's facts come over too, and a path outside the open folders is
+    /// refused as an attached one is. A card's link status crosses as well.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_pages_the_link_picker_within_the_frame_bound() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let project = std::fs::canonicalize(root.path())
+            .expect("real")
+            .join("project");
+        for i in 0..5000 {
+            let dir = project.join(format!("src/module_{:03}", i / 50));
+            std::fs::create_dir_all(&dir).expect("dir");
+            std::fs::write(dir.join(format!("component_file_{i:04}.rs")), b"x\n").expect("file");
+        }
+        handle
+            .state::<WorkspaceRegistry>()
+            .authorize(&project)
+            .expect("open the project");
+        st().settings()
+            .open_project_set(Some(project.to_str().expect("utf8")))
+            .await
+            .expect("open project");
+        let secret = std::fs::canonicalize(elsewhere.path())
+            .expect("real")
+            .join("secret.txt");
+        std::fs::write(&secret, b"secret\n").expect("secret");
+        let card = st()
+            .work()
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "pick".into(),
+                    author: hylla_fe_api::Author::new("orchestrator").expect("author"),
+                    title: "Pick".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("card");
+
+        let server = testing::serve(
+            &declaration("hylla_link_candidates,hylla_link_probe,hylla_link_status"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let room = super::super::frames::max_raw_reply(super::super::frames::shipped_max_frame());
+        let page = |limit: u32, cursor: Option<u64>| {
+            json!({"request": {"card_id": card.id.as_str(), "query": "src/",
+                               "cursor": cursor, "limit": limit}})
+        };
+
+        let first = p
+            .call("hylla_link_candidates", page(50, None))
+            .await
+            .expect("a page");
+        assert_eq!(
+            (
+                first["items"].as_array().map(Vec::len),
+                &first["total"],
+                &first["next"]
+            ),
+            (Some(50), &json!(5000), &json!(50)),
+            "showing 50 of 5000"
+        );
+        assert!(serde_json::to_vec(&first).expect("json").len() <= room);
+        let all = p
+            .call("hylla_link_candidates", page(5000, None))
+            .await
+            .expect("every file in one page");
+        assert_eq!(all["items"].as_array().map(Vec::len), Some(5000));
+        let size = serde_json::to_vec(&all).expect("json").len();
+        assert!(size <= room, "{size} bytes against a frame room of {room}");
+
+        let refused = p
+            .call(
+                "hylla_link_probe",
+                json!({"request": {"path": secret.display().to_string()}}),
+            )
+            .await
+            .expect_err("outside the open folders");
+        assert!(
+            refused.contains("That file is outside the folders open in Hylla."),
+            "{refused}"
+        );
+        let inside = project.join("src/module_000/component_file_0000.rs");
+        let facts = p
+            .call(
+                "hylla_link_probe",
+                json!({"request": {"path": inside.display().to_string()}}),
+            )
+            .await
+            .expect("facts");
+        assert_eq!(
+            (
+                &facts["place"],
+                &facts["lines"],
+                &facts["uncommitted_edits"]
+            ),
+            (&json!("untracked"), &json!(1), &json!(false)),
+            "{facts}"
+        );
+
+        let status = p
+            .call("hylla_link_status", json!({"cardId": card.id.as_str()}))
+            .await
+            .expect("status");
+        assert_eq!(status, json!({"files": []}));
+    }
+
+    /// Runs `git` with no config of the user's or the system's, so the
+    /// commit is the same on every machine.
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@t.test",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A linked file as large as the declared limit, committed and pinned to
+    /// its commit, read on the phone: its facts fit one frame and name the
+    /// commit and branch; the bytes arrive in parts within the frame bound and
+    /// join into the COMMITTED bytes, even with the file on disk changed,
+    /// which is no change to the branch the link compares with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_reads_a_commit_pinned_file_in_parts_within_the_frame_bound() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+
+        let limit = hylla_settings::shipped_attachment_limits()
+            .expect("limits")
+            .max_bytes
+            .get();
+        let size = usize::try_from(limit).expect("fits");
+        let committed: Vec<u8> = (0..size)
+            .map(|i| {
+                if i % 64 == 63 {
+                    b'\n'
+                } else {
+                    b'A' + u8::try_from(i % 26).expect("fits")
+                }
+            })
+            .collect();
+        let project = std::fs::canonicalize(root.path())
+            .expect("canonical")
+            .join("repo");
+        std::fs::create_dir(&project).expect("repo");
+        git(&project, &["init", "-q", "-b", "main"]);
+        std::fs::write(project.join("big.txt"), &committed).expect("big");
+        git(&project, &["add", "big.txt"]);
+        git(&project, &["commit", "-q", "-m", "big"]);
+
+        let state = st();
+        let work = state.work();
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "big-git".into(),
+                    author: hylla_fe_api::Author::new("orchestrator").expect("author"),
+                    title: "Big".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("card");
+        let pinned = hylla_work::pin_file(
+            work,
+            state.settings(),
+            project.to_str().expect("utf8"),
+            project.join("big.txt").to_str().expect("utf8"),
+            None,
+            None,
+        )
+        .await
+        .expect("pinned to the commit at the limit");
+        assert_eq!(pinned.place, hylla_work::FilePlace::Committed);
+        let (_, added) = work
+            .entry_with_links(
+                hylla_fe_api::NewWorkNode {
+                    kind: hylla_fe_api::WorkNodeKind::Comment,
+                    key: "big-git-link".into(),
+                    author: hylla_fe_api::Author::new("orchestrator").expect("author"),
+                    body: "[all of it](./ref/r1)".into(),
+                    to: Vec::new(),
+                },
+                &card.id,
+                Vec::new(),
+                hylla_work::EntryMeta::default(),
+                hylla_work::ItemLinks {
+                    links: vec![hylla_work::NewLink {
+                        key: "r1".into(),
+                        target: hylla_work::NewLinkTarget::File {
+                            pinned: Box::new(pinned),
+                            lines: None,
+                        },
+                    }],
+                    names: hylla_settings::BoardNames::default(),
+                },
+            )
+            .await
+            .expect("an agent's link");
+        let id = added[0].id.as_str().to_owned();
+
+        let server = testing::serve(
+            &declaration("hylla_link_read,hylla_attachment_read,hylla_attachment_trust_set"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let room = super::super::frames::max_raw_reply(super::super::frames::shipped_max_frame());
+        let by_id = json!({"attachmentId": id});
+        p.call(
+            "hylla_attachment_trust_set",
+            json!({"attachmentId": id, "decision": "trusted"}),
+        )
+        .await
+        .expect("the owner trusts it");
+
+        // Changed on disk after the link: the committed bytes are still the
+        // ones served.
+        std::fs::write(project.join("big.txt"), b"today\n").expect("edit on disk");
+        let facts = p
+            .call("hylla_link_read", by_id.clone())
+            .await
+            .expect("facts");
+        assert_eq!(facts["outcome"], "pinned", "{facts}");
+        assert_eq!(facts["branch"], "main", "{facts}");
+        assert_eq!(facts["changed"]["state"], "unchanged", "{facts}");
+        assert!(
+            facts["commit"].as_str().is_some_and(|c| c.len() == 40),
+            "{facts}"
+        );
+        assert_eq!(facts["lines"], json!(size / 64));
+        assert!(
+            serde_json::to_vec(&facts).expect("json").len() <= room,
+            "the facts fit one frame"
+        );
+
+        let mut joined = Vec::with_capacity(size);
+        let mut parts = 0;
+        while joined.len() < size {
+            let part = p
+                .bytes(
+                    "hylla_attachment_read",
+                    json!({"attachmentId": id, "offset": joined.len()}),
+                )
+                .await
+                .expect("a part");
+            assert!(!part.is_empty() && part.len() <= room, "{}", part.len());
+            joined.extend_from_slice(&part);
+            parts += 1;
+        }
+        assert!(parts > 1, "a file at the limit needs more than one frame");
+        assert!(
+            joined == committed,
+            "the parts join into the committed bytes, not today's file"
+        );
+        assert_eq!(
+            st().part_reads().held(),
+            0,
+            "the last part releases the read"
         );
     }
 

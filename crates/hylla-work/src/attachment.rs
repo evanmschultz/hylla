@@ -1142,7 +1142,7 @@ fn read_at_most(file: std::fs::File, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))

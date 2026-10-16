@@ -1,0 +1,392 @@
+//! The person's answer carrying links, through the answer runner every host
+//! answers through: the real runner over a real data root, real files and a
+//! real git repository.
+
+use std::path::{Path, PathBuf};
+
+use hylla_audit::AuditDb;
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
+use hylla_ingest::testing::git_repo::GitRepo;
+use hylla_settings::SettingsDb;
+use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
+
+use super::*;
+use crate::dto::{
+    CardAnswerRequest, CardCreateRequest, CardDecision, LinkLines, LinkRequest, LinkRequestTarget,
+};
+
+const FILE: &str = "src/attachment.rs";
+
+fn numbered(n: usize) -> Vec<u8> {
+    (1..=n)
+        .map(|i| format!("line {i}\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+struct Scene {
+    _dir: tempfile::TempDir,
+    repo: GitRepo,
+    outside: PathBuf,
+    runner: CardAnswerRunner,
+    work: WorkGraph,
+    settings: SettingsDb,
+}
+
+/// The runner as a host opens it, over a fresh data root, beside a project
+/// repository and a folder outside it.
+async fn scene() -> Scene {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = std::fs::canonicalize(dir.path()).expect("canonical");
+    let root = base.join("project");
+    std::fs::create_dir(&root).expect("project");
+    let repo = GitRepo::init(&root);
+    let files: [(&str, &[u8]); 1] = [(FILE, &numbered(600))];
+    repo.commit("main", None, &files);
+    repo.checkout("main", &files);
+    let outside = base.join("elsewhere");
+    std::fs::create_dir(&outside).expect("outside");
+
+    let data = base.join("data");
+    std::fs::create_dir(&data).expect("data root");
+    let data_layer = || {
+        Layer::defaults(&format!(
+            "data_dir = {:?}\n",
+            data.to_str().expect("utf8 data dir")
+        ))
+        .expect("data dir layer")
+    };
+    let mut bootstrap = Cascade::new();
+    bootstrap.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+    bootstrap.push(data_layer());
+    let dirs = resolve_data_dirs(&bootstrap, None).expect("dirs");
+    let declared = hylla_config::resolve_storage_write_contention(&bootstrap).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = SettingsDb::open_with_lock_budget(&dirs.settings_db.path, budget)
+        .await
+        .expect("settings.db");
+    settings
+        .seed_default_attachment_limits()
+        .await
+        .expect("limits");
+    settings
+        .seed_default_attachment_folder()
+        .await
+        .expect("folder");
+    settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned()],
+        })
+        .await
+        .expect("recipients");
+    settings
+        .vocab_column_declare("todo", 1000)
+        .await
+        .expect("todo");
+    settings
+        .open_project_set(Some(root.to_str().expect("utf8")))
+        .await
+        .expect("open project");
+
+    let mut cascade = Cascade::new();
+    hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
+    cascade.push(settings.declared_layer().await.expect("declared rows"));
+    cascade.push(data_layer());
+    let audit = AuditDb::open(
+        &dirs.audit_db().path,
+        hylla_settings::declared_lock_policy(&bootstrap).expect("lock policy"),
+    )
+    .await
+    .expect("audit.db");
+    let work = WorkGraph::open(&dirs, &cascade).await.expect("work.db");
+    let runner = CardAnswerRunner::open(
+        settings.clone(),
+        audit,
+        dirs,
+        cascade,
+        Author::new("developer").expect("author"),
+        GateProgram::new("/nonexistent/hylla").expect("absolute"),
+    )
+    .await
+    .expect("runner");
+    Scene {
+        _dir: dir,
+        repo,
+        outside,
+        runner,
+        work,
+        settings,
+    }
+}
+
+impl Scene {
+    /// A board card with one question from planner on it: the card's id and
+    /// the question's.
+    async fn board_question(&self, key: &str) -> (String, String) {
+        let card = crate::card_write::card_create(
+            &self.work,
+            &self.settings,
+            &Author::new("developer").expect("author"),
+            CardCreateRequest {
+                key: key.to_owned(),
+                title: "Links".to_owned(),
+                body: String::new(),
+                column: "todo".to_owned(),
+                to: Some(vec!["planner".to_owned()]),
+                attachments: Vec::new(),
+                links: Vec::new(),
+            },
+        )
+        .await
+        .expect("card");
+        let card_id = crate::parse_node_id(&card.card_id).expect("card id");
+        let question = self.question_on(&card_id, key).await;
+        (card.card_id, question)
+    }
+
+    async fn question_on(&self, card: &hylla_model::NodeId, key: &str) -> String {
+        self.work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: format!("q-{key}"),
+                    author: Author::new("planner").expect("author"),
+                    body: "which lines?".to_owned(),
+                    to: vec!["developer".to_owned()],
+                },
+                &[(WorkEdgeKind::On, card.clone())],
+            )
+            .await
+            .expect("question")
+            .id
+            .as_str()
+            .to_owned()
+    }
+
+    fn file_link(key: &str, path: &Path, lines: (u32, u32)) -> LinkRequest {
+        LinkRequest {
+            key: key.to_owned(),
+            target: LinkRequestTarget::File {
+                path: path.to_str().expect("utf8").to_owned(),
+                lines: Some(LinkLines {
+                    start: lines.0,
+                    end: lines.1,
+                }),
+                branch: None,
+            },
+        }
+    }
+
+    fn answer(card: &str, question: &str, links: Vec<LinkRequest>) -> CardAnswerRequest {
+        CardAnswerRequest {
+            card_id: card.to_owned(),
+            question_id: question.to_owned(),
+            text: "these: [lines](./ref/r1)".to_owned(),
+            to: Some(vec!["planner".to_owned()]),
+            attachments: Vec::new(),
+            decision: None,
+            links,
+        }
+    }
+
+    /// Every file in the project's attachments folder, by name, sorted.
+    fn copies(&self) -> Vec<String> {
+        let folder = self.repo.root().join(".hylla/attachments");
+        let mut names: Vec<String> = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => panic!("list {}: {e}", folder.display()),
+        };
+        names.sort();
+        names
+    }
+
+    async fn answers(&self, card: &str) -> Vec<crate::dto::KanbanEntry> {
+        crate::work_board::kanban_card(&self.work, card)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card")
+            .questions
+            .into_iter()
+            .flat_map(|q| q.answers)
+            .collect()
+    }
+}
+
+/// An answer's file link attaches the file to the answer, pinned, and
+/// records it trusted: the person picked it. The board shows
+/// the answer's link.
+#[tokio::test]
+async fn an_answers_linked_file_is_attached_and_trusted() {
+    let s = scene().await;
+    let (card, question) = s.board_question("a1").await;
+    let path = s.repo.root().join(FILE);
+    let answered = s
+        .runner
+        .answer_request(Scene::answer(
+            &card,
+            &question,
+            vec![Scene::file_link("r1", &path, (540, 585))],
+        ))
+        .await
+        .expect("an answer with a link");
+    let answers = s.answers(&card).await;
+    let mine = answers
+        .iter()
+        .find(|a| a.id == answered.answer_id)
+        .expect("the answer");
+    assert_eq!(mine.attachments.len(), 1, "the file is on the answer");
+    let id = mine.attachments[0].attachment_id.clone();
+    assert_eq!(
+        mine.links,
+        vec![crate::dto::KanbanLink {
+            key: "r1".to_owned(),
+            target: crate::dto::KanbanLinkTarget::File {
+                attachment_id: id.clone(),
+                lines: Some(LinkLines {
+                    start: 540,
+                    end: 585
+                }),
+            },
+        }]
+    );
+    let trust = crate::work_board::attachment_trust(&s.work, &s.settings, &id)
+        .await
+        .expect("facts");
+    assert_eq!(trust.state, "trusted", "the person picked it");
+    assert!(matches!(
+        crate::work_board::link_read(&s.work, &s.settings, &id)
+            .await
+            .expect("read"),
+        crate::work_board::LinkRead::Pinned { .. }
+    ));
+    s.runner.caught_up().await;
+}
+
+/// A refused answer removes every copy it made for its links: one refused
+/// by a later link, and one whose write is refused because the question
+/// was already answered. Nothing is written either time.
+#[tokio::test]
+async fn a_refused_answer_leaves_no_copy() {
+    let s = scene().await;
+    let (card, question) = s.board_question("a2").await;
+    let notes = s.outside.join("notes.md");
+    std::fs::write(&notes, numbered(18)).expect("notes");
+    let path = s.repo.root().join(FILE);
+
+    let past = s
+        .runner
+        .answer_request(Scene::answer(
+            &card,
+            &question,
+            vec![
+                Scene::file_link("r1", &notes, (3, 18)),
+                Scene::file_link("r2", &path, (9000, 9000)),
+            ],
+        ))
+        .await
+        .expect_err("lines past the end");
+    assert!(matches!(past, CardAnswerError::Link(_)), "{past:?}");
+    assert_eq!(s.copies(), Vec::<String>::new());
+    assert!(s.answers(&card).await.is_empty(), "no answer was written");
+
+    s.runner
+        .answer_request(Scene::answer(&card, &question, Vec::new()))
+        .await
+        .expect("a plain answer");
+    let again = s
+        .runner
+        .answer_request(Scene::answer(
+            &card,
+            &question,
+            vec![Scene::file_link("r1", &notes, (3, 18))],
+        ))
+        .await
+        .expect_err("already answered");
+    assert!(
+        matches!(again, CardAnswerError::AlreadyAnswered { .. }),
+        "{again:?}"
+    );
+    assert_eq!(s.copies(), Vec::<String>::new(), "the copy goes with it");
+    s.runner.caught_up().await;
+}
+
+/// A run reads its answer's text alone, so an answer on a run's card that
+/// carries links is refused before anything is copied or written.
+#[tokio::test]
+async fn an_answer_on_a_runs_card_carries_no_links() {
+    let s = scene().await;
+    let orch = || Author::new("orch").expect("author");
+    let run = s
+        .work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "r-run".into(),
+                author: orch(),
+                body: "wf".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run");
+    let card = s
+        .work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Card,
+                key: "r-run:step%3A0".into(),
+                author: orch(),
+                body: "step".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::StepOf, run.id.clone())],
+        )
+        .await
+        .expect("run card");
+    let question = s.question_on(&card.id, "run").await;
+    let notes = s.outside.join("notes.md");
+    std::fs::write(&notes, numbered(18)).expect("notes");
+    let refused = s
+        .runner
+        .answer_request(Scene::answer(
+            card.id.as_str(),
+            &question,
+            vec![Scene::file_link("r1", &notes, (3, 18))],
+        ))
+        .await
+        .expect_err("links on a run's card");
+    assert!(
+        matches!(refused, CardAnswerError::LinksOnRunCard),
+        "{refused:?}"
+    );
+    assert_eq!(s.copies(), Vec::<String>::new(), "nothing was copied");
+    s.runner.caught_up().await;
+}
+
+/// Approve or Deny carries no links, refused before anything is read.
+#[tokio::test]
+async fn a_decision_carries_no_links() {
+    let s = scene().await;
+    let (card, question) = s.board_question("a3").await;
+    let mut request = Scene::answer(
+        &card,
+        &question,
+        vec![Scene::file_link("r1", &s.repo.root().join(FILE), (1, 2))],
+    );
+    request.decision = Some(CardDecision::Approve);
+    let refused = s
+        .runner
+        .answer_request(request)
+        .await
+        .expect_err("a decision with links");
+    assert!(
+        matches!(refused, CardAnswerError::DecisionWithLinks),
+        "{refused:?}"
+    );
+    s.runner.caught_up().await;
+}

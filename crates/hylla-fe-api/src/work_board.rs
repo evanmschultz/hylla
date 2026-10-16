@@ -2009,6 +2009,9 @@ pub enum CardChangeError {
     /// A title or text refused by its declared limit or shape.
     #[error(transparent)]
     Refused(WorkError),
+    /// A link the new text makes was refused; nothing was changed.
+    #[error(transparent)]
+    Link(Box<crate::card_write::CardWriteError>),
     /// Reading the declared columns failed.
     #[error(transparent)]
     Board(KanbanBoardError),
@@ -2054,6 +2057,11 @@ impl CardChangeError {
         use hylla_work::BoardControlError as B;
         match e {
             B::Work(w) => match *w {
+                w @ (WorkError::Link(_)
+                | WorkError::UnknownRef { .. }
+                | WorkError::InvalidRef { .. }) => {
+                    Self::Link(Box::new(crate::card_write::CardWriteError::Work(w)))
+                }
                 w @ (WorkError::EmptyTitle
                 | WorkError::BadTitle { .. }
                 | WorkError::TooLong { .. }

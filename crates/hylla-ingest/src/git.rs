@@ -743,6 +743,34 @@ pub fn blob_oid_at_branch_head(
     branch: &str,
     repo_path: &str,
 ) -> Result<Option<String>, PinnedGitError> {
+    let repo = open_pinned(repo_root)?;
+    oid_at_branch_head(&repo, repo_root, branch, repo_path)
+}
+
+/// [`blob_oid_at_branch_head`] for each `(branch, repo_path)` of one
+/// repository, in order, through ONE open of it: a card with many links into
+/// one repository costs one open, never one per link.
+///
+/// # Errors
+/// The open's own errors, for the whole call; each entry's errors are its
+/// own, as [`blob_oid_at_branch_head`] gives them.
+pub fn blob_oids_at_branch_heads(
+    repo_root: &Utf8Path,
+    wanted: &[(&str, &str)],
+) -> Result<Vec<Result<Option<String>, PinnedGitError>>, PinnedGitError> {
+    let repo = open_pinned(repo_root)?;
+    Ok(wanted
+        .iter()
+        .map(|(branch, repo_path)| oid_at_branch_head(&repo, repo_root, branch, repo_path))
+        .collect())
+}
+
+fn oid_at_branch_head(
+    repo: &gix::Repository,
+    repo_root: &Utf8Path,
+    branch: &str,
+    repo_path: &str,
+) -> Result<Option<String>, PinnedGitError> {
     let repo_path = checked_repo_path(repo_path)?;
     let name = format!("refs/heads/{branch}");
     let full: gix::refs::FullName =
@@ -753,7 +781,6 @@ pub fn blob_oid_at_branch_head(
                 value: branch.to_owned(),
                 reason: "it is not a valid branch name",
             })?;
-    let repo = open_pinned(repo_root)?;
     let unreadable = |op: &str, e: &dyn std::fmt::Display| PinnedGitError::Unreadable {
         root: repo_root.to_owned(),
         op: op.to_owned(),
@@ -832,7 +859,9 @@ pub fn uncommitted_edits(
         .map_err(|e| unreadable("read the commit's tree", &e))?
         .detach();
     // `literal`: a name holding `*`, `?` or `[` is the file's own name, never
-    // a pattern that could match another file or miss this one.
+    // a pattern that could match another file or miss this one. Narrowed to
+    // the one path, a move of it reads as its deletion here; unnarrowed,
+    // status pairs it into a rename found under the new name.
     let pattern: gix::bstr::BString = format!(":(literal){repo_path}").into();
     let items = repo
         .status(gix::progress::Discard)
@@ -1346,6 +1375,58 @@ mod tests {
         assert_eq!(head_state(&empty).expect("unborn").commit, None);
     }
 
+    /// Many links into one repository are compared through one open of it,
+    /// each answered as a lone compare would answer it.
+    #[test]
+    fn many_branch_head_compares_share_one_open() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let a = repo.write_blob("a\n").expect("blob").detach();
+        let b = repo.write_blob("b\n").expect("blob").detach();
+        let mut entries = vec![
+            gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: "a.txt".into(),
+                oid: a,
+            },
+            gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: "b.txt".into(),
+                oid: b,
+            },
+        ];
+        entries.sort_by(|x, y| x.filename.cmp(&y.filename));
+        let tree = repo
+            .write_object(gix::objs::Tree { entries })
+            .expect("tree")
+            .detach();
+        commit_head(&repo, "c1", tree, &[]);
+        let CheckedOut::Branch(branch) = head_state(&root).expect("head").checked_out else {
+            panic!("HEAD is on a branch");
+        };
+        let before = opens_on_this_thread();
+        let got = blob_oids_at_branch_heads(
+            &root,
+            &[
+                (&branch, "a.txt"),
+                (&branch, "b.txt"),
+                (&branch, "none.txt"),
+                ("gone", "a.txt"),
+            ],
+        )
+        .expect("one open");
+        assert_eq!(opens_on_this_thread() - before, 1, "one open for all four");
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].as_ref().expect("a"), &Some(a.to_string()));
+        assert_eq!(got[1].as_ref().expect("b"), &Some(b.to_string()));
+        assert_eq!(got[2].as_ref().expect("none"), &None);
+        assert!(matches!(got[3], Err(PinnedGitError::BranchGone { .. })));
+        assert!(matches!(
+            blob_oids_at_branch_heads(&root.join("gone"), &[(&branch, "a.txt")]),
+            Err(PinnedGitError::RepoMissing { .. })
+        ));
+    }
+
     /// The commit and the branch `HEAD` names come from one open of the
     /// repository, so a `HEAD` that moves between two reads cannot pair one
     /// commit with another commit's branch.
@@ -1455,6 +1536,53 @@ mod tests {
         std::fs::remove_file(root.join("a[1].txt").as_std_path()).expect("delete");
         write_index_from_tree(&repo, tree);
         assert!(uncommitted_edits(&root, &c, "a[1].txt").expect("deleted"));
+    }
+
+    /// A file moved away, staged or not, has uncommitted edits at its old
+    /// path: what the commit holds there is no longer there. A file whose
+    /// name the old one merely starts with is another file.
+    #[test]
+    fn a_moved_file_has_uncommitted_edits_and_a_longer_name_is_another_file() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let one = repo.write_blob("one\ntwo\nthree\n").expect("blob").detach();
+        let tree_of = |names: &[&str]| {
+            let mut entries: Vec<gix::objs::tree::Entry> = names
+                .iter()
+                .map(|name| gix::objs::tree::Entry {
+                    mode: gix::objs::tree::EntryKind::Blob.into(),
+                    filename: (*name).into(),
+                    oid: one,
+                })
+                .collect();
+            entries.sort_by(|x, y| x.filename.cmp(&y.filename));
+            repo.write_object(gix::objs::Tree { entries })
+                .expect("tree")
+                .detach()
+        };
+        let committed = tree_of(&["a.txt", "a.txt.bak"]);
+        let c = commit_head(&repo, "c1", committed, &[]).to_string();
+        write(&root, "a.txt", "one\ntwo\nthree\n");
+        write(&root, "a.txt.bak", "one\ntwo\nthree\n");
+        write_index_from_tree(&repo, committed);
+        assert!(!uncommitted_edits(&root, &c, "a.txt").expect("clean"));
+
+        write(&root, "a.txt.bak", "edited\n");
+        assert!(
+            !uncommitted_edits(&root, &c, "a.txt").expect("longer name"),
+            "an edit to a.txt.bak is not an edit to a.txt"
+        );
+
+        std::fs::rename(
+            root.join("a.txt").as_std_path(),
+            root.join("moved.txt").as_std_path(),
+        )
+        .expect("move");
+        write_index_from_tree(&repo, tree_of(&["a.txt.bak", "moved.txt"]));
+        assert!(
+            uncommitted_edits(&root, &c, "a.txt").expect("moved, staged"),
+            "a.txt is no longer where the commit had it"
+        );
     }
 
     /// Names the one test a re-spawned child of this binary runs.
