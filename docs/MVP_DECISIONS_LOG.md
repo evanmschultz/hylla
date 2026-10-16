@@ -19724,6 +19724,9 @@ Broken if: `refs` carries board links or tags; any link or tag is read from the 
    private card only when the person is writing on another private card, so a private title never
    shows up in a link that agents can read.
 
+Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
+because it has uncommitted edits.
+
 ## DL-652 · FOCUS OUTLINES AND FIELD EDGES MEET 3:1, USING THE THEME'S OWN COLOURS ONLY (dev-ruled 2026-10-15, card 90b23bdc)
 
 1. **Yes, make focus outlines and text-field edges visible enough** (3:1 against what they sit on),
@@ -19750,5 +19753,15 @@ these appears outside a theme definition; a theme lacks one of the variables.
 Broken if: a phone-opened terminal is missing from the desktop after a relaunch, or is refused on the
 desktop; the shutdown question says terminals keep running.
 
-Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
-because it has uncommitted edits.
+## DL-654 · A LINK MADE ON A DETACHED HEAD NAMES ITS BRANCH OR IS REFUSED (orchestrator-ruled 2026-10-16, card 6d2d4f68; amends the links plan's C1)
+
+1. The links plan said a link made while git's HEAD is detached falls back to "the declared ingest
+   branch". No such declaration exists, and guessing one would hardcode a choice (§1, HARDCODES
+   NOTHING).
+2. So such a link records the branch the request names. A request that names none is refused with a
+   typed error whose words say what to do now, e.g. "This folder isn't on a branch. Switch to a
+   branch, then link again." The words never name a control that does not exist.
+3. A link made on a branch records that branch, as before.
+
+Broken if: a link on a detached HEAD records a guessed branch; the refusal is silent or untyped; its
+words point at a control the person cannot find.
