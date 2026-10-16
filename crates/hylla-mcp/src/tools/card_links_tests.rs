@@ -495,6 +495,403 @@ async fn an_escalation_carries_its_links() {
     assert_eq!(card.comments[0].attachments.len(), 1);
 }
 
+/// Every file under `dir`, at any depth.
+fn files_under(dir: &std::path::Path) -> std::collections::BTreeSet<PathBuf> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(next) = todo.pop() {
+        for entry in std::fs::read_dir(&next).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                found.insert(path);
+            }
+        }
+    }
+    found
+}
+
+impl World {
+    /// A file beside the project, not in it, so linking it copies it in, into the attachments
+    /// folder the project is given here.
+    async fn outside(&self) -> String {
+        let folder = self.project.join(".hylla").join("attachments");
+        self.settings
+            .attachment_folder_for_set(
+                self.project.to_str().expect("utf8"),
+                Some(folder.to_str().expect("utf8")),
+            )
+            .await
+            .expect("the project's attachments folder");
+        let path = self.project.parent().expect("base").join("outside.md");
+        std::fs::write(&path, b"one\ntwo\nthree\n").expect("outside file");
+        path.display().to_string()
+    }
+
+    /// A card the orchestrator made, with one comment on it whose node id is returned.
+    async fn card_with_comment(&self, orch: &HyllaServer, key: &str) -> String {
+        orch.run_card_create(CardCreateParams {
+            card_id: Some(key.into()),
+            author: "orchestrator".into(),
+            column: "backlog".into(),
+            title: key.into(),
+            body: "b".into(),
+            ..CardCreateParams::default()
+        })
+        .await
+        .expect("another card");
+        orch.run_card_comment(CardCommentParams {
+            card_key: Some(key.into()),
+            ..comment("over there", Vec::new())
+        })
+        .await
+        .expect("a comment there")
+        .node_id
+    }
+
+    fn agent_pin() -> CardPin {
+        CardPin::from_optional_parts(Some(CARD.into()), Some("builder".into()))
+            .expect("pin")
+            .expect("bound")
+    }
+}
+
+/// The refusal a link to a comment no one can see gets: the same words as for an id that names
+/// nothing, so the refusal says nothing of where the comment is.
+async fn hidden_comment_refusal(server: &HyllaServer, node_id: &str) -> String {
+    let refused = server
+        .run_card_comment(CardCommentParams {
+            card_key: server.card_pin().is_none().then(|| CARD.into()),
+            author: server.card_pin().is_none().then(|| "orchestrator".into()),
+            body: "[that](./ref/m)".into(),
+            links: vec![link(
+                "m",
+                LinkTargetWire::Comment {
+                    node_id: node_id.into(),
+                },
+            )],
+            ..CardCommentParams::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "link-invalid", "{refused:?}");
+    refused.to_string().replace(node_id, "<id>")
+}
+
+/// A card-pinned agent reaches only its own card, so a comment on another card is not one it can
+/// link: refused as an id that names nothing, never naming the card it is on, and nothing is
+/// written.
+#[tokio::test]
+async fn a_pinned_agent_cannot_link_a_comment_on_another_card() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let there = w.card_with_comment(&orch, "elsewhere").await;
+    let agent = w.serve(Some(World::agent_pin())).await;
+
+    let refused = hidden_comment_refusal(&agent, &there).await;
+    assert!(!refused.contains("elsewhere"), "{refused}");
+    let nothing = hidden_comment_refusal(&agent, "00000000-0000-7000-8000-000000000000").await;
+    assert_eq!(refused, nothing, "told apart from an id that names nothing");
+    assert!(
+        w.card(&orch).await.comments.is_empty(),
+        "nothing was written"
+    );
+}
+
+/// A comment on a card in a column that is the person's alone is not there to an agent: linking
+/// it is refused as an id that names nothing, and nothing is written.
+#[tokio::test]
+async fn a_comment_on_a_private_card_cannot_be_linked() {
+    let w = World::new().await;
+    w.settings
+        .board_column_add("mine", None)
+        .await
+        .expect("a column");
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let private = work
+        .create_card(
+            NewCard {
+                key: "private-card".into(),
+                author: Author::new("developer").expect("author"),
+                title: "Mine".into(),
+                column: "mine".into(),
+                body: "b".into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["mine"]).expect("columns"),
+        )
+        .await
+        .expect("a card in it");
+    let said = work
+        .create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "private-comment".into(),
+                author: Author::new("developer").expect("author"),
+                body: "mine".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, private.id.clone())],
+            EntryMeta::default(),
+        )
+        .await
+        .expect("a comment on it");
+    w.settings
+        .board_column_set_private("mine", true)
+        .await
+        .expect("private");
+    let orch = w.orch().await;
+
+    let refused = hidden_comment_refusal(&orch, &said.id.to_string()).await;
+    assert!(!refused.contains("private-card"), "{refused}");
+    let nothing = hidden_comment_refusal(&orch, "00000000-0000-7000-8000-000000000000").await;
+    assert_eq!(refused, nothing, "told apart from an id that names nothing");
+    assert!(
+        w.card(&orch).await.comments.is_empty(),
+        "nothing was written"
+    );
+}
+
+/// A file from outside the project is copied in to be linked; when a later link in the same write
+/// is refused, the copy goes again: no file is left in the project and nothing is attached.
+#[tokio::test]
+async fn a_refused_write_leaves_no_copy_made_for_its_links() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let outside = w.outside().await;
+    let before = files_under(&w.project);
+
+    let refused = orch
+        .run_card_comment(comment(
+            "[copied](./ref/c) [too far](./ref/x)",
+            vec![
+                link(
+                    "c",
+                    LinkTargetWire::File {
+                        path: outside.clone(),
+                        lines: Some(LinkSpan { start: 1, end: 2 }),
+                        branch: None,
+                    },
+                ),
+                link("x", notes_lines(&w, 4, 9)),
+            ],
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "link-invalid", "{refused:?}");
+    assert_eq!(files_under(&w.project), before, "the copy is gone");
+    let card = w.card(&orch).await;
+    assert!(card.comments.is_empty() && card.attachments.is_empty());
+
+    // Positive control: the same file linked alone is copied in, so a copy was made above.
+    orch.run_card_comment(comment(
+        "[copied](./ref/c)",
+        vec![link(
+            "c",
+            LinkTargetWire::File {
+                path: outside,
+                lines: Some(LinkSpan { start: 1, end: 2 }),
+                branch: None,
+            },
+        )],
+    ))
+    .await
+    .expect("the file alone links");
+    assert_eq!(
+        files_under(&w.project).len(),
+        before.len() + 1,
+        "linking a file from outside copies it in"
+    );
+}
+
+/// An outcome carries links as a comment does.
+#[tokio::test]
+async fn an_outcome_carries_links() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    orch.run_card_note(
+        "hylla_card_outcome",
+        WorkNodeKind::Outcome,
+        CardNoteParams {
+            card_key: Some(CARD.into()),
+            author: Some("orchestrator".into()),
+            body: "done: [notes](./ref/n)".into(),
+            links: vec![link("n", notes_lines(&w, 1, 2))],
+            ..CardNoteParams::default()
+        },
+    )
+    .await
+    .expect("an outcome with a link");
+    let card = w.card(&orch).await;
+    assert_eq!(card.outcomes[0].links.len(), 1, "{:?}", card.outcomes);
+    assert_eq!(card.outcomes[0].attachments.len(), 1);
+}
+
+/// A card-pinned agent's question carries links.
+#[tokio::test]
+async fn a_pinned_agents_question_carries_links() {
+    let w = World::new().await;
+    let agent = w.serve(Some(World::agent_pin())).await;
+    agent
+        .run_card_ask(CardWriteParams {
+            card_id: CARD.into(),
+            agent_id: "builder".into(),
+            body: "[these](./ref/q)?".into(),
+            links: vec![link("q", notes_lines(&w, 3, 3))],
+        })
+        .await
+        .expect("a question with a link");
+    let card = w.card(&w.orch().await).await;
+    assert_eq!(card.questions[0].links.len(), 1, "{:?}", card.questions);
+    assert_eq!(card.questions[0].attachments.len(), 1);
+}
+
+/// Each board batch item that writes an item carries links: a new card, a question, a comment
+/// and an outcome.
+#[tokio::test]
+async fn board_batch_items_carry_links() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let lines = |start, end| vec![link("n", notes_lines(&w, start, end))];
+    orch.run_board_batch(BoardBatchParams {
+        author: "orchestrator".into(),
+        items: vec![
+            BoardBatchItem::Create {
+                card_key: Some("made".into()),
+                column: "backlog".into(),
+                title: "Made".into(),
+                body: "[n](./ref/n)".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                parent_card_key: None,
+                to: Vec::new(),
+                links: lines(1, 1),
+            },
+            BoardBatchItem::Comment {
+                card_key: "made".into(),
+                body: "[n](./ref/n)".into(),
+                escalate: false,
+                label: None,
+                notify: None,
+                to: Vec::new(),
+                links: lines(2, 2),
+            },
+            BoardBatchItem::Ask {
+                card_key: CARD.into(),
+                title: "Q".into(),
+                body: "[n](./ref/n)".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                to: vec!["builder".into()],
+                links: lines(3, 3),
+            },
+            BoardBatchItem::Outcome {
+                card_key: CARD.into(),
+                body: "[n](./ref/n)".into(),
+                label: None,
+                links: lines(4, 4),
+            },
+        ],
+    })
+    .await
+    .expect("a batch with links");
+    let made = orch
+        .run_card_get(CardGetParams {
+            card_id: "made".into(),
+        })
+        .await
+        .expect("made");
+    assert_eq!(made.links.len(), 1, "the card");
+    assert_eq!(made.comments[0].links.len(), 1, "the comment");
+    let card = w.card(&orch).await;
+    assert_eq!(card.questions[0].links.len(), 1, "the question");
+    assert_eq!(card.outcomes[0].links.len(), 1, "the outcome");
+}
+
+/// A board batch whose later item has a bad link writes nothing, and leaves no copy an earlier
+/// item's link made.
+#[tokio::test]
+async fn a_board_batch_refused_for_a_link_leaves_nothing() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let outside = w.outside().await;
+    let before = files_under(&w.project);
+    let refused = orch
+        .run_board_batch(BoardBatchParams {
+            author: "orchestrator".into(),
+            items: vec![
+                BoardBatchItem::Comment {
+                    card_key: CARD.into(),
+                    body: "[c](./ref/c)".into(),
+                    escalate: false,
+                    label: None,
+                    notify: None,
+                    to: Vec::new(),
+                    links: vec![link(
+                        "c",
+                        LinkTargetWire::File {
+                            path: outside,
+                            lines: None,
+                            branch: None,
+                        },
+                    )],
+                },
+                BoardBatchItem::Outcome {
+                    card_key: CARD.into(),
+                    body: "[x](./ref/x)".into(),
+                    label: None,
+                    links: vec![link("x", notes_lines(&w, 4, 9))],
+                },
+            ],
+        })
+        .await
+        .unwrap_err();
+    let said = refused.to_string();
+    assert!(
+        said.contains("item 1") && said.contains("lines 4 to 9"),
+        "{said}"
+    );
+    assert_eq!(files_under(&w.project), before, "the copy is gone");
+    let card = w.card(&orch).await;
+    assert!(card.comments.is_empty() && card.outcomes.is_empty() && card.attachments.is_empty());
+}
+
+/// Each card batch item carries links: a comment, a question and an outcome.
+#[tokio::test]
+async fn card_batch_items_carry_links() {
+    let w = World::new().await;
+    let agent = w.serve(Some(World::agent_pin())).await;
+    let lines = |start, end| vec![link("n", notes_lines(&w, start, end))];
+    agent
+        .run_card_batch(CardBatchParams {
+            card_id: CARD.into(),
+            agent_id: "builder".into(),
+            items: vec![
+                CardBatchItem::Comment {
+                    body: "[n](./ref/n)".into(),
+                    links: lines(1, 1),
+                },
+                CardBatchItem::Ask {
+                    body: "[n](./ref/n)".into(),
+                    links: lines(2, 2),
+                },
+                CardBatchItem::Outcome {
+                    body: "[n](./ref/n)".into(),
+                    links: lines(3, 3),
+                },
+            ],
+        })
+        .await
+        .expect("a card batch with links");
+    let card = w.card(&w.orch().await).await;
+    assert_eq!(card.comments[0].links.len(), 1, "the comment");
+    assert_eq!(card.questions[0].links.len(), 1, "the question");
+    assert_eq!(card.outcomes[0].links.len(), 1, "the outcome");
+}
+
 /// Lines past the end of the file refuse the write whole: no comment, no file.
 #[tokio::test]
 async fn lines_past_the_file_write_nothing() {

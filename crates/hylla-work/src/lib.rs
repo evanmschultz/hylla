@@ -2021,13 +2021,22 @@ impl ColumnGuard {
 }
 
 fn expect_kind(node: &WorkNode, expected: WorkNodeKind) -> Result<(), WorkError> {
-    if node.kind == expected {
+    expect_kind_of(&node.id, node.kind, expected)
+}
+
+/// [`expect_kind`] for a node not yet written: `id` of kind `found`.
+fn expect_kind_of(
+    id: &NodeId,
+    found: WorkNodeKind,
+    expected: WorkNodeKind,
+) -> Result<(), WorkError> {
+    if found == expected {
         Ok(())
     } else {
         Err(WorkError::WrongKind {
-            id: node.id.clone(),
+            id: id.clone(),
             expected,
-            found: node.kind,
+            found,
         })
     }
 }
@@ -5354,19 +5363,24 @@ impl WorkGraph {
         files: Vec<NewAttachment>,
         meta: EntryMeta,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        let id = self.id_for(new.kind, &new.key)?;
+        expect_kind_of(&id, new.kind, WorkNodeKind::Comment)?;
         self.entry_with_links(new, card, files, meta, ItemLinks::none())
             .await
     }
 
     /// [`entry_with_files`](Self::entry_with_files) carrying `links`, in the
     /// same ONE write: each linked file not already on the card is attached
-    /// to the comment, and each linked card or comment gets a `refers_to`
-    /// edge. Every link is checked before anything is written.
+    /// to the entry, and each linked card or comment gets a `refers_to`
+    /// edge. Every link is checked before anything is written. The entry is
+    /// a comment, a question or an outcome, each written on the card as
+    /// [`create_entry`](Self::create_entry) writes it.
     ///
     /// # Errors
-    /// As [`entry_with_files`](Self::entry_with_files), plus every refusal
-    /// of [`LinkError`] a link meets, and [`WorkError::UnknownRef`] for a
-    /// target that does not exist.
+    /// As [`entry_with_files`](Self::entry_with_files), with
+    /// [`WorkError::WrongKind`] for any other kind; plus every refusal of
+    /// [`LinkError`] a link meets, and [`WorkError::UnknownRef`] for a target
+    /// that does not exist.
     pub async fn entry_with_links(
         &self,
         new: NewWorkNode,
@@ -5396,8 +5410,8 @@ impl WorkGraph {
             .await
     }
 
-    /// The one write of a comment with its files and links, sent as an escalation when
-    /// `escalated`.
+    /// The one write of a comment, question or outcome with its files and links; a comment is
+    /// sent as an escalation when `escalated`, which no other kind can be.
     async fn linked_entry(
         &self,
         new: NewWorkNode,
@@ -5408,12 +5422,11 @@ impl WorkGraph {
         escalated: bool,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         let id = self.id_for(new.kind, &new.key)?;
-        if new.kind != WorkNodeKind::Comment {
-            return Err(WorkError::WrongKind {
-                id,
-                expected: WorkNodeKind::Comment,
-                found: new.kind,
-            });
+        let kind = new.kind;
+        match kind {
+            WorkNodeKind::Comment => {}
+            WorkNodeKind::Question | WorkNodeKind::Outcome if !escalated => {}
+            _ => expect_kind_of(&id, kind, WorkNodeKind::Comment)?,
         }
         expect_kind(&self.read_node(card).await?, WorkNodeKind::Card)?;
         let mut riders: Vec<Rider> = Vec::with_capacity(files.len());
@@ -5448,7 +5461,7 @@ impl WorkGraph {
         let resolved = self
             .resolve_links(&id, &new.author, Some(card), links)
             .await?;
-        let mut fresh = WorkNode::fresh(id, WorkNodeKind::Comment, new.author, new.body);
+        let mut fresh = WorkNode::fresh(id, kind, new.author, new.body);
         fresh.to = new.to;
         fresh.links = resolved.links;
         fresh.escalated = escalated;

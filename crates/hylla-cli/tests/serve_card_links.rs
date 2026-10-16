@@ -184,7 +184,10 @@ async fn an_agents_link_asks_on_first_open_and_the_persons_does_not() {
             }],
         }),
     );
+    // A refusal may come as a JSON-RPC error or as a result marked isError; both are ruled out.
     assert!(response.get("error").is_none(), "{response}");
+    assert!(response.get("result").is_some(), "{response}");
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
 
     let work = sandbox.work().await;
     let settings = sandbox.settings().await;

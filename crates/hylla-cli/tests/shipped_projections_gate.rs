@@ -409,8 +409,90 @@ fn read_arguments(tool: &Value, skills: &[String]) -> Result<Value, String> {
     Ok(Value::Object(arguments))
 }
 
+/// What an agent must read wherever a board write takes links: how to write one, that a file link
+/// attaches the file pinned to the commit HEAD is at, and that a tag sends nothing.
+const LINK_DOC: [&str; 4] = [
+    "[label](./ref/<key>)",
+    "attaches the file",
+    "pinned to the commit HEAD is at",
+    "sends nothing",
+];
+
+/// The description of every `links` argument anywhere in `schema`, batch items included; one with
+/// none is an empty one, so it fails every check.
+fn links_descriptions(schema: &Value, out: &mut Vec<String>) {
+    match schema {
+        Value::Object(map) => {
+            if let Some(links) = map.get("properties").and_then(|p| p.get("links")) {
+                out.push(links["description"].as_str().unwrap_or_default().to_owned());
+            }
+            for value in map.values() {
+                links_descriptions(value, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                links_descriptions(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Each kept tool the server's own schema says takes `links`, checked as the gate lists it: its
+/// description and every `links` argument's description teach linking. Each tool checked is
+/// noted in `checked` as `(ceiling, tool)`.
+fn check_link_docs(
+    name: &str,
+    tools: &[ToolDef],
+    offered: &BTreeMap<String, Value>,
+    checked: &mut BTreeSet<(String, String)>,
+    fail: &mut impl FnMut(String),
+) {
+    for tool in tools {
+        let mut served = Vec::new();
+        links_descriptions(&tool.input_schema, &mut served);
+        let Some(listed) = offered.get(&tool.name) else {
+            continue;
+        };
+        if served.is_empty() {
+            continue;
+        }
+        checked.insert((name.to_owned(), tool.name.clone()));
+        let description = listed["description"].as_str().unwrap_or_default();
+        let mut arguments = Vec::new();
+        links_descriptions(&listed["inputSchema"], &mut arguments);
+        if arguments.is_empty() {
+            fail(format!(
+                "{} takes links but the gate lists no links argument",
+                tool.name
+            ));
+        }
+        for said in LINK_DOC {
+            if !description.contains(said) {
+                fail(format!(
+                    "{}'s description does not say {said:?}: {description}",
+                    tool.name
+                ));
+            }
+            if let Some(arg) = arguments.iter().find(|arg| !arg.contains(said)) {
+                fail(format!(
+                    "{}'s links argument does not say {said:?}: {arg:?}",
+                    tool.name
+                ));
+            }
+        }
+    }
+}
+
 /// Proves one shipped ceiling; every failure is returned, each naming the ceiling.
-async fn prove(fixture: &Fixture, name: &str, ceiling: &Policy, tools: &[ToolDef]) -> Vec<String> {
+async fn prove(
+    fixture: &Fixture,
+    name: &str,
+    ceiling: &Policy,
+    tools: &[ToolDef],
+    link_docs: &mut BTreeSet<(String, String)>,
+) -> Vec<String> {
     let mut failures = Vec::new();
     let mut fail = |what: String| failures.push(format!("[{name}] {what}"));
     let (entry, record) = match fixture.mint(name, ceiling, tools).await {
@@ -450,6 +532,17 @@ async fn prove(fixture: &Fixture, name: &str, ceiling: &Policy, tools: &[ToolDef
     }
     if kept.is_empty() {
         fail("the ceiling keeps nothing the server serves".to_owned());
+    }
+    check_link_docs(name, tools, &offered, link_docs, &mut fail);
+    // The listing a card-pinned agent reads, kept for a probe that drives one by hand.
+    if let Some(out) = std::env::var_os("HYLLA_TEST_SEALED_LISTING_OUT")
+        && name == "workflow-step"
+    {
+        std::fs::write(
+            out,
+            serde_json::to_string_pretty(&listed).expect("a listing serializes"),
+        )
+        .expect("write the sealed listing");
     }
 
     // In slice: every kept READ answers. `hylla_skill_list` first, since `hylla_skill_run`
@@ -546,8 +639,31 @@ async fn every_shipped_projection_holds_through_the_built_in_gate() {
         "no ceiling ships, so nothing is proved"
     );
     let mut failures = Vec::new();
+    let mut link_docs = BTreeSet::new();
     for ceiling in &shipped {
-        failures.extend(prove(&fixture, &ceiling.name, &ceiling.policy, &tools).await);
+        failures.extend(
+            prove(
+                &fixture,
+                &ceiling.name,
+                &ceiling.policy,
+                &tools,
+                &mut link_docs,
+            )
+            .await,
+        );
+    }
+    // The population, so a range that matched nothing cannot pass: every shipped ceiling that
+    // keeps a board write taking links.
+    for (ceiling, tool) in [
+        ("workflow-step", "hylla_card_comment"),
+        ("workflow-step", "hylla_card_ask"),
+        ("workflow-step", "hylla_card_outcome"),
+        ("orchestrator", "hylla_card_edit"),
+    ] {
+        assert!(
+            link_docs.contains(&(ceiling.to_owned(), tool.to_owned())),
+            "{ceiling} keeps {tool}, which takes links, yet it was not checked: {link_docs:?}"
+        );
     }
     let names: Vec<&str> = shipped.iter().map(|c| c.name.as_str()).collect();
     assert!(

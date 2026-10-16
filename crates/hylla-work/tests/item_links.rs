@@ -1034,3 +1034,75 @@ async fn a_commit_pinned_file_opens_as_its_commit_holds_it() {
         "{gone:?}"
     );
 }
+
+/// A question or an outcome on the card carries links as a comment does, each landing with its
+/// file attached; an escalation is a comment's alone, so any other kind sent as one is refused
+/// with nothing written; and a comment with files still takes only a comment.
+#[tokio::test]
+async fn a_question_and_an_outcome_carry_links_and_only_a_comment_escalates() {
+    let w = World::new().await;
+    let entry = |kind, key: &str| NewWorkNode {
+        kind,
+        key: key.to_owned(),
+        author: by("builder"),
+        body: format!("see [the lines](./ref/{key})"),
+        to: Vec::new(),
+    };
+    for (kind, key, line) in [
+        (WorkNodeKind::Question, "q1", 3),
+        (WorkNodeKind::Outcome, "o1", 4),
+    ] {
+        let lines = range(line, line);
+        let (written, added) = w
+            .work
+            .entry_with_links(
+                entry(kind, key),
+                &w.card.id,
+                Vec::new(),
+                EntryMeta::default(),
+                w.links(vec![link(key, file(w.pin(FILE, lines).await, lines))])
+                    .await,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{kind:?} with a link: {e}"));
+        assert_eq!(written.kind, kind);
+        assert_eq!(written.links.len(), 1, "{kind:?}");
+        assert!(added.len() <= 1, "{kind:?}: {added:?}");
+    }
+
+    let before = w.attachment_count().await;
+    let refused = w
+        .work
+        .escalate_with_links(
+            entry(WorkNodeKind::Outcome, "o2"),
+            &w.card.id,
+            EntryMeta::default(),
+            w.links(vec![link(
+                "o2",
+                file(w.pin(FILE, range(5, 5)).await, range(5, 5)),
+            )])
+            .await,
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(WorkError::WrongKind { .. })),
+        "{refused:?}"
+    );
+    let outcome = w.work.id_for(WorkNodeKind::Outcome, "o2").expect("an id");
+    assert!(w.work.node(&outcome).await.is_err(), "nothing was written");
+    assert_eq!(w.attachment_count().await, before);
+
+    let plain = w
+        .work
+        .entry_with_files(
+            entry(WorkNodeKind::Outcome, "o3"),
+            &w.card.id,
+            Vec::new(),
+            EntryMeta::default(),
+        )
+        .await;
+    assert!(
+        matches!(plain, Err(WorkError::WrongKind { .. })),
+        "{plain:?}"
+    );
+}
