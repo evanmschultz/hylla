@@ -129,6 +129,15 @@ async function openPairedSettings(page: Page): Promise<void> {
     wsl_list_distros: [],
     pty_sessions: terminalSessions(Date.now()),
     theme_authority_snapshot: null,
+    // Nothing marked waits to send; unanswered, the board draws its error.
+    markup_pending: [],
+    // The computer's running terminals, as the phone lists them to pick.
+    remote_sessions: [1, 2].map((id) => ({
+      id,
+      cols: 80,
+      rows: 24,
+      shell_pid: 40_000 + id,
+    })),
     "plugin:app|name": "Hylla",
     "plugin:app|version": "0.0.0",
     "plugin:app|identifier": "app.hylla.fixture",
@@ -172,10 +181,12 @@ async function openPairedSettings(page: Page): Promise<void> {
  * them at Tailwind's `text-sm`, 14 of a 12 base, and the phone keeps that.
  * Headings, column names and small text follow the one scale from there
  * (DL-598, DL-609), so they are read and saved but not held to main.
+ * Main's Reconnect was drawn over a terminal the phone held while the link was
+ * away; the phone holds none now (DL-645 item 1), so that screen is gone.
  */
 const MAIN: Record<string, Record<string, number>> = {
   locked: { Unlock: 14, "Unlock to reach Hylla on your computer.": 14 },
-  app: { Keys: 14, Compose: 14, Reconnect: 14, Dismiss: 14 },
+  app: { Keys: 14, Compose: 14, Dismiss: 14 },
   board: { "New card": 14 },
 };
 
@@ -219,10 +230,18 @@ test("the phone draws its text at the sizes it had", async ({ page }, info) => {
   await page.screenshot({ path: shot(info, "3-settings") });
   await page.keyboard.press("Escape");
   await expect(page.locator('[data-slot="sheet-content"]')).toHaveCount(0);
+
+  // The phone owns no terminal, so it opens on the board (DL-645 item 1); its
+  // terminal screen is one it starts on the computer.
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await nav.getByRole("button", { name: /^Terminals/ }).click();
+  await page.getByRole("button", { name: "New terminal" }).click();
+  await expect(
+    page.getByRole("toolbar", { name: "Terminal keys" }).first(),
+  ).toBeVisible({ timeout: 30_000 });
   read.app = await texts(page);
   await page.screenshot({ path: shot(info, "4-terminal") });
 
-  const nav = page.getByRole("navigation", { name: "Main" });
   // Its name carries the count of what is new on the board.
   await nav.getByRole("button", { name: /^Board/ }).click();
   await expect(page.locator("[data-board-header]").first()).toBeVisible({

@@ -1873,11 +1873,12 @@ mod tests {
         .expect("the production spawn");
         map.write().unwrap().insert(ID, shell);
         // The typed line echoes backslashes, never an escape, so only the
-        // printed marks count.
+        // printed marks count. A real command runs between its two marks, so
+        // they arrive in separate reads; marks sharing one read are one change.
         type_into(
             &map,
             ID,
-            "printf '\\033]133;C;sleep 1\\007'; printf '\\033]133;D;0\\007'\n",
+            "printf '\\033]133;C;sleep 1\\007'; sleep 1; printf '\\033]133;D;0\\007'\n",
         );
         let marked = std::panic::catch_unwind(|| {
             wait_for("both marks", || changes.load(Ordering::SeqCst) >= 2)

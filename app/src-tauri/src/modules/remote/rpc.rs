@@ -2758,6 +2758,141 @@ mod tests {
         );
     }
 
+    /// What `hylla_terminal_close` does to terminal `pty`: the same service
+    /// call, from outside the app, as an agent's MCP server makes it.
+    async fn agent_closes(pty: u32) -> Result<hylla_sessions::terminals::Closed, String> {
+        let socket = crate::modules::pty::daemon::link()?.service().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            hylla_sessions::terminals::close(
+                &socket,
+                pty,
+                Duration::from_millis(500),
+                Duration::from_secs(5),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Hears whatever is already on its way, so a count taken after it holds
+    /// only what comes next; the wait always times out, since nothing is
+    /// awaited but the quiet.
+    async fn settle(watching: &mut Ws, heard: &mut Heard) -> usize {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            hear_until(watching, heard, |_| false),
+        )
+        .await;
+        heard.events.len()
+    }
+
+    /// An agent closing a running terminal reaches every list at once, as a
+    /// phone's close does (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_an_agent_close_a_running_terminal() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        let opened = told_at_least(&mut watching, &mut heard, 1).await;
+        let before = settle(&mut watching, &mut heard).await;
+        let closed = agent_closes(pty).await;
+        let told = told_at_least(&mut watching, &mut heard, before + 1).await;
+        let gone = listed_gone(pty).await;
+        // Only what the agent's close left behind; once it worked there is
+        // nothing to close, and the answer is no part of what is tested.
+        let _ =
+            crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty);
+        let hung_up = closed.map(|c| matches!(c, hylla_sessions::terminals::Closed::HungUp { .. }));
+        assert_eq!((opened, hung_up, told, gone), (true, Ok(true), true, true));
+    }
+
+    /// An agent closing a terminal already ended reaches every list at once,
+    /// though no shell is left to exit and say so (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "OPEN: nothing tells the app when another process forgets an ended terminal; \
+                the way the service tells it is a ruling owed (card 8e951b6c)"]
+    async fn every_phone_hears_an_agent_close_an_ended_terminal() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        crate::modules::pty::test_support::desktop_write(pty, b"exit 4\r")
+            .expect("the desktop types");
+        let ended = listed_ended(pty).await;
+        let before = settle(&mut watching, &mut heard).await;
+        let closed = agent_closes(pty).await;
+        let told = told_at_least(&mut watching, &mut heard, before + 1).await;
+        let gone = listed_gone(pty).await;
+        // Only what the agent's close left behind; once it worked there is
+        // nothing to close, and the answer is no part of what is tested.
+        let _ =
+            crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty);
+        assert_eq!(
+            (ended, closed, told, gone),
+            (
+                true,
+                Ok(hylla_sessions::terminals::Closed::Forgotten),
+                true,
+                true
+            ),
+        );
+    }
+
+    /// Whether terminal `pty` leaves the service's list within a bound.
+    async fn listed_gone(pty: u32) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            let gone = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+                .await
+                .expect("the list ran")
+                .expect("the service lists")
+                .iter()
+                .all(|t| t.id != pty);
+            if gone {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    /// A terminal starting another program reaches every phone's list, so
+    /// the program each list names follows the shell (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_a_terminal_run_another_program() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        let opened = told_at_least(&mut watching, &mut heard, 1).await;
+        // Whatever the open told is heard before the mark; the wait always
+        // times out, since nothing is awaited but the quiet.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            hear_until(&mut watching, &mut heard, |_| false),
+        )
+        .await;
+        let before = heard.events.len();
+        // The echo carries backslashes, never an escape, so only the printed
+        // mark is a program change.
+        crate::modules::pty::test_support::desktop_write(
+            pty,
+            b"printf '\\033]133;C;vim notes\\007'\r",
+        )
+        .expect("the desktop types");
+        let told = told_at_least(&mut watching, &mut heard, before + 1).await;
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        assert_eq!(
+            (opened, told, heard.events.get(before).cloned()),
+            (true, true, Some(serde_json::json!({"id": pty}))),
+        );
+    }
+
     /// Whether `sub`'s viewer comes to show `needle` at least once.
     async fn shown(
         sub: &mut crate::modules::pty::fanout::Subscriber,
