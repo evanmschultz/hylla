@@ -2,7 +2,8 @@
 # Install a built .app on a simulator (default: the booted one), launch it, and
 # prove it stays up.
 #
-#   [SIM_RUNTIME=<runtime-id>] sim-run.sh <path/to/App.app> <bundle-identifier> [simulator-udid]
+#   [SIM_RUNTIME=<runtime>] [SIM_DEVICE_TYPE=<type>] \
+#     sim-run.sh <path/to/App.app> <bundle-identifier> [simulator-udid]
 #   e.g. sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla.app' io.hylla.mobile
 #        sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app' io.hylla.mobile.dev
 #
@@ -29,23 +30,33 @@ fi
 app=$1
 bundle_id=$2
 device=${3:-booted}
-# The runtime the phone app runs on. iOS 27 refuses to launch it: the Tauri iOS
-# template has not adopted the UIScene life cycle, which that SDK requires.
-# `simctl` picks the newest installed runtime when none is named, so the pin
-# has to be checked here rather than assumed.
-runtime=${SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-4}
 
 if [[ ! -d "$app" ]]; then
   echo "sim-run: no .app bundle at $app" >&2
   exit 1
 fi
 
+# The runtime the device must run, and the device type to make one with:
+# `lanes.py sim-pick`, the choice `lanes.py sim` makes, so the two never
+# disagree. SIM_RUNTIME and SIM_DEVICE_TYPE narrow it; omitted, it is the
+# newest available iOS runtime and its own iPhone. A fixed default goes stale
+# as Xcode adds and drops runtimes.
+lanes="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claude/tools/lanes.py"
+pick_args=()
+[[ -z ${SIM_RUNTIME-} ]] || pick_args+=(--runtime "$SIM_RUNTIME")
+[[ -z ${SIM_DEVICE_TYPE-} ]] || pick_args+=(--device-type "$SIM_DEVICE_TYPE")
+if ! picked=$(python3 -B "$lanes" sim-pick ${pick_args[@]+"${pick_args[@]}"}); then
+  echo "sim-run: refused: no runtime and device type to check against (lanes.py sim-pick, above)." >&2
+  exit 3
+fi
+read -r runtime device_type <<<"$picked"
+
 refuse() {
   {
     echo "sim-run: refused."
     echo "$1"
     echo "Wanted: $runtime"
-    echo "Make one: xcrun simctl create sim-hylla 'iPhone 17' $runtime"
+    echo "Make one: xcrun simctl create sim-hylla $device_type $runtime"
     echo "Then pass its udid as the third argument."
   } >&2
   exit 3
