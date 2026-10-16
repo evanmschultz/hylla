@@ -19658,3 +19658,136 @@ the card's attachments; an agent's tool description does not say how to link.
 Broken if: any terminal, wherever it was started, ends when the app quits or updates; an update closes
 Hylla without naming who asked; an agent sends update-now outside the install tool; shutdown quits
 Hylla without asking.
+
+## DL-646 · THE "SENT" NOTICE FOR AN OFFLINE-QUEUED MESSAGE HAS NO SWITCH (dev-ruled 2026-10-15, card c2bb8575, answer "No switch"; narrows DL-633 for this one notice, under DL-635 item 3)
+
+1. When a message queued offline is delivered, the phone is always told by a push. It is a receipt
+   for the person's own action, not news, so the notifications settings carry no switch for it.
+2. If iOS notifications are off for Hylla, the message's row in the app shows "sent" instead.
+
+Broken if: a delivered offline message produces no push and no "sent" row; a settings switch turns the
+receipt off.
+
+## DL-647 · A SEND PRESSED JUST BEFORE THE PHONE APP CLOSES FINISHES IN IOS'S CLOSING WINDOW (dev-ruled 2026-10-15, card 0ecbc816, answer "Yes"; under DL-635 item 3)
+
+1. When Send is pressed and the app then closes, with background sync off, the app uses iOS's short
+   "finish this task" window to send that message. Nothing else syncs in that window.
+2. That link counts as background, so the desktop keeps its notices.
+
+Broken if: a Send pressed just before closing waits for the next open while the closing window was
+available; the closing window syncs anything beyond the pending sends; it moves notices off the desk.
+
+## DL-648 · WHILE THE PHONE IS LOCKED, THE BOARD COPY, THE OUTBOX, UNSENT DRAFTS AND THE PHONE'S SETTINGS ARE UNREADABLE (dev-ruled 2026-10-15, card 6c41d938, answer "B"; under DL-635 item 7)
+
+1. The board copy, the outbox, unsent drafts and the phone's settings live in storage that is
+   readable only after unlock.
+2. The one exception is what the app needs before the first unlock after a restart in order to start
+   at all (the app lock and the theme). It stays readable, and that list is kept as small as possible
+   and written down.
+
+Broken if: any of the four is readable while the phone is locked; a setting is kept readable before
+first unlock without being on the written list.
+
+## DL-649 · OFFLINE, ONLY SEND QUEUES FOR NOW; MOVES, EDITS, PINS AND ARCHIVE SAY "NEEDS A CONNECTION" (dev-ruled 2026-10-15, card daced692, answer "Your rec"; under DL-635 item 3)
+
+1. With no connection, the phone queues Send only.
+2. Moving a card, editing, pinning and archiving say "Needs a connection" while offline, plainly and
+   without losing what was typed.
+3. A linked follow-up card adds queuing for those actions later.
+
+Broken if: an offline move, edit, pin or archive is lost silently or appears to succeed; an offline
+Send is not queued.
+
+## DL-650 · DL-644'S STRUCTURED LINK FIELD IS NAMED `links`, NOT `refs` (orchestrator-ruled 2026-10-15, card 6d2d4f68; names DL-644 item 2's field)
+
+1. `WorkNode.refs` and the MCP `refs` parameter already mean corpus references. Reusing the name would
+   give one word two meanings, so the per-entry field for links and tags is `links`.
+2. Its meaning is unchanged from DL-644 item 2: structured data beside the body, never parsed back
+   out of the text.
+
+Broken if: `refs` carries board links or tags; any link or tag is read from the Markdown text.
+
+## DL-651 · LINK DETAILS (dev-ruled 2026-10-15, one card per answer under card 6d2d4f68; under DL-644)
+
+1. **Uncommitted edits (card 1b464039, answer "Pin"):** a link to a file with uncommitted edits pins
+   the last commit. The line chooser says plainly that the uncommitted edits are not in the link.
+2. **The look (card 92ffe6ce, answer "Ok"):** the approved mockups are those attached to card 92ffe6ce:
+   the `[[` picker, line choosing, the rendered link, the Space preview at the lines, the
+   changed-since and can't-show states, and the phone picker and full-screen view. The built
+   surfaces match them.
+3. **No hidden refs (card 22d61bde, answer "No."):** Hylla never writes into the user's git repos to
+   keep a linked commit alive. A link whose commit is gone says "Can't show the linked version".
+4. **"Open current" (card 273b5e8c):** when the linked file has changed since, the preview offers a
+   button labelled **"Open current"**, on desktop and phone. His words: "Yes. But it isn't today's
+   version. Open current." Nothing is offered when the linked version is gone.
+5. **Private cards in the picker (card abf8e249, answer "Your rec"):** the `[[` picker offers a
+   private card only when the person is writing on another private card, so a private title never
+   shows up in a link that agents can read.
+
+Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
+because it has uncommitted edits.
+
+## DL-652 · FOCUS OUTLINES AND FIELD EDGES MEET 3:1, USING THE THEME'S OWN COLOURS ONLY (dev-ruled 2026-10-15, card 90b23bdc)
+
+1. **Yes, make focus outlines and text-field edges visible enough** (3:1 against what they sit on),
+   app-wide.
+2. **Only the theme's own colours.** His words: "Yes, but reserve, we ONLY use the template colors.
+   So don't do the clear blue thing. It needs to be a var that works across all templates to type of
+   thing!" No colour value is hardcoded outside a theme. Focus and field-edge colours are theme
+   variables that every theme defines, and each shipped theme is checked to meet 3:1 in light and
+   dark.
+3. **This binds new surfaces too.** The links lane's proposed `--focus`, `--range-*` and `--notice-*`
+   colours become theme variables, defined by every theme, never fixed values.
+
+Broken if: a focus outline or field edge is below 3:1 in any shipped theme; a colour literal for
+these appears outside a theme definition; a theme lacks one of the variables.
+
+## DL-653 · A PHONE-OPENED TERMINAL IS A NORMAL TERMINAL; SHUTDOWN'S QUESTION TELLS THE TRUTH (dev-confirmed 2026-10-15, card 3f01d214, "You've got it"; reads DL-645 items 1 and 3)
+
+1. A terminal opened from the phone comes back after a relaunch as a normal desktop tab, usable from
+   both the desktop and the phone, like any other terminal (DL-645 item 1, "act the same").
+2. At a real shutdown, restart or logout, macOS ends everything, the session daemon included. So
+   the question there says the terminals end ("Shutting down ends your terminals"). "They keep
+   running" is said only for an ordinary quit, where it is true.
+
+Broken if: a phone-opened terminal is missing from the desktop after a relaunch, or is refused on the
+desktop; the shutdown question says terminals keep running.
+
+## DL-654 · A LINK MADE ON A DETACHED HEAD NAMES ITS BRANCH OR IS REFUSED (orchestrator-ruled 2026-10-16, card 6d2d4f68; amends the links plan's C1)
+
+1. The links plan said a link made while git's HEAD is detached falls back to "the declared ingest
+   branch". No such declaration exists, and guessing one would hardcode a choice (§1, HARDCODES
+   NOTHING).
+2. So such a link records the branch the request names. A request that names none is refused with a
+   typed error whose words say what to do now, e.g. "This folder isn't on a branch. Switch to a
+   branch, then link again." The words never name a control that does not exist.
+3. A link made on a branch records that branch, as before.
+
+Broken if: a link on a detached HEAD records a guessed branch; the refusal is silent or untyped; its
+words point at a control the person cannot find.
+
+## DL-655 · A CARD EDIT MOVES ITS LINK EDGES IN THE SAME WRITE (orchestrator-ruled 2026-10-16, card 6d2d4f68; under DL-644)
+
+1. A link written on a card or comment also writes a `refers_to` edge, and that edge is what stops a
+   linked card or comment being deleted. An edit that changes a card's links must keep the edges
+   true. Otherwise a linked card can be deleted while still linked, or a stale edge blocks a delete
+   that should be allowed.
+2. So the edit opens the edges for added links and closes the edges for removed ones, in the same
+   atomic write as the edit. The work graph's write rule widens for exactly this: an edit may open
+   and close `refers_to` edges whose source is the card it edits, and nothing more. A second,
+   separate write is not allowed, and neither is an edit that changes links without moving edges.
+3. An edit that changes nothing writes nothing: no new version, no thread line.
+
+Broken if: after an edit, a linked target can be deleted, or an unlinked one can't; the edges move in
+a write separate from the edit; a no-change edit adds a version or a thread line.
+
+## DL-656 · NO TERMINAL BELONGS TO ONE PHONE (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-645 item 1 and DL-653 item 1)
+
+1. A terminal opened from one paired phone is shown to, and usable from, the desktop and every
+   paired phone, like a terminal opened on the desktop. No phone holds it. His words: "So regardless
+   of where you start the session from it should act the same!"
+2. Every paired phone is the same person's. Who may reach the desktop at all is the pairing's
+   question, never a per-terminal owner.
+
+Broken if: a terminal is hidden from, or refused to, a paired phone because another device opened it;
+any per-terminal phone owner survives in the code or the docs.

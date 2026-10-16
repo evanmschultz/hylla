@@ -201,6 +201,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `Ready` is a comment's own words, never the graph renderer.
   "board-phone-compose.spec.ts": "not-readiness",
   "board-poll.spec.ts": "not-readiness",
+  // The board's search line against its own devserver; it reads no renderer state.
+  "board-search-dock.spec.ts": "not-readiness",
   // Its `unready` names a board-search screenshot, never the graph renderer.
   "board-search-timing.spec.ts": "not-readiness",
   "board-send.spec.ts": "not-readiness",
@@ -258,12 +260,17 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
+  "mount/cardThread.tsx": "not-readiness",
   "mount/compose.tsx": "not-readiness",
   "mount/editorProbe.tsx": "not-readiness",
   "mount/keyboardBar.tsx": "not-readiness",
   "mount/phoneDrawer.tsx": "not-readiness",
   "mount/phoneFiles.tsx": "not-readiness",
   "mount/phoneNav.tsx": "not-readiness",
+  // Mounts the graph page for a removed device; it reads no renderer state.
+  "mount/removedSurfaces.tsx": "not-readiness",
+  // Mounts the phone tab bar under a page; it reads no renderer state.
+  "mount/tabBar.tsx": "not-readiness",
   "mount/settingsSheet.tsx": "not-readiness",
   "mount/statusBar.tsx": "not-readiness",
   "mount/terminalCover.tsx": "not-readiness",

@@ -81,8 +81,8 @@ Those are the developer's own phone and app.
    dev server.
 2. **A data dir of its own**, via `HYLLA_DATA_DIR`. The phone link lives in
    that dir's `settings.db` row `phone_link`. Turn it on with `listen` = `127.0.0.1:<port>` through
-   `remote_link_settings_save` or `hylla_admin_phone_link_set` (which needs
-   the person's yes on the board, `approved_by`) — a simulator
+   `remote_link_settings_save` or `hylla_admin_phone_link_set` (which waits
+   for the person's Approve in the app before anything is written) — a simulator
    shares the host's loopback, so the phone reaches it and the port never
    touches the LAN.
 3. **A SIGNED phone build** (`pnpm ios:build:sim:dev:signed`). An unsigned build
@@ -90,8 +90,10 @@ Those are the developer's own phone and app.
    opens. The build reads the Apple team from this Mac's signing certificate
    (`mobile/scripts/apple-team.sh`); set `APPLE_DEVELOPMENT_TEAM` only to pick
    between two teams.
-4. **The iOS 26.4 runtime.** On iOS 27 the app does not launch at all — see
-   *What broke* below.
+4. **An installed iOS runtime.** `lanes.py sim-pick` chooses the newest
+   available one and that runtime's own iPhone; `SELFPAIR_RUNTIME` and
+   `SELFPAIR_DEVICE_TYPE` narrow it, and a pair the runtime cannot make is
+   refused before any build, naming the types it can.
 5. **`idb`** for taps and typing. `idb ui describe-all` does not see WKWebView
    content, but `idb ui describe-point` does, so the centre column is walked for
    an exact label. `mobile/src-tauri/tests/faceid_sim.rs` already does this and
@@ -124,10 +126,9 @@ came back.
 
 ## What broke, and what it means
 
-- **iOS 27 refuses to launch the app.** `Application failed to launch: UIScene
-  life cycle is required for apps built with this SDK.` The Tauri iOS template
-  has no UIScene adoption. Every simulator here must be on the 26.4 runtime
-  until that is fixed, and a phone on iOS 27 will not run Hylla at all.
+- **The iOS 27 SDK refuses to launch an app without UIScene adoption**
+  (`UIScene life cycle is required for apps built with this SDK`).
+  `mobile/src-tauri/Info.ios.plist` declares the scene manifest for it.
 - **The first pair attempt failed with `handshake did not finish within 5s`**
   under a host load average of ~700. The retry was admitted immediately. The
   timeout is carried in the link as `h=`.

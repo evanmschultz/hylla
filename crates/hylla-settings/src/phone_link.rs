@@ -214,23 +214,6 @@ pub enum PhoneLinkError {
     Settings(#[from] SettingsError),
 }
 
-/// A refused or failed compare-and-set of the phone link
-/// ([`SettingsDb::phone_link_set_if`]).
-#[derive(Debug, thiserror::Error)]
-pub enum PhoneLinkCasError {
-    /// Nothing was written.
-    #[error("{}", join(.0))]
-    Invalid(Vec<InvalidPhoneLink>),
-    /// The stored row is no longer the one the caller read: another surface
-    /// saved in between. Nothing was written, so that save stands.
-    #[error(
-        "settings `{PHONE_LINK_KEY}` changed after it was read, so nothing was written and the newer save stands"
-    )]
-    Changed,
-    #[error(transparent)]
-    Settings(#[from] SettingsError),
-}
-
 fn join(all: &[InvalidPhoneLink]) -> String {
     all.iter()
         .map(ToString::to_string)
@@ -549,71 +532,6 @@ impl SettingsDb {
                 .await?;
         }
         Ok(())
-    }
-
-    /// Declares the phone link only if the stored row is still `read` — the
-    /// row's JSON as the caller read it, or `None` for no row — checked and
-    /// written in one transaction. A change approved against one row must
-    /// never land over a save made after it was read.
-    ///
-    /// # Errors
-    /// [`PhoneLinkCasError::Invalid`] naming every refusal;
-    /// [`PhoneLinkCasError::Changed`] when the row moved; serialization,
-    /// timestamp, or driver failures otherwise. Nothing is written on any.
-    pub async fn phone_link_set_if(
-        &self,
-        read: Option<&serde_json::Value>,
-        link: &PhoneLink,
-    ) -> Result<(), PhoneLinkCasError> {
-        link.validate().map_err(PhoneLinkCasError::Invalid)?;
-        let value = serde_json::to_string(link).map_err(SettingsError::from)?;
-        let read = read.cloned();
-        let held = commands_hash(&link.commands)?;
-        let full_app = held == commands_hash(&shipped_full_app_commands()?)?;
-        let now = util::now_rfc3339()?;
-        let wrote = self
-            .conn()
-            .with_conn(move |conn| {
-                let tx = begin_migration_tx(conn)?;
-                let stored = tx
-                    .query(
-                        "SELECT value FROM settings WHERE key = ?1",
-                        [PHONE_LINK_KEY],
-                    )
-                    .seal()?
-                    .next()
-                    .map(|row| row.get::<String>(0).seal())
-                    .transpose()?
-                    .map(|text| serde_json::from_str::<serde_json::Value>(&text))
-                    .transpose()?;
-                if stored != read {
-                    tx.rollback().seal()?;
-                    return Ok::<bool, SettingsError>(false);
-                }
-                tx.execute(
-                    "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                    [
-                        crate::db::Value::Text(PHONE_LINK_KEY.to_owned()),
-                        crate::db::Value::Text(value),
-                        crate::db::Value::Text(now.clone()),
-                    ],
-                )
-                .seal()?;
-                // As `phone_link_set` records it: a newer release must still
-                // read this row as the unedited whole app.
-                if full_app {
-                    record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &held, &now)?;
-                }
-                commit_migration_tx(tx)?;
-                Ok(true)
-            })
-            .await?;
-        if wrote {
-            Ok(())
-        } else {
-            Err(PhoneLinkCasError::Changed)
-        }
     }
 
     /// Moves a row that holds an earlier release's whole-app list to this
@@ -1439,48 +1357,6 @@ mod tests {
             FullAppFollow::EditedKept {
                 missing: vec!["hylla_attachment_read".to_owned()]
             }
-        );
-    }
-
-    /// A change read against one row never lands over a save made after the
-    /// read: the save stands, and the late writer is told by type.
-    #[tokio::test]
-    async fn a_set_against_a_row_that_moved_writes_nothing_and_says_so() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        let read_absent = db
-            .setting_get(PHONE_LINK_KEY)
-            .await
-            .expect("read")
-            .map(|e| e.value);
-        db.phone_link_set(&on("127.0.0.1:4960"))
-            .await
-            .expect("the desktop saves");
-        let late = db
-            .phone_link_set_if(read_absent.as_ref(), &on("127.0.0.1:5000"))
-            .await;
-        let after_late = db.phone_link().await.expect("read").and_then(|l| l.listen);
-
-        let read_now = db
-            .setting_get(PHONE_LINK_KEY)
-            .await
-            .expect("read")
-            .map(|e| e.value);
-        db.phone_link_set_if(read_now.as_ref(), &on("127.0.0.1:5000"))
-            .await
-            .expect("the row is as read");
-        let current = db.phone_link().await.expect("read").and_then(|l| l.listen);
-
-        assert_eq!(
-            (
-                matches!(late, Err(PhoneLinkCasError::Changed)),
-                after_late,
-                current
-            ),
-            (
-                true,
-                Some("127.0.0.1:4960".to_owned()),
-                Some("127.0.0.1:5000".to_owned())
-            )
         );
     }
 
