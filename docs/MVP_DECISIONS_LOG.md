@@ -19724,5 +19724,20 @@ Broken if: `refs` carries board links or tags; any link or tag is read from the 
    private card only when the person is writing on another private card, so a private title never
    shows up in a link that agents can read.
 
+## DL-652 · FOCUS OUTLINES AND FIELD EDGES MEET 3:1, USING THE THEME'S OWN COLOURS ONLY (dev-ruled 2026-10-15, card 90b23bdc)
+
+1. **Yes, make focus outlines and text-field edges visible enough** (3:1 against what they sit on),
+   app-wide.
+2. **Only the theme's own colours.** His words: "Yes, but reserve, we ONLY use the template colors.
+   So don't do the clear blue thing. It needs to be a var that works across all templates to type of
+   thing!" No colour value is hardcoded outside a theme. Focus and field-edge colours are theme
+   variables that every theme defines, and each shipped theme is checked to meet 3:1 in light and
+   dark.
+3. **This binds new surfaces too.** The links lane's proposed `--focus`, `--range-*` and `--notice-*`
+   colours become theme variables, defined by every theme, never fixed values.
+
+Broken if: a focus outline or field edge is below 3:1 in any shipped theme; a colour literal for
+these appears outside a theme definition; a theme lacks one of the variables.
+
 Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
 because it has uncommitted edits.
