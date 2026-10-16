@@ -2013,12 +2013,41 @@ async fn remote_link_network_check_save<R: tauri::Runtime>(
     host.save_network_check(every_ms).await
 }
 
-/// A window shows "Updating Hylla…": an update asked the app to quit, and the
-/// quit waits for this, within the asker's bound.
+/// The main page's answer to an update that asked to quit the app. The quit
+/// waits for it: "shown" lets it go on, "held" with the count of unsaved files
+/// makes it wait while the person saves them, "declined" calls it off.
 #[tauri::command]
-fn app_updating_shown() {
+fn app_update_answer(
+    app: tauri::AppHandle,
+    answer: String,
+    unsaved: Option<u32>,
+) -> Result<(), String> {
     #[cfg(unix)]
-    update_now::shown();
+    {
+        use update_now::PageAnswer;
+        let answer = match (answer.as_str(), unsaved) {
+            ("shown", None) => PageAnswer::Shown,
+            ("held", Some(n)) if n > 0 => PageAnswer::Held(n),
+            ("declined", None) => PageAnswer::Declined,
+            _ => {
+                return Err(format!(
+                    "app_update_answer: {answer:?} with unsaved {unsaved:?} is no answer; it is \
+                     \"shown\", \"held\" with a count above zero, or \"declined\""
+                ))
+            }
+        };
+        let page = app
+            .try_state::<std::sync::Arc<update_now::Page>>()
+            .ok_or("app_update_answer: nothing is listening for an update")?;
+        page.answer(answer);
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        // Read only where an update socket exists.
+        let _ = (app, answer, unsaved);
+        Err("app_update_answer: this system has no update socket".to_owned())
+    }
 }
 
 /// The page in this window asks before every quit from now on; until it says
@@ -2446,10 +2475,14 @@ pub fn run() {
             // Not a refusal: without it the app runs, and an install tool
             // asking it to update hears that nothing listens.
             #[cfg(unix)]
-            if let Err(e) = update_io
-                .and_then(|io| update_now::install(_app.handle(), update_root.as_std_path(), io))
             {
-                log::error!("update now: nothing can ask this app to update: {e}");
+                let page = std::sync::Arc::new(update_now::Page::default());
+                _app.manage(page.clone());
+                if let Err(e) = update_io.and_then(|io| {
+                    update_now::install(_app.handle(), update_root.as_std_path(), io, page)
+                }) {
+                    log::error!("update now: nothing can ask this app to update: {e}");
+                }
             }
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,
@@ -2730,7 +2763,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_link_network_check_show,
         remote_link_network_check_save,
         remote_link_fault,
-        app_updating_shown,
+        app_update_answer,
         app_quit_guard_ready,
         app_quit,
         remote_connections,

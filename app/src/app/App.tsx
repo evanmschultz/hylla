@@ -2111,8 +2111,15 @@ export default function App() {
           {isPhoneBuild() ? null : <PairApproval />}
           {/* Agents edit through the desktop's settings.db; the desktop asks. */}
           {isPhoneBuild() ? null : <GddTrustPrompt />}
-          {/* An update quits the desktop without asking; it says so first. */}
-          {isPhoneBuild() ? null : <UpdatingNotice />}
+          {/* An update quits the desktop without "Quit Hylla?"; it names who
+              asked, and waits while any file is unsaved. */}
+          {isPhoneBuild() ? null : (
+            <UpdatingNotice
+              dirtyEditors={
+                tabs.filter((t) => t.kind === "editor" && t.dirty).length
+              }
+            />
+          )}
 
           {hasComposer ? (
             <>

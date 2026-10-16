@@ -145,22 +145,34 @@ pub(crate) mod test_support {
     }
 }
 
-/// The name the daemon holds a terminal under. The owner is part of it, so a
-/// relaunch can tell the desktop's terminals, which it restores, from a
-/// phone's, which nothing can.
+/// The name the daemon holds a terminal under. The phone that opened one is
+/// part of it, so the next launch gives that phone its terminal back.
 pub(crate) fn session_name(owner: super::Owner, id: u32) -> String {
     match owner {
         super::Owner::Desktop => hylla_sessions::terminals::session_name(id),
-        super::Owner::Remote(_) => format!("phone-{id}"),
+        super::Owner::Remote(phone) => hylla_sessions::terminals::phone_session_name(id, &phone.0),
     }
 }
 
-/// Whose a daemon-held terminal is, as far as its name says: which phone is
-/// not in it, since no phone reattaches after a restart.
+/// Whose a daemon-held terminal is, as its name says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Named {
     Desktop,
-    Phone,
+    /// The phone that opened it; `None` for a name an older build gave,
+    /// which did not say which phone.
+    Phone(Option<super::PhoneKey>),
+}
+
+impl Named {
+    /// Who drives the terminal in this launch. One a phone opened without
+    /// saying which phone becomes the desktop's: the phone never owns a
+    /// terminal (DL-645 item 1), and no phone could prove it was the one.
+    pub(crate) fn owner(self) -> super::Owner {
+        match self {
+            Self::Desktop | Self::Phone(None) => super::Owner::Desktop,
+            Self::Phone(Some(phone)) => super::Owner::Remote(phone),
+        }
+    }
 }
 
 /// The inverse of [`session_name`]; `None` for a name this app never gives.
@@ -168,7 +180,7 @@ pub(crate) fn parse_name(name: &str) -> Option<(Named, u32)> {
     use hylla_sessions::terminals::{parse, Opener};
     parse(name).map(|(opener, id)| match opener {
         Opener::Desktop => (Named::Desktop, id),
-        Opener::Phone => (Named::Phone, id),
+        Opener::Phone(key) => (Named::Phone(key.map(super::PhoneKey)), id),
     })
 }
 
@@ -364,26 +376,25 @@ impl Link {
 
     fn say(&self, e: ClientError) -> String {
         match e {
-            // Read by the person at the terminal, who can act on it. It never
-            // names the service's process: ending it ends every shell in it.
+            // Read by the person at the terminal. Said only once a move to
+            // this version was tried and did not happen, so it promises no
+            // relaunch fixes it. It never names the service's process:
+            // ending it ends every shell in it.
             ClientError::ProtocolMismatch { daemon, client, .. } => format!(
                 "Hylla's terminal service is from another version of Hylla (it speaks version \
-                 {daemon}, this app speaks {client}), so new terminals cannot open. Terminals \
-                 already running in it keep running. To use this version, quit Hylla and open \
-                 it again: your terminals move over to this version and keep running."
+                 {daemon}, this app speaks {client}) and could not move to this version, so new \
+                 terminals cannot open. Terminals already running in it keep running."
             ),
             e => format!("terminal sessions on {}: {e}", self.socket.display()),
         }
     }
 
     fn ensure(&self) -> Result<(), String> {
-        if self.answers()? {
-            self.move_to_this_version();
+        if self.serving()? {
             return Ok(());
         }
         let _one = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.answers()? {
-            self.move_to_this_version();
+        if self.serving()? {
             return Ok(());
         }
         let mut child = self.start()?;
@@ -419,12 +430,43 @@ impl Link {
         outcome
     }
 
+    /// Whether a daemon of this version serves, once any running one has been
+    /// moved to this version. One that speaks another protocol is moved too:
+    /// Identify and Handover never change shape, so an older build's daemon
+    /// can always be asked, and refusing it would strand every terminal it
+    /// holds on the old version. False when none is running.
+    fn serving(&self) -> Result<bool, String> {
+        match self.answering()? {
+            Answering::Nobody => return Ok(false),
+            Answering::Ours => {
+                self.move_to_this_version();
+                return Ok(true);
+            }
+            Answering::Other(_) => self.move_to_this_version(),
+        }
+        match self.answering()? {
+            Answering::Nobody => Ok(false),
+            Answering::Ours => Ok(true),
+            // Not moved: the notice, when there is one, says why.
+            Answering::Other(e) => Err(self.say(e)),
+        }
+    }
+
     /// Whether a daemon answers on the socket; any failure other than none
     /// listening is an error, never a reason to start a second daemon.
     fn answers(&self) -> Result<bool, String> {
+        match self.answering()? {
+            Answering::Nobody => Ok(false),
+            Answering::Ours => Ok(true),
+            Answering::Other(e) => Err(self.say(e)),
+        }
+    }
+
+    fn answering(&self) -> Result<Answering, String> {
         match hylla_sessions::list(&self.socket, self.timeout()) {
-            Ok(_) => Ok(true),
-            Err(ClientError::DaemonNotRunning { .. }) => Ok(false),
+            Ok(_) => Ok(Answering::Ours),
+            Err(ClientError::DaemonNotRunning { .. }) => Ok(Answering::Nobody),
+            Err(e @ ClientError::ProtocolMismatch { .. }) => Ok(Answering::Other(e)),
             Err(e) => Err(self.say(e)),
         }
     }
@@ -533,6 +575,15 @@ fn handover_failed_words(e: &ClientError) -> String {
          not move to this version: {}.",
         why.trim_end_matches('.')
     )
+}
+
+/// Who answers on the daemon's socket.
+enum Answering {
+    Nobody,
+    /// A daemon of this app's protocol.
+    Ours,
+    /// A daemon of another protocol, as its mismatch said.
+    Other(ClientError),
 }
 
 /// The daemon is this app's child until the app exits; reaping it keeps a
@@ -769,9 +820,10 @@ mod tests {
     }
 
     /// The person at the terminal reads these words, so they are the whole
-    /// of what is checked: the version each side speaks, that running
-    /// terminals are safe, and that quitting and reopening moves them. The
-    /// service's pid is never offered, as ending it ends every shell.
+    /// of what is checked: the version each side speaks, that the move was
+    /// tried, and that running terminals are safe. Here the service is
+    /// another program entirely, which this app never moves. The service's
+    /// pid is never offered, as ending it ends every shell.
     #[test]
     fn a_daemon_of_another_version_is_named_in_plain_words_and_never_offers_its_pid() {
         let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
@@ -782,26 +834,41 @@ mod tests {
             PathBuf::from("/nonexistent"),
             PathBuf::from("/nonexistent"),
         );
-        let daemon = stand_in(&link, 1, |tag, _| {
-            assert_eq!(tag, Tag::Hello);
-            let theirs = hylla_sessions::proto::Mismatch {
-                protocol: hylla_sessions::PROTOCOL + 1,
-                pid: 4242,
-            };
-            vec![(Tag::Mismatch, json(&theirs))]
+        let elsewhere = dir.path().join("another-program");
+        std::fs::write(&elsewhere, "x").expect("write");
+        let theirs = identity_of(&elsewhere, true);
+        let daemon = stand_in(&link, 3, move |tag, _| match tag {
+            Tag::Hello => {
+                let theirs = hylla_sessions::proto::Mismatch {
+                    protocol: hylla_sessions::PROTOCOL + 1,
+                    pid: 4242,
+                };
+                vec![(Tag::Mismatch, json(&theirs))]
+            }
+            Tag::Identify => vec![(Tag::Identity, json(&theirs))],
+            other => panic!("the stand-in got {other:?}"),
         });
         let err = link.list().expect_err("another version");
-        daemon.join().expect("the stand-in");
+        let tags: Vec<Tag> = daemon
+            .join()
+            .expect("the stand-in")
+            .iter()
+            .map(|(t, _)| *t)
+            .collect();
         let ours = hylla_sessions::PROTOCOL;
         assert_eq!(
             err,
             format!(
                 "Hylla's terminal service is from another version of Hylla (it speaks version \
-                 {}, this app speaks {ours}), so new terminals cannot open. Terminals already \
-                 running in it keep running. To use this version, quit Hylla and open it \
-                 again: your terminals move over to this version and keep running.",
+                 {}, this app speaks {ours}) and could not move to this version, so new \
+                 terminals cannot open. Terminals already running in it keep running.",
                 ours + 1
             )
+        );
+        assert_eq!(
+            tags,
+            [Tag::Hello, Tag::Identify, Tag::Hello],
+            "asked, never moved"
         );
         assert!(!err.contains("4242"), "the service's pid is offered: {err}");
     }
@@ -943,6 +1010,75 @@ mod tests {
         assert_eq!(link.take_notice(), None, "said once");
     }
 
+    /// A newer app meeting a daemon an older build started, which speaks an
+    /// older protocol, still moves every terminal to this version: Identify
+    /// and Handover never change shape, so the mismatch is a reason to move,
+    /// never an end. Once moved, the new service answers this version.
+    #[test]
+    fn a_daemon_of_an_older_protocol_is_moved_to_this_version_and_then_serves() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let exe = dir.path().join(hylla_sessions::serve::PROGRAM);
+        std::fs::write(&exe, "old build").expect("write");
+        let old = identity_of(&exe, true);
+        std::fs::remove_file(&exe).expect("remove");
+        std::fs::write(&exe, "new build").expect("write");
+        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        let link =
+            test_support::starting(dir.path(), bounds, dir.path().join("Hylla"), exe.clone());
+        let moved = AtomicBool::new(false);
+        let daemon = stand_in(&link, 7, move |tag, _| match tag {
+            Tag::Hello if moved.load(Ordering::SeqCst) => {
+                vec![(Tag::Listing, json(&Vec::<Listed>::new()))]
+            }
+            Tag::Hello => {
+                let theirs = hylla_sessions::proto::Mismatch {
+                    protocol: hylla_sessions::PROTOCOL - 1,
+                    pid: 4242,
+                };
+                vec![(Tag::Mismatch, json(&theirs))]
+            }
+            Tag::Identify => vec![(
+                Tag::Identity,
+                json(&hylla_sessions::Identity {
+                    protocol: hylla_sessions::PROTOCOL - 1,
+                    ..old.clone()
+                }),
+            )],
+            Tag::Handover => {
+                moved.store(true, Ordering::SeqCst);
+                let result = hylla_sessions::HandoverResult {
+                    new_pid: Some(4343),
+                    failed: None,
+                };
+                vec![(Tag::HandoverResult, json(&result))]
+            }
+            other => panic!("the stand-in got {other:?}"),
+        });
+        let listed = link.list();
+        let again = link.list();
+        let firsts = daemon.join().expect("the stand-in");
+        let tags: Vec<Tag> = firsts.iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            (listed, again, tags, link.take_notice()),
+            (
+                Ok(Vec::new()),
+                Ok(Vec::new()),
+                vec![
+                    Tag::Hello,
+                    Tag::Identify,
+                    Tag::Handover,
+                    Tag::Hello,
+                    Tag::Hello,
+                    Tag::Hello,
+                    Tag::Hello
+                ],
+                None
+            ),
+            "check, identify, move, check again, list; the second call only checks and lists"
+        );
+    }
+
     /// An install missing the daemon's own program opens no terminal, and
     /// says which file is missing; it never runs the daemon as the app.
     #[test]
@@ -975,10 +1111,19 @@ mod tests {
     fn a_name_carries_its_owner_and_id_and_reads_back() {
         for (owner, named, id) in [
             (Owner::Desktop, Named::Desktop, 7),
-            (Owner::Remote(PhoneKey([3; 32])), Named::Phone, 42),
+            (
+                Owner::Remote(PhoneKey([3; 32])),
+                Named::Phone(Some(PhoneKey([3; 32]))),
+                42,
+            ),
         ] {
             assert_eq!(parse_name(&session_name(owner, id)), Some((named, id)));
+            assert_eq!(named.owner(), owner, "the owner reads back");
         }
+        // An older build's name for a phone's terminal says no phone: the
+        // terminal is the desktop's, never ended and never a stranger's.
+        assert_eq!(parse_name("phone-5"), Some((Named::Phone(None), 5)));
+        assert_eq!(Named::Phone(None).owner(), Owner::Desktop);
         for foreign in ["desktop-", "desktop-x", "phone--1", "s", "desktop-7-extra"] {
             assert_eq!(parse_name(foreign), None, "{foreign}");
         }

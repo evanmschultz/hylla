@@ -65,7 +65,7 @@ elif cmd == "handover":
 '''
 
 FAKE_APP = r'''#!/usr/bin/env python3
-import json, os, socket, sys
+import json, os, socket, sys, time
 data = sys.argv[1]
 token = "t0ken-" + str(os.getpid())
 with open(os.path.join(data, "app-control.token"), "w") as fh:
@@ -85,6 +85,20 @@ while True:
         conn.sendall(b'{"ok":false,"error":"wrong token"}\n')
         conn.close()
         continue
+    # As the real app does with files unsaved: it says it waits, again while it waits, and then
+    # either goes on (the person saved) or refuses (the person said not now).
+    waits = os.path.join(data, "app.waits")
+    if os.path.exists(waits):
+        then = open(waits).read().strip()
+        for _ in range(3):
+            conn.sendall(b'{"waiting":"2 files have unsaved changes; the person was asked"}\n')
+            time.sleep(0.2)
+        if then == "decline":
+            conn.sendall(b'{"ok":false,"error":"the person chose not to update now: '
+                         b'2 files have unsaved changes"}\n')
+            conn.close()
+            os.unlink(waits)
+            continue
     conn.sendall(json.dumps({"ok": True, "pid": os.getpid(), "notice_shown": True}).encode() + b"\n")
     conn.close()
     os.unlink(path)
@@ -273,7 +287,8 @@ def case(failures: list[str], name: str, body) -> None:
 
 
 def every_shell_moves(w: World):
-    shells = w.daemon(shells=("desktop-1", "desktop-2", "phone-3"))
+    phone = "phone-3-" + "ab" * 32
+    shells = w.daemon(shells=("desktop-1", "desktop-2", phone))
     app = w.running_app()
     run = w.run()
     assert run.returncode == 0, run.stdout + run.stderr
@@ -288,8 +303,9 @@ def every_shell_moves(w: World):
     assert state["daemon"]["pid"] == state["next_daemon_pid"], state
     assert state["daemon"]["pid"] in [p.pid for p, _ in w.recorders], state
     assert "every terminal moved: desktop-1" in run.stdout, run.stdout
-    assert "phone-3" in run.stdout and "by design" in run.stdout, run.stdout
-    assert all(json.dumps(s["pid"]) in run.stdout for s in shells[:2]), run.stdout
+    # A terminal a phone opened is kept and checked like the desktop's (DL-645).
+    assert f"{phone} (pid" in run.stdout.split("every terminal moved:")[1], run.stdout
+    assert all(json.dumps(s["pid"]) in run.stdout for s in shells), run.stdout
 
 
 def a_daemon_run_as_the_app_moves_to_its_own_program(w: World):
@@ -326,6 +342,29 @@ def an_older_build_running_is_refused_and_nothing_changes(w: World):
     run = w.run()
     assert run.returncode == 1, run.stdout + run.stderr
     assert "older build" in run.stdout and "Nothing was changed" in run.stdout, run.stdout
+    assert (w.app / "marker").read_text() == "old"
+    assert not any(c[0] == "handover" for c in w.read_state()["calls"])
+
+
+def an_update_waits_while_the_person_saves(w: World):
+    w.daemon()
+    (w.data / "app.waits").write_text("save")
+    app = w.running_app()
+    run = w.run()
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert app.wait(timeout=10) == 0, "the app did not quit once the files were saved"
+    assert run.stdout.count("the app waits for the person") == 1, run.stdout
+    assert (w.app / "marker").read_text() == "new", run.stdout
+
+
+def a_person_who_says_not_now_changes_nothing(w: World):
+    w.daemon()
+    (w.data / "app.waits").write_text("decline")
+    app = w.running_app()
+    run = w.run()
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "chose not to update now" in run.stdout, run.stdout
+    assert app.poll() is None, "the app quit although the person said not now"
     assert (w.app / "marker").read_text() == "old"
     assert not any(c[0] == "handover" for c in w.read_state()["calls"])
 
@@ -373,6 +412,7 @@ def main() -> int:
     cases = [every_shell_moves, a_daemon_run_as_the_app_moves_to_its_own_program,
              a_lost_shell_fails_loudly_and_keeps_the_old_bundle, a_failed_handover_fails_loudly,
              an_older_build_running_is_refused_and_nothing_changes,
+             an_update_waits_while_the_person_saves, a_person_who_says_not_now_changes_nothing,
              no_app_and_no_daemon_installs, a_new_build_without_a_daemon_program_is_refused]
     for body in cases:
         case(failures, body.__name__, body)

@@ -8,9 +8,11 @@ What it does, in order, and the one thing it never does:
 1. Reads which daemon holds the terminals and every desktop shell it holds, through the NEW
    install's own daemon program (`identify`, `list`), which starts nothing.
 2. Asks the running app to "update now" over its own socket, with this launch's token. The app
-   says "Updating Hylla..." and quits without asking, recording that this tool asked; every quit
-   a person starts still asks. A running app with no such socket is an older build: this stops
-   and says to quit it by hand.
+   says "Updating Hylla...", naming this tool, and quits without the quit question, recording
+   that this tool asked; every quit a person starts still asks. With a file unsaved the app
+   asks the person and waits, and so does this (`--unsaved-wait-s`); the person may say not now,
+   which stops this with nothing changed. A running app with no such socket is an older build:
+   this stops and says to quit it by hand.
 3. Waits for the app to be gone, then checks the daemon and every shell are still there.
 4. Swaps the bundle whole: the new one is copied beside the old with `ditto`, the old renamed
    aside, the new renamed in. A file a running process maps is never written over: macOS kills
@@ -21,8 +23,7 @@ What it does, in order, and the one thing it never does:
 6. Opens the new app in the background (`open -g`) and removes the old bundle.
 
 IT NEVER SIGNALS THE DAEMON, nor the app: the app quits on request and the daemon moves by
-request. A phone's terminals end with any quit, by design; they are named and left out of the
-check.
+request. Every terminal is checked, wherever it was opened: the phone never owns one (DL-645).
 
 Pointed at a lane's test app (`--app` and `--data-dir` under the lane's test dir) it touches
 nothing of the developer's.
@@ -47,7 +48,6 @@ DAEMON_PROGRAM = "hylla-sessions"
 SESSIONS_SOCKET = "sessions.sock"
 CONTROL_SOCKET = "app-control.sock"
 CONTROL_TOKEN = "app-control.token"
-PHONE_PREFIX = "phone-"
 
 
 class InstallError(Exception):
@@ -105,15 +105,10 @@ def daemon_of(identity) -> Daemon:
                   ino=identity.get("exe_ino"))
 
 
-def desktop_shells(listing) -> tuple[list[Shell], list[Shell]]:
-    """(desktop shells still running, phone shells that a quit ends)."""
-    desk, phone = [], []
-    for row in listing:
-        if row.get("exited") is not None:
-            continue
-        shell = Shell(row["session"], int(row["pid"]))
-        (phone if shell.session.startswith(PHONE_PREFIX) else desk).append(shell)
-    return desk, phone
+def running_shells(listing) -> list[Shell]:
+    """Every shell still running, the desktop's and those a phone opened alike."""
+    return [Shell(row["session"], int(row["pid"])) for row in listing
+            if row.get("exited") is None]
 
 
 def alive(pid: int) -> bool:
@@ -127,8 +122,12 @@ def alive(pid: int) -> bool:
     return True
 
 
-def update_now(data_dir: Path, notice_ms: int, timeout_s: float) -> dict | None:
-    """Asks the app on `data_dir` to quit for an update. None when no app listens there."""
+def update_now(data_dir: Path, notice_ms: int, timeout_s: float,
+               unsaved_wait_s: float) -> dict | None:
+    """Asks the app on `data_dir` to quit for an update. None when no app listens there.
+
+    With files unsaved the app asks the person and says it waits, again every few seconds; this
+    waits with it for up to `unsaved_wait_s` in all. Hanging up calls the update off in the app."""
     path = data_dir / CONTROL_SOCKET
     try:
         token = (data_dir / CONTROL_TOKEN).read_text().strip()
@@ -148,16 +147,28 @@ def update_now(data_dir: Path, notice_ms: int, timeout_s: float) -> dict | None:
                "requester": f"stable_install.py (pid {os.getpid()}, user {getpass.getuser()})"}
     with sock:
         sock.sendall((json.dumps(request) + "\n").encode())
-        reply = b""
-        while not reply.endswith(b"\n"):
-            chunk = sock.recv(4096)
-            if not chunk:
+        reader = sock.makefile("rb")
+        said, deadline = None, None
+        while True:
+            reply = reader.readline()
+            try:
+                answer = json.loads(reply)
+            except json.JSONDecodeError as e:
+                raise InstallError(f"the app's answer is not JSON: {reply!r}") from e
+            if "waiting" not in answer:
                 break
-            reply += chunk
-    try:
-        answer = json.loads(reply)
-    except json.JSONDecodeError as e:
-        raise InstallError(f"the app's answer is not JSON: {reply!r}") from e
+            # `Waiting` in update_now.rs: files are unsaved and the person was asked.
+            if answer["waiting"] != said:
+                said = answer["waiting"]
+                log(f"the app waits for the person: {said}")
+            if deadline is None:
+                deadline = time.monotonic() + unsaved_wait_s
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise InstallError(f"the person did not save within {unsaved_wait_s}s "
+                                   "(--unsaved-wait-s); the update is called off and nothing "
+                                   "was changed")
+            sock.settimeout(left)
     if not answer.get("ok"):
         raise InstallError(f"the app refused to update: {answer.get('error')}")
     return answer
@@ -240,18 +251,16 @@ def install(args) -> int:
 
     identity = ask_daemon(new_program, "identify", data, args.ask_ms)
     old = daemon_of(identity) if identity else None
-    before, phones = ([], []) if old is None else desktop_shells(
+    before = [] if old is None else running_shells(
         ask_daemon(new_program, "list", data, args.ask_ms) or [])
     if old is None:
         log("no terminal service is running; there are no terminals to keep")
     else:
-        log(f"terminal service pid {old.pid} runs {old.exe}; {len(before)} desktop "
+        log(f"terminal service pid {old.pid} runs {old.exe}; {len(before)} "
             f"terminal(s) to keep: {', '.join(s.session for s in before) or 'none'}")
-    if phones:
-        log(f"a phone's terminals end with any quit, by design: "
-            f"{', '.join(s.session for s in phones)}")
 
-    answer = update_now(data, args.notice_ms, args.ask_ms / 1000 + args.notice_ms / 1000 + 5)
+    answer = update_now(data, args.notice_ms, args.ask_ms / 1000 + args.notice_ms / 1000 + 5,
+                        args.unsaved_wait_s)
     if answer is None:
         running = app_running(old_exe)
         if running:
@@ -270,7 +279,7 @@ def install(args) -> int:
         if not alive(old.pid):
             raise InstallError(f"the terminal service pid {old.pid} died with the quit; "
                                "nothing was changed")
-        still, _ = desktop_shells(ask_daemon(new_program, "list", data, args.ask_ms) or [])
+        still = running_shells(ask_daemon(new_program, "list", data, args.ask_ms) or [])
         lost = sorted(set(before) - set(still), key=lambda s: s.session)
         if lost:
             raise InstallError(f"the quit ended {lost}; nothing was changed")
@@ -320,6 +329,9 @@ def parse(argv):
     p.add_argument("--ask-ms", type=int, default=5000, help="the bound on each question")
     p.add_argument("--move-ms", type=int, default=30000, help="the bound on the handover")
     p.add_argument("--quit-timeout-s", type=float, default=60, help="the bound on the quit")
+    p.add_argument("--unsaved-wait-s", type=float, default=1800,
+                   help="how long to wait while the app asks the person to save unsaved files; "
+                        "past it the update is called off and nothing is changed")
     p.add_argument("--no-launch", dest="launch", action="store_false",
                    help="leave the new app closed (a lane relaunches through lanes.py)")
     return p.parse_args(argv)

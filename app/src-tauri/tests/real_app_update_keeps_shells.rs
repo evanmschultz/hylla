@@ -297,7 +297,9 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, String> {
     }
 
     // The update: the wrapper is made again, so both executables are new
-    // files at the old paths, as an install leaves them.
+    // files at the old paths, as an install leaves them. The quit app's hold
+    // on its id goes first, or the relaunch would wait on this test itself.
+    first.release_id();
     let second = background::launch_as(bin, &env, None, &id);
     let verdict = shell_moved(&socket, &program, &before);
     drop(second);
@@ -326,8 +328,8 @@ async fn real_app_the_update_check_fails_when_the_daemon_is_killed_in_between() 
 }
 
 /// What the person sees as an update quits the app, in the real window: the
-/// notice covers it, names the update, says the terminals keep running, and is
-/// announced to a screen reader. Raised from the page, so the app stays up to
+/// notice covers it, names who asked (DL-645 item 2), says the terminals keep
+/// running, and is announced to a screen reader. Raised from the page, so the app stays up to
 /// be looked at; with `HYLLA_REALAPP_SHOT_DIR` set, its pixels are kept there.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
@@ -364,11 +366,25 @@ async fn real_app_the_update_notice_says_what_happens_and_is_announced() {
     drop(app.end().await);
     assert_eq!(
         seen["text"],
-        "Updating Hylla…Your terminals keep running.Hylla opens again when the update is in.",
+        "Updating Hylla…Asked by update notice test.Your terminals keep running.Hylla opens \
+         again when the update is in.",
         "{seen}"
     );
     assert_eq!(seen["live"], "assertive", "{seen}");
     assert_eq!(seen["covers"], true, "{seen}");
+}
+
+/// An update never drops an unsaved file (DL-645 item 2), in the real
+/// window: `app/tests/real-app/update-waits.test.ts`, on an app of its own,
+/// since the notice it ends on stays over the page.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_an_update_waits_for_unsaved_files_and_names_who_asked() {
+    real_app::run_specs(
+        "real_app_an_update_waits_for_unsaved_files_and_names_who_asked",
+        &["tests/real-app/update-waits.test.ts"],
+    )
+    .await;
 }
 
 /// The first update to a build with the daemon's own program: the daemon an

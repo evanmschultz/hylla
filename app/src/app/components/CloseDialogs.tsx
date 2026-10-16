@@ -32,8 +32,10 @@ type Props = {
 };
 
 /**
- * What a quit does, one line each: desktop terminals live on in the
- * terminal service; what it cannot keep, and unsaved files, are said.
+ * What a quit does, one line each: every terminal lives on in the terminal
+ * service, wherever it was opened, the phone's included (DL-645). Only a
+ * shell the app holds itself, which no terminal service holds, is said to
+ * end; so are unsaved files.
  */
 export function appCloseLines(blocker: AppCloseBlocker): string[] {
   const lines = [

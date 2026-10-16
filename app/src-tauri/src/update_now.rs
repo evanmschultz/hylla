@@ -1,11 +1,20 @@
-//! The one way to quit Hylla without asking: an install tool's "update now".
+//! The one way to quit Hylla without the quit question: an install tool's
+//! "update now" (DL-645 item 2).
 //!
 //! Every quit a person starts goes through the app's own close guard. An
 //! update has to quit the app while nobody may be at the keyboard, so the app
 //! listens on a socket in its data directory for exactly one request,
-//! `update_now`, and on it shows "Updating Hylla…", records who asked, and
-//! quits. The terminal-session daemon is left running, so every shell lives
-//! on into the updated app.
+//! `update_now`. It is never silent: every window is told who asked, the main
+//! page shows "Updating Hylla…" naming them, and the request is recorded. The
+//! terminal-session daemon is left running, so every terminal lives on into
+//! the updated app.
+//!
+//! AN UPDATE NEVER DROPS AN UNSAVED FILE. The main page answers the request
+//! first: no unsaved file, and the quit goes on; unsaved files, and the page
+//! asks the person while the update waits, telling the asker so. It goes on
+//! once every file is saved, and not at all if the person says not now or the
+//! asker stops waiting. A page that never answers while it could hold files
+//! quits nothing.
 //!
 //! A request that is refused, however it fails, quits nothing and leaves one
 //! audit line.
@@ -16,8 +25,10 @@
 //! user", not "the install tool": any program the user runs could read the
 //! token as the tool does. What the token adds is that a request names THIS
 //! launch, read from the file this launch wrote, so nothing replayed from an
-//! earlier launch is honoured. What makes it safe to offer is that the quit
-//! keeps every terminal, and that every request, honoured or refused, is
+//! earlier launch is honoured. Agents are kept to the install tool by a hook
+//! of their harness (`.claude/hooks/app_control_guard.py`), not by this
+//! socket. What makes it safe to offer is that the quit keeps every terminal
+//! and every unsaved file, and that every request, honoured or refused, is
 //! recorded with the asking process's pid and program.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -37,8 +48,12 @@ pub const SOCKET_FILE: &str = "app-control.sock";
 pub const TOKEN_FILE: &str = "app-control.token";
 /// Every request, honoured or refused, one JSON object per line.
 pub const AUDIT_FILE: &str = "app-control-audit.jsonl";
-/// Told to every window when an update quits the app, so it says so.
+/// Told to every window when an update asks to quit the app, naming who
+/// asked, so the main page answers and every window says so.
 pub const UPDATING_EVENT: &str = "hylla:updating";
+/// Told to every window when an update it heard of will not happen now,
+/// with why, so nothing goes on saying Hylla is updating.
+pub const CALLED_OFF_EVENT: &str = "hylla:update-called-off";
 /// The one action this socket honours.
 pub const UPDATE_NOW: &str = "update_now";
 
@@ -57,6 +72,14 @@ struct Request {
     requester: String,
     /// How long the app may wait for its windows to show the notice.
     notice_ms: u64,
+}
+
+/// Sent before the [`Reply`], one line of JSON, while the update waits for
+/// the person to save their files; sent again each [`ASKER_CHECK`] while it
+/// waits, which is how a gone asker is found.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Waiting {
+    pub waiting: String,
 }
 
 /// The answer, one line of JSON.
@@ -330,27 +353,66 @@ pub fn updating() -> bool {
     UPDATING.load(Ordering::SeqCst)
 }
 
-/// Raised by a window once it shows the notice.
-static SHOWN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
-
-/// A window showed "Updating Hylla…"; the quit may go on.
-pub fn shown() {
-    let (shown, said) = &SHOWN;
-    *shown.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    said.notify_all();
+/// What the main page answered an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageAnswer {
+    /// Nothing yet.
+    Silent,
+    /// "Updating Hylla…" is on screen and no file is unsaved: the quit may
+    /// go on.
+    Shown,
+    /// This many files have unsaved changes: the person is asked, and the
+    /// update waits until they are saved.
+    Held(u32),
+    /// The person said not now.
+    Declined,
 }
 
-fn wait_shown(within: Duration) -> bool {
-    let (shown, said) = &SHOWN;
-    let guard = shown.lock().unwrap_or_else(PoisonError::into_inner);
-    let (guard, _) = said
-        .wait_timeout_while(guard, within, |shown| !*shown)
-        .unwrap_or_else(PoisonError::into_inner);
-    *guard
+/// Where the main page's answer to an update lands; the app's windows reach
+/// it through their commands, a test through its own.
+pub struct Page {
+    answer: Mutex<PageAnswer>,
+    said: Condvar,
 }
+
+impl Default for Page {
+    fn default() -> Self {
+        Self {
+            answer: Mutex::new(PageAnswer::Silent),
+            said: Condvar::new(),
+        }
+    }
+}
+
+impl Page {
+    /// The page's answer: the latest one counts.
+    pub fn answer(&self, answer: PageAnswer) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = answer;
+        self.said.notify_all();
+    }
+
+    fn reset(&self) {
+        self.answer(PageAnswer::Silent);
+    }
+
+    /// The answer once it is no longer `pending`, or after `within`.
+    fn wait(&self, within: Duration, pending: impl Fn(PageAnswer) -> bool) -> PageAnswer {
+        let guard = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        let (guard, _) = self
+            .said
+            .wait_timeout_while(guard, within, |a| pending(*a))
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard
+    }
+}
+
+/// While the update waits for the person, how often the asker is checked to
+/// be still waiting: a gone asker means nothing would install after the quit.
+pub const ASKER_CHECK: Duration = Duration::from_secs(2);
 
 /// Starts listening for an update in `data_root`, on a thread of its own.
-/// `io` bounds how long one asker may take to send its line.
+/// `io` bounds how long one asker may take to send its line. The page's
+/// answers reach the listener through `page`, which the app manages.
 ///
 /// # Errors
 /// The token, the socket, or the thread cannot be made: nothing can then quit
@@ -359,15 +421,22 @@ pub fn install<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     data_root: &Path,
     io: Duration,
+    page: std::sync::Arc<Page>,
 ) -> Result<(), String> {
-    listen(data_root, io, TauriQuit(app.clone()))
+    listen(data_root, io, TauriQuit(app.clone()), page)
 }
 
 /// What an honoured request does to the app: everything else about a request
-/// is decided before either runs.
+/// is decided before any of these runs.
 pub trait Quit: Send + 'static {
-    /// Tells every window an update, asked by `requester`, quits the app.
+    /// Tells every window an update, asked by `requester`, wants to quit the
+    /// app; the main page then answers on the [`Page`].
     fn announce(&self, requester: &str);
+    /// Tells every window the update it heard of will not happen now.
+    fn called_off(&self, why: &str);
+    /// Whether a page is there that could hold unsaved files, and so must
+    /// answer before the app quits.
+    fn page_listens(&self) -> bool;
     /// Ends the app.
     fn exit(&self);
 }
@@ -381,6 +450,16 @@ impl<R: tauri::Runtime> Quit for TauriQuit<R> {
         }
     }
 
+    fn called_off(&self, why: &str) {
+        if let Err(e) = self.0.emit(CALLED_OFF_EVENT, why) {
+            log::error!("update now: the windows were not told it was called off: {e}");
+        }
+    }
+
+    fn page_listens(&self) -> bool {
+        crate::quit_guard::page_listening()
+    }
+
     fn exit(&self) {
         self.0.exit(0);
     }
@@ -388,7 +467,12 @@ impl<R: tauri::Runtime> Quit for TauriQuit<R> {
 
 /// Listens on the socket in `data_root` from a thread of its own until one
 /// request is honoured, which `quit` then carries out.
-fn listen(data_root: &Path, io: Duration, quit: impl Quit) -> Result<(), String> {
+fn listen(
+    data_root: &Path,
+    io: Duration,
+    quit: impl Quit,
+    page: std::sync::Arc<Page>,
+) -> Result<(), String> {
     let gate = Gate::new(data_root)?;
     let socket = data_root.join(SOCKET_FILE);
     // A socket left by an earlier launch of this data directory, which this
@@ -413,7 +497,7 @@ fn listen(data_root: &Path, io: Duration, quit: impl Quit) -> Result<(), String>
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        if serve(&quit, &gate, stream, io) {
+                        if serve(&quit, &gate, &page, stream, io) {
                             return;
                         }
                     }
@@ -425,13 +509,96 @@ fn listen(data_root: &Path, io: Duration, quit: impl Quit) -> Result<(), String>
     Ok(())
 }
 
+/// One line of JSON to the asker.
+fn send_line(stream: &mut UnixStream, value: &impl Serialize) -> std::io::Result<()> {
+    let line = serde_json::to_string(value).map_err(std::io::Error::other)?;
+    writeln!(stream, "{line}")
+}
+
+/// How an accepted request ends.
+enum Outcome {
+    /// Quit now; whether "Updating Hylla…" was on screen first.
+    Go { shown: bool },
+    /// Quit nothing, for this reason, which the asker and the windows hear.
+    Stop { outcome: &'static str, why: String },
+}
+
+/// What the page's answer to an accepted request comes to, waiting with the
+/// asker on `stream` for as long as the person is saving files.
+fn settle(
+    quit: &impl Quit,
+    gate: &Gate,
+    page: &Page,
+    stream: &mut UnixStream,
+    notice: Duration,
+    requester: &str,
+    peer: &Peer,
+) -> Outcome {
+    let declined = |unsaved: Option<u32>| Outcome::Stop {
+        outcome: "declined",
+        why: match unsaved {
+            Some(n) => format!("the person chose not to update now: {}", files(n)),
+            None => "the person chose not to update now".to_owned(),
+        },
+    };
+    match page.wait(notice, |a| a == PageAnswer::Silent) {
+        PageAnswer::Shown => Outcome::Go { shown: true },
+        PageAnswer::Silent if !quit.page_listens() => Outcome::Go { shown: false },
+        PageAnswer::Silent => Outcome::Stop {
+            outcome: "refused",
+            why: format!(
+                "the app's window did not answer within {} ms, so it could not check for \
+                 unsaved files; nothing quit",
+                notice.as_millis()
+            ),
+        },
+        PageAnswer::Declined => declined(None),
+        PageAnswer::Held(unsaved) => {
+            let waiting = Waiting {
+                waiting: format!(
+                    "{}; the person was asked, and the update waits until they are saved",
+                    files(unsaved)
+                ),
+            };
+            gate.record(
+                "waiting",
+                Some(&waiting.waiting),
+                Some(requester),
+                Some(peer),
+                None,
+            );
+            loop {
+                // Each send is also the check that the asker still waits:
+                // once it is gone, a quit would leave Hylla closed with
+                // nothing to install.
+                if let Err(e) = send_line(stream, &waiting) {
+                    return Outcome::Stop {
+                        outcome: "abandoned",
+                        why: format!("the program that asked stopped waiting ({e})"),
+                    };
+                }
+                match page.wait(ASKER_CHECK, |a| matches!(a, PageAnswer::Held(_))) {
+                    PageAnswer::Shown => return Outcome::Go { shown: true },
+                    PageAnswer::Declined => return declined(Some(unsaved)),
+                    PageAnswer::Held(_) | PageAnswer::Silent => {}
+                }
+            }
+        }
+    }
+}
+
+/// How many files are unsaved, in the words the asker and the record read.
+fn files(n: u32) -> String {
+    match n {
+        1 => "1 file has unsaved changes".to_owned(),
+        n => format!("{n} files have unsaved changes"),
+    }
+}
+
 /// Answers one asker; true once the app is quitting.
-fn serve(quit: &impl Quit, gate: &Gate, mut stream: UnixStream, io: Duration) -> bool {
+fn serve(quit: &impl Quit, gate: &Gate, page: &Page, mut stream: UnixStream, io: Duration) -> bool {
     let answer = |stream: &mut UnixStream, reply: &Reply| {
-        let sent = serde_json::to_string(reply)
-            .map_err(std::io::Error::other)
-            .and_then(|line| writeln!(stream, "{line}"));
-        if let Err(e) = sent {
+        if let Err(e) = send_line(stream, reply) {
             log::warn!("update now: the asker was not answered: {e}");
         }
     };
@@ -473,11 +640,22 @@ fn serve(quit: &impl Quit, gate: &Gate, mut stream: UnixStream, io: Duration) ->
             return false;
         }
     };
-    UPDATING.store(true, Ordering::SeqCst);
+    page.reset();
     quit.announce(&requester);
-    let shown = wait_shown(notice);
+    let shown = match settle(quit, gate, page, &mut stream, notice, &requester, &peer) {
+        Outcome::Go { shown } => shown,
+        Outcome::Stop { outcome, why } => {
+            gate.record(outcome, Some(&why), Some(&requester), Some(&peer), None);
+            answer(&mut stream, &Reply::refused(why.clone()));
+            quit.called_off(&why);
+            return false;
+        }
+    };
+    // Set before the answer: a Cmd-Q landing while the app exits goes
+    // through rather than asking a page that is going away.
+    UPDATING.store(true, Ordering::SeqCst);
     gate.record("quitting", None, Some(&requester), Some(&peer), Some(shown));
-    answer(
+    let replied = send_line(
         &mut stream,
         &Reply {
             ok: true,
@@ -486,6 +664,19 @@ fn serve(quit: &impl Quit, gate: &Gate, mut stream: UnixStream, io: Duration) ->
             error: None,
         },
     );
+    if let Err(e) = replied {
+        UPDATING.store(false, Ordering::SeqCst);
+        let why = format!("the program that asked stopped waiting ({e})");
+        gate.record(
+            "abandoned",
+            Some(&why),
+            Some(&requester),
+            Some(&peer),
+            Some(shown),
+        );
+        quit.called_off(&why);
+        return false;
+    }
     quit.exit();
     true
 }
@@ -593,27 +784,56 @@ mod tests {
         assert!(!text.contains(&token), "the token reached the audit file");
     }
 
-    /// What a quit did, for a test to read: who was announced, and whether
-    /// the app was ended.
+    /// What a quit did, for a test to read: who was announced, what was
+    /// called off, and whether the app was ended. `page` plays the main
+    /// page: when set, it answers each announcement as told.
     #[derive(Clone, Default)]
-    struct Recorded(std::sync::Arc<Mutex<Vec<String>>>);
+    struct Recorded {
+        seen: std::sync::Arc<Mutex<Vec<String>>>,
+        page: Option<(std::sync::Arc<Page>, PageAnswer)>,
+    }
 
     impl Quit for Recorded {
         fn announce(&self, requester: &str) {
-            self.0
+            self.seen
                 .lock()
                 .expect("record")
                 .push(format!("announce {requester}"));
+            if let Some((page, answer)) = self.page.clone() {
+                // As a page does: on its own thread, after the event.
+                std::thread::spawn(move || page.answer(answer));
+            }
+        }
+
+        fn called_off(&self, why: &str) {
+            self.seen
+                .lock()
+                .expect("record")
+                .push(format!("called off: {why}"));
+        }
+
+        fn page_listens(&self) -> bool {
+            self.page.is_some()
         }
 
         fn exit(&self) {
-            self.0.lock().expect("record").push("exit".into());
+            self.seen.lock().expect("record").push("exit".into());
         }
     }
 
     impl Recorded {
         fn seen(&self) -> Vec<String> {
-            self.0.lock().expect("record").clone()
+            self.seen.lock().expect("record").clone()
+        }
+
+        /// A main page that answers every announcement with `answer`.
+        fn with_page(answer: PageAnswer) -> (Self, std::sync::Arc<Page>) {
+            let page = std::sync::Arc::new(Page::default());
+            let quit = Self {
+                page: Some((page.clone(), answer)),
+                ..Self::default()
+            };
+            (quit, page)
         }
     }
 
@@ -633,12 +853,15 @@ mod tests {
             let _ = sending.shutdown(std::net::Shutdown::Write);
             sent
         });
-        let mut line = String::new();
+        // Read to the close, which comes once the app has done all it does
+        // for this request, so what it did is all on record.
+        let mut answer = String::new();
         BufReader::new(stream)
-            .read_line(&mut line)
+            .read_to_string(&mut answer)
             .expect("an answer");
         let _ = sender.join().expect("the sender");
-        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{line:?}: {e}"))
+        let line = answer.lines().last().unwrap_or_default();
+        serde_json::from_str(line).unwrap_or_else(|e| panic!("{answer:?}: {e}"))
     }
 
     /// Over the real socket: a bad token, a wrong action, malformed JSON, a
@@ -652,7 +875,13 @@ mod tests {
             .tempdir()
             .expect("tempdir");
         let quit = Recorded::default();
-        listen(dir.path(), Duration::from_secs(5), quit.clone()).expect("listening");
+        listen(
+            dir.path(),
+            Duration::from_secs(5),
+            quit.clone(),
+            std::sync::Arc::default(),
+        )
+        .expect("listening");
         let token = std::fs::read_to_string(dir.path().join(TOKEN_FILE)).expect("the token");
         let good = |notice_ms: u64| {
             serde_json::json!({
@@ -708,6 +937,220 @@ mod tests {
             .map(|l| l["outcome"].as_str().expect("an outcome").to_owned())
             .collect();
         assert_eq!(outcomes, ["accepted", "quitting"]);
+    }
+
+    /// A good request, as the install tool sends it, with this launch's token.
+    fn good_request(dir: &Path, notice_ms: u64) -> Vec<u8> {
+        let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).expect("the token");
+        let line = serde_json::json!({
+            "action": UPDATE_NOW,
+            "token": token,
+            "requester": "socket test",
+            "notice_ms": notice_ms,
+        });
+        format!("{line}\n").into_bytes()
+    }
+
+    /// Sends a good request on a thread of its own and hands back every line
+    /// the app answers, in order, once it closes the connection.
+    fn ask_all(dir: &Path, notice_ms: u64) -> std::thread::JoinHandle<Vec<serde_json::Value>> {
+        let mut stream = UnixStream::connect(dir.join(SOCKET_FILE)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("bound the read");
+        stream
+            .write_all(&good_request(dir, notice_ms))
+            .expect("send the request");
+        std::thread::spawn(move || {
+            BufReader::new(stream)
+                .lines()
+                .map(|l| serde_json::from_str(&l.expect("a line")).expect("json"))
+                .collect()
+        })
+    }
+
+    fn wait_for_outcome(dir: &Path, outcome: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !audit(dir).iter().any(|l| l["outcome"] == outcome) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never recorded {outcome}: {:#?}",
+                audit(dir)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// An update never drops an unsaved file (DL-645 item 2): with files
+    /// unsaved, the page holds it, the asker hears that it waits, and
+    /// nothing quits until the page says every file is saved.
+    #[test]
+    fn an_update_waits_while_files_are_unsaved_and_goes_on_once_they_are_saved() {
+        let dir = tempfile::Builder::new()
+            .prefix("un")
+            .tempdir()
+            .expect("tempdir");
+        let (quit, page) = Recorded::with_page(PageAnswer::Held(2));
+        listen(
+            dir.path(),
+            Duration::from_secs(5),
+            quit.clone(),
+            page.clone(),
+        )
+        .expect("listening");
+        let asker = ask_all(dir.path(), 1000);
+        wait_for_outcome(dir.path(), "waiting");
+        // Held well past the notice: the update waits for the person.
+        std::thread::sleep(Duration::from_millis(1500));
+        let while_held = quit.seen();
+        page.answer(PageAnswer::Shown);
+        let lines = asker.join().expect("the asker");
+        let last = lines.last().cloned().expect("an answer");
+        assert_eq!(
+            (
+                while_held,
+                lines[0]["waiting"].as_str().map(str::to_owned),
+                last["ok"].clone(),
+                quit.seen(),
+            ),
+            (
+                vec!["announce socket test".to_owned()],
+                Some(
+                    "2 files have unsaved changes; the person was asked, and the update waits \
+                     until they are saved"
+                        .to_owned()
+                ),
+                serde_json::json!(true),
+                vec!["announce socket test".to_owned(), "exit".to_owned()],
+            ),
+            "{lines:#?}"
+        );
+        let outcomes: Vec<String> = audit(dir.path())
+            .iter()
+            .map(|l| l["outcome"].as_str().expect("an outcome").to_owned())
+            .collect();
+        assert_eq!(outcomes, ["accepted", "waiting", "quitting"]);
+    }
+
+    /// The person may say not now: nothing quits, the asker is told why, the
+    /// windows hear it is called off, and a later request is still heard.
+    #[test]
+    fn a_person_who_says_not_now_keeps_the_app_and_a_later_update_still_goes() {
+        let dir = tempfile::Builder::new()
+            .prefix("un")
+            .tempdir()
+            .expect("tempdir");
+        let (quit, page) = Recorded::with_page(PageAnswer::Held(1));
+        listen(
+            dir.path(),
+            Duration::from_secs(5),
+            quit.clone(),
+            page.clone(),
+        )
+        .expect("listening");
+        let asker = ask_all(dir.path(), 1000);
+        wait_for_outcome(dir.path(), "waiting");
+        page.answer(PageAnswer::Declined);
+        let lines = asker.join().expect("the asker");
+        let why = "the person chose not to update now: 1 file has unsaved changes";
+        assert_eq!(
+            (lines.last().map(|l| l["error"].clone()), quit.seen()),
+            (
+                Some(serde_json::json!(why)),
+                vec![
+                    "announce socket test".to_owned(),
+                    format!("called off: {why}")
+                ]
+            ),
+            "{lines:#?}"
+        );
+        let outcomes: Vec<String> = audit(dir.path())
+            .iter()
+            .map(|l| l["outcome"].as_str().expect("an outcome").to_owned())
+            .collect();
+        assert_eq!(outcomes, ["accepted", "waiting", "declined"]);
+
+        let later = ask_all(dir.path(), 1000);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while audit(dir.path())
+            .iter()
+            .filter(|l| l["outcome"] == "waiting")
+            .count()
+            < 2
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the later request was not heard"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        page.answer(PageAnswer::Shown);
+        let lines = later.join().expect("the later asker");
+        assert_eq!(
+            (
+                lines.last().map(|l| l["ok"].clone()),
+                quit.seen().last().cloned()
+            ),
+            (Some(serde_json::json!(true)), Some("exit".to_owned())),
+            "{lines:#?}"
+        );
+    }
+
+    /// A page that could hold unsaved files and never answers quits
+    /// nothing: no answer is never read as "nothing unsaved".
+    #[test]
+    fn a_page_that_never_answers_quits_nothing() {
+        let dir = tempfile::Builder::new()
+            .prefix("un")
+            .tempdir()
+            .expect("tempdir");
+        let (quit, page) = Recorded::with_page(PageAnswer::Silent);
+        listen(dir.path(), Duration::from_secs(5), quit.clone(), page).expect("listening");
+        let lines = ask_all(dir.path(), 200).join().expect("the asker");
+        let error = lines
+            .last()
+            .and_then(|l| l["error"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        assert!(error.contains("did not answer within 200 ms"), "{lines:#?}");
+        assert!(
+            !quit.seen().contains(&"exit".to_owned()),
+            "{:?}",
+            quit.seen()
+        );
+    }
+
+    /// An asker that stops waiting while the person saves leaves the app
+    /// open: a quit then would close Hylla with nothing to install. A save
+    /// after it quits nothing either.
+    #[test]
+    fn an_asker_that_stops_waiting_leaves_the_app_open() {
+        let dir = tempfile::Builder::new()
+            .prefix("un")
+            .tempdir()
+            .expect("tempdir");
+        let (quit, page) = Recorded::with_page(PageAnswer::Held(3));
+        listen(
+            dir.path(),
+            Duration::from_secs(5),
+            quit.clone(),
+            page.clone(),
+        )
+        .expect("listening");
+        let mut stream = UnixStream::connect(dir.path().join(SOCKET_FILE)).expect("connect");
+        stream
+            .write_all(&good_request(dir.path(), 1000))
+            .expect("send the request");
+        wait_for_outcome(dir.path(), "waiting");
+        drop(stream);
+        wait_for_outcome(dir.path(), "abandoned");
+        page.answer(PageAnswer::Shown);
+        std::thread::sleep(Duration::from_millis(300));
+        let seen = quit.seen();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen[1].starts_with("called off: the program that asked stopped waiting"),
+            "{seen:?}"
+        );
     }
 
     /// The kernel names the asker: this process, by its uid, pid and program.

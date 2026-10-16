@@ -2800,6 +2800,103 @@ mod tests {
         crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
     }
 
+    /// The phone never owns a terminal (DL-645 item 1). One it opened over
+    /// its link lives on through a quit of the app; the next launch takes it
+    /// back; and the phone that opened it reattaches it on its next link,
+    /// with what it printed before, and types into it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_terminal_the_phone_opened_outlives_a_quit_and_comes_back_to_it_after_a_relaunch() {
+        use crate::modules::pty::test_support::{quit_one, relaunch};
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(
+            &declaration(Some(&format!("{PTY_COMMANDS},remote_pty_reattach"))),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut first = phone(&server).await;
+        let (key, pinned) = (first.key.clone(), first.desktop());
+        let pty = open_pty(&mut first, 1).await;
+        let mut before = Received::default();
+        send(&mut first, write_to(2, pty, "echo be$((1+1))fore\r")).await;
+        receive_until(&mut first, &mut before, |g| {
+            g.answered(2).is_some() && occurrences(&g.output, b"be2fore") >= 1
+        })
+        .await;
+        let shell = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+            .await
+            .expect("the listing ran")
+            .expect("the daemon lists")
+            .into_iter()
+            .find(|t| t.id == pty)
+            .expect("the phone's terminal is listed")
+            .shell_pid;
+        drop(first);
+
+        let ended = tokio::task::spawn_blocking(move || quit_one(pty))
+            .await
+            .expect("the quit ran");
+        // SAFETY: signal 0 only asks whether the pid exists.
+        let alive = |pid: u32| unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let lived = alive(shell);
+        let handle = app.handle().clone();
+        let relaunched = tokio::task::spawn_blocking(move || relaunch(&handle))
+            .await
+            .expect("the relaunch ran");
+
+        let mut again = Phone::try_resume(server.addr(), &pinned, key, PATH)
+            .await
+            .expect("the same phone comes back");
+        let mut got = Received::default();
+        send(&mut again, reattach_call(1, pty)).await;
+        receive_until(&mut again, &mut got, |g| g.answered(1).is_some()).await;
+        send(&mut again, write_to(2, pty, "echo af$((2+2))ter\r")).await;
+        receive_until(&mut again, &mut got, |g| {
+            g.answered(2).is_some() && occurrences(&g.output, b"af4ter") >= 1
+        })
+        .await;
+        let replayed = match got.answered(1) {
+            Some(DesktopFrame::OkJson { value, .. }) => value.get("replayed").cloned(),
+            _ => None,
+        };
+        let shell_after = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+            .await
+            .expect("the listing ran")
+            .expect("the daemon lists")
+            .into_iter()
+            .find(|t| t.id == pty)
+            .map(|t| t.shell_pid);
+
+        assert_eq!(
+            (
+                ended,
+                lived,
+                relaunched,
+                replayed,
+                occurrences(&got.output, b"be2fore") >= 1,
+                occurrences(&got.output, b"af4ter") >= 1,
+                shell_after,
+            ),
+            (
+                0,
+                true,
+                Ok(()),
+                Some(serde_json::json!("full")),
+                true,
+                true,
+                Some(shell),
+            ),
+            "reattach {:?}\nphone {:?}\nstray {:?}",
+            got.answered(1),
+            String::from_utf8_lossy(&got.output),
+            got.stray,
+        );
+        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
+    }
+
     /// A phone tab still naming a terminal that is gone is told so, by name,
     /// and the next terminal never takes that number over.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

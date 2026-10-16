@@ -708,50 +708,58 @@ pub(super) fn spawn_daemon(
     )
 }
 
-/// Takes over a desktop session a previous launch of this app left in the
-/// daemon, with no page yet: the page that restores it reattaches.
+/// A daemon session a previous launch of this app left running, as the next
+/// launch takes it back.
+#[cfg(unix)]
+pub(super) struct Adoptee {
+    pub id: u32,
+    /// Who drives it in this launch, from its name.
+    pub owner: Owner,
+    /// Its name in the daemon, kept as found.
+    pub name: String,
+    pub client: hylla_sessions::Client,
+    pub ring_bytes: usize,
+}
+
+/// Takes over a session a previous launch of this app left in the daemon,
+/// with nobody bound yet: a desktop page that restores it reattaches, and so
+/// does the phone that opened one, back on its link.
 #[cfg(unix)]
 pub(super) fn adopt<R: Runtime>(
     app: &AppHandle<R>,
     link: &'static daemon::Link,
-    id: u32,
-    client: hylla_sessions::Client,
-    ring_bytes: usize,
+    found: Adoptee,
 ) -> Result<Arc<Session>, String> {
     let fanout = declared_fanout(&fanout_cascade(app)?)?;
-    // Only the desktop's terminals are adopted.
-    let host = app_host(app.clone(), id, Owner::Desktop);
-    adopt_with(link, id, client, fanout, host, ring_bytes)
+    let host = app_host(app.clone(), found.id, found.owner);
+    adopt_with(link, found, fanout, host)
 }
 
 #[cfg(unix)]
 pub(super) fn adopt_with(
     link: &'static daemon::Link,
-    id: u32,
-    client: hylla_sessions::Client,
+    found: Adoptee,
     fanout: Option<Arc<Fanout>>,
     host: SessionHost,
-    ring_bytes: usize,
 ) -> Result<Arc<Session>, String> {
-    start_daemon_session(
-        link,
-        daemon::session_name(Owner::Desktop, id),
+    let Adoptee {
         id,
+        owner,
+        name,
         client,
-        Owner::Desktop,
-        fanout,
-        host,
-        Some(ring_bytes),
-        None,
-    )
+        ring_bytes,
+    } = found;
+    let ring = reload_ring_for(owner, Some(ring_bytes), fanout.as_deref());
+    start_daemon_session(link, name, id, client, owner, fanout, host, ring, None)
 }
 
-/// A desktop session whose shell ended while no app held it: its replay and
-/// exit code, kept until the user closes it.
+/// A session whose shell ended while no app held it: its replay and exit
+/// code, kept until the user closes it.
 #[cfg(unix)]
 pub(super) fn ended(
     link: &'static daemon::Link,
     name: String,
+    owner: Owner,
     client: hylla_sessions::Client,
     code: i32,
     ring_bytes: usize,
@@ -770,7 +778,7 @@ pub(super) fn ended(
         exited: Arc::new(AtomicBool::new(true)),
         answered: Arc::new(AtomicBool::new(false)),
         fanout: None,
-        owner: Owner::Desktop,
+        owner,
         sink: Arc::new(Mutex::new(Sink {
             reload: Some(reload),
             ended: Some(Gone::Exit(code)),
@@ -826,8 +834,9 @@ fn start_daemon_session(
     let let_go = Arc::new(AtomicBool::new(false));
     let forget_name = name.clone();
     let feed_name = name.clone();
-    // Once the page heard the exit, or for a phone's shell, which nothing
-    // restores: the daemon keeps every other ended session for the user.
+    // Once the page heard the exit, or once a phone's shell exited, which its
+    // phone hears at once: the daemon keeps every other ended session for
+    // the user.
     let forget: Forget = Box::new(move || {
         if let Err(e) = link.dismiss(&forget_name) {
             log::warn!("pty: {forget_name} ended but the daemon still lists it: {e}");
@@ -895,9 +904,13 @@ enum Ended {
     /// The shell exited with this code.
     Exit(i32),
     /// The feed closed with no code of its own, so it carries the one the
-    /// page is told: a local PTY's EOF, whose real code the child wait gives,
-    /// or a phone's daemon connection lost without the exit.
+    /// page is told: a local PTY's EOF, whose real code the child wait gives.
     Closed(i32),
+    /// A phone's daemon connection lost without the exit, with the code the
+    /// phone is told. The shell may still run in the daemon, so it is never
+    /// ended for this: the next launch takes it back.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Dropped(i32),
     /// This process let go of a daemon session on purpose; the shell runs
     /// on, so nobody is told of an exit.
     LetGo,
@@ -1114,7 +1127,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                             let (lock, cv) = &*pending_r;
                             lock.lock().unwrap().extend_from_slice(&lost_notice(&e));
                             cv.notify_one();
-                            break Ended::Closed(-1);
+                            break Ended::Dropped(-1);
                         }
                     }
                 },
@@ -1189,7 +1202,9 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                     (ended, Some(forget))
                 }
             };
-            let let_go = matches!(ended, Ended::LetGo);
+            // A session let go of, or whose phone connection dropped, may
+            // still run: it is the next launch's, never forgotten.
+            let keep = matches!(ended, Ended::LetGo | Ended::Dropped(_));
             let (lock, cv) = &*pending_e;
             let (reaped, lost) = {
                 let mut sink = lock_sink(&sink_e);
@@ -1212,6 +1227,12 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                         sink.ended = Some(Gone::Lost(words.clone()));
                         (false, bound.then_some(words))
                     }
+                    Ended::Dropped(code) => {
+                        if let Some(Err(e)) = sink.exit.as_ref().map(|exit| exit.send(code)) {
+                            log::debug!("pty exit send failed (channel closed): {e}");
+                        }
+                        (true, None)
+                    }
                     Ended::Exit(code) | Ended::Closed(code) => {
                         if let Some(Err(e)) = sink.exit.as_ref().map(|exit| exit.send(code)) {
                             log::debug!("pty exit send failed (channel closed): {e}");
@@ -1231,8 +1252,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                 }
             };
             if reaped {
-                // A session let go of is the next launch's, never forgotten.
-                if let (Some(forget), false) = (forget, let_go) {
+                if let (Some(forget), false) = (forget, keep) {
                     forget();
                 }
                 on_reaped();

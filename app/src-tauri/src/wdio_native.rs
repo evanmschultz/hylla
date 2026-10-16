@@ -96,8 +96,14 @@ enum Input {
     /// holding it performs it, sending `terminate:` up the responder chain.
     QuitMenuItem,
     /// The quit Apple Event the Dock's Quit sends, addressed to this process
-    /// by its pid and queued as one from the Dock is.
-    QuitAppleEvent,
+    /// by its pid and queued as one from the Dock is. With `reason`, the
+    /// four-character code the system's own quit carries at a shutdown
+    /// (`shut`), a restart (`rest`) or a logout (`logo`), as its `why?`
+    /// attribute.
+    QuitAppleEvent {
+        #[serde(default)]
+        reason: Option<String>,
+    },
     /// The main window's close button pressed, as a click on it presses it.
     CloseWindow,
     /// The main window's minimise button pressed, as a click on it presses
@@ -819,13 +825,21 @@ unsafe fn click_later(menu: *mut AnyObject, index: isize) {
 /// AppKit's `kAENoReply`: the sender does not wait, as the Dock does not.
 const AE_NO_REPLY: usize = 1;
 
-/// Queues the core `quit` Apple Event to this process by its pid.
+/// Queues the core `quit` Apple Event to this process by its pid, carrying
+/// `reason`, a four-character code, as its `why?` attribute when given.
 ///
 /// # Safety
 /// Main thread only.
-unsafe fn send_quit_event() -> serde_json::Value {
+unsafe fn send_quit_event(reason: Option<&str>) -> serde_json::Value {
     let descriptor = class(c"NSAppleEventDescriptor");
     let pid = libc::getpid();
+    let reason = match reason.map(|r| <[u8; 4]>::try_from(r.as_bytes())) {
+        None => None,
+        Some(Ok(code)) => Some(u32::from_be_bytes(code)),
+        Some(Err(_)) => {
+            return serde_json::json!({ "error": format!("{reason:?} is not a four-character code") })
+        }
+    };
     let target: *mut AnyObject = msg_send![descriptor, descriptorWithProcessIdentifier: pid];
     if target.is_null() {
         return serde_json::json!({ "error": "no descriptor for this process" });
@@ -840,6 +854,17 @@ unsafe fn send_quit_event() -> serde_json::Value {
     ];
     if event.is_null() {
         return serde_json::json!({ "error": "the quit event could not be made" });
+    }
+    if let Some(code) = reason {
+        let why: *mut AnyObject = msg_send![descriptor, descriptorWithTypeCode: code];
+        if why.is_null() {
+            return serde_json::json!({ "error": "no descriptor for the quit's reason" });
+        }
+        let _: () = msg_send![
+            event,
+            setAttributeDescriptor: why,
+            forKeyword: u32::from_be_bytes(*b"why?")
+        ];
     }
     let mut error: *mut AnyObject = std::ptr::null_mut();
     let _reply: *mut AnyObject = msg_send![
@@ -857,7 +882,7 @@ unsafe fn send_quit_event() -> serde_json::Value {
         };
         return serde_json::json!({ "error": format!("the quit event was not sent: {why}") });
     }
-    serde_json::json!({ "sent": "aevt/quit", "to_pid": pid })
+    serde_json::json!({ "sent": "aevt/quit", "to_pid": pid, "reason": reason })
 }
 
 /// A secondary click at (`x`, `y`) in the page's CSS pixels, handed to `window`.
@@ -1064,7 +1089,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 click_later(holder, index);
                 return serde_json::json!({ "app_active": active.as_bool(), "item": title });
             }
-            Input::QuitAppleEvent => return send_quit_event(),
+            Input::QuitAppleEvent { reason } => return send_quit_event(reason.as_deref()),
             Input::CloseWindow => {
                 let _: () = msg_send![window, performClose: std::ptr::null_mut::<AnyObject>()];
                 return serde_json::json!({ "app_active": active.as_bool(), "pressed": "close" });

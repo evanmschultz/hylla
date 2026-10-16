@@ -11,6 +11,12 @@
 //! question shows only there and that window may be minimised or behind
 //! Settings.
 //!
+//! Shutting down, restarting or logging out of the Mac asks too, as any
+//! terminal app does (DL-645 item 3): AppKit sends those through the same
+//! `terminate:`, and a cancelled one stops the shutdown until the person
+//! answers. The system's reason is read only to log it; it never skips the
+//! question.
+//!
 //! An update's "update now" (`update_now`) is the one quit that does not ask.
 //! A quit while no page listens goes through, as there is nobody to ask.
 
@@ -36,9 +42,34 @@ pub enum Answer {
     Ask,
 }
 
+/// Why the quit was asked for, as the system's quit event says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// Cmd-Q, the menu, the Dock, or anything that names no reason.
+    Person,
+    Shutdown,
+    Restart,
+    Logout,
+}
+
+impl Reason {
+    pub const ALL: [Self; 4] = [Self::Person, Self::Shutdown, Self::Restart, Self::Logout];
+
+    /// The reason a quit Apple Event's `keyReason` attribute carries.
+    pub fn of_code(code: u32) -> Self {
+        match &code.to_be_bytes() {
+            b"shut" | b"rsdn" => Self::Shutdown,
+            b"rest" | b"rrst" => Self::Restart,
+            b"logo" | b"rlgo" => Self::Logout,
+            _ => Self::Person,
+        }
+    }
+}
+
 /// A quit already answered, an update's quit, and a quit with no page to ask
-/// go through; every other one asks.
-pub fn decide(quitting: bool, updating: bool, listening: bool) -> Answer {
+/// go through; every other one asks, whatever the reason: shutting the Mac
+/// down asks as Cmd-Q does.
+pub fn decide(quitting: bool, updating: bool, listening: bool, _reason: Reason) -> Answer {
     if quitting || updating || !listening {
         Answer::Quit
     } else {
@@ -51,6 +82,12 @@ pub fn listening(label: &str) {
     if label == MAIN {
         LISTENING.store(true, Ordering::SeqCst);
     }
+}
+
+/// Whether the main page listens now, and so holds whatever files it has
+/// open: an update must hear from it before quitting.
+pub fn page_listening() -> bool {
+    LISTENING.load(Ordering::SeqCst)
 }
 
 /// The page in window `label` is gone: reloading, or its window closed.
@@ -78,12 +115,13 @@ fn updating() -> bool {
     }
 }
 
-/// What a quit request comes to now.
-pub fn answer_now() -> Answer {
+/// What a quit request for `reason` comes to now.
+pub fn answer_now(reason: Reason) -> Answer {
     decide(
         QUITTING.load(Ordering::SeqCst),
         updating(),
         LISTENING.load(Ordering::SeqCst),
+        reason,
     )
 }
 
@@ -98,7 +136,38 @@ mod macos {
     use objc2::{msg_send, sel};
     use tauri::{AppHandle, Emitter, Manager};
 
-    use super::{answer_now, Answer, ASK_EVENT, MAIN};
+    use super::{answer_now, Answer, Reason, ASK_EVENT, MAIN};
+
+    /// `keyReason`, the quit Apple Event's attribute naming why.
+    const KEY_REASON: u32 = u32::from_be_bytes(*b"why?");
+
+    /// Why AppKit is quitting the app now, from the Apple Event it is
+    /// handling; a quit with no such event is the person's.
+    fn reason_now() -> Reason {
+        // SAFETY: on the main thread, inside AppKit's own terminate:
+        // handling; each message is sent to a live object or nil-checked
+        // first, and the selectors are NSAppleEventManager's and
+        // NSAppleEventDescriptor's own.
+        unsafe {
+            let Some(class) = AnyClass::get(c"NSAppleEventManager") else {
+                return Reason::Person;
+            };
+            let manager: *mut AnyObject = msg_send![class, sharedAppleEventManager];
+            if manager.is_null() {
+                return Reason::Person;
+            }
+            let event: *mut AnyObject = msg_send![manager, currentAppleEvent];
+            if event.is_null() {
+                return Reason::Person;
+            }
+            let why: *mut AnyObject = msg_send![event, attributeDescriptorForKeyword: KEY_REASON];
+            if why.is_null() {
+                return Reason::Person;
+            }
+            let code: u32 = msg_send![why, typeCodeValue];
+            Reason::of_code(code)
+        }
+    }
 
     /// AppKit's `NSApplicationTerminateReply`.
     const TERMINATE_CANCEL: usize = 0;
@@ -164,7 +233,11 @@ mod macos {
         _sel: Sel,
         _sender: *mut AnyObject,
     ) -> usize {
-        if answer_now() == Answer::Quit {
+        let reason = reason_now();
+        if reason != Reason::Person {
+            log::info!("quit: the system asks Hylla to quit for a {reason:?}");
+        }
+        if answer_now(reason) == Answer::Quit {
             return TERMINATE_NOW;
         }
         let Some(app) = APP.get() else {
@@ -196,19 +269,41 @@ mod tests {
     use super::*;
 
     /// Only an answered quit, an update, or a quit with no page to ask goes
-    /// through without asking.
+    /// through without asking; shutting down, restarting and logging out ask
+    /// exactly as the person's own quit does (DL-645 item 3).
     #[test]
     fn every_quit_asks_but_an_answered_one_an_update_or_one_with_nobody_to_ask() {
-        let mut asked = Vec::new();
-        for quitting in [false, true] {
-            for updating in [false, true] {
-                for listening in [false, true] {
-                    if decide(quitting, updating, listening) == Answer::Ask {
-                        asked.push((quitting, updating, listening));
+        for reason in Reason::ALL {
+            let mut asked = Vec::new();
+            for quitting in [false, true] {
+                for updating in [false, true] {
+                    for listening in [false, true] {
+                        if decide(quitting, updating, listening, reason) == Answer::Ask {
+                            asked.push((quitting, updating, listening));
+                        }
                     }
                 }
             }
+            assert_eq!(asked, [(false, false, true)], "{reason:?}");
         }
-        assert_eq!(asked, [(false, false, true)]);
+    }
+
+    /// The system's quit reasons read as what they are, and anything else as
+    /// the person's own quit.
+    #[test]
+    fn the_systems_quit_reasons_read_back() {
+        let code = |s: &[u8; 4]| u32::from_be_bytes(*s);
+        for (four, reason) in [
+            (b"shut", Reason::Shutdown),
+            (b"rsdn", Reason::Shutdown),
+            (b"rest", Reason::Restart),
+            (b"rrst", Reason::Restart),
+            (b"logo", Reason::Logout),
+            (b"rlgo", Reason::Logout),
+            (b"quit", Reason::Person),
+            (b"\0\0\0\0", Reason::Person),
+        ] {
+            assert_eq!(Reason::of_code(code(four)), reason, "{four:?}");
+        }
     }
 }

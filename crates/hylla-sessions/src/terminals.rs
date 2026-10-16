@@ -19,11 +19,23 @@ pub fn session_name(id: u32) -> String {
     format!("{PREFIX}{id}")
 }
 
+/// The daemon session terminal `id`, opened by the phone whose link key is
+/// `phone`, runs in. The key is in the name so the next launch of the app
+/// knows which phone may drive it: the session outlives the app, and the name
+/// is the one thing the daemon keeps that the app chose. The key is the
+/// phone's public link key, never a secret.
+pub fn phone_session_name(id: u32, phone: &[u8; 32]) -> String {
+    let hex: String = phone.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{PHONE_PREFIX}{id}-{hex}")
+}
+
 /// Who opened a terminal, as its session name says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opener {
     Desktop,
-    Phone,
+    /// The phone whose public link key the name carries; `None` for a name
+    /// from a build that did not write it.
+    Phone(Option<[u8; 32]>),
 }
 
 /// Who opened the terminal a daemon session is, and its number; `None` for a
@@ -31,7 +43,13 @@ pub enum Opener {
 pub fn parse(session: &str) -> Option<(Opener, u32)> {
     let (opener, digits) = match session.strip_prefix(PREFIX) {
         Some(digits) => (Opener::Desktop, digits),
-        None => (Opener::Phone, session.strip_prefix(PHONE_PREFIX)?),
+        None => {
+            let rest = session.strip_prefix(PHONE_PREFIX)?;
+            match rest.split_once('-') {
+                Some((digits, key)) => (Opener::Phone(Some(key_of(key)?)), digits),
+                None => (Opener::Phone(None), rest),
+            }
+        }
     };
     // Only the form a name is written in, so one terminal has one name.
     if digits.is_empty() || (digits.len() > 1 && digits.starts_with('0')) {
@@ -41,6 +59,24 @@ pub fn parse(session: &str) -> Option<(Opener, u32)> {
         return None;
     }
     digits.parse().ok().map(|id| (opener, id))
+}
+
+/// A phone key as [`phone_session_name`] writes it: 64 lowercase hex digits.
+fn key_of(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut key = [0u8; 32];
+    for (i, [high, low]) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        key[i] = (digit(*high)? << 4) | digit(*low)?;
+    }
+    Some(key)
 }
 
 /// The terminal a daemon session is, whoever opened it.
@@ -122,6 +158,12 @@ mod tests {
         }
         // A terminal a phone opened is listed and closed by its number too.
         assert_eq!(id_of("phone-9"), Some(9));
+        let key: [u8; 32] = std::array::from_fn(|i| (i * 7 + 3) as u8);
+        let named = phone_session_name(9, &key);
+        assert_eq!(parse(&named), Some((Opener::Phone(Some(key)), 9)));
+        assert_eq!(parse("phone-9"), Some((Opener::Phone(None), 9)));
+        let upper = named.to_uppercase().replacen("PHONE", "phone", 1);
+        let short = &named[..named.len() - 2];
         for other in [
             "desktop-",
             "desktop-01",
@@ -130,6 +172,11 @@ mod tests {
             "desktop- 1",
             "desktop-4294967296",
             "phone-01",
+            "phone-9-",
+            short,
+            &upper,
+            &format!("{named}00"),
+            &format!("phone-09-{}", &named["phone-9-".len()..]),
             "laptop-1",
             "s",
         ] {

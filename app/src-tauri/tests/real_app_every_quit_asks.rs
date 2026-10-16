@@ -1,5 +1,6 @@
 //! Every quit a person starts asks first, in the real app: Cmd-Q, the menu's
-//! Quit, the Dock's Quit and closing the window. Each is sent the way AppKit
+//! Quit, the Dock's Quit, closing the window, and the Mac's own shutdown,
+//! restart and logout. Each is sent the way AppKit
 //! sends it (`src/wdio_native.rs`), and each must raise "Quit Hylla?" with the
 //! app still running. Cancel keeps it running; Quit ends it and leaves the
 //! terminal service and its shell running. A quit sent while the main window
@@ -156,6 +157,13 @@ async fn press(app: &RealApp, name: &str) {
 /// Asks with `input`, checks the words, cancels, and checks the app runs on
 /// with the question gone.
 async fn asks_and_cancels(what: &str, input: serde_json::Value) {
+    asks_and_cancels_logging(what, input, None).await;
+}
+
+/// [`asks_and_cancels`], also checking the app wrote `logged`: the proof a
+/// system quit's reason reached the app, so the question it raised was not
+/// asked for want of reading it.
+async fn asks_and_cancels_logging(what: &str, input: serde_json::Value, logged: Option<&str>) {
     let bin = real_app::wdio_bin(what);
     let data = short_dir("qa");
     let app = RealApp::launch(&bin, data.path()).await;
@@ -182,7 +190,15 @@ async fn asks_and_cancels(what: &str, input: serde_json::Value) {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(alive(pid), "{what}: Cancel quit the app");
     println!("{what}: asked {seen}, cancelled, still running");
-    drop(app.end().await);
+    let reaped = app.end().await;
+    if let Some(logged) = logged {
+        let out = reaped.output();
+        assert!(
+            out.contains(logged),
+            "{what}: the app never wrote {logged:?}:\n{out}"
+        );
+    }
+    drop(reaped);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -203,6 +219,27 @@ async fn real_app_the_docks_quit_asks_first() {
         serde_json::json!({ "kind": "quit_apple_event" }),
     )
     .await;
+}
+
+/// Shutting down, restarting or logging out of the Mac asks, as any terminal
+/// app does (DL-645 item 3): the system's quit, carrying its reason, raises
+/// the same question, and Cancel keeps Hylla running. The quit is sent to
+/// this app alone; the Mac is never shut down.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_shutting_down_restarting_or_logging_out_asks_first() {
+    for (code, reason) in [
+        ("shut", "Shutdown"),
+        ("rest", "Restart"),
+        ("logo", "Logout"),
+    ] {
+        asks_and_cancels_logging(
+            &format!("real_app_shutting_down_restarting_or_logging_out_asks_first ({reason})"),
+            serde_json::json!({ "kind": "quit_apple_event", "reason": code }),
+            Some(&format!("the system asks Hylla to quit for a {reason}")),
+        )
+        .await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

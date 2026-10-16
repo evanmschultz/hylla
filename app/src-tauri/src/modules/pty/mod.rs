@@ -320,8 +320,8 @@ fn adopt_once<R: tauri::Runtime>(
     }
     #[cfg(unix)]
     match daemon::link().and_then(|link| {
-        adopt_from(link, sessions, next_id, |id, client, ring| {
-            session::adopt(app, link, id, client, ring)
+        adopt_from(link, sessions, next_id, |found| {
+            session::adopt(app, link, found)
         })
     }) {
         Ok(()) => *done = true,
@@ -334,16 +334,16 @@ fn adopt_once<R: tauri::Runtime>(
     }
 }
 
-/// Every session the daemon holds that this process does not: a desktop one
-/// is taken in for a page to reattach, ended or not, and never closed here;
-/// a phone's is ended, since no phone can reattach after a restart. Also
-/// lifts `next_id` above every id the daemon holds.
+/// Every session the daemon holds that this process does not, taken in,
+/// ended or not, and never closed here: a desktop one for a page to
+/// reattach, and a phone's for the phone that opened it, back on its link
+/// (DL-645 item 1). Also lifts `next_id` above every id the daemon holds.
 #[cfg(unix)]
 fn adopt_from(
     link: &'static daemon::Link,
     sessions: &Sessions,
     next_id: &AtomicU32,
-    adopt: impl Fn(u32, hylla_sessions::Client, usize) -> Result<Arc<Session>, String>,
+    adopt: impl Fn(session::Adoptee) -> Result<Arc<Session>, String>,
 ) -> Result<(), String> {
     for listed in link.list()? {
         let Some((named, id)) = daemon::parse_name(&listed.session) else {
@@ -357,16 +357,7 @@ fn adopt_from(
         if sessions.read().unwrap().contains_key(&id) {
             continue;
         }
-        if named == daemon::Named::Phone {
-            // By name, never by attaching: nothing is taken over. A live one
-            // is hung up, and the daemon drops it when its shell goes.
-            link.dismiss(&listed.session)?;
-            log::info!(
-                "pty ended phone session {} left by a previous launch",
-                listed.session
-            );
-            continue;
-        }
+        let owner = named.owner();
         // Gone between the listing and now: nothing left to restore.
         let Some(mut client) = link.attach(&listed.session)? else {
             continue;
@@ -385,15 +376,22 @@ fn adopt_from(
                 session::ended(
                     link,
                     listed.session.clone(),
+                    owner,
                     client,
                     code,
                     listed.ring_bytes,
                 )
             }
-            None => adopt(id, client, listed.ring_bytes)?,
+            None => adopt(session::Adoptee {
+                id,
+                owner,
+                name: listed.session.clone(),
+                client,
+                ring_bytes: listed.ring_bytes,
+            })?,
         };
         sessions.write().unwrap().insert(id, session);
-        log::info!("pty adopted id={id} from the session daemon");
+        log::info!("pty adopted id={id} owner={owner:?} from the session daemon");
     }
     Ok(())
 }
@@ -1375,10 +1373,9 @@ fn bind(
     })
 }
 
-/// Quitting keeps every desktop terminal the daemon holds running for the
-/// next launch, and ends the rest: a phone's own terminal, which no phone can
-/// reattach after a restart, and any shell this process holds itself. Returns
-/// how many ended.
+/// Quitting keeps every terminal the daemon holds running for the next
+/// launch, wherever it was opened (DL-645 item 1), and ends only a shell this
+/// process holds itself, which cannot outlive it. Returns how many ended.
 pub fn quit_sessions() -> usize {
     quit(&LIVE)
 }
@@ -1399,9 +1396,10 @@ fn quit_ends(sessions: &Sessions) -> usize {
         .count()
 }
 
-/// A desktop terminal the daemon holds lives on into the next launch.
+/// A terminal the daemon holds lives on into the next launch, whoever
+/// opened it: the phone never owns one.
 fn kept_on_quit(s: &Session) -> bool {
-    s.owner == Owner::Desktop && s.outlives_app()
+    s.outlives_app()
 }
 
 fn quit(sessions: &Sessions) -> usize {
@@ -1632,6 +1630,41 @@ pub(crate) mod test_support {
 
     pub(crate) fn desktop_write(id: u32, bytes: &[u8]) -> Result<(), String> {
         write_by_id(&LIVE, id, bytes)
+    }
+
+    /// What quitting the app does to terminal `id`, through the production
+    /// quit, on a map holding it alone so a sibling test's terminals are
+    /// untouched. Returns once this launch has let go of it, so a relaunch
+    /// in the same process is not undone by this launch's late cleanup.
+    pub(crate) fn quit_one(id: u32) -> usize {
+        let one = Sessions::default();
+        let Some(held) = LIVE.write().unwrap().remove(&id) else {
+            return 0;
+        };
+        one.write().unwrap().insert(id, held.clone());
+        let ended = quit(&one);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !held.exited.load(Ordering::Acquire) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pty {id} never let go"
+            );
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // The reap after the flag is a few locks; it runs well inside this.
+        thread::sleep(std::time::Duration::from_millis(200));
+        ended
+    }
+
+    /// The next launch taking back what the daemon holds into `LIVE`, by the
+    /// production adoption.
+    pub(crate) fn relaunch<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
+        use tauri::Manager;
+        let state = app.state::<PtyState>();
+        let link = daemon::link()?;
+        adopt_from(link, &LIVE, &state.next_id, |found| {
+            session::adopt(app, link, found)
+        })
     }
 
     /// The desktop window resizing its terminal, as `pty_resize` does.
@@ -2292,8 +2325,9 @@ mod tests {
         fn relaunch(link: &'static Link) -> (Sessions, AtomicU32) {
             let map = Sessions::default();
             let next = AtomicU32::new(1);
-            adopt_from(link, &map, &next, |id, client, ring| {
-                session::adopt_with(link, id, client, None, host(&map, id), ring)
+            adopt_from(link, &map, &next, |found| {
+                let id = found.id;
+                session::adopt_with(link, found, None, host(&map, id))
             })
             .expect("adoption");
             (map, next)
@@ -2738,32 +2772,76 @@ mod tests {
             wait_for("the daemon to forget it", || names(link).is_empty());
         }
 
+        /// The phone never owns a terminal (DL-645 item 1): one it opened
+        /// lives in the daemon like the desktop's own, so a quit ends
+        /// nothing, the next launch takes it back with its output, and the
+        /// phone that opened it reattaches it there. Still that phone's
+        /// alone to drive: no other phone, and no desktop page, takes it.
         #[test]
-        fn quitting_keeps_desktop_shells_and_ends_a_phones() {
+        fn a_terminal_a_phone_opened_outlives_a_quit_and_its_phone_reattaches_it() {
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
             let (_, exit) = quiet();
             let desktop = open_in(link, &map, 7, Owner::Desktop, data, exit);
-            let (_, data) = recording();
-            let (_, exit) = quiet();
+            let (page, data) = recording();
+            let (first_exits, exit) = exits();
             let phone = open_in(link, &map, 8, PHONE, data, exit);
             let (desktop_pid, phone_pid) = (desktop.shell_pid, phone.shell_pid);
             drop((desktop, phone));
-            // The question before a quit tells the count the quit then ends.
-            assert_eq!(quit_ends(&map), 1, "the phone's shell is told as ending");
-            assert_eq!(quit(&map), 1, "only the phone's shell ends");
-            wait_for("the phone's shell to end", || !alive(phone_pid));
-            wait_for("the daemon to forget the phone's", || {
-                names(link) == ["desktop-7"]
-            });
-            assert!(alive(desktop_pid));
+            type_into(&map, 8, "echo be$((1+1))fore\n");
+            wait_for("the phone's output", || has(&page, "be2fore"));
+
+            assert_eq!(
+                quit_ends(&map),
+                0,
+                "the question tells no terminal as ending"
+            );
+            assert_eq!(quit(&map), 0, "a quit ends no terminal");
+            thread::sleep(Duration::from_millis(400));
+            assert!(alive(phone_pid), "the phone's shell died with the app");
+            assert!(alive(desktop_pid), "the desktop's shell died with the app");
+            assert!(
+                first_exits.lock().unwrap().is_empty(),
+                "a quit told the phone an exit"
+            );
+
+            let (map, next) = relaunch(link);
+            assert!(next.load(Ordering::Relaxed) > 8, "a new id would reuse 8");
+            assert_eq!(
+                detach_all(&map),
+                vec![7],
+                "the desktop restores only its own"
+            );
+            let (data, exit) = quiet();
+            let err = reattach(&map, 8, data, exit).expect_err("a desktop page took it");
+            assert!(err.contains("belongs to a phone"), "{err}");
+            let (data, exit) = quiet();
+            let stranger = PhoneKey([8; 32]);
+            let err = remote_owned(&map, "remote_pty_reattach", 8, stranger)
+                .and_then(|s| bind("remote_pty_reattach", &s, 8, data, exit))
+                .expect_err("another phone took it");
+            assert!(err.contains("another phone"), "{err}");
+
+            let (_, exit) = quiet();
+            let (seen, data) = recording();
+            let mine = remote_owned(&map, "remote_pty_reattach", 8, PhoneKey([7; 32]))
+                .expect("its own phone finds it");
+            let got = bind("remote_pty_reattach", &mine, 8, data, exit).expect("reattach");
+            assert_eq!(got.exited, None);
+            assert_eq!(mine.shell_pid, phone_pid, "the same shell");
+            assert!(has(&seen, "be2fore"), "its output comes back");
+            type_into(&map, 8, "echo af$((2+2))ter\n");
+            wait_for("live output after the relaunch", || has(&seen, "af4ter"));
+            for id in [7, 8] {
+                map.read().unwrap()[&id].kill().expect("end the shell");
+            }
         }
 
         /// A crash runs no quit: the phone's terminal is found at the next
-        /// launch, and ended there, since no phone can reattach it.
+        /// launch and taken back as the phone's, never ended.
         #[test]
-        fn a_phone_terminal_left_by_a_crash_is_ended_at_the_next_launch() {
+        fn a_phone_terminal_left_by_a_crash_is_taken_back_at_the_next_launch() {
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -2777,13 +2855,12 @@ mod tests {
             drop(held);
 
             let (map, next) = relaunch(link);
-            assert!(map.read().unwrap().is_empty(), "a phone's is never adopted");
-            assert!(
-                next.load(Ordering::Relaxed) > 9,
-                "and its id is never reused"
-            );
-            wait_for("the phone's shell to end", || !alive(pid));
-            wait_for("the daemon to forget it", || names(link).is_empty());
+            assert!(next.load(Ordering::Relaxed) > 9, "its id is never reused");
+            thread::sleep(Duration::from_millis(400));
+            assert!(alive(pid), "the phone's shell was ended");
+            let taken = map.read().unwrap().get(&9).cloned().expect("taken back");
+            assert_eq!((taken.owner, taken.shell_pid), (PHONE, pid));
+            taken.kill().expect("end the shell");
         }
 
         const TWO_MIB: usize = 2 * 1024 * 1024;
@@ -2883,8 +2960,9 @@ mod tests {
                 ring_bytes: TWO_MIB,
                 broadcast_chunks: 64,
             }));
-            adopt_from(link, &map, &next, |id, client, ring| {
-                session::adopt_with(link, id, client, Some(fanout.clone()), host(&map, id), ring)
+            adopt_from(link, &map, &next, |found| {
+                let id = found.id;
+                session::adopt_with(link, found, Some(fanout.clone()), host(&map, id))
             })
             .expect("adoption");
             let relaunched = fanout.attach().0;
@@ -2915,7 +2993,7 @@ mod tests {
             let session = open_declared(link, &map, 32, PHONE, 1 << 20, &declared, data);
             type_into(&map, 32, PRINT_ONE_AND_A_HALF_MIB);
             wait_for("the whole print on the phone", || has(&page, "do2ne"));
-            let kept = daemon_ring(link, "phone-32");
+            let kept = daemon_ring(link, &daemon::session_name(PHONE, 32));
 
             let (back, data) = recording();
             let (_, exit) = quiet();
@@ -2957,8 +3035,9 @@ mod tests {
                 ring_bytes: 1 << 20,
                 broadcast_chunks: 64,
             }));
-            adopt_from(link, &map, &next, |id, client, ring| {
-                session::adopt_with(link, id, client, Some(fanout.clone()), host(&map, id), ring)
+            adopt_from(link, &map, &next, |found| {
+                let id = found.id;
+                session::adopt_with(link, found, Some(fanout.clone()), host(&map, id))
             })
             .expect("adoption");
             let (replay, mut sub) = fanout.attach();

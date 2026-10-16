@@ -81,6 +81,22 @@ impl Reaped {
         std::mem::forget(self);
     }
 
+    /// Lets go of the claim on this launch's id once its app has ended, so
+    /// the same test can launch under that id again, as an update relaunches
+    /// the app it quit. The claim is an exclusive lock, which a second launch
+    /// from this very process would otherwise wait on until it gave up.
+    pub fn release_id(&mut self) {
+        let ended = self.pid.is_none_or(|pid| {
+            // SAFETY: signal 0 only asks whether the pid exists.
+            unsafe { libc::kill(pid as libc::pid_t, 0) != 0 }
+        });
+        assert!(
+            ended,
+            "the app still runs; its id is not this test's to give up"
+        );
+        drop(self.claim.take());
+    }
+
     /// The bundle id macOS keeps this launch's state under, when it has one.
     pub fn bundle_id(&self) -> Option<&str> {
         self.wrapper.as_ref().map(|(_, id)| id.as_str())
