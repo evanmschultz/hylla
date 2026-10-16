@@ -544,6 +544,11 @@ async fn prove(
         )
         .expect("write the sealed listing");
     }
+    if let Some(call) = std::env::var_os("HYLLA_TEST_PINNED_CALL")
+        && name == "workflow-step"
+    {
+        probe_pinned_call(&mut session, Path::new(&call));
+    }
 
     // In slice: every kept READ answers. `hylla_skill_list` first, since `hylla_skill_run`
     // names a skill it lists.
@@ -618,6 +623,47 @@ async fn prove(
         }
     }
     failures
+}
+
+/// Sends the `{"name", "arguments"}` held in `call` as the card-pinned agent, then prints its
+/// answer and every item on the pinned card with its links and attachments, read back through the
+/// same sealed session. A probe drives one write by hand this way, through the seal the runtime
+/// spawner mints for a workflow step, against this test's fresh data root.
+fn probe_pinned_call(session: &mut Gated, call: &Path) {
+    let call: Value = serde_json::from_slice(&std::fs::read(call).expect("read the probe call"))
+        .expect("the probe call is JSON");
+    let answer = session
+        .request("tools/call", call)
+        .expect("the probe call answers");
+    println!(
+        "response:\n{}",
+        serde_json::to_string_pretty(&answer).expect("JSON")
+    );
+    let read = session
+        .call("hylla_card_get", json!({}))
+        .expect("the pinned card reads");
+    let card = &read["result"]["structuredContent"];
+    assert!(card.is_object(), "the pinned card read failed: {read}");
+    let mut items = vec![("card", card)];
+    for (kind, list) in [("comment", "comments"), ("outcome", "outcomes")] {
+        let entries = card[list].as_array().into_iter().flatten();
+        items.extend(entries.map(|i| (kind, i)));
+    }
+    for question in card["questions"].as_array().into_iter().flatten() {
+        items.push(("question", question));
+        let answers = question["answers"].as_array().into_iter().flatten();
+        items.extend(answers.map(|a| ("answer", a)));
+    }
+    println!("stored links:");
+    for (kind, item) in items {
+        let shown = json!({
+            "item": kind,
+            "node_id": item["node_id"],
+            "links": item.get("links").cloned().unwrap_or_else(|| json!([])),
+            "attachments": item.get("attachments").cloned().unwrap_or_else(|| json!([])),
+        });
+        println!("{}", serde_json::to_string_pretty(&shown).expect("JSON"));
+    }
 }
 
 /// THE ORACLE: for every shipped ceiling, the gate offers exactly its slice, answers every read in

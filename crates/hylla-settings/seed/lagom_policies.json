@@ -175,7 +175,7 @@
         "hylla_card_edit": {
           "presence": "keep",
           "description": {
-            "override": "Changes a board card's title or text; the earlier text stays in its history. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and the person is asked before it first opens; a person link is a tag for someone already on the card and sends nothing."
+            "override": "Changes a board card's title or text; the earlier text stays in its history. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself."
           }
         },
         "hylla_card_get": {
@@ -443,13 +443,13 @@
         "hylla_card_ask": {
           "presence": "keep",
           "description": {
-            "override": "Asks an open question on this step's card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and the person is asked before it first opens; a person link is a tag for someone already on the card and sends nothing."
+            "override": "Asks an open question on this step's card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself."
           }
         },
         "hylla_card_comment": {
           "presence": "keep",
           "description": {
-            "override": "Appends a comment to this step's card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and the person is asked before it first opens; a person link is a tag for someone already on the card and sends nothing."
+            "override": "Appends a comment to this step's card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself."
           }
         },
         "hylla_card_get": {
@@ -461,7 +461,7 @@
         "hylla_card_outcome": {
           "presence": "keep",
           "description": {
-            "override": "Records this step's outcome on its card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and the person is asked before it first opens; a person link is a tag for someone already on the card and sends nothing."
+            "override": "Records this step's outcome on its card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself."
           }
         }
       }

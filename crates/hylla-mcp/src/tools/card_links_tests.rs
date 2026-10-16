@@ -892,6 +892,283 @@ async fn card_batch_items_carry_links() {
     assert_eq!(card.outcomes[0].links.len(), 1, "the outcome");
 }
 
+/// An id given as a comment that names a card, or an entry on no card, is refused in the very
+/// words used for an id that names nothing, so no refusal says what the id is.
+#[tokio::test]
+async fn a_comment_link_to_what_is_not_a_reachable_comment_reads_as_nothing() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let nothing = hidden_comment_refusal(&orch, "00000000-0000-7000-8000-000000000000").await;
+    let card = w.card(&orch).await;
+    assert_eq!(
+        hidden_comment_refusal(&orch, &card.node_id).await,
+        nothing,
+        "a card's id is told apart from an id that names nothing"
+    );
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let loose = work
+        .create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "loose-comment".into(),
+                author: Author::new("developer").expect("author"),
+                body: "on nothing".into(),
+                to: Vec::new(),
+            },
+            &[],
+            EntryMeta::default(),
+        )
+        .await
+        .expect("a comment on no card");
+    assert_eq!(
+        hidden_comment_refusal(&orch, &loose.id.to_string()).await,
+        nothing,
+        "a comment on no card is told apart from an id that names nothing"
+    );
+    assert!(
+        w.card(&orch).await.comments.is_empty(),
+        "nothing was written"
+    );
+}
+
+/// Lines count from 1: the served schema says so, and a 0 is refused in plain words with nothing
+/// written.
+#[tokio::test]
+async fn line_zero_is_refused_and_the_schema_says_lines_start_at_one() {
+    let router = crate::HyllaServer::combined_tool_router();
+    let tool = router
+        .list_all()
+        .into_iter()
+        .find(|t| t.name == "hylla_card_comment")
+        .expect("the comment tool is routed");
+    let schema = serde_json::Value::Object((*tool.input_schema).clone());
+    let span = &schema["$defs"]["LinkSpan"]["properties"];
+    assert_eq!(span["start"]["minimum"], 1, "{schema:#}");
+    assert_eq!(span["end"]["minimum"], 1, "{schema:#}");
+
+    let w = World::new().await;
+    let orch = w.orch().await;
+    for (start, end) in [(0, 2), (0, 0)] {
+        let refused = orch
+            .run_card_comment(comment(
+                "[zero](./ref/z)",
+                vec![link("z", notes_lines(&w, start, end))],
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "link-invalid", "{refused:?}");
+        assert!(
+            refused.to_string().contains("the first line is 1"),
+            "{refused}"
+        );
+    }
+    let card = w.card(&orch).await;
+    assert!(card.comments.is_empty() && card.attachments.is_empty());
+}
+
+/// A second file beside the project, so linking it copies it in too.
+fn outside_too(w: &World) -> String {
+    let path = w.project.parent().expect("base").join("outside-too.md");
+    std::fs::write(&path, b"four\nfive\n").expect("second outside file");
+    path.display().to_string()
+}
+
+fn batch_comment(path: String) -> BoardBatchItem {
+    BoardBatchItem::Comment {
+        card_key: CARD.into(),
+        body: "[c](./ref/c)".into(),
+        escalate: false,
+        label: None,
+        notify: None,
+        to: Vec::new(),
+        links: vec![link(
+            "c",
+            LinkTargetWire::File {
+                path,
+                lines: None,
+                branch: None,
+            },
+        )],
+    }
+}
+
+/// A batch whose write fails midway, after every item passed its checks, keeps the copy the item
+/// that landed made and leaves none for the items never attempted: the third item's copy, made
+/// while it was checked, is gone, and nothing is attached for it.
+#[tokio::test]
+async fn a_batch_stopped_midway_leaves_no_copy_for_the_items_never_attempted() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let first = w.outside().await;
+    let third = outside_too(&w);
+    let before = files_under(&w.project);
+    let work = orch.work_for(BOARD_BATCH).expect("work");
+    let items = [
+        batch_comment(first),
+        BoardBatchItem::Create {
+            card_key: Some("second".into()),
+            column: "backlog".into(),
+            title: "second".into(),
+            body: "b".into(),
+            refs: Vec::new(),
+            work_refs: Vec::new(),
+            parent_card_key: None,
+            to: Vec::new(),
+            links: Vec::new(),
+        },
+        batch_comment(third),
+    ];
+    let mut plan = BoardPlan::default();
+    let mut steps = Vec::new();
+    for item in items {
+        let step = orch
+            .plan_item(work, &mut plan, "orchestrator", item)
+            .await
+            .expect("every item passes its checks");
+        steps.push(("item", serde_json::json!({}), Planned::Board(step)));
+    }
+    assert_eq!(
+        files_under(&w.project).len(),
+        before.len() + 2,
+        "checking the items copied both files in"
+    );
+    // A rival claims the second key after the checks and before the write.
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Card,
+            key: "second".into(),
+            author: Author::new("rival").expect("author"),
+            body: "rival".into(),
+            to: Vec::new(),
+        },
+        &[],
+    )
+    .await
+    .expect("rival");
+
+    let err = orch
+        .run_planned(BOARD_BATCH, work, &mut plan, steps)
+        .await
+        .unwrap_err();
+    let CardToolError::BatchIncomplete { ref items, .. } = err else {
+        panic!("{err:?}");
+    };
+    let statuses: Vec<BatchItemStatus> = items.iter().map(|i| i.status).collect();
+    assert_eq!(
+        statuses,
+        [
+            BatchItemStatus::Landed,
+            BatchItemStatus::Failed,
+            BatchItemStatus::NotAttempted
+        ]
+    );
+    assert_eq!(
+        files_under(&w.project).len(),
+        before.len() + 1,
+        "only the landed item's copy is left"
+    );
+    let card = w.card(&orch).await;
+    let [said] = card.comments.as_slice() else {
+        panic!("only the first comment: {:?}", card.comments);
+    };
+    assert_eq!(said.attachments.len(), 1, "{:?}", said.attachments);
+    assert!(card.attachments.is_empty(), "{:?}", card.attachments);
+}
+
+/// A batch whose audit row cannot be started, because the serve's run has ended, writes nothing
+/// and leaves no copy any of its items' links made.
+#[tokio::test]
+async fn a_batch_whose_audit_cannot_start_leaves_no_copy() {
+    let w = World::new().await;
+    let audit = hylla_audit::AuditDb::open_in_memory()
+        .await
+        .expect("audit.db");
+    let orch = w.orch().await.with_audit(audit.clone());
+    audit
+        .start_live_run(&hylla_audit::LiveRunStart {
+            run_id: "ended".to_owned(),
+            workflow_id: None,
+            agent_id: "orchestrator".to_owned(),
+            run_kind: "mcp-serve".to_owned(),
+            step_key: None,
+            harness: "test/0".to_owned(),
+            model: String::new(),
+            started_ms: 1,
+        })
+        .await
+        .expect("a run");
+    orch.live_run
+        .set("ended".to_owned())
+        .expect("the serve's run");
+    crate::close_live_run(&audit, "ended", true)
+        .await
+        .expect("the run ends");
+    let first = w.outside().await;
+    let second = outside_too(&w);
+    let before = files_under(&w.project);
+
+    let err = orch
+        .run_board_batch(BoardBatchParams {
+            author: "orchestrator".into(),
+            items: vec![batch_comment(first), batch_comment(second)],
+        })
+        .await
+        .unwrap_err();
+    let CardToolError::BatchIncomplete { ref items, .. } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(
+        items[0].error.as_ref().expect("why").hylla_error,
+        "audit-write-failed",
+        "{err}"
+    );
+    assert_eq!(files_under(&w.project), before, "no copy is left");
+    let card = w.card(&orch).await;
+    assert!(card.comments.is_empty() && card.attachments.is_empty());
+}
+
+/// A card links itself once it is made, as the tool text says; a card being made cannot, since
+/// the key names no card yet, and nothing is written.
+#[tokio::test]
+async fn a_card_links_itself_only_once_it_is_made() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let itself = |card_id: &str| {
+        vec![link(
+            "me",
+            LinkTargetWire::Card {
+                card_id: card_id.into(),
+            },
+        )]
+    };
+    let refused = orch
+        .run_card_create(CardCreateParams {
+            card_id: Some("fresh".into()),
+            author: "orchestrator".into(),
+            column: "backlog".into(),
+            title: "Fresh".into(),
+            body: "[me](./ref/me)".into(),
+            links: itself("fresh"),
+            ..CardCreateParams::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "card-not-found", "{refused:?}");
+    let agent = w.serve(Some(World::agent_pin())).await;
+    agent
+        .run_card_comment(CardCommentParams {
+            body: "[this card](./ref/me)".into(),
+            links: itself(CARD),
+            ..CardCommentParams::default()
+        })
+        .await
+        .expect("a pinned agent links its own card");
+    let card = w.card(&orch).await;
+    assert_eq!(card.comments[0].links.len(), 1);
+}
+
 /// Lines past the end of the file refuse the write whole: no comment, no file.
 #[tokio::test]
 async fn lines_past_the_file_write_nothing() {
