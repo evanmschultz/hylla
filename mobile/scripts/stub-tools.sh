@@ -13,8 +13,8 @@
 #
 # `security` and `codesign` answer from, and log to, the parent of the bin dir
 # they are linked into; `codesign -d --entitlements` also prints the file
-# FAKE_ENTITLEMENTS names. `xcrun` serves the `simctl list` JSON in the file
-# FAKE_DEVICES names, reports an install by name, and records an `altool` call
+# FAKE_ENTITLEMENTS names. `xcrun` serves `simctl list runtimes` from the file
+# FAKE_RUNTIMES names and other `simctl list` JSON from FAKE_DEVICES, reports an install by name, and records an `altool` call
 # in SEEN/altool, exiting with ALTOOL_EXIT. `tauri` runs inside a fixture repo
 # that a test commits and then compares against, so it takes its orders from
 # the environment and writes its record outside the repo:
@@ -59,7 +59,9 @@ case ${0##*/} in
     esac
     ;;
   xcrun)
-    if [ "${1:-} ${2:-}" = "simctl list" ]; then
+    if [ "${1:-} ${2:-} ${3:-}" = "simctl list runtimes" ]; then
+      cat "$FAKE_RUNTIMES"
+    elif [ "${1:-} ${2:-}" = "simctl list" ]; then
       cat "$FAKE_DEVICES"
     elif [ "${1:-} ${2:-}" = "simctl install" ]; then
       echo "fake-xcrun: install reached" >&2

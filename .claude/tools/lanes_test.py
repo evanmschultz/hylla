@@ -974,6 +974,10 @@ class FakeXcode:
         self.dev, self.hub, self.calls, self.started = dev, list(running), [], []
         # udid -> {name, udid, state}: what `simctl list devices --json` reports.
         self.devices = {d["udid"]: dict(d) for d in devices}
+        # The recorded runtimes plus "rt", the runtime the slot and viewer cases boot.
+        rt = {"identifier": "rt", "name": "rt", "isAvailable": True,
+              "supportedDeviceTypes": [_devtype("iPhone 17")]}
+        self.runtimes = {"runtimes": RECORDED_RUNTIMES["runtimes"] + [rt]}
 
     def __call__(self, argv):
         self.calls.append(list(argv))
@@ -992,6 +996,8 @@ class FakeXcode:
             return (0, "", "")
         if argv[:3] == ["xcrun", "simctl", "delete"]:
             return (0, "", "") if self.devices.pop(argv[3], None) else (1, "", "no such device")
+        if argv[:4] == ["xcrun", "simctl", "list", "runtimes"]:
+            return (0, json.dumps(self.runtimes), "")
         if argv[:4] == ["xcrun", "simctl", "list", "devices"]:
             return (0, json.dumps({"devices": {"rt": list(self.devices.values())}}), "")
         if argv[:3] == ["xcrun", "simctl", "install"]:
@@ -1060,6 +1066,230 @@ def run_sim(job, root, fake, show, load=IDLE, wait_s=5.0, poll_s=0.05):
 
 def creates(fake):
     return [c for c in fake.calls if c[:3] == ["xcrun", "simctl", "create"]]
+
+
+def _devtype(name, family="iPhone"):
+    slug = name.replace(" ", "-").replace("(", "").replace(")", "")
+    return {"bundlePath": f"/Library/Developer/CoreSimulator/Profiles/DeviceTypes/{name}"
+                          ".simdevicetype",
+            "name": name, "productFamily": family,
+            "identifier": f"com.apple.CoreSimulator.SimDeviceType.{slug}"}
+
+
+# Shaped like `xcrun simctl list runtimes --json` from Xcode 27, trimmed to the fields read. Only the
+# iOS 27.1 entry is real: it supports ONE device type, and neither the old default nor the newest Pro
+# is it. The rest is edited to reach edge cases: iOS 27.0 lists an iPad first, so "the first type"
+# and "the first iPhone" differ, and the unavailable 26.4 and iPad-only runtimes are made up.
+RECORDED_RUNTIMES = {"runtimes": [
+    {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0", "name": "iOS 27.0",
+     "version": "27.0", "isAvailable": True, "platform": "iOS",
+     "supportedDeviceTypes": [_devtype("iPad Pro 13-inch (M5)", "iPad"),
+                              _devtype("iPhone 18 Pro"), _devtype("iPhone 17")]},
+    {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-1", "name": "iOS 27.1",
+     "version": "27.1", "isAvailable": True, "platform": "iOS",
+     "supportedDeviceTypes": [_devtype("iPhone Duo")]},
+    {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-4", "name": "iOS 26.4",
+     "version": "26.4", "isAvailable": False, "platform": "iOS",
+     "availabilityError": "runtime bundle missing",
+     "supportedDeviceTypes": [_devtype("iPhone 17")]},
+    {"identifier": "com.apple.CoreSimulator.SimRuntime.iPadOS-x", "name": "iPadOS x",
+     "version": "1.0", "isAvailable": True, "platform": "iOS",
+     "supportedDeviceTypes": [_devtype("iPad Air", "iPad")]},
+]}
+IOS_27_0 = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
+IOS_27_1 = "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
+
+
+def sim_device_type_comes_from_the_runtime():
+    """`simctl create` refused 'Incompatible device' when a fixed default device type was not one
+    the chosen runtime supports: an omitted type is the runtime's own first iPhone, a given one
+    is checked against the runtime and refused naming what it supports."""
+    pick = lanes.sim_device_type
+    got = pick(RECORDED_RUNTIMES, IOS_27_1)
+    if got != "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo":
+        fail(f"iOS 27.1's only device type was not chosen: {got!r}")
+    got = pick(RECORDED_RUNTIMES, IOS_27_0)
+    if got != "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro":
+        fail(f"iOS 27.0's first iPhone was not chosen: {got!r}")
+    if pick(RECORDED_RUNTIMES, "iOS 27.0") != got:
+        fail("the runtime's name did not resolve like its identifier")
+    got = pick(RECORDED_RUNTIMES, "com.apple.CoreSimulator.SimRuntime.iPadOS-x")
+    if got != "com.apple.CoreSimulator.SimDeviceType.iPad-Air":
+        fail(f"a runtime with no iPhone did not fall to its first supported type: {got!r}")
+    for given in ("iPhone 17", "com.apple.CoreSimulator.SimDeviceType.iPhone-17"):
+        got = pick(RECORDED_RUNTIMES, IOS_27_0, given)
+        if got != "com.apple.CoreSimulator.SimDeviceType.iPhone-17":
+            fail(f"a supported given type {given!r} resolved to {got!r}")
+    for runtime, given, why in (
+            (IOS_27_1, "iPhone 17", "iPhone Duo"),
+            (IOS_27_1, "iPhone 18 Pro", "iPhone Duo"),
+            ("com.apple.CoreSimulator.SimRuntime.iOS-99-0", None, IOS_27_1),
+            ("com.apple.CoreSimulator.SimRuntime.iOS-26-4", None, "runtime bundle missing")):
+        try:
+            got = pick(RECORDED_RUNTIMES, runtime, given)
+            fail(f"{runtime} with {given!r} was accepted as {got!r}")
+        except lanes.LaneError as e:
+            if why not in str(e):
+                fail(f"the refusal of {runtime} with {given!r} does not name {why!r}: {e}")
+    try:
+        pick({"runtimes": []}, IOS_27_1)
+        fail("no installed runtime at all was accepted")
+    except lanes.LaneError:
+        pass
+
+
+def _rt(ident, version, available=True, platform="iOS", types=("iPhone 17",)):
+    return {"identifier": ident, "name": ident, "version": version, "isAvailable": available,
+            "platform": platform, "supportedDeviceTypes": [_devtype(t) for t in types]}
+
+
+def sim_runtime_omitted_is_the_newest_available_ios():
+    """A fixed default runtime (iOS 26.4) was not installed: omitted, the runtime is the newest
+    AVAILABLE iOS one simctl lists, by version and never by list order; given, it resolves by
+    name or identifier to the identifier."""
+    got = lanes.sim_runtime(RECORDED_RUNTIMES)
+    if got != IOS_27_1:
+        fail(f"the newest available iOS runtime was not chosen: {got!r}")
+    if lanes.sim_runtime(RECORDED_RUNTIMES, "iOS 27.0") != IOS_27_0:
+        fail("a runtime given by name did not resolve to its identifier")
+    listing = {"runtimes": [
+        _rt("ios-27-10", "27.10"), _rt("ios-27-9", "27.9"),
+        _rt("ios-28-0-gone", "28.0", available=False),
+        _rt("watch-30", "30.0", platform="watchOS"), _rt("vision-40", "40.0", platform="xrOS")]}
+    got = lanes.sim_runtime(listing)
+    if got != "ios-27-10":
+        fail(f"27.10 is newer than 27.9 and the only newer ones are unavailable or not iOS: {got!r}")
+    for listing, why in (({"runtimes": []}, "no available iOS runtime"),
+                         ({"runtimes": [_rt("w", "30.0", platform="watchOS"),
+                                        _rt("old", "26.4", available=False)]},
+                          "no available iOS runtime")):
+        try:
+            got = lanes.sim_runtime(listing)
+            fail(f"a listing with no available iOS runtime picked {got!r}")
+        except lanes.LaneError as e:
+            if why not in str(e):
+                fail(f"the refusal does not say {why!r}: {e}")
+    rt, dt = lanes.sim_pick(RECORDED_RUNTIMES)
+    if (rt, dt) != (IOS_27_1, "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"):
+        fail(f"omitting both did not pick the newest runtime and its own iPhone: {(rt, dt)}")
+    rt, dt = lanes.sim_pick(RECORDED_RUNTIMES, "iOS 27.0", "iPhone 17")
+    if (rt, dt) != (IOS_27_0, "com.apple.CoreSimulator.SimDeviceType.iPhone-17"):
+        fail(f"a given runtime and type did not resolve to identifiers: {(rt, dt)}")
+
+
+def sim_pick_verb_prints_the_pair_or_refuses():
+    """`lanes.py sim-pick` is what self-pair.sh and sim-run.sh call, so they choose exactly as
+    `sim` does: it prints `<runtime> <device type>` and exits 0, or refuses naming why."""
+    saved = lanes.sim_runtimes
+    lanes.sim_runtimes = lambda runner=None: RECORDED_RUNTIMES
+    try:
+        rc, out = cli(["sim-pick"])
+        if rc != 0 or out != f"{IOS_27_1} com.apple.CoreSimulator.SimDeviceType.iPhone-Duo\n":
+            fail(f"bare sim-pick: rc {rc!r}, printed {out!r}")
+        rc, out = cli(["sim-pick", "--runtime", "iOS 27.0"])
+        if rc != 0 or out != f"{IOS_27_0} com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro\n":
+            fail(f"sim-pick --runtime: rc {rc!r}, printed {out!r}")
+        rc, out = cli(["sim-pick", "--runtime", IOS_27_1, "--device-type", "iPhone 17"])
+        if not isinstance(rc, lanes.LaneError) or "iPhone Duo" not in str(rc) or out:
+            fail(f"an unsupported type was not refused naming the supported ones: {rc!r} {out!r}")
+    finally:
+        lanes.sim_runtimes = saved
+
+
+class _Reached(Exception):
+    """A stub of a step that starts something real was reached."""
+
+
+def _stub_sim_starts():
+    """Replace every step of sim_run that starts something real (the focus watch, the boot slot,
+    the keeper) with a recorder that raises, so no case here can ever spawn a process. Returns
+    (the list each reached step's name is appended to, a function that restores them)."""
+    reached = []
+    saved = (lanes.focus.Watch, lanes.sim_boot_slot, lanes.lanetest.spawn_keeper)
+
+    class Watch:
+        def __init__(self, *a, **k):
+            reached.append("watch")
+
+        def start(self):
+            return self
+
+        def stop(self):
+            return None
+
+    @contextlib.contextmanager
+    def slot(*a, **k):
+        reached.append("slot")
+        yield
+
+    def keeper(*a, **k):
+        reached.append("keeper")
+        raise _Reached("keeper")
+
+    lanes.focus.Watch, lanes.sim_boot_slot, lanes.lanetest.spawn_keeper = Watch, slot, keeper
+
+    def restore():
+        lanes.focus.Watch, lanes.sim_boot_slot, lanes.lanetest.spawn_keeper = saved
+    return reached, restore
+
+
+def sim_refuses_an_unsupported_device_type_before_creating():
+    """A device type or runtime that cannot be created refuses before the focus watch, the boot
+    slot or a keeper is reached, naming what would work. Positive control: a supported pair DOES
+    reach all three, so a stub that is never called cannot pass this."""
+    dev, root = fake_xcode_root("simtype")
+    fake = FakeXcode(dev)
+    reached, restore = _stub_sim_starts()
+    try:
+        for device_type, runtime, why in (("iPhone 18 Pro", IOS_27_1, "iPhone Duo"),
+                                          (None, "com.apple.CoreSimulator.SimRuntime.iOS-26-4",
+                                           "runtime bundle missing")):
+            try:
+                lanes.sim_run("typed", "/x/App.app", "io.t.app", device_type, runtime, 300,
+                              root=root, runner=fake, watch_s=0, focus_runner=fake,
+                              sleep=lambda s: None, load=IDLE)
+                fail(f"{device_type!r} on {runtime} reached simctl")
+            except lanes.LaneError as e:
+                if why not in str(e):
+                    fail(f"the refusal does not name {why!r}: {e}")
+            except _Reached:
+                fail(f"{device_type!r} on {runtime} reached a keeper before refusing")
+            if reached:
+                fail(f"{device_type!r} on {runtime} refused only after starting {reached}")
+            del reached[:]
+        try:
+            lanes.sim_run("typed", "/x/App.app", "io.t.app", None, None, 300, root=root,
+                          runner=fake, watch_s=0, focus_runner=fake, sleep=lambda s: None,
+                          load=IDLE)
+            fail("control: the stubbed keeper was not reached")
+        except _Reached:
+            pass
+        if reached != ["watch", "slot", "keeper"]:
+            fail(f"control: a supported pair reached {reached}, not watch, slot, keeper")
+    finally:
+        restore()
+    if creates(fake):
+        fail(f"a refused device type still created a simulator: {creates(fake)}")
+
+
+def sim_omitted_runtime_and_type_create_the_newest_pair():
+    """With neither --runtime nor --device-type, `sim` creates on the newest available iOS
+    runtime with that runtime's own iPhone. The keeper is stubbed to this process's pid, so no
+    process is spawned."""
+    dev, root = fake_xcode_root("simpick")
+    fake = FakeXcode(dev)
+    reached, restore = _stub_sim_starts()
+    lanes.lanetest.spawn_keeper = lambda *a, **k: os.getpid()
+    try:
+        lanes.sim_run("picked", "/x/App.app", "io.t.app", None, None, 300, root=root,
+                      runner=fake, watch_s=0, focus_runner=fake, sleep=lambda s: None,
+                      load=IDLE)
+    finally:
+        restore()
+    made = creates(fake)
+    want = ["com.apple.CoreSimulator.SimDeviceType.iPhone-Duo", IOS_27_1]
+    if len(made) != 1 or made[0][4:] != want:
+        fail(f"omitted runtime and type created {made}, not one {want}")
 
 
 def sim_boot_waits_for_the_one_machine_slot():
@@ -2657,6 +2887,11 @@ def main():
                  app_launch_without_a_hook_starts_no_watcher,
                  watches_fail_when_the_screen_moves,
                  sim_viewer_is_opt_in_reused_and_closed,
+                 sim_device_type_comes_from_the_runtime,
+                 sim_refuses_an_unsupported_device_type_before_creating,
+                 sim_runtime_omitted_is_the_newest_available_ios,
+                 sim_pick_verb_prints_the_pair_or_refuses,
+                 sim_omitted_runtime_and_type_create_the_newest_pair,
                  sim_boot_waits_for_the_one_machine_slot, sim_boot_waits_for_the_load_limit,
                  sim_second_boot_for_a_job_is_refused_and_release_deletes_it,
                  warm_lane_runs_its_own_code, stale_seed_refreshes_itself,
