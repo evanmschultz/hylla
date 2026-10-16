@@ -19791,3 +19791,14 @@ a write separate from the edit; a no-change edit adds a version or a thread line
 
 Broken if: a terminal is hidden from, or refused to, a paired phone because another device opened it;
 any per-terminal phone owner survives in the code or the docs.
+
+## DL-657 · THE PHONE STAYS ON THE TERMINAL IT CHOSE; THE DEVICE THAT OPENS A TERMINAL HOLDS IT FIRST (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-653 and the "both live" ruling of 2026-09-19)
+
+1. A phone showing a terminal it opened or picked from the list stays on it, through desktop tab
+   switches, desktop quits and relaunches. Only the phone's "On screen" choice follows the tab the
+   desktop shows; that is what the choice means.
+2. Opening a terminal counts as interacting with it, so the device that opened it holds control
+   first. The other side shows its usual "has control" state until it types or taps.
+
+Broken if: a phone that picked a terminal is moved to another without the person asking; a terminal
+the phone just opened says the desktop has control.
