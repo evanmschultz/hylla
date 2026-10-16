@@ -19765,3 +19765,18 @@ desktop; the shutdown question says terminals keep running.
 
 Broken if: a link on a detached HEAD records a guessed branch; the refusal is silent or untyped; its
 words point at a control the person cannot find.
+
+## DL-655 · A CARD EDIT MOVES ITS LINK EDGES IN THE SAME WRITE (orchestrator-ruled 2026-10-16, card 6d2d4f68; under DL-644)
+
+1. A link written on a card or comment also writes a `refers_to` edge, and that edge is what stops a
+   linked card or comment being deleted. An edit that changes a card's links must keep the edges
+   true. Otherwise a linked card can be deleted while still linked, or a stale edge blocks a delete
+   that should be allowed.
+2. So the edit opens the edges for added links and closes the edges for removed ones, in the same
+   atomic write as the edit. The work graph's write rule widens for exactly this: an edit may open
+   and close `refers_to` edges whose source is the card it edits, and nothing more. A second,
+   separate write is not allowed, and neither is an edit that changes links without moving edges.
+3. An edit that changes nothing writes nothing: no new version, no thread line.
+
+Broken if: after an edit, a linked target can be deleted, or an unlinked one can't; the edges move in
+a write separate from the edit; a no-change edit adds a version or a thread line.
