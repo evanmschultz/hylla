@@ -871,7 +871,8 @@ impl CardAnswerRunner {
                 },
                 other => other.into(),
             })?;
-            // Each file a link attached is the person's own pick (DL-534 item 1).
+            // Each file a link attached is the person's own pick, so it is
+            // trusted as theirs.
             for node in self.work.attachments_of(&answer.id).await? {
                 crate::work_board::trust_own_file(
                     &self.settings,

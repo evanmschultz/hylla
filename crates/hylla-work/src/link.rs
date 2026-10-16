@@ -1,11 +1,11 @@
 //! A file a link points at, pinned so the link always shows the bytes it was
-//! made on (DL-644 item 4, DL-650).
+//! made on.
 //!
 //! A file committed in the project's repository is pinned to that commit and
 //! read from the commit's own tree, never from disk. A file with no commit to
 //! pin to is pinned by its size and SHA-256, and a later change makes the read
 //! refuse rather than show other lines. A file outside the project is copied
-//! in first, as attaching already does (DL-644 item 7).
+//! in first, as attaching already does.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -20,8 +20,7 @@ use uuid::Uuid;
 use crate::new_file::{self, NewFileError};
 use crate::{AttachPolicy, AttachmentFile, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
-/// One link an item carries beside its text (DL-644 item 2, DL-650). The
-/// text shows `[label](./ref/<key>)`; what the key points at is said here
+/// One link an item carries beside its text. The text shows `[label](./ref/<key>)`; what the key points at is said here
 /// and only here, so nothing is ever read back out of the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -334,7 +333,7 @@ pub enum LinkError {
         key: String,
     },
     /// A person target for someone not on the card before this item: being
-    /// named by the item being written does not count (DL-644 item 1).
+    /// named by the item being written does not count.
     #[error("{id} is not on this card yet, so this item cannot tag them")]
     NotOnCard {
         /// Their board identity.

@@ -37,6 +37,14 @@ pub fn git_opens_on_this_thread() -> u64 {
     crate::git::opens_on_this_thread()
 }
 
+/// How many times any thread has tried to open the git repository at
+/// `repo_root` through this crate, for a caller that opens on a blocking
+/// thread the test does not run on.
+#[must_use]
+pub fn git_opens_of(repo_root: &camino::Utf8Path) -> u64 {
+    crate::git::opens_of(repo_root)
+}
+
 /// Test model identity. [`ContentEmbeddingRuntime::new`] demands byte-identity
 /// with `Embedder::model_id`, so the same constant feeds both.
 pub const MODEL: &str = "hylla-ingest-test-embedding-model";

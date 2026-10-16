@@ -834,7 +834,7 @@ pub enum LinkRead {
 }
 
 /// What the file linked through attachment `attachment_id` reads as by its
-/// pin (DL-644 item 4). The owner's trust is checked first, from the record
+/// pin. The owner's trust is checked first, from the record
 /// alone; only then is the repository or the file read.
 ///
 /// # Errors
@@ -1034,7 +1034,7 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
             format!("File: {path}\nWhy: {reason}"),
         ),
         // A linked commit that is gone is said so; today's file is never
-        // shown in its place (DL-651 item 3).
+        // shown in its place.
         KanbanBoardError::Work(W::Link(hylla_work::LinkError::RevisionUnavailable {
             path,
             commit,

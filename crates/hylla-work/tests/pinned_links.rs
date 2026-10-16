@@ -1,5 +1,4 @@
-//! A linked file is read by its pin, never as the disk holds it now
-//! (DL-644 items 4 and 7, DL-651 items 1 and 3).
+//! A linked file is read by its pin, never as the disk holds it now.
 //!
 //! Real git repositories written through gix, real `work.db` and
 //! `settings.db` files, real files on disk.
@@ -551,7 +550,7 @@ async fn lines_are_counted_on_the_blob_whatever_the_disks_line_endings() {
     assert_eq!(bytes, lf, "the blob's own line endings");
 }
 
-/// T1 at the pin: an untrusted file answers `TrustRequired` before anything
+/// At the pin, an untrusted file answers `TrustRequired` before anything
 /// is read. The repository is made unreadable; a git read would fail.
 #[cfg(unix)]
 #[tokio::test]
@@ -606,7 +605,7 @@ async fn trust_is_checked_before_the_repository_is_touched() {
     );
 }
 
-/// T1b, which holds under any user: with `.git` moved away a git read would
+/// Under any user: with `.git` moved away a git read would
 /// say "not a repository"; untrusted, the answer is still `TrustRequired`.
 #[tokio::test]
 async fn trust_is_checked_first_even_with_the_repository_gone() {
@@ -634,7 +633,7 @@ async fn trust_is_checked_first_even_with_the_repository_gone() {
     ));
 }
 
-/// T1 by count: untrusted, a Git pin's read never even tries to open the
+/// By count: untrusted, a Git pin's read never even tries to open the
 /// repository. Trusted, the same read does, which shows the count sees opens.
 #[tokio::test]
 async fn an_untrusted_git_pin_never_opens_the_repository() {
@@ -669,7 +668,7 @@ async fn an_untrusted_git_pin_never_opens_the_repository() {
     );
 }
 
-/// T1 for files pinned by their bytes, in the project and copied in: each is
+/// The same for files pinned by their bytes, in the project and copied in: each is
 /// edited, then deleted, so a read of either would answer differently from
 /// `TrustRequired`. Trusted, the same reads show it.
 #[tokio::test]
@@ -788,7 +787,7 @@ async fn lines_past_the_end_are_refused_for_committed_and_untracked_files() {
     }
 }
 
-/// DL-651 item 1: a committed file with uncommitted edits is pinned to the
+/// A committed file with uncommitted edits is pinned to the
 /// commit, and the pin says the edits are not in it. A `HEAD` on no branch
 /// records the fallback branch, and says so.
 #[tokio::test]

@@ -36,9 +36,9 @@ use std::path::{Path, PathBuf};
 /// rather than wired to a surface invented to satisfy this lock.
 ///
 /// `hylla_link_read`, `hylla_link_candidates` and `hylla_link_status` serve
-/// the links plan's `[[` picker, Space preview and "changed since" badge,
-/// whose screens wait on their own surface slices; Rule Zero bars wiring a
-/// screen nobody has run and looked at.
+/// the `[[` picker, Space preview and "changed since" badge, whose screens
+/// are not built yet; Rule Zero bars wiring a screen nobody has run and
+/// looked at.
 const NO_CALLER_YET: &[&str] = &[
     "hylla_enrichment_claim_policy_get",
     "hylla_enrichment_claim_policy_set",

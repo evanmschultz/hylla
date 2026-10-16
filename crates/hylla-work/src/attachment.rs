@@ -579,7 +579,7 @@ impl AttachmentFile {
 
     /// Whether `other` pins the same bytes of the same file: one file at one
     /// commit, or one file by one content hash. A link to either reuses one
-    /// attachment rather than adding a second (DL-644 item 7).
+    /// attachment rather than adding a second.
     #[must_use]
     pub fn same_pin(&self, other: &Self) -> bool {
         match (&self.pinned, &other.pinned) {

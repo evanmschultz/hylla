@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use hylla_ingest::testing::git_opens_of;
 use hylla_ingest::testing::git_repo::GitRepo;
 use hylla_settings::{SettingsDb, TrustDecision};
 use hylla_storage_sqlite::SqliteStorage;
@@ -178,6 +179,105 @@ async fn the_picker_says_how_many_match_and_pages_them_all() {
     ));
 }
 
+/// The worst case for one page, paths as long as a file system allows, at
+/// the declared frame bound: however many a page asks for, it holds no more
+/// than one answer frame carries, it is as full as that frame allows, and it
+/// says where the next page starts, so draining the cursor yields every file
+/// once. A frame too small for even one candidate is refused by name.
+#[tokio::test]
+async fn a_page_of_long_paths_fits_one_frame_and_says_what_it_left_out() {
+    let w = world(&[("a.txt", b"a\n")]).await;
+    let card = w.card("c", "Picker", "todo", &["planner"]).await;
+    let deep = w
+        .path("src")
+        .join("d".repeat(200))
+        .join("e".repeat(200))
+        .join("f".repeat(200));
+    std::fs::create_dir_all(&deep).expect("deep dirs");
+    let mut names: Vec<String> = (0..40)
+        .map(|i| format!("{i:02}_{}.rs", "x".repeat(240)))
+        .collect();
+    for name in &names {
+        std::fs::write(deep.join(name), b"x\n").expect("long file");
+    }
+    names.sort();
+
+    let declare = |max_frame_bytes: u64| {
+        let mut link = hylla_settings::shipped_phone_link().expect("shipped");
+        link.enabled = false;
+        link.tuning.max_frame_bytes = max_frame_bytes;
+        link.tuning.reply_part_bytes = max_frame_bytes - hylla_settings::ANSWER_HEAD_BYTES;
+        link
+    };
+    let frame: u64 = 16 * 1024;
+    w.settings
+        .phone_link_set(&declare(frame))
+        .await
+        .expect("a small frame");
+    let room = usize::try_from(frame - hylla_settings::ANSWER_HEAD_BYTES).expect("fits");
+
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    let mut pages = 0;
+    loop {
+        let page = w
+            .page(Some(&card), "xxxxxxxx", cursor, 5000)
+            .await
+            .expect("page");
+        pages += 1;
+        let size = serde_json::to_vec(&page).expect("json").len();
+        assert!(size <= room, "{size} bytes against a frame room of {room}");
+        assert_eq!(page.start, cursor.unwrap_or(0));
+        assert_eq!(page.total, 40, "the total is all that match, not the page");
+        let end = page.start + page.items.len() as u64;
+        assert_eq!(page.next, (end < page.total).then_some(end));
+        if let Some(next) = page.next {
+            let fuller = w
+                .page(Some(&card), "xxxxxxxx", Some(next), 1)
+                .await
+                .expect("the next one")
+                .items;
+            let mut grown = page.clone();
+            grown.items.extend(fuller);
+            grown.next = Some(next + 1);
+            let over = serde_json::to_vec(&grown).expect("json").len();
+            assert!(over > room, "a page stops only when one more would not fit");
+        }
+        for item in page.items {
+            match item {
+                LinkCandidate::File { relative, .. } => seen.push(relative),
+                other => panic!("only files match: {other:?}"),
+            }
+        }
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert!(pages > 1, "40 long paths need more than one frame");
+    let expected: Vec<String> = names
+        .iter()
+        .map(|n| {
+            format!(
+                "src/{}/{}/{}/{n}",
+                "d".repeat(200),
+                "e".repeat(200),
+                "f".repeat(200)
+            )
+        })
+        .collect();
+    assert_eq!(seen, expected, "every match once, in path order");
+
+    w.settings
+        .phone_link_set(&declare(1024))
+        .await
+        .expect("a frame smaller than one path");
+    assert!(matches!(
+        w.page(Some(&card), "xxxxxxxx", None, 50).await,
+        Err(LinksError::PageTooSmall { room: 1019, .. })
+    ));
+}
+
 /// A card in a private column is offered only while writing on a private
 /// card, a new one included; the entries on the card being
 /// written on are offered, and so is everyone on it, by id, with why, and
@@ -346,6 +446,25 @@ async fn a_cards_link_status_is_read_now_and_never_before_trust() {
         Some(&tip),
         &[("a.txt", &numbered(11)), ("b.txt", &numbered(5))],
     );
+    // A card whose only pinned file is b, the file about to be untrusted.
+    let only_b = w.card("u", "Untrusted", "todo", &["planner"]).await;
+    card_comment(
+        &w.work,
+        &w.settings,
+        &person(),
+        CardCommentRequest {
+            card_id: only_b.clone(),
+            key: "u1".to_owned(),
+            text: "[b](./ref/b)".to_owned(),
+            to: Some(vec!["planner".to_owned()]),
+            attachments: Vec::new(),
+            markups: Vec::new(),
+            label: None,
+            links: vec![link("b", "b.txt")],
+        },
+    )
+    .await
+    .expect("comment");
     let b_id = status.files[1].attachment_id.clone();
     let b_file = w
         .work
@@ -357,9 +476,17 @@ async fn a_cards_link_status_is_read_now_and_never_before_trust() {
         .file_trust_set(b_file.path(), b_file.sha256(), TrustDecision::Denied)
         .await
         .expect("untrust b");
+    let root = camino::Utf8Path::from_path(w.repo.root()).expect("utf8");
+
+    // The instrument sees a read made on the compare's own thread.
+    let before = git_opens_of(root);
     let status = link_status(&w.work, &w.settings, &card)
         .await
         .expect("status");
+    assert!(
+        git_opens_of(root) > before,
+        "the trusted file's compare opens the repository"
+    );
     assert_eq!(status.files[0].changed, Some(Changed::Edited));
     assert!(!status.files[0].trust_required);
     assert_eq!(
@@ -368,6 +495,24 @@ async fn a_cards_link_status_is_read_now_and_never_before_trust() {
         "nothing is read for a file not trusted"
     );
     assert_eq!(status.files[2].changed, Some(Changed::NotTracked));
+
+    let before = git_opens_of(root);
+    let untrusted = link_status(&w.work, &w.settings, &only_b)
+        .await
+        .expect("status");
+    assert_eq!(
+        (
+            untrusted.files.len(),
+            untrusted.files[0].changed,
+            untrusted.files[0].trust_required
+        ),
+        (1, None, true)
+    );
+    assert_eq!(
+        git_opens_of(root) - before,
+        0,
+        "nothing is read for a file not trusted, not even its repository"
+    );
 
     assert!(matches!(
         link_status(&w.work, &w.settings, "hylla.work@main/card/none").await,

@@ -19,7 +19,7 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -537,8 +537,8 @@ pub struct WorkNode {
     /// approve; on its answer, their decision (DL-631 item 2). `None` on
     /// every other node.
     pub settings_approval: Option<SettingsApproval>,
-    /// What the item's text links to, by key (DL-644 item 2, DL-650); empty
-    /// on every kind that is not a card or a thread entry.
+    /// What the item's text links to, by key; empty on every kind that is
+    /// not a card or a thread entry.
     pub links: Vec<Link>,
 }
 
@@ -1906,6 +1906,22 @@ struct ResolvedLinks {
     links: Vec<Link>,
     riders: Vec<Rider>,
     edges: Vec<(WorkEdgeKind, NodeId)>,
+}
+
+/// The `refers_to` edges an edit of an existing node opens and closes in the
+/// edit's own write, so the edges always say what its links say: a linked
+/// target cannot be deleted, and an unlinked one is not held.
+#[derive(Clone)]
+struct EdgeMoves {
+    from: NodeId,
+    open: Vec<NodeId>,
+    close: Vec<Edge>,
+}
+
+impl EdgeMoves {
+    fn is_empty(&self) -> bool {
+        self.open.is_empty() && self.close.is_empty()
+    }
 }
 
 /// Whether `e` is drift on the column node `guard` read.
@@ -3366,6 +3382,7 @@ impl WorkGraph {
             .land_into(
                 revisions,
                 riders,
+                None,
                 moving.then_some(settle.column),
                 settle.columns,
                 &author,
@@ -3534,6 +3551,7 @@ impl WorkGraph {
                         } else {
                             CasIntent::CreateGroup {
                                 anchors: anchors.clone(),
+                                moves: BTreeMap::new(),
                             }
                         },
                     },
@@ -3729,6 +3747,7 @@ impl WorkGraph {
         self.land_into(
             vec![(expected.clone(), next.clone())],
             Vec::new(),
+            None,
             Some(&column),
             columns,
             &author,
@@ -4131,7 +4150,7 @@ impl WorkGraph {
             // A row the write advances must land past the version it was read
             // at; a mark read before that row would aim too low.
             let advanced = match &expect.intent {
-                CasIntent::VeracityWrite { anchors } | CasIntent::CreateGroup { anchors } => {
+                CasIntent::VeracityWrite { anchors } | CasIntent::CreateGroup { anchors, .. } => {
                     anchors.values().map(|a| a.expected_version_start).max()
                 }
                 _ => None,
@@ -4579,6 +4598,18 @@ impl WorkGraph {
             ),
             None => None,
         };
+        // Links that resolve to what the card holds, with nothing else
+        // changed, are no edit: no version, no thread line.
+        if let Some(resolved) = &resolved
+            && change.is_empty()
+            && orders.is_empty()
+            && resolved.riders.is_empty()
+        {
+            let now = self.current(expected).await?;
+            if now.links == resolved.links {
+                return Ok(now);
+            }
+        }
         // Known by id once every check on the request has passed, so a refused
         // change keeps no new id, and before the card's next version is copied
         // from it, so the version handed back is the one stored.
@@ -4589,19 +4620,17 @@ impl WorkGraph {
 
         let mut riders = Vec::new();
         let mut revisions: Vec<(WorkNode, WorkNode)> = Vec::new();
+        let mut moves = None;
         let card_after = if change.is_empty() && resolved.is_none() {
             self.current(expected).await?
         } else {
             let mut next = self.current(expected).await?;
-            change.apply(&mut next);
             if let Some(resolved) = resolved {
-                // The `refers_to` edges a new item gets do not ride an edit:
-                // a write lands edges only from a node it creates, and an
-                // edit creates none of the card. The links themselves name
-                // every target.
+                moves = Some(self.link_edge_moves(&next, &resolved.edges).await?);
                 next.links = resolved.links;
                 riders.extend(resolved.riders);
             }
+            change.apply(&mut next);
             next.author = line.author.clone();
             next.uuid = Uuid::new_v4();
             revisions.push((expected.clone(), next.clone()));
@@ -4618,27 +4647,85 @@ impl WorkGraph {
         // The thread line first: a write that creates nodes is anchored on
         // its first rider.
         riders.insert(0, self.change_rider(&expected.id, line)?);
-        self.land_into(revisions, riders, into.as_deref(), columns, &author, guard)
-            .await?;
+        let moves = moves.filter(|m| !m.is_empty());
+        self.land_into(
+            revisions,
+            riders,
+            moves.as_ref(),
+            into.as_deref(),
+            columns,
+            &author,
+            guard,
+        )
+        .await?;
         Ok(card_after)
     }
 
-    /// Lands `revisions` and `riders` in one write. With `into`, the column a
+    /// The `refers_to` edges an edit of `card` moves so they match `wanted`,
+    /// the edges its new links carry. An edge opens for each wanted target
+    /// not already referred to; an edge closes only where the card's old
+    /// links named its target and the new ones do not, so an edge the card
+    /// was made with for another reason stays.
+    async fn link_edge_moves(
+        &self,
+        card: &WorkNode,
+        wanted: &[(WorkEdgeKind, NodeId)],
+    ) -> Result<EdgeMoves, WorkError> {
+        let linked_before: BTreeSet<&NodeId> = card
+            .links
+            .iter()
+            .filter_map(|l| match &l.target {
+                LinkTarget::Card { id } | LinkTarget::Comment { id } => Some(id),
+                LinkTarget::File { .. } | LinkTarget::Person { .. } => None,
+            })
+            .collect();
+        let wanted: BTreeSet<&NodeId> = wanted
+            .iter()
+            .filter(|(kind, _)| *kind == WorkEdgeKind::RefersTo)
+            .map(|(_, id)| id)
+            .collect();
+        let open: Vec<Edge> = self
+            .open_edges(Some(&card.id), None)
+            .await?
+            .into_iter()
+            .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::RefersTo.as_str()))
+            .collect();
+        let referred: BTreeSet<&NodeId> = open.iter().map(|e| &e.to).collect();
+        let close = open
+            .iter()
+            .filter(|e| linked_before.contains(&e.to) && !wanted.contains(&e.to))
+            .cloned()
+            .collect();
+        Ok(EdgeMoves {
+            from: card.id.clone(),
+            open: wanted
+                .into_iter()
+                .filter(|id| !referred.contains(id))
+                .cloned()
+                .collect(),
+            close,
+        })
+    }
+
+    /// Lands `revisions`, `riders` and the edge `moves` of a revised node in
+    /// one write. With `into`, the column a
     /// card is written into, the write also lands that column's node,
     /// anchored on the version `guard` read or one read now; another card
     /// landing in the column first makes it read the node again, and a
     /// removal marking the column refuses the write.
+    #[allow(clippy::too_many_arguments)]
     async fn land_into(
         &self,
         revisions: Vec<(WorkNode, WorkNode)>,
         riders: Vec<Rider>,
+        moves: Option<&EdgeMoves>,
         into: Option<&str>,
         columns: &DeclaredColumns,
         author: &Author,
         guard: Option<ColumnGuard>,
     ) -> Result<(), WorkError> {
         let Some(column) = into else {
-            return self.land_revisions(revisions, riders, None).await;
+            return self.land_revisions(revisions, riders, moves, None).await;
         };
         let mut guard = match guard {
             Some(guard) => guard,
@@ -4647,7 +4734,12 @@ impl WorkGraph {
         let retry = WriteRetry::new(self.lock);
         loop {
             let landed = self
-                .land_revisions(revisions.clone(), riders.clone(), Some((&guard, author)))
+                .land_revisions(
+                    revisions.clone(),
+                    riders.clone(),
+                    moves,
+                    Some((&guard, author)),
+                )
                 .await;
             match landed {
                 // Read again even when no retry is left, so a removal that
@@ -4683,7 +4775,8 @@ impl WorkGraph {
         })
     }
 
-    /// Lands every `(read, next)` revision and every rider in ONE write. Each
+    /// Lands every `(read, next)` revision, every rider, and the edge `moves`
+    /// of one revised node in ONE write. Each
     /// revised node is anchored on the version and content it was read at, so
     /// a rival that moved any of them first refuses all of it as
     /// [`WorkError::Drift`].
@@ -4691,8 +4784,20 @@ impl WorkGraph {
         &self,
         mut revisions: Vec<(WorkNode, WorkNode)>,
         mut riders: Vec<Rider>,
+        moves: Option<&EdgeMoves>,
         guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(), WorkError> {
+        // Only a revised node may move its edges, and only beside a node the
+        // write creates, which is what lets the write carry edges at all.
+        if let Some(moves) = moves
+            && (riders.is_empty() || !revisions.iter().any(|(read, _)| read.id == moves.from))
+        {
+            return Err(WorkError::Corrupt {
+                id: moves.from.clone(),
+                reason: "edges move only with an edit of their source and its thread line"
+                    .to_owned(),
+            });
+        }
         let Some(first) = revisions.first().map(|(read, _)| read.id.clone()) else {
             // Nothing to anchor on: a write of riders alone is a create, which
             // looks each writer's id up itself once its checks pass.
@@ -4790,6 +4895,17 @@ impl WorkGraph {
                             .map(|(kind, to)| self.edge(&rider.node.id, *kind, to, window)),
                     );
                 }
+                if let Some(moves) = moves {
+                    for to in &moves.open {
+                        edges.push(self.edge(&moves.from, WorkEdgeKind::RefersTo, to, window));
+                    }
+                    for edge in &moves.close {
+                        edges.push(Edge {
+                            version: edge.version.close(at)?,
+                            ..edge.clone()
+                        });
+                    }
+                }
                 if let Some((guard, next)) = &guarded {
                     nodes.push(self.guard_row(guard, next, window)?);
                 }
@@ -4799,6 +4915,14 @@ impl WorkGraph {
                         expected_version_start: window.version_start,
                         intent: CasIntent::CreateGroup {
                             anchors: anchors.clone(),
+                            moves: moves
+                                .map(|m| {
+                                    BTreeMap::from([(
+                                        m.from.clone(),
+                                        WorkEdgeKind::RefersTo.as_str().to_owned(),
+                                    )])
+                                })
+                                .unwrap_or_default(),
                         },
                     },
                     None => CasExpectation {

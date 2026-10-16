@@ -1,5 +1,5 @@
 //! A person's links through the desktop write path, and a linked file read
-//! by its pin (DL-644, DL-650, DL-651; plan N14, T1b, T2-T3).
+//! by its pin.
 //!
 //! Real git repositories written through gix, real files on disk, the real
 //! storage adapter and settings store.
@@ -469,6 +469,101 @@ async fn a_card_edit_carries_its_links() {
     );
 }
 
+/// Through the desktop's edit: a card the edit links cannot be deleted until
+/// an edit unlinks it, and an edit naming the links the card already holds
+/// writes nothing, not even "Edited the links.".
+#[tokio::test]
+async fn a_card_edit_holds_what_it_links_and_the_same_edit_writes_nothing() {
+    let w = world().await;
+    let other = card_create(
+        &w.work,
+        &w.settings,
+        &person(),
+        CardCreateRequest {
+            key: "held".to_owned(),
+            title: "Held".to_owned(),
+            body: String::new(),
+            column: "todo".to_owned(),
+            to: Some(vec!["builder".to_owned()]),
+            attachments: Vec::new(),
+            links: Vec::new(),
+        },
+    )
+    .await
+    .expect("other card");
+    let work = &w.work;
+    let read = |id: String| async move {
+        kanban_card(work, &id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card")
+    };
+    let edit = |links: Vec<LinkRequest>, version: String| crate::dto::CardEditRequest {
+        card_id: w.card_id.clone(),
+        card_version: version,
+        title: None,
+        body: None,
+        links: Some(links),
+    };
+    let link = LinkRequest {
+        key: "c".to_owned(),
+        target: LinkRequestTarget::Card {
+            id: other.card_id.clone(),
+        },
+    };
+    let held_version = read(other.card_id.clone()).await.version;
+    let delete_other =
+        || crate::work_board::kanban_card_delete(&w.work, &other.card_id, &held_version, &[]);
+
+    crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(vec![link.clone()], read(w.card_id.clone()).await.version),
+        person(),
+    )
+    .await
+    .expect("an edit linking the other card");
+    let held = delete_other().await;
+    assert!(
+        matches!(
+            &held,
+            Err(crate::work_board::CardDeleteError::StillReferenced { .. })
+        ),
+        "{held:?}"
+    );
+
+    let before = read(w.card_id.clone()).await;
+    crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(vec![link], before.version.clone()),
+        person(),
+    )
+    .await
+    .expect("the same links again");
+    let after = read(w.card_id.clone()).await;
+    assert_eq!(after.version, before.version, "no new version");
+    assert_eq!(
+        after.comments.len(),
+        before.comments.len(),
+        "no thread line"
+    );
+
+    crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(Vec::new(), after.version),
+        person(),
+    )
+    .await
+    .expect("an edit unlinking it");
+    delete_other().await.expect("nothing links it now");
+}
+
 fn limits() -> hylla_work::WorkLimits {
     hylla_work::WorkLimits::resolve(&{
         let mut c = hylla_config::Cascade::new();
@@ -729,10 +824,10 @@ async fn the_same_outside_file_is_copied_and_attached_once() {
     assert_eq!(w.copies(), ["notes (2).md", "notes (3).md", "notes.md"]);
 }
 
-/// T3, with the second-link reuse: a file the person links is attached with
-/// the comment, recorded trusted (DL-534 item 1), and reads by its pin; a
-/// second link to it at the same commit adds no second attachment. An open
-/// from the card's files shows the pinned bytes after the disk changes (T2d).
+/// A file the person links is attached with the comment, recorded trusted
+/// as their own pick, and reads by its pin; a second link to it at the same
+/// commit adds no second attachment. An open from the card's files shows the
+/// pinned bytes after the disk changes.
 #[tokio::test]
 async fn a_person_linked_file_is_attached_trusted_and_read_by_its_pin() {
     let w = world().await;
@@ -789,7 +884,7 @@ async fn a_person_linked_file_is_attached_trusted_and_read_by_its_pin() {
     std::fs::write(w.path(FILE), b"today's version\n").expect("edit");
     let (_, bytes) = attachment_read(&w.work, &w.settings, &id)
         .await
-        .expect("T2d: the files list opens the pinned bytes");
+        .expect("the files list opens the pinned bytes");
     assert_eq!(bytes, numbered(600));
     assert_eq!(
         attachment_trust(&w.work, &w.settings, &id)
@@ -812,15 +907,14 @@ async fn a_person_linked_file_is_attached_trusted_and_read_by_its_pin() {
     assert_eq!(w.attachment_count().await, 1);
 }
 
-/// T1b, T2, T2b and T2c: a file an agent links asks first, with nothing
-/// read; once trusted it reads by its pin, and a change or a delete on disk
+/// A file an agent links asks first, with nothing read; once trusted it reads by its pin, and a change or a delete on disk
 /// neither asks again nor refuses.
 #[tokio::test]
 async fn an_agent_linked_file_asks_first_then_reads_its_pin() {
     let w = world().await;
     let id = w.agent_link("a1", FILE).await;
 
-    // T1b: with `.git` moved away a git read would fail; the answer is still
+    // With `.git` moved away a git read would fail; the answer is still
     // the trust question, because nothing but the record is read first.
     let git = w.repo.root().join(".git");
     let away = w.repo.root().join(".git-away");
@@ -841,7 +935,7 @@ async fn an_agent_linked_file_asks_first_then_reads_its_pin() {
         "{refused:?}"
     );
 
-    // T2: trusted, it reads the pinned bytes.
+    // Trusted, it reads the pinned bytes.
     attachment_trust_set(&w.work, &w.settings, &id, TrustDecision::Trusted)
         .await
         .expect("trusted");
@@ -850,7 +944,7 @@ async fn an_agent_linked_file_asks_first_then_reads_its_pin() {
         LinkRead::Pinned { .. }
     ));
 
-    // T2b: an edit on disk is not a change to the pinned bytes.
+    // An edit on disk is not a change to the pinned bytes.
     std::fs::write(w.path(FILE), b"edited\n").expect("edit");
     assert_eq!(
         attachment_trust(&w.work, &w.settings, &id)
@@ -864,7 +958,7 @@ async fn an_agent_linked_file_asks_first_then_reads_its_pin() {
         .expect("the pinned bytes");
     assert_eq!(bytes, numbered(600));
 
-    // T2c: deleted on disk, a file is still asked about and read by its pin.
+    // Deleted on disk, a file is still asked about and read by its pin.
     let other = w.agent_link("a2", "README.md").await;
     std::fs::remove_file(w.path("README.md")).expect("delete");
     let facts = attachment_trust(&w.work, &w.settings, &other)
@@ -880,7 +974,7 @@ async fn an_agent_linked_file_asks_first_then_reads_its_pin() {
     assert_eq!(bytes, b"# Links\n");
 }
 
-/// T1: the repository made unreadable, an untrusted link still answers the
+/// With the repository made unreadable, an untrusted link still answers the
 /// trust question; trusted, the same read reaches the repository and fails,
 /// which shows a read would have noticed.
 #[cfg(unix)]
@@ -949,7 +1043,7 @@ async fn a_refused_link_leaves_nothing_behind() {
         "{past:?}"
     );
 
-    // The item being written does not put planner on the card (N12); the
+    // The item being written does not put planner on the card; the
     // outside file it also links was copied in, and goes with the refusal.
     let notes = w.outside.join("notes.md");
     std::fs::write(&notes, numbered(18)).expect("notes");

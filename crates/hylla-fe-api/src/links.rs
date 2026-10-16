@@ -32,6 +32,23 @@ pub enum LinksError {
         /// How many candidates match.
         total: u64,
     },
+    /// Not even one candidate fits the declared phone-link frame, so no page
+    /// can be answered whole.
+    #[error(
+        "a candidate needs {needs} bytes but one phone-link frame carries {room}; raise tuning.max_frame_bytes"
+    )]
+    PageTooSmall {
+        /// What the page would serialize to with its first candidate.
+        needs: usize,
+        /// What one answer frame carries.
+        room: usize,
+    },
+    /// A page could not be encoded to be measured against the frame.
+    #[error("a page could not be encoded: {reason}")]
+    Encode {
+        /// Why.
+        reason: String,
+    },
     /// The open project's files could not be listed.
     #[error("the files of {project} could not be listed: {reason}")]
     Files {
@@ -70,7 +87,9 @@ pub struct LinkCandidatesRequest {
     /// first page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<u64>,
-    /// The most this page may hold.
+    /// The most this page may hold. A page also holds no more than one
+    /// answer frame of the declared phone link carries; either way its
+    /// `next` says where the rest starts.
     pub limit: u32,
 }
 
@@ -283,19 +302,64 @@ pub async fn link_candidates(
             total,
         });
     }
-    let items: Vec<LinkCandidate> = all
+    let room = page_room(settings).await?;
+    // Sized with `next` at its widest, so the page only shrinks once the
+    // real `next` is known.
+    let mut page = LinkCandidates {
+        items: Vec::new(),
+        start,
+        total,
+        next: Some(total),
+        project,
+    };
+    let mut size = encoded_len(&page)?;
+    for item in all
         .into_iter()
         .skip(usize::try_from(start).unwrap_or(usize::MAX))
         .take(request.limit as usize)
-        .collect();
-    let end = start + items.len() as u64;
-    Ok(LinkCandidates {
-        items,
-        start,
-        total,
-        next: (end < total).then_some(end),
-        project,
-    })
+    {
+        let grows = encoded_len(&item)? + usize::from(!page.items.is_empty());
+        if let Some(room) = room
+            && size + grows > room
+        {
+            if page.items.is_empty() {
+                return Err(LinksError::PageTooSmall {
+                    needs: size + grows,
+                    room,
+                });
+            }
+            break;
+        }
+        size += grows;
+        page.items.push(item);
+    }
+    let end = start + page.items.len() as u64;
+    page.next = (end < total).then_some(end);
+    Ok(page)
+}
+
+/// The most bytes one page may encode to: what one answer frame of the
+/// declared phone link carries, so any page the phone asks for crosses
+/// whole. `None` when no phone link is declared, where no frame bounds an
+/// answer and `limit` alone sizes the page.
+async fn page_room(settings: &SettingsDb) -> Result<Option<usize>, LinksError> {
+    Ok(settings.phone_link_as_launched().await?.map(|link| {
+        usize::try_from(
+            link.tuning
+                .max_frame_bytes
+                .saturating_sub(hylla_settings::ANSWER_HEAD_BYTES),
+        )
+        .unwrap_or(usize::MAX)
+    }))
+}
+
+/// The JSON length of `value`, as the page is sent.
+fn encoded_len(value: &impl Serialize) -> Result<usize, LinksError> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .map_err(|e| LinksError::Encode {
+            reason: e.to_string(),
+        })
 }
 
 /// Everyone on `card`, each once, in the order they first appear, with why.
@@ -365,8 +429,8 @@ pub struct LinkStatus {
     pub files: Vec<LinkFileStatus>,
 }
 
-/// Whether each file linked on `card_id` changed since its link (plan C6):
-/// computed now, never stored. A file the owner has not trusted is not read
+/// Whether each file linked on `card_id` changed since its link: computed
+/// now, never stored. A file the owner has not trusted is not read
 /// at all; for the rest, one open per repository and one tree lookup per
 /// file in the head of its own branch, with no file read. A file pinned by
 /// its bytes reports `not_tracked` with nothing read.

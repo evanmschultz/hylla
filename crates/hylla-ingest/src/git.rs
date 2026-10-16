@@ -183,7 +183,7 @@ fn deny_repo_local_config(meta: &gix::config::file::Metadata) -> bool {
 /// absent worktree is [`GitError::NotAGitRepo`] to preserve the old
 /// `--is-inside-work-tree` contract that all provenance ops required.
 pub(crate) fn open_worktree(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
-    count_open();
+    count_open(repo_root);
     open_hardened(repo_root)
 }
 
@@ -194,18 +194,41 @@ thread_local! {
     static OPENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Each attempt to open the repository at a root, from any thread: a caller
+/// may open on a blocking thread the test never runs on, and a test's own
+/// temporary root keeps it apart from tests running beside it.
 #[cfg(feature = "test-doubles")]
-fn count_open() {
+static OPENS_BY_ROOT: std::sync::Mutex<std::collections::BTreeMap<camino::Utf8PathBuf, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(feature = "test-doubles")]
+fn count_open(repo_root: &Utf8Path) {
     OPENS.with(|n| n.set(n.get() + 1));
+    *OPENS_BY_ROOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(repo_root.to_owned())
+        .or_default() += 1;
 }
 
 #[cfg(not(feature = "test-doubles"))]
-fn count_open() {}
+fn count_open(_repo_root: &Utf8Path) {}
 
 /// How many repository opens this thread has attempted.
 #[cfg(feature = "test-doubles")]
 pub(crate) fn opens_on_this_thread() -> u64 {
     OPENS.with(std::cell::Cell::get)
+}
+
+/// How many opens of the repository at `repo_root` any thread has attempted.
+#[cfg(feature = "test-doubles")]
+pub(crate) fn opens_of(repo_root: &Utf8Path) -> u64 {
+    OPENS_BY_ROOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(repo_root)
+        .copied()
+        .unwrap_or(0)
 }
 
 /// [`open_worktree`] without the count, for an opener that counted itself.
@@ -574,7 +597,7 @@ pub fn is_lfs_pointer(bytes: &[u8]) -> bool {
 /// The repository at `repo_root`, opened as [`open_worktree`] opens one, with
 /// a folder that is not there told apart from one that holds no repository.
 fn open_pinned(repo_root: &Utf8Path) -> Result<gix::Repository, PinnedGitError> {
-    count_open();
+    count_open(repo_root);
     match std::fs::symlink_metadata(repo_root.as_std_path()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(PinnedGitError::RepoMissing {
@@ -863,20 +886,17 @@ pub fn uncommitted_edits(
     // the one path, a move of it reads as its deletion here; unnarrowed,
     // status pairs it into a rename found under the new name.
     let pattern: gix::bstr::BString = format!(":(literal){repo_path}").into();
-    let items = repo
+    let mut items = repo
         .status(gix::progress::Discard)
         .map_err(|e| unreadable("status", &e))?
         .head_tree(tree)
         .untracked_files(gix::status::UntrackedFiles::Files)
         .into_iter([pattern])
         .map_err(|e| unreadable("status", &e))?;
-    for item in items {
-        let item = item.map_err(|e| unreadable("status", &e))?;
-        if item.location() == repo_path {
-            return Ok(true);
-        }
+    match items.next() {
+        Some(item) => item.map(|_| true).map_err(|e| unreadable("status", &e)),
+        None => Ok(false),
     }
-    Ok(false)
 }
 
 #[cfg(test)]

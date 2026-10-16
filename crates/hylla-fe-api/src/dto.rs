@@ -1275,8 +1275,7 @@ pub struct KanbanEntry {
     /// On the answer to a settings request, the person's decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_decision: Option<KanbanSettingsDecision>,
-    /// What its text links to, by key (DL-644 item 2, DL-650); the text
-    /// is never read for them.
+    /// What its text links to, by key; the text is never read for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<KanbanLink>,
 }
@@ -1432,7 +1431,7 @@ pub struct CardAnswerRequest {
     /// every other question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<CardDecision>,
-    /// What the answer's text links to (DL-644 item 2); see [`LinkRequest`].
+    /// What the answer's text links to; see [`LinkRequest`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkRequest>,
 }
@@ -1935,7 +1934,7 @@ pub struct CardCreateRequest {
     /// written, attached to the card as it is made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
-    /// What the card's text links to (DL-644 item 2); see [`LinkRequest`].
+    /// What the card's text links to; see [`LinkRequest`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkRequest>,
 }
@@ -2019,9 +2018,8 @@ pub struct LinkLines {
     pub end: u32,
 }
 
-/// One link an item's text makes, as the board shows it (DL-644 item 2,
-/// DL-650): the text holds `[label](./ref/<key>)`, and this says what `key`
-/// points at. The text is never read for links.
+/// One link an item's text makes, as the board shows it: the text holds
+/// `[label](./ref/<key>)`, and this says what `key` points at. The text is never read for links.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanLink {
     /// Unique within the item.
@@ -2099,7 +2097,7 @@ pub struct CardCommentRequest {
     /// in its notification; absent for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// What the comment's text links to (DL-644 item 2); see [`LinkRequest`].
+    /// What the comment's text links to; see [`LinkRequest`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkRequest>,
 }

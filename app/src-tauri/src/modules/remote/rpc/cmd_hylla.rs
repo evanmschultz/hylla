@@ -2488,7 +2488,9 @@ mod tests {
 
     /// The `[[` picker over the phone in a 5,000-file project: a page says
     /// "50 of 5000" and fits one frame; all 5,000 in one page still fit one
-    /// frame, so no page the picker asks for outgrows the link. The line
+    /// frame, so no page the picker asks for outgrows the link; 3,000 paths
+    /// as long as a file system allows do not, so a page stops at the frame
+    /// and says where the rest starts. The line
     /// chooser's facts come over too, and a path outside the open folders is
     /// refused as an attached one is. A card's link status crosses as well.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2575,6 +2577,45 @@ mod tests {
         assert_eq!(all["items"].as_array().map(Vec::len), Some(5000));
         let size = serde_json::to_vec(&all).expect("json").len();
         assert!(size <= room, "{size} bytes against a frame room of {room}");
+
+        // The worst case: paths as long as the file system allows, more of
+        // them than one frame carries. The page stops at the frame and says
+        // where the rest starts.
+        let deep = project
+            .join("deep")
+            .join("d".repeat(200))
+            .join("e".repeat(200))
+            .join("f".repeat(200));
+        std::fs::create_dir_all(&deep).expect("deep dirs");
+        for i in 0..3000 {
+            std::fs::write(deep.join(format!("{i:04}_{}.rs", "x".repeat(240))), b"x\n")
+                .expect("long file");
+        }
+        let long = |cursor: Option<u64>| {
+            json!({"request": {"card_id": card.id.as_str(), "query": "xxxxxxxx",
+                               "cursor": cursor, "limit": 5000}})
+        };
+        let first = p
+            .call("hylla_link_candidates", long(None))
+            .await
+            .expect("a page of long paths");
+        let held = first["items"].as_array().map_or(0, Vec::len);
+        let size = serde_json::to_vec(&first).expect("json").len();
+        assert!(size <= room, "{size} bytes against a frame room of {room}");
+        assert!(held > 0 && held < 3000, "{held} of 3000 in one frame");
+        assert_eq!(
+            (&first["total"], &first["next"]),
+            (&json!(3000), &json!(held)),
+            "the page says how many match and where the rest starts"
+        );
+        let second = p
+            .call(
+                "hylla_link_candidates",
+                long(Some(u64::try_from(held).expect("fits"))),
+            )
+            .await
+            .expect("the next page");
+        assert_eq!(second["start"], json!(held));
 
         let refused = p
             .call(

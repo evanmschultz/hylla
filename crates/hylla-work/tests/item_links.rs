@@ -1,7 +1,7 @@
-//! An item's links are data beside its text (DL-644 item 2, DL-650): a
-//! linked file becomes one of the card's attachments, once (DL-644 item 7);
-//! a linked card or comment is a `refers_to` edge; a person is tagged only
-//! when already on the card, by id (DL-644 item 1); and a file pinned to a
+//! An item's links are data beside its text: a linked file becomes one of
+//! the card's attachments, once; a linked card or comment is a `refers_to`
+//! edge; a person is tagged only when already on the card, by id; and a
+//! file pinned to a
 //! commit is opened as that commit holds it, whatever the disk holds now.
 //!
 //! Real git repositories written through gix, real `work.db` and
@@ -11,13 +11,15 @@ use std::num::NonZeroU64;
 use std::path::Path;
 
 use camino::Utf8PathBuf;
+use futures::TryStreamExt;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_ingest::testing::git_repo::GitRepo;
+use hylla_model::{Edge, EdgeQuery, Snapshot, SnapshotPredicate};
 use hylla_settings::{AttachmentFolderDefault, AttachmentLimits, BoardNames, SettingsDb};
 use hylla_work::{
-    AttachPolicy, Author, DeclaredColumns, EntryMeta, ItemLinks, LineRange, Link, LinkError,
-    LinkPin, LinkTarget, NewCard, NewLink, NewLinkTarget, NewWorkNode, PinnedFile, WorkEdgeKind,
-    WorkError, WorkGraph, WorkNode, WorkNodeKind, pin_file,
+    AttachPolicy, Author, BoardChange, CardChange, ChangeLine, DeclaredColumns, EntryMeta,
+    ItemLinks, LineRange, Link, LinkError, LinkPin, LinkTarget, NewCard, NewLink, NewLinkTarget,
+    NewWorkNode, PinnedFile, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, pin_file,
 };
 use uuid::Uuid;
 
@@ -185,6 +187,72 @@ impl World {
             .await
             .expect("attachments")
             .len()
+    }
+
+    /// Edits the card, as it reads now, to hold exactly `links`, changing
+    /// nothing else.
+    async fn edit_links(&self, links: Vec<NewLink>) -> Result<WorkNode, WorkError> {
+        let now = self.work.node(&self.card.id).await.expect("the card");
+        self.work
+            .change_card_with_links(
+                &now,
+                CardChange::default(),
+                ChangeLine {
+                    author: by("developer"),
+                    body: "Edited the links.".to_owned(),
+                    change: BoardChange::Edited {
+                        title: false,
+                        body: false,
+                    },
+                    to: Vec::new(),
+                },
+                &DeclaredColumns::new(["todo"]).expect("columns"),
+                self.links(links).await,
+            )
+            .await
+    }
+
+    /// Every `refers_to` row from the card since it was made, open or
+    /// closed, as stored.
+    async fn refers_rows(&self) -> Vec<Edge> {
+        let made = self.work.history(&self.card.id).await.expect("history")[0]
+            .window
+            .version_start;
+        let rows: Vec<Edge> = self
+            .work
+            .storage()
+            .edges(EdgeQuery {
+                from: Some(self.card.id.clone()),
+                snapshot: Some(SnapshotPredicate::AtOrAfter(made)),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await
+            .expect("edges");
+        rows.into_iter()
+            .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::RefersTo.as_str()))
+            .collect()
+    }
+
+    /// The window the card's version at HEAD opened at.
+    async fn head_start(&self) -> Snapshot {
+        self.work
+            .history(&self.card.id)
+            .await
+            .expect("history")
+            .last()
+            .expect("a version")
+            .window
+            .version_start
+    }
+
+    /// How many board-change lines the card's thread holds.
+    async fn change_lines(&self) -> usize {
+        let head = self.work.head().await.expect("head");
+        head.sources_into(&self.card.id, WorkEdgeKind::On)
+            .iter()
+            .filter(|id| head.node(id).expect("entry").change.is_some())
+            .count()
     }
 }
 
@@ -357,8 +425,99 @@ async fn a_linked_card_or_comment_is_a_refers_to_edge() {
     assert!(!w.written("c3").await && !w.written("c4").await);
 }
 
+/// An edit of the card's links moves its `refers_to` edges in the same write
+/// as the edit: a card it now links cannot be deleted, and once the link is
+/// edited away it can. Each edge opens, and closes, at the very version of
+/// the card that made the change, so no reader sees the one without the
+/// other.
+#[tokio::test]
+async fn a_card_edit_moves_its_refers_to_edges_in_the_same_write() {
+    let w = World::new().await;
+    let columns = DeclaredColumns::new(["todo"]).expect("columns");
+    let other = w
+        .work
+        .create_card(
+            NewCard {
+                key: "other".into(),
+                author: by("orchestrator"),
+                title: "Other".into(),
+                column: "todo".into(),
+                body: "linked".into(),
+                to: Vec::new(),
+            },
+            &columns,
+        )
+        .await
+        .expect("other card");
+
+    w.edit_links(vec![link("o", NewLinkTarget::Card(other.id.clone()))])
+        .await
+        .expect("an edit linking the other card");
+    let linked_at = w.head_start().await;
+    let rows = w.refers_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].to, other.id);
+    assert_eq!(
+        (rows[0].version.version_start, rows[0].version.version_end),
+        (linked_at, None),
+        "the edge opens with the version that links it"
+    );
+    let held = w.work.delete_card(&other).await;
+    assert!(
+        matches!(&held, Err(WorkError::StillReferenced { node, by })
+            if *node == other.id && by.contains(&w.card.id)),
+        "{held:?}"
+    );
+
+    w.edit_links(Vec::new())
+        .await
+        .expect("an edit removing the link");
+    let unlinked_at = w.head_start().await;
+    let rows = w.refers_rows().await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "the edge closes, nothing new opens: {rows:?}"
+    );
+    assert_eq!(
+        (rows[0].version.version_start, rows[0].version.version_end),
+        (linked_at, Some(unlinked_at)),
+        "the edge closes with the version that drops the link"
+    );
+    let other = w
+        .work
+        .node(&other.id)
+        .await
+        .expect("other, as it reads now");
+    w.work
+        .delete_card(&other)
+        .await
+        .expect("nothing links the other card now");
+}
+
+/// An edit that changes nothing writes nothing: no new version of the card,
+/// no thread line.
+#[tokio::test]
+async fn an_edit_that_changes_nothing_writes_nothing() {
+    let w = World::new().await;
+    let (first, _) = w.comment("c1", &[], Vec::new()).await.expect("a comment");
+    let links = || vec![link("c", NewLinkTarget::Comment(first.id.clone()))];
+    let edited = w.edit_links(links()).await.expect("an edit linking");
+    let versions = w.work.history(&w.card.id).await.expect("history").len();
+    let lines = w.change_lines().await;
+
+    let again = w.edit_links(links()).await.expect("the same links again");
+    assert_eq!(again.uuid, edited.uuid, "the version read is the one kept");
+    assert_eq!(
+        w.work.history(&w.card.id).await.expect("history").len(),
+        versions,
+        "no new version"
+    );
+    assert_eq!(w.change_lines().await, lines, "no thread line");
+}
+
 /// A person is tagged only once on the card, and the item being written does
-/// not put them there (DL-644 item 1): a comment naming `planner` in its own
+/// not put them there: a comment naming `planner` in its own
 /// `to` cannot tag `planner`, but the next one can.
 #[tokio::test]
 async fn a_tag_is_only_for_someone_already_on_the_card() {
@@ -582,7 +741,7 @@ fn shipped_limits() -> Cascade {
 
 /// A file pinned to a commit is opened as the commit holds it: an edit or a
 /// delete on disk changes nothing, and a commit gone is said so, never
-/// replaced with today's file (N14).
+/// replaced with today's file.
 #[tokio::test]
 async fn a_commit_pinned_file_opens_as_its_commit_holds_it() {
     let w = World::new().await;

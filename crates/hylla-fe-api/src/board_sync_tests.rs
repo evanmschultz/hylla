@@ -527,7 +527,7 @@ async fn the_list_is_light_and_opening_a_card_reads_its_thread_whole() {
 
 /// A link rides the board copy as data beside the text, and the file it
 /// names never does: the light list carries each entry's links, and not one
-/// byte of the linked file (DL-635, DL-644 item 2).
+/// byte of the linked file.
 #[tokio::test]
 async fn links_ride_the_board_copy_and_the_linked_bytes_never_do() {
     let dir = tempfile::tempdir().expect("dir");

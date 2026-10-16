@@ -718,8 +718,12 @@ fn links_refused(e: crate::links::LinksError) -> SettingsHttpError {
     match e {
         E::NotACard { .. } => SettingsHttpError::NotFound(e.to_string()),
         E::EmptyPage | E::BadCursor { .. } => SettingsHttpError::Bad(e.to_string()),
+        // A declared frame the reader can widen, never a server fault.
+        E::PageTooSmall { .. } => SettingsHttpError::Conflict(e.to_string()),
         E::Settings(inner) => SettingsHttpError::Settings(inner),
-        E::Files { .. } | E::Board(_) | E::Work(_) => SettingsHttpError::Internal(e.to_string()),
+        E::Files { .. } | E::Encode { .. } | E::Board(_) | E::Work(_) => {
+            SettingsHttpError::Internal(e.to_string())
+        }
     }
 }
 

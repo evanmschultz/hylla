@@ -218,12 +218,6 @@ pub fn walk_source_routed(
     Ok(found)
 }
 
-/// Refuses a walk root that is not a directory, judged through any link. The
-/// `ignore` walker yields a file root as its only entry, under the empty
-/// relative path, so no name rule can see it is an env file. Every disk walk
-/// calls this before it builds its walker.
-///
-/// A root that cannot be stat'ed is left to the walk, which fails on it.
 /// Every file a person could link under `root`, root-relative, in path
 /// order: what `.gitignore`, `.ignore` and the git excludes leave in, with
 /// dot paths and the repository store left out, since no one links into
@@ -249,6 +243,12 @@ pub fn project_files(root: &Utf8Path) -> Result<Vec<Utf8PathBuf>, WalkError> {
     Ok(files)
 }
 
+/// Refuses a walk root that is not a directory, judged through any link. The
+/// `ignore` walker yields a file root as its only entry, under the empty
+/// relative path, so no name rule can see it is an env file. Every disk walk
+/// calls this before it builds its walker.
+///
+/// A root that cannot be stat'ed is left to the walk, which fails on it.
 pub(crate) fn refuse_file_root(root: &Utf8Path) -> Result<(), WalkError> {
     if std::fs::metadata(root).is_ok_and(|meta| !meta.is_dir()) {
         return Err(WalkError::RootNotADirectory {
