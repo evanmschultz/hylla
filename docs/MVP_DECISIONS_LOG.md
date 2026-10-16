@@ -19780,3 +19780,14 @@ words point at a control the person cannot find.
 
 Broken if: after an edit, a linked target can be deleted, or an unlinked one can't; the edges move in
 a write separate from the edit; a no-change edit adds a version or a thread line.
+
+## DL-656 · NO TERMINAL BELONGS TO ONE PHONE (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-645 item 1 and DL-653 item 1)
+
+1. A terminal opened from one paired phone is shown to, and usable from, the desktop and every
+   paired phone, like a terminal opened on the desktop. No phone holds it. His words: "So regardless
+   of where you start the session from it should act the same!"
+2. Every paired phone is the same person's. Who may reach the desktop at all is the pairing's
+   question, never a per-terminal owner.
+
+Broken if: a terminal is hidden from, or refused to, a paired phone because another device opened it;
+any per-terminal phone owner survives in the code or the docs.
