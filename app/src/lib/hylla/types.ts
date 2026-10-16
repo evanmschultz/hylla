@@ -1022,7 +1022,17 @@ export interface KanbanAttachment {
    * for a file that is not a copy.
    */
   copy_of?: KanbanCopyOf | null;
+  /**
+   * What a link pinned the file to: the commit it is read from, or its bytes
+   * when no commit held it; absent for a file attached without a link.
+   */
+  pin?: KanbanAttachmentPin | null;
 }
+
+/** What a linked file is pinned to — mirror of `hylla_fe_api::KanbanAttachmentPin`. */
+export type KanbanAttachmentPin =
+  | { kind: "commit"; commit: string; branch: string }
+  | { kind: "content" };
 
 /** The file a marked copy was made from — mirror of `hylla_fe_api::KanbanCopyOf`. */
 export interface KanbanCopyOf {

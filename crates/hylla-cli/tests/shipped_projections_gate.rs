@@ -31,6 +31,7 @@ const ARTIFACT: &str = "github.com/hylla-io/shipped-projections-fixture";
 const BRANCH: &str = "main";
 const FUNCTION: &str = "projectedtarget";
 const CARD: &str = "kc-projection-card";
+const OTHER_CARD: &str = "kc-projection-other-card";
 const AGENT: &str = "projection-agent";
 const CALLER: &str = "projection-caller";
 const SERVER_NAME: &str = "hylla";
@@ -125,24 +126,27 @@ impl Fixture {
 
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
-        WorkGraph::open_at(
+        let work = WorkGraph::open_at(
             &Utf8PathBuf::from_path_buf(state.join("work.db")).expect("utf8"),
             &cascade,
         )
         .await
-        .expect("open work graph")
-        .create(
-            NewWorkNode {
-                kind: WorkNodeKind::Card,
-                key: CARD.to_owned(),
-                author: Author::new("developer").expect("author"),
-                body: "prove every projection".to_owned(),
-                to: Vec::new(),
-            },
-            &[],
-        )
-        .await
-        .expect("card");
+        .expect("open work graph");
+        // A second card, so a pinned agent naming one it does not own names one that exists.
+        for key in [CARD, OTHER_CARD] {
+            work.create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Card,
+                    key: key.to_owned(),
+                    author: Author::new("developer").expect("author"),
+                    body: "prove every projection".to_owned(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("card");
+        }
         Self { dir, state }
     }
 
@@ -410,13 +414,145 @@ fn read_arguments(tool: &Value, skills: &[String]) -> Result<Value, String> {
 }
 
 /// What an agent must read wherever a board write takes links: how to write one, that a file link
-/// attaches the file pinned to the commit HEAD is at, and that a tag sends nothing.
-const LINK_DOC: [&str; 4] = [
+/// attaches the file pinned to the commit HEAD is at, who is asked before it is shown, that a tag
+/// sends nothing, and that a card may link itself by the key `hylla_card_get` returns, since a
+/// card-pinned agent has no `hylla_board_get`.
+const LINK_DOC: [&str; 7] = [
     "[label](./ref/<key>)",
     "attaches the file",
     "pinned to the commit HEAD is at",
+    "whoever opens it in Hylla is asked first whether they trust the file",
     "sends nothing",
+    "a card may link itself",
+    "the card_id hylla_card_get returns",
 ];
+
+/// What the listed `hylla_card_get` must say, so a card-pinned agent learns the key a link to its
+/// own card names.
+const CARD_GET_DOC: &str = "card_id is your own card's key";
+
+/// Each ceiling keeping `hylla_card_get` lists it saying its reply's `card_id` is the agent's own
+/// card's key. Each ceiling checked is noted in `checked`.
+fn check_card_get_doc(
+    name: &str,
+    offered: &BTreeMap<String, Value>,
+    checked: &mut BTreeSet<String>,
+    fail: &mut impl FnMut(String),
+) {
+    let Some(listed) = offered.get("hylla_card_get") else {
+        return;
+    };
+    checked.insert(name.to_owned());
+    let description = listed["description"].as_str().unwrap_or_default();
+    if !description.contains(CARD_GET_DOC) {
+        fail(format!(
+            "hylla_card_get's description does not say {CARD_GET_DOC:?}: {description}"
+        ));
+    }
+}
+
+/// Every node in `work.db` a board write could add, by id: what "nothing was written" is checked
+/// against, on every card at once.
+async fn written_nodes(fixture: &Fixture) -> BTreeSet<String> {
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+    let work = WorkGraph::open_at(
+        &Utf8PathBuf::from_path_buf(fixture.state.join("work.db")).expect("utf8"),
+        &cascade,
+    )
+    .await
+    .expect("open work graph");
+    let mut ids = BTreeSet::new();
+    for kind in [
+        WorkNodeKind::Card,
+        WorkNodeKind::Comment,
+        WorkNodeKind::Question,
+        WorkNodeKind::Answer,
+        WorkNodeKind::Outcome,
+        WorkNodeKind::Attachment,
+    ] {
+        for node in work.nodes_of(kind).await.expect("read work nodes") {
+            ids.insert(node.id.as_str().to_owned());
+        }
+    }
+    ids
+}
+
+/// Every call a card-pinned agent might make with an argument only the orchestrator may give: it
+/// is refused, and `work.db` holds the same nodes after as before, on every card, and the pinned
+/// card reads the same, so nothing was written.
+async fn check_pinned_refusals(
+    fixture: &Fixture,
+    session: &mut Gated,
+    fail: &mut impl FnMut(String),
+) {
+    let read = |session: &mut Gated| -> Result<Value, String> {
+        let answer = session.call("hylla_card_get", json!({}))?;
+        let card = answer["result"]["structuredContent"].clone();
+        if card.is_object() {
+            Ok(card)
+        } else {
+            Err(format!("the pinned card read failed: {answer}"))
+        }
+    };
+    let before = match read(session) {
+        Ok(card) => card,
+        Err(e) => return fail(e),
+    };
+    let nodes_before = written_nodes(fixture).await;
+    if nodes_before.len() < 2 {
+        return fail(format!(
+            "precondition: two cards, the pinned one and another: {nodes_before:?}"
+        ));
+    }
+    let calls = [
+        (
+            "hylla_card_comment",
+            json!({ "body": "x", "to": ["planner"] }),
+        ),
+        (
+            "hylla_card_comment",
+            json!({ "body": "x", "escalate": true }),
+        ),
+        (
+            "hylla_card_comment",
+            json!({ "body": "x", "card_key": OTHER_CARD }),
+        ),
+        (
+            "hylla_card_outcome",
+            json!({ "body": "x", "card_key": OTHER_CARD }),
+        ),
+        (
+            "hylla_card_ask",
+            json!({ "body": "x", "card_key": OTHER_CARD }),
+        ),
+        ("hylla_card_ask", json!({ "body": "x", "to": ["planner"] })),
+    ];
+    for (tool, arguments) in calls {
+        match session.call(tool, arguments.clone()) {
+            Ok(answer)
+                if answer.get("error").is_some() || answer["result"]["isError"] == json!(true) => {}
+            Ok(answer) => fail(format!(
+                "a pinned agent's {tool}({arguments}) was accepted: {answer}"
+            )),
+            Err(e) => fail(format!("{tool}: {e}")),
+        }
+    }
+    match read(session) {
+        Ok(after) if after == before => {}
+        Ok(after) => fail(format!(
+            "a refused call changed the card:\nbefore {before}\nafter {after}"
+        )),
+        Err(e) => fail(e),
+    }
+    let nodes_after = written_nodes(fixture).await;
+    if nodes_after != nodes_before {
+        fail(format!(
+            "a refused call wrote to work.db: {:?}",
+            nodes_after.difference(&nodes_before).collect::<Vec<_>>()
+        ));
+    }
+}
 
 /// The description of every `links` argument anywhere in `schema`, batch items included; one with
 /// none is an empty one, so it fails every check.
@@ -492,6 +628,7 @@ async fn prove(
     ceiling: &Policy,
     tools: &[ToolDef],
     link_docs: &mut BTreeSet<(String, String)>,
+    card_get_docs: &mut BTreeSet<String>,
 ) -> Vec<String> {
     let mut failures = Vec::new();
     let mut fail = |what: String| failures.push(format!("[{name}] {what}"));
@@ -534,6 +671,10 @@ async fn prove(
         fail("the ceiling keeps nothing the server serves".to_owned());
     }
     check_link_docs(name, tools, &offered, link_docs, &mut fail);
+    check_card_get_doc(name, &offered, card_get_docs, &mut fail);
+    if name == "workflow-step" {
+        check_pinned_refusals(fixture, &mut session, &mut fail).await;
+    }
     // The listing a card-pinned agent reads, kept for a probe that drives one by hand.
     if let Some(out) = std::env::var_os("HYLLA_TEST_SEALED_LISTING_OUT")
         && name == "workflow-step"
@@ -625,20 +766,28 @@ async fn prove(
     failures
 }
 
-/// Sends the `{"name", "arguments"}` held in `call` as the card-pinned agent, then prints its
-/// answer and every item on the pinned card with its links and attachments, read back through the
-/// same sealed session. A probe drives one write by hand this way, through the seal the runtime
-/// spawner mints for a workflow step, against this test's fresh data root.
+/// Sends the `{"name", "arguments"}` held in `call`, or each of an array of them, as the
+/// card-pinned agent, then prints each answer and every item on the pinned card with its links and
+/// attachments, each attachment with its pin, read back through the same sealed session. A probe
+/// drives writes by hand this way, through the seal the runtime spawner mints for a workflow step,
+/// against this test's fresh data root.
 fn probe_pinned_call(session: &mut Gated, call: &Path) {
     let call: Value = serde_json::from_slice(&std::fs::read(call).expect("read the probe call"))
         .expect("the probe call is JSON");
-    let answer = session
-        .request("tools/call", call)
-        .expect("the probe call answers");
-    println!(
-        "response:\n{}",
-        serde_json::to_string_pretty(&answer).expect("JSON")
-    );
+    // An array is several calls in one session, so a probe can read before it writes.
+    let calls = match call {
+        Value::Array(calls) => calls,
+        one => vec![one],
+    };
+    for call in calls {
+        let answer = session
+            .request("tools/call", call)
+            .expect("the probe call answers");
+        println!(
+            "response:\n{}",
+            serde_json::to_string_pretty(&answer).expect("JSON")
+        );
+    }
     let read = session
         .call("hylla_card_get", json!({}))
         .expect("the pinned card reads");
@@ -686,6 +835,7 @@ async fn every_shipped_projection_holds_through_the_built_in_gate() {
     );
     let mut failures = Vec::new();
     let mut link_docs = BTreeSet::new();
+    let mut card_get_docs = BTreeSet::new();
     for ceiling in &shipped {
         failures.extend(
             prove(
@@ -694,10 +844,15 @@ async fn every_shipped_projection_holds_through_the_built_in_gate() {
                 &ceiling.policy,
                 &tools,
                 &mut link_docs,
+                &mut card_get_docs,
             )
             .await,
         );
     }
+    assert!(
+        card_get_docs.contains("workflow-step"),
+        "workflow-step keeps hylla_card_get, yet it was not checked: {card_get_docs:?}"
+    );
     // The population, so a range that matched nothing cannot pass: every shipped ceiling that
     // keeps a board write taking links.
     for (ceiling, tool) in [

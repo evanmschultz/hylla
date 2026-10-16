@@ -1,6 +1,7 @@
 //! Links an agent writes through the board tools: data beside the text, each resolved at write.
-//! A file link attaches the file, pinned, and records no trust, so the person is asked before it
-//! first opens; a person is linked by a name already on the card; a card or comment by its id.
+//! A file link attaches the file pinned to the commit `HEAD` is at, or to its bytes when no commit
+//! holds it, and records no trust, so whoever opens it in Hylla is asked first whether they trust
+//! the file; a person is linked by a name already on the card; a card or comment by its id.
 //!
 //! Real `work.db` and `settings.db`, real files in a real project folder.
 
@@ -1167,6 +1168,76 @@ async fn a_card_links_itself_only_once_it_is_made() {
         .expect("a pinned agent links its own card");
     let card = w.card(&orch).await;
     assert_eq!(card.comments[0].links.len(), 1);
+}
+
+/// A file git tracks is linked at the commit `HEAD` is at when the link is made, and every read
+/// shows that commit: a second link after a new commit pins the new one, and the first keeps its own.
+#[tokio::test]
+async fn a_linked_tracked_file_reads_back_pinned_to_heads_commit_at_link_time() {
+    let w = World::new().await;
+    let repo = hylla_ingest::testing::git_repo::GitRepo::init(&w.project);
+    let first: [(&str, &[u8]); 1] = [("notes.md", b"one\ntwo\nthree\n")];
+    let at_first = repo.commit("main", None, &first);
+    repo.checkout("main", &first);
+    let orch = w.orch().await;
+    let whole = || LinkTargetWire::File {
+        path: w.notes(),
+        lines: None,
+        branch: None,
+    };
+    orch.run_card_comment(comment("[then](./ref/r1)", vec![link("r1", whole())]))
+        .await
+        .expect("the first link");
+    let second: [(&str, &[u8]); 1] = [("notes.md", b"one\ntwo\nthree\nfour\n")];
+    let at_second = repo.commit("main", None, &second);
+    repo.checkout("main", &second);
+    orch.run_card_comment(comment("[now](./ref/r1)", vec![link("r1", whole())]))
+        .await
+        .expect("the second link");
+    assert_ne!(at_first, at_second, "precondition: two commits");
+
+    let card = w.card(&orch).await;
+    let pins: Vec<Option<AttachmentPinDto>> = card
+        .comments
+        .iter()
+        .map(|c| {
+            let [attached] = c.attachments.as_slice() else {
+                panic!("one file on each comment: {:?}", c.attachments);
+            };
+            attached.pin.clone()
+        })
+        .collect();
+    let at = |commit: &str| {
+        Some(AttachmentPinDto::Commit {
+            commit: commit.to_owned(),
+            branch: "main".to_owned(),
+        })
+    };
+    assert_eq!(pins, vec![at(&at_first), at(&at_second)]);
+    let served = serde_json::to_value(&card.comments[0].attachments[0]).expect("JSON");
+    assert_eq!(
+        served["pin"],
+        serde_json::json!({ "kind": "commit", "commit": at_first, "branch": "main" }),
+        "the wire carries the pin: {served}"
+    );
+}
+
+/// A file no commit holds is pinned by its bytes, and a read says so.
+#[tokio::test]
+async fn a_linked_untracked_file_reads_back_pinned_by_its_bytes() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    orch.run_card_comment(comment(
+        "[it](./ref/r1)",
+        vec![link("r1", notes_lines(&w, 1, 2))],
+    ))
+    .await
+    .expect("a link");
+    let card = w.card(&orch).await;
+    assert_eq!(
+        card.comments[0].attachments[0].pin,
+        Some(AttachmentPinDto::Content)
+    );
 }
 
 /// Lines past the end of the file refuse the write whole: no comment, no file.

@@ -17,9 +17,9 @@ use hylla_work::{
 };
 
 use crate::dto::{
-    CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanBoard, KanbanBoardMark,
-    KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
+    CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanAttachmentPin, KanbanBoard,
+    KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry,
+    KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
 };
 use hylla_work::BoardOrder;
 use hylla_work::settings_request::{DecidedAhead, DecisionsAhead};
@@ -182,6 +182,18 @@ pub(crate) fn attachment_of(
         added_at: file.added_at().map(str::to_owned),
         folder: file.folder().to_owned(),
         copy_of,
+        pin: pin_of(file),
+    })
+}
+
+/// The pin `file` carries, as the board shows it.
+fn pin_of(file: &hylla_work::AttachmentFile) -> Option<KanbanAttachmentPin> {
+    Some(match file.pinned()? {
+        hylla_work::LinkPin::Git { commit, branch, .. } => KanbanAttachmentPin::Commit {
+            commit: commit.clone(),
+            branch: branch.clone(),
+        },
+        hylla_work::LinkPin::Content { .. } => KanbanAttachmentPin::Content,
     })
 }
 

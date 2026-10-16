@@ -16,8 +16,8 @@ use hylla_work::{
 
 use super::*;
 use crate::dto::{
-    CardCommentRequest, CardCreateRequest, KanbanLink, KanbanLinkTarget, LinkLines, LinkRequest,
-    LinkRequestTarget,
+    CardCommentRequest, CardCreateRequest, KanbanAttachmentPin, KanbanLink, KanbanLinkTarget,
+    LinkLines, LinkRequest, LinkRequestTarget,
 };
 use crate::work_board::{
     KanbanBoardError, LinkRead, attachment_read, attachment_trust, attachment_trust_set,
@@ -846,6 +846,14 @@ async fn a_person_linked_file_is_attached_trusted_and_read_by_its_pin() {
         .find(|c| c.id == made.node_id)
         .expect("the comment");
     assert_eq!(mine.attachments.len(), 1);
+    assert_eq!(
+        mine.attachments[0].pin,
+        Some(KanbanAttachmentPin::Commit {
+            commit: w.commit.clone(),
+            branch: "main".to_owned(),
+        }),
+        "the board read shows the commit the link pinned"
+    );
     let id = mine.attachments[0].attachment_id.clone();
     assert_eq!(
         mine.links,

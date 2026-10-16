@@ -1142,6 +1142,28 @@ pub struct KanbanAttachment {
     /// `None` for a file that is not a copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_of: Option<KanbanCopyOf>,
+    /// What a link pinned the file to: the commit it is read from, or its
+    /// bytes when no commit held it. `None` for a file attached without a
+    /// link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<KanbanAttachmentPin>,
+}
+
+/// What a linked file is pinned to, so a reader sees the exact bytes the
+/// link shows. The MCP attachment serves the same shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KanbanAttachmentPin {
+    /// Read from this commit of its repository, never from disk.
+    Commit {
+        /// The commit `HEAD` was at when the link was made, 40 hex digits.
+        commit: String,
+        /// The branch the link was made on.
+        branch: String,
+    },
+    /// No commit held the file, so its bytes as attached are what the link
+    /// shows.
+    Content,
 }
 
 /// The file a marked copy was made from: always a file on the same card.
