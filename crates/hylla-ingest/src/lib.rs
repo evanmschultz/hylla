@@ -73,8 +73,9 @@ pub use content_runtime::{
 pub use embedding::{EmbeddingUnits, EmbeddingUnitsError};
 pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};
 pub use git::{
-    CheckedOut, CommitProvenance, GitError, checked_out_branch, first_parent_ordinal, head_hash,
-    head_provenance, is_dirty,
+    CheckedOut, CommitProvenance, CommittedBlob, GitError, PinnedGitError, blob_at,
+    blob_oid_at_branch_head, checked_out_branch, first_parent_ordinal, head_commit, head_hash,
+    head_provenance, is_dirty, is_lfs_pointer,
 };
 pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{

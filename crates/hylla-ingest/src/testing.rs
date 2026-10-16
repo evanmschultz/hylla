@@ -25,6 +25,10 @@ use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_serve
 
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
 
+/// Real git repositories built object by object, for tests that read files
+/// at a commit.
+pub mod git_repo;
+
 /// Test model identity. [`ContentEmbeddingRuntime::new`] demands byte-identity
 /// with `Embedder::model_id`, so the same constant feeds both.
 pub const MODEL: &str = "hylla-ingest-test-embedding-model";

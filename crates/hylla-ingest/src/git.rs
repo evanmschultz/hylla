@@ -413,6 +413,350 @@ fn holds_no_file(path: &Utf8Path) -> bool {
     true
 }
 
+/// Why a file cannot be read as it was at a pinned commit, or compared with
+/// its branch. Each cause is its own variant so a caller can say which, and
+/// none of them ever falls back to the file on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum PinnedGitError {
+    /// No folder is at the repository's path any more.
+    #[error("the repository folder {root} is gone")]
+    RepoMissing {
+        /// The repository's root.
+        root: Utf8PathBuf,
+    },
+    /// The folder is there but holds no readable git repository.
+    #[error("{root} is not a git repository Hylla can read")]
+    NotAGitRepo {
+        /// The repository's root.
+        root: Utf8PathBuf,
+    },
+    /// The commit is missing from a shallow clone, whose history may stop
+    /// before it.
+    #[error("commit {commit} is not in {root}, a shallow clone that may stop before it")]
+    Shallow {
+        /// The repository's root.
+        root: Utf8PathBuf,
+        /// The pinned commit.
+        commit: String,
+    },
+    /// The commit is not in the repository, as after a rebase and a cleanup.
+    #[error("commit {commit} is not in the repository at {root}")]
+    NotInRepo {
+        /// The repository's root.
+        root: Utf8PathBuf,
+        /// The pinned commit.
+        commit: String,
+    },
+    /// The commit has no file at the path.
+    #[error("commit {commit} has no file {path}")]
+    NotInCommit {
+        /// The pinned commit.
+        commit: String,
+        /// The path in the repository.
+        path: String,
+    },
+    /// Something other than a file is at the path in that commit: a folder,
+    /// a link or a submodule.
+    #[error("{path} at commit {commit} is not a file")]
+    NotAFile {
+        /// The pinned commit.
+        commit: String,
+        /// The path in the repository.
+        path: String,
+    },
+    /// The commit holds only a Git LFS pointer, so the file's lines are not
+    /// in the repository at all.
+    #[error("{path} at commit {commit} is stored with Git LFS; the commit holds only a pointer")]
+    LfsPointer {
+        /// The pinned commit.
+        commit: String,
+        /// The path in the repository.
+        path: String,
+    },
+    /// The file at that commit is larger than a read may be.
+    #[error("{path} at commit {commit} is {size} bytes, more than the {max_bytes} allowed")]
+    TooLarge {
+        /// The pinned commit.
+        commit: String,
+        /// The path in the repository.
+        path: String,
+        /// Its size.
+        size: u64,
+        /// The limit.
+        max_bytes: u64,
+    },
+    /// The branch a link was made on no longer exists, so there is nothing
+    /// to compare with.
+    #[error("branch {branch} no longer exists in {root}")]
+    BranchGone {
+        /// The repository's root.
+        root: Utf8PathBuf,
+        /// The branch.
+        branch: String,
+    },
+    /// An id, path or branch name that cannot name anything in a repository.
+    #[error("{what} {value:?} is malformed: {reason}")]
+    Malformed {
+        /// Which input: `commit`, `path` or `branch`.
+        what: &'static str,
+        /// The value as given.
+        value: String,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// Any other failure reading the repository, with its cause.
+    #[error("reading {root} failed at `{op}`: {cause}")]
+    Unreadable {
+        /// The repository's root.
+        root: Utf8PathBuf,
+        /// What was being read.
+        op: String,
+        /// The cause, for the person.
+        cause: String,
+    },
+}
+
+/// A file's bytes as one commit holds them, and the id of that blob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedBlob {
+    /// Full hex id of the blob.
+    pub oid: String,
+    /// Its bytes, exactly as committed: line endings and filters are what
+    /// was stored, never what a checkout would write.
+    pub bytes: Vec<u8>,
+}
+
+/// The first line every Git LFS pointer carries; compared as a plain string,
+/// as the format requires.
+const LFS_VERSION_LINE: &[u8] = b"version https://git-lfs.github.com/spec/v1\n";
+
+/// A pointer is always under this many bytes.
+const LFS_POINTER_MAX: usize = 1024;
+
+/// Whether `bytes` are a Git LFS pointer rather than a file's content: under
+/// 1024 bytes, opening with the spec's version line.
+#[must_use]
+pub fn is_lfs_pointer(bytes: &[u8]) -> bool {
+    bytes.len() < LFS_POINTER_MAX && bytes.starts_with(LFS_VERSION_LINE)
+}
+
+/// The repository at `repo_root`, opened as [`open_worktree`] opens one, with
+/// a folder that is not there told apart from one that holds no repository.
+fn open_pinned(repo_root: &Utf8Path) -> Result<gix::Repository, PinnedGitError> {
+    match std::fs::symlink_metadata(repo_root.as_std_path()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(PinnedGitError::RepoMissing {
+                root: repo_root.to_owned(),
+            });
+        }
+        _ => {}
+    }
+    open_worktree(repo_root).map_err(|_| PinnedGitError::NotAGitRepo {
+        root: repo_root.to_owned(),
+    })
+}
+
+/// `repo_path` checked as a path inside a repository: relative, `/`-separated,
+/// with no empty, `.` or `..` part, so it names one entry of a tree.
+fn checked_repo_path(repo_path: &str) -> Result<&str, PinnedGitError> {
+    let bad = |reason| PinnedGitError::Malformed {
+        what: "path",
+        value: repo_path.to_owned(),
+        reason,
+    };
+    if repo_path.is_empty() || repo_path.starts_with('/') {
+        return Err(bad("it must be relative to the repository root"));
+    }
+    if repo_path.contains('\\') || repo_path.contains('\0') {
+        return Err(bad("it must use / between its parts"));
+    }
+    if repo_path
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(bad("every part must be a plain name"));
+    }
+    Ok(repo_path)
+}
+
+fn checked_oid(what: &'static str, hex: &str) -> Result<gix::ObjectId, PinnedGitError> {
+    let bad = |reason| PinnedGitError::Malformed {
+        what,
+        value: hex.to_owned(),
+        reason,
+    };
+    if hex.len() != 40 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(bad("it must be 40 lowercase hex digits"));
+    }
+    gix::ObjectId::from_hex(hex.as_bytes()).map_err(|_| bad("it is not an object id"))
+}
+
+/// The tree entry at `repo_path` in the tree of `commit`, or `None` when the
+/// tree has nothing there.
+fn entry_in(
+    root: &Utf8Path,
+    commit: &gix::Commit<'_>,
+    repo_path: &str,
+) -> Result<Option<(gix::objs::tree::EntryMode, gix::ObjectId)>, PinnedGitError> {
+    let unreadable = |op: &str, e: &dyn std::fmt::Display| PinnedGitError::Unreadable {
+        root: root.to_owned(),
+        op: op.to_owned(),
+        cause: e.to_string(),
+    };
+    let tree = commit
+        .tree()
+        .map_err(|e| unreadable("read the commit's tree", &e))?;
+    let entry = tree
+        .lookup_entry(repo_path.split('/'))
+        .map_err(|e| unreadable("look up the path", &e))?;
+    Ok(entry.map(|e| (e.mode(), e.object_id())))
+}
+
+/// The bytes `repo_path` had at `commit` in the repository at `repo_root`,
+/// read from the commit's own tree. The work tree, the index and status are
+/// never read, so an edit on disk can never be returned as the pinned file.
+///
+/// Refused before reading when the blob is over `max_bytes`, and refused
+/// after reading when it is a Git LFS pointer: those bytes are not the file.
+///
+/// # Errors
+/// Every [`PinnedGitError`] but [`PinnedGitError::BranchGone`].
+pub fn blob_at(
+    repo_root: &Utf8Path,
+    commit: &str,
+    repo_path: &str,
+    max_bytes: u64,
+) -> Result<CommittedBlob, PinnedGitError> {
+    let repo_path = checked_repo_path(repo_path)?;
+    let oid = checked_oid("commit", commit)?;
+    let repo = open_pinned(repo_root)?;
+    let unreadable = |op: &str, e: &dyn std::fmt::Display| PinnedGitError::Unreadable {
+        root: repo_root.to_owned(),
+        op: op.to_owned(),
+        cause: e.to_string(),
+    };
+    let object = repo
+        .try_find_object(oid)
+        .map_err(|e| unreadable("find the commit", &e))?;
+    let Some(object) = object else {
+        return Err(if repo.is_shallow() {
+            PinnedGitError::Shallow {
+                root: repo_root.to_owned(),
+                commit: commit.to_owned(),
+            }
+        } else {
+            PinnedGitError::NotInRepo {
+                root: repo_root.to_owned(),
+                commit: commit.to_owned(),
+            }
+        });
+    };
+    let found = object
+        .try_into_commit()
+        .map_err(|_| PinnedGitError::Malformed {
+            what: "commit",
+            value: commit.to_owned(),
+            reason: "it names an object that is not a commit",
+        })?;
+    let (mode, blob) =
+        entry_in(repo_root, &found, repo_path)?.ok_or_else(|| PinnedGitError::NotInCommit {
+            commit: commit.to_owned(),
+            path: repo_path.to_owned(),
+        })?;
+    if !mode.is_blob() {
+        return Err(PinnedGitError::NotAFile {
+            commit: commit.to_owned(),
+            path: repo_path.to_owned(),
+        });
+    }
+    let size = repo
+        .find_header(blob)
+        .map_err(|e| unreadable("size the file", &e))?
+        .size();
+    if size > max_bytes {
+        return Err(PinnedGitError::TooLarge {
+            commit: commit.to_owned(),
+            path: repo_path.to_owned(),
+            size,
+            max_bytes,
+        });
+    }
+    let bytes = repo
+        .find_blob(blob)
+        .map_err(|e| unreadable("read the file", &e))?
+        .take_data();
+    if is_lfs_pointer(&bytes) {
+        return Err(PinnedGitError::LfsPointer {
+            commit: commit.to_owned(),
+            path: repo_path.to_owned(),
+        });
+    }
+    Ok(CommittedBlob {
+        oid: blob.to_string(),
+        bytes,
+    })
+}
+
+/// The id of the file at `repo_path` in the tree of the commit `branch`'s
+/// head points at, or `None` when that tree holds no file there. Only refs
+/// and objects are read: the work tree, the index and status never are, so
+/// uncommitted work cannot make a link look changed or unchanged.
+///
+/// # Errors
+/// [`PinnedGitError::BranchGone`] when `refs/heads/<branch>` is not there;
+/// [`PinnedGitError::RepoMissing`], [`PinnedGitError::NotAGitRepo`],
+/// [`PinnedGitError::Malformed`] and [`PinnedGitError::Unreadable`].
+pub fn blob_oid_at_branch_head(
+    repo_root: &Utf8Path,
+    branch: &str,
+    repo_path: &str,
+) -> Result<Option<String>, PinnedGitError> {
+    let repo_path = checked_repo_path(repo_path)?;
+    let name = format!("refs/heads/{branch}");
+    let full: gix::refs::FullName =
+        name.as_str()
+            .try_into()
+            .map_err(|_| PinnedGitError::Malformed {
+                what: "branch",
+                value: branch.to_owned(),
+                reason: "it is not a valid branch name",
+            })?;
+    let repo = open_pinned(repo_root)?;
+    let unreadable = |op: &str, e: &dyn std::fmt::Display| PinnedGitError::Unreadable {
+        root: repo_root.to_owned(),
+        op: op.to_owned(),
+        cause: e.to_string(),
+    };
+    let mut reference = repo
+        .try_find_reference(&full)
+        .map_err(|e| unreadable("find the branch", &e))?
+        .ok_or_else(|| PinnedGitError::BranchGone {
+            root: repo_root.to_owned(),
+            branch: branch.to_owned(),
+        })?;
+    let head = reference
+        .peel_to_commit()
+        .map_err(|e| unreadable("read the branch's head commit", &e))?;
+    Ok(entry_in(repo_root, &head, repo_path)?
+        .filter(|(mode, _)| mode.is_blob())
+        .map(|(_, oid)| oid.to_string()))
+}
+
+/// The commit `HEAD` names in `repo_root`, or `None` before the first commit.
+///
+/// # Errors
+/// [`PinnedGitError::RepoMissing`], [`PinnedGitError::NotAGitRepo`] and
+/// [`PinnedGitError::Unreadable`].
+pub fn head_commit(repo_root: &Utf8Path) -> Result<Option<String>, PinnedGitError> {
+    let repo = open_pinned(repo_root)?;
+    let head = repo.head().map_err(|e| PinnedGitError::Unreadable {
+        root: repo_root.to_owned(),
+        op: "read HEAD".to_owned(),
+        cause: e.to_string(),
+    })?;
+    Ok(head.id().map(|id| id.detach().to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,6 +1150,107 @@ mod tests {
         );
         // The modified tracked file (and untracked .gitattributes) => dirty.
         assert!(dirty, "modified tracked file must report dirty");
+    }
+
+    /// A Git LFS pointer is told by its exact version line and its size;
+    /// a file that merely mentions the line, or is too long to be one, is
+    /// content.
+    #[test]
+    fn an_lfs_pointer_is_its_version_line_under_1024_bytes() {
+        let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:ab\nsize 1\n";
+        assert!(is_lfs_pointer(pointer));
+        assert!(!is_lfs_pointer(b""));
+        assert!(!is_lfs_pointer(
+            b"version https://git-lfs.github.com/spec/v2\n"
+        ));
+        assert!(!is_lfs_pointer(
+            b"# version https://git-lfs.github.com/spec/v1\n"
+        ));
+        let mut long = pointer.to_vec();
+        long.resize(1024, b'x');
+        assert!(!is_lfs_pointer(&long), "a pointer is under 1024 bytes");
+        long.truncate(1023);
+        assert!(is_lfs_pointer(&long));
+    }
+
+    /// Every input that cannot name an object, and every place that is not a
+    /// file, is its own typed error before or instead of a read.
+    #[test]
+    fn a_pinned_read_refuses_each_bad_input_by_its_own_variant() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let file = blob_tree(&repo, "a.txt", "0123456789");
+        let dir = repo
+            .write_object(gix::objs::Tree {
+                entries: vec![gix::objs::tree::Entry {
+                    mode: gix::objs::tree::EntryKind::Tree.into(),
+                    filename: "sub".into(),
+                    oid: file,
+                }],
+            })
+            .expect("tree")
+            .detach();
+        let c = commit_head(&repo, "c1", dir, &[]).to_string();
+
+        assert_eq!(
+            blob_at(&root, &c, "sub/a.txt", 100).expect("read").bytes,
+            b"0123456789"
+        );
+        assert!(matches!(
+            blob_at(&root, &c, "sub", 100),
+            Err(PinnedGitError::NotAFile { .. })
+        ));
+        assert!(matches!(
+            blob_at(&root, &c, "sub/none", 100),
+            Err(PinnedGitError::NotInCommit { .. })
+        ));
+        assert!(matches!(
+            blob_at(&root, &c, "sub/a.txt", 9),
+            Err(PinnedGitError::TooLarge {
+                size: 10,
+                max_bytes: 9,
+                ..
+            })
+        ));
+        for bad in [
+            "",
+            "/sub/a.txt",
+            "sub/../a.txt",
+            "sub//a.txt",
+            "./sub/a.txt",
+        ] {
+            assert!(
+                matches!(
+                    blob_at(&root, &c, bad, 100),
+                    Err(PinnedGitError::Malformed { what: "path", .. })
+                ),
+                "{bad:?}"
+            );
+        }
+        for bad in ["HEAD", "abc", &c.to_uppercase()] {
+            assert!(
+                matches!(
+                    blob_at(&root, bad, "sub/a.txt", 100),
+                    Err(PinnedGitError::Malformed { what: "commit", .. })
+                ),
+                "{bad:?}"
+            );
+        }
+        assert!(matches!(
+            blob_oid_at_branch_head(&root, "a..b", "sub/a.txt"),
+            Err(PinnedGitError::Malformed { what: "branch", .. })
+        ));
+        assert!(matches!(
+            blob_oid_at_branch_head(&root, "nope", "sub/a.txt"),
+            Err(PinnedGitError::BranchGone { .. })
+        ));
+        assert!(matches!(
+            blob_at(&root.join("gone"), &c, "sub/a.txt", 100),
+            Err(PinnedGitError::RepoMissing { .. })
+        ));
+        assert_eq!(head_commit(&root).expect("head"), Some(c));
+        let (_e, empty) = init_repo();
+        assert_eq!(head_commit(&empty).expect("unborn"), None);
     }
 
     /// Names the one test a re-spawned child of this binary runs.

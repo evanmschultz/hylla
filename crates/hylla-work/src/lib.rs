@@ -11,6 +11,7 @@ mod board;
 mod declared;
 mod embed;
 mod head;
+mod link;
 /// A new file saved into a project's own folder for attaching.
 pub mod new_file;
 mod notice;
@@ -36,6 +37,10 @@ pub use declared::{
 };
 pub use embed::{BoardEmbedder, BoardVectors};
 pub use head::{BoardOrder, WorkHead, added_order};
+pub use link::{
+    Changed, FilePlace, LineRange, LinkError, LinkPin, PinnedFile, PinnedRead, RevisionReason,
+    UnknownReason, line_count, pin_file,
+};
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
@@ -1502,6 +1507,9 @@ pub enum WorkError {
         /// Which rule refuses it.
         reason: String,
     },
+    /// A file could not be linked, or read by its pin.
+    #[error(transparent)]
+    Link(#[from] LinkError),
     /// A board search query held no word to search for.
     #[error("the search text holds no word to search for")]
     EmptyQuery,
