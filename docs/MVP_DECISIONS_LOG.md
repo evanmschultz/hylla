@@ -19711,6 +19711,10 @@ Broken if: `refs` carries board links or tags; any link or tag is read from the 
 
 1. **Uncommitted edits (card 1b464039, answer "Pin"):** a link to a file with uncommitted edits pins
    the last commit. The line chooser says plainly that the uncommitted edits are not in the link.
+2. **The look (card 92ffe6ce, answer "Ok"):** the approved mockups are those attached to card 92ffe6ce:
+   the `[[` picker, line choosing, the rendered link, the Space preview at the lines, the
+   changed-since and can't-show states, and the phone picker and full-screen view. The built
+   surfaces match them.
 
 Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
 because it has uncommitted edits.
