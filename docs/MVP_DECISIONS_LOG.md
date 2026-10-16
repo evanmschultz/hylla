@@ -19802,3 +19802,21 @@ any per-terminal phone owner survives in the code or the docs.
 
 Broken if: a phone that picked a terminal is moved to another without the person asking; a terminal
 the phone just opened says the desktop has control.
+
+## DL-658 · AGENT LINKS: PINNED TO THE COMMIT THEY ARE MADE AT, ON EVERY BOARD WRITE, TAUGHT EVERYWHERE THE AGENT LOOKS (orchestrator-ruled 2026-10-16, card 6d2d4f68; reads DL-644 items 4 and 8 and DL-650; amends the links plan's MCP section)
+
+1. An agent's file link pins the commit HEAD is at when the link is made, as a person's does. The
+   plan's optional `commit` parameter is dropped: DL-644 item 4 says "pinned to the git commit it
+   was made at", and a link to an older commit is not that.
+2. Every MCP tool that writes an item DL-650 names (card body, comment, question, answer, outcome)
+   takes `links`, the batch tools' items included. One rule for every write, no exceptions to learn.
+3. The linking text reaches an agent wherever it reads tool docs: the tool description, the `links`
+   argument's description, and the tool-level text of every shipped lagom policy that overrides a
+   board tool's description. A test reads a sealed agent's real `tools/list` and finds it.
+4. The plan's "real agent makes a correct link from the docs alone" probe runs as a Claude Code
+   workflow agent over the lane's MCP server, transcript kept. Not headless `claude -p`, which
+   bills the API key.
+
+Broken if: an agent can pin a link to a commit other than HEAD's; a board write that DL-650 names has
+no `links`; a sealed agent's `tools/list` carries no linking text; the probe is skipped or run through
+`claude -p`.
