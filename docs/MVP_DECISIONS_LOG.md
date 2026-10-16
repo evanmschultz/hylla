@@ -19839,3 +19839,17 @@ no `links`; a sealed agent's `tools/list` carries no linking text; the probe is 
 
 Broken if: a phone moves to another terminal without its person tapping; a terminal an agent closes
 stays listed on any device; `/ws` ships with no caller.
+
+## DL-660 · CONTROL OUTLIVES A RECONNECT; A CLOSED TERMINAL STAYS CLOSED; THE PHONE REOPENS WHERE IT WAS (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-645, DL-656, DL-657 item 2)
+
+1. Who holds control of a terminal is the terminal's state, kept with it in the session daemon. A
+   desktop relaunch, a phone reopen or a dropped link does not hand control to anyone. It moves only
+   when a person types or taps on the other side (DL-657 item 2: the opener holds it first).
+2. A terminal closed from any device is closed everywhere: no list on any device shows it, and no
+   relaunch brings it back as a new shell. A desktop tab whose shell ended may say so until the
+   person dismisses it; it never restarts on its own.
+3. Reopening or unlocking the phone app returns to what it showed last (its terminal, or the board).
+   It does not jump to the board.
+
+Broken if: a reconnect alone moves control; a terminal closed from the phone reappears on any list or
+after a relaunch; the phone app opens on the board when it last showed a terminal.
