@@ -120,21 +120,6 @@ export function reattachPty(
   );
 }
 
-/**
- * Takes a terminal this phone opened back onto the link that is up now. The
- * old link's channels ended with it, so the shell kept taking typing while
- * its output reached nobody. The replay arrives through `onData` first, as
- * after a reload. The desktop refuses any terminal this phone did not open.
- */
-export function reattachOwnPty(
-  id: number,
-  handlers: PtyHandlers,
-): Promise<Reattached> {
-  return bind(id, handlers, (onData, onExit) =>
-    invoke<ReattachReply>("remote_pty_reattach", { id, onData, onExit }),
-  );
-}
-
 async function bind(
   id: number,
   handlers: PtyHandlers,

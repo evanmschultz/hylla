@@ -151,6 +151,66 @@ describe("a fresh profile starts on the home tab", () => {
   });
 });
 
+// DL-645 item 1: the phone never owns a terminal, and opening the phone app
+// starts none on the computer: a fresh phone opens on the board, and a
+// terminal starts only when the person asks for one.
+describe("a fresh phone starts on the board", () => {
+  it("opens the board, active, with no terminal to start", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const { useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+    expect({
+      kinds: result.current.tabs.map((t) => t.kind),
+      active: result.current.tabs.find((t) => t.id === result.current.activeId)
+        ?.kind,
+    }).toEqual({ kinds: ["kanban"], active: "kanban" });
+  });
+});
+
+// F1, DL-653 item 1: a terminal a phone starts is a normal desktop tab at
+// once. It joins the tabs without taking the screen from what the person is
+// doing, its pane takes the running shell when first shown, and a terminal a
+// tab already holds gets no second tab.
+describe("a terminal opened elsewhere", () => {
+  it("gets a tab of its own, out of the way, bound to its shell", async () => {
+    tauriRuntime();
+    const { useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+    const before = result.current.activeId;
+    let added: number | null = null;
+    act(() => {
+      added = result.current.adoptShellTab(57);
+    });
+    const tab = result.current.tabs.find((t) => t.id === added);
+    expect({
+      kind: tab?.kind,
+      pane: tab?.kind === "terminal" ? tab.paneTree : null,
+      active: result.current.activeId,
+    }).toEqual({
+      kind: "terminal",
+      pane: {
+        kind: "leaf",
+        id: tab?.kind === "terminal" ? tab.activeLeafId : -1,
+        pty: 57,
+      },
+      active: before,
+    });
+
+    act(() => {
+      added = result.current.adoptShellTab(57);
+    });
+    expect({
+      again: added,
+      tabs: result.current.tabs.filter(
+        (t) =>
+          t.kind === "terminal" &&
+          t.paneTree.kind === "leaf" &&
+          t.paneTree.pty === 57,
+      ).length,
+    }).toEqual({ again: null, tabs: 1 });
+  });
+});
+
 describe("desktop sessions in the drawer", () => {
   it("drawer desktop-sessions row attaches the session in a terminal tab", async () => {
     viewport(true);

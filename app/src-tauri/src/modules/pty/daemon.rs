@@ -145,21 +145,18 @@ pub(crate) mod test_support {
     }
 }
 
-/// The name the daemon holds a terminal under. A phone's carries its key, so
-/// two phones' terminals never share a name.
-pub(crate) fn session_name(owner: super::Owner, id: u32) -> String {
-    match owner {
-        super::Owner::Desktop => hylla_sessions::terminals::session_name(id),
-        super::Owner::Remote(phone) => hylla_sessions::terminals::phone_session_name(id, &phone.0),
-    }
+/// The name the daemon holds terminal `id` under, wherever it was started:
+/// the phone never owns a terminal (DL-645 item 1).
+pub(crate) fn session_name(id: u32) -> String {
+    hylla_sessions::terminals::session_name(id)
 }
 
-/// The terminal number in a name [`session_name`] gives; `None` for a name
-/// this app never gives. Who opened it is not read back: whatever a launch
-/// finds in the daemon is a desktop terminal, usable from the desktop and
-/// any paired phone (DL-653 item 1).
+/// The terminal number in a name this app gives, or one an older build gave
+/// a terminal a phone started; `None` for any other name. Whatever a launch
+/// finds in the daemon is a desktop terminal, usable from the desktop and any
+/// paired phone (DL-653 item 1).
 pub(crate) fn parse_name(name: &str) -> Option<u32> {
-    hylla_sessions::terminals::parse(name).map(|(_, id)| id)
+    hylla_sessions::terminals::id_of(name)
 }
 
 impl Link {
@@ -767,7 +764,6 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
-    use crate::modules::pty::{Owner, PhoneKey};
     use hylla_sessions::proto::{self, Tag};
 
     fn ms(n: u64) -> NonZeroU64 {
@@ -1437,16 +1433,15 @@ mod tests {
 
     #[test]
     fn a_name_carries_its_id_and_reads_back() {
-        for (owner, id) in [(Owner::Desktop, 7), (Owner::Remote(PhoneKey([3; 32])), 42)] {
-            assert_eq!(parse_name(&session_name(owner, id)), Some(id));
+        for id in [7, 42] {
+            assert_eq!(parse_name(&session_name(id)), Some(id));
         }
-        // An older build's name for a phone's terminal says no phone.
+        // What older builds named a terminal a phone started, with and
+        // without the phone's key: still running in the daemon after an
+        // update, each comes back by its number.
+        let keyed = format!("phone-42-{}", "03".repeat(32));
+        assert_eq!(parse_name(&keyed), Some(42));
         assert_eq!(parse_name("phone-5"), Some(5));
-        assert_ne!(
-            session_name(Owner::Remote(PhoneKey([3; 32])), 42),
-            session_name(Owner::Remote(PhoneKey([4; 32])), 42),
-            "two phones' terminals share a name"
-        );
         for foreign in ["desktop-", "desktop-x", "phone--1", "s", "desktop-7-extra"] {
             assert_eq!(parse_name(foreign), None, "{foreign}");
         }

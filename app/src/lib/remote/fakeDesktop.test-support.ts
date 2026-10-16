@@ -35,10 +35,15 @@ export class FakeDesktop {
    */
   sessions: FakeSession[] = [];
   /**
-   * The id `pty_open` hands the phone's own shell; null refuses it, so only a
-   * spec about the phone's own terminal pays for one.
+   * The id `pty_open` gives the terminal the phone starts, which is then
+   * listed as every terminal is; null refuses it, so only a spec about
+   * starting a terminal pays for one.
    */
   ownShell: number | null = null;
+  /** The shell `pty_open` answers it runs. */
+  ownShellPid = 7_000;
+  /** Terminals this connection attached: the only ones it types into. */
+  private readonly attached = new Set<number>();
   /** Terminals this desktop no longer has, as a restart leaves them. */
   readonly goneShells = new Set<number>();
   /** The phone's listeners this desktop holds, by the id it handed out. */
@@ -61,9 +66,6 @@ export class FakeDesktop {
    * `src-tauri/src/bell.rs` does when `work.db` cannot be read.
    */
   bellListRefusal: string | null = null;
-  /** The size of each of the phone's own terminals, as opened or last resized. */
-  private readonly sizes = new Map<number, { cols: number; rows: number }>();
-
   /**
    * Calls that belong to the link itself (`rpc_split_accept`), kept apart
    * from `calls` so a spec about commands sees only commands.
@@ -191,6 +193,7 @@ export class FakeDesktop {
         // The session's size, the declared resend bound and the connection's
         // number, as `attach` in `src-tauri/src/modules/remote/rpc/pty.rs`
         // answers; a terminal it does not list is refused in its words.
+        if (session !== undefined) this.attached.add(pty);
         return session === undefined
           ? {
               kind: "ERR",
@@ -208,20 +211,33 @@ export class FakeDesktop {
               },
             };
       }
-      case "pty_open":
+      // `open` in `src-tauri/src/modules/remote/rpc/pty.rs`: a desktop
+      // terminal, listed from then on as every terminal is.
+      case "pty_open": {
         if (this.ownShell === null || call.kind !== "CALL") break;
-        this.sizes.set(this.ownShell, {
+        const started = {
+          id: this.ownShell,
           cols: Number(call.args.cols),
           rows: Number(call.args.rows),
-        });
-        return { kind: "OK_JSON", id, value: this.ownShell };
-      case "pty_resize":
+          shell_pid: this.ownShellPid,
+        };
+        this.sessions = [
+          ...this.sessions.filter((s) => s.id !== started.id),
+          started,
+        ];
+        return {
+          kind: "OK_JSON",
+          id,
+          value: { id: started.id, shellPid: started.shell_pid },
+        };
+      }
+      case "pty_resize": {
         if (this.ownShell === null || call.kind !== "CALL") break;
-        this.sizes.set(Number(call.args.id), {
-          cols: Number(call.args.cols),
-          rows: Number(call.args.rows),
-        });
-        return { kind: "OK_JSON", id, value: null };
+        const refused = this.unattached("pty_resize", Number(call.args.id));
+        return refused === null
+          ? { kind: "OK_JSON", id, value: null }
+          : { kind: "ERR", id, message: refused };
+      }
       // A close of a terminal already gone answers Ok, as `remote_close` does.
       case "pty_close":
         if (this.ownShell === null) break;
@@ -229,36 +245,10 @@ export class FakeDesktop {
       case "pty_write": {
         if (this.ownShell === null || call.kind !== "CALL_RAW") break;
         const pty = Number(call.headers.find(([k]) => k === "x-pty-id")?.[1]);
-        // `gone` in `src-tauri/src/modules/pty/mod.rs`.
-        return this.goneShells.has(pty)
-          ? {
-              kind: "ERR",
-              id,
-              message: `pty-gone: pty_write: terminal ${pty} is gone; the desktop no longer has it`,
-            }
-          : { kind: "OK_JSON", id, value: null };
-      }
-      case "remote_pty_reattach": {
-        if (this.ownShell === null || call.kind !== "CALL") break;
-        const pty = Number(call.args.id);
-        // `remote_reattach` and `gone` in `src-tauri/src/modules/pty/mod.rs`.
-        return this.goneShells.has(pty)
-          ? {
-              kind: "ERR",
-              id,
-              message: `pty-gone: remote_pty_reattach: terminal ${pty} is gone; the desktop no longer has it`,
-            }
-          : {
-              kind: "OK_JSON",
-              id,
-              value: {
-                ...(this.sizes.get(pty) ?? { cols: 80, rows: 24 }),
-                replayed: "full",
-                replayBytes: 0,
-                exited: null,
-                lost: null,
-              },
-            };
+        const refused = this.unattached("pty_write", pty);
+        return refused === null
+          ? { kind: "OK_JSON", id, value: null }
+          : { kind: "ERR", id, message: refused };
       }
     }
     // The refusal of a command the phone may not start, as the desktop words it.
@@ -267,5 +257,18 @@ export class FakeDesktop {
       id,
       message: `"${call.cmd}" is not declared in Settings > Pairing > What the phone may start`,
     };
+  }
+
+  /**
+   * Why `cmd` on `pty` is refused, as `unattached` and `gone` in
+   * `src-tauri/src/modules/pty/mod.rs` word it; null when this connection
+   * attached it.
+   */
+  private unattached(cmd: string, pty: number): string | null {
+    if (this.goneShells.has(pty) || !this.sessions.some((s) => s.id === pty)) {
+      return `pty-gone: ${cmd}: terminal ${pty} is gone; the desktop no longer has it`;
+    }
+    if (this.attached.has(pty)) return null;
+    return `${cmd}: terminal ${pty} is not attached on this link; a phone reaches a terminal by attaching it`;
   }
 }

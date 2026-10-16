@@ -114,10 +114,10 @@ import {
 } from "@/modules/tabs";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
+import { terminalTabCwd } from "@/modules/tabs/lib/useWorkspaceCwd";
 import {
   clearFocusedTerminal,
   disposeSession,
-  findLeafCwd,
   hasLeaf,
   leafIds,
   navigateFocusedBlocks,
@@ -192,6 +192,10 @@ import {
   useTerminalNameSync,
 } from "./hooks/useTerminalNames";
 import {
+  usePhoneStartsOnDesktop,
+  useTerminalsOpenedElsewhere,
+} from "./hooks/useTerminalsElsewhere";
+import {
   useActivateTerminalTarget,
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
@@ -257,6 +261,8 @@ export default function App() {
     newMarkdownTab,
     openFeatureTab,
     attachDesktopSessionTab,
+    mirrorLeafTab,
+    adoptShellTab,
     setMarkdownView,
     setOverrideLanguage,
     openAiDiffTab,
@@ -285,6 +291,11 @@ export default function App() {
   tabsRef.current = tabs;
 
   useTerminalNameSync(tabs, setSessionTitles, updateTab);
+  // Every terminal is the desktop's, wherever it was started (DL-645 item 1,
+  // DL-653 item 1): one a phone starts is a tab here at once, and on the
+  // phone the tab that started it mirrors it.
+  useTerminalsOpenedElsewhere(!isPhoneBuild() && booted, adoptShellTab);
+  usePhoneStartsOnDesktop(isPhoneBuild(), mirrorLeafTab);
 
   const activeTerminalTab = useMemo(() => {
     const t = tabs.find((x) => x.id === activeId);
@@ -1088,9 +1099,7 @@ export default function App() {
 
   const activeTerminalLeafCwd =
     activeTab?.kind === "terminal"
-      ? (findLeafCwd(activeTab.paneTree, activeTab.activeLeafId) ??
-        activeTab.cwd ??
-        null)
+      ? terminalTabCwd(activeTab, shellFolders)
       : null;
 
   // A mirrored desktop session carries no cwd until the desktop shell's next

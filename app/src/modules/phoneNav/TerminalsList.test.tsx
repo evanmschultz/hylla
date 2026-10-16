@@ -24,6 +24,8 @@ const computer = {
   sessions: [] as Session[] | Error,
   name: "Evans-MacBook-Pro" as string | Error,
   owners: new Map<number, unknown>(),
+  /** What the terminal service says of each terminal, for its name. */
+  described: [] as unknown[],
 };
 
 const invoke = vi.fn(async (cmd: string, args?: unknown): Promise<unknown> => {
@@ -33,6 +35,7 @@ const invoke = vi.fn(async (cmd: string, args?: unknown): Promise<unknown> => {
   };
   if (cmd === "remote_sessions") return answer(computer.sessions);
   if (cmd === "desktop_name") return answer(computer.name);
+  if (cmd === "pty_sessions") return computer.described;
   if (cmd === "terminal_owner") {
     return computer.owners.get((args as { id: number }).id) ?? null;
   }
@@ -50,6 +53,7 @@ beforeEach(() => {
   computer.sessions = [];
   computer.name = "Evans-MacBook-Pro";
   computer.owners.clear();
+  computer.described = [];
   forgetDesktopName();
   // This phone, as the computer numbers its connection.
   rememberMyConnection(7);
@@ -124,6 +128,39 @@ const allLines = () =>
 const DESKTOP = { device: "iPhone", onAttach: vi.fn() };
 
 describe("the phone's terminal list", () => {
+  // F7: one name per terminal on both screens. A terminal the computer lists
+  // that this phone has no name for yet is named as the terminal service
+  // names it, the name the desktop's tab shows, never by its number.
+  it("names a terminal the computer lists as the service names it", async () => {
+    computer.sessions = [session(2, 200)];
+    computer.described = [
+      {
+        id: 2,
+        shellPid: 200,
+        name: null,
+        command: "zsh",
+        folder: "/Users/evan/workspace",
+        startedMs: null,
+        outputMs: null,
+        ended: null,
+        service: "test",
+      },
+    ];
+    render(
+      <TerminalsList
+        terminals={[]}
+        activeId={0}
+        onPick={vi.fn()}
+        onNew={vi.fn()}
+        desktop={DESKTOP}
+        shells={SHELLS}
+      />,
+    );
+    await waitFor(() =>
+      expect(allLines()).toEqual([["workspace · zsh", "on Evans-MacBook-Pro"]]),
+    );
+  });
+
   it("is one list: no section for the phone and none for the computer", async () => {
     computer.sessions = [session(1, 100), session(2, 200), session(3, 300)];
     bound.set(10, 4);

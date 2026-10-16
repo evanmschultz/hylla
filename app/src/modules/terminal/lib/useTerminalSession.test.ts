@@ -37,7 +37,6 @@ recordTerminals();
 
 const session = await import("./useTerminalSession");
 const pool = await import("./rendererPool");
-const { setLinkStatus } = await import("@/lib/remote/linkStatus");
 const { usePreferencesStore } = await import("@/modules/settings/preferences");
 
 /** Every command the page sent, events excluded. */
@@ -1429,12 +1428,12 @@ describe("useTerminalSession writes that fail", () => {
   it("a refusal is shown in the pane, once, never swallowed", async () => {
     const { leafId, hook } = await mountRefusing(
       () =>
-        "pty_write: terminal 41 was opened by another phone; only that phone may use it",
+        "pty_write: terminal 41 is not attached on this link; a phone reaches a terminal by attaching it",
     );
     hook.result.current.write("a");
     hook.result.current.write("b");
     const shown = await shownIn(leafId);
-    expect(shown.split("was opened by another phone").length).toBe(2);
+    expect(shown.split("is not attached on this link").length).toBe(2);
     expect(shown).toContain("[hylla] Typing did not reach this shell:");
   });
 
@@ -1499,175 +1498,81 @@ describe("useTerminalSession writes that fail", () => {
   });
 });
 
-// The phone's own terminal is bound to channels on one link. A dropped link
-// ends them, so typing still reaches the shell while its output reaches
-// nobody, until the new link takes the output back.
-describe("useTerminalSession own terminal across a dropped link", () => {
-  /** `gone` in `src-tauri/src/modules/pty/mod.rs`, as the phone link carries it. */
-  const GONE =
-    "pty-gone: remote_pty_reattach: terminal 41 is gone; the desktop no longer has it";
-
-  type Sent = { onmessage: (m: ArrayBuffer) => void };
-  const send = (channel: unknown, text: string) =>
-    (channel as Sent).onmessage(bytes(text).buffer as ArrayBuffer);
-  const reattaches = () =>
-    ipc.argsOf("remote_pty_reattach").map((a) => (a as { id: number }).id);
-
-  afterEach(() => {
-    setLinkStatus("connecting");
+// The phone never owns a terminal (DL-645 item 1): a pane on the phone that
+// would start a shell starts one on the computer instead, and its tab becomes
+// that terminal's mirror. When nothing starts, the pane says why in plain
+// words and what to do.
+describe("useTerminalSession starting a terminal from the phone", () => {
+  beforeEach(() => {
+    vi.stubEnv("MODE", "mobile");
   });
 
-  /** An own leaf whose `remote_pty_reattach` answers `answer(onData)`. */
-  async function mountOwn(
-    answer: (onData: unknown) => unknown,
-    visible = true,
-  ) {
+  /** A phone pane whose `pty_open` answers `answer()`. */
+  async function mountStarting(answer: () => unknown) {
     ipc.answer = (cmd, args) => {
-      if (cmd === "remote_pty_reattach")
-        return answer((args as { onData: unknown }).onData);
+      if (cmd === "pty_open") return answer();
       return local(cmd, args);
     };
-    const m = await mount(undefined, visible);
-    await waitFor(() => expect(m.mod.leafIdForPty(41)).toBe(m.leafId));
-    return m;
+    return mount();
   }
 
-  const relink = () => {
-    setLinkStatus("live");
-    setLinkStatus("lost");
-    setLinkStatus("live");
+  const shownIn = async (leafId: number) => {
+    const term = termOf(leafId);
+    await term.flush();
+    return term.events.join("");
   };
 
-  it("takes its output back on the new link, the screen redrawn from the replay", async () => {
-    let channel: unknown = null;
-    const { leafId } = await mountOwn((onData) => {
-      channel = onData;
-      send(onData, "SCREEN-AGAIN");
-      return {
-        cols: 80,
-        rows: 24,
-        replayed: "full",
-        replayBytes: 12,
-        exited: null,
-        lost: null,
-      };
-    });
-    const term = termOf(leafId);
-    await term.flush();
-    term.events.length = 0;
-
-    relink();
-    await waitFor(() => expect(reattaches()).toContain(41));
-    await waitFor(async () => {
-      await term.flush();
-      expect(term.events).toContain("write:SCREEN-AGAIN");
-    });
-    send(channel, "LIVE-AFTER");
-    await term.flush();
-
-    const shown = term.events;
-    // The phone's screen already holds what the replay redraws; drawing it
-    // over that would show every line twice.
-    expect(shown.indexOf("reset")).toBeGreaterThan(-1);
-    expect(shown.indexOf("reset")).toBeLessThan(
-      shown.indexOf("write:SCREEN-AGAIN"),
+  it("starts it on the computer, and hands its tab the terminal to mirror", async () => {
+    const started: [number, unknown][] = [];
+    const off = session.subscribeStartedOnDesktop((leaf, opened) =>
+      started.push([leaf, opened]),
     );
-    expect(shown.indexOf("write:SCREEN-AGAIN")).toBeLessThan(
-      shown.indexOf("write:LIVE-AFTER"),
-    );
-  });
-
-  /**
-   * DL-524: the desktop sends back up to its declared 2 MiB. A tab out of
-   * sight parks the replay until it binds, and must not cut it to a smaller
-   * size of its own.
-   */
-  it("a 2 MiB replay to its own tab out of sight comes back whole when it binds", async () => {
-    const line = `${"replayed line ".padEnd(62, ".")}\r\n`;
-    const replay = bytes(
-      `first-line\r\n${line.repeat(32 * 1024)}last-line\r\n`,
-    );
-    const sent = replay.length;
-    expect(sent).toBeGreaterThan(2 * 1024 * 1024);
-    const { mod, leafId, hook } = await mountOwn((onData) => {
-      (onData as Sent).onmessage(replay.buffer as ArrayBuffer);
-      return {
-        cols: 80,
-        rows: 24,
-        replayed: "full",
-        replayBytes: sent,
-        exited: null,
-        lost: null,
-      };
-    }, false);
-    expect(pool.getLiveSlotForLeaf(leafId)).toBeNull();
-
-    relink();
-    await waitFor(() => expect(reattaches()).toContain(41));
-    await waitFor(() => expect(statsOf(mod, leafId)?.ringBytes).toBe(sent));
-
-    hook.rerender({ shown: true });
-    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
-    const term = termOf(leafId);
-    await term.flush();
-    const drawn = term.events.join("");
-    expect(drawn).toContain("first-line");
-    expect(drawn).toContain("last-line");
-  }, 60_000);
-
-  it("says a terminal the desktop no longer has, and never takes back a mirrored one", async () => {
-    const { mod, leafId } = await mountOwn(() => {
-      throw GONE;
-    });
-    const mirror = await mountRemote();
-    ipc.answer = (cmd, args) => {
-      if (cmd === "remote_pty_reattach") throw GONE;
-      if (cmd === "remote_pty_attach") return { cols: 80, rows: 24 };
-      return local(cmd, args);
-    };
-    const gone: number[] = [];
-    const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
     try {
-      relink();
-      await waitFor(() => expect(gone).toEqual([leafId]));
-      const term = termOf(leafId);
-      await term.flush();
-      expect(term.events.join("")).toContain(
-        "The desktop no longer has this terminal.",
+      const { leafId } = await mountStarting(() => ({ id: 41, shellPid: 941 }));
+      await waitFor(() =>
+        expect(started).toEqual([[leafId, { id: 41, shellPid: 941 }]]),
       );
-      expect(reattaches()).toEqual([41]);
-      expect(mirror.desktop.typed()).toEqual([]);
+      const asked = ipc.argsOf("pty_open") as Record<string, unknown>[];
+      expect({
+        opens: asked.length,
+        channels: asked.some((a) => "onData" in a || "onExit" in a),
+        own: calls
+          .map((c) => c.cmd)
+          .filter((c) =>
+            ["pty_write", "pty_resize", "pty_reattach"].includes(c),
+          ),
+      }).toEqual({ opens: 1, channels: false, own: [] });
     } finally {
       off();
     }
   });
 
-  /** `refuse_unowned` in `src-tauri/src/modules/pty/mod.rs`, after the desktop restarted. */
-  const ON_DESKTOP =
-    "pty-on-desktop: remote_pty_reattach: pty 41 belongs to the desktop; a phone reaches it only by attaching";
-
-  // DL-653 item 1: after the desktop restarts, a terminal this phone opened
-  // is a desktop tab. It still runs, so it is never called gone, and the
-  // pane says where to reach it.
-  it("says a terminal it opened is a desktop tab now, never that it is gone", async () => {
-    const { mod, leafId } = await mountOwn(() => {
-      throw ON_DESKTOP;
+  it("says in plain words that the computer is out of reach, and starts no second one", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
+    const { UNREACHABLE_WORDS } = await import("./startOnDesktop");
+    const { leafId } = await mountStarting(() => {
+      throw new RemoteNotConnected("pty_open");
     });
-    const gone: number[] = [];
-    const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
-    try {
-      relink();
-      await waitFor(() => expect(reattaches()).toContain(41));
-      const term = termOf(leafId);
-      await waitFor(async () => {
-        await term.flush();
-        expect(term.events.join("")).toContain(mod.ON_DESKTOP_WORDS);
-      });
-      const shown = term.events.join("");
-      expect(shown).not.toContain("did not come back");
-      expect(gone).toEqual([]);
-    } finally {
-      off();
-    }
+    await waitFor(async () =>
+      expect(await shownIn(leafId)).toContain(UNREACHABLE_WORDS),
+    );
+    const shown = await shownIn(leafId);
+    expect(shown).not.toMatch(/RemoteNotConnected|pty_open|failed to start/);
+    expect(ipc.argsOf("pty_open")).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
+
+  it("says in plain words that the computer has not allowed it, and where to allow it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { NOT_ALLOWED_WORDS } = await import("./startOnDesktop");
+    const { leafId } = await mountStarting(() => {
+      throw '"pty_open" is not declared in Settings > Pairing > What the phone may start';
+    });
+    await waitFor(async () =>
+      expect(await shownIn(leafId)).toContain(NOT_ALLOWED_WORDS),
+    );
+    expect(await shownIn(leafId)).not.toContain('"pty_open"');
+    vi.restoreAllMocks();
   });
 });

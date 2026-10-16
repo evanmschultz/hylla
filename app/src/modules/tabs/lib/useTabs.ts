@@ -5,6 +5,7 @@ import {
   findLeafCwd,
   hasLeaf,
   leafIds,
+  leafPtys,
   nextLeafId,
   type PaneNode,
   removeLeaf,
@@ -16,7 +17,11 @@ import {
   splitLeaf,
 } from "@/modules/terminal/lib/panes";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
-import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
+import {
+  claimRestoredPty,
+  disposeSession,
+  leafIdForPty,
+} from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { sessionName } from "./sessionName";
 import { tabMirroring } from "./shellTabs";
@@ -286,14 +291,26 @@ export function planSpaceRemoval(
 }
 
 export function useTabs(initial?: Partial<TerminalTab>) {
-  // Desktop only, keyed to the BUILD: the phone opens straight into its shell,
-  // and a width test would let this reach the mobile surface.
+  // Desktop only, keyed to the BUILD: a width test would let this reach the
+  // mobile surface.
   const startsHome = !isPhoneBuild();
   // Home first so a fresh desktop profile lands on a surface that says what this
   // is and offers the next action; `useSpacesBoot` replaces the whole list once a
-  // saved workspace exists, so a returning user is never sent back here.
+  // saved workspace exists, so a returning user is never sent back here. The
+  // phone never owns a terminal (DL-645 item 1): it opens on the board, and
+  // starts a terminal on the computer only when the person asks.
   const [tabs, setTabs] = useState<Tab[]>(() => {
-    const tabId = startsHome ? 2 : 1;
+    if (!startsHome) {
+      return [
+        {
+          id: 1,
+          kind: "kanban",
+          spaceId: DEFAULT_SPACE_ID,
+          title: FEATURE_TITLE.kanban,
+        } satisfies FeatureTab,
+      ];
+    }
+    const tabId = 2;
     const leafId = tabId + 1;
     const terminal: TerminalTab = {
       id: tabId,
@@ -305,7 +322,6 @@ export function useTabs(initial?: Partial<TerminalTab>) {
       paneTree: { kind: "leaf", id: leafId, cwd: initial?.cwd },
       activeLeafId: leafId,
     };
-    if (!startsHome) return [terminal];
     return [
       {
         id: 1,
@@ -807,6 +823,84 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     tabsRef.current = nextTabs;
     setTabs(nextTabs);
     setActiveId(tabId);
+    return tabId;
+  }, []);
+
+  /**
+   * Makes the phone tab holding `leafId` the mirror of the terminal its shell
+   * started on the computer, in its place: the phone never owns a terminal
+   * (DL-645 item 1). A tab of several panes, or a terminal some tab already
+   * mirrors, gets the mirror tab its own way instead.
+   */
+  const mirrorLeafTab = useCallback(
+    (leafId: number, remote: RemoteTarget) => {
+      const curr = tabsRef.current;
+      const tab = curr.find(
+        (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
+      );
+      if (
+        tab?.kind !== "terminal" ||
+        leafIds(tab.paneTree).length !== 1 ||
+        tabMirroring(curr, remote) !== null
+      ) {
+        return attachDesktopSessionTab(remote);
+      }
+      const mirrorLeaf = nextIdRef.current++;
+      const name = sessionName(remote.sessionId);
+      const nextTabs = curr.map((t) =>
+        t.id !== tab.id
+          ? t
+          : ({
+              id: tab.id,
+              kind: "terminal",
+              spaceId: tab.spaceId,
+              title: name,
+              sessionTitle: name,
+              paneTree: { kind: "leaf", id: mirrorLeaf },
+              activeLeafId: mirrorLeaf,
+              remote,
+            } satisfies TerminalTab),
+      );
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
+      disposeSession(leafId);
+      return tab.id;
+    },
+    [attachDesktopSessionTab],
+  );
+
+  /**
+   * A tab for terminal `pty`, which no window here asked for, as one a phone
+   * starts: added to the space on screen without taking the screen, and bound
+   * when first shown, as a terminal found at launch is. A terminal some tab
+   * already holds is left where it is.
+   */
+  const adoptShellTab = useCallback((pty: number): number | null => {
+    const curr = tabsRef.current;
+    const held = curr.some(
+      (t) =>
+        t.kind === "terminal" &&
+        !t.remote &&
+        [...leafPtys(t.paneTree).values()].includes(pty),
+    );
+    if (held || leafIdForPty(pty) !== null) return null;
+    const tabId = nextIdRef.current++;
+    const leafId = nextIdRef.current++;
+    claimRestoredPty(leafId, pty);
+    const nextTabs: Tab[] = [
+      ...curr,
+      {
+        id: tabId,
+        kind: "terminal",
+        spaceId: activeSpaceIdRef.current,
+        cold: true,
+        title: sessionName(pty),
+        paneTree: { kind: "leaf", id: leafId, pty },
+        activeLeafId: leafId,
+      } satisfies TerminalTab,
+    ];
+    tabsRef.current = nextTabs;
+    setTabs(nextTabs);
     return tabId;
   }, []);
 
@@ -1334,6 +1428,8 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     newMarkdownTab,
     openFeatureTab,
     attachDesktopSessionTab,
+    mirrorLeafTab,
+    adoptShellTab,
     setMarkdownView,
     openAiDiffTab,
     openGitDiffTab,

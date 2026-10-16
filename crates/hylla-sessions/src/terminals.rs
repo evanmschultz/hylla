@@ -10,44 +10,28 @@ use crate::proto::Listed;
 
 const PREFIX: &str = "desktop-";
 
-/// The name a terminal a phone opened is held under. Its number comes from the
-/// same count as the desktop's, so no two terminals share one.
+/// What older builds named a terminal a phone started, its number from the
+/// same count as the desktop's. Still running in a daemon after an update,
+/// such a terminal is listed and closed by its number like any other.
 const PHONE_PREFIX: &str = "phone-";
 
-/// The daemon session terminal `id` runs in.
+/// The daemon session terminal `id` runs in, wherever it was started.
 pub fn session_name(id: u32) -> String {
     format!("{PREFIX}{id}")
 }
 
-/// The daemon session terminal `id`, opened by the phone whose link key is
-/// `phone`, runs in. The key is in the name so the next launch of the app
-/// knows which phone may drive it: the session outlives the app, and the name
-/// is the one thing the daemon keeps that the app chose. The key is the
-/// phone's public link key, never a secret.
-pub fn phone_session_name(id: u32, phone: &[u8; 32]) -> String {
-    let hex: String = phone.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{PHONE_PREFIX}{id}-{hex}")
-}
-
-/// Who opened a terminal, as its session name says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Opener {
-    Desktop,
-    /// The phone whose public link key the name carries; `None` for a name
-    /// from a build that did not write it.
-    Phone(Option<[u8; 32]>),
-}
-
-/// Who opened the terminal a daemon session is, and its number; `None` for a
-/// session the desktop app did not name.
-pub fn parse(session: &str) -> Option<(Opener, u32)> {
-    let (opener, digits) = match session.strip_prefix(PREFIX) {
-        Some(digits) => (Opener::Desktop, digits),
+/// The terminal a daemon session is; `None` for a session the desktop app
+/// did not name.
+pub fn id_of(session: &str) -> Option<u32> {
+    let digits = match session.strip_prefix(PREFIX) {
+        Some(digits) => digits,
         None => {
             let rest = session.strip_prefix(PHONE_PREFIX)?;
             match rest.split_once('-') {
-                Some((digits, key)) => (Opener::Phone(Some(key_of(key)?)), digits),
-                None => (Opener::Phone(None), rest),
+                // The phone's public link key an older build wrote after it.
+                Some((digits, key)) if is_key(key) => digits,
+                Some(_) => return None,
+                None => rest,
             }
         }
     };
@@ -58,30 +42,12 @@ pub fn parse(session: &str) -> Option<(Opener, u32)> {
     if !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok().map(|id| (opener, id))
+    digits.parse().ok()
 }
 
-/// A phone key as [`phone_session_name`] writes it: 64 lowercase hex digits.
-fn key_of(hex: &str) -> Option<[u8; 32]> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let digit = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
-    let mut key = [0u8; 32];
-    for (i, [high, low]) in bytes.as_chunks::<2>().0.iter().enumerate() {
-        key[i] = (digit(*high)? << 4) | digit(*low)?;
-    }
-    Some(key)
-}
-
-/// The terminal a daemon session is, whoever opened it.
-pub fn id_of(session: &str) -> Option<u32> {
-    parse(session).map(|(_, id)| id)
+/// A phone key as an older build wrote it: 64 lowercase hex digits.
+fn is_key(hex: &str) -> bool {
+    hex.len() == 64 && hex.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// One terminal as the daemon lists it.
@@ -156,12 +122,12 @@ mod tests {
         for id in [0, 1, 42, u32::MAX] {
             assert_eq!(id_of(&session_name(id)), Some(id));
         }
-        // A terminal a phone opened is listed and closed by its number too.
+        // A terminal an older build let a phone start is listed and closed by
+        // its number too, with or without the phone's key in its name.
         assert_eq!(id_of("phone-9"), Some(9));
-        let key: [u8; 32] = std::array::from_fn(|i| (i * 7 + 3) as u8);
-        let named = phone_session_name(9, &key);
-        assert_eq!(parse(&named), Some((Opener::Phone(Some(key)), 9)));
-        assert_eq!(parse("phone-9"), Some((Opener::Phone(None), 9)));
+        let key: String = (0..32u8).map(|i| format!("{:02x}", i * 7 + 3)).collect();
+        let named = format!("phone-9-{key}");
+        assert_eq!(id_of(&named), Some(9));
         let upper = named.to_uppercase().replacen("PHONE", "phone", 1);
         let short = &named[..named.len() - 2];
         for other in [

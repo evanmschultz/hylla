@@ -41,17 +41,16 @@ export function useActivateTerminalTarget(
 
 /**
  * The phone opens on the desktop's newest terminal once `enabled` first
- * holds; its own shell is a navigation away, never what launch hands it. A
+ * holds; starting another is the person's choice, never what launch does. A
  * tab already mirroring a live desktop terminal, or a tapped push waiting to
  * open its own, leaves launch alone. So does a question tapped this launch,
  * even one the board already opened: the person came to read that card.
  *
  * Each time the link comes back the desktop may have restarted, so tabs for
  * terminals it no longer has go to `drop` rather than being reattached to
- * whatever shell now carries their number. The phone's own shells take their
- * output back by themselves (`useTerminalSession`), which also finds the ones
- * the desktop no longer has. A new `attach` or `drop` is a new render, not a
- * new launch.
+ * whatever shell now carries their number. A phone showing no desktop
+ * terminal then stays where the person left it. A new `attach` or `drop` is a
+ * new render, not a new launch.
  */
 export function usePhoneLaunchMirror(
   enabled: boolean,
@@ -66,6 +65,7 @@ export function usePhoneLaunchMirror(
   const syncing = useRef(false);
   useEffect(() => {
     if (!enabled) return;
+    let launch = true;
     const sync = () => {
       // One at a time: two listings racing would each mirror the newest.
       if (syncing.current) return;
@@ -73,6 +73,7 @@ export function usePhoneLaunchMirror(
       syncDesktopTabs({
         list: listDesktopSessions,
         tabs: () => desktopTabsOf(tabsRef.current),
+        launch,
         mayMirrorNewest: () =>
           pendingTerminal() === null && !questionRequestedThisLaunch(),
         attach: (s) =>
@@ -83,6 +84,11 @@ export function usePhoneLaunchMirror(
           }),
         drop: (gone) => dropRef.current(gone),
       })
+        .then(() => {
+          // Launch is the first listing read, not the first one tried: a
+          // link not up yet at launch still gets the launch's mirror.
+          launch = false;
+        })
         .catch((e: unknown) => {
           console.error("[hylla] could not read the desktop's terminals:", e);
         })

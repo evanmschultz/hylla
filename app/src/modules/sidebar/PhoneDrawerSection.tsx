@@ -45,6 +45,11 @@ export function terminalRows(
    * terminal" read as an action that starts one.
    */
   removed = false,
+  /**
+   * A terminal's name by its number, as the terminal service names it. Handed
+   * in by a caller that re-renders when the names arrive.
+   */
+  nameOf: (sessionId: number) => string = sessionName,
 ): TerminalRow[] {
   const named = (name: string | null): string =>
     removed
@@ -65,7 +70,7 @@ export function terminalRows(
         key: `tab-${t.id}`,
         name: named(
           givenTitle(t.customTitle, t.remote.sessionId) ??
-            sessionName(t.remote.sessionId),
+            nameOf(t.remote.sessionId),
         ),
         sessionId: t.remote.sessionId,
         tabId: t.id,
@@ -77,7 +82,7 @@ export function terminalRows(
     const pty = ptyOf(t.activeLeafId);
     rows.push({
       key: `tab-${t.id}`,
-      name: named(ownName(t, pty)),
+      name: named(ownName(t, pty, nameOf)),
       sessionId: pty,
       tabId: t.id,
       session: null,
@@ -88,7 +93,7 @@ export function terminalRows(
     if (shown.has(s)) continue;
     rows.push({
       key: `session-${s.id}-${s.shell_pid}`,
-      name: named(sessionName(s.id)),
+      name: named(nameOf(s.id)),
       sessionId: s.id,
       tabId: null,
       session: s,
@@ -107,9 +112,13 @@ export function terminalRows(
  * A terminal this phone started: the reader's name for it, else its number,
  * or null before its shell has one.
  */
-function ownName(tab: TerminalTab, pty: number | null): string | null {
+function ownName(
+  tab: TerminalTab,
+  pty: number | null,
+  nameOf: (sessionId: number) => string,
+): string | null {
   if (tab.customTitle) return tab.customTitle;
-  return pty === null ? null : sessionName(pty);
+  return pty === null ? null : nameOf(pty);
 }
 
 type Props = {

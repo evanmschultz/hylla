@@ -162,6 +162,64 @@ describe("relaunch keeps phone tabs", () => {
     ).toEqual([2, 3]);
   });
 
+  // DL-645 item 1: the phone never owns a terminal. A tab an earlier build
+  // saved on a shell the phone opened comes back as the mirror of that
+  // shell, which the desktop holds as its own: one row, the same terminal,
+  // never a phantom that starts a new shell. One saved with no shell started
+  // none and does not come back.
+  it("brings a phone's own saved terminal back as the mirror of its shell", () => {
+    const connection = {} as RemoteTarget["connection"];
+    const asked: [number, number | undefined][] = [];
+    const back = hydrateTabs(
+      [
+        {
+          kind: "terminal",
+          tree: {
+            kind: "split",
+            dir: "row",
+            children: [
+              { kind: "leaf", cwd: "/w", pty: 3 },
+              { kind: "leaf", cwd: "/w", pty: 5, active: true },
+            ],
+          },
+        },
+        { kind: "terminal", tree: { kind: "leaf", cwd: "/w" } },
+        {
+          kind: "terminal",
+          tree: { kind: "leaf", cwd: "/w", pty: 9 },
+          customTitle: "deploy",
+        },
+      ],
+      "s1",
+      counter(),
+      (sessionId, shellPid) => {
+        asked.push([sessionId, shellPid]);
+        return { connection, sessionId, shellPid };
+      },
+    );
+    expect({
+      asked,
+      tabs: back.map((t) =>
+        t.kind === "terminal"
+          ? {
+              mirrors: t.remote?.sessionId,
+              title: t.title,
+              panes: leafIdsOf(t.paneTree).length,
+            }
+          : t.kind,
+      ),
+    }).toEqual({
+      asked: [
+        [5, undefined],
+        [9, undefined],
+      ],
+      tabs: [
+        { mirrors: 5, title: "Terminal 5", panes: 1 },
+        { mirrors: 9, title: "deploy", panes: 1 },
+      ],
+    });
+  });
+
   it("restore_without_a_desktop_link_skips_session_tabs", () => {
     const back = hydrateTabs(
       [{ kind: "desktop-session", sessionId: 7 }],

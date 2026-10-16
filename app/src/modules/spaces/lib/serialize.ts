@@ -248,6 +248,51 @@ function collectLeaves(node: PaneNode): Array<{ id: number; cwd?: string }> {
   return node.children.flatMap(collectLeaves);
 }
 
+/**
+ * The shell a saved pane tree was on: its active pane's, else the first one
+ * saved with one.
+ */
+function savedShell(tree: SerializedNode): number | undefined {
+  const leaves: { active?: boolean; pty?: number }[] = [];
+  const walk = (node: SerializedNode) => {
+    if (node.kind === "leaf") leaves.push(node);
+    else for (const c of node.children) walk(c);
+  };
+  walk(tree);
+  const withShell = leaves.filter((l) => typeof l.pty === "number");
+  return (withShell.find((l) => l.active) ?? withShell[0])?.pty;
+}
+
+/** A phone tab mirroring desktop terminal `sessionId`. */
+function mirrorTab(
+  sessionId: number,
+  shellPid: number | undefined,
+  customTitle: string | undefined,
+  spaceId: string,
+  allocId: () => number,
+  reattach: ReattachDesktopSession | undefined,
+): TerminalTab | null {
+  const remote = reattach?.(sessionId, shellPid);
+  if (!remote) return null;
+  const leafId = allocId();
+  const given = givenTitle(customTitle, sessionId);
+  // Cold: the attach runs on activation, and a session the desktop has since
+  // closed reports its failure inside the tab. Only a name the reader typed is
+  // the tab's own; the terminal's name comes from the terminal service, which
+  // may have changed it meanwhile.
+  return {
+    id: allocId(),
+    kind: "terminal",
+    spaceId,
+    cold: true,
+    title: given ?? sessionName(sessionId),
+    ...(given !== undefined && { customTitle: given }),
+    paneTree: { kind: "leaf", id: leafId },
+    activeLeafId: leafId,
+    remote,
+  };
+}
+
 function hydrateTab(
   s: SerializedTab,
   spaceId: string,
@@ -257,28 +302,14 @@ function hydrateTab(
   switch (s.kind) {
     case "desktop-session": {
       if (typeof s.sessionId !== "number") return null;
-      const remote = reattach?.(
+      return mirrorTab(
         s.sessionId,
         typeof s.shellPid === "number" ? s.shellPid : undefined,
-      );
-      if (!remote) return null;
-      const leafId = allocId();
-      const given = givenTitle(s.customTitle, s.sessionId);
-      // Cold: the attach runs on activation, and a session the desktop has
-      // since closed reports its failure inside the tab. Only a name the
-      // reader typed is the tab's own; the terminal's name comes from the
-      // terminal service, which may have changed it meanwhile.
-      return {
-        id: allocId(),
-        kind: "terminal",
+        s.customTitle,
         spaceId,
-        cold: true,
-        title: given ?? sessionName(s.sessionId),
-        ...(given !== undefined && { customTitle: given }),
-        paneTree: { kind: "leaf", id: leafId },
-        activeLeafId: leafId,
-        remote,
-      } satisfies TerminalTab;
+        allocId,
+        reattach,
+      );
     }
     case "feature":
       if (s.feature !== "graph" && s.feature !== "kanban") return null;
@@ -298,6 +329,23 @@ function hydrateTab(
         title: HOME_TITLE,
       } satisfies HomeTab;
     case "terminal": {
+      // Where desktop terminals are mirrored, the phone: it never owns a
+      // terminal (DL-645 item 1). A tab an older build saved on a shell the
+      // phone opened mirrors that shell, which the desktop now holds as its
+      // own; one saved with no shell started none, and is not restored.
+      if (reattach !== undefined) {
+        const pty = savedShell(s.tree);
+        return pty === undefined
+          ? null
+          : mirrorTab(
+              pty,
+              undefined,
+              s.customTitle,
+              spaceId,
+              allocId,
+              reattach,
+            );
+      }
       const { tree, activeLeafId, firstLeafCwd } = hydrateTree(s.tree, allocId);
       const title =
         s.customTitle ??

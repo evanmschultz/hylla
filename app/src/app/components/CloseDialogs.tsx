@@ -9,7 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { Button, focusWithRing } from "@/components/ui/button";
 import type { Tab } from "@/modules/tabs";
 import { useRef, useState } from "react";
 
@@ -210,7 +210,18 @@ export function CloseDialogs({
         open={pendingAppClose !== null}
         onOpenChange={(open) => !open && onCancelAppClose()}
       >
-        <AlertDialogContent data-testid="quit-ask">
+        <AlertDialogContent
+          data-testid="quit-ask"
+          onOpenAutoFocus={(e) => {
+            // The menu and Cmd+Q ask with no keystroke in the page, so the
+            // browser draws no ring: Cancel, the safe answer, shows its own.
+            e.preventDefault();
+            const cancel = (
+              e.currentTarget as HTMLElement
+            ).querySelector<HTMLElement>("[data-ask-cancel]");
+            if (cancel !== null) focusWithRing(cancel);
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Quit Hylla?</AlertDialogTitle>
             <AlertDialogDescription asChild>
@@ -222,7 +233,7 @@ export function CloseDialogs({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={onCancelAppClose}>
+            <AlertDialogCancel data-ask-cancel="" onClick={onCancelAppClose}>
               Cancel
             </AlertDialogCancel>
             <AlertDialogAction onClick={onConfirmAppClose}>

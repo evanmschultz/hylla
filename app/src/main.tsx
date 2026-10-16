@@ -2,6 +2,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./styles/globals.css";
 
 import { installPageMenuGuard } from "@/lib/pageMenuGuard";
+import { hearOpenedElsewhere } from "@/modules/terminal/lib/openedElsewhere";
 import {
   detachForReload,
   sayTerminalServiceNotice,
@@ -26,6 +27,10 @@ if (import.meta.env.DEV && import.meta.env.VITE_REACT_SCAN === "true") {
 }
 
 installPageMenuGuard(document);
+
+// Before the shells are counted below: a terminal a phone starts after this
+// is heard and given a tab, one started before it is counted with the rest.
+if (!isPhoneBuild()) await hearOpenedElsewhere();
 
 // Before any tab spawns: a reload's shells are detached here and claimed or
 // reaped once the workspace restores. On failure none are claimed, so the

@@ -333,13 +333,33 @@ export async function renderPane(props: {
       import("@/modules/theme"),
       import("./TerminalPane"),
     ]);
+  const remote = props.remote ?? (await phoneMirror());
   return render(
     createElement(
       ThemeProvider,
       null,
-      createElement(TerminalPane, { visible: true, ...props }),
+      createElement(TerminalPane, { visible: true, ...props, remote }),
     ),
   );
+}
+
+/**
+ * On a phone, the desktop shell a pane shows, since the phone never owns one
+ * (DL-645 item 1): a new shell of the desktop's whose shells answer now,
+ * which `output` and `typed` reach as any shell. Nothing off a phone.
+ */
+async function phoneMirror(): Promise<RemoteTarget | undefined> {
+  const { isPhoneBuild } = await import("@/modules/settings/settingsSheet");
+  if (!isPhoneBuild() || phoneDesktop === null) return undefined;
+  const [{ setLinkStatus }, { desktopSession }] = await Promise.all([
+    import("@/lib/remote/linkStatus"),
+    import("@/modules/sidebar/lib/desktopSession"),
+  ]);
+  setLinkStatus("live");
+  return {
+    ...desktopSession("iPhone"),
+    sessionId: phoneDesktop.startForPhone(),
+  };
 }
 
 /**
@@ -661,6 +681,9 @@ export function bufferText(term: Terminal): string {
 /** A channel the webview handed the desktop, and how many messages it carried. */
 type Wire = { id: number; sent: number };
 
+/** The desktop whose shells answer now, for a phone's pane to mirror one. */
+let phoneDesktop: DesktopShells | null = null;
+
 /**
  * The desktop's terminal service as the webview reaches it: `pty_open` starts
  * a shell, numbered from `first` on, whose output and exit ride the channels
@@ -679,6 +702,8 @@ export class DesktopShells {
   reattachReply: Record<string, unknown> | null = null;
   private next: number;
   private readonly shells = new Map<number, { data: Wire; exit: Wire }>();
+  /** Shells a phone mirrors, by id: the stream each attach handed over. */
+  private readonly mirrors = new Map<number, Wire>();
 
   constructor(
     private readonly ipc: DesktopIpc,
@@ -687,8 +712,18 @@ export class DesktopShells {
     this.next = first;
   }
 
+  /**
+   * A new shell on the desktop for a phone to mirror: the phone never owns
+   * one (DL-645 item 1), so a phone's pane shows a desktop shell. Its output
+   * and typing go through `output` and `typed` as any shell's do.
+   */
+  startForPhone(): number {
+    return this.next++;
+  }
+
   /** The desktop's answer to every command, its shells' first. */
   answering(other: IpcAnswer = refuse): IpcAnswer {
+    phoneDesktop = this;
     return (cmd, args) => {
       switch (cmd) {
         case "pty_open": {
@@ -696,6 +731,14 @@ export class DesktopShells {
           const id = this.next++;
           this.wire(id, args);
           return id;
+        }
+        case "remote_pty_attach": {
+          const a = args as { id: number; onData: string };
+          this.mirrors.set(a.id, {
+            id: Number(a.onData.slice(CHANNEL_PREFIX.length)),
+            sent: 0,
+          });
+          return { ...ATTACH_REPLY, connection: 1 };
         }
         case "pty_reattach": {
           if (this.reattachReply === null) {
@@ -733,8 +776,16 @@ export class DesktopShells {
     return s;
   }
 
-  /** Shell `pty` printing `text`. */
+  /** Shell `pty` printing `text`, to the page or the phone showing it. */
   output(pty: number, text: string): void {
+    const mirror = this.mirrors.get(pty);
+    if (mirror !== undefined) {
+      internals().runCallback(mirror.id, {
+        message: new TextEncoder().encode(text).buffer,
+        index: mirror.sent++,
+      });
+      return;
+    }
     const wire = this.shell(pty).data;
     internals().runCallback(wire.id, {
       message: new TextEncoder().encode(text).buffer,
@@ -799,11 +850,18 @@ export async function mountSession(
     shell?: boolean;
   } = {},
 ) {
-  const [{ renderHook }, session, pool] = await Promise.all([
+  const [{ renderHook }, session, pool, { isPhoneBuild }] = await Promise.all([
     import("@testing-library/react"),
     import("./lib/useTerminalSession"),
     import("./lib/rendererPool"),
+    import("@/modules/settings/settingsSheet"),
   ]);
+  // A phone's pane always shows a desktop shell (DL-645 item 1): with a
+  // shell asked for and none named, it mirrors a new one of the desktop's.
+  const named = remote;
+  if (remote === undefined && shell && isPhoneBuild()) {
+    remote = await phoneMirror();
+  }
   const ref = { current: container };
   const hook = renderHook(
     (p: { visible: boolean; focused: boolean }) =>
@@ -822,7 +880,7 @@ export async function mountSession(
       Boolean(pool.getSlotForLeaf(leafId)),
     );
   }
-  if (shell && !remote) {
+  if (shell && named === undefined) {
     await until(
       `leaf ${leafId} has no shell yet`,
       () => session.ptyIdForLeaf(leafId) !== null,

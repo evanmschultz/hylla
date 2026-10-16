@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
+import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -156,6 +157,19 @@ function answerNative(): void {
         case "pty_write":
           typed.push(decoder.decode(raw as Uint8Array));
           return null;
+        // The terminal service's names: 9 is in /w, at its prompt.
+        case "pty_sessions":
+          return [9].map((id) => ({
+            id,
+            shellPid: 900 + id,
+            name: null,
+            command: "zsh",
+            folder: "/w",
+            startedMs: null,
+            outputMs: null,
+            ended: null,
+            service: "test",
+          }));
         // Each answers nothing on the desktop either.
         case "pty_resize":
         case "pty_close":
@@ -231,6 +245,14 @@ async function boot(build: "desktop" | "mobile" = "desktop"): Promise<Tab[]> {
       markBooted: booted,
       setActiveSpaceForNewTabs: () => {},
       adoptWorkspaceEnv: async () => null,
+      // The phone mirrors desktop terminals, as `App` hands it to the boot.
+      ...(build === "mobile" && {
+        reattachDesktopSession: (sessionId: number, shellPid?: number) => ({
+          connection: {} as RemoteTarget["connection"],
+          sessionId,
+          shellPid,
+        }),
+      }),
     }),
   );
   await waitFor(() => expect(booted).toHaveBeenCalled());
@@ -355,7 +377,9 @@ describe("booting after a reload", { timeout: 30_000 }, () => {
       id: recovered.activeLeafId,
       pty: 9,
     });
-    expect(recovered.title).toBe("Recovered shell");
+    // Named as the terminal service names it, the name the phone shows and
+    // the one its tab keeps, never a placeholder that renames itself.
+    expect(recovered.title).toBe("w · zsh");
     // Asked once which shells live; none is ended.
     expect(calls.filter((c) => c.cmd === "pty_detach_all")).toHaveLength(1);
 
@@ -413,15 +437,32 @@ describe("booting after a reload", { timeout: 30_000 }, () => {
     expect(typed).toEqual(["zellij attach -c work\r"]);
   });
 
-  it("the phone ends no desktop shell and takes back only the one it saved", async () => {
+  // DL-645 item 1: the phone never owns a terminal. What an earlier build
+  // saved as the phone's own shell comes back as the mirror of that shell,
+  // which the desktop holds as its own; nothing is ended, bound or started.
+  it("the phone ends no desktop shell and brings the one it saved back as its mirror", async () => {
     const tabs = await boot("mobile");
-    // 9 is not this phone's: it gets no tab here.
-    expect(tabs).toHaveLength(1);
-    const [kept] = leavesOf(tabs[0] as Tab);
-    expect((await start(kept as number)).reattached).toBe(5);
-    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+    // 9 is no tab here: the phone's launch mirror decides what it shows.
     expect(
-      calls.filter((c) => c.cmd === "pty_reattach").map((c) => c.args.id),
-    ).toEqual([5]);
+      tabs.map((t) =>
+        t.kind === "terminal"
+          ? { mirrors: t.remote?.sessionId, panes: leavesOf(t).length }
+          : t.kind,
+      ),
+    ).toEqual([{ mirrors: 5, panes: 1 }]);
+    expect(
+      calls
+        .map((c) => c.cmd)
+        .filter((c) => ["pty_close", "pty_reattach", "pty_open"].includes(c)),
+    ).toEqual([]);
+  });
+
+  // A phone with no terminal saved starts none on the computer at launch:
+  // it opens on the board, and a terminal starts only when the person asks.
+  it("the phone with no terminal saved starts none on the computer", async () => {
+    saved = [];
+    const tabs = await boot("mobile");
+    expect(tabs.map((t) => t.kind)).toEqual(["kanban"]);
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_open");
   });
 });

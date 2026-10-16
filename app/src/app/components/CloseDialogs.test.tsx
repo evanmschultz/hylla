@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { judge } from "@/a11y.test-support";
 import type { AppCloseBlocker } from "@/app/hooks/useAppCloseGuard";
 import type { Tab } from "@/modules/tabs";
 import {
@@ -123,6 +124,35 @@ describe("quitting Hylla", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Quit" }));
     expect(onConfirmAppClose).toHaveBeenCalledTimes(1);
+  });
+
+  // F9: Cmd+Q and the menu open this question with no keystroke in the page,
+  // so the browser draws no focus ring of its own. It lands on the safe
+  // answer and shows the ring, so a keyboard reader sees where Enter goes;
+  // Tab then reaches Quit. No control in it is nameless to a screen reader.
+  it("lands on Cancel with its ring showing, Quit next, and every control named", async () => {
+    const { dialog } = askQuit({
+      reason: "quit",
+      dirtyEditors: 0,
+      endingTerminals: 0,
+    });
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    const quit = within(dialog).getByRole("button", { name: "Quit" });
+    expect({
+      focused: document.activeElement === cancel,
+      ring: cancel.hasAttribute("data-focus-ring"),
+      order: within(dialog)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+      quitAfterCancel:
+        cancel.compareDocumentPosition(quit) & Node.DOCUMENT_POSITION_FOLLOWING,
+    }).toEqual({
+      focused: true,
+      ring: true,
+      order: ["Cancel", "Quit"],
+      quitAfterCancel: Node.DOCUMENT_POSITION_FOLLOWING,
+    });
+    await judge(dialog);
   });
 
   it("says what ends: terminals it cannot keep, and unsaved files", () => {

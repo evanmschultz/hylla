@@ -2,8 +2,8 @@ import type { DesktopSessionInfo } from "@/modules/sidebar/lib/desktopSession";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 
 /*
- * The phone opens on what the desktop is already doing. Its own shell stays
- * one navigation away rather than being what launch hands it, because a phone
+ * The phone opens on what the desktop is already doing. Starting another
+ * terminal is the person's choice, never what launch does, because a phone
  * that opens a second shell on the same Mac mirrors nothing.
  */
 
@@ -70,13 +70,20 @@ export type DesktopSync = {
    * a tapped push, which mirroring the newest too would bury. Absent = true.
    */
   mayMirrorNewest?: () => boolean;
+  /**
+   * True at launch, false when a link comes back. Only launch opens the
+   * newest terminal on a phone showing none: afterwards the phone stays where
+   * the person left it. Absent = true.
+   */
+  launch?: boolean;
 };
 
 /**
  * Brings the phone's desktop tabs in line with what the desktop lists now:
- * dead tabs go, and a phone left with none mirrors the newest session, as it
- * does on launch. The newest is attached first, so closing the last dead tab
- * always has somewhere to land. Returns the session attached, if any.
+ * dead tabs go. At launch a phone with none mirrors the newest session, and a
+ * phone whose every tab died mirrors it too, attached first so closing the
+ * last dead tab always has somewhere to land. Returns the session attached,
+ * if any.
  */
 export async function syncDesktopTabs(
   sync: DesktopSync,
@@ -86,7 +93,9 @@ export async function syncDesktopTabs(
   const tabs = sync.tabs();
   const gone = goneDesktopTabs(tabs, sessions);
   let attached: number | null = null;
-  if (gone.length === tabs.length && (sync.mayMirrorNewest?.() ?? true)) {
+  const landing =
+    tabs.length === 0 ? (sync.launch ?? true) : gone.length === tabs.length;
+  if (landing && (sync.mayMirrorNewest?.() ?? true)) {
     const newest = newestDesktopSession(sessions);
     if (newest !== null) {
       sync.attach(newest);

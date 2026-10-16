@@ -76,6 +76,7 @@ const { TERMINAL_GONE } = await import("@/modules/notices/open");
 const { useActivateTerminalTarget, usePhoneLaunchMirror } = await import(
   "./useTerminalTargets"
 );
+const { setLinkStatus } = await import("@/lib/remote/linkStatus");
 
 const terminal = (id: number, leaf: number, extra: object = {}): Tab =>
   ({
@@ -365,6 +366,25 @@ describe("the phone's launch mirror", () => {
     expect(
       attach.mock.calls.map((c) => (c[0] as RemoteTarget).sessionId),
     ).toEqual([11]);
+  });
+
+  // F4: the desktop restarts, and the link comes back. The person had moved
+  // off the mirrored terminal (to the board, say): nothing is opened over
+  // where they are.
+  it("opens nothing over where the person is when the link comes back", async () => {
+    const attach = vi.fn();
+    const tabsRef = { current: [terminal(1, 2)] };
+    render(<Mirror enabled={true} tabsRef={tabsRef} attach={attach} />);
+    await settled();
+    expect(attach).toHaveBeenCalledTimes(1);
+
+    act(() => setLinkStatus("lost"));
+    act(() => setLinkStatus("live"));
+    await settled();
+    expect({
+      listed: desktop.lists,
+      attached: attach.mock.calls.length,
+    }).toEqual({ listed: 2, attached: 1 });
   });
 
   // The listing awaits; a tab the boot restores meanwhile is read at the end.

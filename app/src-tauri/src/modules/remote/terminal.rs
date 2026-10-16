@@ -5,7 +5,7 @@ use super::presence;
 use super::server::Revocation;
 use super::share::{self, Holder, Live, SessionLimits};
 use crate::modules::pty::fanout::{Delivery, Replay};
-use crate::modules::pty::{remote_attach, remote_sessions};
+use crate::modules::pty::{desktop_sessions, remote_attach};
 
 const TAG_INPUT: u8 = 0x00;
 const TAG_ATTACH: u8 = 0x02;
@@ -160,8 +160,7 @@ pub(super) async fn serve_authenticated(
         device_id,
         label,
     });
-    let phone = revocation.phone();
-    let sessions = match serde_json::to_vec(&remote_sessions(phone)) {
+    let sessions = match serde_json::to_vec(&desktop_sessions()) {
         Ok(json) => json,
         Err(e) => {
             log::error!("remote: SESSIONS did not serialize: {e}");
@@ -177,10 +176,8 @@ pub(super) async fn serve_authenticated(
         Next::Closed => return socket.finish().await,
         Next::Gone => return,
     };
-    // Another phone's terminal is refused as unknown, as it was never listed
-    // to this phone.
-    let Some(attach) = remote_attach(id).filter(|a| a.owner.viewable_by(phone)) else {
-        log::debug!("remote: ATTACH to id={id} refused, not a shared live session of this phone's");
+    let Some(attach) = remote_attach(id) else {
+        log::debug!("remote: ATTACH to id={id} refused, not a shared live session");
         return socket.close(CLOSE_UNKNOWN_SESSION).await;
     };
     let typist = Typist::viewing(id, connection);
@@ -223,7 +220,6 @@ async fn stream(
     revocation: &mut Revocation,
 ) {
     let crate::modules::pty::RemoteAttach {
-        owner: _,
         session,
         mut size,
         replay,
@@ -622,48 +618,38 @@ mod tests {
             .any(|s| s["id"] == id)
     }
 
-    /// A terminal a phone opened is listed to, and attached by, that phone
-    /// alone: another paired phone neither sees it nor reaches it.
+    /// No terminal is a phone's own (DL-645 item 1): every paired phone sees
+    /// every terminal and may attach it, and an id no terminal has is refused
+    /// as unknown.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn another_phones_own_terminal_is_neither_listed_nor_attachable() {
+    async fn every_paired_phone_lists_and_attaches_every_terminal() {
         const ID: u32 = 4343;
         let server = server().await;
-        let paired = Phone::pair(&server, "/ws").await;
-        let (key, desktop) = (paired.key.clone(), paired.desktop());
-        drop(paired);
         let (channel, _sink) = desktop_channel();
-        let pty = test_support::spawn_phone(
-            ID,
-            crate::modules::pty::PhoneKey(*key.public()),
-            CommandBuilder::new("/bin/cat"),
-            channel,
-        );
+        let pty = test_support::spawn(ID, CommandBuilder::new("/bin/cat"), channel);
 
-        let mut mine = Phone::try_resume(server.addr(), &desktop, key, "/ws")
-            .await
-            .expect("the enrolled phone resumes");
-        let mine_sessions = serde_json::from_slice::<serde_json::Value>(
-            &next_binary(&mut mine).await.expect("SESSIONS")[1..],
-        )
-        .expect("SESSIONS json");
-        let (mut other, other_sessions) = authed(&server).await;
-
-        let other_attach = attach(&mut other, ID).await;
-        let mine_attach = attach(&mut mine, ID).await;
+        let (mut first, first_sessions) = authed(&server).await;
+        let (mut second, second_sessions) = authed(&server).await;
+        let (mut third, _) = authed(&server).await;
+        let first_attach = attach(&mut first, ID).await;
+        let second_attach = attach(&mut second, ID).await;
+        let unknown = attach(&mut third, ID + 1).await;
 
         assert_eq!(
             (
-                listed(&mine_sessions, ID),
-                listed(&other_sessions, ID),
-                other_attach,
-                mine_attach,
+                listed(&first_sessions, ID),
+                listed(&second_sessions, ID),
+                first_attach,
+                second_attach,
+                unknown,
                 pty.alive(),
             ),
             (
                 true,
-                false,
-                Err((4004, "unknown_session".to_owned())),
+                true,
                 Ok(()),
+                Ok(()),
+                Err((4004, "unknown_session".to_owned())),
                 true
             ),
         );

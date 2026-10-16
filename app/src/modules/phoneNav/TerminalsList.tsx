@@ -15,12 +15,17 @@ import {
   terminalRows,
 } from "@/modules/sidebar/PhoneDrawerSection";
 import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
+import { sessionName } from "@/modules/tabs/lib/sessionName";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { runsOn, useDesktopName } from "@/modules/terminal/lib/desktopName";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+import {
+  refreshTerminalNames,
+  useTerminalNames,
+} from "@/modules/terminal/lib/terminalNames";
 import { Add01Icon, ComputerTerminal02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { TERMINALS_VIEW } from "./usePhoneDrawer";
 
 export type TerminalsListProps = {
@@ -192,11 +197,27 @@ export function useTerminalRows({
   // The computer removed this device: no listing is coming and no refresh
   // brings one, and each row is only the last screen the phone kept.
   const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
+  // Each row is named as the terminal service names its terminal, the name
+  // the desktop's tab shows: a terminal listed that has no name here yet,
+  // such as one just opened on the computer, has its name read now.
+  const names = useTerminalNames((s) => s.names);
+  const unnamed =
+    listing.kind === "ready"
+      ? listing.sessions
+          .filter((s) => !names.has(s.id))
+          .map((s) => s.id)
+          .join(",")
+      : "";
+  useEffect(() => {
+    if (unnamed !== "") void refreshTerminalNames();
+  }, [unnamed]);
   const rows = terminalRows(
     terminals,
     listing.kind === "ready" ? listing.sessions : [],
     shells.of,
     removed,
+    // Read from `names`, so the rows are made again when the names arrive.
+    (id) => names.get(id) ?? sessionName(id),
   );
   return { computer, listing, refresh, rows, removed };
 }

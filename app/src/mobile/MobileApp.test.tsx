@@ -1158,9 +1158,14 @@ async function bootPaired(changes: Record<string, unknown> = {}) {
   mockPhoneLocal({ ...shippedPhoneStore(), ...changes });
   const MobileApp = await freshMobileApp();
   render(<MobileApp />);
-  // The status bar is App's own: nothing in the phone shell draws a footer.
-  // First mount transforms the whole desktop module graph.
-  await screen.findByRole("contentinfo", undefined, { timeout: 60_000 });
+  // The tab bar is App's own: nothing in the phone shell draws one. First
+  // mount transforms the whole desktop module graph.
+  await screen.findByRole("navigation", { name: "Main" }, { timeout: 60_000 });
+  // A computer running a terminal: the phone opens on it, and its status
+  // bar shows, App's own too.
+  if (desktop.sessions.length > 0) {
+    await screen.findByRole("contentinfo", undefined, { timeout: 60_000 });
+  }
   if (desktop.link.opened.length === 0) {
     throw new Error("the paired boot opened no link");
   }
@@ -1170,6 +1175,9 @@ async function bootPaired(changes: Record<string, unknown> = {}) {
 describe("phone boot", () => {
   beforeEach(() => {
     desktop = new FakeDesktop();
+    // A terminal running on the computer, which the phone opens on: the
+    // phone starts none of its own (DL-645 item 1).
+    desktop.sessions = [{ id: 2, cols: 80, rows: 24, shell_pid: 222 }];
     stubBrowserGaps();
     vi.stubEnv("MODE", "mobile");
     // Spied, not silenced: everything else the app logs still shows.
@@ -1193,13 +1201,14 @@ describe("phone boot", () => {
     const socket = await bootPaired();
 
     expect(socket.link.opened).toEqual(["/rpc"]);
-    // App's own first tab opens its shell on the desktop, over the link.
+    // The launch reads the desktop's terminals; it starts none of its own.
     await waitFor(() =>
-      expect(socket.calls.map((c) => c.cmd)).toContain("pty_open"),
+      expect(socket.calls.map((c) => c.cmd)).toContain("remote_sessions"),
     );
     const remote = socket.calls.map((c) => c.cmd);
     expect(remote[0]).toBe("get_launch_dir");
     for (const cmd of [
+      "pty_open",
       "pty_detach_all",
       "pty_reap_unclaimed",
       "pty_reattach",
@@ -1229,8 +1238,9 @@ describe("phone boot", () => {
     expect(booted).toBe("light");
 
     const socket = await bootPaired();
+    // The terminal mounted: the computer's, which the phone mirrors.
     await waitFor(() =>
-      expect(socket.calls.map((c) => c.cmd)).toContain("pty_open"),
+      expect(socket.calls.map((c) => c.cmd)).toContain("remote_pty_attach"),
     );
     await new Promise((r) => setTimeout(r, 200));
 
@@ -1246,7 +1256,7 @@ describe("phone boot", () => {
     const socket = await bootPaired();
     // Let the mount's effects settle before judging what they reached.
     await waitFor(() =>
-      expect(socket.calls.map((c) => c.cmd)).toContain("pty_open"),
+      expect(socket.calls.map((c) => c.cmd)).toContain("remote_pty_attach"),
     );
     await new Promise((r) => setTimeout(r, 200));
 
@@ -1571,36 +1581,46 @@ describe("phone boot", () => {
     expect(lists.length).toBeGreaterThanOrEqual(2);
   }, 90_000);
 
-  // A shell the phone opened itself ends with the desktop; its number is never
-  // handed out again, so the tab can only ask, be told, and close as a
-  // mirrored one does.
-  it("closes a tab of the phone's own shell the desktop no longer has, and says so", async () => {
+  // DL-645 item 1, DL-653 item 1: the phone never owns a terminal. Launch
+  // starts none; New starts one on the computer, which the phone's tab then
+  // mirrors as it mirrors every desktop terminal: one terminal, one row,
+  // through the desktop restarting under it.
+  it("starts a terminal on the computer when asked, mirrors it, and lists it once", async () => {
     desktop = new FakeDesktop();
     desktop.ownShell = 77;
     const socket = await bootPaired();
     await waitFor(
-      () => expect(socket.calls.map((c) => c.cmd)).toContain("pty_open"),
+      () => expect(socket.calls.map((c) => c.cmd)).toContain("remote_sessions"),
       { timeout: 20_000 },
     );
+    expect(socket.calls.map((c) => c.cmd)).not.toContain("pty_open");
 
-    socket.goneShells.add(77);
+    const bar = await screen.findByRole("navigation", { name: "Main" });
+    fireEvent.click(within(bar).getByRole("button", { name: /^Terminals/ }));
+    const drawer = await screen.findByRole("dialog", { name: "Sidebar" });
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: "New terminal" }),
+    );
+    await waitFor(() => expect(attached(socket)).toEqual([77]), {
+      timeout: 20_000,
+    });
+    const opened = socket.calls.filter((c) => c.cmd === "pty_open");
+    expect(opened).toHaveLength(1);
+
+    // The desktop restarts; the terminal runs on in its daemon.
     act(() => socket.link.end({ kind: "error", message: "desktop restarted" }));
-
-    await waitFor(
-      () =>
-        expect(document.body.textContent).toMatch(
-          /Closed “[^”]+”: the computer no longer has that terminal\./,
-        ),
-      { timeout: 20_000 },
-    );
-    // Asked by taking its output back onto the new link, which a gone
-    // terminal refuses by name.
-    const asked = socket.calls.filter(
-      (c) =>
-        c.cmd === "remote_pty_reattach" &&
-        c.kind === "CALL" &&
-        c.args.id === 77,
-    );
-    expect(asked.length).toBeGreaterThanOrEqual(1);
-  }, 90_000);
+    await waitFor(() => expect(attached(socket)).toEqual([77, 77]), {
+      timeout: 30_000,
+    });
+    fireEvent.click(within(bar).getByRole("button", { name: /^Terminals/ }));
+    const again = await screen.findByRole("dialog", { name: "Sidebar" });
+    const rows = await within(again).findAllByRole("listitem");
+    expect({
+      rows: rows.length,
+      opens: socket.calls.filter((c) => c.cmd === "pty_open").length,
+      closed: document.body.textContent?.includes(
+        "no longer has that terminal",
+      ),
+    }).toEqual({ rows: 1, opens: 1, closed: false });
+  }, 120_000);
 });

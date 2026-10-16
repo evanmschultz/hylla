@@ -59,7 +59,6 @@ const NOT_A_TAURI_COMMAND: &[&str] = &[
     "plugin:event|listen",
     "plugin:event|unlisten",
     "remote_pty_attach",
-    "remote_pty_reattach",
     "remote_sessions",
     // The link's own call that tells a phone where to dial next time.
     "rpc_routes",

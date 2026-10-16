@@ -125,6 +125,21 @@ describe("desktop tabs the desktop no longer has", () => {
     expect([out, attach.mock.calls[0][0].id]).toEqual([5, 5]);
   });
 
+  // F4: after the desktop restarts, the link comes back. A phone that shows
+  // no desktop terminal, on the board say, stays where the person left it:
+  // only launch, or a closed tab needing somewhere to land, opens one.
+  it("on a link's return, a phone showing no desktop tab is left where it is", async () => {
+    const attach = vi.fn();
+    const out = await syncDesktopTabs({
+      list: () => Promise.resolve([session(2), session(5)]),
+      tabs: () => [],
+      attach,
+      drop: vi.fn(),
+      launch: false,
+    });
+    expect([out, attach.mock.calls.length]).toEqual([null, 0]);
+  });
+
   it("reads the tabs after the listing, not before it", async () => {
     let tabs: DesktopTab[] = [];
     const drop = vi.fn();

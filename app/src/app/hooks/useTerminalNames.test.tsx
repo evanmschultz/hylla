@@ -192,6 +192,45 @@ describe("the folder a terminal tab's shell is in", () => {
   });
 });
 
+// F7: a desktop tab restored onto a running shell, or given one a phone
+// started, is bound only when first shown. Until then it is still that
+// terminal: it carries the service's name, the name the phone shows, and the
+// folder the service reports, never a name of its own that changes later.
+describe("a tab whose shell is not yet bound", () => {
+  const restored = {
+    id: 7,
+    kind: "terminal",
+    title: "Terminal 3",
+    paneTree: { kind: "leaf", id: 70, pty: 3 },
+    activeLeafId: 70,
+  } as unknown as Tab;
+
+  it("is named as the service names its terminal", async () => {
+    const titles: (string | undefined)[] = [];
+    function Named() {
+      useTerminalNameSync(
+        [restored],
+        (titleOf) => titles.push(titleOf(restored as never)),
+        () => {},
+      );
+      return null;
+    }
+    render(<Named />);
+    await waitFor(() => expect(titles).toContain("hylla · zsh"));
+  });
+
+  it("is in the folder the service reports", async () => {
+    const seen: { now: ShellFolders | null } = { now: null };
+    function Folders() {
+      seen.now = useShellFolders(1);
+      return null;
+    }
+    render(<Folders />);
+    await waitFor(() => expect(seen.now?.latest).toBe("/Users/me/hylla"));
+    expect(seen.now?.folderOf(restored as never)).toBe("/Users/me/hylla");
+  });
+});
+
 describe("a name a tab kept on its own", () => {
   it("is handed to the terminal service once, and the tab lets go of it", async () => {
     const updateTab = vi.fn();

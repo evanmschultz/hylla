@@ -1,10 +1,10 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
-import { onLinkStatus } from "@/lib/remote/linkStatus";
-import { isPtyGone, isPtyOnDesktop } from "@/lib/remote/ptyGone";
+import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -21,6 +21,7 @@ import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
 import { TYPING_NOT_SENT } from "./linkAwayWords";
+import type { OpenedElsewhere } from "./openedElsewhere";
 import {
   type CommandMark,
   createShellIntegrationState,
@@ -35,7 +36,6 @@ import {
   type Reattached,
   type ReattachReply,
   type Replayed,
-  reattachOwnPty,
   reattachPty,
 } from "./pty-bridge";
 import {
@@ -43,6 +43,7 @@ import {
   type RemoteTarget,
   TypingNotSent,
 } from "./remote-bridge";
+import { StartRefused, startOnDesktop } from "./startOnDesktop";
 import { noteTerminalActivity } from "./terminalNames";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
@@ -267,10 +268,6 @@ function writeFailed(
     terminalGone(leafId, s);
     return;
   }
-  if (isPtyOnDesktop(e)) {
-    sayGone(leafId, s, ON_DESKTOP_WORDS);
-    return;
-  }
   const link = isLinkFailure(e);
   // The link dropped under a write already sent: the shell may have run it,
   // and the reattach replay shows what it printed. "Not sent" would be a
@@ -287,13 +284,6 @@ function writeFailed(
 }
 
 /**
- * A terminal this phone opened, after the desktop restarted: it still runs,
- * as a desktop tab, and this phone reaches it from Terminals like any other.
- */
-export const ON_DESKTOP_WORDS =
-  "This terminal is a desktop tab now. Open it from Terminals to keep using it.";
-
-/**
  * The desktop no longer has this leaf's terminal: its restart ended it, and
  * its number is never handed out again. Said in the pane, where Enter starts a
  * new shell, and handed to whoever closes such tabs.
@@ -303,75 +293,6 @@ function terminalGone(leafId: number, s: Session): void {
   sayGone(leafId, s, "The desktop no longer has this terminal.");
   for (const cb of ptyGoneListeners) cb(leafId);
 }
-
-/**
- * Takes every terminal this window opened itself back onto the link that is
- * up now. The dropped link ended their output channels, so each shell kept
- * taking typing while its output reached nobody. The replay redraws the
- * screen with what the shell printed meanwhile; the desktop answers "gone"
- * for a terminal it no longer has. A mirrored leaf is the desktop's own, and
- * its connection attaches again by itself.
- */
-function reattachOwnTerminals(): void {
-  for (const [leafId, s] of sessions) {
-    const pty = s.pty;
-    if (!pty || s.remote || s.shellExited || s.disposed) continue;
-    const gate = replayGate(leafId, s);
-    reattachOwnPty(pty.id, {
-      ...ownHandlers(leafId, s),
-      onData: gate.onData,
-    }).then(
-      (got) => {
-        if (s.disposed || s.pty !== pty) return;
-        s.pty = got.session;
-        // The screen already holds what the replay redraws; drawn over it,
-        // every line would show twice.
-        if (got.replayBytes > 0) resetForReplay(leafId, s);
-        gate.open(got);
-        const why = goneWords(got);
-        if (why !== null)
-          gate.whenReplayed(() => {
-            if (!s.disposed) sayGone(leafId, s, why);
-          });
-      },
-      (e: unknown) => {
-        if (s.disposed || s.pty !== pty) return;
-        if (isPtyGone(e)) {
-          terminalGone(leafId, s);
-          return;
-        }
-        if (isPtyOnDesktop(e)) {
-          sayGone(leafId, s, ON_DESKTOP_WORDS);
-          return;
-        }
-        // The link went again; the next one takes the output back.
-        if (isLinkFailure(e)) return;
-        const why = String(e)
-          .replace(/[\x00-\x1f\x7f]/g, " ")
-          .slice(0, 300);
-        deliverPtyBytes(
-          leafId,
-          textEncoder.encode(
-            `\r\n\x1b[31m[hylla] This terminal's output did not come back after the link returned: ${why}\x1b[0m\r\n`,
-          ),
-        );
-      },
-    );
-  }
-}
-
-// Only a link that dropped and came back owes the reattach: the first link is
-// the one every terminal was opened on.
-let linkWasLost = false;
-onLinkStatus((status) => {
-  if (status === "lost") {
-    linkWasLost = true;
-    return;
-  }
-  if (status !== "live" || !linkWasLost) return;
-  linkWasLost = false;
-  reattachOwnTerminals();
-});
 
 export function writeToSession(leafId: number, data: string): boolean {
   const s = sessions.get(leafId);
@@ -888,6 +809,51 @@ const SPAWN_RETRY_DELAY_MS = 250;
  * retry would start a new shell in its place. Its session is kept, so the
  * pane stays bound to it until the user starts a new shell or closes it.
  */
+/**
+ * A phone leaf's shell started on the computer: the leaf has nothing to bind,
+ * and its tab becomes that terminal's mirror.
+ */
+class StartedOnDesktop extends Error {
+  constructor(readonly opened: OpenedElsewhere) {
+    super(`terminal ${opened.id} started on the computer`);
+  }
+}
+
+/** Views that turn a leaf's tab into the mirror of what it started. */
+const startedListeners = new Set<
+  (leafId: number, opened: OpenedElsewhere) => void
+>();
+
+/**
+ * Hears each phone leaf whose new shell started on the computer, so its tab
+ * can become that terminal's mirror.
+ */
+export function subscribeStartedOnDesktop(
+  cb: (leafId: number, opened: OpenedElsewhere) => void,
+): () => void {
+  startedListeners.add(cb);
+  return () => {
+    startedListeners.delete(cb);
+  };
+}
+
+function startedOnDesktop(
+  leafId: number,
+  s: Session,
+  opened: OpenedElsewhere,
+): void {
+  s.shellExited = true;
+  if (startedListeners.size === 0) {
+    sayGone(
+      leafId,
+      s,
+      "This terminal started on your computer. Open it from Terminals.",
+    );
+    return;
+  }
+  for (const cb of startedListeners) cb(leafId, opened);
+}
+
 class ShellGone extends Error {
   constructor(
     readonly session: PtySession,
@@ -947,7 +913,14 @@ async function openPtyWithRetry(
   try {
     return await openPtyForSession(leafId, s, cwd);
   } catch (e) {
-    if (e instanceof ShellGone) throw e;
+    // Neither is a failure a moment's wait mends; a second ask would start
+    // a second terminal on the computer.
+    if (
+      e instanceof ShellGone ||
+      e instanceof StartedOnDesktop ||
+      e instanceof StartRefused
+    )
+      throw e;
     console.error("[hylla] openPty failed, retrying once:", e);
     await new Promise((r) => setTimeout(r, SPAWN_RETRY_DELAY_MS));
     if (s.disposed) throw e;
@@ -959,6 +932,21 @@ async function openPtyWithRetry(
 // (or respawns the last one, which would loop). Show the error in the pane
 // and let Enter retry instead of leaving a dead black grid.
 function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
+  if (e instanceof StartedOnDesktop) {
+    startedOnDesktop(leafId, s, e.opened);
+    return;
+  }
+  if (e instanceof StartRefused) {
+    s.shellExited = true;
+    s.spawnFailed = true;
+    deliverPtyBytes(
+      leafId,
+      new TextEncoder().encode(
+        `\r\n\x1b[31m[hylla] ${e.message}\x1b[0m\r\n\x1b[2mPress Enter to try again.\x1b[0m\r\n`,
+      ),
+    );
+    return;
+  }
   if (e instanceof ShellGone) {
     // Held, so the saved tab keeps naming it and closing the pane ends it.
     s.pty = e.session;
@@ -1300,6 +1288,19 @@ async function openPtyForSession(
       onReplayEnd: () => unmuteRemoteReplay(leafId, s),
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),
     });
+  }
+  // The phone never owns a terminal (DL-645 item 1): it starts one on the
+  // computer, and the tab showing this leaf becomes that terminal's mirror.
+  if (isPhoneBuild()) {
+    const opened = await startOnDesktop({
+      cols: s.cols > 0 ? s.cols : 80,
+      rows: s.rows > 0 ? s.rows : 24,
+      cwd,
+      blocks: s.blocks,
+      shell: usePreferencesStore.getState().terminalShell || undefined,
+      replayRingBytes: usePreferencesStore.getState().terminalReplayRingBytes,
+    });
+    throw new StartedOnDesktop(opened);
   }
   const handlers = ownHandlers(leafId, s);
   const live = restoredPty.get(leafId);

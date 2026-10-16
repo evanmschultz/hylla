@@ -2,6 +2,7 @@ import { isLinkFailure } from "@/mobile/ipc/routes";
 import type { Tab, TerminalTab } from "@/modules/tabs";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import type { ShellFolders } from "@/modules/tabs/lib/useWorkspaceCwd";
+import { leafPtys } from "@/modules/terminal/lib/panes";
 import {
   refreshTerminalNames,
   renameTerminal,
@@ -17,9 +18,17 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-/** The terminal a tab shows: its active pane's, or the desktop's it mirrors. */
+/**
+ * The terminal a tab shows: the desktop's it mirrors, or its active pane's,
+ * bound or still waiting to be bound to the shell it was given.
+ */
 export function sessionOfTab(tab: TerminalTab): number | null {
-  return tab.remote?.sessionId ?? ptyIdForLeaf(tab.activeLeafId);
+  return (
+    tab.remote?.sessionId ??
+    ptyIdForLeaf(tab.activeLeafId) ??
+    leafPtys(tab.paneTree).get(tab.activeLeafId) ??
+    null
+  );
 }
 
 /**
