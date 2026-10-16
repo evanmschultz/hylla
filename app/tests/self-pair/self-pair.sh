@@ -48,12 +48,11 @@ fi
 tag=${1:?$usage}
 root=${SELFPAIR_ROOT:?declare a scratch root outside the repo}
 target=${SELFPAIR_TARGET:?declare a cargo target dir}
-# The runtime the phone app runs on. iOS 27 refuses to launch it: the Tauri iOS
-# template has not adopted the UIScene life cycle, which that SDK requires.
-runtime=${SELFPAIR_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-4}
-# The device the phone runs on: a layout judged on one screen size says nothing
-# about the others, so a walkthrough names the phone or tablet it looks at.
-device_type=${SELFPAIR_DEVICE_TYPE:-iPhone 17}
+# SELFPAIR_RUNTIME and SELFPAIR_DEVICE_TYPE name the runtime and the device the
+# phone runs on; each omitted, `lanes.py sim-pick` chooses from the installed
+# runtimes (the newest iOS, and its own iPhone). A layout judged on one screen
+# size says nothing about the others, so a walkthrough names the device it
+# looks at. A fixed default goes stale as Xcode adds and drops runtimes.
 # How long to keep the paired phone and its desktop alive after the checks,
 # for a walkthrough driven from outside. Bounded, so a forgotten hold still
 # ends and still deletes the simulator. 0 = exit at once.
@@ -68,6 +67,17 @@ tools="$repo/.claude/tools"
 # the desktop ships and the one declared.
 (( declaring == 0 )) ||
   python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --check --lane "$repo" >/dev/null
+# Before minutes of building too: a runtime or device type the installed
+# runtimes cannot make refuses now, naming what they can.
+pick_args=()
+[[ -z ${SELFPAIR_RUNTIME-} ]] || pick_args+=(--runtime "$SELFPAIR_RUNTIME")
+[[ -z ${SELFPAIR_DEVICE_TYPE-} ]] || pick_args+=(--device-type "$SELFPAIR_DEVICE_TYPE")
+picked=$(python3 -B "$tools/lanes.py" sim-pick ${pick_args[@]+"${pick_args[@]}"}) ||
+  { echo "self-pair: no simulator to make (lanes.py sim-pick, above)" >&2; exit 3; }
+read -r runtime device_type <<<"$picked"
+[[ -n "$runtime" && -n "$device_type" ]] ||
+  { echo "self-pair: lanes.py sim-pick printed '$picked', not a runtime and a device type" >&2; exit 1; }
+echo "self-pair: simulator $device_type on $runtime"
 # The tag is the lane test job. Its desktop runs as the job's SLOT, taken here
 # before the build that compiles it in, through the one function `lanes.py app`
 # names its desktop with: `lanes.py pair` and `declare` accept only that

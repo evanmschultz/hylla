@@ -280,7 +280,7 @@ jobs:
         name: tauri suites (mobile/src-tauri · app/src-tauri clippy + nextest)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.tauri_suites != 'false' }}
-        runs-on: macos-latest
+        runs-on: macos-26
         # Same cold-build ceiling reasoning as `test`: cache-on-failure makes
         # only the first cold run pay it.
         timeout-minutes: 90

@@ -19724,6 +19724,9 @@ Broken if: `refs` carries board links or tags; any link or tag is read from the 
    private card only when the person is writing on another private card, so a private title never
    shows up in a link that agents can read.
 
+Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
+because it has uncommitted edits.
+
 ## DL-652 · FOCUS OUTLINES AND FIELD EDGES MEET 3:1, USING THE THEME'S OWN COLOURS ONLY (dev-ruled 2026-10-15, card 90b23bdc)
 
 1. **Yes, make focus outlines and text-field edges visible enough** (3:1 against what they sit on),
@@ -19750,5 +19753,70 @@ these appears outside a theme definition; a theme lacks one of the variables.
 Broken if: a phone-opened terminal is missing from the desktop after a relaunch, or is refused on the
 desktop; the shutdown question says terminals keep running.
 
-Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
-because it has uncommitted edits.
+## DL-654 · A LINK MADE ON A DETACHED HEAD NAMES ITS BRANCH OR IS REFUSED (orchestrator-ruled 2026-10-16, card 6d2d4f68; amends the links plan's C1)
+
+1. The links plan said a link made while git's HEAD is detached falls back to "the declared ingest
+   branch". No such declaration exists, and guessing one would hardcode a choice (§1, HARDCODES
+   NOTHING).
+2. So such a link records the branch the request names. A request that names none is refused with a
+   typed error whose words say what to do now, e.g. "This folder isn't on a branch. Switch to a
+   branch, then link again." The words never name a control that does not exist.
+3. A link made on a branch records that branch, as before.
+
+Broken if: a link on a detached HEAD records a guessed branch; the refusal is silent or untyped; its
+words point at a control the person cannot find.
+
+## DL-655 · A CARD EDIT MOVES ITS LINK EDGES IN THE SAME WRITE (orchestrator-ruled 2026-10-16, card 6d2d4f68; under DL-644)
+
+1. A link written on a card or comment also writes a `refers_to` edge, and that edge is what stops a
+   linked card or comment being deleted. An edit that changes a card's links must keep the edges
+   true. Otherwise a linked card can be deleted while still linked, or a stale edge blocks a delete
+   that should be allowed.
+2. So the edit opens the edges for added links and closes the edges for removed ones, in the same
+   atomic write as the edit. The work graph's write rule widens for exactly this: an edit may open
+   and close `refers_to` edges whose source is the card it edits, and nothing more. A second,
+   separate write is not allowed, and neither is an edit that changes links without moving edges.
+3. An edit that changes nothing writes nothing: no new version, no thread line.
+
+Broken if: after an edit, a linked target can be deleted, or an unlinked one can't; the edges move in
+a write separate from the edit; a no-change edit adds a version or a thread line.
+
+## DL-656 · NO TERMINAL BELONGS TO ONE PHONE (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-645 item 1 and DL-653 item 1)
+
+1. A terminal opened from one paired phone is shown to, and usable from, the desktop and every
+   paired phone, like a terminal opened on the desktop. No phone holds it. His words: "So regardless
+   of where you start the session from it should act the same!"
+2. Every paired phone is the same person's. Who may reach the desktop at all is the pairing's
+   question, never a per-terminal owner.
+
+Broken if: a terminal is hidden from, or refused to, a paired phone because another device opened it;
+any per-terminal phone owner survives in the code or the docs.
+
+## DL-657 · THE PHONE STAYS ON THE TERMINAL IT CHOSE; THE DEVICE THAT OPENS A TERMINAL HOLDS IT FIRST (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-653 and the "both live" ruling of 2026-09-19)
+
+1. A phone showing a terminal it opened or picked from the list stays on it, through desktop tab
+   switches, desktop quits and relaunches. Only the phone's "On screen" choice follows the tab the
+   desktop shows; that is what the choice means.
+2. Opening a terminal counts as interacting with it, so the device that opened it holds control
+   first. The other side shows its usual "has control" state until it types or taps.
+
+Broken if: a phone that picked a terminal is moved to another without the person asking; a terminal
+the phone just opened says the desktop has control.
+
+## DL-658 · AGENT LINKS: PINNED TO THE COMMIT THEY ARE MADE AT, ON EVERY BOARD WRITE, TAUGHT EVERYWHERE THE AGENT LOOKS (orchestrator-ruled 2026-10-16, card 6d2d4f68; reads DL-644 items 4 and 8 and DL-650; amends the links plan's MCP section)
+
+1. An agent's file link pins the commit HEAD is at when the link is made, as a person's does. The
+   plan's optional `commit` parameter is dropped: DL-644 item 4 says "pinned to the git commit it
+   was made at", and a link to an older commit is not that.
+2. Every MCP tool that writes an item DL-650 names (card body, comment, question, answer, outcome)
+   takes `links`, the batch tools' items included. One rule for every write, no exceptions to learn.
+3. The linking text reaches an agent wherever it reads tool docs: the tool description, the `links`
+   argument's description, and the tool-level text of every shipped lagom policy that overrides a
+   board tool's description. A test reads a sealed agent's real `tools/list` and finds it.
+4. The plan's "real agent makes a correct link from the docs alone" probe runs as a Claude Code
+   workflow agent over the lane's MCP server, transcript kept. Not headless `claude -p`, which
+   bills the API key.
+
+Broken if: an agent can pin a link to a commit other than HEAD's; a board write that DL-650 names has
+no `links`; a sealed agent's `tools/list` carries no linking text; the probe is skipped or run through
+`claude -p`.
