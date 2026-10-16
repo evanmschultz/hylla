@@ -29,6 +29,8 @@
                                                        this shell into the app, never via argv
     python3 -B lanes.py sim <job> --app <path.app> [--device-type T] [--runtime R] [--ttl-minutes N]
                                   [--show]
+    python3 -B lanes.py sim-pick [--runtime R] [--device-type T]
+                                                       print `<runtime> <device type>` sim would use
     python3 -B lanes.py focus-check <job> [--seconds N] [--sim]
     python3 -B lanes.py declare <job> full-app --port <webdriver port> [--lane <checkout>]
                                                        let a paired phone start the shipped list
@@ -63,9 +65,10 @@ needs no viewer. `--show` reuses a running viewer (Simulator.app, or Device Hub 
 opens one with `open -g` only when none runs; a viewer this lane opened is recorded and `release`
 closes it. One opened per call, never closed, is how Device Hubs piled up.
 
-A SIMULATOR'S DEVICE TYPE COMES FROM ITS RUNTIME (`sim_device_type`). Omitted, it is the runtime's
-own first iPhone in `simctl list runtimes --json`; given, it must be one the runtime supports, or
-`sim` refuses before creating anything and names the types that would work.
+A SIMULATOR'S RUNTIME AND DEVICE TYPE COME FROM `simctl list runtimes --json` (`sim_pick`). An
+omitted runtime is the newest available iOS one; an omitted device type is that runtime's own first
+iPhone; a given one must be one the runtime supports, or `sim` refuses before creating anything and
+names the types that would work. `sim-pick` prints the pair, for scripts that create their own.
 
 ONE SIMULATOR BOOTS AT A TIME ON THIS HOST, under the load limit (`sim_boot_slot`): two booting at
 once took the load to ~700. A boot waits, reported and bounded, then refuses with nothing created;
@@ -2170,6 +2173,44 @@ def sim_boot_slot(job, root=None, load=os.getloadavg, wait_s=SIM_BOOT_WAIT_S,
         fh.close()
 
 
+def _installed(entries):
+    return ", ".join(f"{r.get('identifier')} ({r.get('name')})" for r in entries) or "none"
+
+
+def _sim_runtime_entry(runtimes, runtime=None):
+    """The `simctl list runtimes --json` entry to create on: `runtime` by name or identifier, or,
+    omitted, the newest available iOS runtime by version. A fixed default goes stale as Xcode
+    installs and removes runtimes, so none is kept here."""
+    entries = runtimes.get("runtimes") or []
+    if runtime is None:
+        ios = [r for r in entries
+               if r.get("platform") == "iOS" and r.get("isAvailable", False) and r.get("identifier")]
+        if not ios:
+            raise LaneError(f"no available iOS runtime is installed; installed: "
+                            f"{_installed(entries)}. Install one in Xcode, or pass --runtime")
+        return max(ios, key=lambda r: tuple(int(n) for n in re.findall(r"\d+",
+                                                                        r.get("version") or "")))
+    found = [r for r in entries if runtime in (r.get("identifier"), r.get("name"))]
+    if not found:
+        raise LaneError(f"runtime {runtime} is not installed; installed: {_installed(entries)}")
+    rt = found[0]
+    if not rt.get("isAvailable", False):
+        raise LaneError(f"runtime {runtime} is installed but unavailable: "
+                        f"{rt.get('availabilityError') or 'simctl gives no reason'}")
+    return rt
+
+
+def sim_runtime(runtimes, runtime=None):
+    """The identifier of the runtime to create on (`_sim_runtime_entry`)."""
+    return _sim_runtime_entry(runtimes, runtime)["identifier"]
+
+
+def sim_pick(runtimes, runtime=None, device_type=None):
+    """(runtime identifier, device type identifier) to create a simulator with."""
+    rt = _sim_runtime_entry(runtimes, runtime)
+    return rt["identifier"], sim_device_type(runtimes, rt["identifier"], device_type)
+
+
 def sim_device_type(runtimes, runtime, device_type=None):
     """The device type to create on `runtime`, from `simctl list runtimes --json` (`runtimes`).
 
@@ -2178,15 +2219,7 @@ def sim_device_type(runtimes, runtime, device_type=None):
     (or, with none, its first type), and a given name or identifier must be one it supports.
     Every refusal lands before anything is created and names what would have worked.
     """
-    entries = runtimes.get("runtimes") or []
-    found = [r for r in entries if runtime in (r.get("identifier"), r.get("name"))]
-    if not found:
-        have = ", ".join(f"{r.get('identifier')} ({r.get('name')})" for r in entries) or "none"
-        raise LaneError(f"runtime {runtime} is not installed; installed: {have}")
-    rt = found[0]
-    if not rt.get("isAvailable", False):
-        raise LaneError(f"runtime {runtime} is installed but unavailable: "
-                        f"{rt.get('availabilityError') or 'simctl gives no reason'}")
+    rt = _sim_runtime_entry(runtimes, runtime)
     types = rt.get("supportedDeviceTypes") or []
     if not types:
         raise LaneError(f"runtime {runtime} supports no device type")
@@ -2237,7 +2270,7 @@ def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=
     import devices
     # Before the slot, the keeper and the watch: a type the runtime cannot take refuses here,
     # having started nothing, instead of as simctl's bare "Incompatible device" after a keeper.
-    device_type = sim_device_type(sim_runtimes(runner), runtime, device_type)
+    runtime, device_type = sim_pick(sim_runtimes(runner), runtime, device_type)
     w = focus.Watch(focus.SIM_VIEWERS, runner=focus_runner).start()
     viewer = None
     try:
@@ -3189,13 +3222,16 @@ def main(argv):
     s.add_argument("job")
     s.add_argument("--app", required=True)
     s.add_argument("--bundle-id", required=True)
-    s.add_argument("--device-type", default=None,
-                   help="name or identifier; omitted, the runtime's own first iPhone")
-    s.add_argument("--runtime", default="com.apple.CoreSimulator.SimRuntime.iOS-26-4")
     s.add_argument("--ttl-minutes", type=float, default=120)
     s.add_argument("--show", action="store_true",
                    help="also show the device in the simulator viewer (reused if one runs; "
                         "`release` closes one this lane opened)")
+    sp = sub.add_parser("sim-pick", help="print `<runtime> <device type>` that `sim` would create")
+    for p in (s, sp):
+        p.add_argument("--device-type", default=None,
+                       help="name or identifier; omitted, the runtime's own first iPhone")
+        p.add_argument("--runtime", default=None,
+                       help="name or identifier; omitted, the newest available iOS runtime")
     f = sub.add_parser("focus-check")
     f.add_argument("job")
     f.add_argument("--seconds", type=float, default=focus.WATCH_S)
@@ -3377,6 +3413,9 @@ def main(argv):
                 print(f"WebDriver: http://127.0.0.1:{env['TAURI_WEBDRIVER_PORT']}")
             print(focus.describe(verdict))
             return 1 if focus.failed(verdict) else 0
+        return 0
+    if args.cmd == "sim-pick":
+        print(" ".join(sim_pick(sim_runtimes(), args.runtime, args.device_type)))
         return 0
     if args.cmd == "sim":
         udid, keeper, line, verdict, viewer = sim_run(args.job, args.app, args.bundle_id,

@@ -62,6 +62,13 @@ function stubbedRoot(): { root: string; bin: string } {
     "pnpm",
     `echo "pnpm $*" >> "${root}/calls"; case "$1" in ios:build:sim:dev:signed) exit 2 ;; *) exit 0 ;; esac`,
   );
+  // `lanes.py sim-pick` reads the installed runtimes through `xcrun`; this one
+  // serves a recorded listing, so the choice is the same on every host.
+  writeFileSync(join(root, "runtimes.json"), RUNTIMES);
+  stub(
+    "xcrun",
+    `if [ "$*" = "simctl list runtimes --json" ]; then cat "${root}/runtimes.json"; else echo "xcrun $*" >> "${root}/calls"; exit 1; fi`,
+  );
   stub(
     "cargo",
     `echo "cargo $*" >> "${root}/calls"; printf '%s' "\${TAURI_CONFIG-}" > "${root}/tauri-config"; mkdir -p "$CARGO_TARGET_DIR/debug" && : > "$CARGO_TARGET_DIR/debug/hylla-app" && chmod +x "$CARGO_TARGET_DIR/debug/hylla-app"`,
@@ -69,12 +76,49 @@ function stubbedRoot(): { root: string; bin: string } {
   return { root, bin };
 }
 
-function runHarness(args: string[]) {
+const IOS_27_0 = "com.apple.CoreSimulator.SimRuntime.iOS-27-0";
+const IOS_27_1 = "com.apple.CoreSimulator.SimRuntime.iOS-27-1";
+const devtype = (name: string, family = "iPhone") => ({
+  name,
+  productFamily: family,
+  identifier: `com.apple.CoreSimulator.SimDeviceType.${name.replaceAll(" ", "-")}`,
+});
+// `xcrun simctl list runtimes --json` as Xcode 27 printed it on this host,
+// trimmed: iOS 27.1, the newest, supports one device type.
+const RUNTIMES = JSON.stringify({
+  runtimes: [
+    {
+      identifier: IOS_27_0,
+      name: "iOS 27.0",
+      version: "27.0",
+      platform: "iOS",
+      isAvailable: true,
+      supportedDeviceTypes: [
+        devtype("iPad Air", "iPad"),
+        devtype("iPhone 18 Pro"),
+      ],
+    },
+    {
+      identifier: IOS_27_1,
+      name: "iOS 27.1",
+      version: "27.1",
+      platform: "iOS",
+      isAvailable: true,
+      supportedDeviceTypes: [devtype("iPhone Duo")],
+    },
+  ],
+});
+
+function runHarness(args: string[], extra: Record<string, string> = {}) {
   const { root, bin } = stubbedRoot();
+  const base = scratchEnv(root);
+  delete base.SELFPAIR_RUNTIME;
+  delete base.SELFPAIR_DEVICE_TYPE;
   const run = spawnSync("bash", [harness, ...args], {
     encoding: "utf8",
     env: {
-      ...scratchEnv(root),
+      ...base,
+      ...extra,
       PATH: `${bin}:${process.env.PATH}`,
       SELFPAIR_ROOT: join(root, "work"),
       SELFPAIR_TARGET: join(root, "target"),
@@ -140,6 +184,34 @@ describe("self-pair.sh", () => {
     const { run, calls } = runHarness(["--declare", "full-app", "stub"]);
     expect(run.stderr).toContain("the signed phone build failed or refused");
     expect(calls).toContain("cargo build");
+  }, 30_000);
+
+  // A fixed runtime and device type went stale as Xcode moved on: both come
+  // from `lanes.py sim-pick`, the choice `lanes.py sim` makes.
+  it("omitted, picks the newest iOS runtime and its own iPhone", () => {
+    const { run } = runHarness(["stub"]);
+    expect(run.stdout).toContain(
+      `self-pair: simulator com.apple.CoreSimulator.SimDeviceType.iPhone-Duo on ${IOS_27_1}`,
+    );
+  }, 30_000);
+
+  it("takes a declared runtime and device type", () => {
+    const { run } = runHarness(["stub"], {
+      SELFPAIR_RUNTIME: "iOS 27.0",
+      SELFPAIR_DEVICE_TYPE: "iPhone 18 Pro",
+    });
+    expect(run.stdout).toContain(
+      `self-pair: simulator com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro on ${IOS_27_0}`,
+    );
+  }, 30_000);
+
+  it("refuses a device type the runtime cannot make, before building anything", () => {
+    const { run, calls } = runHarness(["stub"], {
+      SELFPAIR_DEVICE_TYPE: "iPhone 17",
+    });
+    expect(run.status).toBe(3);
+    expect(run.stderr).toContain("it supports: iPhone Duo");
+    expect(calls).toBe("");
   }, 30_000);
 });
 
