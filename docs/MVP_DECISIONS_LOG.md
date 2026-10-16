@@ -19706,3 +19706,11 @@ Send is not queued.
    out of the text.
 
 Broken if: `refs` carries board links or tags; any link or tag is read from the Markdown text.
+
+## DL-651 · LINK DETAILS (dev-ruled 2026-10-15, one card per answer under card 6d2d4f68; under DL-644)
+
+1. **Uncommitted edits (card 1b464039, answer "Pin"):** a link to a file with uncommitted edits pins
+   the last commit. The line chooser says plainly that the uncommitted edits are not in the link.
+
+Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
+because it has uncommitted edits.
