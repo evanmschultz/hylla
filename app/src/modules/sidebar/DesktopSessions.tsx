@@ -105,9 +105,8 @@ export function useDesktopSessions(
     };
   }, [enabled, refresh]);
 
-  // A telling missed while the link was away, and the names, which follow the
-  // program in each terminal and are announced to no one, are caught by asking
-  // again while the list is on screen.
+  // A telling missed while the link was away is caught by asking again while
+  // the list is on screen.
   useEffect(() => {
     if (!enabled) return;
     const timer = setInterval(refresh, LIST_REFRESH_MS);

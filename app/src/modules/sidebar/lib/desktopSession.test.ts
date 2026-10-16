@@ -37,9 +37,11 @@ import {
   setLinkStatus,
 } from "@/lib/remote/linkStatus";
 import {
+  DesktopSessionsMalformed,
   desktopSession,
   heldBy,
   heldByOther,
+  listDesktopSessions,
   pastWaitLimit,
   thisDevice,
 } from "./desktopSession";
@@ -1061,5 +1063,35 @@ describe("desktop session over the phone's link", () => {
     connection.sendInput("ls\r");
     await settle();
     expect([attaches().length, closes, writes().length]).toEqual([3, [], 1]);
+  });
+});
+
+describe("the computer's list of terminals, as it crosses the link", () => {
+  beforeEach(() => tauri.reset());
+
+  it("a list of terminals is read as one", async () => {
+    const listed = [{ id: 3, cols: 80, rows: 24, shell_pid: 300 }];
+    tauri.invoke.mockResolvedValue(listed);
+    await expect(listDesktopSessions()).resolves.toEqual(listed);
+  });
+
+  it("anything else is refused by a typed error that names the answer", async () => {
+    for (const bad of [
+      null,
+      undefined,
+      { sessions: [] },
+      "terminals",
+      [{ id: "1", cols: 80, rows: 24, shell_pid: 100 }],
+      [{ id: 1, cols: 80, rows: 24 }],
+      [null],
+    ]) {
+      tauri.invoke.mockResolvedValue(bad);
+      const refused = await listDesktopSessions().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(refused).toBeInstanceOf(DesktopSessionsMalformed);
+      expect(String(refused)).toMatch(/^Error: remote_sessions answered /);
+    }
   });
 });

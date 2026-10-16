@@ -13,6 +13,7 @@ import {
   wholeChanges,
 } from "@/lib/boardSync.test-support";
 import type { KanbanBoard, KanbanQuestion } from "@/lib/hylla/types";
+import type { DesktopSessionInfo } from "@/modules/sidebar/lib/desktopSession";
 import type { Tab } from "@/modules/tabs";
 import {
   DesktopIpc,
@@ -50,8 +51,15 @@ const held = {
   /** The pty each next terminal the page opens is given. */
   ptys: [] as number[],
   /** The desktop's live sessions and their shells, or why it cannot say. */
-  sessions: [] as { id: number; shell_pid: number }[] | Error,
+  sessions: [] as DesktopSessionInfo[] | Error,
 };
+/** One desktop session as the desktop lists it. */
+const listed = (id: number, shell_pid: number): DesktopSessionInfo => ({
+  id,
+  cols: 80,
+  rows: 24,
+  shell_pid,
+});
 const posted: NoticeRequest[] = [];
 
 const desktop: IpcAnswer = (cmd, raw) => {
@@ -412,7 +420,7 @@ describe("a tapped phone push", () => {
   // time out under the person.
   it("opens the terminal and keeps the way back until the person closes it", async () => {
     render(<Toaster />);
-    held.sessions = [{ id: 9, shell_pid: 900 }];
+    held.sessions = [listed(9, 900)];
     const { did, deps } = workbench();
     // Before the toast is drawn, so its own timer is one these clocks move.
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -443,7 +451,7 @@ describe("a tapped phone push", () => {
       "@/lib/terminalLink"
     );
     const { setLinkStatus } = await import("@/lib/remote/linkStatus");
-    held.sessions = [{ id: 9, shell_pid: 900 }];
+    held.sessions = [listed(9, 900)];
     const { did, deps } = workbench();
     function Taps() {
       useOpenLinkedTerminal(true, ({ id, pid }) =>
@@ -477,7 +485,7 @@ describe("a tapped phone push", () => {
     const { did, deps } = workbench();
     for (const [sessions, why] of [
       [[], TERMINAL_GONE],
-      [[{ id: 9, shell_pid: 901 }], TERMINAL_RESTARTED],
+      [[listed(9, 901)], TERMINAL_RESTARTED],
     ] as const) {
       held.sessions = [...sessions];
       await act(() => openTappedTerminal(9, 900, deps));

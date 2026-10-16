@@ -7,6 +7,7 @@
  */
 
 import { settleToasts } from "@/components/ui/sonner.test-support";
+import type { DesktopSessionInfo } from "@/modules/sidebar/lib/desktopSession";
 import type { Tab } from "@/modules/tabs";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import {
@@ -33,7 +34,7 @@ vi.mock(
 
 /** What the desktop holds and answers; each test sets what it needs. */
 const desktop = {
-  sessions: [] as { id: number; shell_pid: number }[],
+  sessions: [] as DesktopSessionInfo[],
   lists: 0,
   /** Held open until a test releases it, so a listing is in flight. */
   gate: null as Promise<void> | null,
@@ -90,8 +91,8 @@ const terminal = (id: number, leaf: number, extra: object = {}): Tab =>
 
 beforeEach(() => {
   desktop.sessions = [
-    { id: 9, shell_pid: 900 },
-    { id: 11, shell_pid: 1100 },
+    { id: 9, cols: 80, rows: 24, shell_pid: 900 },
+    { id: 11, cols: 80, rows: 24, shell_pid: 1100 },
   ];
   desktop.lists = 0;
   desktop.gate = null;

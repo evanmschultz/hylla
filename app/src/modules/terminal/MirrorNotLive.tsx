@@ -33,16 +33,19 @@ export function useMirrorLive(connection: RemoteConnection): boolean {
   React.useEffect(() => {
     if (connection.onStreaming === undefined) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    // A view not attached yet is waiting for its stream too: its tab draws
+    // this before the attach, and an attach that never answers says nothing
+    // more, so the wait starts here rather than at a change that may not come.
     const read = (streaming: boolean) => {
       if (timer !== null) clearTimeout(timer);
       timer = null;
-      if (streaming || connection.state !== "attached") {
+      if (streaming || connection.state === "closed") {
         setLive(true);
         return;
       }
       timer = setTimeout(() => {
         timer = null;
-        if (connection.state === "attached" && connection.streaming === false) {
+        if (connection.state !== "closed" && connection.streaming === false) {
           setLive(false);
         }
       }, NOT_LIVE_AFTER_MS);

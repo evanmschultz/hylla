@@ -13,7 +13,11 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DesktopIpc, mirroredSession } from "./terminalBoundary.test-support";
+import {
+  DesktopIpc,
+  DesktopMirror,
+  mirroredSession,
+} from "./terminalBoundary.test-support";
 
 const ipc = new DesktopIpc().install();
 const desktopName = (cmd: string) =>
@@ -127,6 +131,20 @@ describe("a mirrored terminal whose stream is away", () => {
   it("covers a view that never got its stream, as a tab opened on a dead link", async () => {
     const v = await view(false);
     render(<MirrorLiveCover connection={v.connection} />);
+    await pass(NOT_LIVE_AFTER_MS + 1);
+    expect(cover()).not.toBeNull();
+  });
+
+  // A tab draws its cover before its view attaches, so the attach itself is
+  // the first the cover hears of the view; an answer that never comes must
+  // still be said.
+  it("covers a view drawn before its attach, whose stream never came", async () => {
+    const desktop = new DesktopMirror(ipc, desktopName);
+    desktop.attachReply = () => new Promise(() => {});
+    setLinkStatus("live");
+    const connection = await desktop.connection();
+    render(<MirrorLiveCover connection={connection} />);
+    act(() => connection.attach(7));
     await pass(NOT_LIVE_AFTER_MS + 1);
     expect(cover()).not.toBeNull();
   });

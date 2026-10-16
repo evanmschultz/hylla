@@ -195,8 +195,9 @@ let started = false;
 
 /**
  * Keeps the names current for the life of the page: read now, again whenever
- * a terminal is renamed anywhere, when the window comes back, and when a
- * phone's link comes back up.
+ * a terminal is renamed anywhere or the service says one changed, when the
+ * window comes back, and when a phone's link comes back up. The service's word
+ * matters most for a terminal no screen shows, whose own output nobody reads.
  */
 export function startTerminalNames(): void {
   if (started) return;
@@ -205,6 +206,11 @@ export function startTerminalNames(): void {
   void listen(RENAMED_EVENT, () => void refreshTerminalNames()).catch(
     (e: unknown) => {
       console.error("[hylla] terminal renames will not be heard:", e);
+    },
+  );
+  void listen(SESSIONS_EVENT, () => void refreshTerminalNames()).catch(
+    (e: unknown) => {
+      console.error("[hylla] terminal changes will not be heard:", e);
     },
   );
   window.addEventListener("focus", () => void refreshTerminalNames());

@@ -78,8 +78,35 @@ export type DesktopSessionInfo = {
   shell_pid: number;
 };
 
-export function listDesktopSessions(): Promise<DesktopSessionInfo[]> {
-  return invoke<DesktopSessionInfo[]>("remote_sessions");
+/** The computer answered `remote_sessions` with something that is not a list of terminals. */
+export class DesktopSessionsMalformed extends Error {
+  constructor(readonly answer: unknown) {
+    super(
+      `remote_sessions answered ${clean(JSON.stringify(answer) ?? String(answer))}, not a list of terminals`,
+    );
+  }
+}
+
+function isSessionInfo(entry: unknown): entry is DesktopSessionInfo {
+  if (typeof entry !== "object" || entry === null) return false;
+  const e = entry as Record<string, unknown>;
+  return ["id", "cols", "rows", "shell_pid"].every((k) =>
+    Number.isSafeInteger(e[k]),
+  );
+}
+
+/**
+ * The computer's terminals. The answer crosses the link from another program,
+ * so it is checked here, once: everything that reads the list may then trust
+ * it, and a bad answer is one plain error rather than a crash wherever it is
+ * first read.
+ */
+export async function listDesktopSessions(): Promise<DesktopSessionInfo[]> {
+  const answer = await invoke<unknown>("remote_sessions");
+  if (!Array.isArray(answer) || !answer.every(isSessionInfo)) {
+    throw new DesktopSessionsMalformed(answer);
+  }
+  return answer;
 }
 
 /**

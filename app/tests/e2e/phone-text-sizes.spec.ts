@@ -138,6 +138,14 @@ async function openPairedSettings(page: Page): Promise<void> {
       rows: 24,
       shell_pid: 40_000 + id,
     })),
+    // Terminal 1's stream never comes: the screen it shows is not the terminal
+    // now, so it says so and offers Reconnect. Every other terminal's attach
+    // is answered, as the computer answers it, so its screen is live.
+    remote_pty_attach: {
+      __byArg: "id",
+      values: { "1": { __pending: true } },
+      otherwise: { cols: 80, rows: 24, typingWaitLimitMs: 10_000 },
+    },
     "plugin:app|name": "Hylla",
     "plugin:app|version": "0.0.0",
     "plugin:app|identifier": "app.hylla.fixture",
@@ -181,12 +189,12 @@ async function openPairedSettings(page: Page): Promise<void> {
  * them at Tailwind's `text-sm`, 14 of a 12 base, and the phone keeps that.
  * Headings, column names and small text follow the one scale from there
  * (DL-598, DL-609), so they are read and saved but not held to main.
- * Main's Reconnect was drawn over a terminal the phone held while the link was
- * away; the phone holds none now (DL-645 item 1), so that screen is gone.
+ * Reconnect is drawn over a mirrored terminal whose stream is away.
  */
 const MAIN: Record<string, Record<string, number>> = {
   locked: { Unlock: 14, "Unlock to reach Hylla on your computer.": 14 },
   app: { Keys: 14, Compose: 14, Dismiss: 14 },
+  mirror: { Reconnect: 14 },
   board: { "New card": 14 },
 };
 
@@ -236,11 +244,28 @@ test("the phone draws its text at the sizes it had", async ({ page }, info) => {
   const nav = page.getByRole("navigation", { name: "Main" });
   await nav.getByRole("button", { name: /^Terminals/ }).click();
   await page.getByRole("button", { name: "New terminal" }).click();
+  // The list closes as the terminal opens; read only the terminal's screen.
+  await expect(page.getByTestId("terminals-list")).toHaveCount(0);
   await expect(
     page.getByRole("toolbar", { name: "Terminal keys" }).first(),
   ).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Desktop has control.")).toBeVisible();
   read.app = await texts(page);
   await page.screenshot({ path: shot(info, "4-terminal") });
+
+  // A terminal on the computer, mirrored here, whose stream never arrives.
+  await nav.getByRole("button", { name: /^Terminals/ }).click();
+  await page
+    .getByTestId("terminal-rows")
+    .getByRole("button", { name: /^hylla · zsh/ })
+    .click();
+  await expect(page.getByTestId("terminals-list")).toHaveCount(0);
+  const notLive = page.getByTestId("mirror-not-live").filter({
+    has: page.getByRole("button", { name: "Reconnect" }),
+  });
+  await expect(notLive.first()).toBeVisible({ timeout: 30_000 });
+  read.mirror = await texts(page);
+  await page.screenshot({ path: shot(info, "4b-mirror-not-live") });
 
   // Its name carries the count of what is new on the board.
   await nav.getByRole("button", { name: /^Board/ }).click();

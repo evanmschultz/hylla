@@ -451,6 +451,43 @@ describe("the phone's terminal list", () => {
     }
   });
 
+  // The answer crosses the link from another program: one that is not a list
+  // of terminals is the computer's fault, said plainly, and the terminals this
+  // phone already shows stay usable.
+  it("an answer that is not a list of terminals is a plain error, and the tabs shown stay", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const bad of [
+      null,
+      { sessions: [] },
+      "terminals",
+      [{ id: "1", cols: 80, rows: 24, shell_pid: 100 }],
+      [session(1, 100), null],
+    ]) {
+      computer.sessions = bad as Session[];
+      render(
+        <TerminalsList
+          terminals={[showing(1, 2, 200, "build")]}
+          activeId={1}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      const said = await screen.findByRole("alert");
+      expect(said.textContent).toBe(
+        "Could not list the terminals on Evans-MacBook-Pro. Try Refresh.",
+      );
+      expect(allLines()[0][0]).toBe("build");
+      cleanup();
+    }
+    expect(logged).toHaveBeenCalledWith(
+      "[hylla] terminals could not be listed:",
+      expect.stringContaining("remote_sessions answered"),
+    );
+    vi.restoreAllMocks();
+  });
+
   // iOS kills the socket while the app is in the background: the listing on
   // coming back fails on the dead link, or before the new one is up, while
   // the banner already says the phone is reconnecting.

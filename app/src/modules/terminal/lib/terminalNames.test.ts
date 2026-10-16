@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /** What the terminal service answers `pty_sessions` with, per test. */
@@ -11,6 +12,14 @@ vi.mock("@tauri-apps/api/core", () => ({
     throw new Error(`unexpected ${cmd}`);
   }),
 }));
+/** The page's event handlers by event name, so a test can raise one. */
+const heard = vi.hoisted(() => new Map<string, Array<() => void>>());
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (event: string, handler: () => void) => {
+    heard.set(event, [...(heard.get(event) ?? []), handler]);
+    return () => {};
+  }),
+}));
 
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
@@ -18,6 +27,8 @@ import {
   describedName,
   folderName,
   refreshTerminalNames,
+  SESSIONS_EVENT,
+  startTerminalNames,
   type TerminalSession,
   terminalNames,
   useTerminalNames,
@@ -152,6 +163,24 @@ describe("reading the terminals from the service", () => {
     expect(logged).toHaveBeenCalledWith(
       "[hylla] could not list the terminals:",
       error,
+    );
+  });
+
+  it("a terminal running another program is renamed when the service says so, shown or not", async () => {
+    service.answer = [session(1)];
+    startTerminalNames();
+    await vi.waitFor(() =>
+      expect([...useTerminalNames.getState().names]).toEqual([
+        [1, "hylla · zsh"],
+      ]),
+    );
+    service.answer = [session(1, { command: "sleep" })];
+    expect(heard.get(SESSIONS_EVENT)?.length ?? 0).toBeGreaterThan(0);
+    for (const handler of heard.get(SESSIONS_EVENT) ?? []) handler();
+    await vi.waitFor(() =>
+      expect([...useTerminalNames.getState().names]).toEqual([
+        [1, "hylla · sleep"],
+      ]),
     );
   });
 });

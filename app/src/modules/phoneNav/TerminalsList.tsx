@@ -200,9 +200,9 @@ export function useTerminalRows({
   // brings one, and each row is only the last screen the phone kept.
   const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
   // Each row is named as the terminal service names its terminal, the name
-  // the desktop's tab shows. That name follows the program running in it,
-  // which the computer announces to no one, so the names are read again with
-  // every listing.
+  // the desktop's tab shows. That name follows the program running in it, and
+  // a telling missed while the link was away is caught by reading the names
+  // again with every listing.
   const names = useTerminalNames((s) => s.names);
   useEffect(() => {
     if (listing.kind === "ready") void refreshTerminalNames();
