@@ -138,8 +138,8 @@ async function openPairedSettings(page: Page): Promise<void> {
       rows: 24,
       shell_pid: 40_000 + id,
     })),
-    // Terminal 1's stream never comes: the screen it shows is not the terminal
-    // now, so it says so and offers Reconnect. Every other terminal's attach
+    // Terminal 1's stream never comes: no screen has reached it, so it says it
+    // is connecting and offers Reconnect. Every other terminal's attach
     // is answered, as the computer answers it, so its screen is live.
     remote_pty_attach: {
       __byArg: "id",
@@ -264,6 +264,9 @@ test("the phone draws its text at the sizes it had", async ({ page }, info) => {
     has: page.getByRole("button", { name: "Reconnect" }),
   });
   await expect(notLive.first()).toBeVisible({ timeout: 30_000 });
+  // An empty grid is never called a last screen.
+  await expect(notLive.first()).toContainText("Connecting to");
+  await expect(notLive.first()).not.toContainText("last screen");
   read.mirror = await texts(page);
   await page.screenshot({ path: shot(info, "4b-mirror-not-live") });
 

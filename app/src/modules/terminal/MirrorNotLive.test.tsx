@@ -3,6 +3,7 @@
 import {
   onRedialRequest,
   setLinkBandShown,
+  setLinkRemoved,
   setLinkStatus,
 } from "@/lib/remote/linkStatus";
 import {
@@ -53,6 +54,10 @@ async function view(answerAttach = true) {
 
 const cover = () => screen.queryByTestId("mirror-not-live");
 const owner = () => screen.queryByText("who has control");
+const lines = () =>
+  [...(cover() as HTMLElement).querySelectorAll("span")].map(
+    (s) => s.textContent,
+  );
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -128,17 +133,38 @@ describe("a mirrored terminal whose stream is away", () => {
     expect(cover()).toBeNull();
   });
 
-  it("covers a view that never got its stream, as a tab opened on a dead link", async () => {
+  // No screen ever came, so the grid is empty: nothing may call it the last
+  // screen. While the link is up the view is still on its way, and says that;
+  // only a link that went says Not live.
+  it("says a view whose stream never came is connecting, and Not live only once the link is gone", async () => {
     const v = await view(false);
     render(<MirrorLiveCover connection={v.connection} />);
     await pass(NOT_LIVE_AFTER_MS + 1);
-    expect(cover()).not.toBeNull();
+    expect(lines()).toEqual([
+      "Connecting to Evans-MacBook-Pro…",
+      "Typing waits until it connects.",
+    ]);
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+
+    // Typing before the first answer is dropped when the link goes, and the
+    // band says so; the cover must not promise to hold it.
+    await v.stream(false);
+    expect(lines()).toEqual([
+      "Not live.",
+      "Nothing has come from Evans-MacBook-Pro yet.",
+      "Typing is not sent. Type it again once it is back.",
+    ]);
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+
+    // A link that is dialling again is a view on its way again.
+    act(() => setLinkStatus("connecting"));
+    expect(lines()[0]).toBe("Connecting to Evans-MacBook-Pro…");
   });
 
   // A tab draws its cover before its view attaches, so the attach itself is
   // the first the cover hears of the view; an answer that never comes must
-  // still be said.
-  it("covers a view drawn before its attach, whose stream never came", async () => {
+  // still be said, and said as what it is.
+  it("says a view drawn before its attach, whose stream never came, is connecting", async () => {
     const desktop = new DesktopMirror(ipc, desktopName);
     desktop.attachReply = () => new Promise(() => {});
     setLinkStatus("live");
@@ -146,7 +172,9 @@ describe("a mirrored terminal whose stream is away", () => {
     render(<MirrorLiveCover connection={connection} />);
     act(() => connection.attach(7));
     await pass(NOT_LIVE_AFTER_MS + 1);
-    expect(cover()).not.toBeNull();
+    expect(lines()[0]).toBe("Connecting to Evans-MacBook-Pro…");
+    expect(cover()?.textContent).not.toContain("Not live");
+    expect(cover()?.textContent).not.toContain("last screen");
   });
 
   it("leaves an ended view uncovered: its end is said in the grid", async () => {
@@ -167,12 +195,17 @@ describe("a mirrored terminal whose stream is away", () => {
 // stopped, with its Try again, the cover says what this screen is and offers
 // no second button for the same dial.
 describe("the cover under the phone's lost-link band", () => {
-  afterEach(() => setLinkBandShown(false));
+  afterEach(() => {
+    setLinkBandShown(false);
+    setLinkRemoved(false);
+  });
 
   it("leaves the way back to the band while the band shows, and offers it again once the band goes", async () => {
-    // A view that never got its stream: the cover is up after the wait.
-    const v = await view(false);
+    // A view whose link went: the cover is up after the wait.
+    const v = await view();
+    await v.stream(true);
     render(<MirrorLiveCover connection={v.connection} />);
+    await v.stream(false);
     await pass(NOT_LIVE_AFTER_MS + 1);
     expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
 
@@ -183,6 +216,19 @@ describe("the cover under the phone's lost-link band", () => {
 
     act(() => setLinkBandShown(false));
     expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+  });
+
+  // Removed, no dial brings it back; an empty grid is still not a last screen.
+  it("removed before any screen came, says nothing came, never a last screen", async () => {
+    const v = await view(false);
+    render(<MirrorLiveCover connection={v.connection} />);
+    await v.stream(false);
+    await pass(NOT_LIVE_AFTER_MS + 1);
+    act(() => setLinkRemoved(true));
+    expect(lines()).toEqual([
+      "Not live.",
+      "Nothing came from Evans-MacBook-Pro.",
+    ]);
   });
 });
 

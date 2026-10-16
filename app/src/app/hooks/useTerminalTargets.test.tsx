@@ -77,7 +77,12 @@ const { TERMINAL_GONE } = await import("@/modules/notices/open");
 const { useActivateTerminalTarget, usePhoneLaunchMirror } = await import(
   "./useTerminalTargets"
 );
-const { setLinkStatus } = await import("@/lib/remote/linkStatus");
+const { setLinkStatus, linkNotices, clearLinkNotices } = await import(
+  "@/lib/remote/linkStatus"
+);
+const { SESSIONS_UNREADABLE } = await import(
+  "@/modules/sidebar/lib/desktopSession"
+);
 
 const terminal = (id: number, leaf: number, extra: object = {}): Tab =>
   ({
@@ -399,5 +404,39 @@ describe("the phone's launch mirror", () => {
     await settled();
 
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  // A bad answer at launch is said where the phone says what the link cost
+  // (its role=alert band), in plain words, never only in the console; a list
+  // that reads later takes it down, because it is no longer true.
+  it("says a terminal list it cannot read in the notice band, and takes it down once one reads", async () => {
+    const good = desktop.sessions;
+    desktop.sessions = { not: "a list" } as unknown as DesktopSessionInfo[];
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const attach = vi.fn();
+    render(
+      <Mirror
+        enabled={true}
+        tabsRef={{ current: [terminal(1, 2)] }}
+        attach={attach}
+      />,
+    );
+    await settled();
+    const said = [...linkNotices()];
+
+    desktop.sessions = good;
+    act(() => setLinkStatus("lost"));
+    act(() => setLinkStatus("live"));
+    await settled();
+    logged.mockRestore();
+    const after = [...linkNotices()];
+    clearLinkNotices();
+
+    expect({ said, after, attached: attach.mock.calls.length }).toEqual({
+      said: [SESSIONS_UNREADABLE],
+      after: [],
+      // The first listing that read is the launch's: it still mirrors.
+      attached: 1,
+    });
   });
 });

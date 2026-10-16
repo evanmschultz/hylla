@@ -1,10 +1,16 @@
 import { questionRequestedThisLaunch } from "@/lib/questionLink";
-import { onLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  clearLinkNotice,
+  onLinkStatus,
+  sayLinkNotice,
+} from "@/lib/remote/linkStatus";
 import { pendingTerminal } from "@/lib/terminalLink";
 import { activateTerminal } from "@/modules/notices/open";
 import {
+  DesktopSessionsMalformed,
   desktopSession,
   listDesktopSessions,
+  SESSIONS_UNREADABLE,
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
 import {
@@ -38,6 +44,9 @@ export function useActivateTerminalTarget(
     [tabsRef, setActiveId, focusPane],
   );
 }
+
+/** One line in the link's notice band, however many listings fail to read. */
+const UNREADABLE_LIST = "terminal-list-unreadable";
 
 /**
  * The phone opens on the desktop's newest terminal once `enabled` first
@@ -88,9 +97,15 @@ export function usePhoneLaunchMirror(
           // Launch is the first listing read, not the first one tried: a
           // link not up yet at launch still gets the launch's mirror.
           launch = false;
+          clearLinkNotice(UNREADABLE_LIST);
         })
         .catch((e: unknown) => {
           console.error("[hylla] could not read the desktop's terminals:", e);
+          // The computer answered, so the link band says nothing of it; left
+          // to the console, the phone would just sit on no terminal.
+          if (e instanceof DesktopSessionsMalformed) {
+            sayLinkNotice(UNREADABLE_LIST, SESSIONS_UNREADABLE);
+          }
         })
         .finally(() => {
           syncing.current = false;

@@ -78,6 +78,13 @@ export type DesktopSessionInfo = {
   shell_pid: number;
 };
 
+/**
+ * What the screen says for {@link DesktopSessionsMalformed}. The computer did
+ * answer, so it is never "could not reach"; what it sent is for a developer.
+ */
+export const SESSIONS_UNREADABLE =
+  "Your computer sent a terminal list this phone cannot read.";
+
 /** The computer answered `remote_sessions` with something that is not a list of terminals. */
 export class DesktopSessionsMalformed extends Error {
   constructor(readonly answer: unknown) {

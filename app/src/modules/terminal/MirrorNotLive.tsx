@@ -23,44 +23,63 @@ import { TerminalCover } from "./TerminalCover";
 export const NOT_LIVE_AFTER_MS = 800;
 
 /**
- * Whether a mirrored terminal's screen is the terminal as it is now. False
- * once its stream has been away for {@link NOT_LIVE_AFTER_MS}, and true again
- * the moment it is back. A view that ended is not "not live": it says its own
- * end in the grid.
+ * What a mirrored terminal's screen is. `live`: the terminal as it is now.
+ * `connecting`: no screen has come yet and the link is up or dialling, so the
+ * view is still on its way. `away`: a screen came and its stream has gone, so
+ * the grid holds the last one. `unreached`: no screen came and the link is
+ * gone. Each holds only after {@link NOT_LIVE_AFTER_MS} without a stream; a
+ * view that ended is `live` here, because its end is said in the grid.
  */
-export function useMirrorLive(connection: RemoteConnection): boolean {
-  const [live, setLive] = React.useState(true);
+export type MirrorShown = "live" | "connecting" | "away" | "unreached";
+
+export function useMirrorShown(connection: RemoteConnection): MirrorShown {
+  const [shown, setShown] = React.useState<MirrorShown>("live");
   React.useEffect(() => {
     if (connection.onStreaming === undefined) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    // Whether any screen has reached this view: until one has, the grid is
+    // empty and nothing may call it a last screen.
+    let came = connection.streaming === true;
+    let waited = false;
+    const away = (): MirrorShown =>
+      came ? "away" : linkStatus() === "lost" ? "unreached" : "connecting";
     // A view not attached yet is waiting for its stream too: its tab draws
     // this before the attach, and an attach that never answers says nothing
     // more, so the wait starts here rather than at a change that may not come.
     const read = (streaming: boolean) => {
       if (timer !== null) clearTimeout(timer);
       timer = null;
+      if (streaming) came = true;
       if (streaming || connection.state === "closed") {
-        setLive(true);
+        waited = false;
+        setShown("live");
         return;
       }
       timer = setTimeout(() => {
         timer = null;
         if (connection.state !== "closed" && connection.streaming === false) {
-          setLive(false);
+          waited = true;
+          setShown(away());
         }
       }, NOT_LIVE_AFTER_MS);
     };
     const offStream = connection.onStreaming(read);
     // An end is the grid's to say; the cover comes off so its words show.
     const offClose = connection.on("close", () => read(false));
+    // A cover already up follows the link at once: the wait is for a stream
+    // that may be a moment away, not for words that are already untrue.
+    const offLink = onLinkStatus(() => {
+      if (waited) setShown(away());
+    });
     read(connection.streaming === true);
     return () => {
       if (timer !== null) clearTimeout(timer);
       offStream();
       offClose();
+      offLink();
     };
   }, [connection]);
-  return live;
+  return shown;
 }
 
 /**
@@ -76,7 +95,19 @@ export function MirrorLiveCover({
   connection: RemoteConnection;
   children?: React.ReactNode;
 }): React.ReactNode {
-  return useMirrorLive(connection) ? children : <MirrorNotLive />;
+  const shown = useMirrorShown(connection);
+  if (shown === "live") return children;
+  // One element for every state, so a change of words keeps the computer's
+  // name rather than asking for it again.
+  return (
+    <MirrorNotLive
+      connecting={shown === "connecting"}
+      nothingCame={shown !== "away"}
+      // Typing before the first answer is dropped when the link goes, and the
+      // band says so: nothing holds it.
+      typing={shown === "unreached" ? TYPING_NOT_SENT : TYPING_HELD}
+    />
+  );
 }
 
 /**
@@ -124,14 +155,21 @@ const TYPING_HELD = "Typing waits until it is back.";
  * Drawn over a terminal whose stream is away. The screen under it is the last
  * one the computer sent: it must never read as the terminal now, and what
  * typing does depends on the terminal beneath, so it says both and offers the
- * way back.
+ * way back. A view whose first screen has not come, over a link that is up or
+ * dialling, is on its way rather than stale, and says that instead.
  */
 export function MirrorNotLive({
   typing = TYPING_HELD,
+  nothingCame = false,
+  connecting = false,
 }: {
   typing?: string;
+  /** No screen ever reached this view, so its grid is empty, not a last screen. */
+  nothingCame?: boolean;
+  /** No screen yet, and the link is up or dialling. */
+  connecting?: boolean;
 } = {}): React.ReactElement {
-  const computer = useDesktopName();
+  const computer = useDesktopName() ?? "the computer";
   // While the phone's band says the link stopped, it carries the one way
   // back; a second button here would be the same act under another name.
   const band = React.useSyncExternalStore(onLinkBand, linkBandShown);
@@ -149,7 +187,9 @@ export function MirrorNotLive({
       >
         <span className="text-body font-bold text-foreground">Not live.</span>
         <span className="text-small text-muted-foreground">
-          This is the last screen from {computer ?? "the computer"}.
+          {nothingCame
+            ? `Nothing came from ${computer}.`
+            : `This is the last screen from ${computer}.`}
         </span>
       </TerminalCover>
     );
@@ -160,8 +200,11 @@ export function MirrorNotLive({
       testId="mirror-not-live"
       layer="z-20"
       wash="bg-background/60"
+      attrs={connecting ? { "data-connecting": "true" } : undefined}
       action={
         band ? undefined : (
+          // An attach that never answers has this way out too: a fresh link
+          // attaches again.
           <Button variant="outline" size="touch" onClick={requestRedial}>
             Reconnect
           </Button>
@@ -170,11 +213,28 @@ export function MirrorNotLive({
     >
       {/* One idea per line: what this is, what typing does, the way out. */}
       {/* What the reader must notice: bold, at the body size (DL-598). */}
-      <span className="text-body font-bold text-foreground">Not live.</span>
-      <span className="text-small text-muted-foreground">
-        This is the last screen from {computer ?? "the computer"}.
-      </span>
-      <span className="text-small text-muted-foreground">{typing}</span>
+      {connecting ? (
+        <>
+          <span className="text-body font-bold text-foreground">
+            Connecting to {computer}…
+          </span>
+          {/* Held until the first answer; a link lost first drops it, and the
+              band says so. */}
+          <span className="text-small text-muted-foreground">
+            Typing waits until it connects.
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="text-body font-bold text-foreground">Not live.</span>
+          <span className="text-small text-muted-foreground">
+            {nothingCame
+              ? `Nothing has come from ${computer} yet.`
+              : `This is the last screen from ${computer}.`}
+          </span>
+          <span className="text-small text-muted-foreground">{typing}</span>
+        </>
+      )}
     </TerminalCover>
   );
 }

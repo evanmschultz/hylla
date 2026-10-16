@@ -517,6 +517,36 @@ describe("a tapped phone push", () => {
       did,
     }).toEqual({ why: `link down ${STAYED}`, did: [] });
   });
+
+  // The computer did answer, so "could not reach" would be false; what it
+  // sent is for a developer, never for the screen.
+  it("when the computer answers with something that is not a list, says so plainly and stays put", async () => {
+    render(<Toaster />);
+    held.sessions = { not: "a list" } as unknown as DesktopSessionInfo[];
+    const { did, deps } = workbench();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await act(() => openTappedTerminal(9, 900, deps));
+
+    const title = await screen.findByText(
+      "Your computer sent a terminal list this phone cannot read.",
+    );
+    const toastEl = title.closest("[data-sonner-toast]");
+    logged.mockRestore();
+    expect({
+      why: toastEl?.querySelector("[data-description]")?.textContent,
+      unreachable: screen.queryByText("Could not reach your computer."),
+      developerText: /remote_sessions|not a list/.test(
+        toastEl?.textContent ?? "",
+      ),
+      did,
+    }).toEqual({
+      why: STAYED,
+      unreachable: null,
+      developerText: false,
+      did: [],
+    });
+  });
 });
 
 describe("going to a terminal from a bell row, a toast or a shortcut", () => {
