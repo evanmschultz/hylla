@@ -188,9 +188,10 @@ exits 1.
 `pair` TURNS A PHONE LINK ON AND ADMITS A PHONE, SO IT TAKES `declare`'S GUARDS AND ONE MORE: the
 simulator must be `cas-sim-<job>-<pid>`, booted, with pid a keeper `lanes.py sim <job>` recorded
 that still runs. Any other device, the developer's own above all, is refused, named or not. Then:
+`--declare` runs `declare` itself first, since an unlocked phone starts its first terminal at once;
 the link on at 127.0.0.1 on a free port (the rest of the row kept), a pairing link minted, typed
 into the phone's paste field by idb, the request allowed on the desktop, a new enrolled device
-seen, and the lock passed with a simulated Face ID. `--declare` then runs `declare` itself. Every
+seen, and the lock passed with a simulated Face ID. Every
 step prints its outcome; the link never prints, and an error that would carry it is redacted.
 Exit 3 on a refusal (nothing done), 1 on a failed step.
 
@@ -2685,8 +2686,17 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
     pid = lane_listener(port, data, PairRefused)
     accepted = lane_identities(job, root, pid, PairRefused)
     ident = accepted[0]
+    declared = None
+    if declare_list is not None:
+        # Before the link admits the phone: an unlocked phone starts its first terminal at once,
+        # and a list saved after that is too late for it. `declare` proves the desktop again on
+        # its own session, which ends before pairing opens one.
+        declared = declare(checkout, job, declare_list, port, root)
     wd = lane_session(port, accepted, PairRefused)
     out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
+    if declared is not None:
+        out(f"declared {declare_list} on {declared['identifier']}: "
+            f"{len(declared['commands'])} commands")
     phone = Phone(sim["udid"], sleep=sleep)
     link = None
     # Whether the desktop was told a code is shown and not yet told it stopped: left set, it
@@ -2706,6 +2716,9 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
                 or saved.get("listening") is not True:
             raise LaneError(f"the phone link was saved but is not listening at {listen}: "
                             f"{saved!r}")
+        if declared is not None and row.get("commands") != declared["commands"]:
+            raise LaneError(f"the phone link was turned on without the {declare_list} list: "
+                            f"{row.get('commands')!r}")
         out(f"ok link on at {listen}")
 
         shown = wd.invoke("remote_pairing_show")
@@ -2778,12 +2791,6 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
                           f"pairing: clearing the shown code failed: {e}", file=sys.stderr)
         finally:
             _end_session(wd, port)
-    declared = None
-    if declare_list is not None:
-        # The one implementation, which proves the desktop again on its own session.
-        declared = declare(checkout, job, declare_list, port, root)
-        out(f"declared {declare_list} on {declared['identifier']}: "
-            f"{len(declared['commands'])} commands")
     return {"udid": sim["udid"], "pid": pid, "link_port": link_port, "declared": declared}
 
 

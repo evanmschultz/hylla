@@ -5116,7 +5116,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 
 - **In short:** What is asked: which part of Hylla keeps THE one list of terminals and closes them for the Mac, the phone and agents? Rec: the background session program.
   - Which part of Hylla keeps THE list of terminals, and does the closing?
-  - Example: you open a terminal on the phone. Today that is a 'phone-owned' terminal (Owner::Remote in pty/mod.rs), kept apart from the desktop's.
+  - Example: you open a terminal on the phone. It starts on the desktop as a desktop terminal like any other; no phone owns a terminal (DL-656).
   - You ruled DL-429 after seeing doubled 'Desktop 1' rows on the phone: every terminal is the desktop's. The desktop, the phone and MCP can each list every one and kill one.
   - Today there are two lists (the phone's TerminalsList and the desktop's TerminalsPanel). MCP has hylla_terminal_list and hylla_terminal_close; the two front-end lists remain (card b37fc36f).
   - The daemon's list holds only a session id, process id, buffer size and 'ended'. It has no folder, command or name (proto.rs Listed).
@@ -5127,7 +5127,7 @@ The terminal lane does not wait on projects, except names, the project filter an
   - *lagom*: Hylla's gate that decides which tools and paths an agent may use.
   - *'Yours'*: The old phone label for a phone-owned terminal, ruled out by DL-430.
 - **Ruled:** one terminal list per project; no phone-owned terminals (DL-429). "Yours" goes (DL-430 item 1).
-- **Code:** `Owner::Remote(PhoneKey)` ([mod.rs](app/src-tauri/src/modules/pty/mod.rs)); `Listed` = {session, pid, ring_bytes, exited}: no folder, command or name ([proto.rs](crates/hylla-sessions/src/proto.rs)). Two terminal lists.
+- **Code:** no phone owns a terminal: every terminal is usable from the desktop and every paired phone (DL-656) ([mod.rs](app/src-tauri/src/modules/pty/mod.rs)); `Listed` = {session, pid, ring_bytes, exited}: no folder, command or name ([proto.rs](crates/hylla-sessions/src/proto.rs)). Two terminal lists.
 - **Options:** **a** the background session program (session daemon) keeps the one list; each entry gains the folder, the command running in the terminal, and the name; the Mac app, the phone and agents (over MCP) all ask it · **b** agents ask the desktop app over a new link; the app keeps the list · **c** agents get no list until the app itself serves MCP; the desktop app keeps the list.
   - *Means (a, Rec):* The app, the phone and an MCP tool all ask the daemon. Its list gains each terminal's folder, command and name. The command comes from the process running in the terminal. Today folder and command are known only inside the desktop web page, so the phone (with that page closed) and MCP cannot see them.
   - *Costs (a):* Large: Rust work, plus the front end, plus tests on the Mac and a simulator. Not proven: how an MCP server finds the daemon safely under lagom.

@@ -21,21 +21,14 @@ const PTY = 7;
 
 /** Who the desktop says has the terminal now; nobody until a test says. */
 let owner: unknown = null;
-/** The phone's own shell's output channel, once `pty_open` has handed it over. */
-let shellOutput: { onmessage: (m: ArrayBuffer) => void } | null = null;
-/** Other devices on the link, as `remote_connections` lists them. */
-let others: unknown[] = [];
 // The desktop's side of the link is the boundary: every word about who holds
 // the terminal arrives across it.
-const desktop: IpcAnswer = (cmd, args) => {
+const desktop: IpcAnswer = (cmd) => {
   switch (cmd) {
     case "terminal_owner":
       return owner;
     case "remote_connections":
-      return others;
-    case "pty_open":
-      shellOutput = (args as { onData: typeof shellOutput }).onData;
-      return PTY;
+      return [];
     default:
       return null;
   }
@@ -47,7 +40,6 @@ installTerminalHost();
 layOutCells({ width: 8, height: ROW });
 
 const { setLinkStatus } = await import("@/lib/remote/linkStatus");
-const { REMOTE_CONNECTIONS_EVENT } = await import("@/lib/remote/phoneLink");
 const { DESKTOP_CONNECTION, TERMINAL_OWNER_EVENT, rememberMyConnection } =
   await import("./lib/terminalOwner");
 const pool = await import("./lib/rendererPool");
@@ -132,8 +124,6 @@ afterEach(async () => {
     session.disposeSession(s.leafId);
   vi.unstubAllEnvs();
   owner = null;
-  others = [];
-  shellOutput = null;
   ipc.reset(desktop);
   setLinkStatus("live");
 });
@@ -201,29 +191,21 @@ describe("control leaving this phone", () => {
     }
   });
 
-  it("puts the keyboard away when another device takes the phone's own terminal", async () => {
+  // No phone owns a terminal (DL-656): what the phone shows is always a
+  // desktop terminal, here a tab the phone itself started.
+  it("does the same in the phone build, where every terminal is the desktop's", async () => {
     vi.stubEnv("MODE", "mobile");
-    // The cursor is drawn only while another device is on the link.
-    others = [{ connection: 3, deviceId: "mac", label: "Mac" }];
     rememberMyConnection(5);
     try {
-      const leafId = nextLeaf++;
-      const { container } = await renderPane({ leafId });
-      await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(PTY));
-      await waitFor(() =>
-        expect(ipc.listening(REMOTE_CONNECTIONS_EVENT)).toBeGreaterThan(0),
-      );
+      const { scroller } = await mirrored({ count: 20 });
       await waitFor(() =>
         expect(ipc.listening(TERMINAL_OWNER_EVENT)).toBeGreaterThan(0),
       );
       ownerIs("iPhone", 5);
       await screen.findByTestId("terminal-owner-dot");
       // The terminal's input, where the phone was typing.
-      const scroller = container.querySelector(
-        "[data-phone-scroll]",
-      ) as HTMLElement;
       const field = document.createElement("textarea");
-      scroller.append(field);
+      scroller.lastElementChild?.append(field);
       field.focus();
       expect(document.activeElement).toBe(field);
 
@@ -511,14 +493,9 @@ describe("a cover over history being read", () => {
     await waitFor(() => expect(washed(cover)).toBe(true));
   });
 
-  it("does the same for the Not live cover of the phone's own terminal", async () => {
+  it("does the same for the Not live cover in the phone build", async () => {
     vi.stubEnv("MODE", "mobile");
-    const leafId = nextLeaf++;
-    await renderPane({ leafId });
-    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(PTY));
-    const term = pool.getSlotForLeaf(leafId)?.term as Terminal;
-    shellOutput?.onmessage(new TextEncoder().encode(lines(200)).buffer);
-    await act(() => parsed(term));
+    const { term } = await mirrored();
     act(() => setLinkStatus("lost"));
     const cover = await screen.findByTestId(
       "mirror-not-live",

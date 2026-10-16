@@ -36,7 +36,8 @@ phone at the end. Tests: `.claude/tools/lanes_pair_test.py`.
 
 ## Letting the phone start the whole-app list
 
-`lanes.py pair --declare full-app` does it after pairing. On a desktop
+`lanes.py pair --declare full-app` does it before the phone is let on the link,
+because an unlocked phone starts its first terminal at once. On a desktop
 already paired, run it yourself with the WebDriver port `app --wdio` printed:
 
 ```

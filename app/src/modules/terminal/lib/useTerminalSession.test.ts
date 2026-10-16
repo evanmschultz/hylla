@@ -1575,4 +1575,33 @@ describe("useTerminalSession starting a terminal from the phone", () => {
     expect(await shownIn(leafId)).not.toContain('"pty_open"');
     vi.restoreAllMocks();
   });
+
+  // F9: the notice takes its colour from the theme's terminal palette, so a
+  // theme that changes red changes it; a fixed 24-bit colour would ignore
+  // the theme and could fail its contrast.
+  it("colours its refusal from the theme's palette, never a fixed colour", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { NOT_ALLOWED_WORDS } = await import("./startOnDesktop");
+    const { leafId } = await mountStarting(() => {
+      throw '"pty_open" is not declared in Settings > Pairing > What the phone may start';
+    });
+    await waitFor(async () =>
+      expect(await shownIn(leafId)).toContain(NOT_ALLOWED_WORDS),
+    );
+    const buffer = termOf(leafId).term.buffer.active;
+    let colour: { palette: boolean; rgb: boolean; index: number } | null = null;
+    for (let y = 0; y < buffer.length && colour === null; y++) {
+      const line = buffer.getLine(y);
+      const at = line?.translateToString().indexOf("[hylla]") ?? -1;
+      const cell = at >= 0 ? line?.getCell(at) : undefined;
+      if (cell)
+        colour = {
+          palette: cell.isFgPalette(),
+          rgb: cell.isFgRGB(),
+          index: cell.getFgColor(),
+        };
+    }
+    expect(colour).toEqual({ palette: true, rgb: false, index: 1 });
+    vi.restoreAllMocks();
+  });
 });

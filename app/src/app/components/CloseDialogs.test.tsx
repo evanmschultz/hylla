@@ -155,6 +155,36 @@ describe("quitting Hylla", () => {
     await judge(dialog);
   });
 
+  // F9: a role query skips hidden controls, so a nameless aria-hidden button
+  // passes it. Every button in the tree, hidden or not, must carry a name,
+  // and the back gesture's hidden copy must stay out of sight and Tab.
+  it("holds no nameless button, hidden ones included", () => {
+    const { dialog } = askQuit({
+      reason: "quit",
+      dirtyEditors: 0,
+      endingTerminals: 0,
+    });
+    const buttons = [...dialog.querySelectorAll("button")];
+    const nameless = buttons
+      .filter(
+        (b) =>
+          (b.textContent ?? "").trim() === "" &&
+          (b.getAttribute("aria-label") ?? "").trim() === "",
+      )
+      .map((b) => b.outerHTML);
+    const back = buttons
+      .filter((b) => b.dataset.slot === "close-on-back")
+      .map((b) => ({
+        hidden: b.hidden,
+        tabIndex: b.tabIndex,
+        ariaHidden: b.getAttribute("aria-hidden"),
+      }));
+    expect({ nameless, back }).toEqual({
+      nameless: [],
+      back: [{ hidden: true, tabIndex: -1, ariaHidden: "true" }],
+    });
+  });
+
   it("says what ends: terminals it cannot keep, and unsaved files", () => {
     expect(
       askQuit({ reason: "quit", dirtyEditors: 1, endingTerminals: 1 }).lines,

@@ -71,7 +71,7 @@ pub(crate) struct OpenRequest {
     pub replay_ring_bytes: Option<usize>,
     /// The window that asked, which hears the output and the exit. `None`
     /// when no window asked, as for a terminal a phone starts: every window
-    /// hears [`OPENED_EVENT`], and the one that shows it binds it.
+    /// hears [`OPENED_EVENT`], and the main window alone binds it.
     pub page: Option<session::Page>,
 }
 
@@ -80,8 +80,9 @@ pub(crate) struct OpenRequest {
 pub(crate) const AGENT_EVENT: &str = "hylla:agent-signal";
 
 /// What every desktop window hears when a terminal opens that no window asked
-/// for, as one a phone starts: each gives it a tab, as it does every terminal
-/// found running at launch. `OPENED_EVENT` in
+/// for, as one a phone starts: the main window alone gives it a tab, as it
+/// does every terminal found running at launch, since a second window binding
+/// it would take the first's output. `OPENED_EVENT` in
 /// `src/modules/terminal/lib/openedElsewhere.ts` must match.
 pub(crate) const OPENED_EVENT: &str = "hylla:pty-opened";
 

@@ -12,6 +12,9 @@ vi.mock("@tauri-apps/api/event", () => ({
     return () => bus.heard.delete(event);
   },
 }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ label: "main" }),
+}));
 
 const { hearOpenedElsewhere, OPENED_EVENT, takeOpenedElsewhere } = await import(
   "./openedElsewhere"
