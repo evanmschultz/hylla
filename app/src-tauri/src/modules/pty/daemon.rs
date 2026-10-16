@@ -305,8 +305,7 @@ impl Link {
     /// What is true once a move did not report success, read from whoever
     /// answers now: the old service still serving, a new one serving what
     /// was handed to it, or nobody. `None` when no terminal is known lost:
-    /// what a new service lists is what reached it, and what an older
-    /// protocol held before the move cannot be read.
+    /// what a new service lists is what reached it.
     fn after_failed_move(
         &self,
         old_pid: u32,
@@ -319,20 +318,15 @@ impl Link {
             // new one serves whatever reached it.
             Ok(now) => match hylla_sessions::list(&self.socket, self.timeout()) {
                 Ok(listed) => {
-                    let kept = running_names(&listed);
-                    let ended: Vec<String> = before?
-                        .into_iter()
-                        .filter(|name| !kept.contains(name))
-                        .collect();
-                    if ended.is_empty() {
+                    let words = after_new_service(before, &running_names(&listed));
+                    if words.is_none() {
                         log::info!(
                             "terminal sessions: the move to this version finished in pid {} \
                              after the old service stopped ({e})",
                             now.pid
                         );
-                        return None;
                     }
-                    Some(ended_words(Some(&ended)))
+                    words
                 }
                 Err(listing) => Some(unknown_words(&listing)),
             },
@@ -645,6 +639,26 @@ fn ended_words(names: Option<&[String]>) -> String {
               terminals it held ended with it."
             .to_owned(),
     }
+}
+
+/// What to tell the person once a new service answers after a move that did
+/// not report success, from what the old one ran before the move (`None`
+/// when it spoke an older protocol and could not say) and what the new one
+/// runs now. `None` only when the old list was read and every name on it is
+/// still running.
+fn after_new_service(before: Option<Vec<String>>, kept: &[String]) -> Option<String> {
+    let Some(before) = before else {
+        return Some(
+            "The older terminal service stopped while moving to this version. It could not say \
+             which terminals it held, so any that are not open now ended with it."
+                .to_owned(),
+        );
+    };
+    let ended: Vec<String> = before
+        .into_iter()
+        .filter(|name| !kept.contains(name))
+        .collect();
+    (!ended.is_empty()).then(|| ended_words(Some(&ended)))
 }
 
 /// When nothing can be learned of what survived the move, said as that.
@@ -1375,6 +1389,22 @@ mod tests {
                 "{after_ms} ms: {notice}"
             );
         }
+    }
+
+    /// A move from an older protocol that did not report success, with a
+    /// new service answering, still says terminals may have ended: the old
+    /// one could not say what it held, so silence would hide any it lost.
+    #[test]
+    fn a_failed_move_from_an_older_protocol_says_unlisted_terminals_ended() {
+        let kept = vec!["desktop-1".to_owned()];
+        let words = after_new_service(None, &kept)
+            .expect("a move from an older protocol cannot claim nothing was lost");
+        assert!(words.contains("ended with it"), "{words}");
+        assert!(words.contains("older terminal service"), "{words}");
+        // Known lists still name exactly what ended, and nothing when none did.
+        assert_eq!(after_new_service(Some(kept.clone()), &kept), None);
+        let named = after_new_service(Some(vec!["desktop-2".into()]), &kept).expect("one ended");
+        assert!(named.contains("desktop-2"), "{named}");
     }
 
     /// An install missing the daemon's own program opens no terminal, and

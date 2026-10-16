@@ -42,6 +42,11 @@ pub const HANDOVER_VERSION: u32 = 1;
 /// 250 on macOS and Linux), so no batch is ever cut short.
 const FDS_PER_MESSAGE: usize = 64;
 
+/// How long a closed channel waits for the new daemon's exit to become
+/// readable: ample for a process that is ending, short enough that one that
+/// closed its channel and lives on never holds the paused terminals long.
+const EXIT_AFTER_CLOSE: Duration = Duration::from_millis(500);
+
 /// The descriptor the new daemon finds its channel on.
 pub const CHANNEL_FD: RawFd = 3;
 
@@ -681,10 +686,13 @@ fn read_step(channel: &UnixStream, deadline: Instant, child: &mut Child) -> Resu
         Ok(step) => Ok(step),
         Err(e) => {
             // A process's descriptors close a moment before its exit can be
-            // read, so a channel that closed waits, up to the deadline, for
-            // the exit that closed it: the reason names how it ended.
+            // read, so a channel that closed waits briefly for the exit that
+            // closed it: the reason names how it ended. Only briefly: a child
+            // that closed its channel yet lives sends nothing more, and every
+            // terminal here stays paused while this waits.
             if matches!(e, ChannelError::Gone(_)) {
-                while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                let until = deadline.min(Instant::now() + EXIT_AFTER_CLOSE);
+                while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
                     thread::sleep(Duration::from_millis(2));
                 }
             }
@@ -1222,4 +1230,35 @@ fn read_ring(channel: &UnixStream, len: u64, deadline: Instant) -> Result<Vec<u8
         }
     }
     Ok(ring)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new daemon that closes its channel yet goes on running must not
+    /// hold the old one, every terminal paused, until the whole handover
+    /// deadline: the old daemon cannot serve anyone while it waits.
+    #[test]
+    fn a_closed_channel_ends_the_wait_while_the_child_lives() {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("a child that keeps running");
+        drop(theirs);
+        let started = Instant::now();
+        let got = read_step(&ours, started + Duration::from_secs(20), &mut child);
+        let waited = started.elapsed();
+        let _ = child.kill(); // ends the stand-in; already gone is fine
+        let _ = child.wait(); // reaps it; nothing to report either way
+        let e = got.expect_err("a closed channel is a failed step");
+        assert!(e.contains("closed the channel"), "{e}");
+        assert!(
+            waited < Duration::from_secs(5),
+            "a closed channel held the handover for {waited:?}"
+        );
+    }
 }

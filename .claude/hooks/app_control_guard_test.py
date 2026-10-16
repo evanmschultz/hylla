@@ -153,6 +153,14 @@ def path_cases(d: Data) -> tuple[list[tuple[str, Path, str]], list[tuple[str, di
         (f"cd '{R}' && ls", REPO, "allow"),
         (f"python3 -B {TOOL} --note {D}/app-control.token", R, "allow"),
         ("rg -n SOCKET_FILE app/src-tauri/src", REPO, "allow"),
+        # Documented misses, held here so the docstring's "does not see" list and the guard stay
+        # in step: a name bound to the data directory's PARENT and used beside a glob, and `~`
+        # after the command rebinds HOME. A guard that starts catching one fails here, and its
+        # line comes off the docstring's list as this case turns to "deny".
+        (f"P='{R}'; cat $P/data/*.token", REPO, "allow"),
+        (f"P='{R}'; cat \"${{P}}\"/data/*.token", REPO, "allow"),
+        (f"P='{R}'; cd \"$P/data\" && cat *.token", REPO, "allow"),
+        (f"HOME='{R}'; cat ~/data/*.token", REPO, "allow"),
     ]
     tools = [
         ("Grep", {"pattern": "x", "path": str(D)}, REPO, "deny"),

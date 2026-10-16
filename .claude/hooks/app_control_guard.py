@@ -16,8 +16,9 @@ WHAT IT REFUSES:
 - any shell command with an argument that, after the shell's globbing, `~` and `$VAR` expansion
   and `realpath`, is either file, the data directory, or anything below it. Arguments include
   `cd`/`pushd` targets (a later relative path is judged from where the move lands), the value of a
-  `NAME=value` word, a variable bound earlier in the same command, and the path part of
-  `UNIX-CONNECT:<path>` or `--opt=<path>`. So `cd <data> && cat *.token`, `D=<data>; cat $D/*`,
+  `NAME=value` word, a variable bound earlier in the same command when no glob is in the command,
+  and the path part of `UNIX-CONNECT:<path>` or `--opt=<path>`. `~` and `$VAR` are expanded with
+  the hook's own environment. So `cd <data> && cat *.token`, `D=<data>; cat $D/*`,
   `ditto <data> x` and `git -C <data> ...` are all refused;
 - a searching command (`rg`, `grep`, `find`, `cp`, `tar`, ...) pointed at a directory holding
   either file within two levels below it.
@@ -34,6 +35,12 @@ WHAT IT DOES NOT SEE. A CONVENIENCE, LIKE signal_guard.py, NOT A BOUNDARY:
   set by an earlier call or by a script, a path read from a file);
 - a program that opens the socket or walks the directory itself (a script, `python3 -c` with a
   computed path);
+- a variable bound in the same command to a directory ABOVE the data directory, used in a command
+  that also holds a glob: `P=<parent>; cat $P/data/*.token`, `"${P}"` alike, and
+  `P=<parent>; cd "$P/data" && cat *.token` (the shared resolver substitutes nothing when the
+  command holds a glob, and the binding alone names no data directory);
+- `~` after the same command rebinds `HOME`: `HOME=<parent>; cat ~/data/*.token` (`~` is
+  expanded with the hook's own `HOME`);
 - a search deeper than two levels below the directory it is given;
 - a `cd` inside `( ... )`, which it treats as lasting past the `)`, and `cd -`, `CDPATH`,
   `popd`, which it does not follow;
