@@ -19820,3 +19820,22 @@ the phone just opened says the desktop has control.
 Broken if: an agent can pin a link to a commit other than HEAD's; a board write that DL-650 names has
 no `links`; a sealed agent's `tools/list` carries no linking text; the probe is skipped or run through
 `claude -p`.
+
+## DL-659 · "ON SCREEN" MARKS WHAT THE DEVICE ITSELF SHOWS; NO FOLLOW MODE IS OWED; A FORGOTTEN TERMINAL IS ANNOUNCED BY THE TERMINAL SERVICE (orchestrator-ruled 2026-10-16, card 8e951b6c; amends DL-657 item 1; reads DL-656)
+
+1. DL-657 item 1's second sentence ("only the phone's 'On screen' choice follows the tab the desktop
+   shows") rested on a choice that does not exist. Round 9 read the code: "On screen" marks the
+   terminal the device itself shows, on the phone and on the desktop, and nothing follows anything.
+   No ruling of the developer's asks for a follow mode. The sentence is struck; nothing is owed for
+   it. A phone moves only when its person taps. A "follow the computer" choice would be a new feature
+   for the developer to ask for.
+2. When a terminal leaves the terminal service's list by any path (closed by an agent over MCP after
+   its shell ended, forgotten, closed by a phone), every desktop and phone list learns at once
+   (DL-656). The service owns the list, so the service announces each add and remove to every
+   listener; the app does not infer it from its own connections. Built as its own card after the
+   sessiond lane lands, with the lane's ignored test as its first red.
+3. The `/ws` terminal route has no shipped caller (two independent reads). It is removed with its
+   test-only client on that same card, after one more refutation pass at removal time.
+
+Broken if: a phone moves to another terminal without its person tapping; a terminal an agent closes
+stays listed on any device; `/ws` ships with no caller.
