@@ -19717,6 +19717,9 @@ Broken if: `refs` carries board links or tags; any link or tag is read from the 
    surfaces match them.
 3. **No hidden refs (card 22d61bde, answer "No."):** Hylla never writes into the user's git repos to
    keep a linked commit alive. A link whose commit is gone says "Can't show the linked version".
+4. **"Open current" (card 273b5e8c):** when the linked file has changed since, the preview offers a
+   button labelled **"Open current"**, on desktop and phone. His words: "Yes. But it isn't today's
+   version. Open current." Nothing is offered when the linked version is gone.
 
 Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
 because it has uncommitted edits.
