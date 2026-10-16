@@ -19739,5 +19739,16 @@ Broken if: `refs` carries board links or tags; any link or tag is read from the 
 Broken if: a focus outline or field edge is below 3:1 in any shipped theme; a colour literal for
 these appears outside a theme definition; a theme lacks one of the variables.
 
+## DL-653 · A PHONE-OPENED TERMINAL IS A NORMAL TERMINAL; SHUTDOWN'S QUESTION TELLS THE TRUTH (dev-confirmed 2026-10-15, card 3f01d214, "You've got it"; reads DL-645 items 1 and 3)
+
+1. A terminal opened from the phone comes back after a relaunch as a normal desktop tab, usable from
+   both the desktop and the phone, like any other terminal (DL-645 item 1, "act the same").
+2. At a real shutdown, restart or logout, macOS ends everything, the session daemon included. So
+   the question there says the terminals end ("Shutting down ends your terminals"). "They keep
+   running" is said only for an ordinary quit, where it is true.
+
+Broken if: a phone-opened terminal is missing from the desktop after a relaunch, or is refused on the
+desktop; the shutdown question says terminals keep running.
+
 Broken if: a link silently includes or claims uncommitted edits; linking refuses a file only
 because it has uncommitted edits.
