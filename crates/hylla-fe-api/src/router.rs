@@ -323,6 +323,7 @@ pub fn router(state: RouterState) -> Router {
             get(board_search_settings_get).post(board_search_settings_set),
         )
         .route("/attachment", get(attachment_route))
+        .route("/link_read", get(link_read_route))
         .route(
             "/attachment_trust",
             get(attachment_trust_route).post(attachment_trust_set_route),
@@ -647,6 +648,20 @@ async fn attachment_route(
     }
 }
 
+/// `GET /link_read?id=`: what a linked file reads as by its pin, by
+/// attachment id only, without its bytes, which `GET /attachment` serves
+/// from the same pin. A file the owner has not trusted answers its facts
+/// with nothing read.
+async fn link_read_route(
+    State(state): State<RouterState>,
+    Query(q): Query<AttachmentQuery>,
+) -> Result<Response, SettingsHttpError> {
+    match crate::work_board::link_read(&state.work, &state.settings, &q.id).await {
+        Ok(read) => Ok(Json(read).into_response()),
+        Err(e) => attachment_refused(e),
+    }
+}
+
 /// A refused attachment call as the person reads it: the status says whose
 /// it is to fix, and the body is the desktop's own words, `error` naming the
 /// file and `detail` holding its path.
@@ -659,7 +674,8 @@ fn attachment_refused(e: KanbanBoardError) -> Result<Response, SettingsHttpError
             | W::AttachmentChanged { .. }
             | W::AttachmentRefused { .. }
             | W::AttachmentTooLarge { .. }
-            | W::AttachmentPath { .. },
+            | W::AttachmentPath { .. }
+            | W::Link(hylla_work::LinkError::RevisionUnavailable { .. }),
         ) => StatusCode::CONFLICT,
         // A settings gap the reader can fix, refused in the same words the
         // desktop app shows, never a server fault.
@@ -1505,6 +1521,13 @@ fn write_refused(e: &crate::card_write::CardWriteError) -> Response {
             hylla_work::WorkError::CopyIsOriginal { .. }
             | hylla_work::WorkError::CopyOfNotEarlier { .. },
         ) => StatusCode::BAD_REQUEST,
+        // A link the person made that cannot be made: theirs to fix.
+        E::BadLink { .. }
+        | E::Work(
+            hylla_work::WorkError::Link(_)
+            | hylla_work::WorkError::UnknownRef { .. }
+            | hylla_work::WorkError::InvalidRef { .. },
+        ) => StatusCode::BAD_REQUEST,
         E::NotACard { .. }
         | E::Work(
             hylla_work::WorkError::UnknownAttachment { .. }
@@ -1707,7 +1730,13 @@ impl From<CardAnswerError> for SettingsHttpError {
             CardAnswerError::EmptyAnswer
             | CardAnswerError::NeedsDecision
             | CardAnswerError::NotASettingsRequest
-            | CardAnswerError::DecisionWithFiles => SettingsHttpError::Bad(e.to_string()),
+            | CardAnswerError::DecisionWithFiles
+            | CardAnswerError::DecisionWithLinks
+            | CardAnswerError::LinksOnRunCard => SettingsHttpError::Bad(e.to_string()),
+            // A link the answer makes was refused; the answer was not written.
+            CardAnswerError::Link(inner) => {
+                SettingsHttpError::Bad(crate::card_write::card_write_refusal(&inner).error)
+            }
             // The settings moved since the request was asked: the state refuses it.
             CardAnswerError::SettingsChanged { .. } => SettingsHttpError::Conflict(e.to_string()),
             // The declaration the request writes cannot be used here: the

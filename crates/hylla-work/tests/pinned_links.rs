@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+use hylla_ingest::testing::git_opens_on_this_thread;
 use hylla_ingest::testing::git_repo::GitRepo;
 use hylla_settings::{AttachmentFolderDefault, AttachmentLimits, FileTrust, SettingsDb};
+use hylla_work::new_file::NewFileError;
 use hylla_work::{
     AttachPolicy, AttachmentFile, Changed, FilePlace, LineRange, LinkError, LinkPin, PinnedFile,
     PinnedRead, RevisionReason, UnknownReason, WorkError, WorkGraph, pin_file,
@@ -82,16 +84,26 @@ impl World {
     }
 
     async fn pin(&self, path: &Path, lines: Option<LineRange>) -> Result<PinnedFile, String> {
+        self.pin_typed(path, lines, "main")
+            .await
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    async fn pin_typed(
+        &self,
+        path: &Path,
+        lines: Option<LineRange>,
+        detached_branch: &str,
+    ) -> Result<PinnedFile, NewFileError> {
         pin_file(
             &self.work,
             &self.settings,
             self.project(),
             path.to_str().expect("utf8"),
             lines,
-            "main",
+            Some(detached_branch),
         )
         .await
-        .map_err(|e| format!("{e:?}"))
     }
 
     /// Every file under the project's attachments folder.
@@ -519,6 +531,10 @@ async fn lines_are_counted_on_the_blob_whatever_the_disks_line_endings() {
         .await
         .expect("pinned");
     assert_eq!(pinned.lines, hylla_work::line_count(crlf));
+    assert!(
+        !pinned.uncommitted_edits,
+        "a checkout's own line endings are not an uncommitted edit"
+    );
     let PinnedRead::Pinned { bytes, .. } = read(&pinned.file, FileTrust::Trusted) else {
         panic!("pinned bytes");
     };
@@ -550,19 +566,27 @@ async fn trust_is_checked_before_the_repository_is_touched() {
         .await
         .expect("pinned");
     std::fs::set_permissions(w.root(), std::fs::Permissions::from_mode(0o000)).expect("chmod");
-    let unreadable = std::fs::read_dir(w.root()).is_err();
+    let listed = std::fs::read_dir(w.root()).is_ok();
     let outcome = (
         read(&pinned.file, FileTrust::Unknown),
         read(&pinned.file, FileTrust::Denied),
         read(&pinned.file, FileTrust::Trusted),
     );
     std::fs::set_permissions(w.root(), std::fs::Permissions::from_mode(0o755)).expect("restore");
-    if !unreadable {
-        println!(
-            "SKIP trust_is_checked_before_the_repository_is_touched: a folder with mode 000 is still readable here (running as root, or a filesystem that ignores modes); T1b covers this case"
-        );
+    // Judged on the listing taken while the mode was 000; the check runs
+    // after the restore, so a failure here never leaves the folder locked.
+    let locked = tempfile::tempdir().expect("tempdir");
+    std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let enforced = hylla_test_support::file_modes::unreadable_or_skip(
+        "trust_is_checked_before_the_repository_is_touched",
+        locked.path(),
+    );
+    std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o755))
+        .expect("restore");
+    if !enforced {
         return;
     }
+    assert!(!listed, "modes are obeyed here, yet the repository listed");
     assert_eq!(
         outcome.0,
         PinnedRead::TrustRequired {
@@ -608,6 +632,238 @@ async fn trust_is_checked_first_even_with_the_repository_gone() {
             ..
         }
     ));
+}
+
+/// T1 by count: untrusted, a Git pin's read never even tries to open the
+/// repository. Trusted, the same read does, which shows the count sees opens.
+#[tokio::test]
+async fn an_untrusted_git_pin_never_opens_the_repository() {
+    let w = World::new().await;
+    let a = lines_with(10, 2, "x");
+    w.repo.commit("main", None, &[(FILE, &a)]);
+    w.repo.checkout("main", &[(FILE, &a)]);
+    let pinned = w
+        .pin(&w.root().join(FILE), range(2, 2))
+        .await
+        .expect("pinned");
+    for trust in [FileTrust::Unknown, FileTrust::Denied] {
+        let before = git_opens_on_this_thread();
+        assert_eq!(
+            read(&pinned.file, trust),
+            PinnedRead::TrustRequired { trust }
+        );
+        assert_eq!(
+            git_opens_on_this_thread() - before,
+            0,
+            "{trust:?}: no repository open before trust"
+        );
+    }
+    let before = git_opens_on_this_thread();
+    assert!(matches!(
+        read(&pinned.file, FileTrust::Trusted),
+        PinnedRead::Pinned { .. }
+    ));
+    assert!(
+        git_opens_on_this_thread() > before,
+        "control: a trusted read opens the repository, and the count sees it"
+    );
+}
+
+/// T1 for files pinned by their bytes, in the project and copied in: each is
+/// edited, then deleted, so a read of either would answer differently from
+/// `TrustRequired`. Trusted, the same reads show it.
+#[tokio::test]
+async fn an_untrusted_content_pin_reads_nothing_whatever_the_disk() {
+    let w = World::new().await;
+    w.repo.commit("main", None, &[("a.txt", b"a\n")]);
+    w.repo.checkout("main", &[("a.txt", b"a\n")]);
+    let notes = w.repo.write_file("docs/notes.md", &lines_with(8, 0, ""));
+    let untracked = w.pin(&notes, range(2, 8)).await.expect("untracked");
+    assert_eq!(untracked.place, FilePlace::Untracked);
+    let outside = w.outside.join("o.md");
+    std::fs::write(&outside, lines_with(6, 0, "")).expect("outside");
+    let copied = w.pin(&outside, range(1, 6)).await.expect("copied");
+    assert_eq!(copied.place, FilePlace::CopiedIn);
+
+    for pinned in [&untracked, &copied] {
+        let path = PathBuf::from(pinned.file.path());
+        std::fs::write(&path, lines_with(8, 3, "edited")).expect("edit");
+        for trust in [FileTrust::Unknown, FileTrust::Denied] {
+            assert_eq!(
+                read(&pinned.file, trust),
+                PinnedRead::TrustRequired { trust }
+            );
+        }
+        assert!(
+            matches!(
+                read(&pinned.file, FileTrust::Trusted),
+                PinnedRead::ContentChanged { .. }
+            ),
+            "control: trusted, the edit shows"
+        );
+        std::fs::remove_file(&path).expect("delete");
+        for trust in [FileTrust::Unknown, FileTrust::Denied] {
+            assert_eq!(
+                read(&pinned.file, trust),
+                PinnedRead::TrustRequired { trust }
+            );
+        }
+        assert!(
+            matches!(
+                read(&pinned.file, FileTrust::Trusted),
+                PinnedRead::ContentGone { .. }
+            ),
+            "control: trusted, the delete shows"
+        );
+    }
+}
+
+/// A stored pin whose blob id, or whose size and hash, disagree with what
+/// its commit holds is refused as a mismatch, never shown.
+#[tokio::test]
+async fn a_pin_that_disagrees_with_its_commit_is_refused() {
+    let w = World::new().await;
+    let a = lines_with(10, 2, "x");
+    let commit = w
+        .repo
+        .commit("main", None, &[(FILE, &a), ("other.txt", b"o\n")]);
+    let blob = w.repo.blob_of(&commit, FILE);
+    let other = w.repo.blob_of(&commit, "other.txt");
+
+    let right = hand_built(&w.repo, FILE, &commit, &blob, &a);
+    assert!(
+        matches!(read(&right, FileTrust::Trusted), PinnedRead::Pinned { .. }),
+        "control: the record as linked reads"
+    );
+
+    let wrong_blob = hand_built(&w.repo, FILE, &commit, &other, &a);
+    let err = wrong_blob
+        .read_pinned(&policy(), FileTrust::Trusted)
+        .expect_err("blob mismatch");
+    assert!(
+        matches!(err, WorkError::Link(LinkError::PinMismatch { .. })),
+        "{err:?}"
+    );
+
+    // Same size, other bytes: only the hash can tell.
+    let same_size = lines_with(10, 2, "y");
+    assert_eq!(same_size.len(), a.len());
+    let wrong_hash = hand_built(&w.repo, FILE, &commit, &blob, &same_size);
+    let err = wrong_hash
+        .read_pinned(&policy(), FileTrust::Trusted)
+        .expect_err("hash mismatch");
+    assert!(
+        matches!(err, WorkError::Link(LinkError::PinMismatch { .. })),
+        "{err:?}"
+    );
+}
+
+/// Lines past the end are refused for a committed file and for one in no
+/// commit, counted on the bytes that would be pinned.
+#[tokio::test]
+async fn lines_past_the_end_are_refused_for_committed_and_untracked_files() {
+    let w = World::new().await;
+    let a = lines_with(10, 2, "x");
+    w.repo.commit("main", None, &[(FILE, &a)]);
+    w.repo.checkout("main", &[(FILE, &a)]);
+    let notes = w.repo.write_file("docs/notes.md", &lines_with(8, 0, ""));
+    for (path, lines) in [(w.root().join(FILE), 10_u32), (notes, 8)] {
+        assert!(
+            w.pin_typed(&path, range(1, lines), "main").await.is_ok(),
+            "control: the last line is in range"
+        );
+        let err = w
+            .pin_typed(&path, range(2, lines + 1), "main")
+            .await
+            .expect_err("past the end");
+        assert!(
+            matches!(
+                &err,
+                NewFileError::Work(WorkError::Link(LinkError::LinesOutOfRange { lines: l, .. }))
+                    if *l == u64::from(lines)
+            ),
+            "{}: {err:?}",
+            path.display()
+        );
+    }
+}
+
+/// DL-651 item 1: a committed file with uncommitted edits is pinned to the
+/// commit, and the pin says the edits are not in it. A `HEAD` on no branch
+/// records the fallback branch, and says so.
+#[tokio::test]
+async fn a_link_says_when_edits_are_left_out_and_when_the_branch_is_a_fallback() {
+    let w = World::new().await;
+    let a = lines_with(10, 2, "x");
+    let commit = w.repo.commit("main", None, &[(FILE, &a)]);
+    w.repo.checkout("main", &[(FILE, &a)]);
+    let path = w.root().join(FILE);
+
+    let clean = w
+        .pin_typed(&path, range(2, 2), "declared")
+        .await
+        .expect("clean");
+    assert!(!clean.uncommitted_edits);
+    assert!(!clean.branch_is_fallback);
+    assert_eq!(git_pin(&clean.file), (commit.clone(), "main".to_owned()));
+
+    w.repo.write_file(FILE, &lines_with(12, 2, "edited"));
+    let edited = w
+        .pin_typed(&path, range(2, 2), "declared")
+        .await
+        .expect("edited");
+    assert_eq!(edited.place, FilePlace::Committed);
+    assert!(edited.uncommitted_edits, "the edits are not in the link");
+    assert_eq!(edited.lines, 10, "the commit's lines, not the disk's");
+    assert_eq!(edited.file.sha256(), clean.file.sha256());
+
+    std::fs::write(w.root().join(".git/HEAD"), format!("{commit}\n")).expect("detach");
+    let detached = w
+        .pin_typed(&path, range(2, 2), "declared")
+        .await
+        .expect("detached");
+    assert!(detached.branch_is_fallback);
+    assert_eq!(git_pin(&detached.file), (commit, "declared".to_owned()));
+    // With no branch named, a committed file on a detached HEAD has nothing
+    // to compare "changed since" with, so the link is refused, not guessed.
+    let unnamed = pin_file(
+        &w.work,
+        &w.settings,
+        w.project(),
+        path.to_str().expect("utf8"),
+        range(2, 2),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(
+            unnamed,
+            Err(NewFileError::Work(WorkError::Link(
+                LinkError::NoBranch { .. }
+            )))
+        ),
+        "{unnamed:?}"
+    );
+
+    let notes = w.repo.write_file("docs/notes.md", &lines_with(8, 0, ""));
+    let untracked = w
+        .pin_typed(&notes, None, "declared")
+        .await
+        .expect("untracked");
+    assert!(!untracked.uncommitted_edits);
+    assert!(!untracked.branch_is_fallback);
+    // An untracked file is pinned by its bytes, so it needs no branch.
+    let bytes_only = pin_file(
+        &w.work,
+        &w.settings,
+        w.project(),
+        notes.to_str().expect("utf8"),
+        None,
+        None,
+    )
+    .await
+    .expect("an untracked file needs no branch");
+    assert_eq!(bytes_only.place, FilePlace::Untracked);
 }
 
 /// A record written before pins existed decodes unchanged and writes back

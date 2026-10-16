@@ -7,15 +7,187 @@
 //! refuse rather than show other lines. A file outside the project is copied
 //! in first, as attaching already does (DL-644 item 7).
 
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use camino::Utf8PathBuf;
 use hylla_ingest::{CheckedOut, PinnedGitError};
-use hylla_settings::{FileTrust, SettingsDb};
+use hylla_model::NodeId;
+use hylla_settings::{BoardNames, FileTrust, SettingsDb};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::new_file::{self, NewFileError};
-use crate::{AttachPolicy, AttachmentFile, WorkError, WorkGraph};
+use crate::{AttachPolicy, AttachmentFile, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+
+/// One link an item carries beside its text (DL-644 item 2, DL-650). The
+/// text shows `[label](./ref/<key>)`; what the key points at is said here
+/// and only here, so nothing is ever read back out of the text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    /// Unique within the item; the text's `./ref/<key>` names it.
+    pub key: String,
+    /// What it points at.
+    pub target: LinkTarget,
+}
+
+/// What a link points at, always by id: a person by the id their name meant
+/// when the link was made, never by a name that may later mean someone else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LinkTarget {
+    /// A board card.
+    Card {
+        /// The card's work-graph id.
+        id: NodeId,
+    },
+    /// A comment, question, answer or outcome.
+    Comment {
+        /// The entry's work-graph id.
+        id: NodeId,
+    },
+    /// A file, through the attachment that pins it.
+    File {
+        /// The attachment's work-graph id; its record holds the pin.
+        attachment: NodeId,
+        /// The lines linked; absent for the whole file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<LineRange>,
+    },
+    /// A person or an agent already on the card.
+    Person {
+        /// Their board identity.
+        id: Uuid,
+    },
+}
+
+/// What a writer asks an item to link, before the write resolves it.
+#[derive(Debug, Clone)]
+pub struct NewLink {
+    /// As [`Link::key`].
+    pub key: String,
+    /// What it points at.
+    pub target: NewLinkTarget,
+}
+
+/// [`LinkTarget`] as a writer gives it: a file as resolved by [`pin_file`],
+/// which the write attaches, or finds already attached to the card.
+#[derive(Debug, Clone)]
+pub enum NewLinkTarget {
+    /// A board card, by id.
+    Card(NodeId),
+    /// A comment, question, answer or outcome, by id.
+    Comment(NodeId),
+    /// A pinned file and the lines linked; `None` for the whole file.
+    File {
+        /// The file, pinned; boxed, as its record is far larger than an id.
+        pinned: Box<PinnedFile>,
+        /// The lines.
+        lines: Option<LineRange>,
+    },
+    /// A person or an agent, by board identity.
+    Person(Uuid),
+}
+
+impl NewLinkTarget {
+    /// A person target from the text form of their board identity.
+    ///
+    /// # Errors
+    /// [`LinkError::NotAnIdentity`] for text that is not a UUID.
+    pub fn person(id: &str) -> Result<Self, LinkError> {
+        Uuid::parse_str(id)
+            .map(Self::Person)
+            .map_err(|e| LinkError::NotAnIdentity {
+                id: id.to_owned(),
+                reason: e.to_string(),
+            })
+    }
+}
+
+/// The links an item is written with, and the board's names read when the
+/// write began, which say who is on the card.
+#[derive(Debug, Clone, Default)]
+pub struct ItemLinks {
+    /// The links, in the order written.
+    pub links: Vec<NewLink>,
+    /// Every name the board knows.
+    pub names: BoardNames,
+}
+
+impl ItemLinks {
+    /// No links.
+    #[must_use]
+    pub fn none() -> Self {
+        Self::default()
+    }
+}
+
+/// The longest key a link may have.
+pub const LINK_KEY_MAX_CHARS: usize = 64;
+
+/// Why `key` cannot name a link: the text's `./ref/<key>` must read back as
+/// exactly this key, so only ASCII letters, digits, `-` and `_` are taken.
+fn key_refusal(key: &str) -> Option<String> {
+    if key.is_empty() || key.len() > LINK_KEY_MAX_CHARS {
+        return Some(format!("it must be 1 to {LINK_KEY_MAX_CHARS} characters"));
+    }
+    key.chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || *c == '-' || *c == '_'))
+        .map(|c| format!("{c:?} is not an ASCII letter, digit, '-' or '_'"))
+}
+
+/// Refuses a key the text could not name, or one used twice in one item.
+///
+/// # Errors
+/// [`LinkError::BadKey`] or [`LinkError::DuplicateKey`] for the first one.
+pub fn check_link_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Result<(), LinkError> {
+    let mut seen = BTreeSet::new();
+    for key in keys {
+        if let Some(reason) = key_refusal(key) {
+            return Err(LinkError::BadKey {
+                key: key.to_owned(),
+                reason,
+            });
+        }
+        if !seen.insert(key) {
+            return Err(LinkError::DuplicateKey {
+                key: key.to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether a node of `kind` carries links: a card and every thread entry.
+#[must_use]
+pub fn carries_links(kind: WorkNodeKind) -> bool {
+    kind.is_item() || kind.is_entry()
+}
+
+/// The board identities on a card whose whole thread is `thread`: everyone
+/// who wrote on it, by the id they wrote under, and everyone any item names,
+/// by the id `names` gives that name. A name with no id anywhere is not here:
+/// a link to a person is always by id.
+#[must_use]
+pub fn people_on(thread: &[WorkNode], names: &BoardNames) -> BTreeSet<Uuid> {
+    let mut people = BTreeSet::new();
+    for node in thread {
+        if let Some(id) = node.author.id().and_then(|id| Uuid::parse_str(id).ok()) {
+            people.insert(id);
+        }
+        for name in std::iter::once(node.author.as_str()).chain(node.to.iter().map(String::as_str))
+        {
+            if let Some(id) = names
+                .identity(name)
+                .and_then(|i| Uuid::parse_str(&i.uuid).ok())
+            {
+                people.insert(id);
+            }
+        }
+    }
+    people
+}
 
 /// What a linked file's bytes are pinned to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +319,77 @@ pub enum LinkError {
         /// What disagrees.
         reason: String,
     },
+    /// A key the text cannot name.
+    #[error("the link key {key:?} cannot be used: {reason}")]
+    BadKey {
+        /// The key as given.
+        key: String,
+        /// Why not.
+        reason: String,
+    },
+    /// A key used twice in one item, so its text would name two things.
+    #[error("the link key {key:?} is used more than once in this item")]
+    DuplicateKey {
+        /// The key.
+        key: String,
+    },
+    /// A person target for someone not on the card before this item: being
+    /// named by the item being written does not count (DL-644 item 1).
+    #[error("{id} is not on this card yet, so this item cannot tag them")]
+    NotOnCard {
+        /// Their board identity.
+        id: Uuid,
+    },
+    /// A person target whose id is not a board identity's.
+    #[error("{id:?} is not a board identity: {reason}")]
+    NotAnIdentity {
+        /// The id as given.
+        id: String,
+        /// Why not.
+        reason: String,
+    },
+    /// A card or comment target that names another kind of node.
+    #[error("{id} is a {found:?}, not a {expected}")]
+    WrongTarget {
+        /// The id given.
+        id: NodeId,
+        /// What the target said it was.
+        expected: &'static str,
+        /// What it is.
+        found: WorkNodeKind,
+    },
+    /// A file target's lines run past the pinned file's last line.
+    #[error("lines {start} to {end} are not all in {path}, which has {lines} lines")]
+    LinesPastPin {
+        /// The file.
+        path: String,
+        /// The first line given.
+        start: u32,
+        /// The last line given.
+        end: u32,
+        /// How many lines the pinned bytes hold.
+        lines: u64,
+    },
+    /// `HEAD` is on no branch and none was named, so "changed since" would
+    /// have no branch to compare with.
+    #[error("{path}'s repository has HEAD on no branch; name the branch the link is made on")]
+    NoBranch {
+        /// The file.
+        path: String,
+    },
+    /// The commit an attachment is pinned to cannot be read; its bytes are
+    /// never replaced with today's file.
+    #[error("{path} cannot be shown as linked at commit {commit}: {detail}")]
+    RevisionUnavailable {
+        /// The file.
+        path: String,
+        /// The pinned commit.
+        commit: String,
+        /// Why.
+        reason: RevisionReason,
+        /// The full reason.
+        detail: String,
+    },
 }
 
 /// Why a pinned commit cannot be shown.
@@ -259,6 +502,13 @@ pub struct PinnedFile {
     pub place: FilePlace,
     /// How many lines the pinned bytes hold.
     pub lines: u64,
+    /// The file had edits, staged or not, that the pinned commit does not
+    /// hold, so they are not in the link (DL-651 item 1). Always `false` for
+    /// a file pinned by its bytes, whose pin is the bytes on disk.
+    pub uncommitted_edits: bool,
+    /// `HEAD` was on no branch, so the branch recorded is the fallback the
+    /// caller gave, not one the person checked out.
+    pub branch_is_fallback: bool,
 }
 
 pub(crate) fn revision_reason(e: &PinnedGitError) -> Option<RevisionReason> {
@@ -308,7 +558,8 @@ fn stopped(path: &Path, e: &tokio::task::JoinError) -> NewFileError {
 ///
 /// - Committed in the project's repository: pinned to `HEAD`'s commit and
 ///   read from it, whatever the work tree holds now. The branch recorded is
-///   the one `HEAD` is on, or `detached_branch` when `HEAD` is on none.
+///   the one `HEAD` is on, or `detached_branch` when `HEAD` is on none; with
+///   none named there, the link is refused ([`LinkError::NoBranch`]).
 /// - In the project but in no commit, ignored files included: pointed at
 ///   where it lies and pinned by its bytes. Nothing is copied.
 /// - Outside the project: copied into the project's attachments folder as
@@ -324,7 +575,7 @@ pub async fn pin_file(
     project_dir: &str,
     path: &str,
     lines: Option<LineRange>,
-    detached_branch: &str,
+    detached_branch: Option<&str>,
 ) -> Result<PinnedFile, NewFileError> {
     let given = PathBuf::from(path);
     if !given.is_absolute() {
@@ -344,10 +595,10 @@ pub async fn pin_file(
     if !real.starts_with(&root) {
         return copy_in(work, settings, project_dir, path, lines, policy).await;
     }
-    let detached = detached_branch.to_owned();
+    let detached = detached_branch.map(str::to_owned);
     let from = real.clone();
     tokio::task::spawn_blocking(move || {
-        pin_inside(&from, repo.as_deref(), lines, &detached, &policy)
+        pin_inside(&from, repo.as_deref(), lines, detached.as_deref(), &policy)
     })
     .await
     .map_err(|e| stopped(&real, &e))?
@@ -358,19 +609,29 @@ fn pin_inside(
     real: &Path,
     repo: Option<&Path>,
     lines: Option<LineRange>,
-    detached_branch: &str,
+    detached_branch: Option<&str>,
     policy: &AttachPolicy,
 ) -> Result<PinnedFile, NewFileError> {
     if let Some(repo_root) = repo
         && let Some(repo_path) = repo_relative(real, repo_root)
         && let Some(pinned) = pin_committed(real, repo_root, &repo_path, detached_branch, policy)?
     {
-        let (file, bytes) = pinned;
-        return finish(file, &bytes, lines, FilePlace::Committed);
+        let mut done = finish(pinned.file, &pinned.bytes, lines, FilePlace::Committed)?;
+        done.uncommitted_edits = pinned.uncommitted_edits;
+        done.branch_is_fallback = pinned.branch_is_fallback;
+        return Ok(done);
     }
     let file = AttachmentFile::probe(real, None, policy)?;
     let bytes = file.read_verified(policy)?;
     finish(file.pin_content(None), &bytes, lines, FilePlace::Untracked)
+}
+
+/// A file pinned to `HEAD`'s commit, before its lines are checked.
+struct Committed {
+    file: AttachmentFile,
+    bytes: Vec<u8>,
+    uncommitted_edits: bool,
+    branch_is_fallback: bool,
 }
 
 /// The Git-pinned record for `repo_path`, when `HEAD`'s commit holds it.
@@ -378,9 +639,9 @@ fn pin_committed(
     real: &Path,
     repo_root: &Path,
     repo_path: &str,
-    detached_branch: &str,
+    detached_branch: Option<&str>,
     policy: &AttachPolicy,
-) -> Result<Option<(AttachmentFile, Vec<u8>)>, NewFileError> {
+) -> Result<Option<Committed>, NewFileError> {
     let link = |source: PinnedGitError| {
         NewFileError::Work(WorkError::Link(LinkError::Revision {
             path: real.display().to_string(),
@@ -389,28 +650,43 @@ fn pin_committed(
     };
     let root = Utf8PathBuf::from_path_buf(repo_root.to_path_buf())
         .map_err(|_| refused(repo_root, "the path is not valid UTF-8"))?;
-    let Some(commit) = hylla_ingest::head_commit(&root).map_err(link)? else {
+    let head = hylla_ingest::head_state(&root).map_err(link)?;
+    let Some(commit) = head.commit else {
         return Ok(None);
     };
-    let branch = match hylla_ingest::checked_out_branch(&root) {
-        Ok(CheckedOut::Branch(name)) => name,
-        Ok(CheckedOut::Detached { .. } | CheckedOut::OtherRef(_)) => detached_branch.to_owned(),
-        Err(e) => {
-            return Err(link(PinnedGitError::Unreadable {
-                root,
-                op: "read HEAD".to_owned(),
-                cause: e.to_string(),
-            }));
+    let (branch, branch_is_fallback) = match (head.checked_out, detached_branch) {
+        (CheckedOut::Branch(name), _) => (name, false),
+        (CheckedOut::Detached { .. } | CheckedOut::OtherRef(_), Some(named)) => {
+            (named.to_owned(), true)
+        }
+        (CheckedOut::Detached { .. } | CheckedOut::OtherRef(_), None) => {
+            // Only a committed file needs a branch; an untracked one is
+            // pinned by its bytes whatever HEAD is on.
+            return match hylla_ingest::blob_at(&root, &commit, repo_path, policy.max_bytes()) {
+                Err(PinnedGitError::NotInCommit { .. }) => Ok(None),
+                _ => Err(NewFileError::Work(WorkError::Link(LinkError::NoBranch {
+                    path: real.display().to_string(),
+                }))),
+            };
         }
     };
-    match AttachmentFile::probe_git(repo_root, &commit, repo_path, &branch, policy) {
-        Ok(found) => Ok(Some(found)),
-        Err(WorkError::Link(LinkError::Revision {
-            source: PinnedGitError::NotInCommit { .. },
-            ..
-        })) => Ok(None),
-        Err(other) => Err(other.into()),
-    }
+    let (file, bytes) =
+        match AttachmentFile::probe_git(repo_root, &commit, repo_path, &branch, policy) {
+            Ok(found) => found,
+            Err(WorkError::Link(LinkError::Revision {
+                source: PinnedGitError::NotInCommit { .. },
+                ..
+            })) => return Ok(None),
+            Err(other) => return Err(other.into()),
+        };
+    let uncommitted_edits =
+        hylla_ingest::uncommitted_edits(&root, &commit, repo_path).map_err(link)?;
+    Ok(Some(Committed {
+        file,
+        bytes,
+        uncommitted_edits,
+        branch_is_fallback,
+    }))
 }
 
 fn finish(
@@ -426,6 +702,8 @@ fn finish(
         file,
         place,
         lines: line_count(bytes),
+        uncommitted_edits: false,
+        branch_is_fallback: false,
     })
 }
 
@@ -495,6 +773,36 @@ impl WorkGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `HEAD`'s commit and branch come from one open, so a `HEAD` moving in
+    /// between cannot pair a commit with another commit's branch. The other
+    /// two opens read the blob by its commit id and the status against that
+    /// commit's tree, which no move of `HEAD` changes.
+    #[test]
+    fn a_committed_file_reads_head_once() {
+        use hylla_ingest::testing::{git_opens_on_this_thread, git_repo::GitRepo};
+        let dir = tempfile::tempdir().expect("dir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonical");
+        let repo = GitRepo::init(&root);
+        repo.commit("main", None, &[("a.txt", b"a\n")]);
+        repo.checkout("main", &[("a.txt", b"a\n")]);
+        let policy = AttachPolicy::new(std::num::NonZeroU64::new(1 << 20).expect("non-zero"));
+        let before = git_opens_on_this_thread();
+        let pinned = pin_inside(
+            &root.join("a.txt"),
+            Some(&root),
+            None,
+            Some("main"),
+            &policy,
+        )
+        .expect("pinned");
+        assert_eq!(pinned.place, FilePlace::Committed);
+        assert_eq!(
+            git_opens_on_this_thread() - before,
+            3,
+            "HEAD once (commit and branch together), the blob once, the status once"
+        );
+    }
 
     #[test]
     fn lines_are_counted_the_same_whatever_the_line_endings() {

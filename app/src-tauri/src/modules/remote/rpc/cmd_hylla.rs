@@ -174,6 +174,9 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         // What the phone reads before it opens a linked file where every file
         // opens: the file's facts and the owner's answer, by attachment id.
         attachments::hylla_attachment_trust("attachmentId"),
+        // What a linked file reads as by its pin, by attachment id only; its
+        // bytes come in parts through `hylla_attachment_read`.
+        attachments::hylla_link_read("attachmentId"),
         settings_cmds::hylla_harness_list(),
         settings_cmds::hylla_harness_upsert("profile"),
         settings_cmds::hylla_harness_delete("name"),
@@ -642,6 +645,31 @@ mod tests {
             .await
         }
 
+        /// A call whose answer is raw bytes that fit one frame, kept as
+        /// bytes: no JSON list of a large file's every byte is ever made.
+        async fn bytes(&mut self, cmd: &str, args: Value) -> Result<Vec<u8>, String> {
+            let Value::Object(args) = args else {
+                panic!("args are a JSON object")
+            };
+            self.next_id += 1;
+            let id = self.next_id;
+            let frame = PhoneFrame::Call {
+                id,
+                cmd: cmd.to_owned(),
+                args,
+            };
+            self.ws.send(&frame.encode().expect("encodes")).await;
+            let b = tokio::time::timeout(Duration::from_secs(60), self.ws.recv())
+                .await
+                .expect("an answer in time")
+                .expect("a binary answer");
+            match DesktopFrame::decode(&b).expect("a desktop frame") {
+                DesktopFrame::OkRaw { id: got, bytes } if got == id => Ok(bytes),
+                DesktopFrame::Error { id: got, message } if got == id => Err(message),
+                other => panic!("call {id}: not one frame of bytes: {other:?}"),
+            }
+        }
+
         async fn raw(&mut self, cmd: &str) -> Result<Value, String> {
             self.raw_with(cmd, Vec::new(), b"{}").await
         }
@@ -983,6 +1011,18 @@ mod tests {
             "the phone reads the file's facts and the answer: {r:?}"
         );
         pairs.push(("hylla_attachment_trust", r, d));
+        // A file attached, not linked, has no pin to read it by: both refuse
+        // alike.
+        let r = p
+            .call(
+                "hylla_link_read",
+                json!({"attachmentId": attachment.id.as_str()}),
+            )
+            .await;
+        let d =
+            seen_typed(attachments::hylla_link_read(st(), attachment.id.as_str().to_owned()).await);
+        assert!(r.is_err(), "an attached file has no pin: {r:?}");
+        pairs.push(("hylla_link_read", r, d));
         let r = p
             .call(
                 "hylla_attachment_trust_set",
@@ -2219,6 +2259,180 @@ mod tests {
         assert_eq!(
             holding(root.path(), &PNG[8..]),
             Vec::<std::path::PathBuf>::new()
+        );
+    }
+
+    /// A linked file as large as the declared limit, pinned by its bytes,
+    /// read on the phone: `hylla_link_read` asks first and then answers its
+    /// facts in one frame; the bytes arrive in parts, each within one frame,
+    /// and join into the pinned bytes; once the disk changes, the link says so
+    /// in one frame and no other bytes are served.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_reads_a_linked_file_by_its_pin_within_the_frame_bound() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+
+        let limit = hylla_settings::shipped_attachment_limits()
+            .expect("limits")
+            .max_bytes
+            .get();
+        let size = usize::try_from(limit).expect("fits");
+        // Text lines of 64 bytes, so the file has lines to link.
+        let pinned_bytes: Vec<u8> = (0..size)
+            .map(|i| {
+                if i % 64 == 63 {
+                    b'\n'
+                } else {
+                    b'a' + u8::try_from(i % 26).expect("fits")
+                }
+            })
+            .collect();
+        // A project folder in no repository: the file is pinned where it
+        // lies by its size and hash.
+        let project = std::fs::canonicalize(root.path())
+            .expect("canonical")
+            .join("project");
+        std::fs::create_dir(&project).expect("project");
+        std::fs::write(project.join("big.txt"), &pinned_bytes).expect("big");
+
+        let state = st();
+        let work = state.work();
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "big".into(),
+                    author: hylla_fe_api::Author::new("orchestrator").expect("author"),
+                    title: "Big".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("card");
+        let pinned = hylla_work::pin_file(
+            work,
+            state.settings(),
+            project.to_str().expect("utf8"),
+            project.join("big.txt").to_str().expect("utf8"),
+            None,
+            Some("main"),
+        )
+        .await
+        .expect("pinned at the limit");
+        let (_, added) = work
+            .entry_with_links(
+                hylla_fe_api::NewWorkNode {
+                    kind: hylla_fe_api::WorkNodeKind::Comment,
+                    key: "big-link".into(),
+                    author: hylla_fe_api::Author::new("orchestrator").expect("author"),
+                    body: "[all of it](./ref/r1)".into(),
+                    to: Vec::new(),
+                },
+                &card.id,
+                Vec::new(),
+                hylla_work::EntryMeta::default(),
+                hylla_work::ItemLinks {
+                    links: vec![hylla_work::NewLink {
+                        key: "r1".into(),
+                        target: hylla_work::NewLinkTarget::File {
+                            pinned: Box::new(pinned),
+                            lines: None,
+                        },
+                    }],
+                    names: hylla_settings::BoardNames::default(),
+                },
+            )
+            .await
+            .expect("an agent's link");
+        let id = added[0].id.as_str().to_owned();
+
+        let server = testing::serve(
+            &declaration("hylla_link_read,hylla_attachment_read,hylla_attachment_trust_set"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let room = super::super::frames::max_raw_reply(super::super::frames::shipped_max_frame());
+        let by_id = json!({"attachmentId": id});
+
+        // An agent linked it: the phone is asked first, and nothing was read.
+        let asked = p
+            .call("hylla_link_read", by_id.clone())
+            .await
+            .expect("facts");
+        assert_eq!(asked["outcome"], "trust_required", "{asked}");
+        assert_eq!(asked["trust"]["size"], json!(limit));
+        p.call(
+            "hylla_attachment_trust_set",
+            json!({"attachmentId": id, "decision": "trusted"}),
+        )
+        .await
+        .expect("the owner trusts it");
+
+        let facts = p
+            .call("hylla_link_read", by_id.clone())
+            .await
+            .expect("facts");
+        assert_eq!(facts["outcome"], "pinned", "{facts}");
+        assert_eq!(facts["changed"]["state"], "not_tracked", "{facts}");
+        assert_eq!(facts["lines"], json!(size / 64));
+        assert!(
+            serde_json::to_vec(&facts).expect("json").len() <= room,
+            "the facts fit one frame"
+        );
+
+        let mut joined = Vec::with_capacity(size);
+        let mut parts = 0;
+        while joined.len() < size {
+            let part = p
+                .bytes(
+                    "hylla_attachment_read",
+                    json!({"attachmentId": id, "offset": joined.len()}),
+                )
+                .await
+                .expect("a part");
+            assert!(!part.is_empty() && part.len() <= room, "{}", part.len());
+            joined.extend_from_slice(&part);
+            parts += 1;
+        }
+        assert!(parts > 1, "a file at the limit needs more than one frame");
+        assert!(
+            joined == pinned_bytes,
+            "the parts join into the pinned bytes"
+        );
+        assert_eq!(
+            st().part_reads().held(),
+            0,
+            "the last part releases the read"
+        );
+
+        // Changed on disk: the link says so, and no other bytes are served.
+        std::fs::write(project.join("big.txt"), b"today\n").expect("edit on disk");
+        let changed = p
+            .call("hylla_link_read", by_id.clone())
+            .await
+            .expect("facts");
+        assert_eq!(changed["outcome"], "content_changed", "{changed}");
+        let refused = p
+            .bytes(
+                "hylla_attachment_read",
+                json!({"attachmentId": id, "offset": 0}),
+            )
+            .await;
+        assert!(
+            matches!(&refused, Err(m) if m.contains("changed after it was attached")),
+            "{refused:?}"
         );
     }
 

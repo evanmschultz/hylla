@@ -204,6 +204,34 @@ fn attachments(head: &WorkHead, on: &NodeId) -> Result<Vec<KanbanAttachment>, Ka
         .collect()
 }
 
+/// An item's links as the board shows them.
+pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::KanbanLink> {
+    use crate::dto::{KanbanLink, KanbanLinkTarget, LinkLines};
+    use hylla_work::LinkTarget as T;
+    links
+        .into_iter()
+        .map(|link| KanbanLink {
+            key: link.key,
+            target: match link.target {
+                T::Card { id } => KanbanLinkTarget::Card {
+                    id: id.as_str().to_owned(),
+                },
+                T::Comment { id } => KanbanLinkTarget::Comment {
+                    id: id.as_str().to_owned(),
+                },
+                T::File { attachment, lines } => KanbanLinkTarget::File {
+                    attachment_id: attachment.as_str().to_owned(),
+                    lines: lines.map(|l| LinkLines {
+                        start: l.start,
+                        end: l.end,
+                    }),
+                },
+                T::Person { id } => KanbanLinkTarget::Person { id: id.to_string() },
+            },
+        })
+        .collect()
+}
+
 /// What a thread entry is, as the board names it (DL-582 item 1).
 pub(crate) fn entry_kind(node: &WorkNode) -> &'static str {
     match node.kind {
@@ -237,6 +265,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: settings_decision(node.settings_approval.as_ref()),
+        links: kanban_links(node.links),
     })
 }
 
@@ -493,6 +522,11 @@ pub struct AttachmentTrust {
     /// no title or cannot be reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_title: Option<String>,
+    /// For a file a link pinned to a commit, that commit: the file is
+    /// opened as the commit holds it, and `path`, `size` and `sha256` are
+    /// its bytes there. Absent for any other file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 fn trust_state(trust: FileTrust) -> &'static str {
@@ -579,6 +613,10 @@ async fn trust_facts_of(
         }
         .to_owned(),
         card_title,
+        commit: match file.pinned() {
+            Some(hylla_work::LinkPin::Git { commit, .. }) => Some(commit.clone()),
+            _ => None,
+        },
     })
 }
 
@@ -740,6 +778,124 @@ pub async fn attachment_read(
     Ok((attachment_read_back(work, &node).await?, bytes))
 }
 
+/// What a linked file reads as by its pin, without its bytes: those come in
+/// parts through [`attachment_read`], which reads the same pin, so a reader
+/// on the phone never needs more than one frame for this answer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum LinkRead {
+    /// The pinned bytes can be shown.
+    Pinned {
+        /// The attachment, as the board shows it.
+        attachment: KanbanAttachment,
+        /// Whether today's file differs from the pinned one, and why that
+        /// cannot be told when it cannot.
+        changed: hylla_work::Changed,
+        /// How many lines the pinned bytes hold.
+        lines: u64,
+        /// The commit it is pinned to; absent for a file pinned by its bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        /// The branch "changed since" compares with; absent for a file
+        /// pinned by its bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    /// The pinned commit cannot be read; nothing is shown in its place.
+    RevisionUnavailable {
+        /// The attachment, as the board shows it.
+        attachment: KanbanAttachment,
+        /// The pinned commit.
+        commit: String,
+        /// Why.
+        reason: hylla_work::RevisionReason,
+        /// The full reason, for "More".
+        detail: String,
+    },
+    /// A file pinned by its bytes changed; other lines are never shown in
+    /// their place.
+    ContentChanged {
+        /// The attachment, as the board shows it.
+        attachment: KanbanAttachment,
+    },
+    /// A file pinned by its bytes is gone.
+    ContentGone {
+        /// The attachment, as the board shows it.
+        attachment: KanbanAttachment,
+        /// Why it cannot be read.
+        reason: String,
+    },
+    /// The owner has not trusted the file: nothing was read, not the
+    /// repository and not the file.
+    TrustRequired {
+        /// What the "trust this file?" prompt shows.
+        trust: AttachmentTrust,
+    },
+}
+
+/// What the file linked through attachment `attachment_id` reads as by its
+/// pin (DL-644 item 4). The owner's trust is checked first, from the record
+/// alone; only then is the repository or the file read.
+///
+/// # Errors
+/// An id that names no attachment, no declared limit, an attachment no link
+/// pinned, a pin that disagrees with its commit, or a storage failure.
+pub async fn link_read(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    attachment_id: &str,
+) -> Result<LinkRead, KanbanBoardError> {
+    let id = attachment_node_id(attachment_id)?;
+    let limits = settings
+        .attachment_limits()
+        .await?
+        .ok_or(KanbanBoardError::AttachmentLimitsUndeclared)?;
+    let record = work.attachment(&id).await?;
+    let trust = file_trust(settings, file_of(&record)?).await?;
+    let policy = hylla_work::AttachPolicy::new(limits.max_bytes);
+    let (node, read) = work.read_pinned_attachment(&id, &policy, trust).await?;
+    if let hylla_work::PinnedRead::TrustRequired { trust } = read {
+        return Ok(LinkRead::TrustRequired {
+            trust: trust_facts(work, &node, trust).await?,
+        });
+    }
+    let attachment = attachment_read_back(work, &node).await?;
+    Ok(match read {
+        hylla_work::PinnedRead::Pinned { bytes, changed } => {
+            let (commit, branch) = match file_of(&node)?.pinned() {
+                Some(hylla_work::LinkPin::Git { commit, branch, .. }) => {
+                    (Some(commit.clone()), Some(branch.clone()))
+                }
+                _ => (None, None),
+            };
+            LinkRead::Pinned {
+                attachment,
+                changed,
+                lines: hylla_work::line_count(&bytes),
+                commit,
+                branch,
+            }
+        }
+        hylla_work::PinnedRead::RevisionUnavailable {
+            commit,
+            reason,
+            detail,
+        } => LinkRead::RevisionUnavailable {
+            attachment,
+            commit,
+            reason,
+            detail,
+        },
+        hylla_work::PinnedRead::ContentChanged { .. } => LinkRead::ContentChanged { attachment },
+        hylla_work::PinnedRead::ContentGone { reason, .. } => {
+            LinkRead::ContentGone { attachment, reason }
+        }
+        hylla_work::PinnedRead::TrustRequired { trust } => LinkRead::TrustRequired {
+            trust: trust_facts(work, &node, trust).await?,
+        },
+    })
+}
+
 /// Why an attachment could not be read, for the person looking at it.
 /// `error` is short, starts with a capital and names the file by its name
 /// alone; `detail` is the full text, desktop path and reason included, shown
@@ -877,6 +1033,17 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
             )),
             format!("File: {path}\nWhy: {reason}"),
         ),
+        // A linked commit that is gone is said so; today's file is never
+        // shown in its place (DL-651 item 3).
+        KanbanBoardError::Work(W::Link(hylla_work::LinkError::RevisionUnavailable {
+            path,
+            commit,
+            detail,
+            ..
+        })) => (
+            format!("Can't show the linked version of {}.", the_file(path)),
+            format!("File: {path}\nCommit: {commit}\nWhy: {detail}"),
+        ),
         // Already short, capitalised and path-free.
         KanbanBoardError::AttachmentLimitsUndeclared => {
             return AttachmentRefusal::plain(e.to_string());
@@ -927,6 +1094,7 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
                     answers,
                     to: node.to,
                     sent_at: node.sent_at,
+                    links: kanban_links(node.links),
                 });
             }
             // The work graph admits `on` only from the three kinds above.
@@ -1088,6 +1256,7 @@ fn board_entry(
                 archived,
                 touched_seq,
                 thread_held: true,
+                links: kanban_links(card.links),
             };
             // Archived means off the board, into the Archived lane; the card
             // and its thread stay stored.
@@ -1476,6 +1645,7 @@ fn decided_answer(decided: &DecidedAhead) -> KanbanEntry {
             comment: decided.decision.comment.clone(),
             changed: decided.decision.changed,
         }),
+        links: Vec::new(),
     }
 }
 
@@ -2433,6 +2603,7 @@ mod tests {
             sent_at: sent(id),
             receipts: Vec::new(),
             settings_decision: None,
+            links: Vec::new(),
         };
         let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
             id: id.as_str().to_owned(),
@@ -2448,6 +2619,7 @@ mod tests {
             sent_at: sent(id),
             receipts: Vec::new(),
             settings_request: None,
+            links: Vec::new(),
         };
         let alpha_card = &board.cards[0];
         assert_eq!(alpha_card.writers, ["board-test"]);
@@ -2667,12 +2839,14 @@ mod tests {
                         sent_at: a.sent_at.clone(),
                         receipts: Vec::new(),
                         settings_decision: None,
+                        links: Vec::new(),
                     }],
                     attachments: Vec::new(),
                     to: Vec::new(),
                     sent_at: q.sent_at.clone(),
                     receipts: Vec::new(),
                     settings_request: None,
+                    links: Vec::new(),
                 }],
                 outcomes: Vec::new(),
                 writers: vec!["orch".into(), "board-test".into()],
@@ -2686,6 +2860,7 @@ mod tests {
                 archived: false,
                 touched_seq: answered.value() / Snapshot::SCALE,
                 thread_held: true,
+                links: Vec::new(),
             }]
         );
     }
@@ -3027,6 +3202,7 @@ mod tests {
                 attached_by: "research-agent".into(),
                 attached_to: "card".into(),
                 card_title: Some("Read the paper".into()),
+                commit: None,
             }
         );
         let refusal = attachment_refusal(&KanbanBoardError::AttachmentUntrusted(Box::new(

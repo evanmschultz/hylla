@@ -183,6 +183,33 @@ fn deny_repo_local_config(meta: &gix::config::file::Metadata) -> bool {
 /// absent worktree is [`GitError::NotAGitRepo`] to preserve the old
 /// `--is-inside-work-tree` contract that all provenance ops required.
 pub(crate) fn open_worktree(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
+    count_open();
+    open_hardened(repo_root)
+}
+
+#[cfg(feature = "test-doubles")]
+thread_local! {
+    /// Each attempt to open a repository on this thread, so a test can show
+    /// that a path which must read nothing never even tried.
+    static OPENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "test-doubles")]
+fn count_open() {
+    OPENS.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(not(feature = "test-doubles"))]
+fn count_open() {}
+
+/// How many repository opens this thread has attempted.
+#[cfg(feature = "test-doubles")]
+pub(crate) fn opens_on_this_thread() -> u64 {
+    OPENS.with(std::cell::Cell::get)
+}
+
+/// [`open_worktree`] without the count, for an opener that counted itself.
+fn open_hardened(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
     let options = gix::open::Options::isolated().filter_config_section(deny_repo_local_config);
     // Open cause is deliberately dropped: any failure to open a worktree repo at
     // `root` collapses to the single boolean "not a git repo" verdict the old
@@ -316,21 +343,25 @@ impl std::fmt::Display for CheckedOut {
 pub fn checked_out_branch(repo_root: &Utf8Path) -> Result<CheckedOut, GitError> {
     let repo = open_worktree(repo_root)?;
     let head = repo.head().map_err(|e| op_failed("read HEAD", e))?;
-    let name = match head.kind {
+    Ok(checked_out_of(head.kind))
+}
+
+fn checked_out_of(kind: gix::head::Kind) -> CheckedOut {
+    let name = match kind {
         gix::head::Kind::Symbolic(reference) => reference.name,
         gix::head::Kind::Unborn(name) => name,
         gix::head::Kind::Detached { target, .. } => {
-            return Ok(CheckedOut::Detached {
+            return CheckedOut::Detached {
                 commit: target.to_string(),
-            });
+            };
         }
     };
-    Ok(match name.as_ref().category_and_short_name() {
+    match name.as_ref().category_and_short_name() {
         Some((gix::reference::Category::LocalBranch, short)) => {
             CheckedOut::Branch(short.to_string())
         }
         _ => CheckedOut::OtherRef(name.as_bstr().to_string()),
-    })
+    }
 }
 
 /// Whether `repo_root`'s work tree has uncommitted changes to tracked files OR
@@ -543,6 +574,7 @@ pub fn is_lfs_pointer(bytes: &[u8]) -> bool {
 /// The repository at `repo_root`, opened as [`open_worktree`] opens one, with
 /// a folder that is not there told apart from one that holds no repository.
 fn open_pinned(repo_root: &Utf8Path) -> Result<gix::Repository, PinnedGitError> {
+    count_open();
     match std::fs::symlink_metadata(repo_root.as_std_path()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(PinnedGitError::RepoMissing {
@@ -551,7 +583,7 @@ fn open_pinned(repo_root: &Utf8Path) -> Result<gix::Repository, PinnedGitError> 
         }
         _ => {}
     }
-    open_worktree(repo_root).map_err(|_| PinnedGitError::NotAGitRepo {
+    open_hardened(repo_root).map_err(|_| PinnedGitError::NotAGitRepo {
         root: repo_root.to_owned(),
     })
 }
@@ -742,19 +774,80 @@ pub fn blob_oid_at_branch_head(
         .map(|(_, oid)| oid.to_string()))
 }
 
-/// The commit `HEAD` names in `repo_root`, or `None` before the first commit.
+/// What `HEAD` names, read in one open of the repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadState {
+    /// The commit `HEAD` resolves to, or `None` before the first commit.
+    pub commit: Option<String>,
+    /// What `HEAD` is attached to.
+    pub checked_out: CheckedOut,
+}
+
+/// The commit and branch `HEAD` names in `repo_root`, from one open.
 ///
 /// # Errors
 /// [`PinnedGitError::RepoMissing`], [`PinnedGitError::NotAGitRepo`] and
 /// [`PinnedGitError::Unreadable`].
-pub fn head_commit(repo_root: &Utf8Path) -> Result<Option<String>, PinnedGitError> {
+pub fn head_state(repo_root: &Utf8Path) -> Result<HeadState, PinnedGitError> {
     let repo = open_pinned(repo_root)?;
     let head = repo.head().map_err(|e| PinnedGitError::Unreadable {
         root: repo_root.to_owned(),
         op: "read HEAD".to_owned(),
         cause: e.to_string(),
     })?;
-    Ok(head.id().map(|id| id.detach().to_string()))
+    let commit = head.id().map(|id| id.detach().to_string());
+    Ok(HeadState {
+        commit,
+        checked_out: checked_out_of(head.kind),
+    })
+}
+
+/// Whether `repo_path` differs from what `commit` holds there, in the index
+/// (staged) or in the work tree (not yet staged). Only this one path is
+/// compared. A work-tree file differing only as the repository's own
+/// line-ending rules write it is not an edit, as `git status` agrees. The
+/// filter drivers stay off, as [`open_worktree`] describes.
+///
+/// # Errors
+/// [`PinnedGitError::Malformed`] for a bad path or commit, the open errors
+/// of [`head_state`], and [`PinnedGitError::Unreadable`] when the commit or
+/// the status cannot be read.
+pub fn uncommitted_edits(
+    repo_root: &Utf8Path,
+    commit: &str,
+    repo_path: &str,
+) -> Result<bool, PinnedGitError> {
+    let repo_path = checked_repo_path(repo_path)?;
+    let oid = checked_oid("commit", commit)?;
+    let repo = open_pinned(repo_root)?;
+    let unreadable = |op: &str, e: &dyn std::fmt::Display| PinnedGitError::Unreadable {
+        root: repo_root.to_owned(),
+        op: op.to_owned(),
+        cause: e.to_string(),
+    };
+    let tree = repo
+        .find_commit(oid)
+        .map_err(|e| unreadable("find the commit", &e))?
+        .tree_id()
+        .map_err(|e| unreadable("read the commit's tree", &e))?
+        .detach();
+    // `literal`: a name holding `*`, `?` or `[` is the file's own name, never
+    // a pattern that could match another file or miss this one.
+    let pattern: gix::bstr::BString = format!(":(literal){repo_path}").into();
+    let items = repo
+        .status(gix::progress::Discard)
+        .map_err(|e| unreadable("status", &e))?
+        .head_tree(tree)
+        .untracked_files(gix::status::UntrackedFiles::Files)
+        .into_iter([pattern])
+        .map_err(|e| unreadable("status", &e))?;
+    for item in items {
+        let item = item.map_err(|e| unreadable("status", &e))?;
+        if item.location() == repo_path {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -1248,9 +1341,120 @@ mod tests {
             blob_at(&root.join("gone"), &c, "sub/a.txt", 100),
             Err(PinnedGitError::RepoMissing { .. })
         ));
-        assert_eq!(head_commit(&root).expect("head"), Some(c));
+        assert_eq!(head_state(&root).expect("head").commit, Some(c));
         let (_e, empty) = init_repo();
-        assert_eq!(head_commit(&empty).expect("unborn"), None);
+        assert_eq!(head_state(&empty).expect("unborn").commit, None);
+    }
+
+    /// The commit and the branch `HEAD` names come from one open of the
+    /// repository, so a `HEAD` that moves between two reads cannot pair one
+    /// commit with another commit's branch.
+    #[test]
+    fn head_state_reads_commit_and_branch_from_one_open() {
+        let (_d, root) = init_repo();
+        let head = root.join(".git").join("HEAD");
+        std::fs::write(head.as_std_path(), "ref: refs/heads/trunk\n").expect("point HEAD");
+        let before = opens_on_this_thread();
+        assert_eq!(
+            head_state(&root).expect("unborn"),
+            HeadState {
+                commit: None,
+                checked_out: CheckedOut::Branch("trunk".into()),
+            }
+        );
+        assert_eq!(opens_on_this_thread() - before, 1, "one open");
+
+        let repo = open(&root);
+        let c1 = commit_head(&repo, "c1", empty_tree(&repo), &[]).to_string();
+        let before = opens_on_this_thread();
+        assert_eq!(
+            head_state(&root).expect("born"),
+            HeadState {
+                commit: Some(c1.clone()),
+                checked_out: CheckedOut::Branch("trunk".into()),
+            }
+        );
+        assert_eq!(opens_on_this_thread() - before, 1, "one open");
+
+        std::fs::write(head.as_std_path(), format!("{c1}\n")).expect("detach HEAD");
+        assert_eq!(
+            head_state(&root).expect("detached"),
+            HeadState {
+                commit: Some(c1.clone()),
+                checked_out: CheckedOut::Detached { commit: c1 },
+            }
+        );
+        assert!(matches!(
+            head_state(&root.join("gone")),
+            Err(PinnedGitError::RepoMissing { .. })
+        ));
+    }
+
+    /// Uncommitted edits are judged for the one path, against the commit's
+    /// tree, staged or not; another file's edits and a checkout's own line
+    /// endings are not edits to it.
+    #[test]
+    fn uncommitted_edits_are_judged_for_one_path_against_the_commit() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let attrs = "* text=auto\n";
+        let tree = {
+            let a = repo.write_blob("one\ntwo\n").expect("blob").detach();
+            let b = repo.write_blob("b\n").expect("blob").detach();
+            let ga = repo.write_blob(attrs).expect("blob").detach();
+            let mut entries = vec![
+                gix::objs::tree::Entry {
+                    mode: gix::objs::tree::EntryKind::Blob.into(),
+                    filename: ".gitattributes".into(),
+                    oid: ga,
+                },
+                gix::objs::tree::Entry {
+                    mode: gix::objs::tree::EntryKind::Blob.into(),
+                    filename: "a[1].txt".into(),
+                    oid: a,
+                },
+                gix::objs::tree::Entry {
+                    mode: gix::objs::tree::EntryKind::Blob.into(),
+                    filename: "b.txt".into(),
+                    oid: b,
+                },
+            ];
+            entries.sort_by(|x, y| x.filename.cmp(&y.filename));
+            repo.write_object(gix::objs::Tree { entries })
+                .expect("tree")
+                .detach()
+        };
+        let c = commit_head(&repo, "c1", tree, &[]).to_string();
+        write(&root, ".gitattributes", attrs);
+        write(&root, "a[1].txt", "one\ntwo\n");
+        write(&root, "b.txt", "b\n");
+        write_index_from_tree(&repo, tree);
+        assert!(!uncommitted_edits(&root, &c, "a[1].txt").expect("clean"));
+
+        write(&root, "b.txt", "b edited\n");
+        assert!(
+            !uncommitted_edits(&root, &c, "a[1].txt").expect("other file"),
+            "another file's edit is not an edit to this one"
+        );
+
+        write(&root, "a[1].txt", "one\r\ntwo\r\n");
+        bump_mtime_future(&root, "a[1].txt");
+        assert!(
+            !uncommitted_edits(&root, &c, "a[1].txt").expect("crlf"),
+            "a checkout's own line endings are not an edit"
+        );
+
+        write(&root, "a[1].txt", "one\nchanged\n");
+        assert!(uncommitted_edits(&root, &c, "a[1].txt").expect("edited"));
+
+        // Staged and on disk alike: the edit is in the index, not the commit.
+        let staged = blob_tree(&repo, "a[1].txt", "one\nchanged\n");
+        write_index_from_tree(&repo, staged);
+        assert!(uncommitted_edits(&root, &c, "a[1].txt").expect("staged"));
+
+        std::fs::remove_file(root.join("a[1].txt").as_std_path()).expect("delete");
+        write_index_from_tree(&repo, tree);
+        assert!(uncommitted_edits(&root, &c, "a[1].txt").expect("deleted"));
     }
 
     /// Names the one test a re-spawned child of this binary runs.

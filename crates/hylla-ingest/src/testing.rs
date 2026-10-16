@@ -29,6 +29,14 @@ use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
 /// at a commit.
 pub mod git_repo;
 
+/// How many times this thread has tried to open a git repository through
+/// this crate, so a test can show that a refusal read nothing. Per thread, so
+/// tests running side by side never see each other's opens.
+#[must_use]
+pub fn git_opens_on_this_thread() -> u64 {
+    crate::git::opens_on_this_thread()
+}
+
 /// Test model identity. [`ContentEmbeddingRuntime::new`] demands byte-identity
 /// with `Embedder::model_id`, so the same constant feeds both.
 pub const MODEL: &str = "hylla-ingest-test-embedding-model";

@@ -128,6 +128,7 @@ impl Fixture {
                 attachments: Vec::new(),
                 markups: Vec::new(),
                 label: None,
+                links: Vec::new(),
             },
         )
         .await
@@ -520,6 +521,7 @@ async fn two_sessions_each_get_what_names_them_and_an_old_name_reaches_its_sessi
             column: COLUMN.to_owned(),
             to: Some(names(&["planner"])),
             attachments: Vec::new(),
+            links: Vec::new(),
         },
     )
     .await
@@ -572,6 +574,7 @@ async fn a_card_and_an_answer_the_person_sends_arrive_as_their_own_kinds() {
             column: COLUMN.to_owned(),
             to: Some(names(&[ASKER])),
             attachments: Vec::new(),
+            links: Vec::new(),
         },
     )
     .await

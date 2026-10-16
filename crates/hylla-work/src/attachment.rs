@@ -135,7 +135,7 @@ impl AttachPolicy {
     /// Why `path` may never be attached, judged by its spelling. Checked on
     /// the path as given AND on where it really leads, so neither a symlink
     /// nor a `..` reaches a refused file by name.
-    fn refusal(&self, path: &Path) -> Option<String> {
+    pub(crate) fn refusal(&self, path: &Path) -> Option<String> {
         if path.file_name().is_some_and(is_env_name) {
             return Some("it is a .env file, which holds secrets; Hylla never attaches one".into());
         }
@@ -577,6 +577,70 @@ impl AttachmentFile {
         self.pinned.as_ref()
     }
 
+    /// Whether `other` pins the same bytes of the same file: one file at one
+    /// commit, or one file by one content hash. A link to either reuses one
+    /// attachment rather than adding a second (DL-644 item 7).
+    #[must_use]
+    pub fn same_pin(&self, other: &Self) -> bool {
+        match (&self.pinned, &other.pinned) {
+            (
+                Some(LinkPin::Git {
+                    repo_root,
+                    repo_path,
+                    commit,
+                    ..
+                }),
+                Some(LinkPin::Git {
+                    repo_root: root,
+                    repo_path: path,
+                    commit: at,
+                    ..
+                }),
+            ) => repo_root == root && repo_path == path && commit == at,
+            (Some(LinkPin::Content { .. }), Some(LinkPin::Content { .. })) => {
+                self.path == other.path && self.size == other.size && self.sha256 == other.sha256
+            }
+            _ => false,
+        }
+    }
+
+    /// The bytes an open shows: a file pinned to a commit is read from that
+    /// commit, never from disk, so a change on disk never refuses it; any
+    /// other file as [`read_verified`](Self::read_verified) reads it. The
+    /// caller has checked trust.
+    ///
+    /// Blocking.
+    ///
+    /// # Errors
+    /// As [`read_verified`](Self::read_verified); for a commit pin,
+    /// [`LinkError::RevisionUnavailable`] when the commit cannot be read and
+    /// [`LinkError::PinMismatch`] for a pin that disagrees with it.
+    pub fn read_as_linked(&self, policy: &AttachPolicy) -> Result<Vec<u8>, WorkError> {
+        if !matches!(self.pinned, Some(LinkPin::Git { .. })) {
+            return self.read_verified(policy);
+        }
+        match self.read_pin(policy)? {
+            PinnedRead::Pinned { bytes, .. } => Ok(bytes),
+            PinnedRead::RevisionUnavailable {
+                commit,
+                reason,
+                detail,
+            } => Err(LinkError::RevisionUnavailable {
+                path: self.path.clone(),
+                commit,
+                reason,
+                detail,
+            }
+            .into()),
+            // A commit pin reads only the two outcomes above.
+            other => Err(LinkError::PinMismatch {
+                path: self.path.clone(),
+                reason: format!("a commit pin read as {other:?}"),
+            }
+            .into()),
+        }
+    }
+
     /// The file read by its pin. Read in this order, and each step only once
     /// the one before it passed:
     ///
@@ -605,6 +669,12 @@ impl AttachmentFile {
         if trust != hylla_settings::FileTrust::Trusted {
             return Ok(PinnedRead::TrustRequired { trust });
         }
+        self.read_pin(policy)
+    }
+
+    /// [`read_pinned`](Self::read_pinned)'s second and third steps, for a
+    /// caller that has already checked trust.
+    fn read_pin(&self, policy: &AttachPolicy) -> Result<PinnedRead, WorkError> {
         let Some(pin) = &self.pinned else {
             return Err(LinkError::NotPinned {
                 path: self.path.clone(),

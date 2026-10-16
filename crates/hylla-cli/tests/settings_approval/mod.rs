@@ -139,6 +139,7 @@ pub async fn decide(
             to: None,
             attachments: Vec::new(),
             decision: Some(decision),
+            links: Vec::new(),
         })
         .await
 }

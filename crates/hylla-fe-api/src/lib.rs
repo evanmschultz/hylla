@@ -68,8 +68,8 @@ pub use hylla_work::Author;
 /// `work.db` it holds.
 #[cfg(feature = "work-board")]
 pub use hylla_work::{
-    AttachPolicy, AttachmentFile, DEVELOPER, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind,
-    WorkLimits, WorkNode, WorkNodeKind, plain_size, probe_all,
+    AttachPolicy, AttachmentFile, DEVELOPER, DeclaredColumns, LinkError, NewCard, NewWorkNode,
+    WorkEdgeKind, WorkLimits, WorkNode, WorkNodeKind, plain_size, probe_all,
 };
 /// What a host needs to keep the bell's notices in the `work.db` it holds.
 #[cfg(feature = "work-board")]
@@ -93,11 +93,12 @@ pub use dto::{
     KanbanArchivedRequest, KanbanAttachment, KanbanBoard, KanbanBoardChanges, KanbanBoardHeld,
     KanbanBoardLooks, KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard,
     KanbanCardRead, KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanReceipt, KanbanRun, KanbanSettingChange, KanbanSettingWords,
-    KanbanSettingsDecision, KanbanSettingsRequest, KanbanTag, MarkupCopy, MarkupOriginal,
-    NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal, UnservedLanguage,
-    VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
-    WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
+    KanbanLink, KanbanLinkTarget, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanSettingChange,
+    KanbanSettingWords, KanbanSettingsDecision, KanbanSettingsRequest, KanbanTag, LinkLines,
+    LinkRequest, LinkRequestTarget, MarkupCopy, MarkupOriginal, NodeDetail, PromptSetChoice,
+    SearchRequest, ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal,
+    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
+    passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

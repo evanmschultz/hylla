@@ -397,11 +397,15 @@ async fn card_answer_impl(
 ) -> Result<CardAnswerOutcome, String> {
     // The files are paths the caller names, the phone included, so each must
     // be inside a folder open in Hylla before the answer is written.
-    crate::attachments::files_authorized(registry, &request.attachments).map_err(|r| r.error)?;
+    crate::attachments::files_authorized(registry, &request.sent_paths()).map_err(|r| r.error)?;
     runner.answer_request(request).await.map_err(|e| match e {
         // A refused file in the person's words: the answer was not written.
         hylla_fe_api::card_answer::CardAnswerError::Attachment(inner) => {
             hylla_fe_api::attachment_save::attachment_save_refusal(&inner).error
+        }
+        // A refused link in the person's words: the answer was not written.
+        hylla_fe_api::card_answer::CardAnswerError::Link(inner) => {
+            hylla_fe_api::card_write::card_write_refusal(&inner).error
         }
         // Who the person picked, refused in their words: nothing was written.
         hylla_fe_api::card_answer::CardAnswerError::Recipients(inner) => {
@@ -2344,6 +2348,7 @@ mod tests {
                 to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
                 decision: None,
+                links: Vec::new(),
             },
         )
         .await
@@ -2381,6 +2386,7 @@ mod tests {
                 to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
                 decision: None,
+                links: Vec::new(),
             },
         )
         .await
@@ -2412,6 +2418,7 @@ mod tests {
                 to: Some(vec!["orchestrator".to_owned()]),
                 attachments: Vec::new(),
                 decision: None,
+                links: Vec::new(),
             },
         )
         .await
@@ -2472,6 +2479,7 @@ mod tests {
             to: Some(vec!["orchestrator".to_owned()]),
             attachments: Vec::new(),
             decision: None,
+            links: Vec::new(),
         };
 
         let none_open = WorkspaceRegistry::default();

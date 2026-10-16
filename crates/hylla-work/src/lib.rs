@@ -38,8 +38,9 @@ pub use declared::{
 pub use embed::{BoardEmbedder, BoardVectors};
 pub use head::{BoardOrder, WorkHead, added_order};
 pub use link::{
-    Changed, FilePlace, LineRange, LinkError, LinkPin, PinnedFile, PinnedRead, RevisionReason,
-    UnknownReason, line_count, pin_file,
+    Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
+    LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
+    carries_links, check_link_keys, line_count, people_on, pin_file,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use search::{
@@ -535,6 +536,9 @@ pub struct WorkNode {
     /// approve; on its answer, their decision (DL-631 item 2). `None` on
     /// every other node.
     pub settings_approval: Option<SettingsApproval>,
+    /// What the item's text links to, by key (DL-644 item 2, DL-650); empty
+    /// on every kind that is not a card or a thread entry.
+    pub links: Vec<Link>,
 }
 
 impl WorkNode {
@@ -568,6 +572,7 @@ impl WorkNode {
             terminal: None,
             notice: None,
             settings_approval: None,
+            links: Vec::new(),
         }
     }
 }
@@ -1705,6 +1710,8 @@ struct Payload {
     notice: Option<NoticeRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings_approval: Option<SettingsApproval>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    links: Vec<Link>,
 }
 
 impl Payload {
@@ -1735,6 +1742,7 @@ impl Payload {
             terminal: node.terminal.clone(),
             notice: node.notice.clone(),
             settings_approval: node.settings_approval.clone(),
+            links: node.links.clone(),
         }
     }
 }
@@ -1888,6 +1896,15 @@ struct Rider {
     node: WorkNode,
     key: String,
     links: Vec<(WorkEdgeKind, NodeId)>,
+}
+
+/// An item's links made ready for its write: what it stores, the files it
+/// attaches, and the `refers_to` edges it carries.
+#[derive(Default)]
+struct ResolvedLinks {
+    links: Vec<Link>,
+    riders: Vec<Rider>,
+    edges: Vec<(WorkEdgeKind, NodeId)>,
 }
 
 /// Whether `e` is drift on the column node `guard` read.
@@ -2114,6 +2131,11 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
             )));
         }
     }
+    if !payload.links.is_empty() && !carries_links(kind) {
+        return Err(corrupt(format!("{kind:?} node carries links")));
+    }
+    check_link_keys(payload.links.iter().map(|l| l.key.as_str()))
+        .map_err(|e| corrupt(e.to_string()))?;
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -2141,6 +2163,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         terminal: payload.terminal,
         notice: payload.notice,
         settings_approval: payload.settings_approval,
+        links: payload.links,
     })
 }
 
@@ -2578,7 +2601,16 @@ impl WorkGraph {
         }
         one_plain_line(&new.title)?;
         Ok(self
-            .insert_card(new, columns, Vec::new(), &[], None, Vec::new(), None)
+            .insert_card(
+                new,
+                columns,
+                Vec::new(),
+                &[],
+                None,
+                Vec::new(),
+                None,
+                ItemLinks::none(),
+            )
             .await?
             .0)
     }
@@ -2594,7 +2626,16 @@ impl WorkGraph {
         guard: ColumnGuard,
     ) -> Result<WorkNode, WorkError> {
         Ok(self
-            .insert_card(new, columns, Vec::new(), &[], None, Vec::new(), Some(guard))
+            .insert_card(
+                new,
+                columns,
+                Vec::new(),
+                &[],
+                None,
+                Vec::new(),
+                Some(guard),
+                ItemLinks::none(),
+            )
             .await?
             .0)
     }
@@ -2611,11 +2652,30 @@ impl WorkGraph {
         columns: &DeclaredColumns,
         files: Vec<AttachmentFile>,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        self.create_card_with_links(new, columns, files, ItemLinks::none())
+            .await
+    }
+
+    /// [`create_card_with_files`](Self::create_card_with_files) carrying
+    /// `links`, in the same ONE write, as
+    /// [`entry_with_links`](Self::entry_with_links) writes them. No one is
+    /// on a card before it is made, so a new card tags no one.
+    ///
+    /// # Errors
+    /// As [`create_card_with_files`](Self::create_card_with_files) and
+    /// [`entry_with_links`](Self::entry_with_links).
+    pub async fn create_card_with_links(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        files: Vec<AttachmentFile>,
+        links: ItemLinks,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         if new.title.trim().is_empty() {
             return Err(WorkError::EmptyTitle);
         }
         one_plain_line(&new.title)?;
-        self.insert_card(new, columns, Vec::new(), &[], None, files, None)
+        self.insert_card(new, columns, Vec::new(), &[], None, files, None, links)
             .await
     }
 
@@ -2642,7 +2702,16 @@ impl WorkGraph {
         limits.check_title(&new.title)?;
         limits.check_body("body", &new.body)?;
         Ok(self
-            .insert_card(new, columns, refs, related, parent, Vec::new(), None)
+            .insert_card(
+                new,
+                columns,
+                refs,
+                related,
+                parent,
+                Vec::new(),
+                None,
+                ItemLinks::none(),
+            )
             .await?
             .0)
     }
@@ -2661,6 +2730,7 @@ impl WorkGraph {
         parent: Option<&NodeId>,
         files: Vec<AttachmentFile>,
         guard: Option<ColumnGuard>,
+        item_links: ItemLinks,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         columns.admit(&new.column)?;
         refuse_duplicate_refs(&refs)?;
@@ -2684,11 +2754,21 @@ impl WorkGraph {
         }
         let id = self.id_for(WorkNodeKind::Card, &new.key)?;
         let keys = Self::ordered_keys(files.len());
-        let riders = files
+        let mut riders = files
             .into_iter()
             .zip(keys)
             .map(|(file, key)| self.attachment_rider(new.author.clone(), file, &id, key))
             .collect::<Result<Vec<_>, _>>()?;
+        let resolved = self
+            .resolve_links(&id, &new.author, None, item_links)
+            .await?;
+        riders.extend(resolved.riders);
+        for edge in resolved.edges {
+            // A link to a card this card also refers to is one edge.
+            if !links.contains(&edge) {
+                links.push(edge);
+            }
+        }
         let mut guard = match guard {
             Some(guard) => guard,
             None => self.column_guard(&new.column, columns).await?,
@@ -2699,6 +2779,7 @@ impl WorkGraph {
         fresh.column = Some(new.column);
         fresh.refs = refs;
         fresh.to = new.to;
+        fresh.links = resolved.links;
         let retry = WriteRetry::new(self.lock);
         loop {
             let landed = self
@@ -3022,7 +3103,27 @@ impl WorkGraph {
         body: impl Into<String>,
         to: Vec<String>,
     ) -> Result<WorkNode, WorkError> {
-        self.answer_settling(question, author, body.into(), to, None, None)
+        self.answer_with_links(question, author, body, to, ItemLinks::none())
+            .await
+    }
+
+    /// [`answer_addressed`](Self::answer_addressed) carrying `links`, in the
+    /// same ONE write, as [`entry_with_links`](Self::entry_with_links)
+    /// writes them; a linked file not already on the card is attached to
+    /// the answer.
+    ///
+    /// # Errors
+    /// As [`answer_addressed`](Self::answer_addressed) and
+    /// [`entry_with_links`](Self::entry_with_links).
+    pub async fn answer_with_links(
+        &self,
+        question: &WorkNode,
+        author: Author,
+        body: impl Into<String>,
+        to: Vec<String>,
+        links: ItemLinks,
+    ) -> Result<WorkNode, WorkError> {
+        self.answer_settling(question, author, body.into(), to, None, None, links)
             .await
     }
 
@@ -3030,6 +3131,7 @@ impl WorkGraph {
     /// settings request, which only [`settings_request::decide`] passes; a
     /// written answer to a settings request is refused. With `settle`, the
     /// card the question is on goes to its column in the same write.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn answer_settling(
         &self,
         question: &WorkNode,
@@ -3038,6 +3140,7 @@ impl WorkGraph {
         to: Vec<String>,
         decision: Option<SettingsApproval>,
         settle: Option<Settle<'_>>,
+        links: ItemLinks,
     ) -> Result<WorkNode, WorkError> {
         expect_kind(question, WorkNodeKind::Question)?;
         let row = self.storage.get_node(&self.scope, &question.id).await?;
@@ -3080,14 +3183,14 @@ impl WorkGraph {
         }
         let notify = Some(!to.is_empty());
         let key = row.core.name.to_string();
-        let mut fresh = WorkNode::fresh(
-            self.id_for(WorkNodeKind::Answer, &key)?,
-            WorkNodeKind::Answer,
-            author,
-            body,
-        );
+        let id = self.id_for(WorkNodeKind::Answer, &key)?;
+        let resolved = self
+            .resolve_links(&id, &author, on_card.as_ref().map(|c| &c.id), links)
+            .await?;
+        let mut fresh = WorkNode::fresh(id, WorkNodeKind::Answer, author, body);
         fresh.to = to;
         fresh.settings_approval = decision;
+        fresh.links = resolved.links;
         Self::mark_entry(
             &mut fresh,
             EntryMeta {
@@ -3095,14 +3198,27 @@ impl WorkGraph {
                 notify,
             },
         )?;
+        let mut edges = vec![(WorkEdgeKind::Answers, question.id.clone())];
+        edges.extend(resolved.edges);
         if let (Some(settle), Some(card)) = (settle, on_card) {
             return self
-                .answer_and_move(question, fresh, key, card, settle)
+                .answer_and_move(
+                    question,
+                    Rider {
+                        node: fresh,
+                        key,
+                        links: edges,
+                    },
+                    resolved.riders,
+                    card,
+                    settle,
+                )
                 .await;
         }
         let created = self
-            .insert(fresh, &key, &[(WorkEdgeKind::Answers, question.id.clone())])
-            .await;
+            .insert_with(fresh, &key, &edges, resolved.riders, None)
+            .await
+            .map(|(answer, _)| answer);
         match created {
             Err(WorkError::AlreadyExists { id }) => Err(WorkError::AlreadyAnswered {
                 question: question.id.clone(),
@@ -3121,11 +3237,16 @@ impl WorkGraph {
     async fn answer_and_move(
         &self,
         question: &WorkNode,
-        answer: WorkNode,
-        key: String,
+        answer: Rider,
+        files: Vec<Rider>,
         card: WorkNode,
         settle: Settle<'_>,
     ) -> Result<WorkNode, WorkError> {
+        let Rider {
+            node: answer,
+            key,
+            links: answer_links,
+        } = answer;
         settle.columns.admit(settle.column)?;
         let from = card
             .column
@@ -3168,8 +3289,9 @@ impl WorkGraph {
         let mut riders = vec![Rider {
             node: answer,
             key,
-            links: vec![(WorkEdgeKind::Answers, question.id.clone())],
+            links: answer_links,
         }];
+        riders.extend(files);
         if moving {
             riders.push(self.change_rider(
                 &card.id,
@@ -4942,6 +5064,27 @@ impl WorkGraph {
         files: Vec<NewAttachment>,
         meta: EntryMeta,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        self.entry_with_links(new, card, files, meta, ItemLinks::none())
+            .await
+    }
+
+    /// [`entry_with_files`](Self::entry_with_files) carrying `links`, in the
+    /// same ONE write: each linked file not already on the card is attached
+    /// to the comment, and each linked card or comment gets a `refers_to`
+    /// edge. Every link is checked before anything is written.
+    ///
+    /// # Errors
+    /// As [`entry_with_files`](Self::entry_with_files), plus every refusal
+    /// of [`LinkError`] a link meets, and [`WorkError::UnknownRef`] for a
+    /// target that does not exist.
+    pub async fn entry_with_links(
+        &self,
+        new: NewWorkNode,
+        card: &NodeId,
+        files: Vec<NewAttachment>,
+        meta: EntryMeta,
+        links: ItemLinks,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
         let id = self.id_for(new.kind, &new.key)?;
         if new.kind != WorkNodeKind::Comment {
             return Err(WorkError::WrongKind {
@@ -4980,17 +5123,195 @@ impl WorkGraph {
             }
             riders.push(rider);
         }
+        let resolved = self
+            .resolve_links(&id, &new.author, Some(card), links)
+            .await?;
         let mut fresh = WorkNode::fresh(id, WorkNodeKind::Comment, new.author, new.body);
         fresh.to = new.to;
+        fresh.links = resolved.links;
         Self::mark_entry(&mut fresh, meta)?;
-        self.insert_with(
-            fresh,
-            &new.key,
-            &[(WorkEdgeKind::On, card.clone())],
-            riders,
-            None,
-        )
-        .await
+        riders.extend(resolved.riders);
+        let mut edges = vec![(WorkEdgeKind::On, card.clone())];
+        edges.extend(resolved.edges);
+        self.insert_with(fresh, &new.key, &edges, riders, None)
+            .await
+    }
+
+    /// Every node of `card`'s thread at HEAD: the card, each comment,
+    /// question and outcome on it, and each answer to one of its questions.
+    async fn card_thread(&self, card: &NodeId) -> Result<Vec<WorkNode>, WorkError> {
+        let into = |to: NodeId, kind: WorkEdgeKind| async move {
+            let rows: Vec<Edge> = self
+                .storage
+                .edges(EdgeQuery {
+                    scope: Some(self.scope.clone()),
+                    to: Some(to),
+                    ..EdgeQuery::default()
+                })
+                .try_collect()
+                .await?;
+            Ok::<_, WorkError>(
+                rows.into_iter()
+                    .filter(|e| e.relation_kind.as_deref() == Some(kind.as_str()))
+                    .map(|e| e.from)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut thread = vec![self.read_node(card).await?];
+        for id in into(card.clone(), WorkEdgeKind::On).await? {
+            let node = self.read_node(&id).await?;
+            if node.kind == WorkNodeKind::Question {
+                for answer in into(id, WorkEdgeKind::Answers).await? {
+                    thread.push(self.read_node(&answer).await?);
+                }
+            }
+            thread.push(node);
+        }
+        Ok(thread)
+    }
+
+    /// The board identities on `card` now: see [`people_on`]. A link to a
+    /// person is refused unless they are here before the item that links
+    /// them is written.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn people_on_card(
+        &self,
+        card: &NodeId,
+        names: &hylla_settings::BoardNames,
+    ) -> Result<std::collections::BTreeSet<Uuid>, WorkError> {
+        Ok(people_on(&self.card_thread(card).await?, names))
+    }
+
+    /// `given` checked and made ready for the write of the item `item` by
+    /// `author` on `card` (`None` for a new card, which no one is on yet):
+    /// its stored links, the attachments it adds, and its `refers_to` edges.
+    /// Nothing is written.
+    async fn resolve_links(
+        &self,
+        item: &NodeId,
+        author: &Author,
+        card: Option<&NodeId>,
+        given: ItemLinks,
+    ) -> Result<ResolvedLinks, WorkError> {
+        let mut out = ResolvedLinks::default();
+        if given.links.is_empty() {
+            return Ok(out);
+        }
+        check_link_keys(given.links.iter().map(|l| l.key.as_str()))?;
+        let thread = match card {
+            Some(card) => self.card_thread(card).await?,
+            None => Vec::new(),
+        };
+        let people = people_on(&thread, &given.names);
+        let mut on_card: Vec<WorkNode> = Vec::new();
+        for node in &thread {
+            on_card.extend(self.attachments_of(&node.id).await?);
+        }
+        let mut keys = Self::ordered_keys(given.links.len());
+        let mut related: Vec<NodeId> = Vec::new();
+        for NewLink { key, target } in given.links {
+            let target = match target {
+                NewLinkTarget::Card(id) => {
+                    self.link_target(&id, "card", |k| k == WorkNodeKind::Card, &mut related)
+                        .await?;
+                    LinkTarget::Card { id }
+                }
+                NewLinkTarget::Comment(id) => {
+                    self.link_target(&id, "comment", WorkNodeKind::is_entry, &mut related)
+                        .await?;
+                    LinkTarget::Comment { id }
+                }
+                NewLinkTarget::Person(id) => {
+                    if !people.contains(&id) {
+                        return Err(LinkError::NotOnCard { id }.into());
+                    }
+                    LinkTarget::Person { id }
+                }
+                NewLinkTarget::File { pinned, lines } => {
+                    if let Some(range) = lines
+                        && u64::from(range.end) > pinned.lines
+                    {
+                        return Err(LinkError::LinesPastPin {
+                            path: pinned.file.path().to_owned(),
+                            start: range.start,
+                            end: range.end,
+                            lines: pinned.lines,
+                        }
+                        .into());
+                    }
+                    if pinned.file.pinned().is_none() {
+                        return Err(LinkError::NotPinned {
+                            path: pinned.file.path().to_owned(),
+                        }
+                        .into());
+                    }
+                    let same = |node: &WorkNode| {
+                        node.attachment
+                            .as_ref()
+                            .is_some_and(|f| f.same_pin(&pinned.file))
+                    };
+                    let attachment = match on_card
+                        .iter()
+                        .find(|n| same(n))
+                        .or_else(|| out.riders.iter().map(|r| &r.node).find(|n| same(n)))
+                    {
+                        Some(found) => found.id.clone(),
+                        None => {
+                            let rider = self.attachment_rider(
+                                author.clone(),
+                                pinned.file,
+                                item,
+                                keys.next().unwrap_or_else(|| Uuid::new_v4().to_string()),
+                            )?;
+                            let id = rider.node.id.clone();
+                            out.riders.push(rider);
+                            id
+                        }
+                    };
+                    LinkTarget::File { attachment, lines }
+                }
+            };
+            out.links.push(Link { key, target });
+        }
+        self.check_related(&related, &[]).await?;
+        out.edges = related
+            .into_iter()
+            .map(|id| (WorkEdgeKind::RefersTo, id))
+            .collect();
+        Ok(out)
+    }
+
+    /// Refuses a card or comment target of another kind; a target already
+    /// linked by this item keeps its one `refers_to` edge. A target that
+    /// does not exist is left for [`check_related`](Self::check_related).
+    async fn link_target(
+        &self,
+        id: &NodeId,
+        expected: &'static str,
+        admits: impl Fn(WorkNodeKind) -> bool,
+        related: &mut Vec<NodeId>,
+    ) -> Result<(), WorkError> {
+        match self.storage.get_node(&self.scope, id).await {
+            Ok(row) => {
+                let found = decode(&row)?.kind;
+                if !admits(found) {
+                    return Err(LinkError::WrongTarget {
+                        id: id.clone(),
+                        expected,
+                        found,
+                    }
+                    .into());
+                }
+            }
+            Err(StorageError::NodeNotFound { .. }) => {}
+            Err(other) => return Err(other.into()),
+        }
+        if !related.contains(id) {
+            related.push(id.clone());
+        }
+        Ok(())
     }
 
     /// The attachment `original`, refused unless it is on `card` or on an
@@ -5077,12 +5398,14 @@ impl WorkGraph {
 
     /// The bytes of attachment `id`, verified against the size and hash
     /// recorded when it was attached, and against `policy`'s limit before any
-    /// byte is read.
+    /// byte is read. A file a link pinned to a commit is read from that
+    /// commit, never from disk ([`AttachmentFile::read_as_linked`]).
     ///
     /// # Errors
     /// As [`attachment`](Self::attachment), plus
     /// [`WorkError::AttachmentTooLarge`], [`WorkError::AttachmentGone`] and
-    /// [`WorkError::AttachmentChanged`].
+    /// [`WorkError::AttachmentChanged`]; for a commit pin,
+    /// [`LinkError::RevisionUnavailable`] and [`LinkError::PinMismatch`].
     pub async fn read_attachment(
         &self,
         id: &NodeId,
@@ -5096,7 +5419,7 @@ impl WorkGraph {
                 id: id.as_str().to_owned(),
             })?;
         let policy = self.attach_policy(policy.clone());
-        let bytes = tokio::task::spawn_blocking(move || file.read_verified(&policy))
+        let bytes = tokio::task::spawn_blocking(move || file.read_as_linked(&policy))
             .await
             .map_err(|e| WorkError::AttachmentGone {
                 path: node.body.clone(),
@@ -5105,14 +5428,18 @@ impl WorkGraph {
         Ok((node, bytes))
     }
 
-    /// The attachment `id` with its file as it is on disk NOW: sized and
-    /// hashed afresh under `policy`, whatever was recorded when it was
-    /// attached. A link is followed to the file as it stands, so a decision
-    /// about it must be about these bytes, not the ones attached.
+    /// The attachment `id` with the file an open of it shows: sized and
+    /// hashed afresh under `policy` as it is on disk NOW, whatever was
+    /// recorded when it was attached, since a link is followed to the file as
+    /// it stands and a decision about it must be about these bytes. A file a
+    /// link pinned to a commit is shown as that commit holds it, which never
+    /// changes, so its record is returned as stored and the disk is not read.
     ///
     /// # Errors
     /// [`WorkError::UnknownAttachment`], or what
-    /// [`AttachmentFile::probe`] refuses for the file as it is now.
+    /// [`AttachmentFile::probe`] refuses for the file as it is now; for a
+    /// commit pin, [`WorkError::AttachmentRefused`] for a place `policy`
+    /// never reads.
     pub async fn attachment_now(
         &self,
         id: &NodeId,
@@ -5126,6 +5453,15 @@ impl WorkGraph {
                 id: id.as_str().to_owned(),
             })?;
         let policy = self.attach_policy(policy.clone());
+        if matches!(file.pinned(), Some(LinkPin::Git { .. })) {
+            if let Some(reason) = policy.refusal(std::path::Path::new(file.path())) {
+                return Err(WorkError::AttachmentRefused {
+                    path: file.path().to_owned(),
+                    reason,
+                });
+            }
+            return Ok((node, file));
+        }
         let path = std::path::PathBuf::from(file.path());
         let media_type = file.media_type().to_owned();
         let now = tokio::task::spawn_blocking(move || {
