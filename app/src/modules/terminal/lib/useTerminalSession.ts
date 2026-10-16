@@ -37,13 +37,19 @@ import {
   type ReattachReply,
   type Replayed,
   reattachPty,
+  type SizeAt,
 } from "./pty-bridge";
 import {
   attachRemote,
   type RemoteTarget,
   TypingNotSent,
 } from "./remote-bridge";
-import { StartRefused, startOnDesktop } from "./startOnDesktop";
+import {
+  StartRefused,
+  StartUnreachable,
+  sayNothingStarted,
+  startOnDesktop,
+} from "./startOnDesktop";
 import { noteTerminalActivity } from "./terminalNames";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
@@ -141,6 +147,9 @@ type Session = {
   replyMute: number;
   // The replay went to the dormant ring, so the next bind parses it.
   replayInRing: boolean;
+  // The sizes the replay at the dormant ring's front was drawn at, counted
+  // from its first byte; null when none are known.
+  parkedSizes: SizeAt[] | null;
   // The last replay was the desktop's newest part only: older output is there.
   replayCut: boolean;
   // A mirrored replay has begun and not yet ended; its answers are muted.
@@ -733,6 +742,7 @@ function ensureSession(
     ownerWatch: null,
     replyMute: 0,
     replayInRing: false,
+    parkedSizes: null,
     replayCut: false,
     remoteReplaying: false,
     writeFault: null,
@@ -854,6 +864,28 @@ function startedOnDesktop(
   for (const cb of startedListeners) cb(leafId, opened);
 }
 
+/** Views that drop a phone leaf whose ask never reached the computer. */
+const nothingListeners = new Set<(leafId: number) => void>();
+
+/**
+ * Hears each phone leaf that started nothing because the computer was out of
+ * reach: it holds no terminal anywhere, so it is no terminal to list or show.
+ */
+export function subscribeNothingStarted(
+  cb: (leafId: number) => void,
+): () => void {
+  nothingListeners.add(cb);
+  return () => {
+    nothingListeners.delete(cb);
+  };
+}
+
+function nothingStarted(leafId: number): void {
+  // Said where the link is: words in this grid would sit under its cover.
+  sayNothingStarted();
+  for (const cb of nothingListeners) cb(leafId);
+}
+
 class ShellGone extends Error {
   constructor(
     readonly session: PtySession,
@@ -936,6 +968,12 @@ function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
     startedOnDesktop(leafId, s, e.opened);
     return;
   }
+  if (e instanceof StartUnreachable) {
+    s.shellExited = true;
+    s.spawnFailed = true;
+    nothingStarted(leafId);
+    return;
+  }
   if (e instanceof StartRefused) {
     s.shellExited = true;
     s.spawnFailed = true;
@@ -1009,6 +1047,7 @@ function isLeafGrid(leafId: number, term: Terminal): boolean {
 function resetForReplay(leafId: number, s: Session): void {
   s.snapshot = null;
   s.dormantRing = new DormantRing();
+  s.parkedSizes = null;
   s.altScreenAtRelease = false;
   const term = getLiveSlotForLeaf(leafId)?.term;
   term?.write(QUEUE_MARK, () => {
@@ -1156,8 +1195,85 @@ function noteReplay(leafId: number, replayed: Replayed): void {
   if (note) deliverPtyBytes(leafId, textEncoder.encode(note));
 }
 
-// Parsed at the size it was recorded at, so its lines wrap as they did; the
-// grid then returns to the size this page gave it.
+type ReplayPart = { bytes: Uint8Array; cols: number; rows: number };
+
+/**
+ * The replay cut where the terminal's size changed. A shell wraps a long line
+ * for the width it has, writing a space and `\r\x1b[K` at the margin; read at
+ * another width that erases the line's first row. Bytes before the first
+ * known size, or with none known, are read at the reply's size.
+ */
+function replayParts(
+  bytes: Uint8Array,
+  sizes: SizeAt[] | undefined,
+  now: { cols: number; rows: number },
+): ReplayPart[] {
+  const parts: ReplayPart[] = [];
+  let from = 0;
+  let size = { cols: now.cols, rows: now.rows };
+  for (const next of sizes ?? []) {
+    const at = Math.min(Math.max(next.at, from), bytes.length);
+    if (at > from) parts.push({ bytes: bytes.subarray(from, at), ...size });
+    from = at;
+    size = { cols: next.cols, rows: next.rows };
+  }
+  parts.push({ bytes: bytes.subarray(from), ...size });
+  return parts;
+}
+
+/**
+ * Parses each part at the size it was drawn at, then returns the grid to the
+ * size it had when the first part began, which is after any fit queued
+ * ahead of it. `done` runs once all of it is parsed.
+ */
+function writeAtSizes(
+  term: Terminal,
+  parts: ReplayPart[],
+  done: () => void,
+): void {
+  let back: [number, number] | null = null;
+  term.write(QUEUE_MARK, () => {
+    back = [term.cols, term.rows];
+  });
+  for (const part of parts) {
+    term.write(QUEUE_MARK, () => {
+      if (part.cols > 0 && part.rows > 0) term.resize(part.cols, part.rows);
+    });
+    term.write(part.bytes);
+  }
+  term.write(QUEUE_MARK, () => {
+    done();
+    if (back) term.resize(back[0], back[1]);
+  });
+}
+
+/**
+ * Hands the pool what arrived while the leaf had no grid. A replay parked at
+ * the ring's front is parsed part by part at the sizes it was drawn at, unless
+ * the ring dropped bytes since, when those sizes no longer line up with it.
+ */
+function drainParked(
+  s: Session,
+  write: (bytes: Uint8Array) => void,
+  term: Terminal | undefined,
+): void {
+  const sizes = s.parkedSizes;
+  s.parkedSizes = null;
+  if (!term || !sizes || s.dormantRing.cut) {
+    s.dormantRing.drain(write);
+    return;
+  }
+  const chunks: Uint8Array[] = [];
+  s.dormantRing.drain((bytes) => chunks.push(bytes.slice()));
+  const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, at);
+    at += chunk.length;
+  }
+  writeAtSizes(term, replayParts(all, sizes, term), () => {});
+}
+
 function writeReplay(
   leafId: number,
   s: Session,
@@ -1167,18 +1283,13 @@ function writeReplay(
   s.replyMute++;
   const term = getLiveSlotForLeaf(leafId)?.term;
   if (term) {
-    let back: [number, number] | null = null;
-    term.write(QUEUE_MARK, () => {
-      back = [term.cols, term.rows];
-      if (got.cols > 0 && got.rows > 0) term.resize(got.cols, got.rows);
-    });
-    term.write(bytes, () => {
+    writeAtSizes(term, replayParts(bytes, got.sizes, got), () => {
       s.replyMute = Math.max(0, s.replyMute - 1);
-      if (back) term.resize(back[0], back[1]);
     });
   } else {
     s.dormantRing.pushWhole(bytes);
     s.replayInRing = true;
+    s.parkedSizes = got.sizes?.length ? got.sizes : null;
   }
   noteReplay(leafId, got.replayed);
 }
@@ -1402,7 +1513,7 @@ function bindLeafToSlot(leafId: number, s: Session): void {
     container: s.container,
     snapshot: s.snapshot,
     altScreen,
-    drainRing: (write) => s.dormantRing.drain(write),
+    drainRing: (write, term) => drainParked(s, write, term),
     // Keep stdin alive after a spawn failure so Enter can trigger the retry.
     shellExited: s.shellExited && !s.spawnFailed,
     searchQuery: s.searchQuery,
@@ -1651,6 +1762,7 @@ export async function respawnSession(
   s.spawnFailed = false;
   s.replyMute = 0;
   s.replayInRing = false;
+  s.parkedSizes = null;
   s.writeFault = null;
   cancelHiddenRelease(s);
 

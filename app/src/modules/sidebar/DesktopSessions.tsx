@@ -1,5 +1,7 @@
 import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { isLinkFailure } from "@/mobile/ipc/routes";
+import { SESSIONS_EVENT } from "@/modules/terminal/lib/terminalNames";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type DesktopSessionInfo,
@@ -30,11 +32,22 @@ export function useDesktopSessions(
   const [listing, setListing] = useState<SessionListing>({ kind: "loading" });
 
   const asking = useRef(false);
+  const again = useRef(false);
+
+  // Set below, so a read can ask once more after itself.
+  const askAgain = useRef<() => void>(() => {});
 
   const refresh = useCallback(() => {
+    if (!enabled) return;
     // One ask at a time: a slow link must not queue an ask per tick behind it.
-    if (!enabled || asking.current) return;
+    // One asked meanwhile is asked once more after it, so a terminal opened
+    // during a read is not missed.
+    if (asking.current) {
+      again.current = true;
+      return;
+    }
     asking.current = true;
+    again.current = false;
     // The rows already shown, or the line saying the link is away, stay while
     // the new answer is on its way.
     setListing((now) =>
@@ -63,13 +76,38 @@ export function useDesktopSessions(
       )
       .finally(() => {
         asking.current = false;
+        if (again.current) askAgain.current();
       });
   }, [enabled]);
+  askAgain.current = refresh;
 
-  // The computer says nothing when a terminal opens or closes there, so a list
-  // left open is asked again while it is on screen: a list that shows last
-  // minute's terminals is the same fault as a terminal showing last minute's
-  // screen.
+  // The computer tells every phone when a terminal opens or closes there, so
+  // the list shows it at once.
+  useEffect(() => {
+    if (!enabled) return;
+    let stop: (() => void) | null = null;
+    let gone = false;
+    listen(SESSIONS_EVENT, refresh).then(
+      (unlisten) => {
+        if (gone) unlisten();
+        else stop = unlisten;
+      },
+      (e: unknown) => {
+        console.error(
+          "[hylla] terminals opened on the computer show only on the next read:",
+          String(e),
+        );
+      },
+    );
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, [enabled, refresh]);
+
+  // A telling missed while the link was away, and the names, which follow the
+  // program in each terminal and are announced to no one, are caught by asking
+  // again while the list is on screen.
   useEffect(() => {
     if (!enabled) return;
     const timer = setInterval(refresh, LIST_REFRESH_MS);

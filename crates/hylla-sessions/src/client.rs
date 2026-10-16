@@ -256,6 +256,7 @@ impl Client {
 
     fn handshake(socket: &Path, session: &str, mut conn: Conn) -> Result<Self, ClientError> {
         let (attached, replay) = attach_reply(&mut conn)?;
+        let offset = attached.offset;
         let io = |e: io::Error| ClientError::Proto(e.into());
         let read = conn.stream.try_clone().map_err(io)?;
         let line = Arc::new(Mutex::new(Line {
@@ -273,14 +274,14 @@ impl Client {
                 line: line.clone(),
                 socket: socket.to_owned(),
                 session: session.to_owned(),
-                offset: attached.offset,
+                offset,
             },
             writer: Writer { line },
         })
     }
 
     pub fn attached(&self) -> Attached {
-        self.attached
+        self.attached.clone()
     }
 
     /// What the session printed before this client attached.
@@ -684,6 +685,7 @@ mod tests {
             rows: 24,
             offset,
             resumed,
+            sizes: Vec::new(),
         }
     }
 

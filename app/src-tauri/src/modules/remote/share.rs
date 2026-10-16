@@ -1187,6 +1187,7 @@ pub(crate) mod tests {
                 .replay(&Replay {
                     bytes: bytes.to_vec(),
                     truncated,
+                    sizes: Vec::new(),
                 })
                 .truncated
         };

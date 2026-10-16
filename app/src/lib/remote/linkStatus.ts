@@ -161,6 +161,12 @@ export function sayLinkNotice(source: string, text: string): void {
   noticesChanged();
 }
 
+/** Takes down one source's line, for a line that stops being true. */
+export function clearLinkNotice(source: string): void {
+  if (!notices.delete(source)) return;
+  noticesChanged();
+}
+
 export function clearLinkNotices(): void {
   if (notices.size === 0) return;
   notices.clear();

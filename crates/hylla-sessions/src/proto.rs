@@ -246,7 +246,9 @@ pub struct Open {
     pub ring_bytes: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub use crate::ring::SizeAt;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attached {
     pub pid: u32,
     /// False when an existing session was attached.
@@ -269,6 +271,12 @@ pub struct Attached {
     /// on from what the client already has with nothing missing or repeated.
     #[serde(default)]
     pub resumed: bool,
+    /// The size each part of the replay was drawn at, `at` counted from the
+    /// replay's first byte. A shell draws a wrapped line for the width it
+    /// has, so a part read at another width can erase what it drew. Empty
+    /// when the daemon does not know: the replay then parses at `cols`.
+    #[serde(default)]
+    pub sizes: Vec<SizeAt>,
 }
 
 /// Attach to `session` only if it exists: a client restoring what it had

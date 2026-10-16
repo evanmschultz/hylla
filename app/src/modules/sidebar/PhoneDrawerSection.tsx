@@ -16,8 +16,8 @@ import { SessionWord } from "./SessionWord";
 export type TerminalRow = {
   key: string;
   name: string;
-  /** The computer's number for it, or null before its shell has started. */
-  sessionId: number | null;
+  /** The computer's number for it. */
+  sessionId: number;
   /** The tab showing it on this phone, or null where none does yet. */
   tabId: number | null;
   /** What to open where no tab shows it: the computer's own listing of it. */
@@ -33,7 +33,8 @@ export type TerminalRow = {
  * Every terminal once, in the computer's own order. A tab and the listed
  * terminal it shows are one row. A listed terminal no tab shows is a row that
  * opens it. A tab whose number the computer now lists for another shell stays
- * its own row, beside that shell's: they are two terminals.
+ * its own row, beside that shell's: they are two terminals. A tab whose shell
+ * never started is no row: no terminal stands behind it.
  */
 export function terminalRows(
   terminals: readonly Tab[],
@@ -41,8 +42,7 @@ export function terminalRows(
   ptyOf: (leafId: number) => number | null,
   /**
    * The computer removed this device: no terminal runs for it any more, so a
-   * row is what it now is, the last screen the phone kept of one. "New
-   * terminal" read as an action that starts one.
+   * row is what it now is, the last screen the phone kept of one.
    */
   removed = false,
   /**
@@ -51,10 +51,8 @@ export function terminalRows(
    */
   nameOf: (sessionId: number) => string = sessionName,
 ): TerminalRow[] {
-  const named = (name: string | null): string =>
-    removed
-      ? `Last screen of ${name ?? "a terminal"}`
-      : (name ?? "New terminal");
+  const named = (name: string): string =>
+    removed ? `Last screen of ${name}` : name;
   const rows: TerminalRow[] = [];
   const shown = new Set<DesktopSessionInfo>();
   for (const t of terminals) {
@@ -80,6 +78,9 @@ export function terminalRows(
       continue;
     }
     const pty = ptyOf(t.activeLeafId);
+    // No shell behind it, so no terminal: a row here would name one that the
+    // computer never ran. It is listed once its shell has a number.
+    if (pty === null) continue;
     rows.push({
       key: `tab-${t.id}`,
       name: named(ownName(t, pty, nameOf)),
@@ -101,24 +102,16 @@ export function terminalRows(
     });
   }
   // Stable, so two rows carrying one number keep the order they were found in.
-  return rows.sort(
-    (a, b) =>
-      (a.sessionId ?? Number.POSITIVE_INFINITY) -
-      (b.sessionId ?? Number.POSITIVE_INFINITY),
-  );
+  return rows.sort((a, b) => a.sessionId - b.sessionId);
 }
 
-/**
- * A terminal this phone started: the reader's name for it, else its number,
- * or null before its shell has one.
- */
+/** A terminal this phone started: the reader's name for it, else its number. */
 function ownName(
   tab: TerminalTab,
-  pty: number | null,
+  pty: number,
   nameOf: (sessionId: number) => string,
-): string | null {
-  if (tab.customTitle) return tab.customTitle;
-  return pty === null ? null : nameOf(pty);
+): string {
+  return tab.customTitle || nameOf(pty);
 }
 
 type Props = {

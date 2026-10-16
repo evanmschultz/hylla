@@ -246,6 +246,19 @@ impl Session {
     }
 
     fn apply_size(&self, cols: u16, rows: u16) -> Result<(), String> {
+        self.resize_terminal(cols, rows)?;
+        // A replay read at one size erases the rows a shell wrapped at
+        // another, so every ring says from where each size holds.
+        if let Some(reload) = &mut lock_sink(&self.sink).reload {
+            reload.resized(cols, rows);
+        }
+        if let Some(fanout) = &self.fanout {
+            fanout.resized(cols, rows);
+        }
+        Ok(())
+    }
+
+    fn resize_terminal(&self, cols: u16, rows: u16) -> Result<(), String> {
         match &self.control {
             Control::Local { master, .. } => lock(master)
                 .resize(PtySize {
@@ -717,7 +730,7 @@ pub(super) fn ended(
 ) -> Arc<Session> {
     let attached = client.attached();
     let mut reload = ReplayRing::new(ring_bytes);
-    reload.seed(client.replay(), attached.truncated);
+    reload.seed(client.replay(), attached.truncated, &drawn_at(&attached));
     Arc::new(Session {
         shell_pid: attached.pid,
         writer: Arc::new(Mutex::new(Box::new(EndedInput))),
@@ -737,6 +750,20 @@ pub(super) fn ended(
         resizing: Mutex::default(),
         agent: Arc::default(),
     })
+}
+
+/// The sizes a daemon's replay was drawn at. A daemon that kept none drew
+/// it, as far as anyone knows, at the size it has now.
+#[cfg(unix)]
+fn drawn_at(attached: &hylla_sessions::Attached) -> Vec<hylla_sessions::SizeAt> {
+    if !attached.sizes.is_empty() || attached.cols == 0 || attached.rows == 0 {
+        return attached.sizes.clone();
+    }
+    vec![hylla_sessions::SizeAt {
+        at: 0,
+        cols: attached.cols,
+        rows: attached.rows,
+    }]
 }
 
 /// A daemon exit as the page's exit code: a shell a signal ended reports
@@ -766,12 +793,13 @@ fn start_daemon_session(
         reader,
         writer,
     } = client.into_parts().map_err(|e| e.to_string())?;
+    let sizes = drawn_at(&attached);
     let mut reload = reload_ring_bytes.map(ReplayRing::new);
     if let Some(ring) = &mut reload {
-        ring.seed(&replay, attached.truncated);
+        ring.seed(&replay, attached.truncated, &sizes);
     }
     if let Some(fanout) = &fanout {
-        fanout.seed(&replay, attached.truncated);
+        fanout.seed(&replay, attached.truncated, &sizes);
     }
     let (data, exit) = page.unzip();
     let conn = Arc::new(Mutex::new(writer));
@@ -874,6 +902,9 @@ pub(super) fn spawn_command(
 ) -> Result<(Arc<Session>, PtySize), String> {
     // Before the child exists, so a malformed declaration spawns nothing.
     let fanout = declared_fanout(cascade)?;
+    if let Some(fanout) = &fanout {
+        fanout.resized(size.cols, size.rows);
+    }
     ring_floor(reload_ring_bytes)?;
 
     #[cfg(windows)]
@@ -925,7 +956,11 @@ pub(super) fn spawn_command(
         sink: Arc::new(Mutex::new(Sink {
             data,
             exit,
-            reload: reload_ring_bytes.map(ReplayRing::new),
+            reload: reload_ring_bytes.map(|cap| {
+                let mut ring = ReplayRing::new(cap);
+                ring.resized(size.cols, size.rows);
+                ring
+            }),
             ended: None,
         })),
         resizing: Mutex::default(),

@@ -89,7 +89,9 @@ function Host(props: {
     onPick: jump,
     onNew: () => props.created?.(),
     desktop: null,
-    shells: { of: () => null, subscribe: () => () => {} },
+    // Each tab's shell has started, numbered as its tab: a tab with none is
+    // no terminal, so no row.
+    shells: { of: (leaf: number) => leaf / 10, subscribe: () => () => {} },
   };
   return (
     <>

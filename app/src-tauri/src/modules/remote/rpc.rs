@@ -2213,7 +2213,7 @@ mod tests {
             ),
             "{why}"
         );
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty)
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
             .expect("the desktop closes");
     }
 
@@ -2545,7 +2545,67 @@ mod tests {
             "too long: {:?}",
             heard.answered(6)
         );
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the owner closes");
+    }
+
+    /// Every paired phone hears a terminal open and close the moment it does,
+    /// whoever opened or closed it, so its list never waits on a read
+    /// (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_a_terminal_open_and_close_at_once() {
+        const TOLD: u32 = 78;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(&declaration(Some(SESSION_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut watching = phone(&server).await;
+        let mut opening = phone(&server).await;
+        let mut heard = Heard::default();
+        send(
+            &mut watching,
+            with_args(
+                1,
+                "plugin:event|listen",
+                serde_json::json!({
+                    "event": crate::modules::pty::SESSIONS_EVENT,
+                    "target": {"kind": "Any"},
+                    "handler": TOLD,
+                }),
+            ),
+        )
+        .await;
+        hear_until(&mut watching, &mut heard, |h| h.answered(1).is_some()).await;
+
+        let pty = open_pty(&mut opening, 1).await;
+        let opened = tokio::time::timeout(
+            Duration::from_secs(10),
+            hear_until(&mut watching, &mut heard, |h| !h.events.is_empty()),
+        )
+        .await
+        .is_ok();
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        let closed = tokio::time::timeout(
+            Duration::from_secs(10),
+            hear_until(&mut watching, &mut heard, |h| h.events.len() >= 2),
+        )
+        .await
+        .is_ok();
+
+        assert_eq!(
+            (opened, closed, heard.events.clone()),
+            (
+                true,
+                true,
+                vec![
+                    serde_json::json!({"id": pty}),
+                    serde_json::json!({"id": pty}),
+                ]
+            ),
+        );
     }
 
     /// Whether `sub`'s viewer comes to show `needle` at least once.
@@ -2701,7 +2761,8 @@ mod tests {
             (true, true, true, true, true, true, true, true),
             "{why}"
         );
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the owner closes");
     }
 
     /// A phone naming a terminal that is gone is told so, by name, and the
@@ -2725,7 +2786,7 @@ mod tests {
         .await;
         let closed = answer_to(&mut ws, 2).await;
         // The desktop tab that heard it end closes its pane.
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), gone)
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), gone)
             .expect("the desktop closes the ended pane");
         let next = open_pty(&mut ws, 3).await;
         send(&mut ws, write_to(4, gone, "touch strangerfile\r")).await;
@@ -2759,7 +2820,7 @@ mod tests {
             ),
             "stale {stale:?}\nunattached {unattached:?}"
         );
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), next)
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), next)
             .expect("the owner closes");
     }
 
@@ -3085,7 +3146,7 @@ mod tests {
             h.answered(1).is_some() && !agent_events(h, pty).is_empty()
         })
         .await;
-        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty)
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
             .expect("the desktop closes");
 
         assert_eq!(
@@ -3183,7 +3244,7 @@ mod tests {
         })
         .await;
         for pty in [own, desk] {
-            crate::modules::pty::pty_close(tauri::Manager::state(&app), pty)
+            crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
                 .expect("the terminal closes");
         }
 
@@ -4043,6 +4104,57 @@ mod tests {
             )),
             "took {took:?}\nstray {:?}",
             seen.stray,
+        );
+    }
+
+    /// The device that opens a terminal holds control first (DL-657): a phone
+    /// that opened one and attached to it must not find it blurred as the
+    /// desktop's. Another phone attaching the same terminal takes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_phone_that_opens_a_terminal_holds_it_first() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(
+            &declaration(Some(
+                "pty_open,pty_close,remote_pty_attach,terminal_owner,plugin:event|*",
+            )),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut opener = phone(&server).await;
+        let pty = open_pty(&mut opener, 1).await;
+        let mut seen = Viewer::default();
+        let attached = ask(&mut opener, &mut seen, attach_to(2, pty, "iphone")).await;
+        let mine = match &attached {
+            DesktopFrame::OkJson { value, .. } => value["connection"].as_u64(),
+            _ => None,
+        };
+        let owner = || {
+            super::super::share::owner_of(pty)
+                .and_then(|o| o.owner)
+                .map(|h| (h.device, h.connection))
+        };
+        let after_open = owner();
+
+        let mut other = phone(&server).await;
+        let mut theirs = Viewer::default();
+        ask(&mut other, &mut theirs, attach_to(1, pty, "ipad")).await;
+        let after_other = owner();
+        ask(
+            &mut opener,
+            &mut seen,
+            with_args(3, "pty_close", serde_json::json!({"id": pty})),
+        )
+        .await;
+
+        let expected = mine.map(|c| ("iphone".to_owned(), c));
+        assert_eq!(
+            (mine.is_some(), after_open, after_other),
+            (true, expected.clone(), expected),
+            "attach {attached:?}"
         );
     }
 

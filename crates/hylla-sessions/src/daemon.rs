@@ -1159,6 +1159,11 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         } else {
             sink.ring.front().header()
         };
+        let replay_from = match from {
+            Some(from) if resumed => from,
+            _ => sink.ring.start(),
+        };
+        let sizes = crate::ring::behind(sink.ring.sizes_from(replay_from), header.len());
         let replay = match from {
             Some(from) if resumed => sink.ring.since(from).unwrap_or_default(),
             _ => sink.ring.contents(),
@@ -1172,6 +1177,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             rows,
             offset,
             resumed,
+            sizes,
         };
         proto::write_json(&mut stream, Tag::Attached, &attached)?;
         // The client reads frames until the declared length, so an empty ring
@@ -1236,10 +1242,15 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                     Ok(size) => size,
                     Err(e) => break refuse_frame(id, &session, e),
                 };
-                if let Err(e) = pty::set_size(&session.control, size.cols, size.rows)
-                    && terminal_failed(id, &session, "resizing", &e)
-                {
-                    break Ok(());
+                match pty::set_size(&session.control, size.cols, size.rows) {
+                    // Output the reader has not yet taken is counted at the
+                    // new size; a shell redraws for the new size once told.
+                    Ok(()) => lock(&session.sink).ring.resized(size.cols, size.rows),
+                    Err(e) => {
+                        if terminal_failed(id, &session, "resizing", &e) {
+                            break Ok(());
+                        }
+                    }
                 }
             }
             Ok(Some((got, _))) => {
@@ -1529,11 +1540,13 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         argv: open.argv.clone(),
         started_ms: Some(now_ms()),
     };
+    let mut ring = Ring::new(open.ring_bytes);
+    ring.resized(open.cols, open.rows);
     let (session, output) = match Session::new(
         child.id(),
         about,
         master,
-        Ring::new(open.ring_bytes),
+        ring,
         ExitSource::Child(Mutex::new(None)),
         None,
     ) {

@@ -192,6 +192,10 @@ struct Carried {
     /// When it last printed anything; 0 if never.
     #[serde(default)]
     output_ms: u64,
+    /// The sizes its kept output was drawn at. Absent from a daemon that
+    /// kept none; its replay then parses at the size a client attaches at.
+    #[serde(default)]
+    sizes: Vec<crate::proto::SizeAt>,
 }
 
 fn failed(reason: impl Into<String>) -> HandoverResult {
@@ -489,6 +493,7 @@ fn run_give(
             moved: moved.get(name).copied(),
             about: lock(&session.about).clone(),
             output_ms: session.output_ms.load(Ordering::Relaxed),
+            sizes: sink.ring.sizes(),
         });
         rings.push(bytes);
     }
@@ -1063,13 +1068,14 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         };
         let mut front = Modes::default();
         front.feed(&carried.front);
-        let ring = Ring::restore(
+        let mut ring = Ring::restore(
             carried.ring_cap,
             carried.truncated,
             carried.written,
             ring,
             front,
         );
+        ring.restore_sizes(carried.sizes);
         let (session, output) = Session::new(
             carried.pid,
             carried.about,

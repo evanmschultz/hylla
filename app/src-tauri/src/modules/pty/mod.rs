@@ -206,6 +206,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
         }
     }
     log::info!("pty opened id={id} cols={cols} rows={rows} by a window: {asked_by_a_window}");
+    tell_listed(&told, id);
     // After the insert, so a window that hears it can bind the terminal.
     if !asked_by_a_window {
         if let Err(e) = told.emit(OPENED_EVENT, opened) {
@@ -649,10 +650,15 @@ pub(crate) fn remote_end(id: u32) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn pty_close(state: tauri::State<PtyState>, id: u32) -> Result<(), String> {
+pub fn pty_close<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<PtyState>,
+    id: u32,
+) -> Result<(), String> {
     let session = state.sessions.write().unwrap().remove(&id);
     if let Some(s) = session {
         close_session(id, s);
+        tell_listed(&app, id);
     } else {
         log::debug!("pty_close: unknown id={id}");
     }
@@ -813,6 +819,22 @@ pub async fn pty_sessions() -> Result<Vec<TerminalSession>, String> {
     tauri::async_runtime::spawn_blocking(terminal_sessions)
         .await
         .map_err(|e| format!("pty_sessions: {e}"))?
+}
+
+/// What every window, and every phone listening, hears when a terminal opens
+/// or closes, so every list of terminals shows it at once (DL-656).
+pub(crate) const SESSIONS_EVENT: &str = "hylla:pty-sessions";
+
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+struct Listed {
+    id: u32,
+}
+
+fn tell_listed<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
+    use tauri::Emitter;
+    if let Err(e) = app.emit(SESSIONS_EVENT, Listed { id }) {
+        log::warn!("pty {id}: telling the windows and phones it opened or closed: {e}");
+    }
 }
 
 /// What every window, and every phone listening, hears when a terminal is
@@ -1110,6 +1132,10 @@ pub struct Reattached {
     /// Plain words for a shell lost without an exit, such as when the
     /// terminal service stopped. Shown in place of an exit code.
     pub lost: Option<String>,
+    /// The size each part of the replay was drawn at, `at` counted in its
+    /// bytes. A part read at another width loses the rows a shell wrapped;
+    /// empty when no size is known, and the page then reads it at `cols`.
+    pub sizes: Vec<hylla_sessions::ring::SizeAt>,
 }
 
 /// Binds a live desktop session to the page's channels. The replay goes down
@@ -1152,8 +1178,8 @@ fn bind(
     let (cols, rows) =
         size_of(session).ok_or_else(|| format!("{cmd}: pty {id} size unreadable"))?;
     let mut sink = session::lock_sink(&session.sink);
-    let (replayed, replay_bytes) = match sink.reload.as_ref().map(|r| r.snapshot()) {
-        None => (Replayed::None, 0),
+    let (replayed, replay_bytes, sizes) = match sink.reload.as_ref().map(|r| r.snapshot()) {
+        None => (Replayed::None, 0, Vec::new()),
         Some(replay) => {
             let replayed = if replay.history_cut() {
                 Replayed::Truncated
@@ -1166,7 +1192,7 @@ fn bind(
                     .send(Response::new(replay.bytes))
                     .map_err(|e| format!("{cmd}: replay to pty {id} failed: {e}"))?;
             }
-            (replayed, len)
+            (replayed, len, replay.sizes)
         }
     };
     // Gone with nobody to tell: this page is told now, and the session stays
@@ -1187,6 +1213,7 @@ fn bind(
             replay_bytes,
             exited,
             lost,
+            sizes,
         });
     }
     sink.bind(on_data, on_exit);
@@ -1198,6 +1225,7 @@ fn bind(
         replay_bytes,
         exited: None,
         lost: None,
+        sizes,
     })
 }
 
@@ -1862,6 +1890,11 @@ mod tests {
                 replay_bytes: 5,
                 exited,
                 lost: lost.map(str::to_owned),
+                sizes: vec![hylla_sessions::ring::SizeAt {
+                    at: 2,
+                    cols: 30,
+                    rows: 20,
+                }],
             })
             .expect("serializes")
         };
@@ -1885,6 +1918,7 @@ mod tests {
                     "replayBytes": 5,
                     "exited": exited,
                     "lost": lost,
+                    "sizes": [{ "at": 2, "cols": 30, "rows": 20 }],
                 })
             })
         );
@@ -1933,6 +1967,24 @@ mod tests {
         assert_eq!(
             declared.trim().trim_end_matches(';'),
             format!("{OPENED_EVENT:?}")
+        );
+    }
+
+    #[test]
+    fn ts_sessions_and_renamed_events_match_the_rust_names() {
+        let src = include_str!("../../../../src/modules/terminal/lib/terminalNames.ts");
+        let declared = |name: &str| {
+            let prefix = format!("export const {name} = ");
+            src.lines()
+                .find_map(|l| l.strip_prefix(prefix.as_str()))
+                .map(|v| v.trim().trim_end_matches(';').to_owned())
+        };
+        assert_eq!(
+            (declared("SESSIONS_EVENT"), declared("RENAMED_EVENT")),
+            (
+                Some(format!("{SESSIONS_EVENT:?}")),
+                Some(format!("{RENAMED_EVENT:?}"))
+            )
         );
     }
 
@@ -2495,6 +2547,53 @@ mod tests {
             });
         }
 
+        /// A phone narrows the terminal, the desktop widens it, and the app
+        /// quits: the next launch's replay says which part was drawn at
+        /// which width, so the page reads the narrow part narrow and the
+        /// rows its shell wrapped there are not erased.
+        #[test]
+        fn a_relaunch_replays_each_part_at_the_size_it_was_drawn_at() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 36, data, exit);
+            resize(&session, 36, 30, 24).expect("narrow");
+            type_into(&map, 36, "echo nar$((1+1))row\n");
+            wait_for("the narrow output", || has(&page, "nar2row"));
+            resize(&session, 36, 120, 24).expect("wide");
+            type_into(&map, 36, "echo wi$((1+2))de\n");
+            wait_for("the wide output", || has(&page, "wi3de"));
+            drop(session);
+
+            quit(&map);
+            let (map, _) = relaunch(link);
+            let (next_page, data) = recording();
+            let (_, exit) = quiet();
+            let got = reattach(&map, 36, data, exit).expect("reattach");
+            let replay = next_page.lock().unwrap()[..got.replay_bytes].to_vec();
+            let part = |cols: u16| {
+                let i = got.sizes.iter().rposition(|s| s.cols == cols)?;
+                let from = got.sizes[i].at as usize;
+                let to = got.sizes.get(i + 1).map_or(replay.len(), |s| s.at as usize);
+                Some(String::from_utf8_lossy(&replay[from..to]).into_owned())
+            };
+            let narrow = part(30).unwrap_or_default();
+            let wide = part(120).unwrap_or_default();
+            assert_eq!(
+                (
+                    got.sizes.last().map(|s| s.cols),
+                    narrow.contains("nar2row"),
+                    narrow.contains("wi3de"),
+                    wide.contains("wi3de"),
+                ),
+                (Some(120), true, false, true),
+                "sizes {:?}",
+                got.sizes
+            );
+            map.read().unwrap()[&36].kill().expect("end the shell");
+        }
+
         #[test]
         fn a_resize_reaches_the_daemon_shell() {
             let (link, _dir) = private();
@@ -3044,6 +3143,7 @@ mod tests {
                             rows: 24,
                             offset: 0,
                             resumed: false,
+                            sizes: Vec::new(),
                         };
                         proto::write_json(&mut stream, Tag::Attached, &attached).unwrap();
                         proto::write_replay(&mut stream, b"").unwrap();

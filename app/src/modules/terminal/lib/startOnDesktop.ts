@@ -1,3 +1,8 @@
+import {
+  clearLinkNotice,
+  onLinkStatus,
+  sayLinkNotice,
+} from "@/lib/remote/linkStatus";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
@@ -11,7 +16,32 @@ export class StartRefused extends Error {}
 
 /** The device could not reach the computer, so nothing started there. */
 export const UNREACHABLE_WORDS =
-  "This device can't reach Hylla on your computer, so no terminal started. If Hylla is closed there, open it. Then press Enter to try again.";
+  "No terminal started: this device can't reach Hylla on your computer. If Hylla is closed there, open it, then press New again.";
+
+/** The ask never left the device, so no terminal exists anywhere for it. */
+export class StartUnreachable extends StartRefused {
+  constructor() {
+    super(UNREACHABLE_WORDS);
+  }
+}
+
+const NOTHING_STARTED = "nothing-started";
+let offLive: (() => void) | null = null;
+
+/**
+ * Says that New started nothing where the link is said, not in a terminal:
+ * no terminal exists to hold the words, and they stop being true once the
+ * link is back, so they go then.
+ */
+export function sayNothingStarted(): void {
+  sayLinkNotice(NOTHING_STARTED, UNREACHABLE_WORDS);
+  offLive ??= onLinkStatus((status) => {
+    if (status !== "live") return;
+    clearLinkNotice(NOTHING_STARTED);
+    offLive?.();
+    offLive = null;
+  });
+}
 
 /** The link dropped after the ask left, so a terminal may have started. */
 export const DROPPED_WORDS =
@@ -75,7 +105,9 @@ export async function startOnDesktop(
 function refusal(e: unknown): unknown {
   if (isLinkFailure(e)) {
     console.warn("[hylla] starting a terminal on the computer:", String(e));
-    return new StartRefused(neverSent(e) ? UNREACHABLE_WORDS : DROPPED_WORDS);
+    return neverSent(e)
+      ? new StartUnreachable()
+      : new StartRefused(DROPPED_WORDS);
   }
   if (String(e).includes('"pty_open" is not declared')) {
     console.warn("[hylla] starting a terminal on the computer:", String(e));

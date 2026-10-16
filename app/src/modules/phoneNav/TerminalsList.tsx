@@ -138,7 +138,9 @@ export function TerminalsList({
           >
             Loading...
           </p>
-        ) : listing.kind === "waiting" ? (
+        ) : listing.kind === "waiting" && rows.length === 0 ? (
+          // Under rows that show, "will show" is false; the band already says
+          // the link is away.
           <p
             role="status"
             className="px-4 py-2 text-body text-muted-foreground"
@@ -198,19 +200,13 @@ export function useTerminalRows({
   // brings one, and each row is only the last screen the phone kept.
   const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
   // Each row is named as the terminal service names its terminal, the name
-  // the desktop's tab shows: a terminal listed that has no name here yet,
-  // such as one just opened on the computer, has its name read now.
+  // the desktop's tab shows. That name follows the program running in it,
+  // which the computer announces to no one, so the names are read again with
+  // every listing.
   const names = useTerminalNames((s) => s.names);
-  const unnamed =
-    listing.kind === "ready"
-      ? listing.sessions
-          .filter((s) => !names.has(s.id))
-          .map((s) => s.id)
-          .join(",")
-      : "";
   useEffect(() => {
-    if (unnamed !== "") void refreshTerminalNames();
-  }, [unnamed]);
+    if (listing.kind === "ready") void refreshTerminalNames();
+  }, [listing]);
   const rows = terminalRows(
     terminals,
     listing.kind === "ready" ? listing.sessions : [],

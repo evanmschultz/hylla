@@ -34,6 +34,9 @@ export type TerminalSession = {
 /** `RENAMED_EVENT` in `src-tauri/src/modules/pty/mod.rs`. */
 export const RENAMED_EVENT = "hylla:pty-renamed";
 
+/** `SESSIONS_EVENT` in `src-tauri/src/modules/pty/mod.rs`: a terminal opened or closed. */
+export const SESSIONS_EVENT = "hylla:pty-sessions";
+
 /** The last part of a folder, as a terminal's name shows it. */
 export function folderName(folder: string): string {
   const parts = folder.split(/[\\/]/).filter(Boolean);

@@ -5,6 +5,7 @@ import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  bufferText,
   DesktopIpc,
   DesktopMirror,
   fitMeasures,
@@ -908,6 +909,71 @@ describe("useTerminalSession desktop leaf", () => {
     ).toEqual(["resize:100x30", "write:REPLAY", "resize:80x24"]);
   });
 
+  // zsh wraps a long line at the margin by writing a space, then `\r\x1b[K`.
+  // Read wider than it was drawn, the space does not wrap and the erase wipes
+  // the line's first row: the command a phone typed vanished on the desktop.
+  it("each part of a replay is parsed at the size it was drawn at", async () => {
+    const narrow = `P> ${"abcdefghijklmnopqrstuvwxyz0"} \r\x1b[Krest-of-line\r\ntick-1\r\n`;
+    const wide = "P> echo wide\r\nwide\r\n";
+    const replay = narrow + wide;
+    const { leafId } = await reattachWith(
+      {
+        cols: 100,
+        rows: 30,
+        replayed: "full",
+        replayBytes: replay.length,
+        sizes: [
+          { at: 0, cols: 30, rows: 24 },
+          { at: narrow.length, cols: 100, rows: 30 },
+        ],
+      },
+      (onData) => send(onData, replay),
+    );
+    const term = termOf(leafId);
+    await term.flush();
+    // Two rows, as the narrow terminal showed them: the erase at the start of
+    // the second row ends the wrap, so xterm does not join them on widening.
+    expect(bufferText(term.term).split("\n")).toEqual([
+      "P> abcdefghijklmnopqrstuvwxyz0",
+      "rest-of-line",
+      "tick-1",
+      "P> echo wide",
+      "wide",
+    ]);
+    expect([term.cols, term.rows]).toEqual([80, 24]);
+  });
+
+  // A relaunch restores tabs out of sight too: their replay waits in the ring.
+  it("a replay parked while its tab is out of sight keeps the sizes it was drawn at", async () => {
+    const narrow = `P> ${"abcdefghijklmnopqrstuvwxyz0"} \r\x1b[Krest-of-line\r\n`;
+    const replay = `${narrow}wide\r\n`;
+    const { leafId, hook } = await reattachWith(
+      {
+        cols: 100,
+        rows: 30,
+        replayed: "full",
+        replayBytes: replay.length,
+        sizes: [
+          { at: 0, cols: 30, rows: 24 },
+          { at: narrow.length, cols: 100, rows: 30 },
+        ],
+      },
+      (onData) => send(onData, replay),
+      false,
+    );
+    expect(pool.getLiveSlotForLeaf(leafId)).toBeNull();
+    hook.rerender({ shown: true });
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
+    const term = termOf(leafId);
+    await term.flush();
+    expect(bufferText(term.term).split("\n")).toEqual([
+      "P> abcdefghijklmnopqrstuvwxyz0",
+      "rest-of-line",
+      "wide",
+    ]);
+    expect([term.cols, term.rows]).toEqual([80, 24]);
+  });
+
   it("a replay arriving after the reply still comes first, and its note after it", async () => {
     const { leafId } = await reattachWith(
       { cols: 80, rows: 24, replayed: "truncated", replayBytes: 6 },
@@ -1547,20 +1613,42 @@ describe("useTerminalSession starting a terminal from the phone", () => {
     }
   });
 
-  it("says in plain words that the computer is out of reach, and starts no second one", async () => {
+  // Words in the grid sit under the not-live cover, blurred, and outlive the
+  // link in the scrollback: the refusal is said where the link is, the leaf
+  // that started nothing is handed back to be dropped, and the words go when
+  // the link is back.
+  it("out of reach, says so where the link is, drops the leaf, and clears once the link is back", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
     const { UNREACHABLE_WORDS } = await import("./startOnDesktop");
-    const { leafId } = await mountStarting(() => {
-      throw new RemoteNotConnected("pty_open");
-    });
-    await waitFor(async () =>
-      expect(await shownIn(leafId)).toContain(UNREACHABLE_WORDS),
+    const { linkNotices, setLinkStatus, clearLinkNotices } = await import(
+      "@/lib/remote/linkStatus"
     );
-    const shown = await shownIn(leafId);
-    expect(shown).not.toMatch(/RemoteNotConnected|pty_open|failed to start/);
-    expect(ipc.argsOf("pty_open")).toHaveLength(1);
-    vi.restoreAllMocks();
+    clearLinkNotices();
+    setLinkStatus("connecting");
+    const dropped: number[] = [];
+    const off = session.subscribeNothingStarted((leaf) => dropped.push(leaf));
+    try {
+      const { leafId } = await mountStarting(() => {
+        throw new RemoteNotConnected("pty_open");
+      });
+      await waitFor(() => expect(dropped).toEqual([leafId]));
+      expect(linkNotices()).toEqual([UNREACHABLE_WORDS]);
+      const shown = await shownIn(leafId);
+      expect(shown).not.toContain("can't reach");
+      expect(shown).not.toMatch(/RemoteNotConnected|pty_open|failed to start/);
+      expect(ipc.argsOf("pty_open")).toHaveLength(1);
+      // One way to try again, and it is the one the reader has: New.
+      expect(UNREACHABLE_WORDS.match(/again/g)).toHaveLength(1);
+      expect(UNREACHABLE_WORDS).not.toMatch(/Enter/);
+      setLinkStatus("live");
+      expect(linkNotices()).toEqual([]);
+    } finally {
+      off();
+      clearLinkNotices();
+      setLinkStatus("connecting");
+      vi.restoreAllMocks();
+    }
   });
 
   it("says in plain words that the computer has not allowed it, and where to allow it", async () => {

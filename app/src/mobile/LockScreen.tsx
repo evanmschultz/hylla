@@ -40,8 +40,10 @@ export function LockScreen({
             this device. Unlock to pair again.
           </p>
         ) : (
+          // A person knows their computer, not its address; the computer's
+          // own name comes over the link, which the lock keeps shut.
           <p className="text-body text-muted-foreground">
-            Unlock to reach <span className="font-mono">{host}</span>.
+            Unlock to reach Hylla on your computer.
           </p>
         )}
       </header>

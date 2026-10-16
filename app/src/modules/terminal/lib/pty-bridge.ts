@@ -36,7 +36,16 @@ export type Reattached = {
    * service stopped. Shown in place of an exit code.
    */
   lost: string | null;
+  /**
+   * The size each part of the replay was drawn at, `at` counted in its
+   * bytes. A part read at another width loses the rows its shell wrapped.
+   * Absent or empty: the replay is read at `cols` x `rows`.
+   */
+  sizes?: SizeAt[];
 };
+
+/** The terminal's size from byte `at` of some output on. */
+export type SizeAt = { at: number; cols: number; rows: number };
 
 /** What `pty_reattach` answers. */
 export type ReattachReply = Omit<Reattached, "session">;

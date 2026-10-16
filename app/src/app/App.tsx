@@ -184,6 +184,7 @@ import {
 } from "./components/WorkspaceInputBar";
 import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
+import { usePhoneNewTerminal } from "./hooks/usePhoneNewTerminal";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import {
   resetTabTerminal,
@@ -1017,9 +1018,33 @@ export default function App() {
   });
   const askPresence = usePresence(Boolean(askPopup), 120);
 
-  const openNewTab = useCallback(() => {
+  const openNewTabHere = useCallback(() => {
     newTab(inheritedCwdForNewTab());
   }, [newTab, inheritedCwdForNewTab]);
+  // A leaf that started nothing holds no terminal, so it goes; a space it
+  // leaves empty gets the board, as a closed mirror's does.
+  const dropNothingStarted = useCallback(
+    (leafId: number) => {
+      const now = tabsRef.current;
+      const tab = now.find(
+        (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
+      );
+      if (tab?.kind !== "terminal") return;
+      if (
+        leafIds(tab.paneTree).length === 1 &&
+        !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId)
+      ) {
+        openFeatureTab("kanban");
+      }
+      closePaneByLeaf(leafId);
+    },
+    [closePaneByLeaf, openFeatureTab],
+  );
+  const openNewTab = usePhoneNewTerminal(
+    isPhoneBuild(),
+    openNewTabHere,
+    dropNothingStarted,
+  );
 
   const openNewPrivateTab = useCallback(() => {
     newPrivateTab(inheritedCwdForNewTab());
@@ -2065,6 +2090,7 @@ export default function App() {
               home={home}
               onCd={sendCd}
               fallbackLabel={activeSessionName}
+              showsFolder={isTerminalTab || activeFilePath !== null}
               onWorkspaceChange={handleWorkspaceChange}
               onOpenMini={openMini}
               hasComposer={hasComposer}

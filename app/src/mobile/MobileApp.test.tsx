@@ -825,6 +825,28 @@ describe("mobile entry", () => {
     expect(screen.queryByText(/unlock to reach/i)).toBeNull();
   });
 
+  // A person knows their computer, not its address: the lock never shows one.
+  it("locked, the lock screen names what the unlock reaches without an address", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.lock = { locked: true, enabled: true };
+    mockPhoneShell({
+      link,
+      answer: (cmd) => {
+        if (cmd === "plugin:app|name") return "Hylla Dev";
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    render(<App />);
+
+    await screen.findByRole("heading", { name: /hylla is locked/i });
+    expect(document.body.textContent).toContain(
+      "Unlock to reach Hylla on your computer.",
+    );
+    expect(document.body.textContent).not.toContain(PINNED.host);
+  });
+
   // The lock screen draws before the app, whose theme follows the device. A
   // switch to light while it shows must reach it: left dark, the status bar
   // turns light and its black clock sits on black.

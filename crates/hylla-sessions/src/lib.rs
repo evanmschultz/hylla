@@ -38,3 +38,4 @@ pub use proto::{
     Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open, PROTOCOL,
     Resize,
 };
+pub use ring::SizeAt;

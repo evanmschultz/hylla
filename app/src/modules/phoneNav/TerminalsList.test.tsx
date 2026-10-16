@@ -5,6 +5,7 @@ import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
+import { SESSIONS_EVENT } from "@/modules/terminal/lib/terminalNames";
 import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
 import {
   act,
@@ -45,9 +46,20 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: unknown) => invoke(cmd, args),
   transformCallback: () => 0,
 }));
+/** What this phone listens to on the computer, by event name. */
+const heard = new Map<string, Set<() => void>>();
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async () => () => {},
+  listen: async (event: string, handler: () => void) => {
+    const all = heard.get(event) ?? new Set();
+    all.add(handler);
+    heard.set(event, all);
+    return () => all.delete(handler);
+  },
 }));
+/** The computer telling every listener `event` happened. */
+const tell = (event: string) => {
+  for (const handler of heard.get(event) ?? []) handler();
+};
 
 beforeEach(() => {
   computer.sessions = [];
@@ -224,6 +236,42 @@ describe("the phone's terminal list", () => {
         .getByRole("button", { name: /^Terminal 1/ })
         .getAttribute("aria-current"),
     ).toBeNull();
+  });
+
+  // New tapped while the computer was closed left a tab whose shell never
+  // started: it stayed a "New terminal … On screen" row with nothing behind
+  // it, four rows for three terminals, through every relaunch.
+  it("lists no row for a tab whose shell never started, and lists it once it has", async () => {
+    computer.sessions = [session(1, 100), session(2, 200), session(3, 300)];
+    const props = {
+      terminals: [started(11), showing(2, 2, 200)],
+      activeId: 11,
+      onPick: vi.fn(),
+      onNew: vi.fn(),
+      desktop: DESKTOP,
+      shells: SHELLS,
+    };
+    const { rerender } = render(<TerminalsList {...props} />);
+    await waitFor(() => expect(allLines()).toHaveLength(3));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(allLines().map((l) => l[0])).toEqual([
+      "Terminal 1",
+      "Terminal 2",
+      "Terminal 3",
+    ]);
+    expect(screen.queryByTestId("on-screen")).toBeNull();
+    // Control: once its shell has a number, the same tab is a row.
+    bound.set(110, 4);
+    try {
+      computer.sessions = [...computer.sessions, session(4, 400)];
+      rerender(<TerminalsList {...props} />);
+      await waitFor(() =>
+        expect(allLines().map((l) => l[0])).toContain("Terminal 4"),
+      );
+      expect(screen.getByTestId("on-screen")).toBeTruthy();
+    } finally {
+      bound.delete(110);
+    }
   });
 
   it("a tap shows the terminal: its tab where one shows it, else it opens one", async () => {
@@ -450,6 +498,34 @@ describe("the phone's terminal list", () => {
     vi.restoreAllMocks();
   });
 
+  // A line saying the terminals will show reads as false under terminals that
+  // already show.
+  it("a listing that waits on the link says nothing under terminals that are listed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    computer.sessions = new RemoteNotConnected("remote_sessions");
+    setLinkStatus("connecting");
+    try {
+      render(
+        <TerminalsList
+          terminals={[showing(2, 2, 200)]}
+          activeId={0}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      await waitFor(() => expect(screen.queryByText(/Loading/)).toBeNull());
+      expect(allLines()).toHaveLength(1);
+      expect(
+        screen.queryByText("The terminals show once your computer connects."),
+      ).toBeNull();
+    } finally {
+      setLinkStatus("connecting");
+      vi.restoreAllMocks();
+    }
+  });
+
   // The computer removed this phone: no listing is coming and none will. The
   // band says why, once; the list says only its effect, never that the
   // computer will connect, and offers no Refresh that cannot work.
@@ -500,8 +576,7 @@ describe("the phone's terminal list", () => {
   });
 
   // Removed, a row is only the last screen the phone kept of a terminal. A
-  // tab whose shell never started read "New terminal", which looks like the
-  // action that starts one.
+  // tab whose shell never started kept no screen of one, so it is no row.
   it("removed, names each row as the last screen of its terminal, never as New", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     computer.sessions = new RemoteNotConnected("remote_sessions");
@@ -517,8 +592,7 @@ describe("the phone's terminal list", () => {
           shells={SHELLS}
         />,
       );
-      // Control: on a phone still paired, the unstarted one is "New terminal".
-      await waitFor(() => expect(allLines()).toHaveLength(2));
+      await waitFor(() => expect(allLines()).toHaveLength(1));
       const before = allLines().map((l) => l[0]);
       act(() => setLinkRemoved(true));
       expect({
@@ -526,8 +600,8 @@ describe("the phone's terminal list", () => {
         after: allLines().map((l) => l[0]),
         anyNew: screen.queryAllByRole("button", { name: /new/i }).length,
       }).toEqual({
-        before: ["Terminal 2", "New terminal"],
-        after: ["Last screen of Terminal 2", "Last screen of a terminal"],
+        before: ["Terminal 2"],
+        after: ["Last screen of Terminal 2"],
         anyNew: 0,
       });
     } finally {
@@ -565,6 +639,120 @@ describe("the phone's terminal list", () => {
           "Terminal 3",
         ]),
       );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The computer tells every phone when a terminal opens or closes there, so
+  // a list left open shows it at once, never a poll later (DL-656).
+  it("an open list shows a terminal opened on the computer the moment it is told", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    try {
+      computer.sessions = [session(1, 100)];
+      render(
+        <TerminalsList
+          terminals={[]}
+          activeId={0}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(allLines()).toHaveLength(1);
+
+      computer.sessions = [session(1, 100), session(2, 200)];
+      await act(async () => {
+        tell(SESSIONS_EVENT);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(allLines().map((l) => l[0])).toEqual(["Terminal 1", "Terminal 2"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a telling that lands while the list is being read is read once more", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const real = invoke.getMockImplementation();
+    if (!real) throw new Error("the computer's answers are not set");
+    try {
+      // The first listing is held until the test answers it.
+      let answer: (v: Session[]) => void = () => {};
+      let held = false;
+      invoke.mockImplementation((cmd, args) => {
+        if (cmd !== "remote_sessions" || held) return real(cmd, args);
+        held = true;
+        return new Promise<unknown>((r) => (answer = r));
+      });
+      render(
+        <TerminalsList
+          terminals={[]}
+          activeId={0}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      computer.sessions = [session(1, 100)];
+      await act(async () => {
+        tell(SESSIONS_EVENT);
+        // The first read answers with the list from before the terminal opened.
+        answer([]);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(allLines().map((l) => l[0])).toEqual(["Terminal 1"]);
+    } finally {
+      invoke.mockImplementation(real);
+      vi.useRealTimers();
+    }
+  });
+
+  // The name follows the program running in the terminal. The phone read the
+  // name once and kept "zsh" while the desktop's tab said "sleep".
+  it("an open list renames a terminal when the program in it changes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const described = (command: string) => [
+      {
+        id: 5,
+        shellPid: 500,
+        name: null,
+        command,
+        folder: "/Users/evan/workspace",
+        startedMs: null,
+        outputMs: null,
+        ended: null,
+        service: "test",
+      },
+    ];
+    try {
+      computer.sessions = [session(5, 500)];
+      computer.described = described("zsh");
+      render(
+        <TerminalsList
+          terminals={[]}
+          activeId={0}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      await waitFor(() => expect(allLines()[0]?.[0]).toBe("workspace · zsh"));
+
+      computer.described = described("sleep");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      await waitFor(() => expect(allLines()[0]?.[0]).toBe("workspace · sleep"));
     } finally {
       vi.useRealTimers();
     }

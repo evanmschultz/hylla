@@ -174,7 +174,7 @@ async function openPairedSettings(page: Page): Promise<void> {
  * (DL-598, DL-609), so they are read and saved but not held to main.
  */
 const MAIN: Record<string, Record<string, number>> = {
-  locked: { Unlock: 14, "Unlock to reach .": 14 },
+  locked: { Unlock: 14, "Unlock to reach Hylla on your computer.": 14 },
   app: { Keys: 14, Compose: 14, Reconnect: 14, Dismiss: 14 },
   board: { "New card": 14 },
 };

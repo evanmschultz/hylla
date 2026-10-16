@@ -6,6 +6,7 @@
 //! says what fits its screen; the size moves only when that phone takes the
 //! terminal.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -38,6 +39,25 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(0);
 
 fn attached() -> MutexGuard<'static, Vec<Attached>> {
     ATTACHED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Each phone-opened terminal's opener, until that connection first attaches
+/// it. The phone learns the device label only at attach, so control waits
+/// for it there: the device that opens a terminal holds it first (DL-657).
+static OPENED_BY: LazyLock<Mutex<HashMap<u32, u64>>> = LazyLock::new(Mutex::default);
+
+fn opened_by() -> MutexGuard<'static, HashMap<u32, u64>> {
+    OPENED_BY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// True once, for the connection that opened `pty`, on its first attach.
+fn first_view_of_opener(pty: u32, connection: u64) -> bool {
+    let mut opened = opened_by();
+    let mine = opened.get(&pty) == Some(&connection);
+    if mine {
+        opened.remove(&pty);
+    }
+    mine
 }
 
 /// This connection as the typist of `pty`, if it attached it.
@@ -77,9 +97,17 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
     });
 
     let held = app.clone();
-    table.add("pty_open", move |args, _| {
+    table.add("pty_open", move |args, out| {
         let app = held.clone();
-        async move { open(app, args).await }
+        async move {
+            let reply = open(app, args).await?;
+            if let Reply::Json(opened) = &reply {
+                if let Some(id) = opened["id"].as_u64().and_then(|id| u32::try_from(id).ok()) {
+                    opened_by().insert(id, out.connection);
+                }
+            }
+            Ok(reply)
+        }
     });
 
     table.add("remote_sessions", |_, _| async {
@@ -220,6 +248,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
             let args = json("pty_close", args)?;
             let id = arg("pty_close", &args, "id")?;
             let state = managed::<PtyState, _>(&app)?;
+            opened_by().remove(&id);
             desktop::remote_close(&state, id)?;
             Ok(Reply::Json(Value::Null))
         }
@@ -280,8 +309,9 @@ fn device_arg(cmd: &str, args: &Map<String, Value>) -> Result<String, String> {
 /// keystrokes; `onData` then streams the size, replay-begin, the sanitized
 /// replay, replay-end and live output. The limit travels here because the
 /// phone must never compile one in, and attach is the first thing it learns
-/// before it can type. Attaching claims no right to type: control follows
-/// whoever actually types.
+/// before it can type. Attaching claims no right to type — control follows
+/// whoever actually types — except for the phone that opened the terminal,
+/// which holds it first.
 fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, String> {
     const CMD: &str = "remote_pty_attach";
     let args = json(CMD, args)?;
@@ -296,9 +326,17 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
         pty: id,
         connection,
         token,
-        device,
+        device: device.clone(),
         session: view.session.clone(),
     });
+    if first_view_of_opener(id, connection) {
+        let me = Holder { device, connection };
+        // Refused only while another side is already typing into it; that
+        // side keeps it, exactly as it would against a keystroke.
+        if let Err(held) = share::claim(id, &me, limits.typing_hold()) {
+            log::info!("remote rpc: opener of pty {id} not given control: {held}");
+        }
+    }
     let (cols, rows) = view.size;
     log::info!("remote rpc: attached session id={id} at {cols}x{rows}");
     let wait_limit_ms = limits.typing_wait_limit().as_millis() as u64;
