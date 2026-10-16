@@ -4,7 +4,7 @@ import {
 } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
 import { invoke } from "@tauri-apps/api/core";
-import type { PtySession } from "./pty-bridge";
+import type { PtySession, SizeAt } from "./pty-bridge";
 
 /**
  * A desktop terminal session this leaf mirrors. The desktop owns its lifetime;
@@ -24,6 +24,8 @@ export type RemoteHandlers = {
   onData: (bytes: Uint8Array) => void;
   onSize: (cols: number, rows: number) => void;
   onReplayBegin: (truncated: boolean) => void;
+  /** Sizes the replay's parts were drawn at, `at` counted in its bytes. */
+  onReplaySizes: (sizes: SizeAt[]) => void;
   /** Every byte of the replay has been handed to `onData`. */
   onReplayEnd: () => void;
   /** `info` is null when the phone ended the attach itself and no close frame exists. */
@@ -74,6 +76,9 @@ export function attachRemote(
           return;
         case "replay-begin":
           handlers.onReplayBegin(frame.truncated);
+          return;
+        case "replay-sizes":
+          handlers.onReplaySizes(frame.sizes);
           return;
         case "replay-end":
           handlers.onReplayEnd();

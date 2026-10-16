@@ -269,6 +269,63 @@ describe("useTerminalSession remote leaf", () => {
     expect(term.events).toEqual(["write:stale", "reset", "write:fresh"]);
   });
 
+  // zsh wraps a long line at the margin by writing a space, then `\r\x1b[K`;
+  // read at the desktop's later, wider size the erase wipes the line's first
+  // row, so a phone reconnecting after a width change lost it.
+  it("a phone's replay parses each part at the size it was drawn at", async () => {
+    const { leafId, desktop } = await mountRemote();
+    const narrow = `P> ${"abcdefghijklmnopqrstuvwxyz0"} \r\x1b[Krest-of-line\r\n`;
+    const wide = "P> echo wide\r\nwide\r\n";
+    desktop.send({ kind: "size", cols: 100, rows: 30 });
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.send({
+      kind: "replay-sizes",
+      sizes: [
+        { at: 0, cols: 30, rows: 24 },
+        { at: narrow.length, cols: 100, rows: 30 },
+      ],
+    });
+    // Split mid-part, as a large replay crosses the link in frames.
+    desktop.send({ kind: "output", data: bytes(narrow.slice(0, 20)) });
+    desktop.send({ kind: "output", data: bytes(narrow.slice(20) + wide) });
+    desktop.send({ kind: "replay-end" });
+    const term = termOf(leafId);
+    await term.flush();
+    expect(bufferText(term.term).split("\n")).toEqual([
+      "P> abcdefghijklmnopqrstuvwxyz0",
+      "rest-of-line",
+      "P> echo wide",
+      "wide",
+    ]);
+    expect([term.cols, term.rows]).toEqual([100, 30]);
+  });
+
+  it("a phone's replay parked out of sight keeps the sizes it was drawn at", async () => {
+    const { leafId, desktop, hook } = await mountRemote(false);
+    const narrow = `P> ${"abcdefghijklmnopqrstuvwxyz0"} \r\x1b[Krest-of-line\r\n`;
+    desktop.send({ kind: "size", cols: 100, rows: 30 });
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.send({
+      kind: "replay-sizes",
+      sizes: [
+        { at: 0, cols: 30, rows: 24 },
+        { at: narrow.length, cols: 100, rows: 30 },
+      ],
+    });
+    desktop.send({ kind: "output", data: bytes(`${narrow}wide\r\n`) });
+    desktop.send({ kind: "replay-end" });
+    hook.rerender({ shown: true });
+    await waitFor(() => expect(shownLeaf(leafId)).toBe(true));
+    const term = termOf(leafId);
+    await term.flush();
+    expect(bufferText(term.term).split("\n")).toEqual([
+      "P> abcdefghijklmnopqrstuvwxyz0",
+      "rest-of-line",
+      "wide",
+    ]);
+    expect([term.cols, term.rows]).toEqual([100, 30]);
+  });
+
   it("Replay-begin with no grid drops the dormant ring before the replay", async () => {
     const { mod, leafId, desktop } = await mountRemote(false);
     expect(pool.getLiveSlotForLeaf(leafId)).toBeNull();
@@ -1651,30 +1708,107 @@ describe("useTerminalSession starting a terminal from the phone", () => {
     }
   });
 
-  it("says in plain words that the computer has not allowed it, and where to allow it", async () => {
+  // The same reasons as out of reach: the grid's wrap splits words and the
+  // not-live cover blurs it, and the leaf holds no terminal. Unlike out of
+  // reach, these stay true once the link is back, so only the reader takes
+  // them down.
+  it.each([
+    {
+      state: "not allowed",
+      words: "NOT_ALLOWED_WORDS" as const,
+      refuse: async () => {
+        throw '"pty_open" is not declared in Settings > Pairing > What the phone may start';
+      },
+    },
+    {
+      state: "link dropped while starting",
+      words: "DROPPED_WORDS" as const,
+      refuse: async () => {
+        const { RemoteError } = await import("@/lib/remote/rpcClient");
+        throw new RemoteError(
+          "disconnected",
+          "the link dropped: `pty_open` was sent",
+          undefined,
+          false,
+        );
+      },
+    },
+  ])("$state: says so where the link is, in one line, and drops the leaf", async ({
+    words,
+    refuse,
+  }) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { NOT_ALLOWED_WORDS } = await import("./startOnDesktop");
-    const { leafId } = await mountStarting(() => {
-      throw '"pty_open" is not declared in Settings > Pairing > What the phone may start';
-    });
-    await waitFor(async () =>
-      expect(await shownIn(leafId)).toContain(NOT_ALLOWED_WORDS),
+    const said = (await import("./startOnDesktop"))[words];
+    const { linkNotices, setLinkStatus, clearLinkNotices } = await import(
+      "@/lib/remote/linkStatus"
     );
-    expect(await shownIn(leafId)).not.toContain('"pty_open"');
-    vi.restoreAllMocks();
+    clearLinkNotices();
+    setLinkStatus("connecting");
+    const dropped: number[] = [];
+    const off = session.subscribeNothingStarted((leaf) => dropped.push(leaf));
+    try {
+      const { leafId } = await mountStarting(refuse);
+      await waitFor(() => expect(dropped).toEqual([leafId]));
+      expect(linkNotices()).toEqual([said]);
+      const shown = await shownIn(leafId);
+      expect(shown).not.toContain("[hylla]");
+      expect(shown).not.toMatch(/"pty_open"|Press Enter/);
+      expect(ipc.argsOf("pty_open")).toHaveLength(1);
+      setLinkStatus("live");
+      expect(linkNotices()).toEqual([said]);
+    } finally {
+      off();
+      clearLinkNotices();
+      setLinkStatus("connecting");
+      vi.restoreAllMocks();
+    }
   });
 
-  // F9: the notice takes its colour from the theme's terminal palette, so a
-  // theme that changes red changes it; a fixed 24-bit colour would ignore
-  // the theme and could fail its contrast.
-  it("colours its refusal from the theme's palette, never a fixed colour", async () => {
+  // One wording per state: a later start's reason replaces the earlier one,
+  // and a reach that came back takes down only its own line.
+  it("a later refusal replaces the earlier line, and the link coming back leaves it", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
     const { NOT_ALLOWED_WORDS } = await import("./startOnDesktop");
+    const { linkNotices, setLinkStatus, clearLinkNotices } = await import(
+      "@/lib/remote/linkStatus"
+    );
+    clearLinkNotices();
+    setLinkStatus("connecting");
+    const dropped: number[] = [];
+    const off = session.subscribeNothingStarted((leaf) => dropped.push(leaf));
+    try {
+      const first = await mountStarting(() => {
+        throw new RemoteNotConnected("pty_open");
+      });
+      await waitFor(() => expect(dropped).toEqual([first.leafId]));
+      const second = await mountStarting(() => {
+        throw '"pty_open" is not declared in Settings > Pairing > What the phone may start';
+      });
+      await waitFor(() =>
+        expect(dropped).toEqual([first.leafId, second.leafId]),
+      );
+      expect(linkNotices()).toEqual([NOT_ALLOWED_WORDS]);
+      setLinkStatus("live");
+      expect(linkNotices()).toEqual([NOT_ALLOWED_WORDS]);
+    } finally {
+      off();
+      clearLinkNotices();
+      setLinkStatus("connecting");
+      vi.restoreAllMocks();
+    }
+  });
+
+  // F9: a start failure still said in the grid takes its colour from the
+  // theme's terminal palette, so a theme that changes red changes it; a fixed
+  // 24-bit colour would ignore the theme and could fail its contrast.
+  it("colours its refusal from the theme's palette, never a fixed colour", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const { leafId } = await mountStarting(() => {
-      throw '"pty_open" is not declared in Settings > Pairing > What the phone may start';
+      throw new Error("the computer answered something else");
     });
     await waitFor(async () =>
-      expect(await shownIn(leafId)).toContain(NOT_ALLOWED_WORDS),
+      expect(await shownIn(leafId)).toContain("failed to start shell"),
     );
     const buffer = termOf(leafId).term.buffer.active;
     let colour: { palette: boolean; rgb: boolean; index: number } | null = null;

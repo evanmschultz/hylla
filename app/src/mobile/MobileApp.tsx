@@ -278,7 +278,6 @@ function PairedPhone({
         <PrivacyCover />
       ) : gate.kind === "locked" ? (
         <LockScreen
-          host={desktop.host}
           error={gate.error}
           busy={gate.busy}
           removed={removed}

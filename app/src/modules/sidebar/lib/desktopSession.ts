@@ -1,10 +1,10 @@
+import { deviceKind } from "@/lib/deviceKind";
 import {
   ConnectionError,
   type ConnectionEvents,
   type ConnectionState,
   type RemoteConnection,
 } from "@/lib/remote/connection";
-import { deviceKind } from "@/lib/deviceKind";
 import type { CloseInfo, ServerFrame } from "@/lib/remote/frames";
 import {
   linkStatus,
@@ -125,6 +125,26 @@ const UNPAIRED: CloseInfo = {
   reason: "this device is no longer paired with that desktop",
 };
 
+/** `[at, cols, rows]` triples, or null when any entry is not one. */
+function replaySizes(
+  raw: unknown,
+): { at: number; cols: number; rows: number }[] | null {
+  if (!Array.isArray(raw)) return null;
+  const sizes = [];
+  for (const entry of raw) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 3 ||
+      !entry.every((n) => Number.isSafeInteger(n) && n >= 0)
+    ) {
+      return null;
+    }
+    const [at, cols, rows] = entry as number[];
+    sizes.push({ at, cols, rows });
+  }
+  return sizes;
+}
+
 function toFrame(message: unknown): ServerFrame | null {
   // By tag, not `instanceof`: a buffer from another realm is still bytes.
   if (Object.prototype.toString.call(message) === "[object ArrayBuffer]") {
@@ -141,6 +161,10 @@ function toFrame(message: unknown): ServerFrame | null {
   }
   if (m.replay === "begin" && typeof m.truncated === "boolean") {
     return { kind: "replay-begin", truncated: m.truncated };
+  }
+  if (m.replay === "sizes") {
+    const sizes = replaySizes((message as { sizes?: unknown }).sizes);
+    return sizes ? { kind: "replay-sizes", sizes } : null;
   }
   if (m.replay === "end") return { kind: "replay-end" };
   return null;

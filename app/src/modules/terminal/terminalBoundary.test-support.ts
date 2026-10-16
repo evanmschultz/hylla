@@ -306,7 +306,12 @@ export class DesktopMirror {
             ? { replay: "begin", truncated: frame.truncated }
             : frame.kind === "replay-end"
               ? { replay: "end" }
-              : frame;
+              : frame.kind === "replay-sizes"
+                ? {
+                    replay: "sizes",
+                    sizes: frame.sizes.map((s) => [s.at, s.cols, s.rows]),
+                  }
+                : frame;
     internals().runCallback(id, { message, index: this.sent++ });
   }
 

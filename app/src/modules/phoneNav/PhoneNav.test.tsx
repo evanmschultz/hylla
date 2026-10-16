@@ -23,8 +23,8 @@ import {
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneNav } from "./PhoneNav";
-import { forgetTerminalVisits } from "./terminalNews";
 import { terminalsPanel } from "./TerminalsList";
+import { forgetTerminalVisits } from "./terminalNews";
 import { usePhoneDrawer } from "./usePhoneDrawer";
 
 afterEach(cleanup);

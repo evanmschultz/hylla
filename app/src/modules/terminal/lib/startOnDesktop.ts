@@ -25,17 +25,24 @@ export class StartUnreachable extends StartRefused {
   }
 }
 
+// One source for every reason a start failed, so the line says the latest
+// start's state and never two that disagree.
 const NOTHING_STARTED = "nothing-started";
 let offLive: (() => void) | null = null;
 
 /**
- * Says that New started nothing where the link is said, not in a terminal:
- * no terminal exists to hold the words, and they stop being true once the
- * link is back, so they go then.
+ * Says why New started nothing where the link is said, not in a terminal: no
+ * terminal on this device holds the words, and a terminal's wrap and its
+ * not-live cover would hide them. Out of reach stops being true once the link
+ * is back, so it goes then; any other reason stays until the reader takes it
+ * down or a later start says its own.
  */
-export function sayNothingStarted(): void {
-  sayLinkNotice(NOTHING_STARTED, UNREACHABLE_WORDS);
-  offLive ??= onLinkStatus((status) => {
+export function sayNothingStarted(words: string = UNREACHABLE_WORDS): void {
+  sayLinkNotice(NOTHING_STARTED, words);
+  offLive?.();
+  offLive = null;
+  if (words !== UNREACHABLE_WORDS) return;
+  offLive = onLinkStatus((status) => {
     if (status !== "live") return;
     clearLinkNotice(NOTHING_STARTED);
     offLive?.();

@@ -14,6 +14,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hylla_config::Cascade;
+use hylla_sessions::ring::SizeAt;
 
 use super::server::RemoteError;
 use crate::modules::pty::fanout::Replay;
@@ -166,10 +167,26 @@ impl SessionLimits {
     pub(super) fn replay(&self, replay: &Replay) -> CleanReplay {
         let mut sanitizer = OutputSanitizer::new(self.osc.clone());
         let mut bytes = Vec::with_capacity(replay.bytes.len());
-        sanitizer.process(&replay.bytes, &mut bytes);
+        let mut sizes = Vec::with_capacity(replay.sizes.len());
+        // Cleaned part by part, so each size names where its part begins in
+        // the bytes the phone gets rather than in what the filter took in.
+        let mut from = 0;
+        for size in &replay.sizes {
+            let at = usize::try_from(size.at)
+                .unwrap_or(usize::MAX)
+                .clamp(from, replay.bytes.len());
+            sanitizer.process(&replay.bytes[from..at], &mut bytes);
+            from = at;
+            sizes.push(SizeAt {
+                at: bytes.len() as u64,
+                ..*size
+            });
+        }
+        sanitizer.process(&replay.bytes[from..], &mut bytes);
         CleanReplay {
             truncated: replay.history_cut(),
             bytes,
+            sizes,
             live: Live(sanitizer),
         }
     }
@@ -267,6 +284,8 @@ impl Drop for Repainting {
 pub(super) struct CleanReplay {
     pub truncated: bool,
     pub bytes: Vec<u8>,
+    /// The size each part of `bytes` was drawn at, `at` counted in `bytes`.
+    pub sizes: Vec<SizeAt>,
     pub live: Live,
 }
 

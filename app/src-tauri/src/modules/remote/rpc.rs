@@ -18,6 +18,8 @@ mod events;
 mod frames;
 mod pty;
 
+pub(crate) use pty::terminal_ended;
+
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
@@ -966,6 +968,11 @@ mod tests {
     /// The declared frame bound, as a unit outside a served link sees it.
     pub(super) fn max_frame() -> usize {
         super::super::server::declared_max_frame(&declaration(None)).expect("a declared bound")
+    }
+
+    /// The declared session limits, as a unit outside a served link sees them.
+    pub(super) fn session_limits() -> SessionLimits {
+        SessionLimits::declared(&declaration(None)).expect("the session limits")
     }
 
     /// The declared part bounds, as a unit outside a served link sees them.
@@ -2605,6 +2612,149 @@ mod tests {
                     serde_json::json!({"id": pty}),
                 ]
             ),
+        );
+    }
+
+    /// A phone that starts listening to the terminal list, and a second
+    /// phone, over the real daemon.
+    async fn list_watcher(
+        app: &tauri::App<tauri::test::MockRuntime>,
+    ) -> (testing::Served, Ws, Ws, Heard) {
+        const TOLD: u32 = 79;
+        let server = testing::serve(&declaration(Some(SESSION_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut watching = phone(&server).await;
+        let opening = phone(&server).await;
+        let mut heard = Heard::default();
+        send(
+            &mut watching,
+            with_args(
+                1,
+                "plugin:event|listen",
+                serde_json::json!({
+                    "event": crate::modules::pty::SESSIONS_EVENT,
+                    "target": {"kind": "Any"},
+                    "handler": TOLD,
+                }),
+            ),
+        )
+        .await;
+        hear_until(&mut watching, &mut heard, |h| h.answered(1).is_some()).await;
+        (server, watching, opening, heard)
+    }
+
+    /// Whether `watching` hears at least `count` list events within a bound.
+    async fn told_at_least(watching: &mut Ws, heard: &mut Heard, count: usize) -> bool {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            hear_until(watching, heard, |h| h.events.len() >= count),
+        )
+        .await
+        .is_ok()
+    }
+
+    /// Terminal `pty` as the service lists it once its shell has ended.
+    async fn listed_ended(pty: u32) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            let ended = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+                .await
+                .expect("the list ran")
+                .expect("the service lists")
+                .iter()
+                .any(|t| t.id == pty && t.ended.is_some());
+            if ended {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    /// A shell that exits by itself reaches every phone's list at once, and
+    /// the phone that opened it but never attached holds nothing of it after
+    /// (DL-656, DL-657).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_a_shell_that_exits_by_itself_at_once() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        let opened = told_at_least(&mut watching, &mut heard, 1).await;
+        let held_before = super::pty::opener_of(pty).is_some();
+        crate::modules::pty::test_support::desktop_write(pty, b"exit 4\r")
+            .expect("the desktop types");
+        let exited = told_at_least(&mut watching, &mut heard, 2).await;
+        let ended = listed_ended(pty).await;
+        let held_after = super::pty::opener_of(pty);
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        assert_eq!(
+            (
+                opened,
+                held_before,
+                exited,
+                ended,
+                held_after,
+                heard.events.clone()
+            ),
+            (
+                true,
+                true,
+                true,
+                true,
+                None,
+                vec![
+                    serde_json::json!({"id": pty}),
+                    serde_json::json!({"id": pty}),
+                ]
+            ),
+        );
+    }
+
+    /// A phone closing a terminal reaches every phone's list at once, a
+    /// terminal already ended too, whose close only forgets it (DL-656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_phone_hears_a_phone_close_a_terminal_at_once() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
+        let pty = open_pty(&mut opening, 1).await;
+        crate::modules::pty::test_support::desktop_write(pty, b"exit 4\r")
+            .expect("the desktop types");
+        let ended = listed_ended(pty).await;
+        // Whatever the open and the exit told is heard before the close; the
+        // wait always times out, since nothing is awaited but the quiet.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            hear_until(&mut watching, &mut heard, |_| false),
+        )
+        .await;
+        let before = heard.events.len();
+        send(
+            &mut opening,
+            with_args(2, "pty_close", serde_json::json!({ "id": pty })),
+        )
+        .await;
+        let closed = matches!(
+            answer_to(&mut opening, 2).await,
+            Some(DesktopFrame::OkJson { .. })
+        );
+        let told = told_at_least(&mut watching, &mut heard, before + 1).await;
+        let gone = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
+            .await
+            .expect("the list ran")
+            .expect("the service lists")
+            .iter()
+            .all(|t| t.id != pty);
+        crate::modules::pty::pty_close(app.handle().clone(), tauri::Manager::state(&app), pty)
+            .expect("the desktop closes it");
+        assert_eq!(
+            (ended, closed, told, gone, heard.events.last().cloned()),
+            (true, true, true, true, Some(serde_json::json!({"id": pty}))),
         );
     }
 

@@ -820,8 +820,10 @@ describe("mobile entry", () => {
 
     await screen.findByRole("heading", { name: /hylla is locked/i });
     expect(document.body.textContent).toContain(
-      `The computer at ${PINNED.host} removed this device. Unlock to pair again.`,
+      "Your computer removed this device. Unlock to pair again.",
     );
+    // A person knows their computer, not its address.
+    expect(document.body.textContent).not.toContain(PINNED.host);
     expect(screen.queryByText(/unlock to reach/i)).toBeNull();
   });
 

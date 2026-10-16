@@ -30,6 +30,7 @@ pub use requests::{
     decide as decide_pair_request, on_change as on_pair_requests_change, waiting as pair_requests,
     Decided as PairDecided, NotWaiting, PairRequest,
 };
+pub(crate) use rpc::terminal_ended;
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{
     declared_expiry_recheck, start_if_declared, start_unbound_if_declared, RemoteError,

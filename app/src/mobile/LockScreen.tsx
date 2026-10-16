@@ -5,7 +5,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import type * as React from "react";
 
 type Props = {
-  host: string;
   /** Why the last unlock, or the lock declaration, left the phone locked. */
   error: string | null;
   busy: boolean;
@@ -23,12 +22,13 @@ type Props = {
  * what refuses the desktop; this screen only asks for the unlock.
  */
 export function LockScreen({
-  host,
   error,
   busy,
   onUnlock,
   removed = false,
 }: Props): React.ReactElement {
+  // A person knows their computer, not its address; the computer's own name
+  // comes over the link, which the lock keeps shut.
   return (
     <main className="flex flex-1 flex-col items-center justify-center gap-6 overflow-y-auto p-6">
       <HugeiconsIcon icon={LockIcon} size={32} aria-hidden="true" />
@@ -36,12 +36,9 @@ export function LockScreen({
         <h1 className="text-page">Hylla is locked</h1>
         {removed ? (
           <p className="text-body text-muted-foreground">
-            The computer at <span className="font-mono">{host}</span> removed
-            this device. Unlock to pair again.
+            Your computer removed this device. Unlock to pair again.
           </p>
         ) : (
-          // A person knows their computer, not its address; the computer's
-          // own name comes over the link, which the lock keeps shut.
           <p className="text-body text-muted-foreground">
             Unlock to reach Hylla on your computer.
           </p>

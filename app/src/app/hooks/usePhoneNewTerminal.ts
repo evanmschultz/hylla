@@ -7,8 +7,9 @@ import { useCallback, useEffect, useRef } from "react";
  * New on the phone. A terminal only ever starts on the computer (DL-645 item
  * 1), so while the link is away New makes no tab: a tab there would be a row
  * for a terminal that does not exist, its words blurred under the not-live
- * cover. It says why where the link is said instead. A leaf whose ask failed
- * the same way after its tab was made is dropped by `drop`.
+ * cover. It says why where the link is said instead. A leaf whose start the
+ * computer refused or never answered after its tab was made is dropped by
+ * `drop`, its reason said in the same place.
  */
 export function usePhoneNewTerminal(
   enabled: boolean,

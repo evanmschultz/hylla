@@ -25,6 +25,10 @@ use super::AGENT_EVENT;
 const FLUSH_COALESCE: Duration = Duration::from_millis(4);
 const FLUSH_MAX_IDLE: Duration = Duration::from_millis(50);
 const READ_BUF: usize = 16 * 1024;
+/// The shell marks a command starting just before it runs the program, so
+/// the lists are told a moment later, when the program is the one in the
+/// foreground; the desktop's own tab names wait the same.
+const PROGRAM_SETTLE: Duration = Duration::from_millis(300);
 /// A ring of `cap` bytes replays everything written while that fits, and
 /// otherwise its newest bytes up to the last one written, less at most 1 KiB
 /// at the front skipped to open on a line start. At this floor that is at
@@ -444,6 +448,12 @@ pub(super) struct SessionHost {
     pub on_agent: Box<dyn Fn(AgentSignal) + Send>,
     /// Runs once the child has exited and its last output is delivered.
     pub on_reaped: Box<dyn FnOnce() + Send>,
+    /// Runs once when the shell exits by itself or is ended, after the page
+    /// is told: every list of terminals shows it ended at once (DL-656).
+    pub on_exited: Box<dyn FnOnce() + Send>,
+    /// Runs when the shell marks a command starting or ending, the marks the
+    /// desktop's own tab names follow: the program in the foreground changed.
+    pub on_program: Box<dyn Fn() + Send>,
     /// Runs with plain words when a desktop shell whose page is bound was
     /// lost without an exit: the page keeps the pane and says so, where an
     /// exit would close it.
@@ -600,7 +610,34 @@ fn fanout_cascade<R: Runtime>(app: &AppHandle<R>) -> Result<hylla_config::Cascad
 fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
     let app_agent = app.clone();
     let app_lost = app.clone();
+    let app_exited = app.clone();
+    let app_program = app.clone();
+    let settling = Arc::new(AtomicBool::new(false));
     SessionHost {
+        on_exited: Box::new(move || {
+            crate::modules::remote::terminal_ended(id);
+            super::tell_listed(&app_exited, id);
+        }),
+        // One telling per settle, however many marks arrive in it, so a burst
+        // of commands costs one read of the list, not one per mark.
+        on_program: Box::new(move || {
+            if settling.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let app = app_program.clone();
+            let settled = settling.clone();
+            let told = thread::Builder::new()
+                .name(format!("hylla-pty-program-{id}"))
+                .spawn(move || {
+                    thread::sleep(PROGRAM_SETTLE);
+                    settled.store(false, Ordering::Release);
+                    super::tell_listed(&app, id);
+                });
+            if let Err(e) = told {
+                settling.store(false, Ordering::Release);
+                log::warn!("pty id={id}: telling the lists its program changed: {e}");
+            }
+        }),
         // Emit fails only once the app is shutting down; nothing listens then.
         on_agent: Box::new(move |signal| {
             let _ = app_agent.emit(AGENT_EVENT, signal);
@@ -992,6 +1029,8 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
         on_agent: report,
         on_reaped,
         on_lost,
+        on_exited,
+        on_program,
     } = host;
     let agent_now = session.agent.clone();
     let on_agent = move |signal: AgentSignal| {
@@ -1018,6 +1057,9 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                     agent_detect.person_answered();
                 }
                 agent_detect.process(bytes, |t| on_agent(t.into_signal(id)));
+                if agent_detect.take_program_change() {
+                    on_program();
+                }
                 filtered.clear();
                 da_filter.process(bytes, &mut filtered, |reply| {
                     if let Ok(mut w) = writer_for_da.lock() {
@@ -1146,7 +1188,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                 }
             };
             let (lock, cv) = &*pending_e;
-            let (reaped, lost) = {
+            let (reaped, lost, exited) = {
                 let mut sink = lock_sink(&sink_e);
                 let tail = std::mem::take(&mut *lock.lock().unwrap());
                 if !tail.is_empty() {
@@ -1159,13 +1201,13 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                 cv.notify_all();
                 match ended {
                     // Let go of, the shell runs on in the daemon: no exit to tell.
-                    Ended::LetGo => (true, None),
+                    Ended::LetGo => (true, None, false),
                     // Kept, with the words, until the user closes the pane: the
                     // page never hears an exit, which would close it.
                     Ended::Lost(words) => {
                         let bound = sink.exit.is_some();
                         sink.ended = Some(Gone::Lost(words.clone()));
-                        (false, bound.then_some(words))
+                        (false, bound.then_some(words), false)
                     }
                     Ended::Exit(code) | Ended::Closed(code) => {
                         if let Some(Err(e)) = sink.exit.as_ref().map(|exit| exit.send(code)) {
@@ -1176,10 +1218,15 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                         // for a tab in the background, and one that did not
                         // hear it tells the next page.
                         sink.ended = Some(Gone::Exit(code));
-                        (false, None)
+                        (false, None, true)
                     }
                 }
             };
+            // After the sink is let go: a list read on hearing it may ask
+            // this session again.
+            if exited {
+                on_exited();
+            }
             if reaped {
                 on_reaped();
             }
@@ -1426,6 +1473,8 @@ mod tests {
             on_agent: Box::new(|_| {}),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
+            on_exited: Box::new(|| {}),
+            on_program: Box::new(|| {}),
         };
         let (session, _) = spawn_command(
             7001,
@@ -1520,6 +1569,8 @@ mod tests {
             on_agent: Box::new(move |s| into.lock().unwrap().push(s.kind)),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
+            on_exited: Box::new(|| {}),
+            on_program: Box::new(|| {}),
         };
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.arg("-c");

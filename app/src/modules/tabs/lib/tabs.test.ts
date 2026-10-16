@@ -263,6 +263,7 @@ describe("desktop sessions in the drawer", () => {
       onData: (bytes) => seen.push(`data:${new TextDecoder().decode(bytes)}`),
       onSize: (c, r) => seen.push(`size:${c}x${r}`),
       onReplayBegin: (t) => seen.push(`replay:${t}`),
+      onReplaySizes: (sizes) => seen.push(`sizes:${sizes.length}`),
       onReplayEnd: () => seen.push("replay-end"),
       onClose: (info) => seen.push(`close:${info?.kind}`),
     });
@@ -344,6 +345,7 @@ describe("desktop sessions in the drawer", () => {
         onData: () => {},
         onSize: () => {},
         onReplayBegin: () => {},
+        onReplaySizes: () => {},
         onReplayEnd: () => {},
         onClose: () => {},
       },

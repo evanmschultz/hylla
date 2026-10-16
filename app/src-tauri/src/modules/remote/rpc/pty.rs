@@ -50,6 +50,18 @@ fn opened_by() -> MutexGuard<'static, HashMap<u32, u64>> {
     OPENED_BY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Terminal `pty` ended: an opener that never attached it has nothing left
+/// to hold first.
+pub(crate) fn terminal_ended(pty: u32) {
+    opened_by().remove(&pty);
+}
+
+/// Who opened `pty` and has not yet attached it.
+#[cfg(test)]
+pub(super) fn opener_of(pty: u32) -> Option<u64> {
+    opened_by().get(&pty).copied()
+}
+
 /// True once, for the connection that opened `pty`, on its first attach.
 fn first_view_of_opener(pty: u32, connection: u64) -> bool {
     let mut opened = opened_by();
@@ -249,7 +261,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
             let id = arg("pty_close", &args, "id")?;
             let state = managed::<PtyState, _>(&app)?;
             opened_by().remove(&id);
-            desktop::remote_close(&state, id)?;
+            desktop::remote_close(&app, &state, id)?;
             Ok(Reply::Json(Value::Null))
         }
     });
@@ -361,16 +373,36 @@ fn send_json(on_data: &Channel<Response>, message: &Value) -> tauri::Result<()> 
     on_data.send(Response::new(message.to_string()))
 }
 
+/// A channel JSON frame's tag, channel and index.
+const CH_JSON_HEAD: usize = 1 + 4 + 4;
+/// `{"replay":"sizes","sizes":[]}`, around the entries.
+const SIZES_ENVELOPE: usize = 29;
+/// The longest one size can be: `[18446744073709551615,65535,65535],`.
+const SIZE_ENTRY_MAX: usize = 35;
+
+/// How many sizes one message carries and still fits a `max_frame` frame.
+fn sizes_per_message(max_frame: usize) -> usize {
+    (max_frame.saturating_sub(CH_JSON_HEAD + SIZES_ENVELOPE) / SIZE_ENTRY_MAX).max(1)
+}
+
+/// Begin, then the sizes the replay was drawn at, then its bytes, then end.
+/// The sizes go in as many messages as the frame bound needs, never cut: a
+/// size left out would have the phone read its part at the wrong width.
 fn send_replay(
     on_data: &Channel<Response>,
     limits: &SessionLimits,
     replay: &Replay,
+    max_frame: usize,
 ) -> tauri::Result<Live> {
     let clean = limits.replay(replay);
     send_json(
         on_data,
         &value!({"replay": "begin", "truncated": clean.truncated}),
     )?;
+    for part in clean.sizes.chunks(sizes_per_message(max_frame)) {
+        let sizes: Vec<_> = part.iter().map(|s| (s.at, s.cols, s.rows)).collect();
+        send_json(on_data, &value!({"replay": "sizes", "sizes": sizes}))?;
+    }
     if !clean.bytes.is_empty() {
         on_data.send(Response::new(clean.bytes))?;
     }
@@ -395,7 +427,7 @@ async fn stream(
     } = view;
     let size_of = |(cols, rows): (u16, u16)| value!({"size": {"cols": cols, "rows": rows}});
     send_json(&on_data, &size_of(size))?;
-    let mut live = send_replay(&on_data, limits, &replay)?;
+    let mut live = send_replay(&on_data, limits, &replay, out.max_frame)?;
     limits.repaint_after(&session, &replay).await;
     drop(replay);
     loop {
@@ -417,7 +449,7 @@ async fn stream(
                 }
             }
             Some(Delivery::Resync(replay)) => {
-                live = send_replay(&on_data, limits, &replay)?;
+                live = send_replay(&on_data, limits, &replay, out.max_frame)?;
                 limits.repaint_after(&session, &replay).await;
             }
             None => return Ok(()),
@@ -503,4 +535,149 @@ where
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hylla_sessions::ring::SizeAt;
+    use tauri::ipc::InvokeResponseBody;
+
+    use super::super::frames::DesktopFrame;
+    use super::super::tests::{max_frame, session_limits};
+    use super::*;
+
+    #[derive(Debug, PartialEq)]
+    enum Sent {
+        Json(Value),
+        Raw(Vec<u8>),
+    }
+
+    /// Everything one attach's replay sends the phone, in order.
+    fn replay_sent(replay: &Replay, max_frame: usize) -> Vec<Sent> {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let into = sent.clone();
+        let on_data = Channel::new(move |body| {
+            let message = match body {
+                InvokeResponseBody::Json(json) => Sent::Json(serde_json::from_str(&json)?),
+                InvokeResponseBody::Raw(bytes) => Sent::Raw(bytes),
+            };
+            into.lock().unwrap().push(message);
+            Ok(())
+        });
+        send_replay(&on_data, &session_limits(), replay, max_frame).expect("the replay is sent");
+        drop(on_data);
+        Arc::try_unwrap(sent).unwrap().into_inner().unwrap()
+    }
+
+    fn size(at: u64, cols: u16, rows: u16) -> SizeAt {
+        SizeAt { at, cols, rows }
+    }
+
+    /// A phone reading a replay at one width loses the first row of a line
+    /// a shell wrapped at another, so the attach says where each size began,
+    /// counted in the bytes the phone gets: what the filter took out before a
+    /// change of size moves that change earlier.
+    #[test]
+    fn a_phone_attach_carries_the_size_each_part_was_drawn_at() {
+        let wide = b"0123456789";
+        let clipboard = b"\x1b]52;c;aGk=\x07";
+        let narrow = b"abcdefghij";
+        let replay = Replay {
+            bytes: [&wide[..], clipboard, narrow].concat(),
+            truncated: false,
+            sizes: vec![
+                size(0, 100, 30),
+                size((wide.len() + clipboard.len()) as u64, 40, 30),
+            ],
+        };
+        assert_eq!(
+            replay_sent(&replay, max_frame()),
+            [
+                Sent::Json(value!({"replay": "begin", "truncated": false})),
+                Sent::Json(value!({"replay": "sizes", "sizes": [[0, 100, 30], [10, 40, 30]]})),
+                Sent::Raw([&wide[..], narrow].concat()),
+                Sent::Json(value!({"replay": "end"})),
+            ],
+        );
+    }
+
+    /// The sizes a phone is sent, in order, and the size of the largest
+    /// message carrying them once framed, which must fit `max_frame`.
+    fn sizes_framed(sent: &[Sent], max_frame: usize) -> (Vec<SizeAt>, usize, usize) {
+        let mut sizes = Vec::new();
+        let (mut messages, mut largest) = (0, 0);
+        for (index, message) in sent.iter().enumerate() {
+            let Sent::Json(payload) = message else {
+                continue;
+            };
+            let framed = DesktopFrame::ChJson {
+                channel: 1,
+                index: index as u32,
+                payload: payload.clone(),
+            }
+            .encode_within(max_frame)
+            .unwrap_or_else(|e| panic!("a replay message outgrew the {max_frame} B frame: {e}"));
+            largest = largest.max(framed.len());
+            if payload["replay"] != "sizes" {
+                continue;
+            }
+            messages += 1;
+            let carried: Vec<(u64, u16, u16)> =
+                serde_json::from_value(payload["sizes"].clone()).expect("sizes as triples");
+            sizes.extend(
+                carried
+                    .into_iter()
+                    .map(|(at, cols, rows)| size(at, cols, rows)),
+            );
+        }
+        (sizes, messages, largest)
+    }
+
+    /// A window dragged for a while leaves a size every few lines of a large
+    /// ring. Every size reaches the phone, and no message outgrows the frame
+    /// bound: at the shipped bound, and at one so tight the sizes need many
+    /// messages (DL-628).
+    #[test]
+    fn a_phone_replay_carries_every_size_within_the_frame_bound() {
+        const RING: usize = 1 << 20;
+        const EVERY: usize = 128;
+        let line = b"a long line of output that a shell wraps at the width it has\r\n";
+        let bytes: Vec<u8> = line.iter().copied().cycle().take(RING).collect();
+        let sizes: Vec<SizeAt> = (0..RING / EVERY)
+            .map(|i| {
+                size(
+                    (i * EVERY) as u64,
+                    60 + (i % 140) as u16,
+                    20 + (i % 40) as u16,
+                )
+            })
+            .collect();
+        let replay = Replay {
+            bytes,
+            truncated: true,
+            sizes: sizes.clone(),
+        };
+        let shipped = max_frame();
+        let tight = 1024;
+        let (at_shipped, shipped_messages, shipped_largest) =
+            sizes_framed(&replay_sent(&replay, shipped), shipped);
+        let (at_tight, tight_messages, tight_largest) =
+            sizes_framed(&replay_sent(&replay, tight), tight);
+        println!(
+            "{} sizes over a {RING} B replay: {shipped_messages} message(s), largest {shipped_largest} B of {shipped} B; \
+             at a {tight} B frame {tight_messages} messages, largest {tight_largest} B",
+            sizes.len()
+        );
+        assert_eq!(
+            (
+                at_shipped == sizes,
+                shipped_messages,
+                at_tight == sizes,
+                tight_messages > 1
+            ),
+            (true, 1, true, true),
+        );
+    }
 }

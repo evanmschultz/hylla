@@ -46,7 +46,6 @@ import {
 } from "./remote-bridge";
 import {
   StartRefused,
-  StartUnreachable,
   sayNothingStarted,
   startOnDesktop,
 } from "./startOnDesktop";
@@ -154,6 +153,10 @@ type Session = {
   replayCut: boolean;
   // A mirrored replay has begun and not yet ended; its answers are muted.
   remoteReplaying: boolean;
+  // The sizes the mirrored replay under way was drawn at; while set, its
+  // bytes wait in `remoteReplay` to be parsed part by part at its end.
+  remoteSizes: SizeAt[] | null;
+  remoteReplay: Uint8Array[];
   // The write failure last said in the pane, until a write lands again: one
   // line per fault, never one per keystroke.
   writeFault: string | null;
@@ -745,6 +748,8 @@ function ensureSession(
     parkedSizes: null,
     replayCut: false,
     remoteReplaying: false,
+    remoteSizes: null,
+    remoteReplay: [],
     writeFault: null,
   };
   sessions.set(leafId, session);
@@ -803,6 +808,12 @@ function sayScreen(leafId: number, s: Session): void {
 function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
   const s = sessions.get(leafId);
   if (!s) return;
+  if (s.remoteReplaying && s.remoteSizes) {
+    // A part is parsed at its size only once it is whole, and the link
+    // splits parts across chunks wherever its frames end.
+    s.remoteReplay.push(bytes.slice());
+    return;
+  }
   // Retained slots keep parsing live (render paused); the ring is only for
   // leaves whose buffer was stolen or never bound.
   const slot = getLiveSlotForLeaf(leafId);
@@ -868,8 +879,8 @@ function startedOnDesktop(
 const nothingListeners = new Set<(leafId: number) => void>();
 
 /**
- * Hears each phone leaf that started nothing because the computer was out of
- * reach: it holds no terminal anywhere, so it is no terminal to list or show.
+ * Hears each phone leaf whose start the computer refused or never answered:
+ * it holds no terminal on this device, so it is no terminal to list or show.
  */
 export function subscribeNothingStarted(
   cb: (leafId: number) => void,
@@ -880,9 +891,9 @@ export function subscribeNothingStarted(
   };
 }
 
-function nothingStarted(leafId: number): void {
+function nothingStarted(leafId: number, why: string): void {
   // Said where the link is: words in this grid would sit under its cover.
-  sayNothingStarted();
+  sayNothingStarted(why);
   for (const cb of nothingListeners) cb(leafId);
 }
 
@@ -968,21 +979,10 @@ function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
     startedOnDesktop(leafId, s, e.opened);
     return;
   }
-  if (e instanceof StartUnreachable) {
-    s.shellExited = true;
-    s.spawnFailed = true;
-    nothingStarted(leafId);
-    return;
-  }
   if (e instanceof StartRefused) {
     s.shellExited = true;
     s.spawnFailed = true;
-    deliverPtyBytes(
-      leafId,
-      new TextEncoder().encode(
-        `\r\n\x1b[31m[hylla] ${e.message}\x1b[0m\r\n\x1b[2mPress Enter to try again.\x1b[0m\r\n`,
-      ),
-    );
+    nothingStarted(leafId, e.message);
     return;
   }
   if (e instanceof ShellGone) {
@@ -1072,6 +1072,18 @@ function unmuteRemoteReplay(leafId: number, s: Session): void {
   if (!s.remoteReplaying) return;
   s.remoteReplaying = false;
   const term = getLiveSlotForLeaf(leafId)?.term;
+  const sizes = s.remoteSizes;
+  if (sizes) {
+    const replay = joined(s.remoteReplay);
+    s.remoteSizes = null;
+    s.remoteReplay = [];
+    if (term) {
+      writeAtSizes(term, replayParts(replay, sizes, s), () => {});
+    } else {
+      s.dormantRing.pushWhole(replay);
+      s.parkedSizes = sizes;
+    }
+  }
   if (!term) {
     s.replayInRing = true;
     return;
@@ -1265,13 +1277,17 @@ function drainParked(
   }
   const chunks: Uint8Array[] = [];
   s.dormantRing.drain((bytes) => chunks.push(bytes.slice()));
+  writeAtSizes(term, replayParts(joined(chunks), sizes, term), () => {});
+}
+
+function joined(chunks: Uint8Array[]): Uint8Array {
   const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
   let at = 0;
   for (const chunk of chunks) {
     all.set(chunk, at);
     at += chunk.length;
   }
-  writeAtSizes(term, replayParts(all, sizes, term), () => {});
+  return all;
 }
 
 function writeReplay(
@@ -1392,9 +1408,17 @@ async function openPtyForSession(
       onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
       onReplayBegin: (truncated) => {
         resetForReplay(leafId, s);
+        // A link that dropped mid-replay leaves its part behind; this replay
+        // is whole by itself.
+        s.remoteSizes = null;
+        s.remoteReplay = [];
         muteRemoteReplay(s);
         setReplayCut(leafId, s, truncated);
         sayScreen(leafId, s);
+      },
+      onReplaySizes: (sizes) => {
+        if (s.remoteReplaying)
+          s.remoteSizes = [...(s.remoteSizes ?? []), ...sizes];
       },
       onReplayEnd: () => unmuteRemoteReplay(leafId, s),
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),

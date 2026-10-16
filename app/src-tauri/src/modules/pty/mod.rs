@@ -550,14 +550,21 @@ pub(crate) fn unattached(cmd: &str, id: u32) -> String {
 /// Closing from a phone ends the terminal (DL-429), as the desktop's own
 /// Settings and MCP may: ended, not dropped, so the desktop's page hears the
 /// exit as it hears any shell's and closes its pane. An id no longer live
-/// answers Ok, as the desktop's own close does.
-pub(crate) fn remote_close(state: &PtyState, id: u32) -> Result<(), String> {
+/// answers Ok, as the desktop's own close does. Every list is told at once:
+/// an ended terminal's close only forgets it, so no exit follows to tell them.
+pub(crate) fn remote_close<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &PtyState,
+    id: u32,
+) -> Result<(), String> {
     let Some(s) = state.sessions.read().unwrap().get(&id).cloned() else {
         log::debug!("pty_close: unknown id={id}");
         return Ok(());
     };
     log::info!("pty_close: pty {id} closed from a phone");
-    s.kill()
+    let closed = s.kill();
+    tell_listed(app, id);
+    closed
 }
 
 #[tauri::command]
@@ -821,8 +828,9 @@ pub async fn pty_sessions() -> Result<Vec<TerminalSession>, String> {
         .map_err(|e| format!("pty_sessions: {e}"))?
 }
 
-/// What every window, and every phone listening, hears when a terminal opens
-/// or closes, so every list of terminals shows it at once (DL-656).
+/// What every window, and every phone listening, hears when a terminal opens,
+/// ends, closes or runs another program, so every list of terminals shows it
+/// at once (DL-656).
 pub(crate) const SESSIONS_EVENT: &str = "hylla:pty-sessions";
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -833,7 +841,7 @@ struct Listed {
 fn tell_listed<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
     use tauri::Emitter;
     if let Err(e) = app.emit(SESSIONS_EVENT, Listed { id }) {
-        log::warn!("pty {id}: telling the windows and phones it opened or closed: {e}");
+        log::warn!("pty {id}: telling the windows and phones its list entry changed: {e}");
     }
 }
 
@@ -1431,6 +1439,8 @@ pub(crate) mod test_support {
                 reaped.write().unwrap().remove(&id);
             }),
             on_lost: Box::new(|_| {}),
+            on_exited: Box::new(|| {}),
+            on_program: Box::new(|| {}),
         };
         let (session, _) = spawn_command(
             id,
@@ -1797,6 +1807,8 @@ mod tests {
                 on_agent: Box::new(|_| {}),
                 on_reaped: Box::new(|| {}),
                 on_lost: Box::new(|_| {}),
+                on_exited: Box::new(|| {}),
+                on_program: Box::new(|| {}),
             };
             let (data, exit) = quiet();
             let err = match session::spawn_command(
@@ -1818,6 +1830,78 @@ mod tests {
             };
             assert!(err.contains(RELOAD_RING_KEY), "{err}");
             assert!(err.contains(&min.to_string()), "{err}");
+        }
+    }
+
+    /// The host hears each command the shell marks starting or ending, so
+    /// the lists naming the running program follow it, and hears the shell's
+    /// own exit once, so the lists show it ended (DL-656).
+    #[test]
+    fn a_shells_command_marks_and_its_own_exit_reach_its_host() {
+        use std::sync::atomic::AtomicUsize;
+        const ID: u32 = 4174;
+        let map = Sessions::default();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let exits = Arc::new(AtomicUsize::new(0));
+        let (changed, exited) = (changes.clone(), exits.clone());
+        let host = session::SessionHost {
+            on_agent: Box::new(|_| {}),
+            on_reaped: Box::new(|| {}),
+            on_lost: Box::new(|_| {}),
+            on_exited: Box::new(move || {
+                exited.fetch_add(1, Ordering::SeqCst);
+            }),
+            on_program: Box::new(move || {
+                changed.fetch_add(1, Ordering::SeqCst);
+            }),
+        };
+        let (data, exit) = quiet();
+        let (shell, _) = session::spawn_command(
+            ID,
+            &hylla_config::Cascade::new(),
+            sh(),
+            PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            host,
+            None,
+            Some((data, exit)),
+        )
+        .expect("the production spawn");
+        map.write().unwrap().insert(ID, shell);
+        // The typed line echoes backslashes, never an escape, so only the
+        // printed marks count.
+        type_into(
+            &map,
+            ID,
+            "printf '\\033]133;C;sleep 1\\007'; printf '\\033]133;D;0\\007'\n",
+        );
+        let marked = std::panic::catch_unwind(|| {
+            wait_for("both marks", || changes.load(Ordering::SeqCst) >= 2)
+        })
+        .is_ok();
+        let before_exit = exits.load(Ordering::SeqCst);
+        type_into(&map, ID, "exit 3\n");
+        let ended =
+            std::panic::catch_unwind(|| wait_for("the exit", || exits.load(Ordering::SeqCst) >= 1))
+                .is_ok();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            (
+                marked,
+                changes.load(Ordering::SeqCst),
+                before_exit,
+                ended,
+                exits.load(Ordering::SeqCst)
+            ),
+            (true, 2, 0, true, 1)
+        );
+        let held = map.write().unwrap().remove(&ID);
+        if let Some(s) = held {
+            session::drop_session(s);
         }
     }
 
@@ -2091,6 +2175,8 @@ mod tests {
                     reaped.write().unwrap().remove(&id);
                 }),
                 on_lost: Box::new(move |words| lost.lock().unwrap().push(words)),
+                on_exited: Box::new(|| {}),
+                on_program: Box::new(|| {}),
             }
         }
 
