@@ -1641,4 +1641,33 @@ describe("useTerminalSession own terminal across a dropped link", () => {
       off();
     }
   });
+
+  /** `refuse_unowned` in `src-tauri/src/modules/pty/mod.rs`, after the desktop restarted. */
+  const ON_DESKTOP =
+    "pty-on-desktop: remote_pty_reattach: pty 41 belongs to the desktop; a phone reaches it only by attaching";
+
+  // DL-653 item 1: after the desktop restarts, a terminal this phone opened
+  // is a desktop tab. It still runs, so it is never called gone, and the
+  // pane says where to reach it.
+  it("says a terminal it opened is a desktop tab now, never that it is gone", async () => {
+    const { mod, leafId } = await mountOwn(() => {
+      throw ON_DESKTOP;
+    });
+    const gone: number[] = [];
+    const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
+    try {
+      relink();
+      await waitFor(() => expect(reattaches()).toContain(41));
+      const term = termOf(leafId);
+      await waitFor(async () => {
+        await term.flush();
+        expect(term.events.join("")).toContain(mod.ON_DESKTOP_WORDS);
+      });
+      const shown = term.events.join("");
+      expect(shown).not.toContain("did not come back");
+      expect(gone).toEqual([]);
+    } finally {
+      off();
+    }
+  });
 });

@@ -309,7 +309,7 @@ impl Held {
                     return DesktopFrame::Error {
                         id,
                         message: e.to_string(),
-                    }
+                    };
                 }
             },
             Reply::Raw(bytes) if bytes.len() > self.limits.part_bytes => {
@@ -634,7 +634,7 @@ impl Allowlist {
                 }
                 Some(_) => return Err(invalid("a `|*` pattern needs a plain prefix")),
                 None if entry.contains('*') => {
-                    return Err(invalid("`*` is only allowed as a trailing `|*`"))
+                    return Err(invalid("`*` is only allowed as a trailing `|*`"));
                 }
                 None => {
                     allow.exact.insert(entry.to_owned());
@@ -1134,9 +1134,17 @@ mod tests {
                 err_naming(
                     &unimplemented,
                     4,
-                    &["\"plugin:dialog|open\"", COMMANDS_PLACE, "not yet remotable"]
+                    &[
+                        "\"plugin:dialog|open\"",
+                        COMMANDS_PLACE,
+                        "not yet remotable"
+                    ]
                 ),
-                err_naming(&bare_prefix, 5, &["\"plugin:dialog|\"", "is not declared in"]),
+                err_naming(
+                    &bare_prefix,
+                    5,
+                    &["\"plugin:dialog|\"", "is not declared in"]
+                ),
                 foreign,
                 wrong_token,
                 revoked,
@@ -2801,16 +2809,22 @@ mod tests {
     }
 
     /// The phone never owns a terminal (DL-645 item 1). One it opened over
-    /// its link lives on through a quit of the app; the next launch takes it
-    /// back; and the phone that opened it reattaches it on its next link,
-    /// with what it printed before, and types into it again.
+    /// its link lives on through a quit of the app, and the next launch brings
+    /// it back as a normal desktop tab (DL-653 item 1): the desktop lists it,
+    /// binds it and types into it, and the phone that opened it drives it as
+    /// it drives any desktop terminal, by attaching, its own-terminal route
+    /// pointing it there.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_terminal_the_phone_opened_outlives_a_quit_and_comes_back_to_it_after_a_relaunch() {
-        use crate::modules::pty::test_support::{quit_one, relaunch};
+    async fn a_terminal_the_phone_opened_outlives_a_quit_and_comes_back_as_a_desktop_tab() {
+        use crate::modules::pty::test_support::{
+            desktop_reattach, desktop_tabs, desktop_write, quit_one, relaunch,
+        };
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let server = testing::serve(
-            &declaration(Some(&format!("{PTY_COMMANDS},remote_pty_reattach"))),
+            &declaration(Some(&format!(
+                "{PTY_COMMANDS},remote_pty_reattach,remote_pty_attach"
+            ))),
             app.handle(),
         )
         .await
@@ -2847,20 +2861,55 @@ mod tests {
             .await
             .expect("the relaunch ran");
 
+        // The desktop: a tab for it, bound with its screen, typed into.
+        let tabs = desktop_tabs();
+        let desk = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let into = desk.clone();
+        let page = tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                into.lock().unwrap().extend_from_slice(&bytes);
+            }
+            Ok(())
+        });
+        let bound = desktop_reattach(pty, page).map(|r| (r.exited, r.lost));
+
+        // The phone: its own-terminal route points it to the desktop's list,
+        // and it attaches and types as into any desktop terminal.
         let mut again = Phone::try_resume(server.addr(), &pinned, key, PATH)
             .await
             .expect("the same phone comes back");
-        let mut got = Received::default();
+        let mut got = Viewer::default();
         send(&mut again, reattach_call(1, pty)).await;
-        receive_until(&mut again, &mut got, |g| g.answered(1).is_some()).await;
-        send(&mut again, write_to(2, pty, "echo af$((2+2))ter\r")).await;
-        receive_until(&mut again, &mut got, |g| {
-            g.answered(2).is_some() && occurrences(&g.output, b"af4ter") >= 1
+        let own_route = loop {
+            match next(&mut again).await {
+                Answer::Frame(
+                    answer @ (DesktopFrame::OkJson { id: 1, .. }
+                    | DesktopFrame::Error { id: 1, .. }),
+                ) => break answer,
+                // The refused call's channels end: nothing is sent on them.
+                Answer::Frame(DesktopFrame::ChEnd { .. }) => {}
+                other => panic!("the own-terminal route answered {other:?}"),
+            }
+        };
+        let attached = ask(&mut again, &mut got, attach_to(2, pty, "the phone")).await;
+        watch_until(&mut again, &mut got, |g| g.saw(&replay_end())).await;
+        let typed = ask(&mut again, &mut got, typed(3, pty, b"echo af$((2+2))ter\r")).await;
+        // Then the desktop types, which nothing holds off.
+        desktop_write(pty, b"echo de$((3+3))sk\r").expect("the desktop types");
+        watch_until(&mut again, &mut got, |g| {
+            occurrences(&g.output(), b"de6sk") >= 1 || !g.stray.is_empty()
         })
         .await;
-        let replayed = match got.answered(1) {
-            Some(DesktopFrame::OkJson { value, .. }) => value.get("replayed").cloned(),
-            _ => None,
+        let desk_saw = {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let seen = desk.lock().unwrap().clone();
+                let both = occurrences(&seen, b"af4ter") >= 1 && occurrences(&seen, b"de6sk") >= 1;
+                if both || tokio::time::Instant::now() >= deadline {
+                    break seen;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         };
         let shell_after = tokio::task::spawn_blocking(crate::modules::pty::terminal_sessions)
             .await
@@ -2869,30 +2918,42 @@ mod tests {
             .into_iter()
             .find(|t| t.id == pty)
             .map(|t| t.shell_pid);
+        let phone_saw = got.output();
 
+        let why = format!(
+            "own route {own_route:?}\nattach {attached:?}\ntyped {typed:?}\nphone {:?}\n\
+             desktop {:?}\nstray {:?}",
+            String::from_utf8_lossy(&phone_saw),
+            String::from_utf8_lossy(&desk_saw),
+            got.stray,
+        );
         assert_eq!(
             (
                 ended,
                 lived,
                 relaunched,
-                replayed,
-                occurrences(&got.output, b"be2fore") >= 1,
-                occurrences(&got.output, b"af4ter") >= 1,
                 shell_after,
+                tabs.contains(&pty),
+                bound,
             ),
+            (0, true, Ok(()), Some(shell), true, Ok((None, None))),
+            "{why}"
+        );
+        assert_eq!(
             (
-                0,
-                true,
-                Ok(()),
-                Some(serde_json::json!("full")),
-                true,
-                true,
-                Some(shell),
+                matches!(&own_route, DesktopFrame::Error { message, .. }
+                    if message.starts_with(crate::modules::pty::PTY_ON_DESKTOP)),
+                matches!(attached, DesktopFrame::OkJson { .. }),
+                matches!(typed, DesktopFrame::OkJson { .. }),
+                occurrences(&phone_saw, b"be2fore") >= 1,
+                occurrences(&phone_saw, b"af4ter") >= 1,
+                occurrences(&phone_saw, b"de6sk") >= 1,
+                occurrences(&desk_saw, b"be2fore") >= 1,
+                occurrences(&desk_saw, b"af4ter") >= 1,
+                occurrences(&desk_saw, b"de6sk") >= 1,
             ),
-            "reattach {:?}\nphone {:?}\nstray {:?}",
-            got.answered(1),
-            String::from_utf8_lossy(&got.output),
-            got.stray,
+            (true, true, true, true, true, true, true, true, true),
+            "{why}"
         );
         crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
     }

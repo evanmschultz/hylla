@@ -375,12 +375,14 @@ async fn real_app_the_update_notice_says_what_happens_and_is_announced() {
 }
 
 /// An update never drops an unsaved file (DL-645 item 2), in the real
-/// window: `app/tests/real-app/update-waits.test.ts`, on an app of its own,
-/// since the notice it ends on stays over the page.
+/// window, asked for on the app's real socket as an install asks:
+/// `app/tests/real-app/update-waits.test.ts`, on an app of its own, which it
+/// ends: the request is held while the file is unsaved, refused on "Not now",
+/// and, asked again and saved, quits the app.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_an_update_waits_for_unsaved_files_and_names_who_asked() {
-    real_app::run_specs(
+    real_app::run_specs_quitting(
         "real_app_an_update_waits_for_unsaved_files_and_names_who_asked",
         &["tests/real-app/update-waits.test.ts"],
     )

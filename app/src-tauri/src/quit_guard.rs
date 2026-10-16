@@ -14,8 +14,9 @@
 //! Shutting down, restarting or logging out of the Mac asks too, as any
 //! terminal app does (DL-645 item 3): AppKit sends those through the same
 //! `terminate:`, and a cancelled one stops the shutdown until the person
-//! answers. The system's reason is read only to log it; it never skips the
-//! question.
+//! answers. The system's reason never skips the question; it is handed to the
+//! page, because there macOS ends everything, the terminal service included,
+//! and the question must say the terminals end (DL-653 item 2).
 //!
 //! An update's "update now" (`update_now`) is the one quit that does not ask.
 //! A quit while no page listens goes through, as there is nobody to ask.
@@ -62,6 +63,17 @@ impl Reason {
             b"rest" | b"rrst" => Self::Restart,
             b"logo" | b"rlgo" => Self::Logout,
             _ => Self::Person,
+        }
+    }
+
+    /// The [`ASK_EVENT`] payload; `QuitReason` in
+    /// `src/app/hooks/useAppCloseGuard.ts` reads these words.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Person => "quit",
+            Self::Shutdown => "shutdown",
+            Self::Restart => "restart",
+            Self::Logout => "logout",
         }
     }
 }
@@ -234,6 +246,7 @@ mod macos {
         _sender: *mut AnyObject,
     ) -> usize {
         let reason = reason_now();
+        // Logged: the real-app suite reads it as proof the reason arrived.
         if reason != Reason::Person {
             log::info!("quit: the system asks Hylla to quit for a {reason:?}");
         }
@@ -243,7 +256,7 @@ mod macos {
         let Some(app) = APP.get() else {
             return TERMINATE_NOW;
         };
-        match app.emit_to(MAIN, ASK_EVENT, ()) {
+        match app.emit_to(MAIN, ASK_EVENT, reason.word()) {
             Ok(()) => {
                 // After AppKit's own handling of this quit returns: the
                 // question shows only in the main window, which may be
@@ -305,5 +318,26 @@ mod tests {
         ] {
             assert_eq!(Reason::of_code(code(four)), reason, "{four:?}");
         }
+    }
+
+    /// The page tells a shutdown from a quit only by these words, so each
+    /// must be one the page reads, and no two alike.
+    #[test]
+    fn each_reason_is_a_word_the_page_reads() {
+        let src = include_str!("../../src/app/hooks/useAppCloseGuard.ts");
+        let declared = src
+            .lines()
+            .find_map(|l| l.strip_prefix("export const QUIT_REASONS = "))
+            .expect("QUIT_REASONS declared in useAppCloseGuard.ts");
+        let words: Vec<&str> = Reason::ALL.iter().map(|r| r.word()).collect();
+        let want = format!(
+            "[{}] as const;",
+            words
+                .iter()
+                .map(|w| format!("{w:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert_eq!(declared.trim(), want);
     }
 }

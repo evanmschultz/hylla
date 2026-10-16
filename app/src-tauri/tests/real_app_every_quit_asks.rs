@@ -157,13 +157,18 @@ async fn press(app: &RealApp, name: &str) {
 /// Asks with `input`, checks the words, cancels, and checks the app runs on
 /// with the question gone.
 async fn asks_and_cancels(what: &str, input: serde_json::Value) {
-    asks_and_cancels_logging(what, input, None).await;
+    asks_and_cancels_logging(what, input, None, KEEP_RUNNING[0]).await;
 }
 
 /// [`asks_and_cancels`], also checking the app wrote `logged`: the proof a
 /// system quit's reason reached the app, so the question it raised was not
-/// asked for want of reading it.
-async fn asks_and_cancels_logging(what: &str, input: serde_json::Value, logged: Option<&str>) {
+/// asked for want of reading it. `first` is the question's first line.
+async fn asks_and_cancels_logging(
+    what: &str,
+    input: serde_json::Value,
+    logged: Option<&str>,
+    first: &str,
+) {
     let bin = real_app::wdio_bin(what);
     let data = short_dir("qa");
     let app = RealApp::launch(&bin, data.path()).await;
@@ -173,7 +178,7 @@ async fn asks_and_cancels_logging(what: &str, input: serde_json::Value, logged: 
     let seen = asked(&app, pid, what, input, &report)
         .await
         .unwrap_or_else(|why| panic!("{why}"));
-    assert_eq!(seen["lines"][0], KEEP_RUNNING[0], "{what}: {seen}");
+    assert_eq!(seen["lines"][0], first, "{what}: {seen}");
     assert_eq!(
         seen["buttons"],
         serde_json::json!(["Cancel", "Quit"]),
@@ -223,20 +228,25 @@ async fn real_app_the_docks_quit_asks_first() {
 
 /// Shutting down, restarting or logging out of the Mac asks, as any terminal
 /// app does (DL-645 item 3): the system's quit, carrying its reason, raises
-/// the same question, and Cancel keeps Hylla running. The quit is sent to
-/// this app alone; the Mac is never shut down.
+/// the question, and Cancel keeps Hylla running. There macOS ends the terminal
+/// service too, so the question says the terminals end (DL-653 item 2). The
+/// quit is sent to this app alone; the Mac is never shut down.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_shutting_down_restarting_or_logging_out_asks_first() {
-    for (code, reason) in [
-        ("shut", "Shutdown"),
-        ("rest", "Restart"),
-        ("logo", "Logout"),
+    for (code, reason, first) in [
+        ("shut", "Shutdown", "Shutting down ends your terminals."),
+        ("rsdn", "Shutdown", "Shutting down ends your terminals."),
+        ("rest", "Restart", "Restarting ends your terminals."),
+        ("rrst", "Restart", "Restarting ends your terminals."),
+        ("logo", "Logout", "Logging out ends your terminals."),
+        ("rlgo", "Logout", "Logging out ends your terminals."),
     ] {
         asks_and_cancels_logging(
-            &format!("real_app_shutting_down_restarting_or_logging_out_asks_first ({reason})"),
+            &format!("real_app_shutting_down_restarting_or_logging_out_asks_first ({code})"),
             serde_json::json!({ "kind": "quit_apple_event", "reason": code }),
             Some(&format!("the system asks Hylla to quit for a {reason}")),
+            first,
         )
         .await;
     }

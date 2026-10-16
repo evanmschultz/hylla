@@ -24,7 +24,13 @@ pub const REPLAY_CHUNK: usize = 1024 * 1024;
 /// The version of everything after [`Tag::Hello`]. The daemon outlives the
 /// app, so an updated app meets the daemon an older one started; each side
 /// must learn that they differ before either reads the other's frames.
+#[cfg(not(feature = "older-protocol"))]
 pub const PROTOCOL: u32 = 1;
+/// A build of this crate that speaks the protocol before this one, so a test
+/// can run, as a real daemon, what an older build left running; never
+/// shipped.
+#[cfg(feature = "older-protocol")]
+pub const PROTOCOL: u32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

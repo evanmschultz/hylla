@@ -1,34 +1,117 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { createConnection } from "node:net";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebDriver } from "./webdriver";
 
 /**
  * AN UPDATE NEVER DROPS AN UNSAVED FILE, ON THE REAL DESKTOP APP (DL-645
- * item 2). A file is opened and changed; an update asks to quit the app. The
- * app says who asked and waits, without covering the file, so the person can
- * save it; "Not now" calls the update off with the change still there; saved,
- * the update goes on and says so, naming who asked.
+ * item 2), asked for the way an install asks: one request on the app's
+ * update socket, carrying this launch's token. A file is opened and changed;
+ * the request makes the app hold the update and say who asked, without
+ * covering the file, and the asker hears it waits. "Not now" refuses the
+ * request with the change still there. Asked again and saved, the update
+ * goes on: the asker is answered yes, and the app quits.
  *
- * The update's request is raised from the page as the app raises it
- * (`hylla:updating`), so nothing here quits the app: no install tool waits.
+ * Nothing here raises the page's own events: the app's socket listener does.
  *
- * Opt-in, as every test that opens a window is (`real_app_update_keeps_shells`
- * runs it on an app of its own). Without the app it reports SKIP.
+ * Opt-in, as every test that opens a window is
+ * (`real_app_update_keeps_shells` runs it on an app of its own, and expects
+ * the app to have quit when it ends). Without the app it reports SKIP.
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
  *   HYLLA_REALAPP_HOME       the app's HOME, which its file list opens on
+ *   HYLLA_REALAPP_DATA_DIR   the app's data directory, which holds its socket
  *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
  */
 
 const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
 const HOME = process.env.HYLLA_REALAPP_HOME;
+const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
 const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
-const declared = WEBDRIVER !== undefined && HOME !== undefined;
+const declared =
+  WEBDRIVER !== undefined && HOME !== undefined && DATA !== undefined;
 
 const ASKED_BY = "update waits test";
+/** What `settle` in `src-tauri/src/update_now.rs` tells a waiting asker. */
+const WAITING =
+  "1 file has unsaved changes; the person was asked, and the update waits until they are saved";
+
+/** One update request on the app's socket, as an install sends it. */
+type Asked = {
+  /** Each "waiting" line the app sent so far. */
+  waiting: string[];
+  /** The app's one answer. */
+  reply: Promise<Record<string, unknown>>;
+};
+
+function askToUpdate(): Asked {
+  const dir = DATA as string;
+  const token = readFileSync(path.join(dir, "app-control.token"), "utf8");
+  const socket = createConnection(path.join(dir, "app-control.sock"));
+  const waiting: string[] = [];
+  const reply = new Promise<Record<string, unknown>>((resolve, reject) => {
+    let pending = "";
+    let answered = false;
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => {
+      pending += chunk;
+      for (
+        let at = pending.indexOf("\n");
+        at >= 0;
+        at = pending.indexOf("\n")
+      ) {
+        const line = JSON.parse(pending.slice(0, at));
+        pending = pending.slice(at + 1);
+        if (typeof line.waiting === "string") {
+          waiting.push(line.waiting);
+          continue;
+        }
+        answered = true;
+        resolve(line);
+        socket.end();
+      }
+    });
+    socket.on("error", reject);
+    socket.on("close", () => {
+      if (!answered)
+        reject(
+          new Error(`no answer before the socket closed; waiting ${waiting}`),
+        );
+    });
+  });
+  socket.write(
+    `${JSON.stringify({
+      action: "update_now",
+      token,
+      requester: ASKED_BY,
+      notice_ms: 5000,
+    })}\n`,
+  );
+  return { waiting, reply };
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Every audit record's outcome, in order. */
+function outcomes(): string[] {
+  return readFileSync(
+    path.join(DATA as string, "app-control-audit.jsonl"),
+    "utf8",
+  )
+    .split("\n")
+    .filter((l) => l.trim())
+    .map((l) => JSON.parse(l).outcome as string);
+}
 
 describe.skipIf(!declared)("an update with a file unsaved", () => {
   let wd: WebDriver;
@@ -59,20 +142,13 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await wd?.close();
+    // The app has quit by the end; its WebDriver went with it.
+    await wd?.close().catch(() => {});
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
-  const raise = async () => {
-    const raised = await wd.invoke("plugin:event|emit", {
-      event: "hylla:updating",
-      payload: ASKED_BY,
-    });
-    expect(raised).toEqual({ ok: null });
-  };
-
   /** The waiting panel's words, or null while it is not shown. */
-  const waiting = () =>
+  const waitingPanel = () =>
     wd.run<{ title: string; lines: string[]; covers: boolean } | null>(
       `const panel = document.querySelector('[data-testid="update-waiting"]');
        if (!panel) return null;
@@ -84,6 +160,19 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
          lines: [...panel.querySelectorAll('[role="status"] p')].map((p) => p.textContent ?? ""),
          covers: !!top && !editor.contains(top),
        };`,
+    );
+
+  /** The page's answer to a request: held for the person, or gone straight on. */
+  const pageAnswer = () =>
+    wd.until(
+      "the page to answer the update",
+      () =>
+        wd.run<string | null>(
+          `if (document.querySelector('[data-testid="update-waiting"]')) return "held";
+           if (document.querySelector('[data-testid="updating-notice"]')) return "went on, as if nothing were unsaved";
+           return null;`,
+        ),
+      20_000,
     );
 
   /** axe-core, run inside the real WKWebView on `selector`. */
@@ -106,7 +195,16 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     );
   }
 
-  it("waits while the file is unsaved, lets the person say not now, and goes on once it is saved", async () => {
+  const editorHas = (text: string) =>
+    wd.until(`"${text}" in the editor`, async () =>
+      (await wd.run<boolean>(
+        `return [...document.querySelectorAll(".cm-content")].some((c) => c.textContent.includes(${JSON.stringify(text)}));`,
+      ))
+        ? true
+        : null,
+    );
+
+  it("holds a socket request while the file is unsaved, refuses it on Not now, and quits once saved", async () => {
     const TREE_ROW = (p: string) => `[role="tree"] [data-fs-path="${p}"]`;
     await wd.click(
       await wd.until(
@@ -116,41 +214,19 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
       ),
     );
     await wd.click(await wd.until("the file", () => wd.find(TREE_ROW(file))));
-    const editor = await wd.until(
-      "the file in the editor",
-      async () =>
-        (await wd.run<boolean>(
-          `return [...document.querySelectorAll(".cm-content")].some((c) => c.textContent.includes("first line"));`,
-        ))
-          ? wd.find(".cm-content")
-          : null,
-      30_000,
-    );
+    await editorHas("first line");
+    const editor = await wd.until("the editor", () => wd.find(".cm-content"));
     await wd.type(editor, "edited ");
-    await wd.until("the change in the editor", async () =>
-      (await wd.run<boolean>(
-        `return [...document.querySelectorAll(".cm-content")].some((c) => c.textContent.includes("edited"));`,
-      ))
-        ? true
-        : null,
-    );
+    await editorHas("edited");
 
-    await raise();
-    // Either answer the page can give, so a page that went straight on is
-    // told apart from one that showed nothing.
-    const shown = await wd.until(
-      "the page to answer the update",
-      () =>
-        wd.run<string | null>(
-          `if (document.querySelector('[data-testid="update-waiting"]')) return "waiting";
-           if (document.querySelector('[data-testid="updating-notice"]')) return "went on, as if nothing were unsaved";
-           return null;`,
-        ),
-      20_000,
+    // Asked on the socket: the app holds the update, and the asker hears so.
+    const first = askToUpdate();
+    expect(await pageAnswer()).toBe("held");
+    await wd.until("the asker to hear it waits", async () =>
+      first.waiting.length > 0 ? true : null,
     );
-    expect(shown).toBe("waiting");
-    const held = await waiting();
-    expect(held).toEqual({
+    expect(first.waiting[0]).toBe(WAITING);
+    expect(await waitingPanel()).toEqual({
       title: "Hylla wants to update",
       lines: [
         `Asked by ${ASKED_BY}.`,
@@ -163,7 +239,7 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     expect(await axe('[data-testid="update-waiting"]')).toEqual([]);
     await shot("update-waits-1-unsaved");
 
-    // Not now: the update is off, and the change is still there to save.
+    // Not now: the asker is refused, and the change is still there to save.
     const notNow = await wd.until("Not now", async () =>
       (await wd.run<boolean>(
         `const b = [...document.querySelectorAll('[data-testid="update-waiting"] button')]
@@ -175,61 +251,47 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
         : null,
     );
     await wd.click(notNow);
+    expect(await first.reply).toEqual({
+      ok: false,
+      pid: null,
+      notice_shown: null,
+      error: "the person chose not to update now: 1 file has unsaved changes",
+    });
     await wd.until("the panel to go", async () =>
-      (await waiting()) === null ? true : null,
+      (await waitingPanel()) === null ? true : null,
     );
-    // The change is still there. Pressing "Not now" moves the focus out of
-    // the editor, which the shipped auto save ("onFocusChange") may save on:
-    // either way nothing is lost.
-    const kept = await wd.run<boolean>(
-      `return [...document.querySelectorAll(".cm-content")].some((c) => c.textContent.includes("edited"));`,
-    );
-    expect(kept).toBe(true);
+    // Pressing "Not now" moves the focus out of the editor, which the shipped
+    // auto save ("onFocusChange") may save on: either way nothing is lost.
+    await editorHas("edited");
     expect(["first line\n", "edited first line\n"]).toContain(
       readFileSync(file, "utf8"),
     );
+    expect(outcomes()).toEqual(["accepted", "waiting", "declined"]);
 
-    // Changed again and asked again, then saved: the update goes on, naming
-    // who asked. A save the focus moving makes first goes on the same way.
+    // Changed again and asked again, then saved: the asker is answered yes,
+    // and the app quits.
     await wd.type(editor, "again ");
-    await wd.until("the second change in the editor", async () =>
-      (await wd.run<boolean>(
-        `return [...document.querySelectorAll(".cm-content")].some((c) => c.textContent.includes("again"));`,
-      ))
-        ? true
-        : null,
+    await editorHas("again");
+    const second = askToUpdate();
+    expect(await pageAnswer()).toBe("held");
+    await wd.until("the asker to hear it waits again", async () =>
+      second.waiting.length > 0 ? true : null,
     );
-    await raise();
-    const second = await wd.until(
-      "the page to answer the update again",
-      () =>
-        wd.run<string | null>(
-          `if (document.querySelector('[data-testid="update-waiting"]')) return "waiting";
-           if (document.querySelector('[data-testid="updating-notice"]')) return "updating";
-           return null;`,
-        ),
-      20_000,
-    );
-    if (second === "waiting") {
-      await wd.nativeInput(report, {
-        kind: "command_key",
-        chars: "s",
-        key_code: 1,
-      });
-    }
-    const updating = await wd.until(
-      "the update to go on once saved",
-      () =>
-        wd.run<string | null>(
-          `const n = document.querySelector('[data-testid="updating-notice"] [role="status"]');
-           return n ? n.textContent : null;`,
-        ),
-      20_000,
-    );
-    expect(updating).toBe(
-      `Updating Hylla…Asked by ${ASKED_BY}.Your terminals keep running.Hylla opens again when the update is in.`,
-    );
+    await wd.nativeInput(report, {
+      kind: "command_key",
+      chars: "s",
+      key_code: 1,
+    });
+    const answer = await second.reply;
+    expect(answer).toMatchObject({ ok: true, notice_shown: true, error: null });
+    const pid = answer.pid as number;
+    expect(pid).toBeGreaterThan(0);
     expect(readFileSync(file, "utf8")).toContain("again");
-    await shot("update-waits-2-saved-updating");
-  }, 120_000);
+    const deadline = Date.now() + 30_000;
+    while (alive(pid) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    expect(alive(pid)).toBe(false);
+    expect(outcomes().slice(3)).toEqual(["accepted", "waiting", "quitting"]);
+  }, 180_000);
 });

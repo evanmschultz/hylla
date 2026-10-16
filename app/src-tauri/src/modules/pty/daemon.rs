@@ -145,8 +145,8 @@ pub(crate) mod test_support {
     }
 }
 
-/// The name the daemon holds a terminal under. The phone that opened one is
-/// part of it, so the next launch gives that phone its terminal back.
+/// The name the daemon holds a terminal under. A phone's carries its key, so
+/// two phones' terminals never share a name.
 pub(crate) fn session_name(owner: super::Owner, id: u32) -> String {
     match owner {
         super::Owner::Desktop => hylla_sessions::terminals::session_name(id),
@@ -154,34 +154,12 @@ pub(crate) fn session_name(owner: super::Owner, id: u32) -> String {
     }
 }
 
-/// Whose a daemon-held terminal is, as its name says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Named {
-    Desktop,
-    /// The phone that opened it; `None` for a name an older build gave,
-    /// which did not say which phone.
-    Phone(Option<super::PhoneKey>),
-}
-
-impl Named {
-    /// Who drives the terminal in this launch. One a phone opened without
-    /// saying which phone becomes the desktop's: the phone never owns a
-    /// terminal (DL-645 item 1), and no phone could prove it was the one.
-    pub(crate) fn owner(self) -> super::Owner {
-        match self {
-            Self::Desktop | Self::Phone(None) => super::Owner::Desktop,
-            Self::Phone(Some(phone)) => super::Owner::Remote(phone),
-        }
-    }
-}
-
-/// The inverse of [`session_name`]; `None` for a name this app never gives.
-pub(crate) fn parse_name(name: &str) -> Option<(Named, u32)> {
-    use hylla_sessions::terminals::{parse, Opener};
-    parse(name).map(|(opener, id)| match opener {
-        Opener::Desktop => (Named::Desktop, id),
-        Opener::Phone(key) => (Named::Phone(key.map(super::PhoneKey)), id),
-    })
+/// The terminal number in a name [`session_name`] gives; `None` for a name
+/// this app never gives. Who opened it is not read back: whatever a launch
+/// finds in the daemon is a desktop terminal, usable from the desktop and
+/// any paired phone (DL-653 item 1).
+pub(crate) fn parse_name(name: &str) -> Option<u32> {
+    hylla_sessions::terminals::parse(name).map(|(_, id)| id)
 }
 
 impl Link {
@@ -780,9 +758,10 @@ mod tests {
     /// or ten seconds pass, so a test expecting more than came never hangs.
     /// Returns what each connection sent first.
     ///
-    /// Kept because what it plays is a daemon this build cannot be: one of
-    /// another protocol version, or an older build whose move failed; the real
-    /// daemon of this build answers in `hylla-sessions`' own suites.
+    /// Kept because what it plays is a daemon no build of this tree is: one
+    /// of a NEWER protocol, or an older build whose move failed. A daemon of
+    /// the older protocol is real (`sessions_program`), and the real daemon of
+    /// this build answers in `hylla-sessions`' own suites.
     fn stand_in(
         link: &Link,
         n: usize,
@@ -1010,73 +989,150 @@ mod tests {
         assert_eq!(link.take_notice(), None, "said once");
     }
 
+    /// `hylla-sessions` built from this tree into a folder of its own under
+    /// this test's target directory, speaking the older protocol when `older`.
+    /// Built with the locked dependencies and no network, as the gate builds.
+    fn sessions_program(older: bool) -> PathBuf {
+        let exe = std::env::current_exe().expect("this test's executable");
+        // <target>/<profile>/deps/<this test>
+        let target = exe
+            .ancestors()
+            .nth(3)
+            .expect("the test runs from a cargo target directory");
+        let into = target
+            .join("protocol-test")
+            .join(if older { "older" } else { "current" });
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut build = Command::new(env!("CARGO"));
+        build
+            .current_dir(&root)
+            .args(["build", "--frozen", "-p", "hylla-sessions", "--bin"])
+            .arg(hylla_sessions::serve::PROGRAM)
+            .arg("--target-dir")
+            .arg(&into);
+        if older {
+            build.args(["--features", "older-protocol"]);
+        }
+        let out = build.output().expect("run cargo");
+        assert!(
+            out.status.success(),
+            "building {} (older: {older}) failed:\n{}",
+            hylla_sessions::serve::PROGRAM,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        into.join("debug").join(hylla_sessions::serve::PROGRAM)
+    }
+
+    /// Ends the daemons a test started, whoever started them, once it leaves.
+    struct Reap(Vec<u32>);
+
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            for pid in &self.0 {
+                // SAFETY: kill(2) on a daemon this test's own program started.
+                unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+            }
+        }
+    }
+
     /// A newer app meeting a daemon an older build started, which speaks an
     /// older protocol, still moves every terminal to this version: Identify
     /// and Handover never change shape, so the mismatch is a reason to move,
-    /// never an end. Once moved, the new service answers this version.
+    /// never an end. Run against a REAL daemon of the older protocol, this
+    /// crate built with `older-protocol`, holding a real shell; then the
+    /// install's program is replaced by this version's, as an update does.
     #[test]
-    fn a_daemon_of_an_older_protocol_is_moved_to_this_version_and_then_serves() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+    fn a_daemon_of_an_older_protocol_is_moved_to_this_version_and_keeps_its_shell() {
+        let older = sessions_program(true);
+        let current = sessions_program(false);
         let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
-        let exe = dir.path().join(hylla_sessions::serve::PROGRAM);
-        std::fs::write(&exe, "old build").expect("write");
-        let old = identity_of(&exe, true);
-        std::fs::remove_file(&exe).expect("remove");
-        std::fs::write(&exe, "new build").expect("write");
+        let program = dir.path().join(hylla_sessions::serve::PROGRAM);
+        std::fs::copy(&older, &program).expect("the older install's program");
         let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
-        let link =
-            test_support::starting(dir.path(), bounds, dir.path().join("Hylla"), exe.clone());
-        let moved = AtomicBool::new(false);
-        let daemon = stand_in(&link, 7, move |tag, _| match tag {
-            Tag::Hello if moved.load(Ordering::SeqCst) => {
-                vec![(Tag::Listing, json(&Vec::<Listed>::new()))]
-            }
-            Tag::Hello => {
-                let theirs = hylla_sessions::proto::Mismatch {
-                    protocol: hylla_sessions::PROTOCOL - 1,
-                    pid: 4242,
-                };
-                vec![(Tag::Mismatch, json(&theirs))]
-            }
-            Tag::Identify => vec![(
-                Tag::Identity,
-                json(&hylla_sessions::Identity {
-                    protocol: hylla_sessions::PROTOCOL - 1,
-                    ..old.clone()
-                }),
-            )],
-            Tag::Handover => {
-                moved.store(true, Ordering::SeqCst);
-                let result = hylla_sessions::HandoverResult {
-                    new_pid: Some(4343),
-                    failed: None,
-                };
-                vec![(Tag::HandoverResult, json(&result))]
-            }
-            other => panic!("the stand-in got {other:?}"),
-        });
-        let listed = link.list();
-        let again = link.list();
-        let firsts = daemon.join().expect("the stand-in");
-        let tags: Vec<Tag> = firsts.iter().map(|(t, _)| *t).collect();
-        assert_eq!(
-            (listed, again, tags, link.take_notice()),
-            (
-                Ok(Vec::new()),
-                Ok(Vec::new()),
-                vec![
-                    Tag::Hello,
-                    Tag::Identify,
-                    Tag::Handover,
-                    Tag::Hello,
-                    Tag::Hello,
-                    Tag::Hello,
-                    Tag::Hello
-                ],
-                None
-            ),
-            "check, identify, move, check again, list; the second call only checks and lists"
+        let link = test_support::starting(
+            dir.path(),
+            bounds,
+            dir.path().join("Hylla"),
+            program.clone(),
         );
+        let mut reap = Reap(Vec::new());
+        let old = Command::new(&program)
+            .args(["serve", "--socket"])
+            .arg(link.socket())
+            .args([
+                "--client-write-timeout-ms",
+                "2000",
+                "--open-timeout-ms",
+                "2000",
+                "--input-timeout-ms",
+                "2000",
+            ])
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("start the older daemon");
+        reap.0.push(old.id());
+        reap_later(old);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let before = loop {
+            if let Ok(identity) = hylla_sessions::identify(link.socket(), link.timeout()) {
+                break identity;
+            }
+            assert!(Instant::now() < deadline, "the older daemon never served");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(before.protocol, hylla_sessions::PROTOCOL - 1, "{before:?}");
+
+        // A shell in it, opened as the older build's app opened one: its own
+        // protocol in the greeting.
+        let mut opener = std::os::unix::net::UnixStream::connect(link.socket()).expect("connect");
+        let older_hello = hylla_sessions::proto::Hello {
+            protocol: before.protocol,
+        };
+        proto::write_json(&mut opener, Tag::Hello, &older_hello).expect("hello");
+        let open = Open {
+            session: "desktop-5".into(),
+            argv: vec!["/bin/sh".into()],
+            cwd: None,
+            env: vec![("PS1".into(), "$ ".into())],
+            cols: 80,
+            rows: 24,
+            ring_bytes: 64 * 1024,
+        };
+        proto::write_json(&mut opener, Tag::Open, &open).expect("open");
+        let (tag, body) = proto::read_frame(&mut opener)
+            .expect("a frame")
+            .expect("an answer");
+        assert_eq!(tag, Tag::Attached, "{}", String::from_utf8_lossy(&body));
+        let shell: hylla_sessions::Attached = proto::parse(tag, &body).expect("attached");
+        drop(opener);
+
+        // The update: a new file where the older program was.
+        std::fs::remove_file(&program).expect("remove the older program");
+        std::fs::copy(&current, &program).expect("this version's program");
+
+        let listed = link.list().expect("the terminals, once moved");
+        let after =
+            hylla_sessions::identify(link.socket(), link.timeout()).expect("the new daemon");
+        reap.0.push(after.pid);
+        assert_eq!(link.take_notice(), None, "the move was said to fail");
+        assert_eq!(
+            (after.protocol, after.pid != before.pid),
+            (hylla_sessions::PROTOCOL, true),
+            "{after:?}"
+        );
+        assert_eq!(
+            listed
+                .iter()
+                .map(|l| (l.session.as_str(), l.pid, l.exited.is_none()))
+                .collect::<Vec<_>>(),
+            [("desktop-5", shell.pid, true)]
+        );
+        // SAFETY: signal 0 only asks whether the pid exists.
+        assert!(
+            unsafe { libc::kill(shell.pid as libc::pid_t, 0) } == 0,
+            "the shell died in the move"
+        );
+        reap.0.push(shell.pid);
     }
 
     /// An install missing the daemon's own program opens no terminal, and
@@ -1108,22 +1164,17 @@ mod tests {
     }
 
     #[test]
-    fn a_name_carries_its_owner_and_id_and_reads_back() {
-        for (owner, named, id) in [
-            (Owner::Desktop, Named::Desktop, 7),
-            (
-                Owner::Remote(PhoneKey([3; 32])),
-                Named::Phone(Some(PhoneKey([3; 32]))),
-                42,
-            ),
-        ] {
-            assert_eq!(parse_name(&session_name(owner, id)), Some((named, id)));
-            assert_eq!(named.owner(), owner, "the owner reads back");
+    fn a_name_carries_its_id_and_reads_back() {
+        for (owner, id) in [(Owner::Desktop, 7), (Owner::Remote(PhoneKey([3; 32])), 42)] {
+            assert_eq!(parse_name(&session_name(owner, id)), Some(id));
         }
-        // An older build's name for a phone's terminal says no phone: the
-        // terminal is the desktop's, never ended and never a stranger's.
-        assert_eq!(parse_name("phone-5"), Some((Named::Phone(None), 5)));
-        assert_eq!(Named::Phone(None).owner(), Owner::Desktop);
+        // An older build's name for a phone's terminal says no phone.
+        assert_eq!(parse_name("phone-5"), Some(5));
+        assert_ne!(
+            session_name(Owner::Remote(PhoneKey([3; 32])), 42),
+            session_name(Owner::Remote(PhoneKey([4; 32])), 42),
+            "two phones' terminals share a name"
+        );
         for foreign in ["desktop-", "desktop-x", "phone--1", "s", "desktop-7-extra"] {
             assert_eq!(parse_name(foreign), None, "{foreign}");
         }

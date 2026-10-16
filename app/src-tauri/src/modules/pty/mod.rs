@@ -335,9 +335,11 @@ fn adopt_once<R: tauri::Runtime>(
 }
 
 /// Every session the daemon holds that this process does not, taken in,
-/// ended or not, and never closed here: a desktop one for a page to
-/// reattach, and a phone's for the phone that opened it, back on its link
-/// (DL-645 item 1). Also lifts `next_id` above every id the daemon holds.
+/// ended or not, and never closed here, as a desktop terminal for a page to
+/// reattach, wherever it was opened: one a phone opened comes back as a
+/// normal desktop tab, which that phone and any other paired phone reach by
+/// attaching (DL-645 item 1, DL-653 item 1). Also lifts `next_id` above every
+/// id the daemon holds.
 #[cfg(unix)]
 fn adopt_from(
     link: &'static daemon::Link,
@@ -346,7 +348,7 @@ fn adopt_from(
     adopt: impl Fn(session::Adoptee) -> Result<Arc<Session>, String>,
 ) -> Result<(), String> {
     for listed in link.list()? {
-        let Some((named, id)) = daemon::parse_name(&listed.session) else {
+        let Some(id) = daemon::parse_name(&listed.session) else {
             log::warn!(
                 "terminal sessions: {:?} is not a name this app gives; left running",
                 listed.session
@@ -357,7 +359,6 @@ fn adopt_from(
         if sessions.read().unwrap().contains_key(&id) {
             continue;
         }
-        let owner = named.owner();
         // Gone between the listing and now: nothing left to restore.
         let Some(mut client) = link.attach(&listed.session)? else {
             continue;
@@ -376,7 +377,6 @@ fn adopt_from(
                 session::ended(
                     link,
                     listed.session.clone(),
-                    owner,
                     client,
                     code,
                     listed.ring_bytes,
@@ -384,14 +384,13 @@ fn adopt_from(
             }
             None => adopt(session::Adoptee {
                 id,
-                owner,
                 name: listed.session.clone(),
                 client,
                 ring_bytes: listed.ring_bytes,
             })?,
         };
         sessions.write().unwrap().insert(id, session);
-        log::info!("pty adopted id={id} owner={owner:?} from the session daemon");
+        log::info!("pty adopted id={id} as a desktop terminal from the session daemon");
     }
     Ok(())
 }
@@ -566,7 +565,11 @@ pub(crate) struct RemoteAttach {
 
 /// `None` for an id that is not live, not shared, or whose size is unreadable.
 pub(crate) fn remote_attach(id: u32) -> Option<RemoteAttach> {
-    let session = LIVE.read().unwrap().get(&id).cloned()?;
+    remote_attach_in(&LIVE, id)
+}
+
+fn remote_attach_in(sessions: &Sessions, id: u32) -> Option<RemoteAttach> {
+    let session = sessions.read().unwrap().get(&id).cloned()?;
     let (replay, subscriber) = session.fanout.as_ref()?.attach();
     let size = size_of(&session)?;
     Some(RemoteAttach {
@@ -599,6 +602,11 @@ fn remote_owned(
     Ok(session)
 }
 
+/// Leads the refusal of a phone's own-terminal call on a desktop terminal, so
+/// the phone can tell "use it from the desktop's list" from a failure;
+/// `PTY_ON_DESKTOP` in `src/lib/remote/ptyGone.ts` must match.
+pub(crate) const PTY_ON_DESKTOP: &str = "pty-on-desktop:";
+
 /// `pty-gone:` leads the words so the phone can tell a terminal that ended
 /// from a write that failed; `PTY_GONE` in `src/lib/remote/ptyGone.ts` must match.
 fn gone(cmd: &str, id: u32) -> String {
@@ -618,13 +626,15 @@ fn refuse_stranger(session: &Session, cmd: &str, id: u32, phone: PhoneKey) -> Re
 }
 
 /// [`refuse_stranger`], and a desktop terminal too: typing into one or sizing
-/// it goes through the attach path, which keeps its lease and sanitizing.
+/// it goes through the attach path, which keeps its lease and sanitizing. A
+/// phone's own terminal from an earlier launch is a desktop terminal now, so
+/// the phone is told to reach it from the desktop's list.
 fn refuse_unowned(session: &Session, cmd: &str, id: u32, phone: PhoneKey) -> Result<(), String> {
     refuse_stranger(session, cmd, id, phone)?;
     match session.owner {
         Owner::Remote(_) => Ok(()),
         Owner::Desktop => Err(format!(
-            "{cmd}: pty {id} belongs to the desktop; a phone reaches it only by attaching"
+            "{PTY_ON_DESKTOP} {cmd}: pty {id} belongs to the desktop; a phone reaches it only by attaching"
         )),
     }
 }
@@ -912,7 +922,7 @@ fn sessions_in(link: &daemon::Link) -> Result<Vec<TerminalSession>, String> {
     let service = link.service().display().to_string();
     let mut out = Vec::new();
     for listed in link.list()? {
-        let Some((_, id)) = daemon::parse_name(&listed.session) else {
+        let Some(id) = daemon::parse_name(&listed.session) else {
             log::warn!(
                 "terminal sessions: {:?} is not a name this app gives; not listed",
                 listed.session
@@ -1287,9 +1297,12 @@ fn reattach(
         .get(&id)
         .cloned()
         .ok_or_else(|| format!("pty_reattach: no session {id}"))?;
+    // Only within the launch a phone opened it in: its output goes down that
+    // phone's own channels, which a page binding here would cut off. From the
+    // next launch it is a desktop terminal like any other (DL-653 item 1).
     if session.owner != Owner::Desktop {
         return Err(format!(
-            "pty_reattach: pty {id} belongs to a phone; the desktop reaches it only by attaching"
+            "pty_reattach: terminal {id} is open on the phone that started it; it becomes a desktop tab when Hylla next starts"
         ));
     }
     bind("pty_reattach", &session, id, on_data, on_exit)
@@ -1665,6 +1678,20 @@ pub(crate) mod test_support {
         adopt_from(link, &LIVE, &state.next_id, |found| {
             session::adopt(app, link, found)
         })
+    }
+
+    /// The terminals a desktop page loading now gives tabs, as
+    /// `pty_detach_all` answers it.
+    pub(crate) fn desktop_tabs() -> Vec<u32> {
+        detach_all(&LIVE)
+    }
+
+    /// A desktop tab binding terminal `id`, as `pty_reattach` does.
+    pub(crate) fn desktop_reattach(
+        id: u32,
+        on_data: Channel<Response>,
+    ) -> Result<Reattached, String> {
+        reattach(&LIVE, id, on_data, Channel::new(|_| Ok(())))
     }
 
     /// The desktop window resizing its terminal, as `pty_resize` does.
@@ -2151,10 +2178,25 @@ mod tests {
         let _phone = spawn_in(map.clone(), 21, PHONE, cat(), data, exit);
         let (data, exit) = quiet();
         let err = reattach(&map, 21, data, exit).expect_err("a phone's pty");
-        assert!(err.contains("belongs to a phone"), "{err}");
+        assert!(err.contains("open on the phone that started it"), "{err}");
         let (data, exit) = quiet();
         let err = reattach(&map, 99, data, exit).expect_err("no such pty");
         assert!(err.contains("no session 99"), "{err}");
+    }
+
+    /// A phone that reads another prefix would call a running terminal gone,
+    /// or show a bare refusal, instead of pointing to the desktop's list.
+    #[test]
+    fn ts_pty_on_desktop_matches_the_rust_prefix() {
+        let src = include_str!("../../../../src/lib/remote/ptyGone.ts");
+        let declared = src
+            .lines()
+            .find_map(|l| l.strip_prefix("export const PTY_ON_DESKTOP = "))
+            .expect("PTY_ON_DESKTOP declared in ptyGone.ts");
+        assert_eq!(
+            declared.trim().trim_end_matches(';'),
+            format!("{PTY_ON_DESKTOP:?}")
+        );
     }
 
     /// Shells this process holds itself die with it, desktop or phone.
@@ -2774,11 +2816,10 @@ mod tests {
 
         /// The phone never owns a terminal (DL-645 item 1): one it opened
         /// lives in the daemon like the desktop's own, so a quit ends
-        /// nothing, the next launch takes it back with its output, and the
-        /// phone that opened it reattaches it there. Still that phone's
-        /// alone to drive: no other phone, and no desktop page, takes it.
+        /// nothing, and the next launch brings it back as a normal desktop
+        /// tab, typed into from the desktop and from the phone (DL-653 item 1).
         #[test]
-        fn a_terminal_a_phone_opened_outlives_a_quit_and_its_phone_reattaches_it() {
+        fn a_terminal_a_phone_opened_outlives_a_quit_and_comes_back_as_a_desktop_tab() {
             let (link, _dir) = private();
             let map = Sessions::default();
             let (_, data) = recording();
@@ -2806,40 +2847,74 @@ mod tests {
                 "a quit told the phone an exit"
             );
 
-            let (map, next) = relaunch(link);
+            let (map, next) = relaunch_sharing(link);
             assert!(next.load(Ordering::Relaxed) > 8, "a new id would reuse 8");
+            // DL-653 item 1: back as a normal desktop tab.
             assert_eq!(
                 detach_all(&map),
-                vec![7],
-                "the desktop restores only its own"
+                vec![7, 8],
+                "the phone-opened terminal is missing from the desktop's tabs"
             );
-            let (data, exit) = quiet();
-            let err = reattach(&map, 8, data, exit).expect_err("a desktop page took it");
-            assert!(err.contains("belongs to a phone"), "{err}");
-            let (data, exit) = quiet();
-            let stranger = PhoneKey([8; 32]);
-            let err = remote_owned(&map, "remote_pty_reattach", 8, stranger)
-                .and_then(|s| bind("remote_pty_reattach", &s, 8, data, exit))
-                .expect_err("another phone took it");
-            assert!(err.contains("another phone"), "{err}");
-
-            let (_, exit) = quiet();
-            let (seen, data) = recording();
-            let mine = remote_owned(&map, "remote_pty_reattach", 8, PhoneKey([7; 32]))
-                .expect("its own phone finds it");
-            let got = bind("remote_pty_reattach", &mine, 8, data, exit).expect("reattach");
+            let (desk, data) = recording();
+            let (desk_exits, exit) = exits();
+            let got = reattach(&map, 8, data, exit).expect("the desktop reattaches it");
             assert_eq!(got.exited, None);
-            assert_eq!(mine.shell_pid, phone_pid, "the same shell");
-            assert!(has(&seen, "be2fore"), "its output comes back");
+            assert_eq!(
+                map.read().unwrap()[&8].shell_pid,
+                phone_pid,
+                "the same shell"
+            );
+            assert!(
+                has(&desk, "be2fore"),
+                "its output comes back on the desktop"
+            );
             type_into(&map, 8, "echo af$((2+2))ter\n");
-            wait_for("live output after the relaunch", || has(&seen, "af4ter"));
+            wait_for("the desktop's typing in it", || has(&desk, "af4ter"));
+
+            // The phone drives it as it drives any desktop terminal: by
+            // attaching, under the shared typing floor. Any paired phone may,
+            // as for any desktop terminal.
+            for phone in [PhoneKey([7; 32]), PhoneKey([8; 32])] {
+                assert!(map.read().unwrap()[&8].owner.viewable_by(phone));
+            }
+            let view = remote_attach_in(&map, 8).expect("the phone attaches to it");
+            assert_eq!(view.owner, Owner::Desktop);
+            view.session
+                .write(b"echo ph$((3+3))one\n")
+                .expect("the phone types into it");
+            wait_for("the phone's typing on the desktop", || has(&desk, "ph6one"));
+            // Its own-terminal route says where it is now, never "gone".
+            let err = remote_owned(&map, "remote_pty_reattach", 8, PhoneKey([7; 32]))
+                .err()
+                .expect("the own-terminal route refuses a desktop terminal");
+            assert!(err.starts_with(PTY_ON_DESKTOP), "{err}");
+            assert!(
+                desk_exits.lock().unwrap().is_empty(),
+                "the phone's typing ended it"
+            );
             for id in [7, 8] {
                 map.read().unwrap()[&id].kill().expect("end the shell");
             }
         }
 
+        /// [`relaunch`], with the phone link declared, so a phone can attach.
+        fn relaunch_sharing(link: &'static Link) -> (Sessions, AtomicU32) {
+            let map = Sessions::default();
+            let next = AtomicU32::new(1);
+            adopt_from(link, &map, &next, |found| {
+                let id = found.id;
+                let fanout = Arc::new(fanout::Fanout::new(fanout::FanoutLimits {
+                    ring_bytes: 1 << 20,
+                    broadcast_chunks: 64,
+                }));
+                session::adopt_with(link, found, Some(fanout), host(&map, id))
+            })
+            .expect("adoption");
+            (map, next)
+        }
+
         /// A crash runs no quit: the phone's terminal is found at the next
-        /// launch and taken back as the phone's, never ended.
+        /// launch and taken back as a desktop terminal, never ended.
         #[test]
         fn a_phone_terminal_left_by_a_crash_is_taken_back_at_the_next_launch() {
             let (link, _dir) = private();
@@ -2859,7 +2934,7 @@ mod tests {
             thread::sleep(Duration::from_millis(400));
             assert!(alive(pid), "the phone's shell was ended");
             let taken = map.read().unwrap().get(&9).cloned().expect("taken back");
-            assert_eq!((taken.owner, taken.shell_pid), (PHONE, pid));
+            assert_eq!((taken.owner, taken.shell_pid), (Owner::Desktop, pid));
             taken.kill().expect("end the shell");
         }
 
@@ -3347,6 +3422,40 @@ mod tests {
             assert!(
                 page_exits.lock().unwrap().is_empty(),
                 "an exit closes the pane"
+            );
+            taker.close().expect("end the shell");
+            wait_for("the daemon to forget it", || names(link).is_empty());
+        }
+
+        /// A phone's terminal whose daemon connection drops, with no exit,
+        /// keeps its shell: the daemon still runs it, so the next launch
+        /// takes it back. Forgetting it would end a shell nobody closed.
+        #[test]
+        fn a_phones_terminal_whose_connection_drops_keeps_its_shell() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (phone_exits, exit) = exits();
+            let phone = open_in(link, &map, 18, PHONE, data, exit);
+            let pid = phone.shell_pid;
+            drop(phone);
+            type_into(&map, 18, "echo up$((1+1))\n");
+            wait_for("the phone's output", || has(&page, "up2"));
+
+            let name = daemon::session_name(PHONE, 18);
+            let mut taker = link.attach(&name).expect("attach").expect("the session");
+            wait_for("the phone to hear its connection dropped", || {
+                !phone_exits.lock().unwrap().is_empty()
+            });
+            wait_for("the dropped session to be let go", || {
+                !map.read().unwrap().contains_key(&18)
+            });
+            thread::sleep(Duration::from_millis(400));
+            assert!(has(&page, "lost its session"), "the phone was not told why");
+            assert!(alive(pid), "a dropped connection ended the phone's shell");
+            assert!(
+                names(link).contains(&name),
+                "the daemon forgot a shell that still runs"
             );
             taker.close().expect("end the shell");
             wait_for("the daemon to forget it", || names(link).is_empty());

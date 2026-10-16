@@ -709,12 +709,11 @@ pub(super) fn spawn_daemon(
 }
 
 /// A daemon session a previous launch of this app left running, as the next
-/// launch takes it back.
+/// launch takes it back: a desktop terminal, wherever it was opened
+/// (DL-653 item 1).
 #[cfg(unix)]
 pub(super) struct Adoptee {
     pub id: u32,
-    /// Who drives it in this launch, from its name.
-    pub owner: Owner,
     /// Its name in the daemon, kept as found.
     pub name: String,
     pub client: hylla_sessions::Client,
@@ -722,8 +721,8 @@ pub(super) struct Adoptee {
 }
 
 /// Takes over a session a previous launch of this app left in the daemon,
-/// with nobody bound yet: a desktop page that restores it reattaches, and so
-/// does the phone that opened one, back on its link.
+/// with nobody bound yet: a desktop page that restores it reattaches, and a
+/// phone reaches it by attaching, as it does any desktop terminal.
 #[cfg(unix)]
 pub(super) fn adopt<R: Runtime>(
     app: &AppHandle<R>,
@@ -731,7 +730,7 @@ pub(super) fn adopt<R: Runtime>(
     found: Adoptee,
 ) -> Result<Arc<Session>, String> {
     let fanout = declared_fanout(&fanout_cascade(app)?)?;
-    let host = app_host(app.clone(), found.id, found.owner);
+    let host = app_host(app.clone(), found.id, Owner::Desktop);
     adopt_with(link, found, fanout, host)
 }
 
@@ -744,13 +743,21 @@ pub(super) fn adopt_with(
 ) -> Result<Arc<Session>, String> {
     let Adoptee {
         id,
-        owner,
         name,
         client,
         ring_bytes,
     } = found;
-    let ring = reload_ring_for(owner, Some(ring_bytes), fanout.as_deref());
-    start_daemon_session(link, name, id, client, owner, fanout, host, ring, None)
+    start_daemon_session(
+        link,
+        name,
+        id,
+        client,
+        Owner::Desktop,
+        fanout,
+        host,
+        Some(ring_bytes),
+        None,
+    )
 }
 
 /// A session whose shell ended while no app held it: its replay and exit
@@ -759,7 +766,6 @@ pub(super) fn adopt_with(
 pub(super) fn ended(
     link: &'static daemon::Link,
     name: String,
-    owner: Owner,
     client: hylla_sessions::Client,
     code: i32,
     ring_bytes: usize,
@@ -778,7 +784,7 @@ pub(super) fn ended(
         exited: Arc::new(AtomicBool::new(true)),
         answered: Arc::new(AtomicBool::new(false)),
         fanout: None,
-        owner,
+        owner: Owner::Desktop,
         sink: Arc::new(Mutex::new(Sink {
             reload: Some(reload),
             ended: Some(Gone::Exit(code)),
@@ -1109,7 +1115,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                     match reader.next_event() {
                         Ok(hylla_sessions::Event::Output(bytes)) => take(&bytes),
                         Ok(hylla_sessions::Event::Exit(exit)) => {
-                            break Ended::Exit(exit_code(exit))
+                            break Ended::Exit(exit_code(exit));
                         }
                         Err(e) if let_go.load(Ordering::Acquire) => {
                             log::debug!("pty id={id}: let go of its session: {e}");

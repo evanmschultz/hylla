@@ -2,7 +2,7 @@ import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
 import { onLinkStatus } from "@/lib/remote/linkStatus";
-import { isPtyGone } from "@/lib/remote/ptyGone";
+import { isPtyGone, isPtyOnDesktop } from "@/lib/remote/ptyGone";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { invoke } from "@tauri-apps/api/core";
@@ -267,6 +267,10 @@ function writeFailed(
     terminalGone(leafId, s);
     return;
   }
+  if (isPtyOnDesktop(e)) {
+    sayGone(leafId, s, ON_DESKTOP_WORDS);
+    return;
+  }
   const link = isLinkFailure(e);
   // The link dropped under a write already sent: the shell may have run it,
   // and the reattach replay shows what it printed. "Not sent" would be a
@@ -281,6 +285,13 @@ function writeFailed(
     textEncoder.encode(`\r\n\x1b[${tone}m[hylla] ${fault}\x1b[0m\r\n`),
   );
 }
+
+/**
+ * A terminal this phone opened, after the desktop restarted: it still runs,
+ * as a desktop tab, and this phone reaches it from Terminals like any other.
+ */
+export const ON_DESKTOP_WORDS =
+  "This terminal is a desktop tab now. Open it from Terminals to keep using it.";
 
 /**
  * The desktop no longer has this leaf's terminal: its restart ended it, and
@@ -327,6 +338,10 @@ function reattachOwnTerminals(): void {
         if (s.disposed || s.pty !== pty) return;
         if (isPtyGone(e)) {
           terminalGone(leafId, s);
+          return;
+        }
+        if (isPtyOnDesktop(e)) {
+          sayGone(leafId, s, ON_DESKTOP_WORDS);
           return;
         }
         // The link went again; the next one takes the output back.

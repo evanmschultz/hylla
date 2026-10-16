@@ -3,7 +3,12 @@
 import type { Tab } from "@/modules/tabs";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type QuitClient, useAppCloseGuard } from "./useAppCloseGuard";
+import {
+  type QuitClient,
+  type QuitReason,
+  quitReasonOf,
+  useAppCloseGuard,
+} from "./useAppCloseGuard";
 
 afterEach(cleanup);
 
@@ -21,6 +26,7 @@ const DIRTY: Tab = {
 function desktop(ending: () => Promise<number>) {
   const told: string[] = [];
   const asks: Record<string, () => void> = {};
+  let system: ((reason: QuitReason) => void) | null = null;
   const client: QuitClient = {
     onCloseRequested: async (ask) => {
       asks.close = ask;
@@ -28,7 +34,8 @@ function desktop(ending: () => Promise<number>) {
       return () => told.push("unlisten close");
     },
     onQuitAsked: async (ask) => {
-      asks.quit = ask;
+      asks.quit = () => ask("quit");
+      system = ask;
       told.push("listen quit");
       return () => told.push("unlisten quit");
     },
@@ -40,7 +47,12 @@ function desktop(ending: () => Promise<number>) {
       told.push("quit");
     }),
   };
-  return { client, told, asks };
+  /** The Mac's own quit, carrying its reason. */
+  const systemQuit = (reason: QuitReason) => {
+    if (!system) throw new Error("nothing listens for the quit");
+    system(reason);
+  };
+  return { client, told, asks, systemQuit };
 }
 
 async function settle() {
@@ -70,6 +82,7 @@ describe("useAppCloseGuard", () => {
     for (const way of ["close", "quit"]) {
       await act(async () => asks[way]());
       expect(result.current.pendingAppClose).toEqual({
+        reason: "quit",
         dirtyEditors: 1,
         endingTerminals: 1,
         countError: undefined,
@@ -86,6 +99,7 @@ describe("useAppCloseGuard", () => {
     await settle();
     await act(async () => quiet.asks.quit());
     expect(second.result.current.pendingAppClose).toEqual({
+      reason: "quit",
       dirtyEditors: 0,
       endingTerminals: 0,
       countError: undefined,
@@ -106,10 +120,34 @@ describe("useAppCloseGuard", () => {
     await settle();
     await act(async () => asks.quit());
     expect(result.current.pendingAppClose).toEqual({
+      reason: "quit",
       dirtyEditors: 0,
       endingTerminals: null,
       countError: "Error: no daemon",
     });
+  });
+
+  // DL-653 item 2: the question must know a shutdown from a quit to say
+  // whether the terminals end.
+  it("carries the Mac's reason for a shutdown, restart or logout into the question", async () => {
+    const { client, systemQuit } = desktop(async () => 0);
+    const { result } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    await settle();
+    for (const reason of ["shutdown", "restart", "logout"] as const) {
+      await act(async () => systemQuit(reason));
+      expect(result.current.pendingAppClose?.reason).toBe(reason);
+      act(() => result.current.cancelAppClose());
+    }
+  });
+
+  it("reads the app's reason words, and a missing reason as a quit", () => {
+    for (const word of ["quit", "shutdown", "restart", "logout"]) {
+      expect(quitReasonOf(word)).toBe(word);
+    }
+    expect(quitReasonOf(null)).toBe("quit");
+    expect(quitReasonOf(undefined)).toBe("quit");
   });
 
   it("listens to nothing and arms nothing where it is off", async () => {

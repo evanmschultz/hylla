@@ -85,8 +85,28 @@ const KEEP = [
 ];
 
 describe("quitting Hylla", () => {
+  // DL-653 item 2: at a shutdown, restart or logout macOS ends everything,
+  // the terminal service included, so "keep running" would be untrue there.
+  it.each([
+    ["shutdown", "Shutting down ends your terminals."],
+    ["restart", "Restarting ends your terminals."],
+    ["logout", "Logging out ends your terminals."],
+  ] as const)("at a %s, says the terminals end", (reason, says) => {
+    const { lines } = askQuit({
+      reason,
+      dirtyEditors: 1,
+      endingTerminals: 0,
+    });
+    expect(lines).toEqual([
+      says,
+      "1 file has unsaved changes. Quitting drops them.",
+    ]);
+    expect(lines.join(" ")).not.toContain("keep running");
+  });
+
   it("says the terminals keep running, and offers Cancel or Quit", () => {
     const { dialog, lines, onConfirmAppClose } = askQuit({
+      reason: "quit",
       dirtyEditors: 0,
       endingTerminals: 0,
     });
@@ -106,13 +126,17 @@ describe("quitting Hylla", () => {
   });
 
   it("says what ends: terminals it cannot keep, and unsaved files", () => {
-    expect(askQuit({ dirtyEditors: 1, endingTerminals: 1 }).lines).toEqual([
+    expect(
+      askQuit({ reason: "quit", dirtyEditors: 1, endingTerminals: 1 }).lines,
+    ).toEqual([
       ...KEEP,
       "1 terminal cannot keep running, and ends.",
       "1 file has unsaved changes. Quitting drops them.",
     ]);
     cleanup();
-    expect(askQuit({ dirtyEditors: 3, endingTerminals: 2 }).lines).toEqual([
+    expect(
+      askQuit({ reason: "quit", dirtyEditors: 3, endingTerminals: 2 }).lines,
+    ).toEqual([
       ...KEEP,
       "2 terminals cannot keep running, and end.",
       "3 files have unsaved changes. Quitting drops them.",
@@ -122,6 +146,7 @@ describe("quitting Hylla", () => {
   it("says so when it could not check the terminals", () => {
     expect(
       askQuit({
+        reason: "quit",
         dirtyEditors: 0,
         endingTerminals: null,
         countError: "no daemon",

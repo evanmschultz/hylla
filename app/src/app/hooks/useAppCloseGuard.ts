@@ -14,8 +14,30 @@ import { toast } from "sonner";
 /** `ASK_EVENT` in `src-tauri/src/quit_guard.rs`. */
 export const QUIT_ASK_EVENT = "hylla:quit-asked";
 
+/**
+ * Why the app is quitting, as `Reason::word` in `src-tauri/src/quit_guard.rs`
+ * says it: a person's own quit, or the Mac shutting down, restarting or
+ * logging out, where macOS ends the terminals too.
+ */
+export const QUIT_REASONS = ["quit", "shutdown", "restart", "logout"] as const;
+export type QuitReason = (typeof QUIT_REASONS)[number];
+
+/**
+ * The reason a quit-asked event carries. One with none is a person's quit.
+ * An unknown word is a mismatch with the app; it is logged and read as the
+ * person's quit, so the question still shows.
+ */
+export function quitReasonOf(payload: unknown): QuitReason {
+  if (payload === null || payload === undefined) return "quit";
+  const known = QUIT_REASONS.find((r) => r === payload);
+  if (known) return known;
+  console.error("quit question: the app named an unknown reason:", payload);
+  return "quit";
+}
+
 /** What "Quit Hylla?" tells the person. */
 export type AppCloseBlocker = {
+  reason: QuitReason;
   dirtyEditors: number;
   /** Terminals the quit ends; `null` when the app could not say. */
   endingTerminals: number | null;
@@ -27,8 +49,11 @@ export type AppCloseBlocker = {
 export interface QuitClient {
   /** Closing the window; the close is held, never carried out here. */
   onCloseRequested(ask: () => void): Promise<() => void>;
-  /** Cmd-Q, the menu's Quit or the Dock's Quit, held by the app. */
-  onQuitAsked(ask: () => void): Promise<() => void>;
+  /**
+   * Cmd-Q, the menu's Quit, the Dock's Quit, or the Mac shutting down,
+   * restarting or logging out, held by the app, with its reason.
+   */
+  onQuitAsked(ask: (reason: QuitReason) => void): Promise<() => void>;
   /** Tells the app this page asks from now on. */
   ready(): Promise<void>;
   /** How many terminals a quit now would end. */
@@ -43,7 +68,8 @@ export const tauriQuitClient: QuitClient = {
       event.preventDefault();
       ask();
     }),
-  onQuitAsked: (ask) => listen(QUIT_ASK_EVENT, () => ask()),
+  onQuitAsked: (ask) =>
+    listen<unknown>(QUIT_ASK_EVENT, (e) => ask(quitReasonOf(e.payload))),
   ready: () => invoke<void>("app_quit_guard_ready"),
   endingTerminals: () => invoke<number>("pty_quit_ends"),
   quit: () => invoke<void>("app_quit"),
@@ -61,28 +87,39 @@ export function useAppCloseGuard(
     useState<AppCloseBlocker | null>(null);
   const live = useRef(true);
 
-  const ask = useCallback(async () => {
-    let endingTerminals: number | null = null;
-    let countError: string | undefined;
-    try {
-      endingTerminals = await client.endingTerminals();
-    } catch (e) {
-      countError = String(e);
-    }
-    // Counted after the await so edits made during it are seen.
-    const dirtyEditors = tabsRef.current.filter(
-      (t) => t.kind === "editor" && t.dirty,
-    ).length;
-    if (live.current) {
-      setPendingAppClose({ dirtyEditors, endingTerminals, countError });
-    }
-  }, [client, tabsRef]);
+  const ask = useCallback(
+    async (reason: QuitReason) => {
+      let endingTerminals: number | null = null;
+      let countError: string | undefined;
+      try {
+        endingTerminals = await client.endingTerminals();
+      } catch (e) {
+        countError = String(e);
+      }
+      // Counted after the await so edits made during it are seen.
+      const dirtyEditors = tabsRef.current.filter(
+        (t) => t.kind === "editor" && t.dirty,
+      ).length;
+      if (live.current) {
+        setPendingAppClose({
+          reason,
+          dirtyEditors,
+          endingTerminals,
+          countError,
+        });
+      }
+    },
+    [client, tabsRef],
+  );
 
   useEffect(() => {
     if (!enabled) return;
     live.current = true;
-    const asking = () => void ask();
-    const stops = [client.onCloseRequested(asking), client.onQuitAsked(asking)];
+    const stops = [
+      // Closing the window is the person's own quit.
+      client.onCloseRequested(() => void ask("quit")),
+      client.onQuitAsked((reason) => void ask(reason)),
+    ];
     // Only once both listen does the app hold a quit for this page to ask.
     void Promise.all(stops).then(
       async () => {

@@ -1,4 +1,4 @@
-import type { AppCloseBlocker } from "@/app/hooks/useAppCloseGuard";
+import type { AppCloseBlocker, QuitReason } from "@/app/hooks/useAppCloseGuard";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,25 +32,41 @@ type Props = {
 };
 
 /**
- * What a quit does, one line each: every terminal lives on in the terminal
- * service, wherever it was opened, the phone's included (DL-645). Only a
- * shell the app holds itself, which no terminal service holds, is said to
- * end; so are unsaved files.
+ * What the Mac's own quit does to the terminals: macOS ends everything, the
+ * terminal service included (DL-653 item 2).
+ */
+const SYSTEM_ENDS: Record<Exclude<QuitReason, "quit">, string> = {
+  shutdown: "Shutting down ends your terminals.",
+  restart: "Restarting ends your terminals.",
+  logout: "Logging out ends your terminals.",
+};
+
+/**
+ * What a quit does, one line each. A person's quit keeps every terminal
+ * running in the terminal service, wherever it was opened, the phone's
+ * included (DL-645); only a shell the app holds itself, which no terminal
+ * service holds, is said to end. A shutdown, restart or logout ends them all.
+ * Unsaved files are said either way.
  */
 export function appCloseLines(blocker: AppCloseBlocker): string[] {
-  const lines = [
-    "Your terminals keep running in the background.",
-    "They come back when you open Hylla again.",
-  ];
-  const ending = blocker.endingTerminals;
-  if (ending === 1) lines.push("1 terminal cannot keep running, and ends.");
-  if (ending !== null && ending > 1) {
-    lines.push(`${ending} terminals cannot keep running, and end.`);
-  }
-  if (blocker.countError !== undefined) {
+  const lines: string[] = [];
+  if (blocker.reason !== "quit") {
+    lines.push(SYSTEM_ENDS[blocker.reason]);
+  } else {
     lines.push(
-      `Hylla could not check which terminals keep running: ${blocker.countError}`,
+      "Your terminals keep running in the background.",
+      "They come back when you open Hylla again.",
     );
+    const ending = blocker.endingTerminals;
+    if (ending === 1) lines.push("1 terminal cannot keep running, and ends.");
+    if (ending !== null && ending > 1) {
+      lines.push(`${ending} terminals cannot keep running, and end.`);
+    }
+    if (blocker.countError !== undefined) {
+      lines.push(
+        `Hylla could not check which terminals keep running: ${blocker.countError}`,
+      );
+    }
   }
   if (blocker.dirtyEditors === 1) {
     lines.push("1 file has unsaved changes. Quitting drops them.");

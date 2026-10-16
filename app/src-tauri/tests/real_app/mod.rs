@@ -388,13 +388,31 @@ pub enum Writer {
 /// `HYLLA_REALAPP_DATA_DIR` (the app's data dir) and `HYLLA_REALAPP_CLI`.
 pub async fn run_specs_as(test: &str, specs: &[&str], writer: Writer) {
     let data = tempfile::tempdir().expect("data dir");
-    run_specs_in(test, specs, data.path(), &[], writer).await;
+    run_specs_in(test, specs, data.path(), &[], writer, Ending::Runs).await;
 }
 
 /// [`run_specs`] on `data`, a data dir the caller has already seeded, with
 /// `env` set for the specs as well.
 pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str, &Path)]) {
-    run_specs_in(test, specs, data, env, Writer::None).await;
+    run_specs_in(test, specs, data, env, Writer::None, Ending::Runs).await;
+}
+
+/// [`run_specs`] for specs that end the app themselves, as an install's
+/// update does: the app must be gone when they finish. They are given its data
+/// directory as `HYLLA_REALAPP_DATA_DIR`.
+pub async fn run_specs_quitting(test: &str, specs: &[&str]) {
+    let data = tempfile::tempdir().expect("data dir");
+    let env = [("HYLLA_REALAPP_DATA_DIR", data.path())];
+    run_specs_in(test, specs, data.path(), &env, Writer::None, Ending::Quits).await;
+}
+
+/// How the app stands once the specs finish.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// Still running: a spec that ended it failed.
+    Runs,
+    /// Gone: the specs end it, and one still running failed.
+    Quits,
 }
 
 async fn run_specs_in(
@@ -403,6 +421,7 @@ async fn run_specs_in(
     data: &Path,
     env: &[(&str, &Path)],
     writer: Writer,
+    ending: Ending,
 ) {
     let bin = wdio_bin(test);
     let app = RealApp::launch(&bin, data).await;
@@ -475,8 +494,13 @@ async fn run_specs_in(
     };
     // A spec that timed out on an app that had died would otherwise read as
     // the page's fault.
-    let gone = (!running.alive()).then(|| running.exit_report());
+    let still = running.alive();
+    let gone = (!still && ending == Ending::Runs).then(|| running.exit_report());
     running.stop();
+    assert!(
+        !(still && ending == Ending::Quits),
+        "{test}: the specs were to end the app, and it still ran"
+    );
 
     let text = std::fs::read_to_string(&report)
         .unwrap_or_else(|e| panic!("no vitest report at {}: {e}", report.display()));
