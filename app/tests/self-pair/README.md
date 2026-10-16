@@ -80,8 +80,8 @@ Those are the developer's own phone and app.
    dev server.
 2. **A data dir of its own**, via `HYLLA_DATA_DIR`. The phone link lives in
    that dir's `settings.db` row `phone_link`. Turn it on with `listen` = `127.0.0.1:<port>` through
-   `remote_link_settings_save` or `hylla_admin_phone_link_set` (which needs
-   the person's yes on the board, `approved_by`) — a simulator
+   `remote_link_settings_save` or `hylla_admin_phone_link_set` (which waits
+   for the person's Approve in the app before anything is written) — a simulator
    shares the host's loopback, so the phone reaches it and the port never
    touches the LAN.
 3. **A SIGNED phone build** (`pnpm ios:build:sim:dev:signed`). An unsigned build

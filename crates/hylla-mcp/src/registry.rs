@@ -654,17 +654,10 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_phone_link_set",
-        summary: "Orch-only: validates and saves the Pairing settings, only with the person's \
-                  yes: approved_by is the node_id of their answer, beginning with \"yes\", to a \
-                  question (hylla_question_ask) whose text says set, then phone_link, then each \
-                  changed field's name and new value, in the declaration's order (a list as its \
-                  items, empty or absent as none). One answer approves one change. A listen \
-                  address meaning every network (0.0.0.0, ::) is refused before the yes is \
-                  spent. An empty commands list gives the phone no shell. Only the approved \
-                  fields change: if the row is saved elsewhere after it is read, nothing is \
-                  written, the error is phone-link-changed, and the yes is spent. A running \
-                  desktop applies the change within tuning.settings_recheck_ms, without a \
-                  relaunch.",
+        summary: "Orch-only: validates and saves the Pairing settings. A listen address meaning \
+                  every network (0.0.0.0, ::) is refused. An empty commands list gives the phone \
+                  no shell. A running desktop applies the change within \
+                  tuning.settings_recheck_ms, without a relaunch.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -682,12 +675,9 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_phone_link_network_check_set",
-        summary: "Orch-only: sets phone_link_network_check (every_ms >= 1), only with the \
-                  person's yes: approved_by is the node_id of their answer, beginning with \
-                  \"yes\", to a question (hylla_question_ask) whose text says set, then \
-                  phone_link_network_check, then the value, in order. One answer approves one \
-                  change. Anything less is refused naming what is missing, with the person's \
-                  reason when they said no; nothing is written.",
+        summary: "Orch-only: sets phone_link_network_check, how often the desktop looks whether \
+                  its Wi-Fi or Tailscale changed, in milliseconds (every_ms >= 1; 0 is refused \
+                  and nothing is written).",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
