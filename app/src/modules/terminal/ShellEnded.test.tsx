@@ -1,19 +1,39 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+/** Every command the page sent the computer, with its arguments. */
+const sent = vi.hoisted(() => [] as [string, unknown][]);
 
 // The terminal sessions module listens for the desktop's events as it loads;
 // Tauri's own IPC mock answers at the true boundary.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
-  mocks.mockIPC(() => null, { shouldMockEvents: true });
+  mocks.mockIPC(
+    (cmd, args) => {
+      if (!cmd.startsWith("plugin:")) sent.push([cmd, args]);
+      return cmd === "remote_sessions" ? [] : null;
+    },
+    { shouldMockEvents: true },
+  );
 });
 
-const { ShellEndedCover } = await import("./ShellEnded");
+const { ShellEnded, ShellEndedCover } = await import("./ShellEnded");
+const session = await import("./lib/useTerminalSession");
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+  sent.length = 0;
+});
 
 // DL-661 item 2: a saved tab nobody closed says its shell ended and why, and
 // offers a new one; it never starts one itself.
@@ -27,7 +47,11 @@ describe("a saved terminal whose shell is gone", () => {
   ] as const)("says why it ended (%s)", (why, words) => {
     const onStart = vi.fn();
     render(
-      <ShellEndedCover notice={{ kind: "ended", why }} onStart={onStart} />,
+      <ShellEndedCover
+        notice={{ kind: "ended", why }}
+        onStart={onStart}
+        onTryAgain={() => {}}
+      />,
     );
     expect(screen.getByRole("status").textContent).toContain(words);
     expect(screen.getByRole("status").textContent).toContain(
@@ -93,17 +117,26 @@ describe("a saved terminal whose shell is gone", () => {
     expect((button as HTMLButtonElement).disabled).toBe(true);
   });
 
-  // The phone cannot ask the computer to read again; its tab keeps the one
-  // way on it has.
-  it("with no way to read again, still offers a new shell", () => {
-    render(
-      <ShellEndedCover
-        notice={{ kind: "unread", error: "refused" }}
-        onStart={() => {}}
-      />,
-    );
-    expect(
-      screen.getByRole("button", { name: "Start a new shell" }),
-    ).toBeTruthy();
+  // The phone's view of a desktop tab whose shells the desktop could not read:
+  // the old shell may still run there, so the phone asks the computer to read
+  // again, as the desktop's own button does, and never offers a new shell
+  // that would take the place of one that may live.
+  it("on the phone, offers to read again through the link, never a new shell", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const leafId = 9101;
+    session.claimEndedShell(leafId, { kind: "unread", error: "refused" });
+    try {
+      render(<ShellEnded leafId={leafId} />);
+      expect(screen.queryByRole("button", { name: "Start a new shell" })).toBe(
+        null,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() =>
+        expect(sent).toContainEqual(["remote_sessions", { readAgain: true }]),
+      );
+      expect(sent.map(([cmd]) => cmd)).not.toContain("pty_open");
+    } finally {
+      session.disposeSession(leafId);
+    }
   });
 });

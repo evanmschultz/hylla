@@ -100,6 +100,8 @@ export async function openPty(
   blocks: boolean | undefined,
   shell: string | undefined,
   replayRingBytes: number,
+  /** The kept tab's terminal this shell takes the place of, if any. */
+  replaces?: number,
 ): Promise<PtySession> {
   const { onData, onExit, release } = channels(handlers);
   const id = await invoke<number>("pty_open", {
@@ -112,6 +114,7 @@ export async function openPty(
     replayRingBytes,
     onData,
     onExit,
+    ...(replaces !== undefined && { replaces }),
   });
   return session(id, release);
 }

@@ -27,7 +27,10 @@ export function newestDesktopSession(
 export type DesktopTab = {
   tabId: number;
   sessionId: number;
-  /** The shell the tab was opened on; absent for a tab saved before it was kept. */
+  /**
+   * The shell the tab was opened on; absent for a tab saved before it was
+   * kept, 0 for one opened on a kept tab, which has no shell.
+   */
   shellPid?: number;
   name: string;
 };
@@ -64,9 +67,23 @@ export function goneDesktopTabs(
     if (listed?.kept !== undefined) return false;
     return (
       listed === undefined ||
-      (t.shellPid !== undefined && listed.shell_pid !== t.shellPid)
+      (t.shellPid !== undefined &&
+        t.shellPid !== 0 &&
+        listed.shell_pid !== t.shellPid)
     );
   });
+}
+
+/** The running terminal started in the place of the kept tab `tab` shows. */
+function startedInPlaceOf(
+  tab: DesktopTab,
+  sessions: DesktopSessionInfo[],
+): DesktopSessionInfo | null {
+  return (
+    sessions.find(
+      (s) => s.kept === undefined && s.replaces === tab.sessionId,
+    ) ?? null
+  );
 }
 
 export type DesktopSync = {
@@ -75,6 +92,11 @@ export type DesktopSync = {
   attach: (session: DesktopSessionInfo) => void;
   /** Closes a tab the desktop no longer has, and says so. */
   drop: (tab: DesktopTab) => void;
+  /**
+   * Turns a tab whose kept terminal a new shell took the place of into that
+   * shell's mirror. Absent, such a tab is dropped.
+   */
+  follow?: (tab: DesktopTab, to: DesktopSessionInfo) => void;
   /**
    * False while something else is about to open a desktop terminal, such as
    * a tapped push, which mirroring the newest too would bury. Absent = true.
@@ -101,7 +123,13 @@ export async function syncDesktopTabs(
   const sessions = await sync.list();
   // Read after the listing: a tab may have come or gone while it was in flight.
   const tabs = sync.tabs();
-  const gone = goneDesktopTabs(tabs, sessions);
+  const gone: DesktopTab[] = [];
+  const follow = sync.follow;
+  for (const t of goneDesktopTabs(tabs, sessions)) {
+    const to = follow === undefined ? null : startedInPlaceOf(t, sessions);
+    if (to !== null && follow !== undefined) follow(t, to);
+    else gone.push(t);
+  }
   let attached: number | null = null;
   const landing =
     tabs.length === 0 ? (sync.launch ?? true) : gone.length === tabs.length;

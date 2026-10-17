@@ -4,6 +4,7 @@ import * as React from "react";
 import { askShellsAgain, type EndedNotice } from "./lib/reattach";
 import {
   endedNotice,
+  readKeptAgain,
   respawnSession,
   subscribeEndedNotices,
 } from "./lib/useTerminalSession";
@@ -29,13 +30,14 @@ export function ShellEndedCover({
   onStart: () => void;
   /**
    * Reads the shells again. Offered in place of a new shell where they could
-   * not be read: the old shell may still be running.
+   * not be read: the old shell may still be running, and a new one would
+   * take its place.
    */
-  onTryAgain?: () => void;
+  onTryAgain: () => void;
   /** A read asked for here is under way. */
   reading?: boolean;
 }): React.ReactElement {
-  const readAgain = notice.kind === "unread" && onTryAgain !== undefined;
+  const readAgain = notice.kind === "unread";
   return (
     <TerminalCover
       testId="shell-ended"
@@ -120,16 +122,13 @@ export function ShellEnded({
     <ShellEndedCover
       notice={notice}
       onStart={() => void respawnSession(leafId)}
-      // Only the computer can read its own shells; the phone keeps its one
-      // way on, a new shell started there in this tab's place.
-      onTryAgain={
-        isPhoneBuild()
-          ? undefined
-          : () => {
-              setReading(true);
-              void askShellsAgain().finally(() => setReading(false));
-            }
-      }
+      // Only the computer can read its own shells: the phone asks it to,
+      // through the link.
+      onTryAgain={() => {
+        setReading(true);
+        const read = isPhoneBuild() ? readKeptAgain() : askShellsAgain();
+        void read.finally(() => setReading(false));
+      }}
       reading={reading}
     />
   );

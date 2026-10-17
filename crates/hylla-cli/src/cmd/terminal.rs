@@ -80,8 +80,11 @@ impl TerminalReport {
                  again when a terminal opens"
             ),
             Self::List {
-                service, terminals, ..
-            } if terminals.is_empty() => format!(
+                service,
+                terminals,
+                other_sessions,
+                ..
+            } if terminals.is_empty() && other_sessions.is_empty() => format!(
                 "0 terminals: the terminal service on {service} is running and holds no terminals"
             ),
             Self::List {
@@ -419,6 +422,25 @@ mod tests {
         assert!(
             restarted.contains("is running and holds no terminals"),
             "{restarted}"
+        );
+    }
+
+    /// Sessions the desktop did not name are still the service's: a list with
+    /// no desktop terminal names every one of them, not "holds no terminals".
+    #[test]
+    fn other_sessions_are_listed_when_no_desktop_terminal_is_held() {
+        let report = TerminalReport::List {
+            service: "s.sock".to_owned(),
+            service_running: true,
+            terminals: Vec::new(),
+            other_sessions: vec!["agent-1".to_owned(), "agent-2".to_owned()],
+        };
+        let text = report.human();
+        assert!(
+            text.contains("\n  (not a desktop terminal) agent-1")
+                && text.contains("\n  (not a desktop terminal) agent-2")
+                && !text.contains("holds no terminals"),
+            "{text}"
         );
     }
 

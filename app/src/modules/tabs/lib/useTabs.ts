@@ -829,8 +829,10 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   /**
    * Makes the phone tab holding `leafId` the mirror of the terminal its shell
    * started on the computer, in its place: the phone never owns a terminal
-   * (DL-645 item 1). A tab of several panes, or a terminal some tab already
-   * mirrors, gets the mirror tab its own way instead.
+   * (DL-645 item 1). A tab of several panes, or a terminal another tab
+   * already mirrors, gets the mirror tab its own way instead. A tab on that
+   * terminal already takes a fresh view of it in place: its old one never
+   * attached, as for a kept tab whose shell is listed running again.
    */
   const mirrorLeafTab = useCallback(
     (leafId: number, remote: RemoteTarget) => {
@@ -838,10 +840,11 @@ export function useTabs(initial?: Partial<TerminalTab>) {
       const tab = curr.find(
         (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
       );
+      const open = tabMirroring(curr, remote);
       if (
         tab?.kind !== "terminal" ||
         leafIds(tab.paneTree).length !== 1 ||
-        tabMirroring(curr, remote) !== null
+        (open !== null && open.id !== tab.id)
       ) {
         return attachDesktopSessionTab(remote);
       }

@@ -82,6 +82,11 @@ export type DesktopSessionInfo = {
    * desktop's tab as it is. `KeptTab` in `src-tauri/src/modules/pty/mod.rs`.
    */
   kept?: KeptOnDesktop;
+  /**
+   * The kept tab's terminal this one was started in place of, on either
+   * device: a phone showing that tab follows it here.
+   */
+  replaces?: number;
 };
 
 /** Why a kept tab's shell is gone, as the desktop says it. */
@@ -121,7 +126,8 @@ function isSessionInfo(entry: unknown): entry is DesktopSessionInfo {
     ["id", "cols", "rows", "shell_pid"].every((k) =>
       Number.isSafeInteger(e[k]),
     ) &&
-    (e.kept === undefined || isKept(e.kept))
+    (e.kept === undefined || isKept(e.kept)) &&
+    (e.replaces === undefined || Number.isSafeInteger(e.replaces))
   );
 }
 
@@ -130,9 +136,18 @@ function isSessionInfo(entry: unknown): entry is DesktopSessionInfo {
  * so it is checked here, once: everything that reads the list may then trust
  * it, and a bad answer is one plain error rather than a crash wherever it is
  * first read.
+ *
+ * `readAgain` also asks the computer's window to read which of its shells
+ * still run, as its own Try again does, for a tab it could not read; the
+ * list that read changes comes after, as every change does.
  */
-export async function listDesktopSessions(): Promise<DesktopSessionInfo[]> {
-  const answer = await invoke<unknown>("remote_sessions");
+export async function listDesktopSessions(
+  readAgain = false,
+): Promise<DesktopSessionInfo[]> {
+  const answer = await invoke<unknown>(
+    "remote_sessions",
+    readAgain ? { readAgain: true } : undefined,
+  );
   if (!Array.isArray(answer) || !answer.every(isSessionInfo)) {
     throw new DesktopSessionsMalformed(answer);
   }

@@ -325,6 +325,90 @@ describe("a phone tab on a terminal the desktop keeps ended", () => {
       off();
     }
   });
+
+  const unread = {
+    ...kept,
+    kept: { name: "workspace", why: "unread" as const },
+  };
+
+  // The desktop could not read whether this tab's old shell still runs, so a
+  // new shell could take the place of one that is alive: Enter asks the
+  // computer to read again, as the cover's Try again does, and starts nothing.
+  it("Enter in a tab whose shell the desktop could not read asks it to read again, and starts nothing", async () => {
+    session.setKeptOnDesktop([unread]);
+    const desktop = new DesktopMirror(ipc, (cmd, args) =>
+      cmd === "remote_sessions" ? [unread] : local(cmd, args),
+    );
+    const connection = await desktop.connection();
+    const { leafId } = await mount({ connection, sessionId: 3 });
+    await waitFor(() =>
+      expect(session.endedNotice(leafId)?.kind).toBe("unread"),
+    );
+    termOf(leafId).type("\r");
+    await waitFor(() =>
+      expect(ipc.argsOf("remote_sessions")).toEqual([{ readAgain: true }]),
+    );
+    await session.respawnSession(leafId);
+    await session.startKeptOnDesktop(leafId);
+    expect(ipc.commands()).not.toContain("pty_open");
+  });
+
+  // The desktop read its shells again and found this one running: the tab
+  // shows it again, through a view of its own, and says nothing ended.
+  it("a kept tab whose terminal the computer lists running again shows it", async () => {
+    session.setKeptOnDesktop([unread]);
+    const desktop = new DesktopMirror(ipc, local);
+    const connection = await desktop.connection();
+    const { leafId } = await mount({ connection, sessionId: 3 });
+    await waitFor(() => expect(session.endedNotice(leafId)).not.toBe(null));
+    const started: unknown[] = [];
+    const off = session.subscribeStartedOnDesktop((leaf, opened) =>
+      started.push([leaf, opened]),
+    );
+    try {
+      session.setKeptOnDesktop([{ id: 3, cols: 80, rows: 24, shell_pid: 77 }]);
+      expect([session.endedNotice(leafId), started]).toEqual([
+        null,
+        [[leafId, { id: 3, shellPid: 77 }]],
+      ]);
+    } finally {
+      off();
+    }
+  });
+
+  // A tab opened on a kept terminal knows it has no shell: it waits for the
+  // computer's list to say what that terminal is, never asking to attach to
+  // a shell that is not there.
+  it("a tab opened on a kept terminal waits for the list, and never attaches to nothing", async () => {
+    const desktop = new DesktopMirror(ipc, local);
+    const connection = await desktop.connection();
+    const { leafId } = await mount({ connection, sessionId: 3, shellPid: 0 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(ipc.commands()).not.toContain("remote_pty_attach");
+    session.setKeptOnDesktop([kept]);
+    await waitFor(() =>
+      expect(session.endedNotice(leafId)).toEqual({
+        kind: "ended",
+        why: "stopped",
+      }),
+    );
+    expect(ipc.commands()).not.toContain("remote_pty_attach");
+  });
+});
+
+// A new shell asked for in the desktop's own kept tab says which tab it
+// fills, so every phone showing that tab follows it there (DL-661).
+describe("a desktop tab kept with its shell ended", () => {
+  it("starts a new shell that names the terminal it takes the place of", async () => {
+    const leafId = nextLeaf;
+    session.claimEndedShell(leafId, { kind: "ended", why: "restart" }, 7);
+    await mount();
+    await session.respawnSession(leafId);
+    expect(
+      (ipc.argsOf("pty_open")[0] as { replaces?: number } | undefined)
+        ?.replaces,
+    ).toBe(7);
+  });
 });
 
 describe("useTerminalSession remote leaf", () => {
@@ -379,6 +463,45 @@ describe("useTerminalSession remote leaf", () => {
       "P> abcdefghijklmnopqrstuvwxyz0",
       "rest-of-line",
       "P> echo wide",
+      "wide",
+    ]);
+    expect([term.cols, term.rows]).toEqual([100, 30]);
+  });
+
+  // A loaded machine makes xterm stop parsing between parts and finish later.
+  // The grid's own lock to the desktop's size must not run in that gap, or the
+  // narrow part is read at the wide size and its first row is erased.
+  it("a replay parsed in slices still reads each part at its own size", async () => {
+    const { leafId, desktop } = await mountRemote();
+    const narrow = `P> ${"abcdefghijklmnopqrstuvwxyz0"} \r\x1b[Krest-of-line\r\n`;
+    desktop.send({ kind: "size", cols: 100, rows: 30 });
+    const term = termOf(leafId);
+    await term.flush();
+    // Every look at the clock is past xterm's time slice: it yields after each
+    // write, as it does when the machine is busy.
+    let clock = performance.now();
+    const slow = vi.spyOn(performance, "now").mockImplementation(() => {
+      clock += 1000;
+      return clock;
+    });
+    try {
+      desktop.send({ kind: "replay-begin", truncated: false });
+      desktop.send({
+        kind: "replay-sizes",
+        sizes: [
+          { at: 0, cols: 30, rows: 24 },
+          { at: narrow.length, cols: 100, rows: 30 },
+        ],
+      });
+      desktop.send({ kind: "output", data: bytes(`${narrow}wide\r\n`) });
+      desktop.send({ kind: "replay-end" });
+      await term.flush();
+    } finally {
+      slow.mockRestore();
+    }
+    expect(bufferText(term.term).split("\n")).toEqual([
+      "P> abcdefghijklmnopqrstuvwxyz0",
+      "rest-of-line",
       "wide",
     ]);
     expect([term.cols, term.rows]).toEqual([100, 30]);

@@ -1,11 +1,15 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
+import { sayLinkNotice } from "@/lib/remote/linkStatus";
 import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import type { DesktopSessionInfo } from "@/modules/sidebar/lib/desktopSession";
+import {
+  type DesktopSessionInfo,
+  listDesktopSessions,
+} from "@/modules/sidebar/lib/desktopSession";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -637,9 +641,10 @@ configureRendererPool({
           if (!typed.includes("\r")) return;
           // Unread is not ended: its old shell may still run, so Enter does
           // what the cover's button does and reads the shells again.
-          if (!s.remote && endedNotices.get(leafId)?.kind === "unread")
-            void askShellsAgain();
-          else void respawnSession(leafId);
+          if (endedNotices.get(leafId)?.kind !== "unread")
+            void respawnSession(leafId);
+          else if (s.remote) void readKeptAgain();
+          else void askShellsAgain();
           return;
         }
         const data = applyTypedModifiers(typed);
@@ -962,11 +967,12 @@ async function openPtyWithRetry(
   leafId: number,
   s: Session,
   cwd: string | undefined,
+  replaces?: number,
 ): Promise<PtySession> {
   // A connection attaches once; a retry could only fail on the spent handshake.
   if (s.remote) return openPtyForSession(leafId, s, cwd);
   try {
-    return await openPtyForSession(leafId, s, cwd);
+    return await openPtyForSession(leafId, s, cwd, replaces);
   } catch (e) {
     // Neither is a failure a moment's wait mends; a second ask would start
     // a second terminal on the computer.
@@ -980,7 +986,7 @@ async function openPtyWithRetry(
     console.error("[hylla] openPty failed, retrying once:", e);
     await new Promise((r) => setTimeout(r, SPAWN_RETRY_DELAY_MS));
     if (s.disposed) throw e;
-    return openPtyForSession(leafId, s, cwd);
+    return openPtyForSession(leafId, s, cwd, replaces);
   }
 }
 
@@ -1265,6 +1271,7 @@ function writeAtSizes(
   let back: [number, number] | null = null;
   term.write(QUEUE_MARK, () => {
     back = [term.cols, term.rows];
+    replaySizing.set(term, (replaySizing.get(term) ?? 0) + 1);
   });
   for (const part of parts) {
     term.write(QUEUE_MARK, () => {
@@ -1273,10 +1280,21 @@ function writeAtSizes(
     term.write(part.bytes);
   }
   term.write(QUEUE_MARK, () => {
+    const left = (replaySizing.get(term) ?? 1) - 1;
+    if (left > 0) replaySizing.set(term, left);
+    else replaySizing.delete(term);
     done();
     if (back) term.resize(back[0], back[1]);
   });
 }
+
+/**
+ * Grids parsing a replay part at the size it was drawn at, by how many such
+ * replays are under way. A busy machine makes xterm stop between parts and
+ * finish later; a mirrored grid's lock to the desktop's size runs in that gap,
+ * and must leave the part's size alone until the replay puts the grid back.
+ */
+const replaySizing = new WeakMap<Terminal, number>();
 
 /**
  * Hands the pool what arrived while the leaf had no grid. A replay parked at
@@ -1352,8 +1370,22 @@ function setEndedNotice(leafId: number, notice: EndedNotice | null): void {
   for (const cb of endedListeners) cb();
 }
 
-/** The leaf's next open says `notice` instead of starting a shell. */
-export function claimEndedShell(leafId: number, notice: EndedNotice): void {
+/**
+ * Kept panes' terminals, by leaf: a new shell asked for in one says which
+ * terminal it takes the place of, so every phone showing that tab follows.
+ */
+const keptPty = new Map<number, number>();
+
+/**
+ * The leaf's next open says `notice` instead of starting a shell. `pty` is
+ * the terminal its saved tab names, when it names one.
+ */
+export function claimEndedShell(
+  leafId: number,
+  notice: EndedNotice,
+  pty?: number,
+): void {
+  if (pty !== undefined) keptPty.set(leafId, pty);
   setEndedNotice(leafId, notice);
 }
 
@@ -1376,6 +1408,7 @@ export function subscribeEndedNotices(cb: () => void): () => void {
  */
 export function fillKeptLeaf(leafId: number, pty: number): void {
   claimRestoredPty(leafId, pty);
+  keptPty.delete(leafId);
   setEndedNotice(leafId, null);
   if (sessions.has(leafId)) void respawnSession(leafId);
 }
@@ -1386,36 +1419,86 @@ export function fillKeptLeaf(leafId: number, pty: number): void {
  */
 const keptRemote = new Map<number, EndedNotice>();
 
+/** Phone tabs opened on a kept terminal, waiting for a listing to say so. */
+const listingWaiters = new Set<() => void>();
+
 /**
  * Takes the computer's latest listing: every phone tab on a terminal the
  * desktop keeps ended says so at once, as the desktop's tab does, and none
- * attaches to it.
+ * attaches to it. One whose terminal is listed running again, as when the
+ * desktop could read its shells after all, shows it again.
  */
 export function setKeptOnDesktop(listed: readonly DesktopSessionInfo[]): void {
   keptRemote.clear();
+  const running = new Map<number, DesktopSessionInfo>();
   for (const entry of listed) {
     const notice = keptNoticeOf(entry);
     if (notice !== null) keptRemote.set(entry.id, notice);
+    else running.set(entry.id, entry);
   }
+  const back: [number, Session, DesktopSessionInfo][] = [];
   for (const [leafId, s] of sessions) {
     if (s.disposed || !s.remote) continue;
     const notice = keptRemote.get(s.remote.sessionId);
-    if (notice === undefined) continue;
+    if (notice === undefined) {
+      const live = running.get(s.remote.sessionId);
+      if (live !== undefined && endedNotices.has(leafId))
+        back.push([leafId, s, live]);
+      continue;
+    }
     // Every listing repeats it; only a change is news to the cover.
     if (JSON.stringify(endedNotices.get(leafId)) === JSON.stringify(notice))
       continue;
     setEndedNotice(leafId, notice);
+  }
+  // Its view never attached, or attached to nothing: the tab takes a fresh
+  // one on the running terminal, as for a shell started in its place.
+  for (const [leafId, s, live] of back) {
+    setEndedNotice(leafId, null);
+    startedOnDesktop(leafId, s, { id: live.id, shellPid: live.shell_pid });
+  }
+  const waiting = [...listingWaiters];
+  listingWaiters.clear();
+  for (const wake of waiting) wake();
+}
+
+/** The next listing the computer gives, once {@link setKeptOnDesktop} has it. */
+function nextListing(): Promise<void> {
+  return new Promise((wake) => listingWaiters.add(wake));
+}
+
+/** The link notice a failed ask to read the shells again is said under. */
+const READ_AGAIN_FAILED = "terminal-read-again";
+
+/**
+ * The phone's "Try again" on a tab whose shells the desktop could not read
+ * (DL-661 item 3): asks the computer, through the link, to read them again,
+ * as its own Try again does. Its answer reaches every tab with the next list.
+ * A failure is said where the link is, and the tab stays as it was.
+ */
+export async function readKeptAgain(): Promise<void> {
+  try {
+    setKeptOnDesktop(await listDesktopSessions(true));
+  } catch (e) {
+    console.error("[hylla] asking the computer to read its terminals:", e);
+    sayLinkNotice(
+      READ_AGAIN_FAILED,
+      "Could not ask your computer to read its terminals again. Try again.",
+    );
   }
 }
 
 /**
  * The phone's "Start a new shell" on a kept tab: the computer starts one in
  * that tab's place, and this tab becomes its mirror. The desktop's own tab
- * takes the same shell, so both show one terminal.
+ * takes the same shell, so both show one terminal. Never where the desktop
+ * could not read whether the old shell still runs: a new one would take the
+ * place of a shell that may be alive.
  */
 export async function startKeptOnDesktop(leafId: number): Promise<void> {
   const s = sessions.get(leafId);
   if (!s || s.disposed || !s.remote) return;
+  if (endedNotices.get(leafId)?.kind !== "ended") return;
   let opened: OpenedElsewhere;
   try {
     opened = await startOnDesktop({
@@ -1517,8 +1600,15 @@ async function openPtyForSession(
   leafId: number,
   s: Session,
   cwd: string | undefined,
+  replaces?: number,
 ): Promise<PtySession> {
   if (s.remote) {
+    // Opened on a kept terminal, which has no shell: the list says what it
+    // is now before anything asks to attach to it.
+    if (s.remote.shellPid === 0 && !keptRemote.has(s.remote.sessionId)) {
+      await nextListing();
+      if (s.disposed) throw new Error("the tab closed before the list came");
+    }
     // The desktop keeps this tab with no shell: nothing to attach to.
     const kept = keptRemote.get(s.remote.sessionId);
     if (kept !== undefined) {
@@ -1592,6 +1682,7 @@ async function openPtyForSession(
     s.blocks,
     usePreferencesStore.getState().terminalShell || undefined,
     usePreferencesStore.getState().terminalReplayRingBytes,
+    replaces,
   );
   // Only resize if the bound dims changed during the spawn: a same-size
   // ResizePseudoConsole during conhost warmup is a known ConPTY trigger for
@@ -1775,6 +1866,7 @@ function adoptGridSize(s: Session, cols: number, rows: number): void {
 
 function snapToDesktopSize(s: Session, term: Terminal): void {
   if (s.cols <= 0 || s.rows <= 0) return;
+  if (replaySizing.has(term)) return;
   if (term.cols === s.cols && term.rows === s.rows) return;
   term.resize(s.cols, s.rows);
 }
@@ -1901,6 +1993,9 @@ export async function respawnSession(
     if (endedNotices.has(leafId)) await startKeptOnDesktop(leafId);
     return;
   }
+  // A kept pane's new shell names the terminal it takes the place of.
+  const replaces = endedNotices.has(leafId) ? keptPty.get(leafId) : undefined;
+  keptPty.delete(leafId);
   // The person asked: the shell it named is let go of, and a new one starts.
   setEndedNotice(leafId, null);
   s.pty?.close();
@@ -1932,7 +2027,7 @@ export async function respawnSession(
   s.ptyOpening = true;
   let pty: PtySession;
   try {
-    pty = await openPtyWithRetry(leafId, s, cwd ?? s.initialCwd);
+    pty = await openPtyWithRetry(leafId, s, cwd ?? s.initialCwd, replaces);
   } catch (e) {
     s.ptyOpening = false;
     if (!s.disposed) surfaceSpawnFailure(leafId, s, e);
@@ -1985,6 +2080,7 @@ export function disposeSession(leafId: number): void {
     );
   }
   restoreLaunch.delete(leafId);
+  keptPty.delete(leafId);
   setEndedNotice(leafId, null);
   forgetLeafScreen(leafId);
   const s = sessions.get(leafId);

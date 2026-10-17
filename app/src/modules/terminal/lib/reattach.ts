@@ -149,6 +149,13 @@ export async function readShellsAgain(): Promise<BootShells> {
   }
 }
 
+/**
+ * A phone's Try again on a tab this window could not read, passed on by the
+ * computer; `READ_AGAIN_EVENT` in `src-tauri/src/modules/pty/mod.rs` must
+ * match.
+ */
+export const READ_AGAIN_EVENT = "hylla:pty-read-again";
+
 /** Who reads the shells again: the window, which holds the tabs. */
 let readAgain: (() => Promise<void>) | null = null;
 
@@ -257,13 +264,17 @@ export function sayShellsUnread(): void {
 /**
  * Tells the person, once, about the terminal service: that their terminals
  * could not move to this version's, say. Nothing to say is the usual case.
+ * The title is the desktop's, which knows which of those it is saying.
+ * `ServiceNotice` in `src-tauri/src/modules/pty/mod.rs`.
  */
 export async function sayTerminalServiceNotice(): Promise<void> {
-  const notice = await invoke<string | null>("pty_service_notice");
+  const notice = await invoke<{ title: string; words: string } | null>(
+    "pty_service_notice",
+  );
   if (!notice) return;
-  toast.warning("Terminal service not updated", {
+  toast.warning(notice.title, {
     id: "terminal-service",
-    description: notice,
+    description: notice.words,
   });
 }
 

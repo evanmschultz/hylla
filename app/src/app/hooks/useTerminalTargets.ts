@@ -68,11 +68,14 @@ export function usePhoneLaunchMirror(
   tabsRef: RefObject<Tab[]>,
   attach: (remote: RemoteTarget) => void,
   drop: (gone: DesktopTab) => void,
+  follow: (tab: DesktopTab, to: RemoteTarget) => void,
 ): void {
   const attachRef = useRef(attach);
   attachRef.current = attach;
   const dropRef = useRef(drop);
   dropRef.current = drop;
+  const followRef = useRef(follow);
+  followRef.current = follow;
   const syncing = useRef(false);
   useEffect(() => {
     if (!enabled) return;
@@ -107,6 +110,14 @@ export function usePhoneLaunchMirror(
             shellPid: s.shell_pid,
           }),
         drop: (gone) => dropRef.current(gone),
+        // A new shell in a kept tab's place, from either device: the tab
+        // shows it, as when this phone starts it.
+        follow: (tab, to) =>
+          followRef.current(tab, {
+            ...desktopSession(thisDevice()),
+            sessionId: to.id,
+            shellPid: to.shell_pid,
+          }),
       })
         .then(() => {
           // Launch is the first listing read, not the first one tried: a

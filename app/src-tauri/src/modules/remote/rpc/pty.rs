@@ -114,8 +114,26 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
         }
     });
 
-    table.add("remote_sessions", |_, _| async {
-        Ok(Reply::Json(desktop::phone_sessions()))
+    // `readAgain`: a phone's Try again on a tab the desktop could not read.
+    // The windows read their shells again, as their own Try again does, and
+    // the list that read changes reaches every phone as any change does.
+    let held = app.clone();
+    table.add("remote_sessions", move |args, _| {
+        let app = held.clone();
+        async move {
+            const CMD: &str = "remote_sessions";
+            // A listing takes no other argument, and a bytes body asks nothing.
+            let read_again: Option<bool> = match &args {
+                Args::Json(map) => arg(CMD, map, "readAgain")?,
+                Args::Raw { .. } => None,
+            };
+            if read_again == Some(true) {
+                use tauri::Emitter;
+                app.emit(desktop::READ_AGAIN_EVENT, ())
+                    .map_err(|e| format!("{CMD}: asking the windows to read again: {e}"))?;
+            }
+            Ok(Reply::Json(desktop::phone_sessions()))
+        }
     });
 
     // The same list, names and closing the desktop's own Settings and MCP

@@ -3,13 +3,20 @@ import {
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
 import type { Tab } from "@/modules/tabs";
-import { keptLeafFor, keptTabsOf } from "@/modules/terminal/lib/keptTabs";
+import {
+  keptLeafFor,
+  keptTabsOf,
+  savedPtys,
+} from "@/modules/terminal/lib/keptTabs";
 import {
   type OpenedElsewhere,
   takeOpenedElsewhere,
 } from "@/modules/terminal/lib/openedElsewhere";
+import { leafIds } from "@/modules/terminal/lib/panes";
 import {
+  askShellsAgain,
   onShellsAgain,
+  READ_AGAIN_EVENT,
   readShellsAgain,
   settleUnreadShells,
 } from "@/modules/terminal/lib/reattach";
@@ -24,6 +31,7 @@ import {
   subscribeStartedOnDesktop,
 } from "@/modules/terminal/lib/useTerminalSession";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -60,7 +68,7 @@ export function useTerminalsOpenedElsewhere(
 
 /**
  * On the desktop: hands the computer every tab whose shell ended with nobody
- * closing it (DL-661), whenever that changes, so every paired phone lists
+ * closing it (DL-661), whenever that changes, so every paired device lists
  * the same tabs, named and marked as they are here.
  */
 export function usePublishKeptTabs(enabled: boolean, tabs: Tab[]): void {
@@ -77,11 +85,14 @@ export function usePublishKeptTabs(enabled: boolean, tabs: Tab[]): void {
     invoke("pty_kept_set", { tabs: kept }).catch((e: unknown) => {
       // Handed again at the next change: nothing here may retry on a timer.
       handed.current = null;
-      console.error("[hylla] handing the kept tabs to the phone list:", e);
-      toast.error("Your phone may not list this computer's ended tabs", {
-        id: "kept-tabs",
-        description: String(e),
-      });
+      console.error("[hylla] handing the kept tabs to paired devices:", e);
+      toast.error(
+        "Your paired devices may not list this computer's ended tabs",
+        {
+          id: "kept-tabs",
+          description: String(e),
+        },
+      );
     });
   }, [enabled, tabs, changes]);
 }
@@ -103,6 +114,25 @@ export function useShellsReadAgain(
   closeRef.current = closePaneByLeaf;
   const adoptRef = useRef(adopt);
   adoptRef.current = adopt;
+  // A phone's Try again, passed on by the computer, reads as this window's
+  // own does; with no pane left unread there is nothing to read.
+  useEffect(() => {
+    if (!enabled) return;
+    const unlisten = listen(READ_AGAIN_EVENT, () => {
+      const unread = tabsRef.current.some(
+        (t) =>
+          t.kind === "terminal" &&
+          t.remote === undefined &&
+          leafIds(t.paneTree).some(
+            (leafId) => endedNotice(leafId)?.kind === "unread",
+          ),
+      );
+      if (unread) void askShellsAgain();
+    });
+    return () => {
+      void unlisten.then((off) => off());
+    };
+  }, [enabled, tabsRef]);
   useEffect(() => {
     if (!enabled) return;
     return onShellsAgain(async () => {
@@ -113,8 +143,9 @@ export function useShellsReadAgain(
         (leafId) => endedNotice(leafId)?.kind === "unread",
         ptyIdForLeaf,
       );
+      const named = savedPtys(tabsRef.current);
       for (const [leafId, notice] of plan.ended)
-        claimEndedShell(leafId, notice);
+        claimEndedShell(leafId, notice, named.get(leafId));
       for (const [leafId, pty] of plan.claims) fillKeptLeaf(leafId, pty);
       for (const leafId of plan.closed) closeRef.current(leafId);
       for (const pty of plan.untabbed) adoptRef.current(pty);

@@ -127,9 +127,11 @@ import {
 } from "@/modules/terminal";
 import { sayTabGone } from "@/modules/terminal/lib/closedHere";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+import { refreshTerminalNames } from "@/modules/terminal/lib/terminalNames";
 import {
   desktopPtyForLeaf,
   ptyIdForLeaf,
+  setKeptOnDesktop,
   subscribeAnyPtyId,
 } from "@/modules/terminal/lib/useTerminalSession";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
@@ -416,6 +418,12 @@ export default function App() {
         gone.sessionId,
         gone.shellPid,
       );
+    },
+    (followed, to) => {
+      const tab = tabsRef.current.find((t) => t.id === followed.tabId);
+      if (tab?.kind !== "terminal") return;
+      mirrorLeafTab(tab.activeLeafId, to);
+      void refreshTerminalNames();
     },
   );
 
@@ -1491,15 +1499,21 @@ export default function App() {
     const back = activeId;
     return openTappedTerminal(id, pid, {
       tabs: mirrorTabs(tabsRef.current),
-      list: listDesktopSessions,
+      // The tab it opens learns from this listing whether the desktop keeps
+      // it ended, so it never asks to attach to a shell that is not there.
+      list: () =>
+        listDesktopSessions().then((listed) => {
+          setKeptOnDesktop(listed);
+          return listed;
+        }),
       show: showTab,
-      attach: (sessionId) =>
+      attach: (sessionId, shellPid) =>
         attachDesktopSessionTab({
           ...desktopSession(thisDevice()),
           sessionId,
           // Checked against the listing before attaching, so a desktop that
           // later hands this number to another shell closes the tab.
-          shellPid: pid,
+          shellPid,
         }),
       back: () => showTab(back),
     });

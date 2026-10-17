@@ -2037,6 +2037,7 @@ describe("the phone reconnects by itself", () => {
         { current: [] },
         () => {},
         () => {},
+        () => {},
       );
       return <Stub />;
     }

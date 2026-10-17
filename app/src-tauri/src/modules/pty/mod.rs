@@ -95,8 +95,8 @@ pub(crate) const OPENED_EVENT: &str = "hylla:pty-opened";
 pub(crate) struct Opened {
     pub id: u32,
     pub shell_pid: u32,
-    /// The kept tab this shell was started in place of, from a phone's "Start
-    /// a new shell": the desktop window puts it in that tab, not a new one.
+    /// The kept tab this shell was started in place of: from a phone's "Start
+    /// a new shell", the desktop window puts it in that tab, not a new one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaces: Option<u32>,
 }
@@ -172,19 +172,49 @@ pub fn pty_kept_set(app: tauri::AppHandle, tabs: Vec<KeptTab>) -> Result<(), Str
     Ok(())
 }
 
-/// What `remote_sessions` answers: every live terminal a phone can attach, then
-/// each kept tab no live terminal holds the number of, ended, with its name.
-pub(crate) fn phone_listing(live: &[RemoteSessionInfo], kept: &[KeptTab]) -> serde_json::Value {
+/// Terminals started in a kept tab's place, by their number, each with the
+/// kept tab's terminal it took the place of. Read into every phone's list so
+/// a phone showing that tab follows it; gone with the terminal.
+static REPLACED: LazyLock<Mutex<HashMap<u32, u32>>> = LazyLock::new(Mutex::default);
+
+fn replaced() -> std::sync::MutexGuard<'static, HashMap<u32, u32>> {
+    REPLACED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What every desktop window hears when a phone asks, through the computer,
+/// to read again which shells still run, as the window's own Try again does
+/// (DL-661 item 3). `READ_AGAIN_EVENT` in `src/modules/terminal/lib/reattach.ts`
+/// must match.
+pub(crate) const READ_AGAIN_EVENT: &str = "hylla:pty-read-again";
+
+/// What `remote_sessions` answers: every live terminal a phone can attach,
+/// each naming the kept tab it took the place of when it did, then each kept
+/// tab no live terminal holds the number of or took the place of, ended,
+/// with its name.
+pub(crate) fn phone_listing(
+    live: &[RemoteSessionInfo],
+    kept: &[KeptTab],
+    replaced: &HashMap<u32, u32>,
+) -> serde_json::Value {
     let mut out: Vec<serde_json::Value> = live
         .iter()
         .map(|s| {
-            serde_json::json!({
+            let mut entry = serde_json::json!({
                 "id": s.id, "cols": s.cols, "rows": s.rows, "shell_pid": s.shell_pid,
-            })
+            });
+            if let Some(old) = replaced.get(&s.id) {
+                entry["replaces"] = serde_json::json!(old);
+            }
+            entry
         })
         .collect();
     for tab in kept {
-        if live.iter().any(|s| s.id == tab.id) {
+        let filled = live
+            .iter()
+            .any(|s| s.id == tab.id || replaced.get(&s.id) == Some(&tab.id));
+        if filled {
             continue;
         }
         // No shell, so no size and no pid: the phone attaches nothing to it.
@@ -198,7 +228,8 @@ pub(crate) fn phone_listing(live: &[RemoteSessionInfo], kept: &[KeptTab]) -> ser
 
 /// [`phone_listing`] as this desktop stands now.
 pub(crate) fn phone_sessions() -> serde_json::Value {
-    phone_listing(&desktop_sessions(), &kept_tabs())
+    let replaced = replaced().clone();
+    phone_listing(&desktop_sessions(), &kept_tabs(), &replaced)
 }
 
 /// The desktop preference `pty_open`'s `replayRingBytes` carries.
@@ -219,6 +250,7 @@ pub async fn pty_open(
     replay_ring_bytes: usize,
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
+    replaces: Option<u32>,
 ) -> Result<u32, String> {
     let request = OpenRequest {
         cols,
@@ -229,7 +261,7 @@ pub async fn pty_open(
         shell,
         replay_ring_bytes: Some(replay_ring_bytes),
         page: Some((on_data, on_exit)),
-        replaces: None,
+        replaces,
     };
     open(app, &state, &registry, request)
         .await
@@ -299,6 +331,14 @@ pub(crate) async fn open<R: tauri::Runtime>(
         replaces,
     };
     state.sessions.write().unwrap().insert(id, session);
+    if let Some(old) = replaces {
+        // Before any list hears of it, so none shows the tab it filled as
+        // ended. A terminal gone since takes its word with it.
+        let held: Vec<u32> = state.sessions.read().unwrap().keys().copied().collect();
+        let mut map = replaced();
+        map.retain(|id, _| held.contains(id));
+        map.insert(id, old);
+    }
     // The shell can exit before this insert (instant failure, `exit` in an rc
     // file); the waiter's reap then ran with the id absent. Re-check and reap
     // so the pseudoconsole isn't stranded. A shell kept as ended waits for
@@ -1299,13 +1339,23 @@ fn held_ids(sessions: &Sessions) -> Vec<u32> {
     ids
 }
 
+/// A notice about the terminal service, as the window shows it once: a title
+/// that says what is true and what the person may do, then the detail.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ServiceNotice {
+    pub title: &'static str,
+    pub words: String,
+}
+
 /// Plain words about the terminal service the person should read once, such
 /// as a move to this version's service that did not happen.
 #[tauri::command]
-pub fn pty_service_notice() -> Option<String> {
+pub fn pty_service_notice() -> Option<ServiceNotice> {
     #[cfg(unix)]
     {
-        daemon::link().ok().and_then(daemon::Link::take_notice)
+        daemon::link()
+            .ok()
+            .and_then(daemon::Link::take_service_notice)
     }
     #[cfg(not(unix))]
     {
@@ -1820,6 +1870,7 @@ mod tests {
                 kept(7, "workspace", KeptWhy::Stopped),
                 kept(4, "stale", KeptWhy::Restart),
             ],
+            &HashMap::new(),
         );
         assert_eq!(
             listed,
@@ -1830,6 +1881,45 @@ mod tests {
                     "kept": { "name": "workspace", "why": "stopped" }
                 },
             ])
+        );
+    }
+
+    /// A new shell started in a kept tab's place, from the desktop's own tab or
+    /// a phone's, says which tab it took the place of, so every phone showing
+    /// that tab follows it there; the tab it filled is no longer kept.
+    #[test]
+    fn a_shell_started_in_a_kept_tabs_place_names_it_and_the_tab_is_not_listed_ended() {
+        let live = vec![RemoteSessionInfo {
+            id: 9,
+            cols: 80,
+            rows: 24,
+            shell_pid: 900,
+        }];
+        let listed = phone_listing(
+            &live,
+            &[kept(7, "workspace", KeptWhy::Restart)],
+            &HashMap::from([(9, 7), (11, 3)]),
+        );
+        assert_eq!(
+            listed,
+            serde_json::json!([
+                { "id": 9, "cols": 80, "rows": 24, "shell_pid": 900, "replaces": 7 },
+            ])
+        );
+    }
+
+    /// A page listening for another name would never read again when a phone
+    /// asks it to.
+    #[test]
+    fn ts_read_again_event_matches_the_rust_name() {
+        let src = include_str!("../../../../src/modules/terminal/lib/reattach.ts");
+        let declared = src
+            .lines()
+            .find_map(|l| l.strip_prefix("export const READ_AGAIN_EVENT = "))
+            .expect("READ_AGAIN_EVENT declared in reattach.ts");
+        assert_eq!(
+            declared.trim().trim_end_matches(';'),
+            format!("{READ_AGAIN_EVENT:?}")
         );
     }
 

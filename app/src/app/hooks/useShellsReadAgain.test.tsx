@@ -90,6 +90,40 @@ describe("Try again on tabs whose shells could not be read", () => {
     });
   });
 
+  // The phone's Try again on the same tab reaches this window through the
+  // computer: it reads again, exactly as its own button does.
+  it("reads again when a phone asks, through the computer", async () => {
+    const { emit } = await import("@tauri-apps/api/event");
+    const { READ_AGAIN_EVENT } = await import(
+      "@/modules/terminal/lib/reattach"
+    );
+    desktop.read = { live: [7], closed: [], ended: "restart" };
+    mounted();
+    await emit(READ_AGAIN_EVENT);
+    await vi.waitFor(() => expect(session.endedNotice(30)).toBe(null));
+    expect(desktop.asked).toBe(1);
+  });
+
+  // Nothing here waits on a read: a phone's ask reads nothing, and says no
+  // failure over tabs that show their shells.
+  it("a phone's ask with no tab to read reads nothing", async () => {
+    const { emit } = await import("@tauri-apps/api/event");
+    const { READ_AGAIN_EVENT } = await import(
+      "@/modules/terminal/lib/reattach"
+    );
+    renderHook(() =>
+      useShellsReadAgain(
+        true,
+        { current: tabs },
+        () => {},
+        () => {},
+      ),
+    );
+    await emit(READ_AGAIN_EVENT);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(desktop.asked).toBe(0);
+  });
+
   it("a read that fails again keeps every tab, with the new detail", async () => {
     desktop.refuse = "terminal sessions: still refused";
     const { closed, adopted } = mounted();

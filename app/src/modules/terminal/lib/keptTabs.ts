@@ -44,6 +44,16 @@ export function keptTabsOf(
   return out;
 }
 
+/** The terminal each desktop pane's saved tab names, by leaf. */
+export function savedPtys(tabs: readonly Tab[]): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const t of tabs) {
+    if (t.kind !== "terminal" || t.remote !== undefined) continue;
+    for (const [leafId, pty] of leafPtys(t.paneTree)) out.set(leafId, pty);
+  }
+  return out;
+}
+
 /**
  * The kept pane that terminal `replaces` named, which a shell started in its
  * place fills; null where no pane keeps it now.

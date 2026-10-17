@@ -2104,6 +2104,53 @@ mod tests {
         hay.windows(needle.len()).filter(|w| *w == needle).count()
     }
 
+    /// A phone's Try again on a tab the desktop could not read reaches the
+    /// desktop's windows, which read their shells again as their own Try
+    /// again does (DL-661 item 3). A plain listing asks for no read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_asks_the_desktop_to_read_its_shells_again_only_when_it_says_so() {
+        use tauri::Listener;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let heard = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let into = heard.clone();
+        app.listen_any(crate::modules::pty::READ_AGAIN_EVENT, move |_| {
+            into.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let server = testing::serve(&declaration(Some("remote_sessions")), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
+        let mut got = Viewer::default();
+        let plain_list = ask(&mut ws, &mut got, plain(1, "remote_sessions")).await;
+        let serde_json::Value::Object(args) = serde_json::json!({ "readAgain": true }) else {
+            unreachable!("a json object literal")
+        };
+        let asked = ask(
+            &mut ws,
+            &mut got,
+            PhoneFrame::Call {
+                id: 2,
+                cmd: "remote_sessions".to_owned(),
+                args,
+            },
+        )
+        .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while heard.load(std::sync::atomic::Ordering::SeqCst) == 0
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            matches!(plain_list, DesktopFrame::OkJson { .. })
+                && matches!(asked, DesktopFrame::OkJson { .. }),
+            "{plain_list:?} {asked:?}"
+        );
+        assert_eq!(heard.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     /// The phone never owns a terminal (DL-645 item 1, DL-653 item 1): one it
     /// starts is a desktop terminal from the moment it opens. The desktop's
     /// windows are told at once, so a running desktop shows it as a tab; the

@@ -179,6 +179,28 @@ describe("desktop tabs the desktop no longer has", () => {
     });
   });
 
+  // A new shell started in the desktop's own kept tab: the desktop lists it
+  // as taking that tab's place, and the phone's tab follows it there, as it
+  // does when the phone starts it, never closing as if it were gone.
+  it("a tab whose kept terminal a new shell took the place of follows it", async () => {
+    const started: DesktopSessionInfo = { ...session(9), replaces: 2 };
+    const order: string[] = [];
+    const out = await syncDesktopTabs({
+      list: () => Promise.resolve([started]),
+      tabs: () => [tab(1, 2, 0)],
+      attach: (s) => order.push(`attach ${s.id}`),
+      drop: (t) => order.push(`drop ${t.tabId}`),
+      follow: (t, s) => order.push(`follow ${t.tabId} to ${s.id}`),
+    });
+    expect({ order, out }).toEqual({ order: ["follow 1 to 9"], out: null });
+  });
+
+  // A tab opened on a kept terminal knows no shell (0). When the desktop reads
+  // its shells after all and lists that terminal running, it is the same tab.
+  it("a tab opened with no shell is judged by its number", () => {
+    expect(goneDesktopTabs([tab(1, 2, 0)], [session(2)])).toEqual([]);
+  });
+
   it("reads the tabs after the listing, not before it", async () => {
     let tabs: DesktopTab[] = [];
     const drop = vi.fn();

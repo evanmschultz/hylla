@@ -5,6 +5,7 @@ import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { Tab } from "@/modules/tabs";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
+import { savedPtys } from "@/modules/terminal/lib/keptTabs";
 import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
 import {
   bootShells,
@@ -194,7 +195,9 @@ export function useSpacesBoot({
           ended,
         } = claimLiveShells(hydrated, bootShells());
         for (const [leafId, ptyId] of claims) claimRestoredPty(leafId, ptyId);
-        for (const [leafId, notice] of ended) claimEndedShell(leafId, notice);
+        const named = savedPtys(restored);
+        for (const [leafId, notice] of ended)
+          claimEndedShell(leafId, notice, named.get(leafId));
         for (const [leafId, cmd] of restoredLaunches(restored)) {
           claimRestoreLaunch(leafId, cmd);
         }

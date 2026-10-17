@@ -39,11 +39,30 @@ pub(crate) struct Link {
     /// and moved here if it is not; true once that has run.
     checked: Mutex<bool>,
     /// Words for the person, once, when the terminals could not move to
-    /// this version's terminal service.
-    notice: Mutex<Option<String>>,
+    /// this version's terminal service, and what they are about.
+    notice: Mutex<Option<(NoticeKind, String)>>,
     /// Why the service before the one this app last started is gone, so a
     /// saved tab whose shell went with it can say so (DL-661 item 2).
     ended: Mutex<Option<super::ShellsEnded>>,
+}
+
+/// What a notice about the terminal service says happened: its title says
+/// that, in a few words, and what the person may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
+    /// The terminals still run on an older service, and keep working there.
+    Older,
+    /// Terminals may have ended while moving to this version's service.
+    Ended,
+}
+
+impl NoticeKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Older => "Your terminals run on an older terminal service. They keep working.",
+            Self::Ended => "Some terminals may have ended in the update. Check your tabs.",
+        }
+    }
 }
 
 static LINK: OnceLock<Result<Link, String>> = OnceLock::new();
@@ -310,22 +329,33 @@ impl Link {
         let mut notice = self.notice.lock().unwrap_or_else(PoisonError::into_inner);
         let words = closed_unread_words();
         match notice.as_mut() {
-            Some(said) if said.contains(&words) => {}
-            Some(said) => {
+            Some((_, said)) if said.contains(&words) => {}
+            // A notice already said keeps its title: terminals that ended
+            // outweigh a service that is older.
+            Some((_, said)) => {
                 said.push(' ');
                 said.push_str(&words);
             }
-            None => *notice = Some(words),
+            None => *notice = Some((NoticeKind::Older, words)),
         }
         Ok(Vec::new())
     }
 
     /// What the person should hear about the terminal service, once.
-    pub(crate) fn take_notice(&self) -> Option<String> {
+    pub(crate) fn take_service_notice(&self) -> Option<super::ServiceNotice> {
         self.notice
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+            .map(|(kind, words)| super::ServiceNotice {
+                title: kind.title(),
+                words,
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_notice(&self) -> Option<String> {
+        self.take_service_notice().map(|n| n.words)
     }
 
     /// Moves every terminal to this app's own terminal service when the one
@@ -351,7 +381,8 @@ impl Link {
             Err(e) if self.gone(&e) => {
                 let words = ended_words(None);
                 log::warn!("terminal sessions: {words}");
-                *self.notice.lock().unwrap_or_else(PoisonError::into_inner) = Some(words);
+                *self.notice.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((NoticeKind::Ended, words));
                 return;
             }
             Err(e) => {
@@ -387,11 +418,11 @@ impl Link {
                 identity.pid
             ),
             Err(e) => {
-                let Some(words) = self.after_failed_move(identity.pid, before, &e) else {
+                let Some((kind, words)) = self.after_failed_move(identity.pid, before, &e) else {
                     return;
                 };
                 log::warn!("terminal sessions: {words}");
-                *self.notice.lock().unwrap_or_else(PoisonError::into_inner) = Some(words);
+                *self.notice.lock().unwrap_or_else(PoisonError::into_inner) = Some((kind, words));
             }
         }
     }
@@ -415,9 +446,10 @@ impl Link {
         old_pid: u32,
         before: Option<Vec<String>>,
         e: &ClientError,
-    ) -> Option<String> {
+    ) -> Option<(NoticeKind, String)> {
+        let ended = |words: String| (NoticeKind::Ended, words);
         match hylla_sessions::identify(&self.socket, self.timeout()) {
-            Ok(now) if now.pid == old_pid => Some(handover_failed_words(e)),
+            Ok(now) if now.pid == old_pid => Some((NoticeKind::Older, handover_failed_words(e))),
             // The old service stopped after handing its terminals over: the
             // new one serves whatever reached it.
             Ok(now) => match hylla_sessions::list(&self.socket, self.timeout()) {
@@ -430,15 +462,15 @@ impl Link {
                             now.pid
                         );
                     }
-                    words
+                    words.map(ended)
                 }
-                Err(listing) => Some(unknown_words(&listing)),
+                Err(listing) => Some(ended(unknown_words(&listing))),
             },
             Err(asking) if self.gone(&asking) => match before {
                 Some(names) if names.is_empty() => None,
-                names => Some(ended_words(names.as_deref())),
+                names => Some(ended(ended_words(names.as_deref()))),
             },
-            Err(asking) => Some(unknown_words(&asking)),
+            Err(asking) => Some(ended(unknown_words(&asking))),
         }
     }
 
@@ -1186,7 +1218,13 @@ mod tests {
                 "{flag} in {args:?}"
             );
         }
-        let notice = link.take_notice().expect("the person is told");
+        let told = link.take_service_notice().expect("the person is told");
+        // The title says what is true: the terminals run on, on the old one.
+        assert_eq!(
+            told.title,
+            "Your terminals run on an older terminal service. They keep working."
+        );
+        let notice = told.words;
         assert!(
             notice.starts_with(
                 "Your terminals keep running on the older terminal service until they close. It \
@@ -1424,7 +1462,12 @@ mod tests {
         let closed = link.closed();
         let listed = link.list().expect("the live shells");
         let now = hylla_sessions::identify(link.socket(), link.timeout()).expect("the service");
-        let notice = link.take_notice().unwrap_or_default();
+        let told = link.take_service_notice();
+        assert_eq!(
+            told.as_ref().map(|n| n.title),
+            Some("Your terminals run on an older terminal service. They keep working.")
+        );
+        let notice = told.map(|n| n.words).unwrap_or_default();
         assert_eq!(
             (
                 closed,
@@ -1501,11 +1544,13 @@ mod tests {
             "the shell outlived its service"
         );
         assert_eq!(
-            u.link.take_notice().as_deref(),
-            Some(
-                "The older terminal service stopped while moving to this version, and these \
-                 terminals ended with it: desktop-5."
-            )
+            u.link.take_service_notice(),
+            Some(super::super::ServiceNotice {
+                title: "Some terminals may have ended in the update. Check your tabs.",
+                words: "The older terminal service stopped while moving to this version, and \
+                        these terminals ended with it: desktop-5."
+                    .to_owned(),
+            })
         );
 
         let mut u = updated(Some("old-dies-after-fds"));

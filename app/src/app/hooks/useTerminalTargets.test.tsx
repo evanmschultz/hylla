@@ -224,12 +224,14 @@ function Mirror(props: {
   tabsRef: RefObject<Tab[]>;
   attach: (remote: RemoteTarget) => void;
   drop?: (gone: DesktopTab) => void;
+  follow?: (tab: DesktopTab, to: RemoteTarget) => void;
 }) {
   usePhoneLaunchMirror(
     props.enabled,
     props.tabsRef,
     props.attach,
     props.drop ?? (() => {}),
+    props.follow ?? (() => {}),
   );
   return null;
 }
@@ -321,7 +323,13 @@ describe("the phone's launch mirror", () => {
       tabsRef: RefObject<Tab[]>;
       attach: (remote: RemoteTarget) => void;
     }) {
-      mirror(true, props.tabsRef, props.attach, () => {});
+      mirror(
+        true,
+        props.tabsRef,
+        props.attach,
+        () => {},
+        () => {},
+      );
       return null;
     }
     return { link, FreshMirror };
@@ -444,6 +452,49 @@ describe("the phone's launch mirror", () => {
     expect(drop.mock.calls.map((c) => c[0])).toEqual([
       { tabId: 3, sessionId: 9, shellPid: 900, name: "workspace · zsh 2" },
     ]);
+  });
+
+  // DL-661: a new shell started in the desktop's own kept tab takes that
+  // tab's place there; the phone's tab on it follows, and is never closed as
+  // a terminal "no longer on your computer".
+  it("follows a kept tab to the new shell started in its place", async () => {
+    const drop = vi.fn();
+    const follow = vi.fn();
+    const tabsRef = {
+      current: [terminal(3, 4, { remote: { sessionId: 9, shellPid: 0 } })],
+    };
+    desktop.sessions = [
+      {
+        id: 9,
+        cols: 0,
+        rows: 0,
+        shell_pid: 0,
+        kept: { name: "a", why: "restart" },
+      },
+    ];
+    render(
+      <Mirror
+        enabled={true}
+        tabsRef={tabsRef}
+        attach={vi.fn()}
+        drop={drop}
+        follow={follow}
+      />,
+    );
+    await settled();
+    desktop.sessions = [
+      { id: 12, cols: 80, rows: 24, shell_pid: 1200, replaces: 9 },
+    ];
+    act(() => useTerminalNames.setState({ sessions: [], loaded: true }));
+    await settled();
+    expect({
+      dropped: drop.mock.calls.length,
+      followed: follow.mock.calls.map(([t, to]) => [
+        t.tabId,
+        to.sessionId,
+        to.shellPid,
+      ]),
+    }).toEqual({ dropped: 0, followed: [[3, 12, 1200]] });
   });
 
   // A bad answer at launch is said where the phone says what the link cost
