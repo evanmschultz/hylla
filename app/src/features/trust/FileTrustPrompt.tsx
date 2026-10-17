@@ -1,5 +1,7 @@
 /**
- * "Trust this file?" — asked before Hylla opens a linked file to show it.
+ * "Trust this folder?" — asked before Hylla opens a linked file that sits
+ * outside every folder the person trusts (the VS Code model, DL-428, DL-459).
+ * A file inside a trusted folder never reaches this prompt (DL-677 item 3).
  *
  * A file can carry content that attacks the program that opens it, and Hylla
  * does not sandbox its viewers, so the person decides first. The desktop
@@ -7,10 +9,11 @@
  * question is put, on the desktop and the phone alike.
  *
  * It renders the parts of a dialog, not a dialog: the card's file open hosts
- * it, and "Trust and open" opens the file where every file opens.
+ * it, and "Trust folder and open" opens the file where every file opens.
  *
- * Two answers, both remembered for that file: "Trust and open" and "Don't
- * open". Escape and the close button are neither: they leave the file
+ * Two answers: "Trust folder and open" trusts the folder the file lives in,
+ * so every file there opens after it; "Don't open" is remembered for this
+ * one file. Escape and the close button are neither: they leave the file
  * undecided, so the next open asks again.
  */
 
@@ -58,7 +61,7 @@ export function askedBecause(state: AttachmentTrust["state"]): string {
     case "denied":
       return "You chose not to open this file. You can change that here.";
     default:
-      return "Hylla has not opened this file before.";
+      return "This file is outside every folder you trust.";
   }
 }
 
@@ -126,6 +129,19 @@ export function FileTrustFacts({
         </Fact>
       </dl>
       <dl className="-mt-2 flex flex-col gap-2">
+        {trust.folder !== undefined && (
+          // What a yes covers: the whole folder, not this one file. First
+          // under the held facts, so it is read with them; not held itself,
+          // which on a small screen would leave no room to read the reasons.
+          <Fact label="Folder you would trust">
+            <code
+              data-testid="file-trust-folder"
+              className="block rounded-md bg-muted px-2 py-1 font-mono text-body break-all"
+            >
+              {trust.folder}
+            </code>
+          </Fact>
+        )}
         {trust.commit !== undefined && (
           // The bytes asked about are this commit's, not today's file.
           <Fact label="Commit">
@@ -142,6 +158,13 @@ export function FileTrustFacts({
         </Fact>
         <Fact label="Attached by">{trust.attached_by}</Fact>
         <Fact label="Attached to">{attachedTo(trust)}</Fact>
+        <Fact label="In a trusted folder">
+          <span data-testid="file-trust-inside">
+            {trust.trusted_folder === undefined
+              ? "No"
+              : `Yes: ${trust.trusted_folder}`}
+          </span>
+        </Fact>
       </dl>
     </div>
   );
@@ -211,7 +234,9 @@ export function WhyHyllaAsks({
         <li>{OPENS_WITH}</li>
         <li>A bug in the viewer could still let a bad file do harm.</li>
         <li>Hylla does not put the viewer in a sandbox yet.</li>
-        <li>So Hylla does not open a file until you say you trust it.</li>
+        <li>
+          So Hylla opens a file only from a folder you trust, as VS Code does.
+        </li>
       </ul>
       <p className="mt-2">
         Know how to make this safe for any file? Help build it at{" "}
@@ -296,7 +321,11 @@ export function FileTrustPrompt({
   return (
     <>
       <DialogHeader className="shrink-0 pr-10">
-        <DialogTitle>Trust this file?</DialogTitle>
+        <DialogTitle>
+          {trust.folder === undefined
+            ? "Trust this file?"
+            : "Trust this folder?"}
+        </DialogTitle>
         <DialogDescription>
           {`${askedBecause(trust.state)} Open it only if you trust where it came from.`}
         </DialogDescription>
@@ -317,8 +346,8 @@ export function FileTrustPrompt({
           pinned={why === "under-facts"}
         />
         <p>
-          Trusting it lets Hylla open it now and next time. Hylla cannot make a
-          bad file safe.
+          Trusting the folder opens this file and every file in it, now and
+          later, with no more questions. Hylla cannot make a bad file safe.
         </p>
         <WhyHyllaAsks onToggle={place} />
         <p
@@ -327,7 +356,7 @@ export function FileTrustPrompt({
         >
           {/* The phone's Settings has no trust list: decisions are listed
               and removed on the computer. */}
-          {`Hylla remembers your answer for this file. If the file changes, it asks again. ${
+          {`"Don't open" is kept for this file only. ${
             isPhoneBuild()
               ? "Change your answer in Hylla's Settings on your computer."
               : "Change your answer in Settings > Trusted folders."
@@ -366,7 +395,9 @@ export function FileTrustPrompt({
           aria-disabled={busy}
           data-testid="file-trust-allow"
         >
-          Trust and open
+          {trust.folder === undefined
+            ? "Trust and open"
+            : "Trust folder and open"}
         </Button>
       </DialogFooter>
     </>

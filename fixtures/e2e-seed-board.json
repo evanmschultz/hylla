@@ -222,7 +222,7 @@
       "body": "A card that links to a file nobody has been asked about.",
       "questions": [],
       "attachments": [
-        "../app/tests/e2e/fixtures/ask-first-mobile-375x667.pdf"
+        "ask-first/mobile-375x667/ask-first-mobile-375x667.pdf"
       ]
     },
     {
@@ -232,7 +232,7 @@
       "body": "A card that links to a file nobody has been asked about.",
       "questions": [],
       "attachments": [
-        "../app/tests/e2e/fixtures/ask-first-tablet-768x1024.pdf"
+        "ask-first/tablet-768x1024/ask-first-tablet-768x1024.pdf"
       ]
     },
     {
@@ -242,7 +242,7 @@
       "body": "A card that links to a file nobody has been asked about.",
       "questions": [],
       "attachments": [
-        "../app/tests/e2e/fixtures/ask-first-desktop-1280x800.pdf"
+        "ask-first/desktop-1280x800/ask-first-desktop-1280x800.pdf"
       ]
     },
     {

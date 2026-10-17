@@ -43,6 +43,7 @@ describe("the marked copy in the sheet", () => {
             },
           };
         },
+        text: async () => [],
         close: () => drawn.push("close"),
       };
     };

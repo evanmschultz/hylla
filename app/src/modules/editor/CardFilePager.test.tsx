@@ -2,6 +2,7 @@
 
 import { goBack, nextBackOrder, pushBack } from "@/lib/back";
 import type { KanbanAttachment } from "@/lib/hylla";
+import { DOUBLE_TAP_MS } from "@/mobile/tapToggle";
 import type { Tab } from "@/modules/tabs";
 import { ThemeProvider } from "@/modules/theme";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -71,6 +72,10 @@ beforeEach(() => {
   );
   URL.createObjectURL = vi.fn(() => "blob:hylla/picture");
   URL.revokeObjectURL = vi.fn();
+  // jsdom lays nothing out; the editor measures text ranges as a browser's
+  // would after a find brings a hit into view.
+  Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 });
 afterEach(async () => {
   cleanup();
@@ -142,6 +147,29 @@ function swipe(on: Element, x0: number, x1: number): void {
     send("touchstart", x0);
     send("touchend", x1);
   });
+}
+
+/** One finger down and up on `on`, then the wait a double tap would take. */
+async function tap(on: Element): Promise<void> {
+  press(on);
+  await act(() => new Promise((r) => setTimeout(r, DOUBLE_TAP_MS + 50)));
+}
+
+/** Two quick taps on `on`, then the wait. */
+async function doubleTap(on: Element): Promise<void> {
+  press(on);
+  press(on);
+  await act(() => new Promise((r) => setTimeout(r, DOUBLE_TAP_MS + 50)));
+}
+
+function press(on: Element): void {
+  for (const type of ["pointerdown", "pointerup"]) {
+    const e = new Event(type, { bubbles: true });
+    Object.assign(e, { pointerId: 1, clientX: 200, clientY: 300 });
+    act(() => {
+      on.dispatchEvent(e);
+    });
+  }
 }
 
 /** Counts the times back is taken, as the app's back does. */
@@ -407,12 +435,99 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     back.stop();
   });
 
-  it("a picture, already the whole screen, offers no Full screen of its own", async () => {
+  it("a picture fills the whole screen with no frame, no zoom buttons and no Full screen of its own (DL-677 items 1, 2)", async () => {
     linkFromCard(FIRST);
     show(FIRST);
+    const img = await screen.findByRole(
+      "img",
+      { name: "first.png" },
+      { timeout: 5000 },
+    );
+    // Over the whole screen, the app's own bars included.
+    expect(pager().className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["fixed", "inset-x-0", "z-40"]),
+    );
+    // Pinch and double tap alone: no buttons, no toolbar, no frame.
+    for (const name of ["Zoom in", "Zoom out", "Fit", "Full screen"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(
+      screen.queryByRole("toolbar", { name: "Picture controls" }),
+    ).toBeNull();
+    for (const frame of ["border", "rounded-md", "shadow-sm"]) {
+      expect(img.className.split(/\s+/)).not.toContain(frame);
+    }
+    // Nothing between the picture and the screen's edge.
+    expect((img.parentElement as HTMLElement).style.padding).toBe("0px");
+    // A picture has no words, so no Find.
+    expect(
+      screen.queryByRole("button", { name: "Find in this file" }),
+    ).toBeNull();
+  });
+
+  it("a single tap shows the controls and another hides them; a double tap is the zoom's (DL-677 item 1)", async () => {
+    linkFromCard(FIRST, { markUp: vi.fn() });
+    show(FIRST);
     await screen.findByRole("img", { name: "first.png" }, { timeout: 5000 });
-    expect(screen.getByRole("button", { name: "Zoom in" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull();
+    const body = within(pager()).getByTestId("card-file-body");
+    const stage = within(pager()).getByTestId("image-stage");
+    // Opened edge to edge, controls hidden; still there for a screen reader.
+    expect(pager().dataset.controls).toBe("hidden");
+    expect(
+      within(pager()).getByRole("button", { name: "Mark up first.png" }),
+    ).toBeTruthy();
+    // The file's box never changes for the controls: they float over it.
+    const box = body.className;
+    await tap(stage);
+    expect(pager().dataset.controls).toBe("shown");
+    expect(body.className).toBe(box);
+    await tap(stage);
+    expect(pager().dataset.controls).toBe("hidden");
+    // Two taps close together zoom; they show nothing.
+    await doubleTap(stage);
+    expect(pager().dataset.controls).toBe("hidden");
+    // A press on a control is the control's, not a tap on the file.
+    await tap(within(pager()).getByRole("button", { name: "Back" }));
+    expect(pager().dataset.controls).toBe("hidden");
+  });
+
+  it("a text file can be searched: hits counted N of M, next and previous wrap (DL-677 item 5)", async () => {
+    linkFromCard(NOTES);
+    show(NOTES);
+    await vi.waitFor(() =>
+      expect(pager().querySelector(".cm-content")?.textContent ?? "").toContain(
+        "the notes",
+      ),
+    );
+    fireEvent.click(
+      await within(pager()).findByRole("button", { name: "Find in this file" }),
+    );
+    // Find keeps the controls in view while it is open.
+    expect(pager().dataset.controls).toBe("shown");
+    const box = within(pager()).getByRole("searchbox", {
+      name: "Find in this file",
+    });
+    fireEvent.change(box, { target: { value: "e" } });
+    const count = within(pager()).getByTestId("find-count");
+    await vi.waitFor(() => expect(count.textContent).toBe("1 of 2"));
+    fireEvent.click(
+      within(pager()).getByRole("button", { name: "Next match" }),
+    );
+    await vi.waitFor(() => expect(count.textContent).toBe("2 of 2"));
+    fireEvent.keyDown(box, { key: "Enter" });
+    await vi.waitFor(() => expect(count.textContent).toBe("1 of 2"));
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    await vi.waitFor(() => expect(count.textContent).toBe("2 of 2"));
+    fireEvent.change(box, { target: { value: "zebra" } });
+    await vi.waitFor(() => expect(count.textContent).toBe("No matches"));
+    // Meaning search is never faked: absent, with the reason in one line.
+    expect(within(pager()).getByTestId("find-meaning").textContent).toBe(
+      "Meaning search is not offered: Hylla cannot yet tell if this file has embeddings.",
+    );
+    fireEvent.click(
+      within(pager()).getByRole("button", { name: "Close find" }),
+    );
+    expect(within(pager()).queryByTestId("find-bar")).toBeNull();
   });
 
   it("Mark up is offered where the card can mark the file up", () => {

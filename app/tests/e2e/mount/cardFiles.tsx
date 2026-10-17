@@ -24,9 +24,10 @@ import {
 import { everyFile, filesAsListed } from "@/features/kanban/cardFiles";
 import { useBackSwipe } from "@/lib/back";
 import type { KanbanAttachment } from "@/lib/hylla";
-import { cn } from "@/lib/utils";
+import { cn, isMarkdownPath } from "@/lib/utils";
 import { EditorStack } from "@/modules/editor/EditorStack";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import { MarkdownStack } from "@/modules/markdown/MarkdownStack";
 import { DEFAULT_PHONE_CONTEXT, PHONE_BARS } from "@/modules/phoneNav/bar";
 import { PhoneTabBar } from "@/modules/phoneNav/PhoneTabBar";
 import type { Tab } from "@/modules/tabs";
@@ -48,6 +49,18 @@ const ROOT = "/card";
 const NOTES = "notes.txt";
 const NOTES_TEXT =
   "Things to check on the phone\n\n1. The picture zooms.\n2. The PDF pages.\n3. This text opens.\n";
+const PLAN_TEXT =
+  "# The viewer plan\n\nThe viewer fills the screen. A tap shows the controls.\n\n## Find\n\nFind marks every hit in the viewer and counts them.\n";
+const CODE_TEXT =
+  'export function viewer(name: string): string {\n  // The viewer opens every file the card lists.\n  return "viewer " + name;\n}\n';
+
+/** What the desktop's file read answers for a card file by its name. */
+function desktopText(path: string): string | null {
+  if (path.endsWith(".txt")) return NOTES_TEXT;
+  if (path.endsWith(".md")) return PLAN_TEXT;
+  if (path.endsWith(".ts")) return CODE_TEXT;
+  return null;
+}
 
 function attachment(name: string, mediaType: string): KanbanAttachment {
   return {
@@ -75,13 +88,26 @@ const png = (name: string): CardFile => ({
   a: attachment(name, "image/png"),
   read: tallPicture,
 });
+const doc = (name: string, body: string): CardFile => ({
+  a: attachment(name, "text/plain"),
+  read: async () => new TextEncoder().encode(body).buffer,
+});
 
-/** Which card the spec drives: the three kinds, one file, or ten mixed. */
-export type CardSet = "three" | "one" | "ten";
+/**
+ * Which card the spec drives: the three kinds, one file, ten mixed, or the
+ * four DL-677 names (a picture, a PDF, a Markdown file and a code file).
+ */
+export type CardSet = "three" | "one" | "ten" | "four";
 
 const SETS: Record<CardSet, CardFile[]> = {
   // Added in this order; the card lists its pictures first.
   three: [pdf("twelve-pages.pdf"), text(NOTES), png("tall-picture.png")],
+  four: [
+    pdf("twelve-pages.pdf"),
+    doc("plan.md", PLAN_TEXT),
+    doc("viewer.ts", CODE_TEXT),
+    png("tall-picture.png"),
+  ],
   one: [png("tall-picture.png")],
   ten: [
     pdf("twelve-pages.pdf"),
@@ -119,11 +145,12 @@ function answerDesktopFiles(): void {
     if (cmd !== "fs_read_file" || !path.startsWith(`${ROOT}/`)) {
       return rest(cmd, args);
     }
-    return path.endsWith(".txt")
+    const content = desktopText(path);
+    return content !== null
       ? {
           kind: "text",
-          content: NOTES_TEXT,
-          size: NOTES_TEXT.length,
+          content,
+          size: content.length,
           mtime: 0,
           version: "v1",
         }
@@ -171,24 +198,29 @@ function Phone() {
     setActive,
     (id) => id === CARD_TAB || held.current.some((t) => t.id === id),
   );
+  // As the app does (`App.tsx` handleOpenFile): Markdown in its rendered
+  // view, every other file in the editor.
   const openTab = (path: string) => {
+    const kind = isMarkdownPath(path) ? "markdown" : "editor";
     const open = held.current.find(
-      (t) => t.kind === "editor" && t.path === path,
+      (t) => t.kind === kind && "path" in t && t.path === path,
     );
     const id = open?.id ?? held.current.length + 2;
     if (open === undefined) {
-      held.current = [
-        ...held.current,
-        {
-          id,
-          kind: "editor",
-          spaceId: "s",
-          title: path.split("/").pop() ?? path,
-          path,
-          dirty: false,
-          preview: false,
-        },
-      ];
+      const title = path.split("/").pop() ?? path;
+      const tab: Tab =
+        kind === "markdown"
+          ? { id, kind, spaceId: "s", title, path }
+          : {
+              id,
+              kind,
+              spaceId: "s",
+              title,
+              path,
+              dirty: false,
+              preview: false,
+            };
+      held.current = [...held.current, tab];
       setTabs(held.current);
     }
     setActive(id);
@@ -255,9 +287,10 @@ function Phone() {
     openCardFile(path, linked, {
       open: openTab,
       inPlace: trail.inPlace,
+      // As the app's: any tab that shows a file, Markdown's included.
       pathOf: (id) => {
         const tab = held.current.find((t) => t.id === id);
-        return tab?.kind === "editor" ? tab.path : undefined;
+        return tab !== undefined && "path" in tab ? tab.path : undefined;
       },
     });
   };
@@ -317,6 +350,11 @@ function Phone() {
             onDirtyChange={() => {}}
             registerHandle={() => {}}
             onCloseTab={() => {}}
+            onSetMarkdownView={() => {}}
+          />
+          <MarkdownStack
+            tabs={tabs}
+            activeId={active}
             onSetMarkdownView={() => {}}
           />
         </div>

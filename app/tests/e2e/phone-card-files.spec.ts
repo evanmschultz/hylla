@@ -11,23 +11,29 @@ import { picture } from "./picture";
 import { installTauriStub } from "./tauri-stub";
 
 /**
- * A CARD'S FILES ON THE PHONE (DL-662, DL-664), driven with a finger in a real
- * browser at an iPhone's size, with and without its notch:
+ * A CARD'S FILES ON THE PHONE (DL-662, DL-664, DL-677), driven with a finger
+ * in a real browser at an iPhone's size, with and without its notch:
  *
- * - a tap on a picture opens it where every file opens, full screen;
+ * - a tap on a card's file opens it where every file opens, truly full
+ *   screen: edge to edge, over the app's own bars, with no frame;
+ * - a single tap shows or hides the controls, which float over the file and
+ *   never take room from it; a double tap zooms instead;
+ * - zoom is a pinch and a double tap; there are no zoom buttons;
  * - a sideways swipe, or Previous and Next, turns through every kind of file
  *   in the order the card lists them, saying "N of M";
  * - a zoomed picture pans first and turns the page only from its edge;
  * - a swipe back from the first file, the back arrow, or the back swipe from
  *   the left edge returns to the card where it was scrolled;
- * - "Mark up" is with the picture and the PDF, not the text.
+ * - "Mark up" is with the picture and the PDF, not the text;
+ * - a PDF, a Markdown file and a code file open in the app's own viewers and
+ *   can be searched, each hit marked and counted "N of M".
  *
  * The touches are the browser's own (Chrome's input pipeline, so a drag pans
  * a view as a finger does), which only Chromium offers a page; the finger on
  * WebKit is seen on the simulator. The phone is the app's own file list,
- * editor stack, tab trail and card-file open (`mount/cardFiles.tsx`); what the
- * card hands the open on the phone build is held by
- * `KanbanCardDetail.phoneFiles.test.tsx`.
+ * editor and Markdown stacks, tab trail and card-file open
+ * (`mount/cardFiles.tsx`); what the card hands the open on the phone build is
+ * held by `KanbanCardDetail.phoneFiles.test.tsx`.
  */
 
 test.use({ hasTouch: true });
@@ -40,12 +46,17 @@ function chromiumPhoneOnly(info: TestInfo): void {
   );
 }
 
-async function mount(page: Page, notch: boolean, turnMs = 0): Promise<void> {
+async function mount(
+  page: Page,
+  notch: boolean,
+  turnMs = 0,
+  set: "three" | "four" = "three",
+): Promise<void> {
   await installTauriStub(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
-    content: `import { mountCardFiles } from "/tests/e2e/mount/cardFiles.tsx"; mountCardFiles(${notch}, "three", ${turnMs});`,
+    content: `import { mountCardFiles } from "/tests/e2e/mount/cardFiles.tsx"; mountCardFiles(${notch}, ${JSON.stringify(set)}, ${turnMs});`,
   });
   await expect(page.getByTestId("phone-card")).toBeVisible({ timeout: 30_000 });
   await page.evaluate(() => document.fonts.ready);
@@ -79,6 +90,39 @@ async function drag(page: Page, from: Point, to: Point): Promise<void> {
 }
 
 /**
+ * Two fingers spread apart around `at`, from `from` to `to` px apart: the
+ * browser's own pinch, through Chrome's input pipeline.
+ */
+async function pinch(
+  page: Page,
+  at: Point,
+  from = 60,
+  to = 160,
+): Promise<void> {
+  const cdp: CDPSession = await page.context().newCDPSession(page);
+  const fingers = (gap: number) => [
+    { x: at.x - gap / 2, y: at.y, id: 1 },
+    { x: at.x + gap / 2, y: at.y, id: 2 },
+  ];
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: fingers(from),
+  });
+  const steps = 10;
+  for (let i = 1; i <= steps; i += 1) {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: fingers(from + ((to - from) * i) / steps),
+    });
+  }
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await cdp.detach();
+}
+
+/**
  * A tap with a finger on `target`, once it holds still: two taps close
  * together read as a double tap, which takes the second.
  */
@@ -100,6 +144,24 @@ async function showing(page: Page, name: string, n: string): Promise<Locator> {
     `${name}, ${n}`,
   );
   return view;
+}
+
+/** A single tap on the middle of the file: its controls show or hide. */
+async function tapFile(page: Page, view: Locator): Promise<void> {
+  const box = await view.getByTestId("card-file-body").boundingBox();
+  if (!box) throw new Error("no file view");
+  await page.waitForTimeout(350);
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+/** The controls on show, by a tap on the file when they are hidden. */
+async function reveal(page: Page, view: Locator): Promise<void> {
+  if ((await view.getAttribute("data-controls")) !== "shown") {
+    await tapFile(page, view);
+  }
+  await expect(view).toHaveAttribute("data-controls", "shown");
+  // Their fade in done, so a press lands on them.
+  await page.waitForTimeout(200);
 }
 
 /** A swipe across the middle of `view`, leftwards (next) or rightwards. */
@@ -160,7 +222,28 @@ async function backAtTheCard(page: Page, scrolled: number): Promise<void> {
   expect(await cardBody(page).evaluate((el) => el.scrollTop)).toBe(scrolled);
 }
 
-test("a card's files open where every file opens and turn with a finger, at 375 x 667", async ({
+/** The file's view covers the whole screen, the app's tab bar included. */
+async function wholeScreen(page: Page, view: Locator): Promise<void> {
+  const size = page.viewportSize();
+  if (!size) throw new Error("no viewport");
+  await expect
+    .poll(() => view.getByTestId("card-file-body").boundingBox())
+    .toEqual({ x: 0, y: 0, width: size.width, height: size.height });
+  // What is under a finger at the tab bar's place is the file, not the bar.
+  const over = await page.evaluate(() => {
+    const bar = document.querySelector('[data-testid="phone-tab-bar"]');
+    const box = bar?.getBoundingClientRect();
+    if (!box) return "no bar";
+    const hit = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2,
+    );
+    return hit?.closest('[data-testid="phone-tab-bar"]') ? "bar" : "file";
+  });
+  expect(over, "the file over the tab bar").toBe("file");
+}
+
+test("a card's files open truly full screen, a tap shows the controls, and they turn with a finger, at 375 x 667", async ({
   page,
 }, info) => {
   chromiumPhoneOnly(info);
@@ -169,37 +252,48 @@ test("a card's files open where every file opens and turn with a finger, at 375 
   const scrolled = await scrollToFiles(page);
   await picture(page, info, "look-375-1-card");
 
-  // A tap on the picture opens it, filling the phone, on that picture.
+  // A tap on the picture opens it over the whole phone, controls hidden.
   await tap(
     page,
     page.getByRole("button", { name: "Open linked file tall-picture.png" }),
   );
   let view = await showing(page, "tall-picture.png", "1 of 3");
-  await expect(
-    view.getByRole("img", { name: "tall-picture.png" }),
-  ).toBeVisible();
-  const box = await view.boundingBox();
-  // Upright, the app's tab bar stays under the file, as under every screen.
-  const tabBar = await page.getByTestId("phone-tab-bar").boundingBox();
-  expect(tabBar, "the app's tab bar, upright").not.toBeNull();
-  expect(box?.width ?? 0).toBeGreaterThanOrEqual(375 - 24 - 1);
-  expect(box?.height ?? 0).toBeGreaterThanOrEqual(
-    667 - 16 - (tabBar?.height ?? 0) - 1,
+  const img = view.getByRole("img", { name: "tall-picture.png" });
+  await expect(img).toBeVisible();
+  await expect(view).toHaveAttribute("data-controls", "hidden");
+  await wholeScreen(page, view);
+  // Pinch and double tap alone: no zoom buttons, no Full screen, no frame.
+  for (const name of ["Zoom in", "Zoom out", "Fit", "Full screen"]) {
+    await expect(view.getByRole("button", { name, exact: true })).toHaveCount(
+      0,
+    );
+  }
+  expect(
+    await img.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return [s.borderTopWidth, s.boxShadow, s.borderRadius];
+    }),
+  ).toEqual(["0px", "none", "0px"]);
+  await picture(page, info, "look-375-2-picture-edge-to-edge");
+
+  // A tap shows the controls over the file; the file keeps its box.
+  const before = await view.getByTestId("card-file-body").boundingBox();
+  await reveal(page, view);
+  expect(await view.getByTestId("card-file-body").boundingBox()).toEqual(
+    before,
   );
   await expect(
     view.getByRole("button", { name: "Mark up tall-picture.png" }),
   ).toBeVisible();
-  // Already the whole screen: the picture offers no Full screen of its own.
-  await expect(view.getByRole("button", { name: "Zoom in" })).toBeVisible();
-  await expect(view.getByRole("button", { name: "Full screen" })).toHaveCount(
-    0,
-  );
-  await picture(page, info, "look-375-2-picture");
+  await picture(page, info, "look-375-3-picture-controls");
   expect(
     (await scan(page, '[data-testid="phone-file"]')).map(
       (v) => `${v.id}: ${v.help}`,
     ),
   ).toEqual([]);
+  // Another tap hides them again.
+  await tapFile(page, view);
+  await expect(view).toHaveAttribute("data-controls", "hidden");
 
   // A swipe turns to the next file in the card's order: the PDF.
   await swipe(page, view, "next");
@@ -208,10 +302,14 @@ test("a card's files open where every file opens and turn with a finger, at 375 
   await expect(view.locator('[aria-label^="Page 1 of 12"]')).toBeVisible({
     timeout: 30_000,
   });
+  await reveal(page, view);
   await expect(
     view.getByRole("button", { name: "Mark up twelve-pages.pdf" }),
   ).toBeVisible();
-  await picture(page, info, "look-375-3-pdf");
+  // The PDF's own controls hold only where the reader is.
+  await expect(view.getByTestId("pdf-page-count")).toHaveText("Page 1 of 12");
+  await expect(view.getByRole("button", { name: "Zoom in" })).toHaveCount(0);
+  await picture(page, info, "look-375-4-pdf");
 
   // Next, by a tap, to the text, which the app's own editor shows.
   await tap(page, view.getByRole("button", { name: "Next file" }));
@@ -224,7 +322,7 @@ test("a card's files open where every file opens and turn with a finger, at 375 
     "aria-disabled",
     "true",
   );
-  await picture(page, info, "look-375-4-text");
+  await picture(page, info, "look-375-5-text");
 
   // At the last file a swipe on has nowhere to go.
   await swipe(page, view, "next");
@@ -235,16 +333,18 @@ test("a card's files open where every file opens and turn with a finger, at 375 
   await swipe(page, view, "previous");
   view = await showing(page, "tall-picture.png", "1 of 3");
 
-  // Zoomed in, a swipe pans the picture; only from its edge does it turn.
+  // Zoomed in by a double tap, a swipe pans the picture; only from its edge
+  // does it turn.
   const stage = view.getByTestId("image-stage");
-  const controls = view.getByRole("toolbar", { name: "Picture controls" });
-  for (let i = 0; i < 5; i += 1) {
-    await tap(page, controls.getByRole("button", { name: "Zoom in" }));
-  }
-  await expect(stage).toHaveAttribute("data-zoom", "305");
+  await page.waitForTimeout(350);
+  await view.getByRole("img", { name: "tall-picture.png" }).dblclick();
+  await expect(stage).toHaveAttribute("data-zoom", "250");
+  // A double tap is the zoom's: it shows no controls.
+  await page.waitForTimeout(400);
+  await expect(view).toHaveAttribute("data-controls", "hidden");
   const room = await stage.evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(room, "the zoomed picture is wider than its view").toBeGreaterThan(60);
-  await picture(page, info, "look-375-5-zoomed");
+  await picture(page, info, "look-375-6-zoomed");
   const lefts: number[] = [];
   for (let i = 0; i < 8; i += 1) {
     const before = await stage.evaluate((el) => el.scrollLeft);
@@ -255,21 +355,22 @@ test("a card's files open where every file opens and turn with a finger, at 375 
   }
   expect(lefts.length, "it panned before turning").toBeGreaterThan(0);
   expect(lefts.at(-1) ?? 0).toBeGreaterThanOrEqual(room - 1);
-  await picture(page, info, "look-375-6-panned-to-edge");
+  await picture(page, info, "look-375-7-panned-to-edge");
   await swipe(page, view, "next");
   view = await showing(page, "twelve-pages.pdf", "2 of 3");
   await swipe(page, view, "previous");
   view = await showing(page, "tall-picture.png", "1 of 3");
 
-  // Fitted again, a swipe back from the first file is the card, scrolled
-  // where it was.
+  // Fitted again by a double tap, a swipe back from the first file is the
+  // card, scrolled where it was.
   if ((await stage.getAttribute("data-zoom")) !== "100") {
-    await tap(page, controls.getByRole("button", { name: "Fit" }));
+    await page.waitForTimeout(350);
+    await view.getByRole("img", { name: "tall-picture.png" }).dblclick();
   }
   await expect(stage).toHaveAttribute("data-zoom", "100");
   await swipe(page, view, "previous");
   await backAtTheCard(page, scrolled);
-  await picture(page, info, "look-375-7-back-to-card");
+  await picture(page, info, "look-375-8-back-to-card");
 
   // The back swipe in from the left edge returns to the card from any file,
   // and Mark up is the card's markup on that file.
@@ -278,6 +379,7 @@ test("a card's files open where every file opens and turn with a finger, at 375 
     page.getByRole("button", { name: /^Open linked file twelve-pages\.pdf/ }),
   );
   view = await showing(page, "twelve-pages.pdf", "2 of 3");
+  await reveal(page, view);
   await tap(
     page,
     view.getByRole("button", { name: "Mark up twelve-pages.pdf" }),
@@ -304,6 +406,229 @@ test("a card's files open where every file opens and turn with a finger, at 375 
   ]);
 });
 
+/** The count Find shows, once its search has answered. */
+async function found(view: Locator, label: string | RegExp): Promise<void> {
+  await expect(view.getByTestId("find-count")).toHaveText(label, {
+    timeout: 15_000,
+  });
+}
+
+/** Opens Find on the file and searches for `query`. */
+async function find(
+  page: Page,
+  view: Locator,
+  query: string,
+): Promise<Locator> {
+  await reveal(page, view);
+  await tap(page, view.getByRole("button", { name: "Find in this file" }));
+  const box = view.getByRole("searchbox", { name: "Find in this file" });
+  await expect(box).toBeFocused();
+  await box.fill(query);
+  return box;
+}
+
+/** How many hits the page marks, and how many as the current one. */
+async function marked(page: Page): Promise<[number, number]> {
+  return page.evaluate(() => {
+    const reg = (
+      CSS as unknown as { highlights: Map<string, { size: number }> }
+    ).highlights;
+    return [
+      reg.get("hylla-find")?.size ?? 0,
+      reg.get("hylla-find-current")?.size ?? 0,
+    ];
+  });
+}
+
+test("DL-677: a picture, a PDF, a Markdown file and a code file each fill the screen, show controls on a tap, pinch, find with N of M, and swipe on, at 393 x 852", async ({
+  page,
+}, info) => {
+  chromiumPhoneOnly(info);
+  await page.setViewportSize({ width: 393, height: 852 });
+  await mount(page, true, 0, "four");
+  await tap(
+    page,
+    page.getByRole("button", { name: "Open linked file tall-picture.png" }),
+  );
+
+  // The picture.
+  let view = await showing(page, "tall-picture.png", "1 of 4");
+  const stage = view.getByTestId("image-stage");
+  await expect(
+    view.getByRole("img", { name: "tall-picture.png" }),
+  ).toBeVisible();
+  await wholeScreen(page, view);
+  await picture(page, info, "dl677-1-picture-1-hidden");
+  await reveal(page, view);
+  await picture(page, info, "dl677-1-picture-2-controls");
+  await tapFile(page, view);
+  await expect(view).toHaveAttribute("data-controls", "hidden");
+  const sbox = await stage.boundingBox();
+  if (!sbox) throw new Error("no stage");
+  await pinch(page, {
+    x: sbox.x + sbox.width / 2,
+    y: sbox.y + sbox.height / 2,
+  });
+  await expect
+    .poll(async () => Number(await stage.getAttribute("data-zoom")))
+    .toBeGreaterThan(150);
+  // The page itself never zoomed: only the picture did.
+  expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(1);
+  await picture(page, info, "dl677-1-picture-3-pinched");
+  // A picture has no words: no Find is offered.
+  await reveal(page, view);
+  await expect(
+    view.getByRole("button", { name: "Find in this file" }),
+  ).toHaveCount(0);
+  // Back to fit, so the swipe turns rather than pans.
+  await page.waitForTimeout(350);
+  await view.getByRole("img", { name: "tall-picture.png" }).dblclick();
+  if ((await stage.getAttribute("data-zoom")) !== "100") {
+    await page.waitForTimeout(350);
+    await view.getByRole("img", { name: "tall-picture.png" }).dblclick();
+  }
+  await expect(stage).toHaveAttribute("data-zoom", "100");
+  await swipe(page, view, "next");
+
+  // The PDF, in Hylla's own PDF view.
+  view = await showing(page, "twelve-pages.pdf", "2 of 4");
+  await expect(
+    view.locator('[data-pdf-page="1"][data-drawn="drawn"]'),
+  ).toHaveCount(1, { timeout: 30_000 });
+  await wholeScreen(page, view);
+  await picture(page, info, "dl677-2-pdf-1-hidden");
+  await reveal(page, view);
+  await picture(page, info, "dl677-2-pdf-2-controls");
+  await tapFile(page, view);
+  await expect(view).toHaveAttribute("data-controls", "hidden");
+  const pdf = view.getByTestId("attachment-pdf");
+  const pbox = await view.getByTestId("editor-pdf").boundingBox();
+  if (!pbox) throw new Error("no pdf");
+  await pinch(page, {
+    x: pbox.x + pbox.width / 2,
+    y: pbox.y + pbox.height / 3,
+  });
+  await expect
+    .poll(async () => Number(await pdf.getAttribute("data-zoom")))
+    .toBeGreaterThan(150);
+  await picture(page, info, "dl677-2-pdf-3-pinched");
+  await page.waitForTimeout(350);
+  await pdf.dblclick();
+  await expect(pdf).toHaveAttribute("data-zoom", "100");
+  const pdfBox = await find(page, view, "fixture page");
+  await found(view, "1 of 12");
+  await tap(page, view.getByRole("button", { name: "Next match" }));
+  await found(view, "2 of 12");
+  await expect.poll(() => marked(page)).toEqual([expect.any(Number), 1]);
+  await picture(page, info, "dl677-2-pdf-4-find");
+  await tap(page, view.getByRole("button", { name: "Close find" }));
+  await expect(pdfBox).toHaveCount(0);
+  await expect.poll(() => marked(page)).toEqual([0, 0]);
+  await swipe(page, view, "next");
+
+  // The Markdown file, rendered by the app's own Markdown view.
+  view = await showing(page, "plan.md", "3 of 4");
+  await expect(
+    view.getByRole("heading", { name: "The viewer plan" }),
+  ).toBeVisible();
+  await wholeScreen(page, view);
+  await picture(page, info, "dl677-3-markdown-1-hidden");
+  await reveal(page, view);
+  // Its Raw and Rendered switch is with the controls, a finger's size.
+  await expect(view.getByRole("button", { name: "Raw" })).toBeVisible();
+  await picture(page, info, "dl677-3-markdown-2-controls");
+  await tapFile(page, view);
+  await expect(view).toHaveAttribute("data-controls", "hidden");
+  const words = view.getByTestId("markdown-words");
+  const wbox = await words.boundingBox();
+  if (!wbox) throw new Error("no words");
+  const paragraph = words.locator("p").first();
+  const textSize = () =>
+    paragraph.evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el).fontSize),
+    );
+  const before = await textSize();
+  await pinch(page, { x: wbox.x + wbox.width / 2, y: wbox.y + 200 });
+  await expect
+    .poll(async () => Number(await words.getAttribute("data-zoom")))
+    .toBeGreaterThan(150);
+  // The words themselves are larger, and still wrap inside the screen.
+  expect(await textSize()).toBeGreaterThan(before * 1.4);
+  expect(
+    await words.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  await picture(page, info, "dl677-3-markdown-3-pinched");
+  await find(page, view, "viewer");
+  await found(view, "1 of 3");
+  await tap(page, view.getByRole("button", { name: "Next match" }));
+  await found(view, "2 of 3");
+  await expect.poll(() => marked(page)).toEqual([3, 1]);
+  await picture(page, info, "dl677-3-markdown-4-find");
+  await tap(page, view.getByRole("button", { name: "Close find" }));
+  await swipe(page, view, "next");
+
+  // The code file, in the app's own editor.
+  view = await showing(page, "viewer.ts", "4 of 4");
+  await expect(view.locator(".cm-content")).toContainText("export function");
+  await wholeScreen(page, view);
+  await picture(page, info, "dl677-4-code-1-hidden");
+  await reveal(page, view);
+  await picture(page, info, "dl677-4-code-2-controls");
+  await tapFile(page, view);
+  await expect(view).toHaveAttribute("data-controls", "hidden");
+  const editor = view.locator("[data-text-zoom]");
+  const ebox = await editor.boundingBox();
+  if (!ebox) throw new Error("no editor");
+  // WebKit starts touch rules afresh at a region that scrolls: the pinch
+  // must be the code's inside the editor's scroller too, not only around it.
+  expect(
+    await view
+      .locator(".cm-scroller")
+      .evaluate((el) => getComputedStyle(el).touchAction),
+  ).toBe("pan-x pan-y");
+  const sizeBefore = await view
+    .locator(".cm-scroller")
+    .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+  await pinch(page, { x: ebox.x + ebox.width / 2, y: ebox.y + 200 });
+  await expect
+    .poll(async () => Number(await editor.getAttribute("data-text-zoom")))
+    .toBeGreaterThan(150);
+  expect(
+    await view
+      .locator(".cm-scroller")
+      .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize)),
+  ).toBeGreaterThan(sizeBefore * 1.4);
+  await picture(page, info, "dl677-4-code-3-pinched");
+  await find(page, view, "viewer");
+  await found(view, "1 of 3");
+  await tap(page, view.getByRole("button", { name: "Next match" }));
+  await found(view, "2 of 3");
+  // The current hit is the editor's selection, and the keyboard stayed down.
+  expect(
+    await view
+      .locator(".cm-content")
+      .evaluate((el) => document.activeElement === el),
+  ).toBe(false);
+  await expect(view.getByTestId("find-meaning")).toHaveText(
+    "Meaning search is not offered: Hylla cannot yet tell if this file has embeddings.",
+  );
+  await picture(page, info, "dl677-4-code-4-find");
+  // Judged with Find open and a hit marked: the controls, the find bar and
+  // its count. The code's own colours are the editor theme's, judged apart:
+  // the light theme's comments and strings fall short of 4.5:1 today, a
+  // defect of the theme reported on its own card, not of this view.
+  expect(
+    (await scan(page, '[data-testid="card-file-controls"]')).map(
+      (v) =>
+        `${v.id}: ${v.help} at ${v.nodes.map((n) => `${n.target.join(" ")} (${n.any[0]?.message ?? ""})`).join(", ")}`,
+    ),
+  ).toEqual([]);
+  await tap(page, view.getByRole("button", { name: "Close find" }));
+  // The last file: a swipe on has nowhere to go, and back walks home.
+  await swipe(page, view, "next");
+  await showing(page, "viewer.ts", "4 of 4");
+});
+
 test("while a turn waits on the desktop, each swipe turns exactly one file, from the edge of a zoomed picture too", async ({
   page,
 }, info) => {
@@ -321,19 +646,24 @@ test("while a turn waits on the desktop, each swipe turns exactly one file, from
   await swipe(page, view, "next");
   await swipe(page, view, "next");
   view = await showing(page, "notes.txt", "3 of 3");
+  await reveal(page, view);
   await tap(page, view.getByRole("button", { name: "Previous file" }));
   view = await showing(page, "twelve-pages.pdf", "2 of 3");
+  // Turned to by Previous, its own Previous holds focus; a finger's turn
+  // leaves the controls to the next tap, as the file before had them.
+  await expect(
+    view.getByRole("button", { name: "Previous file" }),
+  ).toBeFocused();
+  await reveal(page, view);
   await tap(page, view.getByRole("button", { name: "Previous file" }));
   view = await showing(page, "tall-picture.png", "1 of 3");
 
   // Zoomed: swipes pan to the edge, then one swipe turns one file, and says
   // so at once, while the desktop answers.
   const stage = view.getByTestId("image-stage");
-  const controls = view.getByRole("toolbar", { name: "Picture controls" });
-  for (let i = 0; i < 5; i += 1) {
-    await tap(page, controls.getByRole("button", { name: "Zoom in" }));
-  }
-  await expect(stage).toHaveAttribute("data-zoom", "305");
+  await page.waitForTimeout(350);
+  await view.getByRole("img", { name: "tall-picture.png" }).dblclick();
+  await expect(stage).toHaveAttribute("data-zoom", "250");
   const room = await stage.evaluate((el) => el.scrollWidth - el.clientWidth);
   for (let i = 0; i < 8; i += 1) {
     if ((await stage.evaluate((el) => el.scrollLeft)) >= room - 1) break;
@@ -354,7 +684,8 @@ test("while a turn waits on the desktop, each swipe turns exactly one file, from
     "twelve-pages.pdf",
     { timeout: 500 },
   );
-  await expect(view.getByTestId("card-file-opening")).toBeVisible();
+  await expect(view.getByTestId("card-file-opening")).toBeAttached();
+  await reveal(page, view);
   await look(page, info, "look-375x667-portrait-turning");
   view = await showing(page, "twelve-pages.pdf", "2 of 3");
   await page.waitForTimeout(2000);
@@ -377,7 +708,7 @@ for (const [w, h, notch] of [
   [375, 667, false],
   [393, 852, true],
 ] as const) {
-  test(`on its side at ${h} x ${w}, one bar over the file and the file most of the height; upright at ${w} x ${h}`, async ({
+  test(`edge to edge either way up, the controls floating over the file, at ${w} x ${h} and on its side`, async ({
     page,
   }, info) => {
     chromiumPhoneOnly(info);
@@ -408,6 +739,9 @@ for (const [w, h, notch] of [
       await expect(
         view.getByRole("img", { name: "tall-picture.png" }),
       ).toBeVisible();
+      await wholeScreen(page, view);
+      await shot("picture");
+      await reveal(page, view);
       const body = await view.getByTestId("card-file-body").boundingBox();
       const nav = await view
         .getByRole("navigation", { name: "Card files" })
@@ -416,28 +750,12 @@ for (const [w, h, notch] of [
         .getByRole("button", { name: "Back" })
         .boundingBox();
       if (!body || !nav || !back) throw new Error("not laid out");
-      if (name === "landscape") {
-        // The way through the files shares the name's bar, above the file,
-        // and the app's tab bar steps aside: one bar, and the file the rest.
-        expect(Math.abs(nav.y - back.y), "one bar").toBeLessThan(8);
-        await expect(tabBar).toBeHidden();
-        expect(
-          await page.evaluate(() =>
-            document.documentElement.style.getPropertyValue(
-              "--phone-tab-bar-height",
-            ),
-          ),
-          "nothing stands above a hidden bar",
-        ).toBe("0px");
-        expect(body.height / vh, "the file's share").toBeGreaterThan(0.8);
-      } else {
-        expect(nav.y, "under the file").toBeGreaterThan(
-          body.y + body.height - 1,
-        );
-        await expect(tabBar).toBeVisible();
-      }
-      // Every control on screen.
-      for (const control of ["Back", "Previous file", "Next file", "Zoom in"]) {
+      // The controls float over the file, which keeps the whole screen.
+      expect(body).toEqual({ x: 0, y: 0, width: vw, height: vh });
+      expect(back.y, "at the top").toBeLessThan(vh / 3);
+      expect(nav.y, "at the bottom").toBeGreaterThan(vh / 2);
+      // Every control on screen, a finger's size.
+      for (const control of ["Back", "Previous file", "Next file"]) {
         const box = await view
           .getByRole("button", { name: control })
           .boundingBox();
@@ -445,14 +763,16 @@ for (const [w, h, notch] of [
         if (box) {
           expect(box.x + box.width, control).toBeLessThanOrEqual(vw);
           expect(box.y + box.height, control).toBeLessThanOrEqual(vh);
+          expect(box.height, control).toBeGreaterThanOrEqual(44);
         }
       }
-      await shot("picture");
+      await shot("picture-controls");
       await swipe(page, view, "next");
       view = await showing(page, "twelve-pages.pdf", "2 of 3");
       await expect(view.locator('[aria-label^="Page 1 of 12"]')).toBeVisible({
         timeout: 30_000,
       });
+      await wholeScreen(page, view);
       await shot("pdf");
       await swipe(page, view, "next");
       view = await showing(page, "notes.txt", "3 of 3");
@@ -461,6 +781,7 @@ for (const [w, h, notch] of [
       );
       await shot("text");
       // Back is one tap, and the card has its tab bar again.
+      await reveal(page, view);
       await tap(page, view.getByRole("button", { name: "Back" }));
       await expect(card(page)).toBeVisible();
       await expect(tabBar).toBeVisible();
@@ -480,8 +801,13 @@ test("the files are reached and left by keyboard, and nothing moves for reduced 
   await page.keyboard.press("Enter");
   let view = await showing(page, "tall-picture.png", "1 of 3");
 
-  // Every control is a stop for the keyboard.
+  // Every control is a stop for the keyboard, hidden or not, and focus on
+  // one shows it.
   await view.getByRole("button", { name: "Back" }).focus();
+  await expect(view.getByTestId("card-file-controls")).toHaveCSS(
+    "opacity",
+    "1",
+  );
   const names: string[] = [];
   for (let i = 0; i < 14; i += 1) {
     const name = await page.evaluate(
@@ -519,13 +845,28 @@ test("the files are reached and left by keyboard, and nothing moves for reduced 
     ),
   ).toEqual([]);
 
+  // Find by keyboard: Enter steps on, Escape closes and gives focus back.
+  await view.getByRole("button", { name: "Find in this file" }).focus();
+  await page.keyboard.press("Enter");
+  const box = view.getByRole("searchbox", { name: "Find in this file" });
+  await expect(box).toBeFocused();
+  await page.keyboard.type("fixture page");
+  await found(view, "1 of 12");
+  await page.keyboard.press("Enter");
+  await found(view, "2 of 12");
+  await page.keyboard.press("Escape");
+  await expect(box).toHaveCount(0);
+  await expect(
+    view.getByRole("button", { name: "Find in this file" }),
+  ).toBeFocused();
+
   // Back by keyboard: the card.
   await view.getByRole("button", { name: "Back" }).focus();
   await page.keyboard.press("Enter");
   await expect(card(page)).toBeVisible();
 });
 
-test("on a notched iPhone the files keep clear of the camera and the home bar, at 390 x 844", async ({
+test("on a notched iPhone the controls keep clear of the camera and the home bar, at 390 x 844", async ({
   page,
 }, info) => {
   chromiumPhoneOnly(info);
@@ -538,6 +879,7 @@ test("on a notched iPhone the files keep clear of the camera and the home bar, a
     page.getByRole("button", { name: "Open linked file tall-picture.png" }),
   );
   let view = await showing(page, "tall-picture.png", "1 of 3");
+  await reveal(page, view);
   const back = await view.getByRole("button", { name: "Back" }).boundingBox();
   const next = await view
     .getByRole("button", { name: "Next file" })
@@ -556,8 +898,12 @@ test("on a notched iPhone the files keep clear of the camera and the home bar, a
   await expect(view.locator(".cm-content")).toContainText(
     "Things to check on the phone",
   );
+  // The code's first line sits below the camera, not under it.
+  const line = await view.locator(".cm-line").first().boundingBox();
+  expect(line?.y ?? 0, "first line under the notch").toBeGreaterThanOrEqual(47);
   await picture(page, info, "look-390-3-text");
 
+  await reveal(page, view);
   await tap(page, view.getByRole("button", { name: "Back" }));
   await backAtTheCard(page, scrolled);
   await picture(page, info, "look-390-4-back-to-card");

@@ -3783,7 +3783,7 @@ mod tests {
         .expect("a JSON refusal");
         assert_eq!(
             body["error"],
-            "The file shot.png has not been opened before. Hylla asks first."
+            "The file shot.png is outside every folder you trust. Hylla asks first."
         );
         assert_eq!(body["trust"]["state"], "unknown");
         assert_eq!(body["trust"]["attached_by"], "orch");
@@ -3872,8 +3872,9 @@ mod tests {
         let detail = body["detail"].as_str().expect("the path waits behind More");
         assert!(detail.contains("shot.png"), "{detail}");
 
-        // Followed as a link, the edited file is asked about again; gone, it
-        // is a refusal in words, never a server fault.
+        // Followed as a link, the edited file still sits in the folder the
+        // yes trusted, so it is not asked about again (DL-677 item 3); gone,
+        // it is a refusal in words, never a server fault.
         let edited = facts(attached.id.as_str()).await.expect("infallible");
         assert_eq!(edited.status(), StatusCode::OK);
         let body: serde_json::Value = serde_json::from_slice(
@@ -3882,7 +3883,7 @@ mod tests {
                 .expect("body"),
         )
         .expect("the facts");
-        assert_eq!(body["state"], "changed");
+        assert_eq!(body["state"], "trusted");
         std::fs::remove_file(&png).expect("remove");
         let gone = facts(attached.id.as_str()).await.expect("infallible");
         assert_eq!(gone.status(), StatusCode::CONFLICT);

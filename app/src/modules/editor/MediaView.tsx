@@ -18,6 +18,7 @@ import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import { ImageView } from "./ImageView";
+import { useCardFileFull } from "./lib/cardFileView";
 import { type LinkedFile, useLinkedFile } from "./lib/linkedFiles";
 
 export type MediaKind = "image" | "video" | "audio" | "pdf";
@@ -152,10 +153,14 @@ function PdfPane({
 }): ReactElement {
   const scroller = useRef<HTMLElement>(null);
   // State, not a ref: the PDF view renders again once this exists.
-  const [controls, setControls] = useState<HTMLElement | null>(null);
+  const [own, setControls] = useState<HTMLElement | null>(null);
+  // A card's file on the phone puts the page count in the controls a tap
+  // shows, so the pages keep the whole screen (DL-677 item 1).
+  const full = useCardFileFull();
+  const controls = full === null ? own : full.slot;
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
-      <div ref={setControls} className="shrink-0" />
+      {full === null && <div ref={setControls} className="shrink-0" />}
       <section
         ref={scroller}
         data-testid="editor-pdf"
@@ -170,6 +175,7 @@ function PdfPane({
           scroller={scroller}
           controls={controls}
           engine={engine}
+          bare={full !== null}
         />
       </section>
     </div>

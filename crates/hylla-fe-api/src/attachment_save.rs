@@ -2272,5 +2272,30 @@ mod tests {
             crate::work_board::attachment_read(&work, &settings, linked.id.as_str()).await,
             Err(KanbanBoardError::AttachmentUntrusted(_))
         ));
+        // The person attaching their own file trusted that file only, never
+        // the folder it was saved in.
+        assert_eq!(
+            settings.trust_check(&theirs.path).await.expect("check"),
+            hylla_settings::TrustDecision::Unknown
+        );
+
+        // DL-677 item 3: once the repo is a trusted folder, the agent's file in
+        // it opens with no question (DL-473: attachments live in the repo).
+        settings
+            .trust_set(
+                repo.to_str().expect("utf8"),
+                hylla_settings::TrustKind::Repo,
+                hylla_settings::TrustDecision::Trusted,
+            )
+            .await
+            .expect("trust the repo");
+        let facts = crate::work_board::attachment_trust(&work, &settings, linked.id.as_str())
+            .await
+            .expect("facts");
+        assert_eq!(facts.state, "trusted");
+        let (_, bytes) = crate::work_board::attachment_read(&work, &settings, linked.id.as_str())
+            .await
+            .expect("an agent's file in a trusted repo opens without asking");
+        assert_eq!(bytes, b"\x89PNG\r\n\x1a\ntheirs");
     }
 }

@@ -1,15 +1,22 @@
 /**
- * A card's file, open where every file opens (DL-456), with the way through
- * the card's other files around it on the phone (DL-662, DL-664):
+ * A card's file on the phone, open where every file opens (DL-456, DL-664),
+ * truly full screen (DL-677):
  *
- * - a sideways swipe, or Previous and Next, opens the card's next or
- *   previous file in the order the card lists them, saying "N of M"; a
- *   zoomed file pans first (`fileSwipe.ts`);
+ * - the file fills the whole screen, edge to edge, as in Photos or Files;
+ *   nothing frames it and nothing takes room from it;
+ * - a single tap shows or hides the controls, which float over the file:
+ *   Back, the file's name, Find, Mark up, and the way through the card's
+ *   files with "N of M" (DL-662). A double tap zooms instead;
+ * - a sideways swipe opens the card's next or previous file in the order the
+ *   card lists them; a zoomed file pans first (`fileSwipe.ts`);
  * - the back arrow, the back swipe from the left edge, and a swipe back from
  *   the first file all return to the card, which kept its place;
  * - "Mark up" opens Apple's markup on a picture or a PDF (DL-577), and the
  *   person is back on this file after;
- * - a picture offers no Full screen of its own: it already has the screen.
+ * - Find searches the file's words, where it has any (DL-677 item 5).
+ *
+ * Hidden controls stay in the page for a screen reader and the keyboard:
+ * focus on one shows them all.
  *
  * Drawn only for a file its card opened on the phone (`LinkedFile.card`);
  * any other file is shown as it is.
@@ -19,19 +26,33 @@ import { BackArrow } from "@/components/ui/back-arrow";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { BELOW_EVERY_SCREEN, goBack, useBack } from "@/lib/back";
+import { cn } from "@/lib/utils";
 import { trackFileSwipe } from "@/mobile/fileSwipe";
-import { ArrowLeft01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { trackTap } from "@/mobile/tapToggle";
+import {
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import { FindBar } from "./FindBar";
 import { ImageFullScreenOffered } from "./ImageView";
 import { CardFileHome } from "./lib/cardFileHome";
+import {
+  CardFileFull,
+  type CardFileView,
+  type FileFinder,
+} from "./lib/cardFileView";
 import { askForCard, type CardFiles, useLinkedFile } from "./lib/linkedFiles";
 
 /**
@@ -79,6 +100,165 @@ function useHomeBack(active: boolean): void {
 }
 
 /**
+ * The file over the whole screen, and its controls over the file. Shared by
+ * a file turned through its card's files and one whose card is closed.
+ */
+function FullScreenFile({
+  label,
+  testId,
+  active,
+  title,
+  actions,
+  status,
+  busy,
+  nav,
+  onBody,
+  children,
+}: {
+  /** What the screen is named for a screen reader. */
+  label: string;
+  testId: string;
+  active: boolean;
+  /** The name in the top bar: the file shown, or being turned to. */
+  title: string;
+  /** Controls after the name: Mark up, and the sign a turn waits. */
+  actions?: ReactNode;
+  /** What the card says about a markup under way. */
+  status?: ReactNode;
+  /** A turn to another file waits on the desktop. */
+  busy?: boolean;
+  /** The bottom bar, given where the file's own controls go. */
+  nav?: (slot: ReactNode) => ReactNode;
+  /** The element the file fills, for the swipe between files. */
+  onBody?: (el: HTMLElement | null) => void;
+  children: ReactNode;
+}): ReactElement {
+  const [shown, setShown] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const [finder, setFinder] = useState<FileFinder | null>(null);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [body, setBody] = useState<HTMLElement | null>(null);
+  const view = useMemo<CardFileView>(() => ({ slot, setFinder }), [slot]);
+  const findButton = useRef<HTMLButtonElement>(null);
+  // Stable, so the element is handed over once, not on every render.
+  const told = useRef(onBody);
+  told.current = onBody;
+  const attachBody = useCallback((el: HTMLDivElement | null) => {
+    setBody(el);
+    told.current?.(el);
+  }, []);
+
+  useEffect(() => {
+    if (body === null) return;
+    return trackTap(body, () => setShown((was) => !was));
+  }, [body]);
+  // Leaving the file closes Find, and its marks go with it.
+  useEffect(() => {
+    if (!active) setFinding(false);
+  }, [active]);
+
+  // Find takes the bottom bar's place, as Find on a page does in Safari, and
+  // the top bar steps aside: a hit near the top of the file is never under
+  // the controls, and the count stays in view.
+  const visible = shown || finding;
+  const bar = (on: boolean) =>
+    cn(
+      "absolute inset-x-0 z-10 bg-background/90 backdrop-blur-sm motion-safe:transition-opacity motion-safe:duration-150",
+      on
+        ? "opacity-100"
+        : // Shown for focus the keyboard moved, never for focus a tap left
+          // behind: a finger that turned the file with Next has the bar
+          // follow its taps.
+          "pointer-events-none opacity-0 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
+    );
+  const closeFind = () => {
+    setFinding(false);
+    findButton.current?.focus();
+  };
+  const slotHost = (
+    <div ref={setSlot} className="flex items-center justify-center" />
+  );
+
+  return (
+    <section
+      aria-label={label}
+      data-testid={testId}
+      // The phone's tab bar steps aside for it on a short screen.
+      data-card-file-shown={active ? "" : undefined}
+      data-controls={visible ? "shown" : "hidden"}
+      // The whole screen, the app's own bars included, as Photos takes it;
+      // with the keyboard up, the part above the keyboard.
+      className="fixed inset-x-0 top-[var(--vv-top,0px)] z-40 h-[var(--vv-height,100dvh)] overflow-hidden bg-background"
+    >
+      <div
+        ref={attachBody}
+        data-testid="card-file-body"
+        aria-busy={busy || undefined}
+        className="absolute inset-0"
+      >
+        {/* The file already has the whole screen here. */}
+        <ImageFullScreenOffered.Provider value={false}>
+          <CardFileFull.Provider value={view}>{children}</CardFileFull.Provider>
+        </ImageFullScreenOffered.Provider>
+      </div>
+      <div
+        data-testid="card-file-controls"
+        className={cn(
+          bar(shown && !finding),
+          "top-0 border-b border-border/60",
+        )}
+        style={{ paddingTop: "var(--safe-top, 0px)" }}
+      >
+        <div className="flex min-h-11 items-center gap-2 px-2">
+          <BackArrow onBack={() => goBack()} className="ml-0" />
+          <h2 className="min-w-0 flex-1 truncate text-section">{title}</h2>
+          {actions}
+          {finder !== null && (
+            <Button
+              ref={findButton}
+              type="button"
+              variant="outline"
+              size="icon-touch"
+              aria-label="Find in this file"
+              aria-expanded={finding}
+              onClick={() => setFinding((was) => !was)}
+            >
+              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
+            </Button>
+          )}
+        </div>
+      </div>
+      {/* What the card says about a markup under way is never hidden with the
+          controls: a problem with it must be seen. Under the top bar, so the
+          two never cover each other. */}
+      <div
+        data-testid="card-file-status"
+        className="pointer-events-none absolute inset-x-0 z-10 px-2 [&>*]:pointer-events-auto"
+        style={{ top: "calc(var(--safe-top, 0px) + 2.75rem)" }}
+      >
+        {status}
+      </div>
+      <div
+        data-testid="card-file-bottom"
+        className={cn(bar(visible), "bottom-0 border-t border-border/60")}
+        style={{ paddingBottom: "var(--safe-bottom, 0px)" }}
+      >
+        {finding && finder !== null && (
+          <div className="pt-2">
+            <FindBar finder={finder} onClose={closeFind} />
+          </div>
+        )}
+        {/* Kept while Find is open, only hidden: the file's own controls
+            live in it, and come back as they were. */}
+        <div hidden={finding}>
+          {nav === undefined ? slotHost : nav(slotHost)}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
  * A card's file whose card is closed, or not open since a relaunch: shown as
  * it is, with its name and a way back, and nothing to turn through.
  */
@@ -100,23 +280,14 @@ function CardGone({
     if (active && cardId !== undefined) askForCard(cardId);
   }, [active, cardId]);
   return (
-    <section
-      aria-label={name}
-      data-testid="card-file-alone"
-      // The phone's tab bar steps aside for it on a short screen.
-      data-card-file-shown={active ? "" : undefined}
-      className="flex h-full min-h-0 flex-col"
+    <FullScreenFile
+      label={name}
+      testId="card-file-alone"
+      active={active}
+      title={name}
     >
-      <div className="flex min-h-11 shrink-0 items-center gap-2 pb-1">
-        <BackArrow onBack={() => goBack()} className="ml-0" />
-        <h2 className="min-w-0 flex-1 truncate text-section">{name}</h2>
-      </div>
-      <div className="relative min-h-0 flex-1">
-        <ImageFullScreenOffered.Provider value={false}>
-          {children}
-        </ImageFullScreenOffered.Provider>
-      </div>
-    </section>
+      {children}
+    </FullScreenFile>
   );
 }
 
@@ -210,23 +381,18 @@ function Pager({
 
   const control = "aria-disabled:opacity-50";
   return (
-    // On its side the phone is short: the way through the files joins the
-    // name's bar, one bar over the file, so the file keeps the height.
-    <section
-      aria-label={name}
-      data-testid="card-file-pager"
-      // The phone's tab bar steps aside for it on a short screen.
-      data-card-file-shown={active ? "" : undefined}
-      className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] short:grid-cols-[minmax(0,1fr)_auto] short:grid-rows-[auto_minmax(0,1fr)]"
-    >
-      <div className="min-w-0 short:col-start-1 short:row-start-1">
-        <div className="flex min-h-11 items-center gap-2 pb-1">
-          <BackArrow onBack={() => goBack()} className="ml-0" />
-          {/* The file turned to is named at once, while the desktop answers;
-              the sign beside it says the file under the bar is not it yet. */}
-          <h2 className="min-w-0 flex-1 truncate text-section">
-            {shown.file_name}
-          </h2>
+    <FullScreenFile
+      label={name}
+      testId="card-file-pager"
+      active={active}
+      // The file turned to is named at once, while the desktop answers; the
+      // sign beside it says the file under the bar is not it yet.
+      title={shown.file_name}
+      busy={turning !== null}
+      onBody={setBody}
+      status={status?.()}
+      actions={
+        <>
           {turning !== null && (
             <span className="flex size-11 shrink-0 items-center justify-center">
               <Spinner
@@ -251,66 +417,61 @@ function Pager({
               Mark up
             </Button>
           )}
-        </div>
-        {status?.()}
-      </div>
-      <div
-        ref={setBody}
-        data-testid="card-file-body"
-        aria-busy={turning !== null || undefined}
-        className="relative min-h-0 short:col-span-2 short:row-start-2"
-      >
-        {/* The file already has the whole screen here. */}
-        <ImageFullScreenOffered.Provider value={false}>
-          {children}
-        </ImageFullScreenOffered.Provider>
-      </div>
-      <nav
-        ref={nav}
-        aria-label="Card files"
-        className="flex min-h-11 items-center justify-between gap-2 pt-1 short:col-start-2 short:row-start-1 short:justify-end short:pt-0 short:pb-1 short:pl-2"
-      >
-        {/* aria-disabled, not disabled, at an end: a disabled control drops
-            keyboard focus to the page. */}
-        <Button
-          type="button"
-          variant="outline"
-          size="touch"
-          aria-label="Previous file"
-          aria-disabled={first || undefined}
-          className={control}
-          onClick={(e) => {
-            if (!first) go(-1, e.currentTarget, "Previous file");
-          }}
+        </>
+      }
+      nav={(slot) => (
+        <nav
+          ref={nav}
+          aria-label="Card files"
+          className="flex min-h-11 items-center justify-between gap-2 px-2 py-1"
         >
-          <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
-          {/* Its arrow alone on one short bar; named "Previous file" still. */}
-          <span className="short:hidden">Previous</span>
-        </Button>
-        <p
-          data-testid="card-file-position"
-          aria-live="polite"
-          aria-atomic="true"
-          className="text-label tabular-nums"
-        >
-          <span className="sr-only">{`${shown.file_name}, `}</span>
-          {`${from + 1} of ${files.length}`}
-        </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="touch"
-          aria-label="Next file"
-          aria-disabled={last || undefined}
-          className={control}
-          onClick={(e) => {
-            if (!last) go(1, e.currentTarget, "Next file");
-          }}
-        >
-          <span className="short:hidden">Next</span>
-          <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} />
-        </Button>
-      </nav>
-    </section>
+          {/* aria-disabled, not disabled, at an end: a disabled control drops
+              keyboard focus to the page. */}
+          <Button
+            type="button"
+            variant="outline"
+            size="touch"
+            aria-label="Previous file"
+            aria-disabled={first || undefined}
+            className={control}
+            onClick={(e) => {
+              if (!first) go(-1, e.currentTarget, "Previous file");
+            }}
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
+            {/* Its arrow alone on one short bar; named "Previous file" still. */}
+            <span className="short:hidden">Previous</span>
+          </Button>
+          <div className="flex min-w-0 flex-col items-center gap-1">
+            <p
+              data-testid="card-file-position"
+              aria-live="polite"
+              aria-atomic="true"
+              className="text-label tabular-nums"
+            >
+              <span className="sr-only">{`${shown.file_name}, `}</span>
+              {`${from + 1} of ${files.length}`}
+            </p>
+            {slot}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="touch"
+            aria-label="Next file"
+            aria-disabled={last || undefined}
+            className={control}
+            onClick={(e) => {
+              if (!last) go(1, e.currentTarget, "Next file");
+            }}
+          >
+            <span className="short:hidden">Next</span>
+            <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} />
+          </Button>
+        </nav>
+      )}
+    >
+      {children}
+    </FullScreenFile>
   );
 }

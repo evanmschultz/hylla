@@ -1,6 +1,8 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { More } from "@/components/ui/fold-more";
+import { stepHit } from "@/lib/findInDom";
 import { NOT_THERE } from "@/lib/osRefusal";
+import { useViewZoom } from "@/lib/useViewZoom";
 import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -39,6 +41,12 @@ import {
   triggerInlineCompletion,
 } from "./lib/autocomplete/inlineExtension";
 import { useFocusAutoSave } from "./lib/autoSave";
+import {
+  clampTextZoom,
+  type FileFinder,
+  useCardFileFull,
+  useOfferFinder,
+} from "./lib/cardFileView";
 import { diagnosticsReporter } from "./lib/diagnosticsReporter";
 import { useDiagnosticsStore } from "./lib/diagnosticsStore";
 import { useEditorDraft } from "./lib/drafts";
@@ -58,6 +66,7 @@ import {
   resolveFormatter,
   runExternalFormatter,
 } from "./lib/externalFormat";
+import { findMarks, setFindMarks } from "./lib/findMarks";
 import { detectIndentUnit } from "./lib/indent";
 import { type LanguageResult, resolveLanguage } from "./lib/languageResolver";
 import { useLinkedFile } from "./lib/linkedFiles";
@@ -112,6 +121,66 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * Find in the code (DL-677 item 5), with CodeMirror's own search query: every
+ * hit is marked (`findMarks.ts`) and the current one brought to the middle.
+ * The selection and focus are left alone, so a phone's keyboard stays down.
+ */
+function codeFinder(view: () => EditorView | undefined): FileFinder {
+  let query = new SearchQuery({ search: "" });
+  let at = 0;
+  const hits = (v: EditorView): { from: number; to: number }[] => {
+    if (query.search === "") return [];
+    const found: { from: number; to: number }[] = [];
+    const cursor = query.getCursor(v.state);
+    for (let r = cursor.next(); !r.done; r = cursor.next()) found.push(r.value);
+    return found;
+  };
+  const show = (v: EditorView, list: { from: number; to: number }[]) => {
+    const hit = at === 0 ? undefined : list[at - 1];
+    v.dispatch({
+      effects: [
+        setFindMarks.of({ hits: list, current: at - 1 }),
+        ...(hit === undefined
+          ? []
+          : [EditorView.scrollIntoView(hit.from, { y: "center" })]),
+      ],
+    });
+    return { count: list.length, at };
+  };
+  const step = async (by: 1 | -1) => {
+    const v = view();
+    if (v === undefined) return { count: 0, at: 0 };
+    // The text may have changed since the last step: counted afresh.
+    const list = hits(v);
+    at = stepHit(Math.min(at, list.length), list.length, by);
+    return show(v, list);
+  };
+  return {
+    async find(search) {
+      const v = view();
+      query = new SearchQuery({ search, caseSensitive: false, literal: true });
+      if (v === undefined) return { count: 0, at: 0 };
+      v.dispatch({ effects: setSearchQuery.of(query) });
+      const list = hits(v);
+      at = list.length === 0 ? 0 : 1;
+      return show(v, list);
+    },
+    next: () => step(1),
+    previous: () => step(-1),
+    clear() {
+      query = new SearchQuery({ search: "" });
+      at = 0;
+      view()?.dispatch({
+        effects: [
+          setSearchQuery.of(query),
+          setFindMarks.of({ hits: [], current: -1 }),
+        ],
+      });
+    },
+  };
 }
 
 /**
@@ -343,6 +412,7 @@ export const EditorPane = memo(
           close: () => onCloseRef.current?.(),
         })),
         ...buildSharedExtensions(),
+        findMarks,
         indentCompartment.of(DEFAULT_INDENT),
         languageCompartment.of([]),
         lspCompartment.of([]),
@@ -396,8 +466,12 @@ export const EditorPane = memo(
         keymap.of([{ key: "Ctrl-g", run: gotoLine }]),
         // Named by its file: unnamed, a screen reader gave the whole text as
         // the name of the box it is typed in.
+        // Its tab stop said outright: a text box already takes one, but a
+        // checker reading only `tabindex` then found nothing focusable in
+        // the region that scrolls it.
         EditorView.contentAttributes.of(() => ({
           "aria-label": pathRef.current.split(/[\\/]/).pop() ?? "",
+          tabindex: "0",
         })),
       ],
       // A ref object never changes identity, so this still builds once.
@@ -603,7 +677,45 @@ export const EditorPane = memo(
       [autoSaveContainer, declareKeys],
     );
 
+    // A card's file on the phone: its words zoom by pinch and it can be
+    // searched from the controls a tap shows (DL-677 items 2 and 5).
+    const full = useCardFileFull();
+    const [zoomHost, setZoomHost] = useState<HTMLElement | null>(null);
+    // Stable, so React hands it the editor once rather than on every render.
+    const attachEditor = useCallback((r: ReactCodeMirrorRef | null) => {
+      cmRef.current = r;
+      setZoomHost(r?.editor ?? null);
+    }, []);
+    const { level: textZoom, gestures: textGestures } = useViewZoom(
+      full === null ? null : zoomHost,
+      clampTextZoom,
+    );
+    useEffect(() => {
+      if (zoomHost === null) return;
+      // The size the settings give, read afresh, then scaled: a pinch never
+      // compounds on its own last size. A phone shows code no smaller than
+      // its floor (`phoneInputs.css`, 1rem), so the pinch scales from there.
+      zoomHost.style.removeProperty("--editor-font-size");
+      const base =
+        getComputedStyle(zoomHost)
+          .getPropertyValue("--editor-font-size")
+          .trim() || "var(--fs-body, 0.75rem)";
+      zoomHost.style.setProperty(
+        "--editor-font-size",
+        `calc(max(1rem, ${base}) * ${textZoom})`,
+      );
+      cmRef.current?.view?.requestMeasure();
+    }, [zoomHost, textZoom]);
+    const finder = useMemo(() => codeFinder(() => cmRef.current?.view), []);
+
     const media = mediaKindOf(path, useLinkedFile(path));
+    // Only words shown in the editor are searched here; a picture or a PDF
+    // shown in its place offers its own search, or none.
+    useOfferFinder(
+      full !== null && media !== "pdf" && doc.status === "ready"
+        ? finder
+        : null,
+    );
     // A PDF is shown as pages whatever its bytes read as: one written in
     // plain ASCII reads back as text, and its source is no use to a reader.
     if (media === "pdf") return <MediaView path={path} kind="pdf" />;
@@ -666,7 +778,21 @@ export const EditorPane = memo(
     }
 
     return (
-      <div className="flex h-full min-h-0 flex-col" ref={attachContainer}>
+      <div
+        className="flex h-full min-h-0 flex-col"
+        ref={attachContainer}
+        style={
+          full === null
+            ? undefined
+            : {
+                // Below the phone's status bar and above its home bar; two
+                // fingers pinch the code, one scrolls it.
+                paddingTop: "var(--safe-top, 0px)",
+                paddingBottom: "var(--safe-bottom, 0px)",
+                touchAction: "pan-x pan-y",
+              }
+        }
+      >
         {draft.offer ? (
           <DraftOffer
             savedAt={draft.offer.savedAt}
@@ -677,14 +803,23 @@ export const EditorPane = memo(
           />
         ) : null}
         <CodeMirror
-          ref={cmRef}
+          ref={attachEditor}
           value={doc.content}
           onChange={handleChange}
           onUpdate={handleUpdate}
           theme={themeExt}
           extensions={extensions}
           height="100%"
-          className="flex-1 min-h-0 overflow-hidden"
+          // A pinch is the code's own, inside the editor's scroller too: a
+          // region that scrolls starts its touch rules afresh, so the rule
+          // on the box around it would not reach there (seen on iOS).
+          className={
+            full === null
+              ? "flex-1 min-h-0 overflow-hidden"
+              : "flex-1 min-h-0 overflow-hidden [&_.cm-scroller]:[touch-action:pan-x_pan-y]"
+          }
+          data-text-zoom={Math.round(textZoom * 100)}
+          {...(full === null ? {} : textGestures)}
           basicSetup={{
             lineNumbers: true,
             highlightActiveLineGutter: true,
