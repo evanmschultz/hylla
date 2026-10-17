@@ -163,8 +163,8 @@ pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
     ANSWER_HEAD_BYTES, FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError,
-    PhoneLinkTuning, TailscaleLookup, VIEW_AND_TYPE, full_app_missing, is_unspecified_host,
-    shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
+    PhoneLinkTuning, RouteClaim, TailscaleLookup, VIEW_AND_TYPE, full_app_missing,
+    is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
     shipped_tailscale_lookup,
 };
 pub use phone_link_addresses::{
