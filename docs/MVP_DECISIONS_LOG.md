@@ -20151,3 +20151,33 @@ remote… I just want the race to mvp to speed up."
 Broken if: the local gate and CI select from different maps; the local gate runs a heavy tier that
 the pull request's CI owns; a lock change selects every crate when the resolve graph shows fewer;
 a skipped job blocks a merge; a merge into main runs tests.
+
+## DL-677 · A PHONE CARD FILE IS TRULY FULL SCREEN, ZOOMS BY PINCH ALONE, ASKS NO TRUST INSIDE A TRUSTED FOLDER, OPENS EACH KIND IN HYLLA'S OWN VIEWER, AND CAN BE SEARCHED (dev-ruled 2026-10-17, card 63aadc07; restates DL-428, DL-459, DL-575 and DL-664 after the build broke them)
+
+His words: "It is supposed to be full screen and look nice like before, you just press the image and
+get the options for markup and so on. Not some weird screen the contains the image in a smaller
+screen. And why the hell do I still need to trust every fucking attachment… files are supposed to
+use the vs code model… for the pinch zoom, you just pinch and zoom. Not some buttons. It should be
+like any file viewer iOS normal… I need to see how a pdf and Md and code file work… we are supposed
+to be opening them in the normal hylla app file viewer and editor. Also, search within file is
+needed. And if embeddings enrichment was done in the file, that should be an option for searching
+within the file, and or within the attachments."
+
+1. An open card file fills the whole screen, edge to edge, as in Photos or Files. No frame, no
+   smaller inner view. A tap shows or hides the controls (Mark up and the others); the file never
+   shrinks to make room for them.
+2. Zoom is a pinch and a double tap, as in any iOS viewer. No zoom buttons.
+3. Trust is the VS Code model on every surface (DL-428, DL-459): a file inside a trusted folder
+   never asks. A card's attachments live in the repo (DL-473), so they never ask when that repo is
+   trusted. A per-attachment trust prompt is a defect.
+4. A PDF, a Markdown file and a code file open in Hylla's normal file viewer and editor, the same
+   one the app uses elsewhere, in the same swipe set (DL-662, DL-664). He sees screenshots of each
+   before it is called done.
+5. Search within the open file is required: find text, with next and previous.
+6. Where the file was ingested with embeddings, the search also offers meaning search, within the
+   file and across the card's attachments. Without embeddings the option is absent and says why.
+
+Broken if: an open card file is shown inside a smaller frame; zoom needs a button; a file inside a
+trusted folder asks for trust; a PDF, Markdown or code file opens in a different viewer from the
+app's own; no search within the open file; meaning search is missing where embeddings exist, or
+offered where they do not.
