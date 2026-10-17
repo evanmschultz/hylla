@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { TEST_BOARD_SYNC } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import { pendingQuestion, settleQuestion } from "@/lib/questionLink";
@@ -53,6 +54,8 @@ const FILE_ID = "hylla.work@main/attachment/plan";
 /** An item of `kind` the board does not show: archived, or on a card that is. */
 const GONE = (kind: string) => `hylla.work@main/${kind}/gone`;
 const ASKS = "hylla.work@main/card/asks";
+/** Longer than one of the test desktop's polls, so the next read has landed. */
+const NEXT_READ = { timeout: TEST_BOARD_SYNC.mark_poll_ms * 3 };
 
 function card(over: Partial<KanbanFreeCard>): KanbanFreeCard {
   return {
@@ -231,8 +234,8 @@ function board(): KanbanBoard {
   };
 }
 
-async function openCard(title: string) {
-  const { client } = desktop({ hylla_kanban_board: () => board() });
+async function openCard(title: string, read: () => KanbanBoard = board) {
+  const { client } = desktop({ hylla_kanban_board: () => read() });
   render(<KanbanPage client={client} />);
   fireEvent.click(
     await screen.findByRole("button", { name: new RegExp(`^Open ${title}`) }),
@@ -339,6 +342,48 @@ describe("a link in card text", () => {
     expect(
       row.querySelectorAll("a, button, [role=link], [tabindex]"),
     ).toHaveLength(0);
+  });
+
+  it("to a card that comes back to the board drops its notice", async () => {
+    let shown = board();
+    const asks = await openCard("Asks", () => shown);
+    unfoldAll(asks);
+    fireEvent.click(within(asks).getByRole("link", { name: "gone card" }));
+    await screen.findByTestId("kanban-link-missed");
+    shown = {
+      ...shown,
+      free_cards: [
+        ...shown.free_cards,
+        card({ id: GONE("card"), title: "Back again" }),
+      ],
+    };
+    await waitFor(
+      () => expect(screen.queryByTestId("kanban-link-missed")).toBeNull(),
+      NEXT_READ,
+    );
+  });
+
+  it("whose card leaves the board keeps a keyboard reader's place in its row, and says why", async () => {
+    let shown = board();
+    const here = await openCard("Here", () => shown);
+    unfoldAll(here);
+    const row = within(here).getByRole("list", { name: "Links in this card" });
+    const link = within(row).getByRole("link", { name: "There" });
+    link.focus();
+    expect(document.activeElement).toBe(link);
+    shown = {
+      ...shown,
+      free_cards: shown.free_cards.filter((c) => c.id !== THERE),
+    };
+    await waitFor(
+      () => expect(row.textContent).toContain("A card not on the board"),
+      NEXT_READ,
+    );
+    expect(row.contains(document.activeElement)).toBe(true);
+    const said = within(here).getByText("That card left the board.");
+    expect(
+      said.closest("[aria-live='polite'], [role='status']"),
+    ).not.toBeNull();
   });
 
   it("in a draft's preview is only words: nothing to press until it is sent", async () => {

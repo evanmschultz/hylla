@@ -67,6 +67,10 @@ import type {
   KanbanCardVersion,
   KanbanColumn,
   KanbanLinkStatus,
+  LinkCandidates,
+  LinkCandidatesRequest,
+  LinkProbe,
+  LinkRequest,
   MarkupCopySend,
   ModelSettingWire,
   NodeDetail,
@@ -889,6 +893,17 @@ export interface HyllaClient {
    * whole card; a file not yet trusted is not read.
    */
   linkStatus(cardId: string): Promise<KanbanLinkStatus>;
+  /**
+   * One page of what the `[[` picker may offer, saying how many match in
+   * all, so a page that holds fewer is never taken for all of them.
+   */
+  linkCandidates(request: LinkCandidatesRequest): Promise<LinkCandidates>;
+  /**
+   * What linking the desktop file `path` would pin, read by the line chooser
+   * before lines are picked; nothing is written. A file Hylla would refuse
+   * to link raises a {@link HyllaClientError} in the person's words.
+   */
+  linkProbe(path: string): Promise<LinkProbe>;
   /** Every file decision the person has made, by path. */
   fileTrustList(): Promise<FileTrustRow[]>;
   /**
@@ -926,6 +941,8 @@ export interface HyllaClient {
     to: string[],
     /** Desktop paths of saved files to attach to the answer. */
     attachments?: string[],
+    /** What the text's `./ref/<key>` links point at. */
+    links?: LinkRequest[],
   ): Promise<CardAnswerOutcome>;
   /**
    * The person's Approve or Deny on the settings request `questionId` on card
@@ -1030,6 +1047,8 @@ export interface HyllaClient {
     /** Who the card goes to, by name, as the person picked them. */
     to: string[];
     attachments: string[];
+    /** What the body's `./ref/<key>` links point at. */
+    links?: LinkRequest[];
   }): Promise<CardWriteOutcome>;
   /**
    * Writes a comment on card `cardId` as the person, to the names in `to`,
@@ -1045,6 +1064,8 @@ export interface HyllaClient {
     to: string[],
     attachments: string[],
     markups?: MarkupCopySend[],
+    /** What the text's `./ref/<key>` links point at. */
+    links?: LinkRequest[],
   ): Promise<CardWriteOutcome>;
   /**
    * Deletes board card `cardId` with its whole thread. `cardVersion` is the
@@ -1816,6 +1837,43 @@ class HyllaTransportClient implements HyllaClient {
     return parsed;
   }
 
+  async linkCandidates(
+    request: LinkCandidatesRequest,
+  ): Promise<LinkCandidates> {
+    const t = this.transport;
+    const page =
+      t.kind === "tauri"
+        ? await tauriInvoke<LinkCandidates>("hylla_link_candidates", {
+            request,
+          })
+        : await httpRequest<LinkCandidates>(t.baseUrl, "/link_candidates", {
+            body: request,
+          });
+    expectList("the picker's candidates", page?.items);
+    if (typeof page.total !== "number") {
+      throw new HyllaClientError(
+        "decode",
+        `the picker's page came back with no total: ${JSON.stringify(page)}`,
+      );
+    }
+    return page;
+  }
+
+  async linkProbe(path: string): Promise<LinkProbe> {
+    const t = this.transport;
+    // The desktop app's own command: it checks the file is in a folder open
+    // in Hylla, which the devserver has no record of.
+    if (t.kind !== "tauri") {
+      throw new HyllaClientError(
+        "decode",
+        "Choosing lines needs the desktop app.",
+      );
+    }
+    return refusedInWords(() =>
+      tauriInvoke<LinkProbe>("hylla_link_probe", { request: { path } }),
+    );
+  }
+
   async fileTrustList(): Promise<FileTrustRow[]> {
     const t = this.transport;
     return parseFileTrustRows(
@@ -1908,6 +1966,7 @@ class HyllaTransportClient implements HyllaClient {
     text: string,
     to: string[],
     attachments: string[] = [],
+    links: LinkRequest[] = [],
   ): Promise<CardAnswerOutcome> {
     const t = this.transport;
     const request = {
@@ -1917,6 +1976,7 @@ class HyllaTransportClient implements HyllaClient {
       to,
       // Absent rather than empty, as the backend writes it.
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(links.length > 0 ? { links } : {}),
     };
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_answer", { request })
@@ -2130,13 +2190,15 @@ class HyllaTransportClient implements HyllaClient {
     column: string;
     to: string[];
     attachments: string[];
+    links?: LinkRequest[];
   }): Promise<CardWriteOutcome> {
     const t = this.transport;
-    const { attachments, ...fields } = card;
+    const { attachments, links = [], ...fields } = card;
     // Absent rather than empty, as the backend writes it.
     const request = {
       ...fields,
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(links.length > 0 ? { links } : {}),
     };
     return refusedInWords(() =>
       t.kind === "tauri"
@@ -2154,6 +2216,7 @@ class HyllaTransportClient implements HyllaClient {
     to: string[],
     attachments: string[],
     markups: MarkupCopySend[] = [],
+    links: LinkRequest[] = [],
   ): Promise<CardWriteOutcome> {
     const t = this.transport;
     // Each list absent rather than empty, as the backend writes it.
@@ -2164,6 +2227,7 @@ class HyllaTransportClient implements HyllaClient {
       to,
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(markups.length > 0 ? { markups } : {}),
+      ...(links.length > 0 ? { links } : {}),
     };
     return refusedInWords(() =>
       t.kind === "tauri"

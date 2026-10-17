@@ -133,6 +133,15 @@ describe("QuestionLinks", () => {
     );
   });
 
+  it("a tapped comment push says it is opening the comment", async () => {
+    native.queue.push({ kind: "question", id: "hylla.work@main/comment/c1" });
+    render(<QuestionLinks />);
+    const band = await screen.findByRole("status");
+    expect(band.textContent).toContain(
+      "Opening the comment when your computer connects.",
+    );
+  });
+
   it("a warm link arrives on the event and is taken then", async () => {
     render(<QuestionLinks />);
     await vi.waitFor(() => expect(native.takes).toBe(1));

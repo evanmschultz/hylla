@@ -463,6 +463,11 @@ pub const READS: &[(&str, &str)] = &[
         "crates/hylla-test-support/",
         "app/tests/e2e/fixtures/embedding-declaration.json",
     ),
+    // The app and the desktop say an item's Markdown as the same plain words.
+    (
+        "crates/hylla-work/",
+        "app/src/modules/markdown/plain-words-vectors.json",
+    ),
     // The desktop crate's tests hold its Rust to the front end's own copies. Nothing depends on
     // the desktop crate, so a compiled-in read selects everything it reaches as well.
     ("app/src-tauri/", ".claude/tools/focus.py"),

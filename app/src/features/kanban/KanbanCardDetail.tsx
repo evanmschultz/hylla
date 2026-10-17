@@ -82,6 +82,7 @@ import {
   type KanbanFreeCard,
   type KanbanLink,
   type KanbanQuestion,
+  type LinkRequest,
   type SavedAttachment,
 } from "@/lib/hylla";
 import { requestQuestion } from "@/lib/questionLink";
@@ -170,6 +171,7 @@ import {
   keepRecipients,
   readKeptRecipients,
 } from "./keptRecipients";
+import { linksInText } from "./LinkPicker";
 import {
   LinkRow,
   LinkRowContext,
@@ -748,6 +750,7 @@ function AnswerForm({
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
+  const [links, setLinks] = useState<LinkRequest[]>([]);
   // Whoever asked and the default recipients, until the person picks others;
   // what they pick is kept with the text.
   const toKey = answerToKey(cardId, question.id);
@@ -808,7 +811,7 @@ function AnswerForm({
               text,
               to,
             )
-          : files.length === 0
+          : files.length === 0 && linksInText(text, links).length === 0
             ? await client.kanbanCardAnswer(cardId, question.id, text, to)
             : await client.kanbanCardAnswer(
                 cardId,
@@ -816,6 +819,7 @@ function AnswerForm({
                 text,
                 to,
                 files.map((f) => f.path),
+                linksInText(text, links),
               );
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
@@ -823,6 +827,7 @@ function AnswerForm({
       keepRecipients(toKey, null);
       setText("");
       setFiles([]);
+      setLinks([]);
       setState({ kind: "answered" });
       if (decision !== undefined) {
         const shown = question.settings_request?.changes.length ?? 0;
@@ -1039,6 +1044,8 @@ function AnswerForm({
       previewOf="your reply"
       previewUnder={QUESTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
+      // A settings decision carries words only.
+      linking={asks ? undefined : { links, setLinks, cardId }}
       boxRef={boxRef}
       notices={notices}
       refused={refused}
@@ -1687,6 +1694,7 @@ function CommentForm({
 }): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
+  const [links, setLinks] = useState<LinkRequest[]>([]);
   // Kept until the comment is saved, so sending again never saves it twice.
   const [key, setKey] = useState(newKey);
   const [sending, setSending] = useState(false);
@@ -1708,10 +1716,13 @@ function CommentForm({
         text,
         sentTo,
         files.map((f) => f.path),
+        [],
+        linksInText(text, links),
       );
       draftSent();
       setText("");
       setFiles([]);
+      setLinks([]);
       setKey(newKey());
       onSaved(made.node_id, sentTo);
     } catch (err) {
@@ -1745,6 +1756,7 @@ function CommentForm({
       previewOf="your comment"
       previewUnder={SECTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
+      linking={{ links, setLinks, cardId }}
       refused={
         failure !== null && (
           <SendRefused

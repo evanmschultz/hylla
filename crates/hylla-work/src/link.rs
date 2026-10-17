@@ -1122,6 +1122,25 @@ mod tests {
         assert_eq!(plain_words("[x](no close"), "[x](no close");
     }
 
+    /// The app says an item's words for names and notices
+    /// (`app/src/modules/markdown/plainWords.ts`); both read these pairs, so
+    /// a refusal and the board can never say one item two ways.
+    #[test]
+    fn plain_words_match_the_apps_pairs() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../app/src/modules/markdown/plain-words-vectors.json"
+        )))
+        .expect("the shared pairs are JSON");
+        let pairs = vectors["pairs"].as_array().expect("a list of pairs");
+        assert!(!pairs.is_empty(), "the shared file holds no pairs");
+        for pair in pairs {
+            let markdown = pair["markdown"].as_str().expect("markdown text");
+            let plain = pair["plain"].as_str().expect("plain text");
+            assert_eq!(plain_words(markdown), plain, "{markdown:?}");
+        }
+    }
+
     /// An id says which kind of node it names, for every kind, because ids
     /// are built from the kind; an id built some other way says nothing.
     #[tokio::test]

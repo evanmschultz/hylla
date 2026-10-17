@@ -46,6 +46,8 @@ const ORCH = "realapp-orchestrator";
 const REVIEWER = "realapp-reviewer";
 /** AppKit's virtual key for Return. */
 const KVK_RETURN = 36;
+/** AppKit's virtual key for `[`. */
+const KVK_LEFT_BRACKET = 33;
 /** Where the app writes AppKit's report on a native key. */
 const NATIVE_REPORT = path.join(
   tmpdir(),
@@ -626,11 +628,41 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     expect(refusal).not.toContain("./ref/");
     await shot("fix-3-delete-refused");
 
-    // (4) and (2): archived, the target is plain words in the row, and the
-    // link in the text says which kind of thing is not on the board.
-    workWrite("hylla_card_archive", { card_key: targetKey, author: ORCH });
+    // A keyboard reader on the row's link to the target keeps their place in
+    // the row when the target leaves the board, and is told why.
     await openCard(source.node_id);
     const row = `${DETAIL} ul[aria-label="Links in this card"]`;
+    const onLink = await wd.until("the row's link to the target", () =>
+      wd.run<boolean | null>(
+        `const row = document.querySelector(arguments[0]);
+         const a = row && [...row.querySelectorAll("a")].find((x) => x.textContent.includes(arguments[1]));
+         if (!a) return null;
+         a.focus();
+         return document.activeElement === a;`,
+        row,
+        `Gone target ${stamp}`,
+      ),
+    );
+    expect(onLink).toBe(true);
+    workWrite("hylla_card_archive", { card_key: targetKey, author: ORCH });
+    const place = await wd.until(
+      "the reader's place once the target left",
+      () =>
+        wd.run<{ inRow: boolean; said: string } | null>(
+          `const row = document.querySelector(arguments[0]);
+           if (!row || !row.textContent.includes("not on the board")) return null;
+           const live = row.parentElement.querySelector('[aria-live="polite"]');
+           return { inRow: row.contains(document.activeElement), said: live ? live.textContent : "" };`,
+          row,
+        ),
+      30_000,
+    );
+    expect(place).toEqual({ inRow: true, said: "That card left the board." });
+    await shot("fix-1-place-kept");
+
+    // (4) and (2): archived, the target is plain words in the row, and the
+    // link in the text says which kind of thing is not on the board.
+    await openCard(source.node_id);
     const drawn = await wd.until(
       "the row without the target",
       () =>
@@ -696,15 +728,275 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     const gone = await wd.until(
       "the editor's refusal",
       () =>
-        wd.run<{ said: boolean; hidden: boolean } | null>(
+        wd.run<{ said: boolean; kept: boolean; hidden: boolean } | null>(
           `const a = [...document.querySelectorAll('[role="alert"]')].find((x) => x.textContent.includes("This file is gone or was moved."));
            if (!a) return null;
            const os = [...a.querySelectorAll("*")].find((x) => x.children.length === 0 && x.textContent.includes("os error"));
-           return { said: true, hidden: os ? os.closest("[hidden]") !== null : true };`,
+           return { said: true, kept: os !== undefined, hidden: os !== undefined && os.closest("[hidden]") !== null };`,
         ),
       30_000,
     );
-    expect(gone).toEqual({ said: true, hidden: true });
+    // The system's own words are kept behind More: there, and folded away.
+    expect(gone).toEqual({ said: true, kept: true, hidden: true });
     await shot("fix-5-file-gone");
   }, 240_000);
+
+  /** Axe in the real page, every rule, on `selector`. */
+  async function axeAll(selector: string): Promise<unknown[]> {
+    const require = createRequire(import.meta.url);
+    const source = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
+    await wd.run(`${source}; return true;`);
+    return wd.runAsync<unknown[]>(
+      `const done = arguments[arguments.length - 1];
+       window.axe.run(document.querySelector(arguments[0]))
+         .then((r) => done(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.html) }))))
+         .catch((e) => done([{ id: "axe failed", nodes: [String(e)] }]));`,
+      selector,
+    );
+  }
+
+  it("links a file's lines from a comment through the [[ picker, and ArrowDown then Return picks a card", async () => {
+    const project = path.join(root, "pick-project");
+    mkdirSync(path.join(project, "src"), { recursive: true });
+    const source = path.join(project, "src", "attachment.rs");
+    writeFileSync(
+      source,
+      Array.from({ length: 600 }, (_, i) => `// line ${i + 1}`).join("\n"),
+    );
+    git(project, "init", "-q", "-b", "main");
+    git(project, "add", "-A");
+    git(project, "commit", "-q", "-m", "first");
+    const opened = await wd.invoke("hylla_open_project_set", {
+      dir: project,
+      chosen: true,
+    });
+    if (!("ok" in opened)) throw new Error(`open project: ${opened.err}`);
+
+    workWrite("hylla_card_create", {
+      card_id: `realapp-pick-target-${stamp}`,
+      author: ORCH,
+      column: "backlog",
+      title: `Attachments ride the board ${stamp}`,
+      body: "The rule every file follows.",
+    });
+    const card = workWrite("hylla_card_create", {
+      card_id: `realapp-pick-${stamp}`,
+      author: ORCH,
+      column: "backlog",
+      title: `Links: the picker ${stamp}`,
+      body: "Link the lines that refuse a changed file.",
+    }) as { node_id: string };
+
+    const form = '[data-testid="kanban-comment-form"]';
+    const box = `${form} textarea`;
+    const query = `${form} [data-link-picker] [role="combobox"]`;
+    const stored = await wd.run<string | null>(
+      "return window.localStorage.getItem('hylla-ui-theme-shadow');",
+    );
+    const before = await wd.size();
+    const sizes = [
+      { name: "wide", width: 1280, height: 800 },
+      { name: "narrow", width: 420, height: 860 },
+    ] as const;
+    /**
+     * `[[` typed as a person types it, one trusted key each through AppKit:
+     * WebDriver's Send Keys puts a whole string in with one input event,
+     * which no keyboard does.
+     */
+    async function typeBrackets(): Promise<void> {
+      for (let i = 0; i < 2; i++) {
+        await wd.nativeInput(NATIVE_REPORT, {
+          kind: "key",
+          chars: "[",
+          key_code: KVK_LEFT_BRACKET,
+          window: "main",
+        });
+      }
+    }
+    /** Every size and theme, shot as `look-<state>-<size>-<mode>`. */
+    async function looks(state: string, keep: string): Promise<void> {
+      for (const size of sizes) {
+        await wd.setSize(size.width, size.height);
+        for (const mode of ["light", "dark"] as const) {
+          await theme(mode);
+          await wd.run(
+            "document.querySelector(arguments[0])?.scrollIntoView({ block: 'center' }); return true;",
+            keep,
+          );
+          await shot(`look-${state}-${size.name}-${mode}`);
+        }
+      }
+      await wd.setSize(before.width, before.height);
+    }
+    try {
+      await openCard(card.node_id);
+      // The box opens folded (DL-605 item 3): the person opens it.
+      const fold = await wd.find(`${form} [data-testid="composer-fold"]`);
+      if (fold !== null) {
+        const folded = await wd.run<boolean>(
+          "return document.querySelector(arguments[0])?.hidden ?? false;",
+          `${form} [data-composer-body]`,
+        );
+        if (folded) await wd.click(fold);
+      }
+      await wd.type(
+        await wd.until("the comment box", () => wd.find(box)),
+        "See ",
+      );
+      await typeBrackets();
+      const onQuery = await wd.until(
+        "the picker's query, holding focus",
+        () =>
+          wd.run<{
+            box: string;
+            haspopup: string | null;
+            expanded: boolean;
+          } | null>(
+            `const q = document.querySelector(arguments[0]);
+             if (!q || document.activeElement !== q) return null;
+             const b = document.querySelector(arguments[1]);
+             return { box: b.value, haspopup: b.getAttribute("aria-haspopup"), expanded: b.hasAttribute("aria-expanded") };`,
+            query,
+            box,
+          ),
+        30_000,
+      );
+      expect(onQuery).toEqual({
+        box: "See [[",
+        haspopup: "listbox",
+        expanded: false,
+      });
+      await wd.until("the picker's rows", () =>
+        wd.run<boolean | null>(
+          `return document.querySelectorAll(arguments[0] + ' [data-link-picker] [role="option"]').length > 0 || null;`,
+          form,
+        ),
+      );
+      expect(await axeAll(form)).toEqual([]);
+      await looks("picker-open", "[data-link-picker]");
+
+      await wd.type(
+        await wd.until("the query", () => wd.find(query)),
+        "attachment",
+      );
+      await wd.until("the file found", () =>
+        wd.run<boolean | null>(
+          `const o = [...document.querySelectorAll(arguments[0] + ' [data-link-picker] [role="option"]')];
+           return (o.length > 0 && o[0].textContent.includes("attachment.rssrc")) || null;`,
+          form,
+        ),
+      );
+      const selected = await wd.run<{ role: string | null; text: string }>(
+        `const q = document.querySelector(arguments[0]);
+         const o = document.getElementById(q.getAttribute("aria-activedescendant"));
+         return { role: o?.getAttribute("role") ?? null, text: o?.textContent ?? "" };`,
+        query,
+      );
+      expect(selected.role).toBe("option");
+      expect(selected.text).toContain("attachment.rssrc");
+      await looks("picker-filtered", "[data-link-picker]");
+
+      // Return in the query picks the file: the line chooser opens.
+      await wd.press("");
+      const chooser = await wd.until(
+        "the line chooser",
+        () =>
+          wd.run<string | null>(
+            `const f = document.querySelector('[data-link-picker] fieldset');
+             return f && f.textContent.includes("Pinned to commit") ? f.textContent : null;`,
+          ),
+        30_000,
+      );
+      expect(chooser).toContain("Lines of attachment.rs");
+      expect(chooser).toContain("on main.");
+      expect(chooser).toContain("Adds to this card's files.");
+      const field = (name: string) =>
+        wd
+          .until(name, () =>
+            wd.run<boolean | null>(
+              `for (const m of document.querySelectorAll("[data-realapp-field]")) m.removeAttribute("data-realapp-field");
+             const l = [...document.querySelectorAll('[data-link-picker] label')].find((x) => x.textContent === arguments[0]);
+             const i = l && document.getElementById(l.htmlFor);
+             if (!i) return null;
+             i.setAttribute("data-realapp-field", "");
+             return true;`,
+              name,
+            ),
+          )
+          .then(() => wd.find("[data-realapp-field]") as Promise<string>);
+      await wd.type(await field("First line"), "540");
+      await wd.type(await field("Last line"), "585");
+      await looks("chooser", "[data-link-picker]");
+
+      await wd.click(
+        await pick(
+          "Link these lines",
+          `return [...document.querySelectorAll('[data-link-picker] button')].find((b) => b.textContent.trim() === "Link these lines") ?? null;`,
+        ),
+      );
+      const linked = await wd.until(
+        "the link in the box, focus back on it",
+        () =>
+          wd.run<string | null>(
+            `const b = document.querySelector(arguments[0]);
+           return document.activeElement === b && !document.querySelector("[data-link-picker]") ? b.value : null;`,
+            box,
+          ),
+      );
+      expect(linked).toBe("See [attachment.rs L540–585](./ref/r1)");
+
+      await wd.click(
+        await pick(
+          "Send comment",
+          `return [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.textContent.trim() === "Send comment" || b.getAttribute("aria-label") === "Send comment") ?? null;`,
+          form,
+        ),
+      );
+      const entry = await wd.until(
+        "the comment, its link drawn and its file in the row",
+        () =>
+          wd.run<{ link: string; row: string[] } | null>(
+            `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+               .find((x) => x.textContent.includes("See "));
+             const a = e?.querySelector('a[data-hylla-ref="file"]');
+             const row = e?.querySelector('ul[aria-label="Links in this comment"]');
+             if (!a || !row) return null;
+             e.setAttribute("data-realapp-entry", "");
+             return { link: a.textContent, row: [...row.querySelectorAll("a")].map((x) => x.textContent) };`,
+          ),
+        30_000,
+      );
+      expect(entry.link).toContain("attachment.rs L540–585");
+      expect(entry.row).toEqual(["attachment.rsL540–585lines 540 to 585"]);
+      await looks("rendered", "[data-realapp-entry]");
+
+      // A second link, picked by the keys alone.
+      await wd.type(await wd.until("the box again", () => wd.find(box)), "x ");
+      await typeBrackets();
+      // Its rows drawn first: a key pressed on an empty list moves nothing.
+      await wd.until("the picker again, with its rows", () =>
+        wd.run<boolean | null>(
+          `const q = document.querySelector(arguments[0]);
+           return (q && document.activeElement === q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "") !== null) || null;`,
+          query,
+        ),
+      );
+      await wd.press("");
+      await wd.press("");
+      const again = await wd.until("the card linked", () =>
+        wd.run<string | null>(
+          `const b = document.querySelector(arguments[0]);
+           return b.value.includes("](./ref/") ? b.value : null;`,
+          box,
+        ),
+      );
+      expect(again).toMatch(/^x \[.+\]\(\.\/ref\/r1\)$/);
+    } finally {
+      await wd.setSize(before.width, before.height);
+      await wd.invoke("plugin:event|emit", {
+        event: "hylla://prefs-changed",
+        payload: { key: "theme", value: stored ?? "system" },
+      });
+    }
+  }, 300_000);
 });

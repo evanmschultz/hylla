@@ -14,9 +14,10 @@ const STYLE = /[*`~]+/g;
 const LINE_MARK = /^[ \t]*(?:#{1,6}|>+)[ \t]*/gm;
 /**
  * An underscore that marks emphasis: one not inside a word. A name such as
- * `file_name` keeps its own.
+ * `file_name` keeps its own. A run of underscores goes or stays whole, so the
+ * one before a run is never read as the run's neighbour.
  */
-const EMPHASIS = /(^|[^\p{L}\p{N}])_+|_+(?=[^\p{L}\p{N}]|$)/gu;
+const EMPHASIS = /(^|[^\p{L}\p{N}_])_+|_+(?=[^\p{L}\p{N}_]|$)/gu;
 
 export function plainWords(markdown: string): string {
   return markdown

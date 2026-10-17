@@ -762,6 +762,72 @@ async fn a_link_says_its_items_kind_and_a_refusal_says_a_link_by_its_label() {
     );
 }
 
+/// A refusal names a card as the board shows it: its title as written, never
+/// read as Markdown. A thread item is named in the board's own word for it,
+/// with the article that word takes.
+#[tokio::test]
+async fn a_refusal_names_a_card_by_its_title_as_written_and_an_item_by_its_word() {
+    let w = world().await;
+    let make = |key: &str, title: &str| CardCreateRequest {
+        key: key.to_owned(),
+        title: title.to_owned(),
+        body: String::new(),
+        column: "todo".to_owned(),
+        to: Some(vec!["builder".to_owned()]),
+        attachments: Vec::new(),
+        links: Vec::new(),
+    };
+    let raw = card_create(
+        &w.work,
+        &w.settings,
+        &person(),
+        make("raw", "Use `cfg_if` in **one** place_"),
+    )
+    .await
+    .expect("raw card");
+    let held = card_create(&w.work, &w.settings, &person(), make("held", "Held"))
+        .await
+        .expect("held card");
+    let raw_id = crate::parse_node_id(&raw.card_id).expect("raw id");
+    let held_id = crate::parse_node_id(&held.card_id).expect("held id");
+    w.work
+        .entry_with_links(
+            NewWorkNode {
+                kind: WorkNodeKind::Outcome,
+                key: "done".to_owned(),
+                author: Author::new("builder").expect("author"),
+                body: "Done as [held](./ref/h1).".to_owned(),
+                to: Vec::new(),
+            },
+            &raw_id,
+            Vec::new(),
+            EntryMeta::default(),
+            ItemLinks {
+                links: vec![NewLink {
+                    key: "h1".to_owned(),
+                    target: NewLinkTarget::Card(held_id),
+                }],
+                names: w.settings.board_names().await.expect("names"),
+            },
+        )
+        .await
+        .expect("an outcome linking the held card");
+    let version = kanban_card(&w.work, &held.card_id)
+        .await
+        .expect("read")
+        .free_card
+        .expect("card")
+        .version;
+    let refused = crate::work_board::kanban_card_delete(&w.work, &held.card_id, &version, &[])
+        .await
+        .expect_err("an outcome links it");
+    assert_eq!(
+        refused.to_string(),
+        "Still linked from an outcome on the card “Use `cfg_if` in **one** place_”. \
+         Delete those first."
+    );
+}
+
 /// A link made while the folder's `HEAD` is on no branch records the branch
 /// the request names; naming none is refused in words that say what to do
 /// now and name no control the person cannot find.

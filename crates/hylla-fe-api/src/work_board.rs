@@ -2293,7 +2293,7 @@ async fn referrer_name(work: &WorkGraph, id: &NodeId) -> Result<Option<String>, 
         }
         (WorkNodeKind::Card, Some(title)) => format!("the card “{title}”"),
         (WorkNodeKind::Question, Some(line)) => format!("the question “{line}”"),
-        (kind, _) => format!("a {}", kind.as_str().trim_start_matches("work.")),
+        (kind, _) => item_word(kind),
     };
     if node.kind == WorkNodeKind::Card {
         return Ok(Some(what));
@@ -2317,14 +2317,27 @@ async fn referrer_name(work: &WorkGraph, id: &NodeId) -> Result<Option<String>, 
     }))
 }
 
-/// A node's title, or its first line, as plain words: a refusal cannot
-/// render Markdown, so a link in it is said by its label.
+/// A node named by what it is, in the board's own word and the article that
+/// word takes: an answer is a reply on the board.
+fn item_word(kind: WorkNodeKind) -> String {
+    let word = match kind {
+        WorkNodeKind::Answer => "reply",
+        other => other.as_str().trim_start_matches("work."),
+    };
+    let an = word.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {word}", if an { "an" } else { "a" })
+}
+
+/// How the board shows a node's name: a card's title as written, since the
+/// board shows it raw; a thread item's first line as plain words, since a
+/// refusal cannot render its Markdown and a link in it is said by its label.
 fn headline(node: &WorkNode) -> Option<String> {
-    node.title
-        .as_deref()
-        .filter(|t| !t.trim().is_empty())
-        .or_else(|| node.body.lines().next())
-        .map(hylla_work::plain_words)
+    let title = node.title.as_deref().filter(|t| !t.trim().is_empty());
+    match (node.kind, title) {
+        (WorkNodeKind::Card, Some(title)) => Some(title.to_owned()),
+        (_, Some(title)) => Some(hylla_work::plain_words(title)),
+        (_, None) => node.body.lines().next().map(hylla_work::plain_words),
+    }
 }
 
 /// `id` at HEAD, or `None` when it has no open row.
@@ -2352,6 +2365,15 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// A refusal names an item in the board's word, with the article it takes.
+    #[test]
+    fn an_item_is_named_in_the_boards_word_with_its_article() {
+        assert_eq!(item_word(WorkNodeKind::Answer), "a reply");
+        assert_eq!(item_word(WorkNodeKind::Outcome), "an outcome");
+        assert_eq!(item_word(WorkNodeKind::Comment), "a comment");
+        assert_eq!(item_word(WorkNodeKind::Attachment), "an attachment");
+    }
 
     async fn work() -> WorkGraph {
         let storage = SqliteStorage::open_in_memory().await.expect("open");

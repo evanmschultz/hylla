@@ -1055,6 +1055,81 @@ export interface KanbanLinkStatus {
 }
 
 /**
+ * One link the person's text makes, as the composer sends it — mirror of
+ * `hylla_fe_api::LinkRequest`: the text holds `[label](./ref/<key>)`.
+ */
+export interface LinkRequest {
+  /** Unique within the item: ASCII letters, digits, `-` and `_`. */
+  key: string;
+  target: LinkRequestTarget;
+}
+
+/** What a sent link points at — mirror of `hylla_fe_api::LinkRequestTarget`. */
+export type LinkRequestTarget =
+  | { kind: "card"; id: string }
+  | { kind: "comment"; id: string }
+  /**
+   * A file on the desktop, attached with the item and pinned there; `lines`
+   * absent for the whole file.
+   */
+  | {
+      kind: "file";
+      path: string;
+      lines?: { start: number; end: number };
+      branch?: string;
+    }
+  /** A person or an agent already on the card, by board identity. */
+  | { kind: "person"; id: string };
+
+/** One page the `[[` picker asks for — `hylla_fe_api::links::LinkCandidatesRequest`. */
+export interface LinkCandidatesRequest {
+  /** The card being written on; absent while a new card is written. */
+  card_id?: string;
+  /** The column a new card is being made in. */
+  column?: string;
+  query: string;
+  cursor?: number;
+  limit: number;
+}
+
+/** One thing the picker may link — `hylla_fe_api::links::LinkCandidate`. */
+export type LinkCandidate =
+  | { kind: "file"; path: string; relative: string }
+  | { kind: "card"; id: string; title: string; column: string }
+  | {
+      kind: "comment";
+      id: string;
+      entry: KanbanLinkedEntry;
+      author: string;
+      first_line: string;
+    }
+  /** No `id` when no board identity holds the name. */
+  | { kind: "person"; name: string; id?: string; why: string[] };
+
+/** One page of candidates — `hylla_fe_api::links::LinkCandidates`. */
+export interface LinkCandidates {
+  items: LinkCandidate[];
+  start: number;
+  /** How many match in all. */
+  total: number;
+  /** Where the next page starts; absent on the last. */
+  next?: number;
+  project?: string;
+}
+
+/** What linking a file would pin — `hylla_fe_api::card_write::LinkProbe`. */
+export interface LinkProbe {
+  file_name: string;
+  place: "committed" | "untracked" | "copied_in";
+  lines: number;
+  /** Absent for a file pinned by its bytes. */
+  commit?: string;
+  branch?: string;
+  branch_is_fallback: boolean;
+  uncommitted_edits: boolean;
+}
+
+/**
  * A file on the desktop that a card or its thread points at — mirror of
  * `hylla_fe_api::KanbanAttachment`. A reference, never a copy: its bytes are
  * read by `attachment_id` alone, and only while they still hash to `sha256`.

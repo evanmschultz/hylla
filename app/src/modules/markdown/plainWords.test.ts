@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
+import vectors from "./plain-words-vectors.json";
 import { plainWords } from "./plainWords";
+
+// The desktop says the same words for refusals and pushes (`plain_words` in
+// hylla-work), held to these same pairs, so neither side can drift alone.
+describe("an item's words as the desktop says them", () => {
+  it.each(
+    vectors.pairs.map((p) => [p.markdown, p.plain]),
+  )("%j reads as %j", (markdown, plain) => {
+    expect(plainWords(markdown)).toBe(plain);
+  });
+});
 
 // A name, a title, a notice or a refusal says an item's words as a reader
 // sees them rendered: a link is its label, never its address.

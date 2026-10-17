@@ -32,6 +32,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -180,18 +181,43 @@ function Mark({ icon }: { icon: typeof File01Icon }): ReactElement {
   );
 }
 
+/**
+ * Where a row keeps a keyboard reader when the link they are on stops being
+ * one: its target left the board, so the link turns to words under them.
+ */
+interface RowPlace {
+  /** The key of the link that held focus as it went. */
+  lost: { current: string | null };
+  /** Puts focus on the row's list and says `words` politely. */
+  keep: (words: string) => void;
+}
+
 /** A link in the row: pressed, it opens as the same link in the words does. */
 function RowLink({
   open,
   linkKey,
+  place,
   children,
 }: {
   open: (from: HTMLElement) => void;
   linkKey: string;
+  place: RowPlace;
   children: ReactNode;
 }): ReactElement {
+  const self = useRef<HTMLAnchorElement | null>(null);
+  // Runs before the link leaves the page, while focus can still be seen on
+  // it; once it is gone the browser has already dropped focus to the body.
+  useLayoutEffect(
+    () => () => {
+      if (self.current !== null && document.activeElement === self.current) {
+        place.lost.current = linkKey;
+      }
+    },
+    [place, linkKey],
+  );
   return (
     <a
+      ref={self}
       href={`#${linkKey}`}
       className={CHIP}
       onClick={(e) => {
@@ -210,12 +236,14 @@ function FileEntry({
   lines,
   open,
   status,
+  place,
 }: {
   link: KanbanLink;
   file: KanbanAttachment | undefined;
   lines: { start: number; end: number } | undefined;
   open: ((from: HTMLElement) => void) | null;
   status: LinkStatusView;
+  place: RowPlace;
 }): ReactElement {
   const name = (
     <>
@@ -250,7 +278,7 @@ function FileEntry({
           {name}
         </span>
       ) : (
-        <RowLink open={open} linkKey={link.key}>
+        <RowLink open={open} linkKey={link.key} place={place}>
           {name}
         </RowLink>
       )}
@@ -277,6 +305,20 @@ export function LinkRow({
   of: string;
 }): ReactElement | null {
   const host = useContext(LinkRowContext);
+  const list = useRef<HTMLUListElement | null>(null);
+  const [said, setSaid] = useState("");
+  const [place] = useState<RowPlace>(() => ({
+    lost: { current: null },
+    keep: (words) => {
+      list.current?.focus();
+      setSaid(words);
+    },
+  }));
+  // A link that went for any other reason (its item edited, the card closed)
+  // leaves no claim behind for a later commit to act on.
+  useLayoutEffect(() => {
+    place.lost.current = null;
+  });
   if (links === undefined || links.length === 0 || host === null) return null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2">
@@ -284,13 +326,20 @@ export function LinkRow({
         Links
       </span>
       <ul
+        ref={list}
         aria-label={`Links in this ${of}`}
-        className="flex min-w-0 flex-wrap items-center gap-2"
+        // Focus lands here, never on the page, when the link a reader is on
+        // turns to words.
+        tabIndex={-1}
+        className="flex min-w-0 flex-wrap items-center gap-2 rounded-md focus-visible:outline-2 focus-visible:outline-ring"
       >
         {links.map((link) => (
-          <LinkEntry key={link.key} link={link} host={host} />
+          <LinkEntry key={link.key} link={link} host={host} place={place} />
         ))}
       </ul>
+      <p aria-live="polite" className="sr-only">
+        {said}
+      </p>
     </div>
   );
 }
@@ -304,13 +353,34 @@ function notOnBoard(what: LinkedWhat): string {
 function LinkEntry({
   link,
   host,
+  place,
 }: {
   link: KanbanLink;
   host: LinkRowHost;
+  place: RowPlace;
 }): ReactElement {
   const opener = useContext(LinkOpenerContext);
   const target = link.target;
   const open = opener?.(link) ?? null;
+  const named =
+    target.kind === "card" || target.kind === "comment"
+      ? linkTargetName(target, host.card, host.board)
+      : null;
+  // Not on the board: nothing to go to, so nothing to press (C5.6).
+  const shown = target.kind === "file" || named !== null ? open : null;
+  const gone =
+    target.kind === "file"
+      ? "That file is no longer on this card."
+      : target.kind === "person"
+        ? null
+        : `That ${linkTargetWhat(target)} left the board.`;
+  useLayoutEffect(() => {
+    if (shown !== null || gone === null || place.lost.current !== link.key) {
+      return;
+    }
+    place.lost.current = null;
+    place.keep(gone);
+  }, [shown, gone, place, link.key]);
   switch (target.kind) {
     case "file":
       return (
@@ -320,15 +390,13 @@ function LinkEntry({
             (f) => f.attachment_id === target.attachment_id,
           )}
           lines={target.lines}
-          open={open}
+          open={shown}
           status={host.status}
+          place={place}
         />
       );
     case "card":
     case "comment": {
-      const named = linkTargetName(target, host.card, host.board);
-      // Not on the board: nothing to go to, so nothing to press (C5.6).
-      const shown = named === null ? null : open;
       const words = (
         <>
           <Mark icon={target.kind === "card" ? Note01Icon : Comment01Icon} />
@@ -344,7 +412,7 @@ function LinkEntry({
               {words}
             </span>
           ) : (
-            <RowLink open={shown} linkKey={link.key}>
+            <RowLink open={shown} linkKey={link.key} place={place}>
               {words}
             </RowLink>
           )}

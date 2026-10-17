@@ -30,10 +30,27 @@ function changed(): void {
   for (const l of listeners) l();
 }
 
+/**
+ * A board item's id, `hylla.work@main/<kind>/<key>`, read for its kind, as
+ * `WorkNodeKind::of_id` reads it on the desktop: a push carries the id alone.
+ */
+const ITEM_ID =
+  /^hylla\.work@main\/(card|comment|question|answer|outcome)\/[^/]+$/;
+
+/**
+ * What `id` names, in the board's word. An id naming no board item reads as
+ * a question, the one thing a push names when it is not a comment.
+ */
+export function linkedWhatOf(id: string): LinkedWhat {
+  const kind = ITEM_ID.exec(id)?.[1];
+  if (kind === undefined) return "question";
+  return kind === "answer" ? "reply" : (kind as LinkedWhat);
+}
+
 /** Asks the app to open `id`, a `what`, on the board. */
 export function requestQuestion(
   id: string,
-  what: LinkedWhat = "question",
+  what: LinkedWhat = linkedWhatOf(id),
 ): void {
   seq += 1;
   pending = { id, seq, what };
