@@ -20032,3 +20032,12 @@ choose regenerate versus escalate.
 Broken if: embedding work is unbounded or cannot be cancelled; an edge keeps pointing at a closed
 version; a config change leaves an open node without a searchable vector; a child's edit changes its
 container's key.
+
+## DL-670 · THE PHONE COPY'S PROJECT AND APPLET CHOICES SHIP NOW, ACCEPTING ONLY "ALL" (dev-ruled 2026-10-16, card 20e05762, answer "Ok"; carries out DL-635 item 2)
+
+1. The per-device phone-copy settings for project and applet ship now and accept only "all"; any
+   other value is refused by name.
+2. Real choices are added when projects (DL-643) and applets exist, on a linked card.
+3. Column and lazy/full choices ship now, unaffected.
+
+Broken if: a project or applet value other than "all" is accepted before projects or applets exist.
