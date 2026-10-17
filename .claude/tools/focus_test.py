@@ -7,6 +7,7 @@ measured output, byte for byte, so a parser change that stops reading them fails
 import json
 import os
 import plistlib
+import re
 import shutil
 import sys
 import tempfile
@@ -883,9 +884,83 @@ alive_after, got, err = real_owned("app.hylla")
 check("owner NEVER on real processes: the developer's app.hylla is refused and keeps running",
       alive_after and isinstance(err, focus.FocusError), f"alive={alive_after} {got} {err}")
 
-got = focus.owner_watch_argv(4321, 99)
-check("owner: the lane's watch names the app and its owner",
-      got[-5:] == ["quit-with-owner", "--app", "4321", "--owner", "99"], str(got))
+got, _ = attempt(lambda: focus.owner_watch_argv(4321, 99, "dock", "/r"))
+check("owner: the lane's watch names the app, its owner, and the job it releases",
+      (got or [])[-9:] ==["quit-with-owner", "--app", "4321", "--owner", "99", "--job", "dock",
+                   "--root", "/r"], str(got))
+
+# The watch says it is armed only once it has checked the app and read its identity, and never
+# for an app it refuses: the launcher waits for that line before it reports success.
+armed = []
+fake = FakeApps(None)
+attempt(lambda: focus.quit_with_owner(LANE_PID, lambda: False, runner=fake, sleep=lambda s: None,
+                                      identity=lambda p: ("s", "e"), stop=lambda p, i: {
+                                          "killed": [p], "gone": [], "kept": [], "failed": []},
+                                      ready=lambda: armed.append(True)))
+check("owner ARMS: a watch over a test app says it is armed", armed == [True], str(armed))
+armed = []
+attempt(lambda: focus.quit_with_owner(98446, lambda: False, runner=fake, sleep=lambda s: None,
+                                      identity=lambda p: ("s", "e"), ready=lambda: armed.append(1)))
+check("owner ARMS NEVER for an app it refuses to watch", armed == [], str(armed))
+
+# The job's stop: its owner ended, so the whole job goes, every process but the watch itself.
+seen, saved_release = {}, focus.lanetest.release
+focus.lanetest.release = lambda job, root=None, **kw: seen.update(job=job, root=root, **kw) or {
+    "killed": ["pid 5 (app)", "pid 6 (frontend)"], "gone": [], "sims": [], "deleted": ["/r/x"],
+    "kept": [], "failed": [], "notes": []}
+try:
+    got, err = attempt(lambda: focus.job_stop("dock", "/r")(LANE_PID, ("s", "e")))
+finally:
+    focus.lanetest.release = saved_release
+check("owner RELEASES THE JOB: app, front end, watcher and daemons, sparing only the watch",
+      err is None and seen.get("job") == "dock" and seen.get("root") == "/r"
+      and seen.get("spare") == os.getpid() and not got["failed"], f"{seen} {got} {err}")
+focus.lanetest.release = lambda job, root=None, **kw: {
+    "killed": [], "gone": [], "sims": [], "deleted": [], "kept": [("/r/x", "held by pid 9")],
+    "failed": [], "notes": []}
+try:
+    got, err = attempt(lambda: focus.job_stop("dock", "/r")(LANE_PID, ("s", "e")))
+finally:
+    focus.lanetest.release = saved_release
+check("owner RELEASE that kept the dir is reported, never silent",
+      err is None and got["kept"], f"{got} {err}")
+
+
+def armed_after(lines, pid, alive=True, timeout=0.3):
+    log = os.path.join(tempfile.mkdtemp(prefix="focus-armed-"), "owner.log")
+    with open(log, "w") as fh:
+        fh.write("".join(line + "\n" for line in lines))
+    return attempt(lambda: focus.wait_armed(log, pid, alive=lambda: alive, timeout=timeout,
+                                            sleep=lambda s: None))
+
+
+got, err = armed_after(["old run", "12:00:00 owner watch pid 4242 armed: app 1, owner 2"], 4242)
+check("owner HANDSHAKE: a watch that wrote its armed line is accepted", err is None, repr(err))
+got, err = armed_after(["12:00:00 owner watch pid 4141 armed: app 1, owner 2"], 4242)
+check("owner HANDSHAKE: another watch's armed line in the same log is not this one's",
+      isinstance(err, focus.FocusError), repr(err))
+got, err = armed_after(["Traceback: lsappinfo failed"], 4242, alive=False)
+check("owner HANDSHAKE: a watch that died before arming fails the launch, its log quoted",
+      isinstance(err, focus.FocusError) and "lsappinfo failed" in str(err), repr(err))
+got, err = armed_after([], 4242, alive=True, timeout=0.0)
+check("owner HANDSHAKE: a watch that never armed in time fails the launch",
+      isinstance(err, focus.FocusError), repr(err))
+spawned = []
+got, err = attempt(lambda: focus.spawn_owner_watch(
+    "dock", 4321, 99, "/r", spawn=lambda *a: spawned.append(a) or 7,
+    armed=lambda job, pid, root: (_ for _ in ()).throw(focus.FocusError("never armed"))))
+check("owner HANDSHAKE: spawn_owner_watch raises when the watch never armed",
+      isinstance(err, focus.FocusError) and spawned, f"{got} {err!r}")
+
+# self-pair.sh runs as the owner of the desktop it launches, so the desktop goes when it does.
+SELF_PAIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "app", "tests",
+                         "self-pair", "self-pair.sh")
+with open(SELF_PAIR, encoding="utf-8") as fh:
+    joined = fh.read().replace("\\\n", " ")
+calls = [line for line in joined.splitlines() if "focus.py\" open-binary" in line]
+check("self-pair: its one open-binary call names the script itself as the owner",
+      len(calls) == 1 and re.search(r"--owner-pid\s+\"?\$\$\"?(\s|\))", calls[0]) is not None,
+      str(calls))
 
 
 def keep_pid_cli(argv, ppid):
@@ -919,6 +994,12 @@ check("keep-parked --pid: owned by the process that started it, in a session of 
 code, seen = keep_pid_cli(["keep-parked", "--pid", "4242", "--owner", "4242"], ppid=5151)
 check("keep-parked --pid --owner: an explicit owner wins over the parent",
       code == 0 and seen.get("alive") is True, f"{code} {seen}")
+for argv, ppid in ((["keep-parked", "--pid", "4242", "--owner", "1"], 5151),
+                   (["keep-parked", "--pid", "4242", "--owner", "0"], 5151),
+                   (["keep-parked", "--pid", "4242"], 1)):
+    got, err = attempt(lambda: keep_pid_cli(argv, ppid))
+    check(f"keep-parked --pid REFUSES launchd or no process as the owner: {argv} ppid {ppid}",
+          isinstance(err, focus.FocusError), f"{got} {err!r}")
 
 # ---------------------------------------------------------------- the background launch
 
@@ -1173,6 +1254,63 @@ try:
         sys.stderr = saved
     check("open-binary: refuses to run without --job, whose HOME it launches with",
           isinstance(err, SystemExit) and err.code == 2, repr(err))
+
+    # A real process stands in for the app: tie_or_quit must end it when the watch fails.
+    victim = subprocess.Popen(["/bin/sleep", "300"])
+    try:
+        _, err = attempt(lambda: focus.tie_or_quit(
+            "a", victim.pid, os.getpid(), None,
+            tie=lambda *a: (_ for _ in ()).throw(focus.FocusError("watch never armed"))))
+        try:
+            victim.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            pass
+        check("owner HANDSHAKE: a watch that failed quits the app it was to watch, loudly",
+              isinstance(err, focus.FocusError) and victim.poll() is not None,
+              f"{err!r} alive={victim.poll() is None}")
+    finally:
+        victim.kill()
+        victim.wait()
+
+    # open-binary goes through tie_or_quit: a failed watch fails the launch and quits the app.
+    patched = {"lane_env": lambda job, extra: ({}, []), "default_owner": lambda: os.getpid(),
+               "wrap_binary": lambda exe, bid, name=None: "/x/A.app",
+               "launch": lambda app, env, log, args=(): 31337,
+               "Watch": lambda ids: FakeWatchSurface(),
+               "spawn_owner_watch": lambda *a, **kw: (_ for _ in ()).throw(
+                   focus.FocusError("watch never armed")),
+               "quit_launched": lambda pid: quits.append(pid) or {
+                   "killed": [pid], "gone": [], "kept": [], "failed": []}}
+
+    class FakeWatchSurface:
+        pids = set()
+
+        def start(self):
+            return self
+
+        def stop(self):
+            return {"took": [], "front_at_start": [], "notes": [], "errors": [], "seen": []}
+    quits = []
+    saved = {k: getattr(focus, k, None) for k in patched}
+    saved_record = focus.lanetest.record
+    for k, v in patched.items():
+        setattr(focus, k, v)
+    focus.lanetest.record = lambda *a, **kw: None
+    try:
+        with open(os.devnull, "w") as null:
+            saved_out, saved_err = sys.stdout, sys.stderr
+            sys.stdout = sys.stderr = null
+            try:
+                _, err = attempt(lambda: focus.main(["open-binary", "/x/hylla-app", "--bundle-id",
+                                                     "app.hylla.test.a", "--job", "a"]))
+            finally:
+                sys.stdout, sys.stderr = saved_out, saved_err
+    finally:
+        for k, v in saved.items():
+            setattr(focus, k, v)
+        focus.lanetest.record = saved_record
+    check("open-binary: a failed owner watch fails the launch and quits the app",
+          isinstance(err, focus.FocusError) and quits == [31337], f"{err!r} {quits}")
 
     fl = FakeLaunch([], [5150])
     got, err = attempt(lambda: focus.open_shared(app, runner=fl, sleep=lambda s: None))

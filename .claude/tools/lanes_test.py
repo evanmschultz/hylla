@@ -1639,10 +1639,45 @@ def app_launch_names_its_owner():
         fail(f"a launch with no owner was not refused before it ran: {got} {err!r} {launched}")
     spawned = []
     got, err = attempt(lambda: lanes.focus.spawn_owner_watch(
-        "owned", 4321, 99, root, spawn=lambda *a: spawned.append(a) or 7))
+        "owned", 4321, 99, root, spawn=lambda *a: spawned.append(a) or 7,
+        armed=lambda job, pid, r: None))
     if got != 7 or not spawned or spawned[0][2] != "owner" \
-            or spawned[0][1][-5:] != ["quit-with-owner", "--app", "4321", "--owner", "99"]:
+            or spawned[0][1][-9:] != ["quit-with-owner", "--app", "4321", "--owner", "99",
+                                      "--job", "owned", "--root", root]:
         fail(f"the owner watch is not spawned as the lane's `owner` record: {got} {err} {spawned}")
+
+
+def app_launch_fails_when_the_owner_watch_does():
+    """A watch that died or never armed left the app running with nothing to quit it, and the
+    launch said it succeeded. The launch now fails loudly, and the app it started is quit."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    _, root = fake_xcode_root("unarmed")
+    conf = {"identifier": "app.hylla.test.unarmed"}
+    app = subprocess.Popen(["/bin/sleep", "300"])
+
+    def tie(*a):
+        raise lanes.focus.FocusError("the owner watch exited before it armed")
+    try:
+        got, err = attempt(lambda: lanes.launch_app(
+            "unarmed", "/x/App.app", conf, "/x/data", root=root, watch_s=0,
+            launch=lambda bundle, env, logf, args=(): app.pid, park=lambda *a: "parked",
+            sleep=lambda s: None, watch=lambda ids: FakeWatch([]), keep=lambda *a: None,
+            owner=os.getpid(), tie=tie))
+        try:
+            app.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            pass
+        if err is None:
+            fail(f"a launch whose owner watch failed reported success: {got}")
+        if app.poll() is None:
+            fail(f"a launch whose owner watch failed left its app running: {err!r}")
+    finally:
+        lanetest.release("unarmed", root, sim_runner=sims, lsof=unheld)
+        app.kill()
+        app.wait()
 
 
 def app_launch_without_a_hook_starts_no_watcher():
@@ -2916,6 +2951,7 @@ def main():
     for case in (app_env_from_reaches_the_app_outside_argv,
                  app_launch_gets_a_lane_home, app_launch_parks_its_window,
                  app_launch_without_a_hook_starts_no_watcher, app_launch_names_its_owner,
+                 app_launch_fails_when_the_owner_watch_does,
                  watches_fail_when_the_screen_moves,
                  sim_viewer_is_opt_in_reused_and_closed,
                  sim_device_type_comes_from_the_runtime,

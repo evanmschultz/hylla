@@ -2078,8 +2078,10 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
     `release` stops it.
 
     `owner` is the process the app lives as long as: the watch `tie` starts quits the app once it
-    ends (`focus.quit_with_owner`), recorded as `owner`, before the park, so an app whose park
-    fails is still quit with its owner. A launch with no owner is refused before it runs.
+    ends (`focus.quit_with_owner`, releasing the whole job), recorded as `owner`, before the park,
+    so an app whose park fails is still quit with its owner. A launch with no owner is refused
+    before it runs; one whose watch fails or never arms raises with the app quit
+    (`focus.tie_or_quit`).
     """
     if isinstance(owner, bool) or not isinstance(owner, int) or owner <= 1:
         raise LaneError(f"owner {owner!r} is not a single process: a lane app lives only as long "
@@ -2093,7 +2095,7 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
         pid = launch(bundle, app_env, os.path.join(path, "app.log"), args=args, **extra)
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
-        tie(job, pid, owner, root)
+        focus.tie_or_quit(job, pid, owner, root, tie=tie)
         parker = keep(job, root)
         parked = park(pid, conf["identifier"])
         if parker is not None:

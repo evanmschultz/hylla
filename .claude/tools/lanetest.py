@@ -303,13 +303,14 @@ def refusal(path, job, root):
 
 
 def identity(pid):
-    """(start, executable) `ps` reports for `pid`, or None when no such process or a zombie."""
+    """(start, executable) `ps` reports for `pid`, or None when no such process, a zombie, or one
+    past exit and not yet a zombie (macOS: `<defunct>`, state E)."""
     start = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
     comm = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True)
     stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     if start.returncode or comm.returncode or not start.stdout.strip():
         return None
-    if stat.stdout.strip().startswith("Z"):
+    if stat.stdout.strip().startswith("Z") or comm.stdout.strip() == "<defunct>":
         return None
     return (start.stdout.strip(), comm.stdout.strip())
 
@@ -704,9 +705,26 @@ def _release_sims(job, report, dry_run, sim_runner):
     report["failed"] += sims["failed"]
 
 
-def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None):
+def _without_pid(text, pid):
+    """An `lsof -Fn` listing with every line of process `pid` left out."""
+    if text is None:
+        return None
+    out, skip = [], False
+    for line in text.splitlines():
+        if line.startswith("p"):
+            skip = line[1:] == str(pid)
+        if not skip:
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None, spare=None):
     """Kill the job's recorded processes, delete its simulators, stop what its own binaries left
     holding the test dir (`_stop_strays`), then delete the dir.
+
+    `spare` is the pid of the job's own process that runs this release: its owner watch, which
+    releases the job when its owner ends. It is never signalled, and the log it holds open in the
+    dir does not keep the dir; it exits once the release returns.
 
     Returns {"killed", "gone", "sims", "deleted", "kept", "failed", "notes"}. Every refusal keeps.
     """
@@ -723,6 +741,10 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
             minted = True
             try:
                 for rec in records(path):
+                    if spare is not None and rec.get("pid") == spare:
+                        report["notes"].append(f"pid {spare} ({rec.get('role', '?')}) runs this "
+                                               "release; it exits when the release returns")
+                        continue
                     _stop(rec, report, dry_run)
             except LaneTestError as e:
                 report["kept"].append((path, str(e)))
@@ -739,7 +761,8 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
         report["kept"].append((path, "a recorded process could not be proven ours; dir kept"))
         return report
     root_real = os.path.realpath(root)
-    snapshot = lsof or reap.lsof_snapshot
+    taken = lsof or reap.lsof_snapshot
+    snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
     text = snapshot()
     if _stop_strays(job, path, root, text, report, dry_run):
         # What the first listing showed held is stale once a holder is gone.

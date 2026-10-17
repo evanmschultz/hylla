@@ -1067,8 +1067,60 @@ def one_watcher_per_lane():
         fail(f"release left the lane's watcher running: {rep}")
 
 
+def release_from_inside_the_job():
+    """The owner watch is itself a recorded process of the job, writing its log into the test dir,
+    and it releases the whole job when its owner ends. Run from that watch (`spare` = its own pid),
+    release stops every OTHER recorded process, never the watch, and deletes the dir though the
+    watch still holds its log open there."""
+    root = new_root("inside")
+    app = sleeper("inside", root)
+    front = sleeper("inside", root, role="frontend")
+    out = os.path.join(BOX, "inside-report.json")
+    script = ("import json, os, sys; sys.path.insert(0, %r); import lanetest; "
+              "r = lanetest.release('inside', %r, sims=False, spare=os.getpid()); "
+              "open(%r, 'w').write(json.dumps(r))"
+              % (os.path.dirname(os.path.abspath(lt.__file__)), root, out))
+    watch = lt.spawn("inside", [sys.executable, "-B", "-c", script], "owner", root)
+    spawned.append(watch)
+    deadline = time.monotonic() + 60
+    while alive(watch) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    try:
+        with open(out) as fh:
+            rep = json.load(fh)
+    except (OSError, ValueError) as e:
+        fail(f"release run from the job's own watch never finished (it killed itself?): {e}")
+        return
+    if alive(app) or alive(front):
+        fail(f"release from the watch left the job's app or front end running: {rep}")
+    if any(str(watch) in k for k in rep["killed"]):
+        fail(f"release from the watch signalled the watch itself: {rep}")
+    if os.path.lexists(lt.testdir("inside", root)):
+        fail(f"release from the watch kept the dir its own log holds: {rep}")
+
+
+def exiting_process_is_gone():
+    """A process past exit but not yet reaped: macOS `ps` names it `<defunct>` with state `E`
+    before it reads as `Z`. Seen when a released app's owner watch exited mid-release: read as a
+    reused pid, it kept the dir. `ps` is faked here; a real one cannot be held in that state."""
+    answers = {"lstart=": "Fri Oct 16 19:50:53 2026", "comm=": "<defunct>", "stat=": "E"}
+
+    class Done:
+        def __init__(self, out):
+            self.returncode, self.stdout = 0, out + "\n"
+    saved = lt.subprocess.run
+    lt.subprocess.run = lambda argv, **kw: Done(answers[argv[2]])
+    try:
+        got = lt.identity(4242)
+    finally:
+        lt.subprocess.run = saved
+    if got is not None:
+        fail(f"an exiting process (<defunct>, state E) read as a live one: {got}")
+
+
 def main():
-    for case in (stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
+    for case in (exiting_process_is_gone, release_from_inside_the_job,
+                 stop_role_stops_only_that_role, lane_apps_alive_follows_the_records,
                  one_watcher_per_lane,
                  release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
                  held_dir_kept, library_state_cleared, user_dir_state_cleared,

@@ -1,0 +1,251 @@
+"""Release the lane jobs an agent launched when that agent stops (DL-663).
+
+A lane app quits when its owner process ends (`focus.quit_with_owner`), and the owner is the
+nearest `claude` process. Every subagent of a session runs inside that one process, so an agent
+that ends without `lanes.py release` left its app, front end and daemon up until the whole session
+ended. Claude Code names the agent a hook fires in: `agent_id` is on every hook input inside a
+subagent, PreToolUse included, and on SubagentStop (code.claude.com/docs/en/hooks, "Common input
+fields" and "SubagentStop input").
+
+    PreToolUse (Bash)  a command that launches a lane job (`lanes.py app|sim|pair|declare <job>`,
+                       `focus.py open-binary --job <job>`) records the agent as one of the job's
+                       holders; `lanes.py release <job>` (or `lanetest.py release <job>`) drops it.
+    SubagentStop       drops the agent from every job it holds; a job left with no holder is
+                       released (`lanetest.py release`), detached, so the stop never waits on it.
+
+A job another agent also launched keeps running until the last of them stops. A launch from the
+session itself (no `agent_id`) holds the job as `session:<id>`, which no SubagentStop removes: the
+session's own owner watch and `release` end it. The holders live in the job's own test dir
+(`agents.json`), so a released job carries none and a stale claim goes with the dir.
+
+NEVER A BLOCK: this is bookkeeping, not a guard. Exit 2 is never used; a failure exits 1, which
+Claude Code shows and does not block on, says why on stderr, and appends it to LOG in the session's
+scratchpad. What it cannot read (a launch inside `bash -c '...'` or a script) it does not record:
+the owner watch still ends that app with the session.
+"""
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.join(HERE, "..", "tools")
+sys.path.insert(0, HERE)
+import shell_words as sw  # noqa: E402
+
+LOG = "lane_owner.log"
+CLAIMS = "agents.json"
+# Verbs of lanes.py that start processes recorded under the job.
+LAUNCH_VERBS = frozenset({"app", "sim", "pair", "declare"})
+SCRIPTS = frozenset({"lanes.py", "focus.py", "lanetest.py"})
+# lanes.py options before its verb that take a value.
+LANES_VALUED = frozenset({"--repo"})
+PYTHON = ("python", "python3")
+
+
+def _is_python(word):
+    name = os.path.basename(word)
+    return name in PYTHON or (name.startswith("python3.") and name[8:].isdigit())
+
+
+def _script(tokens):
+    """(script basename, its arguments) for `python [opts] <script> args`, else None."""
+    k = sw._effective_cmd_index(tokens)
+    if k is None or not _is_python(tokens[k]):
+        return None
+    i = k + 1
+    while i < len(tokens) and tokens[i].startswith("-"):
+        if tokens[i] in ("-c", "-m", "-"):
+            return None
+        i += 2 if tokens[i] in ("-X", "-W") else 1
+    if i >= len(tokens) or os.path.basename(tokens[i]) not in SCRIPTS:
+        return None
+    return os.path.basename(tokens[i]), tokens[i + 1:]
+
+
+def _lanes_claim(args):
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in LANES_VALUED else 1
+    if i + 1 >= len(args):
+        return None
+    verb, job = args[i], args[i + 1]
+    if verb == "release":
+        return ("release", job)
+    if verb in LAUNCH_VERBS and "--check" not in args[i + 2:]:
+        return ("launch", job)
+    return None
+
+
+def _focus_claim(args):
+    if args[:1] != ["open-binary"]:
+        return None
+    for i, word in enumerate(args):
+        if word == "--job" and i + 1 < len(args):
+            return ("launch", args[i + 1])
+        if word.startswith("--job="):
+            return ("launch", word.split("=", 1)[1])
+    return None
+
+
+def claims(command):
+    """[(\"launch\" | \"release\", job)] for each lane job command on the line, in order."""
+    if not isinstance(command, str) or not any(s in command for s in SCRIPTS):
+        return []
+    out = []
+    for segment, _ in sw._segments_with_separators(command):
+        tokens = sw.split_tokens(segment)
+        if not tokens:
+            continue
+        found = _script(tokens)
+        if found is None:
+            continue
+        name, args = found
+        claim = (_lanes_claim(args) if name == "lanes.py" else
+                 _focus_claim(args) if name == "focus.py" else
+                 ("release", args[1]) if args[:1] == ["release"] and len(args) > 1 else None)
+        if claim is not None:
+            out.append(claim)
+    return out
+
+
+def _tools():
+    sys.path.insert(0, TOOLS)
+    import lanetest
+    import reap
+    return lanetest, reap
+
+
+class _Locked:
+    """The job's holder file, read and rewritten under an exclusive lock."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        self.fh = open(self.path, "a+", encoding="utf-8")
+        fcntl.flock(self.fh, fcntl.LOCK_EX)
+        self.fh.seek(0)
+        text = self.fh.read()
+        self.holders = json.loads(text) if text.strip() else {}
+        if not isinstance(self.holders, dict):
+            raise ValueError(f"{self.path} is not a holder map")
+        return self
+
+    def save(self):
+        self.fh.seek(0)
+        self.fh.truncate()
+        json.dump(self.holders, self.fh, indent=1)
+        self.fh.flush()
+
+    def __exit__(self, *exc):
+        self.fh.close()
+
+
+def _holder(event):
+    agent = event.get("agent_id")
+    return agent if isinstance(agent, str) and agent else f"session:{event.get('session_id')}"
+
+
+def record(event, say):
+    found = claims((event.get("tool_input") or {}).get("command"))
+    if not found:
+        return
+    lanetest, reap = _tools()
+    holder = _holder(event)
+    for kind, job in found:
+        lanetest.check_job(job)
+        if kind == "release":
+            path = lanetest.testdir(job, reap._root(None))
+            if not os.path.isdir(path):
+                continue
+        else:
+            path, _ = lanetest.ensure(job)
+        with _Locked(os.path.join(path, CLAIMS)) as held:
+            if kind == "launch":
+                held.holders[holder] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            else:
+                held.holders.pop(holder, None)
+            held.save()
+        say(f"{kind} {job} by {holder}")
+
+
+def _held_jobs(lanetest, reap):
+    root = reap._root(None)
+    for name in sorted(os.listdir(root)):
+        if not name.startswith(lanetest.TESTDIR_PREFIX):
+            continue
+        claims_path = os.path.join(root, name, CLAIMS)
+        if os.path.isfile(claims_path):
+            yield name[len(lanetest.TESTDIR_PREFIX):], claims_path
+
+
+def release_agent(event, say, log_path):
+    agent = event.get("agent_id")
+    if not isinstance(agent, str) or not agent:
+        return
+    lanetest, reap = _tools()
+    for job, path in _held_jobs(lanetest, reap):
+        with _Locked(path) as held:
+            if agent not in held.holders:
+                continue
+            held.holders.pop(agent)
+            held.save()
+            others = sorted(held.holders)
+        if others:
+            say(f"kept {job}: agent {agent} stopped, still held by {', '.join(others)}")
+            continue
+        with open(log_path, "ab") as out:
+            subprocess.Popen([sys.executable, "-B", os.path.join(TOOLS, "lanetest.py"), "release",
+                              job], stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+        say(f"released {job}: agent {agent} stopped and nothing else holds it")
+
+
+def main():
+    raw = sys.stdin.read()
+    log_path = os.path.join(tempfile.gettempdir(), LOG)
+    try:
+        event = json.loads(raw)
+        if not isinstance(event, dict):
+            raise ValueError("not a JSON object")
+        scratch = event.get("scratchpad_dir")
+        if isinstance(scratch, str) and os.path.isdir(scratch):
+            log_path = os.path.join(scratch, LOG)
+    except ValueError as e:
+        event, why = None, f"unreadable hook input ({e})"
+    lines = []
+
+    def say(line):
+        lines.append(f"{time.strftime('%H:%M:%S')} {line}")
+    code = 0
+    try:
+        if event is None:
+            raise ValueError(why)
+        name = event.get("hook_event_name")
+        if name == "PreToolUse" and event.get("tool_name") == "Bash":
+            record(event, say)
+        elif name == "SubagentStop":
+            release_agent(event, say, log_path)
+    except Exception as e:  # noqa: BLE001 - bookkeeping must never block the call it watches
+        say(f"could not record lane ownership: {type(e).__name__}: {e}")
+        print(f"lane_owner: {lines[-1]} (logged to {log_path}); the call goes ahead, and an "
+              "app this agent launched lives until its session ends or `lanes.py release`",
+              file=sys.stderr)
+        code = 1
+    if lines:
+        try:
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write("".join(line + "\n" for line in lines))
+        except OSError as e:
+            print(f"lane_owner: cannot write {log_path}: {e}", file=sys.stderr)
+            code = 1
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
