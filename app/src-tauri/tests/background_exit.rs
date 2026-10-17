@@ -313,6 +313,47 @@ fn a_process_is_found_by_a_path_through_a_symlink() {
     );
 }
 
+/// An app may end by design before it is ever seen running: a launch refused
+/// before its event loop exists exits within moments of starting, and
+/// LaunchServices may never list a pid for it. The launch must say that the
+/// app ended, never wait out its deadline for an app that is already gone.
+/// Here the app is this suite's own binary, which given only the launch folder
+/// as an argument runs no test and exits at once, and the launch first looks
+/// for it only once it has ended, as on a machine where it ends before the
+/// first look. A launch that waits for a pid instead fails at its deadline.
+///
+/// A refused launch ends with a failing status, so the binary is also run to
+/// end with one: a bad `RUST_TEST_THREADS` stops the test harness at once.
+#[test]
+fn a_launch_whose_app_ends_before_it_is_seen_says_it_ended() {
+    let suite = std::env::current_exe().expect("this suite's binary");
+    let cases: [(&[(&str, String)], &str); 2] = [
+        (&[], "running 0 tests"),
+        (
+            &[("RUST_TEST_THREADS", "none".to_owned())],
+            "RUST_TEST_THREADS",
+        ),
+    ];
+    for (n, (env, said)) in (0_u32..).zip(cases) {
+        let id = background::site("hylla-app::background_exit", "ends-before-seen", n).id;
+        let mut app =
+            background::launch_looking(&suite, env, None, &id, background::FirstLook::OnceEnded);
+        let output = app.output();
+        assert!(
+            output.contains(said),
+            "launch {n}: the launched binary did not run:\n{output}"
+        );
+        assert_eq!(
+            app.pid, None,
+            "launch {n}: a pid was found for an app already gone"
+        );
+        assert!(
+            !app.alive(),
+            "launch {n}: an app that ended reads as running"
+        );
+    }
+}
+
 fn alive(pid: u32) -> bool {
     let pid = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
     // SAFETY: kill(2) with signal 0 only checks the pid; it touches no memory.
