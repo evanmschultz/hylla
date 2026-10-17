@@ -19885,3 +19885,29 @@ swipe left being like a browser back isn't working at all yet."
 
 Broken if: an open file cannot swipe to the card's other files; the back swipe does nothing on any
 phone screen that has a back arrow; a swipe meant to pan a zoomed file changes file.
+
+## DL-663 · A TEST APP'S DOCK TILE IS FINE WHILE IT WORKS; IT IS GONE THE MOMENT NOTHING NEEDS IT (dev-ruled 2026-10-16, card 0dccb2f2; keeps DL-630)
+
+His words: "the tiles don't matter, it is that they need to be cleaned up as soon as they aren't
+needed. That seems simpler than the less option. If it is, just do that, don't waste time chasing
+something when the simple use right there!"
+
+1. DL-630 stands: lane and test apps keep a Dock icon while they run, so their windows park on D.
+2. Every lane and test app quits as soon as nothing needs it: when its test ends (pass, fail,
+   timeout or crash), and when the agent or job that started it ends. Release is tied to its owner,
+   never to a timer.
+3. The simplest mechanism wins; no pooling of identities.
+
+Broken if: a lane or test app is still running after the test or agent that started it has ended.
+
+## DL-664 · ON A PHONE, EVERY CARD FILE OPENS IN HYLLA'S OWN VIEWER; APPLE'S MARKUP IS A BUTTON (dev-ruled 2026-10-16, card 861fc357, answer "1. That is the simplest to build right?"; amends DL-585 item 8, carries out DL-662)
+
+1. Pictures (PNG, JPEG, HEIC/HEIF) and PDFs on a phone open in Hylla's own full-screen viewer, as
+   text and code already do, so one viewer swipes between all of a card's files and goes back to
+   the card (DL-662). It pinches and pans (DL-575).
+2. Markup (DL-577) stays Apple's: a "Mark up" button in the viewer opens Apple's markup on that file;
+   saving works as DL-585 rules. Apple's viewer is no longer what a tap on a file opens; DL-585 item
+   8 (Done or a swipe closes it) now applies only inside markup.
+
+Broken if: a tap on a card picture or PDF on a phone opens Apple's viewer; markup is no longer
+reachable from an open picture or PDF.
