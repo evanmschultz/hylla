@@ -75,6 +75,7 @@ import {
   type CardDecision,
   type HyllaClient,
   HyllaClientError,
+  type KanbanAttachment,
   type KanbanCard,
   type KanbanColumn,
   type KanbanEntry,
@@ -86,7 +87,11 @@ import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
-import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import {
+  type LinkedFile,
+  linkedFile,
+  linkFile,
+} from "@/modules/editor/lib/linkedFiles";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
@@ -146,6 +151,7 @@ import {
   typesAName,
 } from "./Composer";
 import { CopyText } from "./CopyText";
+import { everyFile, filesAsListed } from "./cardFiles";
 import { DeliveryLine } from "./Delivery";
 import { EntryDetails } from "./EntryDetails";
 import { detailsWhat } from "./itemDetails";
@@ -2670,16 +2676,31 @@ export function KanbanCardDetail({
   // One store per open card: its blobs are released when the card closes.
   const [store, setStore] = useState<AttachmentStore | null>(null);
   const [opening, setOpening] = useState<Opening | null>(null);
+  // On the phone: the card's files as listed when the person turned from one
+  // of them, while the file turned to opens (DL-662).
+  const turning = useRef<KanbanAttachment[] | null>(null);
+  // The files this card opened on the phone, each with its card. Unlinked
+  // from the card when it closes: a way through the files of a card no
+  // longer open would lead nowhere.
+  const cardLinks = useRef(new Map<string, LinkedFile>());
   // Counts the person's answers to "trust this file?" while the card is open.
   const [answers, setAnswers] = useState(0);
   useEffect(() => {
     setOpening(null);
+    turning.current = null;
     if (cardId === null) return;
     const opened = createAttachmentStore(client);
     setStore(opened);
+    const links = cardLinks.current;
     return () => {
       opened.dispose();
       setStore((s) => (s === opened ? null : s));
+      for (const [path, l] of links) {
+        if (linkedFile(path) === l) {
+          linkFile(path, { mediaType: l.mediaType, read: l.read });
+        }
+      }
+      links.clear();
     };
   }, [client, cardId]);
 
@@ -3054,6 +3075,36 @@ export function KanbanCardDetail({
           cardWords,
           titleId,
         );
+  // A card file is read by id, over this card's client: the phone has no path
+  // to a desktop file, and both devices then read it the same way. On the
+  // phone it carries the card, whose files its view turns through, with
+  // Apple's markup a button there (DL-662, DL-664).
+  const linkedOf = (path: string, a: KanbanAttachment): LinkedFile => {
+    const read = () => client.attachmentRead(a.attachment_id, a.size);
+    if (!isPhoneBuild()) return { mediaType: a.media_type, read };
+    const turned = turning.current;
+    turning.current = null;
+    const files = turned ?? filesAsListed(panel, everyFile(card));
+    const linked: LinkedFile = {
+      mediaType: a.media_type,
+      read,
+      card: {
+        attachment: a,
+        files,
+        turned: turned !== null,
+        open: (next, from) => {
+          turning.current = files;
+          setOpening({ attachment: next, opener: from });
+        },
+        markUp: canMarkUp(a.media_type)
+          ? () => void useMarkupStore.getState().begin(client, card.id, a)
+          : undefined,
+        status: () => <MarkupStatus cardId={card.id} />,
+      },
+    };
+    cardLinks.current.set(path, linked);
+    return linked;
+  };
   // A marked copy landed on a new comment: said where a comment's is.
   const markupSent = (nodeId: string): void => {
     setSaved({ cardId: card.id, text: "Marked copy sent." });
@@ -3070,7 +3121,7 @@ export function KanbanCardDetail({
         answered: () => setAnswers((n) => n + 1),
         project,
         // Off the phone a copy is marked up in Preview (DL-585 item 3); on
-        // the phone a file is marked up as it opens.
+        // the phone, from the file's own viewer (DL-664).
         markUp: isPhoneBuild()
           ? undefined
           : (a) => void useDesktopMarkup.getState().begin(client, card.id, a),
@@ -3559,27 +3610,13 @@ export function KanbanCardDetail({
           <CardFileOpen
             opening={opening}
             onOpenFile={
-              onOpenFile &&
-              ((path, a) =>
-                // By id, over this card's client: the phone has no path to a
-                // desktop file, and both devices then read it the same way.
-                onOpenFile(path, {
-                  mediaType: a.media_type,
-                  read: () => client.attachmentRead(a.attachment_id, a.size),
-                }))
+              onOpenFile && ((path, a) => onOpenFile(path, linkedOf(path, a)))
             }
-            // On the phone a picture or PDF opens full screen in Apple's
-            // viewer, with its markup tools on a copy (DL-577, DL-585).
-            onMarkup={
-              isPhoneBuild()
-                ? {
-                    takes: canMarkUp,
-                    open: (a) =>
-                      void useMarkupStore.getState().begin(client, card.id, a),
-                  }
-                : undefined
-            }
-            onDone={() => setOpening(null)}
+            onDone={() => {
+              setOpening(null);
+              // A turn the person declined, or that failed, is over.
+              turning.current = null;
+            }}
           />
           <PhoneMarkupSheet
             client={client}

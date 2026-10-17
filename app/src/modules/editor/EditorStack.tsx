@@ -2,6 +2,7 @@ import { cn, isMarkdownPath } from "@/lib/utils";
 import { MarkdownViewToggle } from "@/modules/markdown";
 import type { EditorTab, Tab } from "@/modules/tabs";
 import { useEffect, useRef } from "react";
+import { CardFilePager } from "./CardFilePager";
 import { EditorPane, type EditorPaneHandle } from "./EditorPane";
 
 type Props = {
@@ -102,24 +103,26 @@ export function EditorStack({
             )}
             aria-hidden={!visible}
           >
-            <div className="relative h-full overflow-hidden rounded-md border border-border/60 bg-background">
-              {isMarkdownPath(t.path) && (
-                <MarkdownViewToggle
-                  mode="raw"
-                  onChange={(mode) => onSetMarkdownView(t.id, mode)}
-                  renderedDisabled={t.dirty}
-                  renderedHint="Save to preview"
+            <CardFilePager path={t.path} active={visible}>
+              <div className="relative h-full overflow-hidden rounded-md border border-border/60 bg-background">
+                {isMarkdownPath(t.path) && (
+                  <MarkdownViewToggle
+                    mode="raw"
+                    onChange={(mode) => onSetMarkdownView(t.id, mode)}
+                    renderedDisabled={t.dirty}
+                    renderedHint="Save to preview"
+                  />
+                )}
+                <EditorPane
+                  ref={getRefCallback(t.id)}
+                  path={t.path}
+                  active={visible}
+                  overrideLanguage={t.overrideLanguage}
+                  onDirtyChange={getDirtyCallback(t.id)}
+                  onClose={getCloseCallback(t.id)}
                 />
-              )}
-              <EditorPane
-                ref={getRefCallback(t.id)}
-                path={t.path}
-                active={visible}
-                overrideLanguage={t.overrideLanguage}
-                onDirtyChange={getDirtyCallback(t.id)}
-                onClose={getCloseCallback(t.id)}
-              />
-            </div>
+              </div>
+            </CardFilePager>
           </div>
         );
       })}

@@ -42,7 +42,7 @@ import {
   useEditorFileSync,
 } from "@/modules/editor";
 import { clearDraft, useDraftNotice } from "@/modules/editor/lib/drafts";
-import { type LinkedFile, linkFile } from "@/modules/editor/lib/linkedFiles";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import {
   saveActiveEditor,
   useSaveShortcut,
@@ -195,6 +195,7 @@ import {
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
+import { openCardFile as openCardFileIn } from "./openCardFile";
 import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
@@ -1052,15 +1053,18 @@ export default function App() {
     },
     [openFileTab, newMarkdownTab],
   );
-  // A file a board card links opens where every file opens (DL-456), kept
-  // open as an explicit open is. A picture or a PDF in it is read by the
-  // card's attachment id, so the phone, which has no path to it, shows it too.
+  const { inPlace } = tabTrail;
   const openCardFile = useCallback(
-    (path: string, linked: LinkedFile) => {
-      linkFile(path, linked);
-      handleOpenFile(path, true);
-    },
-    [handleOpenFile],
+    (path: string, linked: LinkedFile) =>
+      openCardFileIn(path, linked, {
+        open: (p) => handleOpenFile(p, true),
+        inPlace,
+        pathOf: (id) => {
+          const tab = tabsRef.current.find((t) => t.id === id);
+          return tab !== undefined && "path" in tab ? tab.path : undefined;
+        },
+      }),
+    [handleOpenFile, inPlace],
   );
 
   const handlePathRenamed = useCallback(

@@ -7,8 +7,10 @@ import {
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanAttachment, KanbanFreeCard } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -130,12 +132,16 @@ function desk(
   return { ...d, files, phone };
 }
 
+/** Where the card last opened a file, as the app's open receives it. */
+let opened = vi.fn<(path: string, linked: LinkedFile) => void>();
+
 function open(
   d: ReturnType<typeof desk>,
   files: KanbanAttachment[],
-  onOpenFile = vi.fn(),
+  onOpenFile = vi.fn<(path: string, linked: LinkedFile) => void>(),
   onAnswered = vi.fn(),
 ) {
+  opened = onOpenFile;
   render(
     <KanbanCardDetail
       card={card(files)}
@@ -153,18 +159,31 @@ function open(
   return { onOpenFile, onAnswered };
 }
 
+/**
+ * Opens card file `name` where every file opens and presses its Mark up,
+ * which opens Apple's markup on it (DL-664). The button itself, drawn with
+ * the open file, is held by `CardFilePager.test.tsx`.
+ */
+async function markUp(name: string): Promise<void> {
+  fireEvent.click(
+    screen.getByRole("button", { name: `Open linked file ${name}` }),
+  );
+  await waitFor(() => expect(opened).toHaveBeenCalled());
+  const linked = opened.mock.lastCall?.[1];
+  expect(linked?.card?.markUp).toBeTypeOf("function");
+  act(() => linked?.card?.markUp?.());
+}
+
 describe("marking up a file from a card on the phone", () => {
-  it("opens the picture in the device's viewer, and a saved copy goes on a new comment linked to the original", async () => {
+  it("Mark up opens the picture in Apple's markup, and a saved copy goes on a new comment linked to the original", async () => {
     vi.stubEnv("MODE", "mobile");
     const d = desk();
     d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
     const { onOpenFile, onAnswered } = open(d, [file("shot.png", "image/png")]);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open linked file shot.png" }),
-    );
+    await markUp("shot.png");
     const sheet = await screen.findByTestId("markup-sheet");
-    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
     expect(within(sheet).getByText("What should change?")).toBeTruthy();
     expect(
       within(sheet).getByText(/Marked copy\s+of\s+shot\.png/),
@@ -222,26 +241,22 @@ describe("marking up a file from a card on the phone", () => {
     vi.stubEnv("MODE", "mobile");
     const d = desk();
     open(d, [file("shot.png", "image/png")]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open linked file shot.png" }),
-    );
+    await markUp("shot.png");
     await waitFor(() => expect(d.phone.sent).toContain("markup_discard"));
     expect(d.phone.kept.size).toBe(0);
     expect(screen.queryByTestId("markup-sheet")).toBeNull();
     expect(d.calls("hylla_card_comment")).toEqual([]);
   });
 
-  it("opens any other file where every file opens, and the desktop never uses the device's viewer", async () => {
+  it("opens a picture where every file opens, Apple's markup only on Mark up, and the desktop never uses the device's viewer", async () => {
     vi.stubEnv("MODE", "mobile");
     const d = desk();
-    const notes = file("notes.txt", "text/plain");
-    const { onOpenFile } = open(d, [notes]);
+    const { onOpenFile } = open(d, [file("shot.png", "image/png")]);
     fireEvent.click(
-      screen.getByRole("button", {
-        name: /^Open linked file notes\.txt/,
-      }),
+      screen.getByRole("button", { name: "Open linked file shot.png" }),
     );
     await waitFor(() => expect(onOpenFile).toHaveBeenCalled());
+    expect(onOpenFile.mock.calls[0][0]).toBe(`${FOLDER}/shot.png`);
     expect(d.phone.sent).toEqual([]);
 
     cleanup();
@@ -252,6 +267,7 @@ describe("marking up a file from a card on the phone", () => {
       screen.getByRole("button", { name: "Open linked file shot.png" }),
     );
     await waitFor(() => expect(second.onOpenFile).toHaveBeenCalled());
+    expect(second.onOpenFile.mock.calls[0][1].card).toBeUndefined();
     expect(desktopOnly.phone.sent).toEqual([]);
   });
 
@@ -269,9 +285,7 @@ describe("marking up a file from a card on the phone", () => {
     });
     d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
     open(d, [file("shot.png", "image/png")]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open linked file shot.png" }),
-    );
+    await markUp("shot.png");
     const sheet = await screen.findByTestId("markup-sheet");
     const box = within(sheet).getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "Fix this" } });
@@ -292,9 +306,7 @@ describe("marking up a file from a card on the phone", () => {
     d.files.open = ["/elsewhere"];
     d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
     open(d, [file("shot.png", "image/png")]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open linked file shot.png" }),
-    );
+    await markUp("shot.png");
     const sheet = await screen.findByTestId("markup-sheet");
     const box = within(sheet).getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "Fix this" } });
@@ -325,9 +337,7 @@ describe("marking up a file from a card on the phone", () => {
     answerAttachments(notes);
     d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
     open(d, [file("shot.png", "image/png")]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open linked file shot.png" }),
-    );
+    await markUp("shot.png");
     const sheet = await screen.findByTestId("markup-sheet");
     fireEvent.change(within(sheet).getByRole("textbox"), {
       target: { value: "Fix this" },
@@ -353,9 +363,7 @@ describe("marking up a file from a card on the phone", () => {
     answerAttachments(notes);
     d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
     open(d, [file("shot.png", "image/png")]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open linked file shot.png" }),
-    );
+    await markUp("shot.png");
     const sheet = await screen.findByTestId("markup-sheet");
     fireEvent.change(within(sheet).getByRole("textbox"), {
       target: { value: "Fix this" },
@@ -378,9 +386,7 @@ describe("marking up a file from a card on the phone", () => {
     const d = desk();
     d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
     open(d, [file("shot.png", "image/png")]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open linked file shot.png" }),
-    );
+    await markUp("shot.png");
     const sheet = await screen.findByTestId("markup-sheet");
     fireEvent.keyDown(sheet, { key: "Escape" });
     await waitFor(() =>
@@ -401,9 +407,7 @@ describe("marking up a file from a card on the phone", () => {
     const d = desk();
     d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
     open(d, [file("shot.png", "image/png")]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open linked file shot.png" }),
-    );
+    await markUp("shot.png");
     const sheet = await screen.findByTestId("markup-sheet");
     fireEvent.click(
       within(sheet).getByRole("button", { name: "Discard markup" }),

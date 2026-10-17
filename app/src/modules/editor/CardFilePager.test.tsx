@@ -1,0 +1,258 @@
+// @vitest-environment jsdom
+
+import { nextBackOrder, pushBack } from "@/lib/back";
+import type { KanbanAttachment } from "@/lib/hylla";
+import type { Tab } from "@/modules/tabs";
+import { ThemeProvider } from "@/modules/theme";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorStack } from "./EditorStack";
+import { type CardFiles, forgetLinkedFiles, linkFile } from "./lib/linkedFiles";
+
+// The editor stack, its views and the file viewer's controls run for real;
+// only the desktop answers, through Tauri's own IPC mock. Installed before
+// any module loads: some listen as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
+});
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function file(name: string, mediaType: string): KanbanAttachment {
+  return {
+    attachment_id: `att-${name}`,
+    file_name: name,
+    size: PNG.byteLength,
+    sha256: "a".repeat(64),
+    media_type: mediaType,
+    author: "orchestrator",
+  };
+}
+
+const FIRST = file("first.png", "image/png");
+const SECOND = file("second.jpg", "image/jpeg");
+const NOTES = file("notes.txt", "text/plain");
+const FILES = [FIRST, SECOND, NOTES];
+const path = (a: KanbanAttachment) => `/card/${a.file_name}`;
+
+beforeEach(() => {
+  mockWindows("main");
+  // The desktop's file read: the notes are text, a picture reads as binary.
+  mockIPC(
+    (cmd, args) => {
+      if (cmd !== "fs_read_file") return null;
+      return String((args as { path?: string }).path).endsWith(".txt")
+        ? {
+            kind: "text",
+            content: "the notes\n",
+            size: 10,
+            mtime: 0,
+            version: "v1",
+          }
+        : { kind: "binary", size: PNG.byteLength };
+    },
+    { shouldMockEvents: true },
+  );
+  URL.createObjectURL = vi.fn(() => "blob:hylla/picture");
+  URL.revokeObjectURL = vi.fn();
+});
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+  forgetLinkedFiles();
+});
+
+/**
+ * Links `a` as its card links it on the phone; `open` is the card's own way
+ * to open another of its files.
+ */
+function linkFromCard(
+  a: KanbanAttachment,
+  card: Partial<CardFiles> = {},
+): CardFiles {
+  const files: CardFiles = {
+    attachment: a,
+    files: FILES,
+    turned: false,
+    open: vi.fn(),
+    ...card,
+  };
+  linkFile(path(a), {
+    mediaType: a.media_type,
+    read: async () => PNG.slice().buffer,
+    card: files,
+  });
+  return files;
+}
+
+function show(a: KanbanAttachment): void {
+  const tab: Tab = {
+    id: 1,
+    kind: "editor",
+    spaceId: "s",
+    title: a.file_name,
+    path: path(a),
+    dirty: false,
+    preview: false,
+  };
+  render(
+    <ThemeProvider>
+      <EditorStack
+        tabs={[tab]}
+        activeId={1}
+        onDirtyChange={() => {}}
+        registerHandle={() => {}}
+        onCloseTab={() => {}}
+        onSetMarkdownView={() => {}}
+      />
+    </ThemeProvider>,
+  );
+}
+
+/** One finger across `on` from `x0` to `x1`, as the page sees it. */
+function swipe(on: Element, x0: number, x1: number): void {
+  const send = (type: string, x: number) => {
+    const e = new Event(type, { bubbles: true });
+    const t = [{ clientX: x, clientY: 300 }];
+    Object.assign(e, {
+      touches: type === "touchend" ? [] : t,
+      changedTouches: t,
+    });
+    on.dispatchEvent(e);
+  };
+  act(() => {
+    send("touchstart", x0);
+    send("touchend", x1);
+  });
+}
+
+/** Counts the times back is taken, as the app's back does. */
+function watchBack(): { taken: () => number; stop: () => void } {
+  let taken = 0;
+  const stop = pushBack(nextBackOrder(), () => {
+    taken += 1;
+  });
+  return { taken: () => taken, stop };
+}
+
+const pager = () => screen.getByTestId("card-file-pager");
+
+describe("a card's file, open on the phone (DL-662, DL-664)", () => {
+  it("says which of the card's files it is, and turns with Previous and Next", async () => {
+    const card = linkFromCard(SECOND);
+    show(SECOND);
+    expect(
+      await screen.findByRole("img", { name: "second.jpg" }, { timeout: 5000 }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("card-file-position").textContent).toBe(
+      "second.jpg, 2 of 3",
+    );
+    const next = screen.getByRole("button", { name: "Next file" });
+    fireEvent.click(next);
+    expect(card.open).toHaveBeenCalledWith(NOTES, next);
+    const previous = screen.getByRole("button", { name: "Previous file" });
+    fireEvent.click(previous);
+    expect(card.open).toHaveBeenLastCalledWith(FIRST, previous);
+  });
+
+  it("goes nowhere past either end, saying so on the control", () => {
+    const card = linkFromCard(NOTES);
+    show(NOTES);
+    const next = screen.getByRole("button", { name: "Next file" });
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(next);
+    expect(card.open).not.toHaveBeenCalled();
+  });
+
+  it("a sideways swipe opens the next and previous file", async () => {
+    const card = linkFromCard(SECOND);
+    show(SECOND);
+    const body = within(pager()).getByTestId("card-file-body");
+    swipe(body, 300, 100);
+    expect(card.open).toHaveBeenLastCalledWith(NOTES, body);
+    swipe(body, 100, 300);
+    expect(card.open).toHaveBeenLastCalledWith(FIRST, body);
+  });
+
+  it("a swipe back from the first file, and the back arrow, go back to the card", () => {
+    const card = linkFromCard(FIRST);
+    show(FIRST);
+    const back = watchBack();
+    swipe(within(pager()).getByTestId("card-file-body"), 100, 300);
+    expect([back.taken(), vi.mocked(card.open).mock.calls.length]).toEqual([
+      1, 0,
+    ]);
+    fireEvent.click(within(pager()).getByRole("button", { name: "Back" }));
+    expect(back.taken()).toBe(2);
+    back.stop();
+  });
+
+  it("a zoomed picture pans first, and turns only from its edge", async () => {
+    const card = linkFromCard(FIRST);
+    show(FIRST);
+    const stage = await screen.findByTestId(
+      "image-stage",
+      {},
+      { timeout: 5000 },
+    );
+    // Zoomed in: the picture is wider than its view, panned to the middle.
+    stage.style.overflowX = "auto";
+    Object.defineProperty(stage, "clientWidth", { value: 300 });
+    Object.defineProperty(stage, "scrollWidth", { value: 900 });
+    stage.scrollLeft = 300;
+    const back = watchBack();
+    const img = screen.getByRole("img", { name: "first.png" });
+    swipe(img, 300, 100);
+    swipe(img, 100, 300);
+    expect([vi.mocked(card.open).mock.calls.length, back.taken()]).toEqual([
+      0, 0,
+    ]);
+    stage.scrollLeft = 600;
+    swipe(img, 300, 100);
+    expect(card.open).toHaveBeenCalledWith(SECOND, expect.any(HTMLElement));
+    back.stop();
+  });
+
+  it("Mark up is offered where the card can mark the file up", () => {
+    const markUp = vi.fn();
+    linkFromCard(FIRST, { markUp });
+    show(FIRST);
+    fireEvent.click(screen.getByRole("button", { name: "Mark up first.png" }));
+    expect(markUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("a text file turns the same way, in the app's own editor, with no Mark up", async () => {
+    linkFromCard(NOTES);
+    show(NOTES);
+    expect(screen.getByTestId("card-file-position").textContent).toBe(
+      "notes.txt, 3 of 3",
+    );
+    expect(screen.queryByRole("button", { name: /^Mark up/ })).toBeNull();
+    await vi.waitFor(() =>
+      expect(pager().querySelector(".cm-content")?.textContent ?? "").toContain(
+        "the notes",
+      ),
+    );
+  });
+
+  it("shows any other file as it is", () => {
+    linkFile(path(FIRST), {
+      mediaType: "image/png",
+      read: async () => PNG.slice().buffer,
+    });
+    show(FIRST);
+    expect(screen.queryByTestId("card-file-pager")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Next file" })).toBeNull();
+  });
+});

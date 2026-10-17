@@ -112,6 +112,27 @@ describe("back on the pair screen (DL-556 item 4)", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  it("takes no back while the computer's Allow is awaited, as the arrow is gone then", async () => {
+    const onBack = vi.fn();
+    render(
+      <SwipeShell>
+        <PairScreen
+          onPair={() => new Promise(() => {})}
+          onCancel={() => {}}
+          error={null}
+          scanner={camera()}
+          back={{ label: "Back", onBack }}
+        />
+      </SwipeShell>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
+    });
+    expect(screen.getByRole("status").textContent).toBe("Connecting…");
+    act(() => swipeBack());
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
   it("takes no back when there is nowhere to go back to", () => {
     show();
     expect(goBack()).toBe(false);

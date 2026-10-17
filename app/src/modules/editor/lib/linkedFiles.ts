@@ -11,7 +11,30 @@
  * card again links it, and a view already showing that file reads it then.
  */
 
-import { useSyncExternalStore } from "react";
+import type { KanbanAttachment } from "@/lib/hylla";
+import { type ReactNode, useSyncExternalStore } from "react";
+
+/**
+ * The card a file was opened from on the phone, so its view turns between
+ * the card's files (DL-662). Held only while that card is open.
+ */
+export interface CardFiles {
+  /** This file, as the card holds it. */
+  attachment: KanbanAttachment;
+  /** The card's files, in the order the card lists them. */
+  files: readonly KanbanAttachment[];
+  /**
+   * Reached by turning from another of the card's files, not from the card:
+   * it takes that file's place, and back from it is the card.
+   */
+  turned: boolean;
+  /** Opens another of the card's files as a tap on it does. */
+  open: (a: KanbanAttachment, from: HTMLElement) => void;
+  /** Opens Apple's markup on this file; absent where it cannot be marked up. */
+  markUp?: () => void;
+  /** What the card says about a markup under way, shown with the file. */
+  status?: () => ReactNode;
+}
 
 /** Where one file's bytes come from. */
 export interface LinkedFile {
@@ -19,6 +42,8 @@ export interface LinkedFile {
   mediaType: string;
   /** The file's bytes, read afresh each time. */
   read(): Promise<ArrayBuffer>;
+  /** The card it was opened from on the phone, while that card is open. */
+  card?: CardFiles;
 }
 
 const linked = new Map<string, LinkedFile>();

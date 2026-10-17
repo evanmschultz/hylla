@@ -1,0 +1,302 @@
+/**
+ * A card's files on the phone, for a spec to drive with a finger in a real
+ * browser: a card that scrolls, with the card's own file list; the app's
+ * editor stack, where every file opens, with the way through the card's
+ * files drawn around it; the app's tab trail and its one left-edge back
+ * swipe, and the app's own card-file open (`openCardFile`).
+ *
+ * The phone build's own page needs a paired desktop; here a file's bytes come
+ * from tracked fixtures, as a card's link reads them, and the desktop's file
+ * read answers the files by name. A trusted file opens at once, as the card's
+ * open does; asking first, and what the card hands the open, are the card's,
+ * held by `KanbanCardDetail.phoneFiles.test.tsx`.
+ *
+ * Served by Vite as source, as `phoneFiles.tsx` is.
+ */
+import { openCardFile } from "@/app/openCardFile";
+import { useTabTrail } from "@/app/tabTrail";
+import {
+  AttachmentContext,
+  AttachmentList,
+  type AttachmentStore,
+} from "@/features/kanban/Attachments";
+import { everyFile, filesAsListed } from "@/features/kanban/cardFiles";
+import { useBackSwipe } from "@/lib/back";
+import type { KanbanAttachment } from "@/lib/hylla";
+import { cn } from "@/lib/utils";
+import { EditorStack } from "@/modules/editor/EditorStack";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import type { Tab } from "@/modules/tabs";
+import { ThemeProvider } from "@/modules/theme";
+import { useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { fixture, tallPicture } from "./phoneFiles";
+
+declare global {
+  interface Window {
+    /** What the card was asked to do, in order. */
+    __cardFiles: string[];
+  }
+}
+
+type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
+
+const ROOT = "/card";
+const NOTES = "notes.txt";
+const NOTES_TEXT =
+  "Things to check on the phone\n\n1. The picture zooms.\n2. The PDF pages.\n3. This text opens.\n";
+
+function attachment(name: string, mediaType: string): KanbanAttachment {
+  return {
+    attachment_id: `att-${name}`,
+    file_name: name,
+    size: 1,
+    sha256: "a".repeat(64),
+    media_type: mediaType,
+    author: "orchestrator",
+    added_at: "2026-10-16T12:00:00Z",
+  };
+}
+
+type CardFile = { a: KanbanAttachment; read: () => Promise<ArrayBuffer> };
+
+const pdf = (name: string): CardFile => ({
+  a: attachment(name, "application/pdf"),
+  read: fixture("twelve-pages.pdf"),
+});
+const text = (name: string): CardFile => ({
+  a: attachment(name, "text/plain"),
+  read: async () => new TextEncoder().encode(NOTES_TEXT).buffer,
+});
+const png = (name: string): CardFile => ({
+  a: attachment(name, "image/png"),
+  read: tallPicture,
+});
+
+/** Which card the spec drives: the three kinds, one file, or ten mixed. */
+export type CardSet = "three" | "one" | "ten";
+
+const SETS: Record<CardSet, CardFile[]> = {
+  // Added in this order; the card lists its pictures first.
+  three: [pdf("twelve-pages.pdf"), text(NOTES), png("tall-picture.png")],
+  one: [png("tall-picture.png")],
+  ten: [
+    pdf("twelve-pages.pdf"),
+    text(NOTES),
+    png("tall-picture.png"),
+    text("todo.txt"),
+    pdf("spec-b.pdf"),
+    png("shot-b.png"),
+    text("log.txt"),
+    pdf("spec-c.pdf"),
+    png("shot-c.png"),
+    text("readme.txt"),
+  ],
+};
+
+let FILES: CardFile[] = SETS.three;
+
+const readOf = (a: KanbanAttachment) =>
+  FILES.find((f) => f.a.attachment_id === a.attachment_id)?.read ??
+  (() => Promise.reject(new Error(`no fixture for ${a.file_name}`)));
+
+/** The desktop's file read: the notes are text, every other file binary. */
+function answerDesktopFiles(): void {
+  const internals = (
+    window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }
+  ).__TAURI_INTERNALS__;
+  const rest = internals.invoke;
+  internals.invoke = async (cmd, args) => {
+    const path = String((args as { path?: unknown } | undefined)?.path);
+    if (cmd !== "fs_read_file" || !path.startsWith(`${ROOT}/`)) {
+      return rest(cmd, args);
+    }
+    return path.endsWith(".txt")
+      ? {
+          kind: "text",
+          content: NOTES_TEXT,
+          size: NOTES_TEXT.length,
+          mtime: 0,
+          version: "v1",
+        }
+      : { kind: "binary", size: 1 };
+  };
+}
+
+const store: AttachmentStore = {
+  url: async (a) => URL.createObjectURL(new Blob([await readOf(a)()])),
+  facts: async () => {
+    throw new Error("the mount opens a trusted file at once");
+  },
+  decide: async () => {
+    throw new Error("the mount opens a trusted file at once");
+  },
+  dispose: () => {},
+};
+
+const CARD_TAB = 1;
+
+function Phone() {
+  useBackSwipe(true);
+  const card = useRef<HTMLDivElement>(null);
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const held = useRef(tabs);
+  held.current = tabs;
+  const [active, setActive] = useState(CARD_TAB);
+  const trail = useTabTrail(
+    active,
+    setActive,
+    (id) => id === CARD_TAB || held.current.some((t) => t.id === id),
+  );
+  const openTab = (path: string) => {
+    const open = held.current.find(
+      (t) => t.kind === "editor" && t.path === path,
+    );
+    const id = open?.id ?? held.current.length + 2;
+    if (open === undefined) {
+      held.current = [
+        ...held.current,
+        {
+          id,
+          kind: "editor",
+          spaceId: "s",
+          title: path.split("/").pop() ?? path,
+          path,
+          dirty: false,
+          preview: false,
+        },
+      ];
+      setTabs(held.current);
+    }
+    setActive(id);
+  };
+
+  // As the card does: each file carries the card's files, in the order the
+  // card lists them, and the card's own way to open another.
+  const show = (
+    a: KanbanAttachment,
+    turn: KanbanAttachment[] | null = null,
+  ): void => {
+    const path = `${ROOT}/${a.file_name}`;
+    const files =
+      turn ??
+      filesAsListed(
+        card.current,
+        everyFile({
+          attachments: FILES.map((f) => f.a),
+          comments: [],
+          questions: [],
+          outcomes: [],
+        }),
+      );
+    window.__cardFiles.push(`open ${a.file_name}`);
+    const linked: LinkedFile = {
+      mediaType: a.media_type,
+      read: readOf(a),
+      card: {
+        attachment: a,
+        files,
+        turned: turn !== null,
+        open: (next) => show(next, files),
+        markUp: a.media_type.startsWith("text/")
+          ? undefined
+          : () => window.__cardFiles.push(`mark up ${a.file_name}`),
+      },
+    };
+    openCardFile(path, linked, {
+      open: openTab,
+      inPlace: trail.inPlace,
+      pathOf: (id) => {
+        const tab = held.current.find((t) => t.id === id);
+        return tab?.kind === "editor" ? tab.path : undefined;
+      },
+    });
+  };
+
+  return (
+    <div className="relative h-full">
+      <div
+        data-testid="phone-card"
+        aria-hidden={active !== CARD_TAB}
+        className={cn(
+          "absolute inset-0 flex flex-col",
+          active !== CARD_TAB && "invisible pointer-events-none",
+        )}
+      >
+        <header className="flex h-11 shrink-0 items-center border-b px-4 text-section">
+          Check the phone screens
+        </header>
+        <div
+          ref={card}
+          data-testid="phone-card-body"
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3"
+        >
+          {Array.from({ length: 14 }, (_, i) => (
+            <p key={`c${i}`} className="text-body">
+              {`Comment ${i + 1}: a line of the card's thread, so the card scrolls before its files.`}
+            </p>
+          ))}
+          <AttachmentContext.Provider
+            value={{
+              store,
+              open: (a) => show(a),
+              answers: 0,
+              answered: () => {},
+            }}
+          >
+            <AttachmentList attachments={FILES.map((f) => f.a)} />
+          </AttachmentContext.Provider>
+          {Array.from({ length: 6 }, (_, i) => (
+            <p key={`r${i}`} className="text-body">
+              {`Reply ${i + 1}: more of the thread under the files.`}
+            </p>
+          ))}
+        </div>
+      </div>
+      <div
+        data-testid="phone-file"
+        aria-hidden={active === CARD_TAB}
+        className={cn(
+          "absolute inset-0 px-3 pt-2 pb-2",
+          active === CARD_TAB && "invisible pointer-events-none",
+        )}
+      >
+        <EditorStack
+          tabs={tabs}
+          activeId={active}
+          onDirtyChange={() => {}}
+          registerHandle={() => {}}
+          onCloseTab={() => {}}
+          onSetMarkdownView={() => {}}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** Mounts the phone over the page; `notch` gives it an iPhone's safe areas. */
+export function mountCardFiles(notch: boolean, set: CardSet = "three"): void {
+  FILES = SETS[set];
+  window.__cardFiles = [];
+  answerDesktopFiles();
+  if (notch) {
+    document.documentElement.style.setProperty("--safe-top", "47px");
+    document.documentElement.style.setProperty("--safe-bottom", "34px");
+  }
+  const host = document.createElement("div");
+  Object.assign(host.style, {
+    position: "fixed",
+    inset: "0",
+    // Over everything the page under it draws, its board's own bar included.
+    zIndex: "100",
+    background: "var(--background)",
+    paddingTop: "var(--safe-top, 0px)",
+    paddingBottom: "var(--safe-bottom, 0px)",
+  });
+  document.body.append(host);
+  createRoot(host).render(
+    <ThemeProvider>
+      <Phone />
+    </ThemeProvider>,
+  );
+}
