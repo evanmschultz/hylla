@@ -154,6 +154,27 @@ describe("Try again on tabs whose shells could not be read", () => {
     dismiss.mockRestore();
   });
 
+  // The banner says the terminals could not be read. Any read of them that
+  // works, as the list every surface reads, makes that untrue, Try again or
+  // not.
+  it("clears the could-not-read banner on any read of the terminals that works", async () => {
+    const { toast } = await import("sonner");
+    const { refreshTerminalNames } = await import(
+      "@/modules/terminal/lib/terminalNames"
+    );
+    const dismiss = vi.spyOn(toast, "dismiss");
+    desktop.refuse = "terminal sessions: the service did not answer";
+    mounted();
+    await askShellsAgain();
+    const afterFailure = dismiss.mock.calls.some(
+      (c) => c[0] === "terminal-read",
+    );
+    await refreshTerminalNames();
+    expect([afterFailure, desktop.asked]).toEqual([false, 1]);
+    expect(dismiss).toHaveBeenCalledWith("terminal-read");
+    dismiss.mockRestore();
+  });
+
   // The read says the shell ended with the restart: the pane is now a kept
   // tab like any other, so its new shell names the saved terminal it takes
   // the place of, and every phone showing that tab follows it there.

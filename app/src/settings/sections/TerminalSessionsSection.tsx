@@ -127,13 +127,13 @@ export function TerminalSessionsSection() {
     setBusy(true);
     forget();
     // Before the call: the computer's list can drop it before the call returns.
-    markClosedHere(s.id, s.shellPid);
+    markClosedHere(s.computer, s.id, s.shellPid);
     try {
       // Ended, not let go: the tab showing it hears the exit and closes.
       await invoke("pty_end", { id: s.id });
       await refreshTerminalNames();
     } catch (err) {
-      unmarkClosedHere(s.id, s.shellPid);
+      unmarkClosedHere(s.computer, s.id, s.shellPid);
       setActionError({
         id: s.id,
         text: `Could not close “${nameOf(s)}”: ${message(err)}`,

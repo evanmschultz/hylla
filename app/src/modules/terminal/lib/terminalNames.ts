@@ -11,6 +11,7 @@ import { isLinkFailure } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
+import { terminalsReadAgain } from "./reattach";
 
 export type TerminalSession = {
   id: number;
@@ -29,6 +30,11 @@ export type TerminalSession = {
   ended: number | null;
   /** The terminal service holding it: one per data folder. */
   service: string;
+  /**
+   * The computer's own id, the same on every list it gives: numbers repeat
+   * across computers, so a terminal is its computer and its number.
+   */
+  computer: string;
 };
 
 /** `RENAMED_EVENT` in `src-tauri/src/modules/pty/mod.rs`. */
@@ -101,6 +107,17 @@ export const useTerminalNames = create<State>(() => ({
   loaded: false,
 }));
 
+let computerListed: string | null = null;
+
+/**
+ * The id of the computer whose list was read last, or null before any list
+ * named one. A list with no terminal names none and changes nothing: the
+ * link it came over is the same computer's.
+ */
+export function listedComputer(): string | null {
+  return computerListed;
+}
+
 /** A terminal's name now, by its number, or its number where none is known. */
 export function terminalName(id: number): string {
   return useTerminalNames.getState().names.get(id) ?? `Terminal ${id}`;
@@ -129,12 +146,19 @@ export function refreshTerminalNames(): Promise<void> {
           throw new Error(
             `pty_sessions answered ${JSON.stringify(sessions)}, not a list of terminals`,
           );
+        const named = (sessions as Partial<TerminalSession>[]).find(
+          (s) => typeof s.computer === "string",
+        )?.computer;
+        if (named !== undefined) computerListed = named;
         useTerminalNames.setState({
           sessions,
           names: terminalNames(sessions),
           error: null,
           loaded: true,
         });
+        // The service answered which terminals run: a banner saying they
+        // could not be read is no longer true.
+        terminalsReadAgain();
       } catch (e) {
         // The phone's link is away or coming back: its banner says so, the
         // names shown stay, and the list is read again once the link is live.

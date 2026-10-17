@@ -126,6 +126,7 @@ import {
 } from "@/modules/terminal";
 import { sayTabGone } from "@/modules/terminal/lib/closedHere";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+import { listedComputer } from "@/modules/terminal/lib/terminalNames";
 import {
   desktopPtyForLeaf,
   ptyIdForLeaf,
@@ -411,7 +412,12 @@ export default function App() {
         openFeatureTab("kanban");
       }
       closeTab(gone.tabId);
-      sayTabGone(`gone:${gone.tabId}`, gone.name, gone.sessionId);
+      sayTabGone(
+        `gone:${gone.tabId}`,
+        gone.name,
+        gone.sessionId,
+        listedComputer(),
+      );
     },
     mirrorLeafTab,
   );
@@ -438,7 +444,7 @@ export default function App() {
       const pty = desktopPtyForLeaf(leafId);
       const name = shownName(tab, pty);
       closePaneByLeaf(leafId);
-      sayTabGone(`gone-leaf:${leafId}`, name, pty);
+      sayTabGone(`gone-leaf:${leafId}`, name, pty, listedComputer());
     });
   }, [closePaneByLeaf, openFeatureTab]);
 

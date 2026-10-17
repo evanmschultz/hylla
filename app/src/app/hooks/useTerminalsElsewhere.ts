@@ -20,6 +20,8 @@ import {
   READ_AGAIN_FAILED_EVENT,
   readShellsAgain,
   settleUnreadShells,
+  terminalsReadAgain,
+  UNREAD_BANNER,
 } from "@/modules/terminal/lib/reattach";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { refreshTerminalNames } from "@/modules/terminal/lib/terminalNames";
@@ -153,10 +155,10 @@ export function useShellsReadAgain(
       if (plan.untabbed.length > 0 || plan.claims.size > 0)
         void refreshTerminalNames();
       // Read at last: the standing "could not read" banner is no longer true.
-      if (shells.kind === "read") toast.dismiss("terminal-read");
+      if (shells.kind === "read") terminalsReadAgain();
       if (shells.kind === "failed") {
         toast.error("Still could not read which terminals are running", {
-          id: "terminal-read",
+          id: UNREAD_BANNER,
           description:
             "Every saved tab is kept as it was. Each one shows the detail.",
         });

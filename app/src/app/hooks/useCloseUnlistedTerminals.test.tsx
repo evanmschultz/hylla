@@ -70,6 +70,7 @@ const session = (id: number): TerminalSession => ({
   outputMs: 0,
   ended: null,
   service: "/data/sessions.sock",
+  computer: "3f1c9a52-7d10-4c1e-9a7b-0d5e2f6a8b41",
 });
 
 /** The terminal service's listing, as a read of it lands. */

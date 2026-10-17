@@ -4570,6 +4570,81 @@ mod tests {
         );
     }
 
+    /// The desktop that opens a terminal holds it first too (DL-657 item 2),
+    /// a new shell in a kept tab's place included: a phone that follows that
+    /// tab onto the new shell attaches it and takes nothing, so both devices
+    /// say the desktop has control until the phone types or taps.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_desktop_that_opens_a_terminal_holds_it_first() {
+        use tauri::Manager as _;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        // Served first: the declared hold is what lets anyone read control.
+        let server = testing::serve(
+            &declaration(Some("pty_close,remote_pty_attach,terminal_owner")),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let request = crate::modules::pty::OpenRequest {
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            workspace: None,
+            blocks: Some(false),
+            shell: Some("/bin/sh".to_owned()),
+            replay_ring_bytes: Some(65_536),
+            page: Some((
+                tauri::ipc::Channel::new(|_| Ok(())),
+                tauri::ipc::Channel::new(|_| Ok(())),
+            )),
+            // A kept tab's "Start a new shell" on the desktop.
+            replaces: Some(4_000_011),
+        };
+        let opened = crate::modules::pty::open(
+            app.handle().clone(),
+            &app.state::<crate::modules::pty::PtyState>(),
+            &app.state::<crate::modules::workspace::WorkspaceRegistry>(),
+            request,
+        )
+        .await
+        .expect("the desktop window opens a terminal");
+        let pty = opened.id;
+        let owner = || {
+            super::super::share::owner_of(pty)
+                .and_then(|o| o.owner)
+                .map(|h| (h.device, h.connection))
+        };
+        let after_open = owner();
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        let attached = ask(&mut ip, &mut seen, attach_to(1, pty, "iphone")).await;
+        let after_attach = owner();
+        let asked = ask(
+            &mut ip,
+            &mut seen,
+            with_args(2, "terminal_owner", serde_json::json!({"id": pty})),
+        )
+        .await;
+        let phone_reads = match &asked {
+            DesktopFrame::OkJson { value, .. } => Some(value["owner"].clone()),
+            _ => None,
+        };
+        crate::modules::pty::pty_close(app.handle().clone(), app.state(), pty)
+            .expect("the desktop closes it");
+        let desktop = Some(("this Mac".to_owned(), 0));
+        assert_eq!(
+            (after_open, after_attach, phone_reads),
+            (
+                desktop.clone(),
+                desktop,
+                Some(serde_json::json!({"device": "this Mac", "connection": 0}))
+            ),
+            "attach {attached:?}\nasked {asked:?}"
+        );
+    }
+
     /// The desktop's own window has no way to learn its grid moved except the
     /// SIZE riding the ownership word, so the FIRST word after a take must
     /// already carry the size the PTY ended at. A word built before the size

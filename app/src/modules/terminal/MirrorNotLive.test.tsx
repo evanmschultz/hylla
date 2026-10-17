@@ -218,6 +218,27 @@ describe("a mirrored terminal whose stream is away", () => {
     expect(cover()).toBeNull();
   });
 
+  // Proof 5 h3: the frame reaching the view is not the screen on the grid;
+  // xterm draws it a frame later, and lifting the cover at the frame showed
+  // that blank frame between "Connecting…" and the first screen.
+  it("keeps 'Connecting…' over its leaf until the grid has drawn the first screen", async () => {
+    const v = await view();
+    render(
+      <MirrorLiveCover connection={v.connection} leafId={501}>
+        <span>who has control</span>
+      </MirrorLiveCover>,
+    );
+    await v.stream(true);
+    await v.draw();
+    const atFrame = [cover()?.getAttribute("data-connecting"), owner()];
+    act(() => markLeafScreen(501));
+    expect([atFrame, cover(), owner() !== null]).toEqual([
+      ["true", null],
+      null,
+      true,
+    ]);
+  });
+
   // A tab shown again draws its cover afresh over a screen that came long
   // ago; a quiet terminal is not one on its way.
   it("never says connecting over a screen drawn before the cover was", async () => {

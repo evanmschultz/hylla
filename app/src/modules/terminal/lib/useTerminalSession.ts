@@ -26,7 +26,12 @@ import { DormantRing } from "./dormantRing";
 import { keptNoticeOf } from "./keptTabs";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
-import { forgetLeafScreen, markLeafScreen } from "./leafScreen";
+import {
+  forgetLeafScreen,
+  leafHasScreen,
+  markLeafScreen,
+  whenPainted,
+} from "./leafScreen";
 import { TYPING_NOT_SENT } from "./linkAwayWords";
 import type { OpenedElsewhere } from "./openedElsewhere";
 import {
@@ -172,6 +177,10 @@ type Session = {
   // The write failure last said in the pane, until a write lands again: one
   // line per fault, never one per keystroke.
   writeFault: string | null;
+  // Bytes reached this leaf, drawn yet or not.
+  bytesCame: boolean;
+  // Waiting for the grid named to paint this leaf's first bytes.
+  drawWatch: { term: Terminal; stop: () => void } | null;
 };
 
 const sessions = new Map<number, Session>();
@@ -771,6 +780,8 @@ function ensureSession(
     remoteSizes: null,
     remoteReplay: [],
     writeFault: null,
+    bytesCame: false,
+    drawWatch: null,
   };
   sessions.set(leafId, session);
 
@@ -828,7 +839,7 @@ function sayScreen(leafId: number, s: Session): void {
 function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
   const s = sessions.get(leafId);
   if (!s) return;
-  if (bytes.length > 0) markLeafScreen(leafId);
+  if (bytes.length > 0) s.bytesCame = true;
   if (s.remoteReplaying && s.remoteSizes) {
     // A part is parsed at its size only once it is whole, and the link
     // splits parts across chunks wherever its frames end.
@@ -838,9 +849,34 @@ function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
   // Retained slots keep parsing live (render paused); the ring is only for
   // leaves whose buffer was stolen or never bound.
   const slot = getLiveSlotForLeaf(leafId);
-  if (slot) slot.term.write(bytes);
-  else if (s.remoteReplaying) s.dormantRing.pushWhole(bytes);
+  if (slot) {
+    slot.term.write(bytes);
+    watchFirstDraw(leafId, s);
+  } else if (s.remoteReplaying) s.dormantRing.pushWhole(bytes);
   else s.dormantRing.push(bytes);
+}
+
+/**
+ * The leaf has a screen once its grid has PAINTED bytes, not once they
+ * arrived: xterm parses, then draws a frame later, and a cover lifted at the
+ * arrival shows that blank frame. Armed wherever bytes go into a grid; a
+ * grid that loses the leaf first leaves it to the next bind.
+ */
+function watchFirstDraw(leafId: number, s: Session): void {
+  if (!s.bytesCame || s.disposed || leafHasScreen(leafId)) return;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  if (!term || s.drawWatch?.term === term) return;
+  s.drawWatch?.stop();
+  const stop = whenPainted(term, () => {
+    if (s.drawWatch?.term === term) s.drawWatch = null;
+    if (!s.disposed && isLeafGrid(leafId, term)) markLeafScreen(leafId);
+  });
+  s.drawWatch = { term, stop };
+}
+
+function stopDrawWatch(s: Session): void {
+  s.drawWatch?.stop();
+  s.drawWatch = null;
 }
 
 const SPAWN_RETRY_DELAY_MS = 250;
@@ -1152,6 +1188,7 @@ function unmuteRemoteReplay(leafId: number, s: Session): void {
     s.remoteReplay = [];
     if (term) {
       writeAtSizes(term, replayParts(replay, sizes, s), () => {});
+      watchFirstDraw(leafId, s);
     } else {
       s.dormantRing.pushWhole(replay);
       s.parkedSizes = sizes;
@@ -1382,11 +1419,13 @@ function writeReplay(
   got: ReattachReply,
 ): void {
   s.replyMute++;
+  if (bytes.length > 0) s.bytesCame = true;
   const term = getLiveSlotForLeaf(leafId)?.term;
   if (term) {
     writeAtSizes(term, replayParts(bytes, got.sizes, got), () => {
       s.replyMute = Math.max(0, s.replyMute - 1);
     });
+    watchFirstDraw(leafId, s);
   } else {
     s.dormantRing.pushWhole(bytes);
     s.replayInRing = true;
@@ -1455,6 +1494,14 @@ export function subscribeEndedNotices(cb: () => void): () => void {
  * shell is.
  */
 export function fillKeptLeaf(leafId: number, pty: number): void {
+  // A pane still bound to the lost connection of this same shell, as one a
+  // paused service lost: it lets go and binds afresh, since closing it would
+  // end the shell it is taking back.
+  const s = sessions.get(leafId);
+  if (s?.pty?.id === pty) {
+    s.pty.release?.();
+    s.pty = null;
+  }
   claimRestoredPty(leafId, pty);
   keptPty.delete(leafId);
   setEndedNotice(leafId, null);
@@ -1934,6 +1981,8 @@ function bindLeafToSlot(leafId: number, s: Session): void {
   snapToOwnerSize(leafId, s);
   s.snapshot = null;
   s.hasSlot = true;
+  // What the ring held is in this grid's queue now.
+  watchFirstDraw(leafId, s);
   if (s.blocks) applyBlockMode(leafId, s.blockMode);
   if (s.lastCwd !== null) s.callbacks.onCwd?.(s.lastCwd);
   if (s.pendingExit !== null) {
@@ -1946,6 +1995,7 @@ function bindLeafToSlot(leafId: number, s: Session): void {
 function unbindLeafFromSlot(leafId: number, s: Session): void {
   if (!s.hasSlot) return;
   releaseGridLock(s);
+  stopDrawWatch(s);
   const out = releaseSlot(leafId);
   if (out) adoptGridSize(s, out.cols, out.rows);
   s.hasSlot = false;
@@ -2185,6 +2235,7 @@ export function disposeSession(leafId: number): void {
   commandForgotten(leafId);
   cancelHiddenRelease(s);
   releaseGridLock(s);
+  stopDrawWatch(s);
   releaseOwnerWatch(s);
   disposeLeafSlot(leafId);
   s.hasSlot = false;

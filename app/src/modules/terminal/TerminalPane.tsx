@@ -331,7 +331,7 @@ export const TerminalPane = memo(
               the terminal as it is now has no control to take. */}
           <CoverOnTouch.Provider value={coverTouch}>
             <UnlessEnded leafId={leafId}>
-              <MirrorLiveCover connection={remote.connection}>
+              <MirrorLiveCover connection={remote.connection} leafId={leafId}>
                 <TerminalOwnerCursor
                   pty={remote.sessionId}
                   onTap={() => session.focus()}

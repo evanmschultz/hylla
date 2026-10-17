@@ -183,6 +183,10 @@ fn lost_words(e: &hylla_sessions::ClientError, link: &daemon::Link, name: &str) 
 /// Said of a shell whose terminal service stopped under it.
 pub(crate) const STOPPED_WORDS: &str = "The terminal service stopped, so this shell has ended.";
 
+/// Said of a lost shell the terminal service, asked again, no longer runs.
+pub(crate) const GONE_WORDS: &str =
+    "The terminal service no longer runs this shell, so it has ended.";
+
 /// A desktop shell lost without an exit: the words its page shows, and
 /// whether its terminal service stopped. A stopped service took the shell
 /// with it, so the window keeps the tab as ended (DL-661) rather than leaving

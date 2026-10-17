@@ -37,6 +37,9 @@ let held: TerminalSession[];
 let calls: { cmd: string; args: unknown }[];
 let refuse: string | null;
 
+/** The computer's own id, as its terminal list carries it. */
+const COMPUTER = "3f1c9a52-7d10-4c1e-9a7b-0d5e2f6a8b41";
+
 function terminal(id: number, over: Partial<TerminalSession> = {}) {
   return {
     id,
@@ -48,6 +51,7 @@ function terminal(id: number, over: Partial<TerminalSession> = {}) {
     outputMs: Date.now() - 5 * 60_000,
     ended: null,
     service: "/data/sessions.sock",
+    computer: COMPUTER,
     ...over,
   } satisfies TerminalSession;
 }
@@ -214,7 +218,7 @@ describe("Settings › Terminal sessions", () => {
       }),
     );
     await screen.findByRole("alert");
-    expect(takeClosedHere(3)).toBe(false);
+    expect(takeClosedHere(COMPUTER, 3)).toBe(false);
 
     refuse = null;
     fireEvent.click(
@@ -228,7 +232,11 @@ describe("Settings › Terminal sessions", () => {
     await waitFor(() =>
       expect(screen.getAllByTestId("terminal-session-row")).toHaveLength(1),
     );
-    expect(takeClosedHere(7)).toBe(true);
+    // On this computer only: its numbers mean nothing on another.
+    expect([
+      takeClosedHere("another computer", 7),
+      takeClosedHere(COMPUTER, 7),
+    ]).toEqual([false, true]);
   });
 
   it("shows a long name on one line, whole on hover, with every action still there", async () => {

@@ -8,47 +8,68 @@ import { goneWords } from "./keptTabs";
  * kept until its tab's going is said, so the tab can say it was closed.
  */
 
-/** Terminals the person closed here, by number, with the shell each ran. */
-const closed = new Map<number, number>();
+/**
+ * Terminals the person closed here, by computer and number, with the shell
+ * each ran. A number is never handed out again on its computer, but another
+ * computer this device pairs with hands out the same numbers.
+ */
+const closed = new Map<string, number>();
+
+/** One terminal, as a key: its computer's own id, then its number. */
+function keyOf(computer: string, id: number): string {
+  return JSON.stringify([computer, id]);
+}
 
 /** Said of a terminal the person closed: what they asked for, done. */
 export function closedWords(name: string): string {
   return `Closed “${name}”.`;
 }
 
-/** The person is closing terminal `id`, which runs shell `shellPid`. */
-export function markClosedHere(id: number, shellPid: number): void {
-  closed.set(id, shellPid);
+/**
+ * The person is closing terminal `id` on the computer whose list names it
+ * `computer`, and it runs shell `shellPid`.
+ */
+export function markClosedHere(
+  computer: string,
+  id: number,
+  shellPid: number,
+): void {
+  closed.set(keyOf(computer, id), shellPid);
 }
 
 /** The close did not happen: nothing may later say it did. */
-export function unmarkClosedHere(id: number, shellPid: number): void {
-  if (closed.get(id) === shellPid) closed.delete(id);
+export function unmarkClosedHere(
+  computer: string,
+  id: number,
+  shellPid: number,
+): void {
+  const key = keyOf(computer, id);
+  if (closed.get(key) === shellPid) closed.delete(key);
 }
 
 /**
- * Whether the person closed terminal `id` here, said once. A number is never
- * handed out again, so it alone names the terminal: the shell pid a tab
- * saved need not be the one the list read, and a close must never be said
- * as a loss.
+ * Whether the person closed terminal `id` of `computer` here, said once. On
+ * its computer a number alone names the terminal: the shell pid a tab saved
+ * need not be the one the list read, and a close must never be said as a
+ * loss.
  */
-export function takeClosedHere(id: number): boolean {
-  if (!closed.has(id)) return false;
-  closed.delete(id);
-  return true;
+export function takeClosedHere(computer: string, id: number): boolean {
+  return closed.delete(keyOf(computer, id));
 }
 
 /**
  * Says a phone tab whose terminal left the computer's list: as closed, in a
  * plain information line, when the person closed it here; otherwise as gone,
- * among the notices of what the link cost.
+ * among the notices of what the link cost. `computer` is the id the list
+ * carried; null where no list has said it, which matches no close.
  */
 export function sayTabGone(
   source: string,
   name: string,
   id: number | null,
+  computer: string | null,
 ): void {
-  if (id !== null && takeClosedHere(id)) {
+  if (id !== null && computer !== null && takeClosedHere(computer, id)) {
     sayLinkInfo(source, closedWords(name));
     return;
   }

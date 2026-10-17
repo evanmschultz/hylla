@@ -26,6 +26,7 @@ import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import {
   describedName,
   folderName,
+  listedComputer,
   refreshTerminalNames,
   SESSIONS_EVENT,
   startTerminalNames,
@@ -48,6 +49,7 @@ function session(
     outputMs: 2,
     ended: null,
     service: "/data/sessions.sock",
+    computer: "3f1c9a52-7d10-4c1e-9a7b-0d5e2f6a8b41",
     ...over,
   };
 }
@@ -164,6 +166,24 @@ describe("reading the terminals from the service", () => {
       "[hylla] could not list the terminals:",
       error,
     );
+  });
+
+  // A close is matched by computer and number; the computer is the one whose
+  // list was read last. A list with no terminal is the same computer's.
+  it("knows which computer listed its terminals last, through an empty list", async () => {
+    service.answer = [session(1, { computer: "computer-a" })];
+    await refreshTerminalNames();
+    const first = listedComputer();
+    service.answer = [];
+    await refreshTerminalNames();
+    const empty = listedComputer();
+    service.answer = [session(1, { computer: "computer-b" })];
+    await refreshTerminalNames();
+    expect([first, empty, listedComputer()]).toEqual([
+      "computer-a",
+      "computer-a",
+      "computer-b",
+    ]);
   });
 
   it("a terminal running another program is renamed when the service says so, shown or not", async () => {

@@ -78,6 +78,9 @@ async function mirrored({ count = 200, cut = false } = {}) {
     mirror.send({ kind: "replay-end" });
   });
   await act(() => parsed(term));
+  // On screen, as a person sees it: the grid has drawn the replay.
+  const { leafHasScreen } = await import("./lib/leafScreen");
+  await waitFor(() => expect(leafHasScreen(leafId)).toBe(true));
   const scroller = container.querySelector(
     "[data-mirror-scroll]",
   ) as HTMLElement;

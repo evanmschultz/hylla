@@ -358,6 +358,13 @@ pub(crate) async fn open<R: tauri::Runtime>(
                 .expect("spawn pty drop thread");
         }
     }
+    // Opening a terminal is using it (DL-657 item 2): the desktop that opened
+    // it holds control first, before any list or phone hears of it, so a
+    // phone attaching it finds it the desktop's. A phone's opener takes it
+    // at its first attach instead, once its device label is known.
+    if asked_by_a_window {
+        crate::modules::remote::typed_locally(id);
+    }
     log::info!("pty opened id={id} cols={cols} rows={rows} by a window: {asked_by_a_window}");
     tell_listed(&told, id);
     // After the insert, so a window that hears it can bind the terminal.
@@ -948,6 +955,10 @@ pub struct TerminalSession {
     /// The terminal service holding it: one per data directory, so two Hylla
     /// apps on one machine never list each other's terminals.
     pub service: String,
+    /// This computer's own id ([`ids::computer`]), the same on every list it
+    /// gives. Numbers repeat across computers, so a device paired with more
+    /// than one matches a terminal by both.
+    pub computer: String,
 }
 
 /// Every terminal the terminal service holds for this app, by id.
@@ -958,6 +969,7 @@ pub(crate) fn terminal_sessions() -> Result<Vec<TerminalSession>, String> {
     }
     #[cfg(not(unix))]
     {
+        let computer = ids::computer()?;
         let mut out: Vec<TerminalSession> = LIVE
             .read()
             .unwrap()
@@ -974,6 +986,7 @@ pub(crate) fn terminal_sessions() -> Result<Vec<TerminalSession>, String> {
                 output_ms: None,
                 ended: None,
                 service: "this app".to_owned(),
+                computer: computer.clone(),
             })
             .collect();
         out.sort_by_key(|s| s.id);
@@ -984,6 +997,7 @@ pub(crate) fn terminal_sessions() -> Result<Vec<TerminalSession>, String> {
 #[cfg(unix)]
 fn sessions_in(link: &daemon::Link) -> Result<Vec<TerminalSession>, String> {
     let service = link.service().display().to_string();
+    let computer = ids::computer()?;
     let mut out = Vec::new();
     for listed in link.list()? {
         let Some(id) = daemon::parse_name(&listed.session) else {
@@ -1003,6 +1017,7 @@ fn sessions_in(link: &daemon::Link) -> Result<Vec<TerminalSession>, String> {
             output_ms: listed.output_ms,
             ended: listed.exited.map(session::exit_code),
             service: service.clone(),
+            computer: computer.clone(),
         });
     }
     out.sort_by_key(|s| s.id);
@@ -1326,6 +1341,13 @@ pub async fn pty_shells_read(
     let adopted = state.adopted.clone();
     tauri::async_runtime::spawn_blocking(move || {
         adopt_once(&app, &sessions, &next_id, &adopted)?;
+        #[cfg(unix)]
+        {
+            let link = daemon::link()?;
+            retake_lost(link, &sessions, &next_id, |found| {
+                session::adopt(&app, link, found)
+            })?;
+        }
         let live = held_ids(&sessions);
         let (closed, ended) = closed_and_ended()?;
         Ok(Detached {
@@ -1336,6 +1358,55 @@ pub async fn pty_shells_read(
     })
     .await
     .map_err(|e| format!("pty_shells_read: {e}"))?
+}
+
+/// Every terminal this process holds whose shell it lost without an exit,
+/// asked of the terminal service again: lost to a paused service, the shell
+/// may run on, and a read that only re-listed it would bind the pane to the
+/// lost connection and say "lost" again. A shell the service still runs is
+/// taken back on a new connection, live; one it no longer runs says so; a
+/// service that still does not answer fails the read, so no tab changes
+/// (DL-661 item 3).
+#[cfg(unix)]
+fn retake_lost(
+    link: &'static daemon::Link,
+    sessions: &Sessions,
+    next_id: &AtomicU32,
+    adopt: impl Fn(session::Adoptee) -> Result<Arc<Session>, String>,
+) -> Result<(), String> {
+    let lost: Vec<(u32, Arc<Session>)> = sessions
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, s)| session::is_lost(s))
+        .map(|(&id, s)| (id, s.clone()))
+        .collect();
+    let mut back = false;
+    for (id, s) in lost {
+        let Some((_, name)) = s.held() else {
+            continue;
+        };
+        match link.running(name) {
+            Ok(true) => {
+                // Let go of here, so the adoption below takes it in afresh.
+                sessions.write().unwrap().remove(&id);
+                back = true;
+            }
+            Ok(false) => {
+                session::lock_sink(&s.sink).ended =
+                    Some(session::Gone::Lost(session::GONE_WORDS.to_owned()))
+            }
+            Err(why) => {
+                return Err(format!(
+                    "the terminal service did not answer whether terminal {id}'s shell runs: {why}"
+                ))
+            }
+        }
+    }
+    if back {
+        adopt_from(link, sessions, next_id, adopt)?;
+    }
+    Ok(())
 }
 
 /// The terminals a person closed, and why any other saved shell is gone.
@@ -3885,6 +3956,27 @@ mod tests {
             std::sync::mpsc::Sender<()>,
             thread::JoinHandle<()>,
         ) {
+            stand_in_daemon(Ending::Dies)
+        }
+
+        /// How the stand-in daemon stops serving its terminal.
+        enum Ending {
+            /// Removes its socket and closes, as a killed daemon's kernel does.
+            Dies,
+            /// Drops the terminal's connection and answers nothing more while
+            /// its socket stays, as a paused (SIGSTOP) daemon is seen: a new
+            /// connection lands and hears nothing. A second word ends it.
+            Pauses,
+        }
+
+        fn stand_in_daemon(
+            ending: Ending,
+        ) -> (
+            &'static Link,
+            tempfile::TempDir,
+            std::sync::mpsc::Sender<()>,
+            thread::JoinHandle<()>,
+        ) {
             use hylla_sessions::proto::{self, Tag};
             use hylla_sessions::Listed;
             use std::os::unix::net::UnixListener;
@@ -3940,6 +4032,12 @@ mod tests {
                         proto::write_json(&mut stream, Tag::Attached, &attached).unwrap();
                         proto::write_replay(&mut stream, b"").unwrap();
                         let _ = dying.recv();
+                        if let Ending::Pauses = ending {
+                            drop(stream);
+                            // Never accepts again: a connection waits unheard.
+                            let _ = dying.recv();
+                            return;
+                        }
                         std::fs::remove_file(&socket).expect("the socket goes with it");
                         drop(listener);
                         drop(stream);
@@ -4078,6 +4176,190 @@ mod tests {
             drop(session);
             let closed = map.write().unwrap().remove(&18).expect("held until closed");
             close_session(18, closed);
+        }
+
+        /// A paused service under a terminal no page shows yet: whether its
+        /// shell runs is unknown, so the window is still told, keeps the tab
+        /// as "could not be checked" with Try again, and never as ended.
+        #[test]
+        fn a_paused_service_under_an_unshown_terminal_is_told_unchecked() {
+            let (link, _dir, pause, serving) = stand_in_daemon(Ending::Pauses);
+            let map = Sessions::default();
+            let lost = Lost::default();
+            let (_, data) = recording();
+            let (_, exit) = exits();
+            let session = try_open_with(
+                link,
+                &map,
+                28,
+                &sh(),
+                Some((data, exit)),
+                lost.clone(),
+                &shared(),
+            )
+            .expect("the stand-in starts the shell");
+            // The page goes, as at a reload: no page is bound when it pauses.
+            assert_eq!(detach_all(&map), vec![28]);
+            pause.send(()).expect("pause the daemon");
+            wait_for("the window to be told", || !lost.lock().unwrap().is_empty());
+            let told = lost.lock().unwrap().clone();
+            pause.send(()).expect("end the stand-in");
+            serving.join().expect("the stand-in daemon");
+            assert!(
+                told.len() == 1 && told[0].unchecked && !told[0].stopped,
+                "an unshown terminal's paused service went untold: {told:?}"
+            );
+            drop(session);
+            let closed = map.write().unwrap().remove(&28).expect("held until closed");
+            close_session(28, closed);
+        }
+
+        /// Terminal numbers repeat across computers, so every list names its
+        /// computer by the data directory's own uuid: the same on every list
+        /// and every terminal, never the service's socket path, which moves
+        /// with the data folder.
+        #[test]
+        fn every_terminal_listed_names_its_computer_by_a_stable_id() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let first = open_in(link, &map, 29, data, exit);
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let second = open_in(link, &map, 30, data, exit);
+            let once = sessions_in(link).expect("the service lists");
+            let again = sessions_in(link).expect("the service lists");
+            let computers: std::collections::BTreeSet<String> = once
+                .iter()
+                .chain(&again)
+                .map(|t| t.computer.clone())
+                .collect();
+            let ours = ids::computer().expect("this computer's id");
+            first.kill().expect("end the shell");
+            second.kill().expect("end the shell");
+            assert_eq!(
+                (
+                    once.len(),
+                    computers.into_iter().collect::<Vec<_>>(),
+                    uuid::Uuid::parse_str(&ours).is_ok(),
+                    once.iter().any(|t| t.computer == t.service),
+                ),
+                (2, vec![ours], true, false),
+            );
+        }
+
+        /// The shells read again, as a pane's Try again reads them, through
+        /// the production read on `link`.
+        fn read_again(link: &'static Link, map: &Sessions) -> Result<(), String> {
+            let next = AtomicU32::new(1);
+            retake_lost(link, map, &next, |found| {
+                let id = found.id;
+                session::adopt_with(link, found, None, host(map, id))
+            })
+        }
+
+        /// Loses terminal `id`'s connection while the service still runs its
+        /// shell, as a paused service that comes back leaves it.
+        fn lose_connection(link: &'static Link, id: u32, lost: &Lost) {
+            let taker = link
+                .attach(&format!("desktop-{id}"))
+                .expect("attach")
+                .expect("the session");
+            wait_for("the loss", || !lost.lock().unwrap().is_empty());
+            // A dropped connection leaves the shell running in the service.
+            drop(taker);
+        }
+
+        /// Proof 5 (K2): a paused service came back, and Try again said
+        /// "lost" again: the read re-listed the lost terminal, and the pane
+        /// bound to its dead connection. Read again, a shell the service
+        /// still runs comes back live, and typing reaches it.
+        #[test]
+        fn reading_the_shells_again_takes_back_a_lost_shell_that_still_runs() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let lost = Lost::default();
+            let _first = open_telling(link, &map, 24, data, exit, lost.clone());
+            type_into(&map, 24, "echo be$((1+1))fore\n");
+            wait_for("the shell", || has(&page, "be2fore"));
+            lose_connection(link, 24, &lost);
+
+            read_again(link, &map).expect("the service answers");
+            let (again, data) = recording();
+            let (_, exit) = quiet();
+            let got = reattach(&map, 24, data, exit).expect("reattach");
+            let typed = write_by_id(&map, 24, b"echo ba$((1+2))ck\n");
+            wait_for("typing to reach the shell again", || has(&again, "ba3ck"));
+            assert_eq!((got.exited, got.lost, typed), (None, None, Ok(())));
+            let closed = map.write().unwrap().remove(&24).expect("held");
+            close_session(24, closed);
+        }
+
+        /// The service, asked again, no longer runs the lost shell: the
+        /// pane says it ended, never that the service did not answer.
+        #[test]
+        fn reading_again_a_lost_shell_the_service_no_longer_runs_says_it_ended() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let lost = Lost::default();
+            let _first = open_telling(link, &map, 26, data, exit, lost.clone());
+            let mut taker = link
+                .attach("desktop-26")
+                .expect("attach")
+                .expect("the session");
+            wait_for("the loss", || !lost.lock().unwrap().is_empty());
+            taker.close().expect("end the shell");
+            wait_for("the daemon to forget it", || names(link).is_empty());
+
+            read_again(link, &map).expect("the service answers");
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let got = reattach(&map, 26, data, exit).expect("reattach");
+            assert_eq!(got.lost.as_deref(), Some(session::GONE_WORDS));
+            let closed = map.write().unwrap().remove(&26).expect("held");
+            close_session(26, closed);
+        }
+
+        /// A service that still does not answer fails the read: no tab may
+        /// change on a guess (DL-661 item 3).
+        #[test]
+        fn reading_again_while_the_service_is_still_paused_fails() {
+            use std::os::unix::net::UnixListener;
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let lost = Lost::default();
+            let _first = open_telling(link, &map, 27, data, exit, lost.clone());
+            lose_connection(link, 27, &lost);
+            // A service bound and answering nothing, as a paused one is.
+            let dir = tempfile::Builder::new()
+                .prefix("hl")
+                .tempdir()
+                .expect("a socket dir");
+            let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+            let paused: &'static Link = Box::leak(Box::new(
+                crate::modules::pty::daemon::test_support::starting(
+                    dir.path(),
+                    bounds,
+                    "/nonexistent".into(),
+                    "/nonexistent".into(),
+                ),
+            ));
+            let _silent = UnixListener::bind(paused.socket()).expect("bind");
+            let said = read_again(paused, &map);
+            let held = map.read().unwrap().contains_key(&27);
+            assert!(
+                said.as_ref().is_err_and(|e| e.contains("terminal 27")) && held,
+                "{said:?}, held {held}"
+            );
+            let closed = map.write().unwrap().remove(&27).expect("held");
+            close_session(27, closed);
         }
 
         /// A connection dropped while the daemon still runs the shell is not

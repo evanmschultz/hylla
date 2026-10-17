@@ -55,33 +55,49 @@ function onItsWay(
  * its attach. The answer declares how long the desktop holds typing, so only
  * an answered view holds what is typed while the link is away.
  */
-export function useMirrorShown(connection: RemoteConnection): {
+export function useMirrorShown(
+  connection: RemoteConnection,
+  leafId?: number,
+): {
   shown: MirrorShown;
   answered: boolean;
 } {
+  // A leaf's grid says when a screen is on it; a frame only says one is on
+  // its way, a frame before the grid draws it. With no leaf, the frame.
+  const drawnNow = () =>
+    leafId === undefined ? connection.drawn === true : leafHasScreen(leafId);
   // Said from the first paint: an empty grid is not a screen a moment old,
   // and the wait would be a blank pane with nothing said over it.
   const [shown, setShown] = React.useState<MirrorShown>(() =>
-    onItsWay(connection.drawn === true, connection) ? "connecting" : "live",
+    onItsWay(drawnNow(), connection) ? "connecting" : "live",
   );
   const [answered, setAnswered] = React.useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `drawnNow` reads only `connection` and `leafId`
   React.useEffect(() => {
     if (connection.onStreaming === undefined) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     // Whether a screen has been drawn in this view. An answered attach is not
     // one: until a frame comes the grid is empty, and nothing may call it a
     // last screen, nor call it live.
-    let came = connection.drawn === true;
+    let came = drawnNow();
     let waited = false;
     const away = (): MirrorShown => notLive(came);
     // Live only once the stream is up AND a screen is in the grid: a shell
     // just started answers its attach before it draws anything.
     const isLive = () => connection.streaming === true && came;
-    const offFrame = connection.on("frame", (frame) => {
-      if (frame.kind !== "output" || frame.data.length === 0 || came) return;
+    const sawScreen = () => {
+      if (came) return;
       came = true;
       read(connection.streaming === true);
-    });
+    };
+    const offFrame =
+      leafId === undefined
+        ? connection.on("frame", (frame) => {
+            if (frame.kind === "output" && frame.data.length > 0) sawScreen();
+          })
+        : subscribeLeafScreen(() => {
+            if (leafHasScreen(leafId)) sawScreen();
+          });
     // A view not attached yet is waiting for its stream too: its tab draws
     // this before the attach, and an attach that never answers says nothing
     // more, so the wait starts here rather than at a change that may not come.
@@ -123,7 +139,7 @@ export function useMirrorShown(connection: RemoteConnection): {
       offClose();
       offLink();
     };
-  }, [connection]);
+  }, [connection, leafId]);
   return { shown, answered };
 }
 
@@ -160,12 +176,15 @@ function NotLiveCover({
  */
 export function MirrorLiveCover({
   connection,
+  leafId,
   children,
 }: {
   connection: RemoteConnection;
+  /** The leaf whose grid draws it: the cover stays until that grid has. */
+  leafId?: number;
   children?: React.ReactNode;
 }): React.ReactNode {
-  const { shown, answered } = useMirrorShown(connection);
+  const { shown, answered } = useMirrorShown(connection, leafId);
   if (shown === "live") return children;
   return (
     <NotLiveCover

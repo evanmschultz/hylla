@@ -13,6 +13,11 @@ export type PtySession = {
   write: (data: string) => Promise<void>;
   resize: (cols: number, rows: number) => Promise<void>;
   close: () => Promise<void>;
+  /**
+   * Stops hearing the shell without ending it, for a pane about to bind the
+   * same shell afresh: `close` would end the shell it is taking back.
+   */
+  release?: () => void;
 };
 
 /** How much of a live shell's past came back with it after a reload. */
@@ -88,6 +93,10 @@ function session(id: number, release: () => void): PtySession {
       } finally {
         release();
       }
+    },
+    release: () => {
+      closed = true;
+      release();
     },
   };
 }

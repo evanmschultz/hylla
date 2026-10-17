@@ -3,6 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { hasLeaf, isLeaf, leafIds, type PaneNode, removeLeaf } from "./panes";
 
+/** The banner that says the terminals could not be read: one, however many reads fail. */
+export const UNREAD_BANNER = "terminal-read";
+
 /** Why a saved shell is gone when no person closed it; the desktop's word. */
 export type ShellsEnded = "restart" | "stopped";
 
@@ -180,7 +183,7 @@ export async function askShellsAgain(): Promise<void> {
     // Nothing is there to read them: said, never a button that does nothing.
     console.error("[hylla] Try again on a terminal: no window reads shells");
     toast.error("Could not read which terminals are running", {
-      id: "terminal-read",
+      id: UNREAD_BANNER,
       description: "This window cannot read them. Restart Hylla to try again.",
     });
     return;
@@ -256,13 +259,22 @@ export function settleUnreadShells(
 }
 
 /**
+ * A read of the terminals worked, whichever read it was: the banner saying
+ * they could not be read is no longer true. Each pane still unread keeps its
+ * own Try again.
+ */
+export function terminalsReadAgain(): void {
+  toast.dismiss(UNREAD_BANNER);
+}
+
+/**
  * Tells the person, once, that the desktop could not say which shells are
  * running, so every saved tab was kept as it was. The detail is on each pane.
  */
 export function sayShellsUnread(): void {
   if (boot.kind !== "failed") return;
   toast.error("Could not read which terminals are running", {
-    id: "terminal-read",
+    id: UNREAD_BANNER,
     description:
       "Every saved tab is kept as it was. Each one shows the detail and can read them again.",
   });

@@ -264,6 +264,74 @@ describe("a desktop pane whose shells could not be read", () => {
   });
 });
 
+// Proof 5 (K2): a paused service lost a shown pane's connection, unchecked.
+// Its Try again found the shell running, but the pane closed the terminal it
+// was about to take back: closing a pane's shell ends it.
+describe("a pane whose shell a paused service lost", () => {
+  // Whether the shell runs is unknown: the pane keeps the tab as "could not
+  // be read", with Try again and the desktop's words, never as ended, and
+  // never as a stopped service's.
+  it("is kept unread with the desktop's words, control bytes gone", async () => {
+    const { leafId } = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(41));
+    ipc.emit(session.PTY_LOST_EVENT, {
+      id: 41,
+      message: "no answer\x1b[2J\x07",
+      unchecked: true,
+    });
+    await waitFor(() => expect(session.endedNotice(leafId)).not.toBe(null));
+    expect([session.endedNotice(leafId), session.stoppedUnder(41)]).toEqual([
+      { kind: "unread", error: "no answer [2J " },
+      false,
+    ]);
+  });
+
+  // The same loss told without the word unchecked is no kept tab at all:
+  // the pane says the words and Enter starts a new shell.
+  it("a loss not unchecked keeps no notice", async () => {
+    const { leafId } = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(41));
+    ipc.emit(session.PTY_LOST_EVENT, { id: 41, message: "lost, still runs" });
+    await waitFor(() =>
+      expect(bufferText(termOf(leafId).term)).toContain("lost, still runs"),
+    );
+    expect(session.endedNotice(leafId)).toBe(null);
+  });
+
+  it("takes the same shell back on Try again, never closing it", async () => {
+    const { leafId } = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(41));
+    ipc.emit(session.PTY_LOST_EVENT, {
+      id: 41,
+      message: "the terminal service did not answer",
+      unchecked: true,
+    });
+    await waitFor(() =>
+      expect(session.endedNotice(leafId)?.kind).toBe("unread"),
+    );
+    ipc.answer = (cmd, args) =>
+      cmd === "pty_reattach"
+        ? {
+            cols: 80,
+            rows: 24,
+            replayed: "full",
+            replayBytes: 0,
+            exited: null,
+            lost: null,
+            sizes: [],
+          }
+        : local(cmd, args);
+    // What Try again's read settles a pane whose shell runs to.
+    session.fillKeptLeaf(leafId, 41);
+    await waitFor(() => expect(ipc.commands()).toContain("pty_reattach"));
+    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(41));
+    expect({
+      closed: ipc.commands().includes("pty_close"),
+      notice: session.endedNotice(leafId),
+    }).toEqual({ closed: false, notice: null });
+  });
+});
+
 // DL-661 on the phone: the terminal service restarted, and the desktop keeps
 // its tab on the ended shell. The phone's tab on it is that same tab: it
 // shows the ended state the desktop shows, attaches to nothing, and its
@@ -544,6 +612,53 @@ describe("useTerminalSession remote leaf", () => {
     expect(term.events).toEqual([]);
     await term.flush();
     expect(term.events).toEqual(["write:stale", "reset", "write:fresh"]);
+  });
+
+  // Seen on a simulator (proof 5, h3): "Connecting…" went the moment the
+  // first bytes arrived, a frame before the grid drew them, so a blank pane
+  // showed between the cover and the first screen.
+  it("a mirrored leaf has a screen once its grid drew its first bytes, not once they arrived", async () => {
+    const { leafHasScreen } = await import("./leafScreen");
+    const { leafId, desktop } = await mountRemote();
+    const term = termOf(leafId);
+    await term.flush();
+    const before = leafHasScreen(leafId);
+    const renders: number[] = [];
+    const sub = term.term.onRender(() => renders.push(renders.length));
+    desktop.send({ kind: "output", data: bytes("$ ") });
+    const atArrival = leafHasScreen(leafId);
+    await term.flush();
+    const atParse = leafHasScreen(leafId);
+    await waitFor(() => expect(leafHasScreen(leafId)).toBe(true));
+    sub.dispose();
+    expect([before, atArrival, atParse, renders.length > 0]).toEqual([
+      false,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it("a mirrored replay is a screen once drawn, not while it is still held for its sizes", async () => {
+    const { leafHasScreen } = await import("./leafScreen");
+    const { leafId, desktop } = await mountRemote();
+    const term = termOf(leafId);
+    await term.flush();
+    desktop.send({ kind: "replay-begin", truncated: false });
+    desktop.send({
+      kind: "replay-sizes",
+      sizes: [{ at: 0, cols: 80, rows: 24 }],
+    });
+    desktop.send({ kind: "output", data: bytes("P> old screen\r\n") });
+    const held = leafHasScreen(leafId);
+    desktop.send({ kind: "replay-end" });
+    const ended = leafHasScreen(leafId);
+    await waitFor(() => expect(leafHasScreen(leafId)).toBe(true));
+    expect([held, ended, bufferText(term.term)]).toEqual([
+      false,
+      false,
+      expect.stringContaining("P> old screen"),
+    ]);
   });
 
   // zsh wraps a long line at the margin by writing a space, then `\r\x1b[K`;

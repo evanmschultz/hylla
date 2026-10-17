@@ -82,12 +82,20 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
       remote: { connection, sessionId: PTY },
     });
     await waitFor(() => expect(connection.streaming).toBe(true));
-    // Its first screen: an answered view with nothing drawn is on its way.
+    // Its first screen: an answered view with nothing drawn is on its way,
+    // and stays so until the grid has drawn it, never a blank frame between.
     act(() => mirror.send({ kind: "output", data: PROMPT }));
     const pane = container.firstElementChild as HTMLElement;
     const grid = pane.querySelector("[data-mirror-scroll]");
     expect(grid).not.toBeNull();
-    expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull();
+    expect(
+      pane
+        .querySelector('[data-testid="mirror-not-live"]')
+        ?.getAttribute("data-connecting"),
+    ).toBe("true");
+    await waitFor(() =>
+      expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull(),
+    );
     heldBy(PTY);
     await waitFor(() => expect(ownerMark(pane)).not.toBeNull());
 
@@ -136,7 +144,10 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
     await waitFor(() => expect(connection.streaming).toBe(true));
     act(() => mirror.send({ kind: "output", data: PROMPT }));
     const pane = container.firstElementChild as HTMLElement;
-    expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull();
+    // Once the grid has drawn the first screen.
+    await waitFor(() =>
+      expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull(),
+    );
 
     vi.useFakeTimers();
     act(() => setLinkStatus("lost"));
