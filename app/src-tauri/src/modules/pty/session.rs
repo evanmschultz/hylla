@@ -356,6 +356,10 @@ pub(crate) struct Sink {
     /// stays until the user closes it, so a shell never vanishes without a
     /// word.
     pub ended: Option<Gone>,
+    /// A person closed it from outside its pane. Ending with no page to hear
+    /// it, it is forgotten rather than kept ended: no pane is left to close
+    /// it, and a closed terminal never comes back on any list (DL-660 item 2).
+    pub dismissed: bool,
 }
 
 impl Sink {
@@ -862,6 +866,7 @@ fn start_daemon_session(
             exit,
             reload,
             ended: None,
+            dismissed: false,
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
@@ -999,6 +1004,7 @@ pub(super) fn spawn_command(
                 ring
             }),
             ended: None,
+            dismissed: false,
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
@@ -1208,6 +1214,9 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                         let bound = sink.exit.is_some();
                         sink.ended = Some(Gone::Lost(words.clone()));
                         (false, bound.then_some(words), false)
+                    }
+                    Ended::Exit(_) | Ended::Closed(_) if sink.dismissed && sink.exit.is_none() => {
+                        (true, None, true)
                     }
                     Ended::Exit(code) | Ended::Closed(code) => {
                         if let Some(Err(e)) = sink.exit.as_ref().map(|exit| exit.send(code)) {

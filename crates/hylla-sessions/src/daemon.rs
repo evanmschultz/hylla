@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::exits::Board;
 use crate::proto::{
     self, AttachOnly, Attached, Dismiss, Exited, Handover, Hello, Identity, InputStalled, Listed,
-    Mismatch, NoSession, Open, PROTOCOL, ProtoError, Refused, Rename, ResetModes, Resize, Tag,
+    Mismatch, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename, ResetModes,
+    Resize, Tag,
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
@@ -725,6 +726,10 @@ pub(crate) enum ExitSource {
 pub(crate) struct About {
     #[serde(default)]
     pub(crate) name: Option<String>,
+    /// The device with control: the terminal's own state, so it outlives
+    /// every app and link that draws it (DL-660).
+    #[serde(default)]
+    pub(crate) owner: Option<Owner>,
     #[serde(default)]
     pub(crate) argv: Vec<String>,
     #[serde(default)]
@@ -877,6 +882,7 @@ enum Request {
     Dismiss(Dismiss),
     Rename(Rename),
     ResetModes(String),
+    Own(Own),
 }
 
 impl Sink {
@@ -1014,6 +1020,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         Some((Tag::ResetModes, body)) => proto::parse::<ResetModes>(Tag::ResetModes, &body)
             .map(|r| Request::ResetModes(r.session))
             .map(Some),
+        Some((Tag::Own, body)) => proto::parse::<Own>(Tag::Own, &body)
+            .map(Request::Own)
+            .map(Some),
         Some((got, _)) => Err(ProtoError::Unexpected {
             expected: Tag::Open,
             got,
@@ -1080,6 +1089,42 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                     Tag::NoSession,
                     &NoSession {
                         session: rename.session,
+                    },
+                ),
+            };
+        }
+        Request::Own(own) => {
+            let unreadable =
+                |text: &str| text.trim().is_empty() || text.chars().any(char::is_control);
+            if let Some(owner) = &own.owner
+                && (unreadable(&owner.device) || unreadable(&owner.label))
+            {
+                let message = format!(
+                    "the device with control of a terminal must be named, on one line with no \
+                     control characters: {owner:?}"
+                );
+                return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+            }
+            let held = lock(&core.sessions).get(&own.session).cloned();
+            return match held {
+                Some(session) => {
+                    // Under the sink lock, as a rename is: a handover's picture
+                    // carries who has control, or the change is refused.
+                    let sink = lock(&session.sink);
+                    if core.frozen() {
+                        drop(sink);
+                        let message = MOVING_WORDS.to_owned();
+                        return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+                    }
+                    lock(&session.about).owner = own.owner;
+                    drop(sink);
+                    proto::write_frame(&mut stream, Tag::Done, &[])
+                }
+                None => proto::write_json(
+                    &mut stream,
+                    Tag::NoSession,
+                    &NoSession {
+                        session: own.session,
                     },
                 ),
             };
@@ -1377,6 +1422,7 @@ fn listing(sessions: &Sessions) -> Vec<Listed> {
                 ring_bytes: sink.ring.cap(),
                 exited: sink.exited,
                 name: about.name,
+                owner: about.owner,
                 argv: about.argv,
                 command: None,
                 folder: None,
@@ -1537,6 +1583,7 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         pty::spawn(open).map_err(|e| format!("cannot start {:?}: {e}", open.argv))?;
     let about = About {
         name: None,
+        owner: None,
         argv: open.argv.clone(),
         started_ms: Some(now_ms()),
     };

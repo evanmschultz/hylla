@@ -335,6 +335,24 @@ pub(super) fn next_connection() -> u64 {
 pub struct Holder {
     pub device: String,
     pub connection: u64,
+    /// What the device is known by however often it reconnects: a phone's
+    /// enrolled id, the computer's own word for itself. Control is kept under
+    /// it, so a phone back on a new connection finds its control (DL-660).
+    #[serde(skip)]
+    pub key: String,
+}
+
+impl Holder {
+    /// A connection that carries no enrolled id is known by nothing that
+    /// outlives it.
+    pub(super) fn of_connection(device: String, connection: u64, enrolled: Option<&str>) -> Self {
+        let key = enrolled.map_or_else(|| format!("connection-{connection}"), str::to_owned);
+        Self {
+            device,
+            connection,
+            key,
+        }
+    }
 }
 
 /// One terminal's holder as both ends draw it.
@@ -393,6 +411,19 @@ fn tell(ownership: Ownership) {
 /// `next_connection` starts at 1, so 0 can only be the machine itself.
 pub(super) const DESKTOP_CONNECTION: u64 = 0;
 const DESKTOP_DEVICE: &str = "this Mac";
+/// The computer's key: a phone's enrolled id is never this word.
+const DESKTOP_KEY: &str = "desktop";
+/// The connection of a device with control that is not connected: no
+/// connection is ever numbered this, so no view takes it for its own.
+const AWAY_CONNECTION: u64 = u64::MAX;
+
+fn desktop() -> Holder {
+    Holder {
+        device: DESKTOP_DEVICE.to_owned(),
+        connection: DESKTOP_CONNECTION,
+        key: DESKTOP_KEY.to_owned(),
+    }
+}
 
 /// Who typed into a session, and when. The instant is the whole mechanism:
 /// control follows whoever types and switches as soon as the other side has
@@ -404,6 +435,18 @@ struct Typist {
     /// change and then nothing, so without a renewal the other end's view would
     /// decay out from under a session still being typed into.
     told: Instant,
+    /// Not typing now, whatever `last` says: its link went, or it is what the
+    /// daemon kept from before this launch. It still has control (DL-660), but
+    /// holds nobody off.
+    resting: bool,
+}
+
+/// Whether `me` typing into `id` is news to the other end: someone else had
+/// it, or its holder was resting and so was drawn as not typing.
+fn is_change(typists: &HashMap<u32, Typist>, id: u32, me: &Holder) -> bool {
+    typists
+        .get(&id)
+        .is_none_or(|t| t.holder != *me || t.resting)
 }
 
 /// Per session, so two devices can drive two different terminals but never
@@ -448,7 +491,7 @@ pub(super) fn claim(id: u32, me: &Holder, hold: Duration) -> Result<(), Held> {
 fn claim_at(id: u32, me: &Holder, hold: Duration, now: Instant) -> Result<(), Held> {
     let mut typists = typists();
     if let Some(typist) = typists.get(&id) {
-        if typist.holder.connection != me.connection {
+        if typist.holder.connection != me.connection && !typist.resting {
             let quiet = now.saturating_duration_since(typist.last);
             if quiet < hold {
                 return Err(Held {
@@ -459,7 +502,7 @@ fn claim_at(id: u32, me: &Holder, hold: Duration, now: Instant) -> Result<(), He
             }
         }
     }
-    let changed = typists.get(&id).is_none_or(|t| t.holder != *me);
+    let changed = is_change(&typists, id, me);
     let told = mark(&mut typists, id, me, now, Some(hold));
     if changed {
         follow(&typists, id);
@@ -485,8 +528,9 @@ fn mark(
     now: Instant,
     hold: Option<Duration>,
 ) -> bool {
+    let changed = is_change(typists, id, me);
     let before = typists.get(&id);
-    let changed = before.is_none_or(|t| t.holder != *me);
+    let moved = before.is_none_or(|t| t.holder.key != me.key);
     // Half a hold, so a renewal lands before the other end's view decays.
     let stale = hold.is_some_and(|hold| {
         before.is_some_and(|t| now.saturating_duration_since(t.told) >= hold / 2)
@@ -502,9 +546,50 @@ fn mark(
             holder: me.clone(),
             last: now,
             told: kept,
+            resting: false,
         },
     );
+    if moved {
+        keep(id, me);
+    }
     told
+}
+
+/// Hands who now has control of `id` to the daemon, which outlives every app
+/// and link (DL-660). Queued under the holder's lock and kept by one worker,
+/// so the daemon ends at the last change made, and no lock waits on a socket.
+fn keep(id: u32, holder: &Holder) {
+    let owner = (id, holder.key.clone(), holder.device.clone());
+    #[cfg(test)]
+    KEPT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(owner.clone());
+    #[cfg(not(test))]
+    if let Err(e) = keeper().send(owner) {
+        log::error!("remote: control of terminal {id} could not be kept: {e}");
+    }
+}
+
+#[cfg(not(test))]
+fn keeper() -> MutexGuard<'static, std::sync::mpsc::Sender<(u32, String, String)>> {
+    static KEEPER: LazyLock<Mutex<std::sync::mpsc::Sender<(u32, String, String)>>> =
+        LazyLock::new(|| {
+            let (send, owners) = std::sync::mpsc::channel::<(u32, String, String)>();
+            let spawned = std::thread::Builder::new()
+                .name("hylla-terminal-control".into())
+                .spawn(move || {
+                    for (id, key, label) in owners {
+                        if let Err(e) = crate::modules::pty::keep_owner(id, &key, &label) {
+                            log::error!("remote: control of terminal {id} was not kept: {e}");
+                        }
+                    }
+                });
+            if let Err(e) = spawned {
+                log::error!("remote: nothing can keep who has control of a terminal: {e}");
+            }
+            Mutex::new(send)
+        });
+    KEEPER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The word, built AND sent while the holder's lock is still held, and with the
@@ -521,11 +606,11 @@ fn mark(
 /// that is exactly what makes the order the ends observe the order the holder
 /// actually changed in.
 fn announce(typists: &HashMap<u32, Typist>, id: u32, hold: Duration) {
-    tell(ownership(
-        id,
-        typists.get(&id).map(|t| t.holder.clone()),
-        hold,
-    ));
+    let typist = typists.get(&id);
+    tell(Ownership {
+        holder: typist.filter(|t| !t.resting).map(|t| t.holder.clone()),
+        ..ownership(id, typist.map(|t| t.holder.clone()), hold)
+    });
 }
 
 /// A word sent at a change: whoever just took it is both mid-burst and owner.
@@ -551,7 +636,7 @@ fn owner_of_at(id: u32, now: Instant) -> Option<Ownership> {
     let hold = declared_hold()?;
     let typists = typists();
     let typist = typists.get(&id)?;
-    let busy = now.saturating_duration_since(typist.last) < hold;
+    let busy = !typist.resting && now.saturating_duration_since(typist.last) < hold;
     Some(Ownership {
         holder: busy.then(|| typist.holder.clone()),
         ..ownership(id, Some(typist.holder.clone()), hold)
@@ -609,12 +694,9 @@ pub(crate) fn typed_locally(id: u32) {
 }
 
 fn typed_locally_at(id: u32, now: Instant, hold: Option<Duration>) {
-    let me = Holder {
-        device: DESKTOP_DEVICE.to_owned(),
-        connection: DESKTOP_CONNECTION,
-    };
+    let me = desktop();
     let mut typists = typists();
-    let changed = typists.get(&id).is_none_or(|t| t.holder != me);
+    let changed = is_change(&typists, id, &me);
     let told = mark(&mut typists, id, &me, now, hold);
     if changed {
         follow(&typists, id);
@@ -632,16 +714,97 @@ pub fn take(id: u32) {
     typed_locally(id);
 }
 
+/// A device attaching on a new connection. When it is the device with control,
+/// control moves onto this connection: nothing moved between sides, so it is
+/// not a take, and nothing waits on the floor.
+pub(super) fn rebind(id: u32, me: &Holder) {
+    let mut typists = typists();
+    let Some(typist) = typists.get_mut(&id) else {
+        return;
+    };
+    if typist.holder.key != me.key || typist.holder.connection == me.connection {
+        return;
+    }
+    typist.holder = me.clone();
+    follow(&typists, id);
+    if let Some(hold) = declared_hold() {
+        announce(&typists, id, hold);
+    }
+}
+
+/// What the daemon kept of who has control of `id`, for a process that holds
+/// nothing yet: the app just launched. A terminal this process already holds
+/// keeps what it has, which is newer.
+pub(crate) fn restore_owner(id: u32, key: &str, label: &str) {
+    let mut typists = typists();
+    if typists.contains_key(&id) {
+        return;
+    }
+    let holder = if key == DESKTOP_KEY {
+        desktop()
+    } else {
+        Holder {
+            device: label.to_owned(),
+            connection: AWAY_CONNECTION,
+            key: key.to_owned(),
+        }
+    };
+    let now = Instant::now();
+    typists.insert(
+        id,
+        Typist {
+            holder,
+            last: now,
+            told: now,
+            resting: true,
+        },
+    );
+    if let Some(hold) = declared_hold() {
+        announce(&typists, id, hold);
+    }
+}
+
 #[cfg(test)]
-fn holder_of(id: u32) -> Option<Holder> {
+static KEPT: Mutex<Vec<(u32, String, String)>> = Mutex::new(Vec::new());
+
+/// What was handed to the daemon to keep for `id`, in order.
+#[cfg(test)]
+fn kept(id: u32) -> Vec<(String, String)> {
+    KEPT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(pty, ..)| *pty == id)
+        .map(|(_, key, label)| (key.clone(), label.clone()))
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn holder_of(id: u32) -> Option<Holder> {
     typists().get(&id).map(|t| t.holder.clone())
 }
 
-/// Frees `id` only if `connection` still typed on it last: a session another
-/// side has since taken over belongs to that side.
-/// A link that goes away while its phone held the terminal MUST free it here:
-/// the other end is then told, rather than being left waiting on a device that
-/// is no longer there.
+/// What this process knew of `id`'s control, gone as it would be with the
+/// process.
+#[cfg(test)]
+pub(crate) fn forget_control(id: u32) {
+    typists().remove(&id);
+}
+
+/// A paired phone known by `key` attaching `id` on `connection`.
+#[cfg(test)]
+pub(crate) fn phone_attached(id: u32, connection: u64, key: &str) {
+    rebind(
+        id,
+        &Holder::of_connection("iPhone".to_owned(), connection, Some(key)),
+    );
+}
+
+/// Frees the typing floor on `id` only if `connection` still typed on it last:
+/// a session another side has since taken over belongs to that side.
+/// A link that goes away mid-burst MUST free the floor here, and the other end
+/// is told, rather than being left waiting on a device that is no longer
+/// there. Control stays: a link dropping is not a person using the other side
+/// (DL-660).
 pub(super) fn release(id: u32, connection: u64) {
     release_with(id, connection, declared_hold());
 }
@@ -649,11 +812,10 @@ pub(super) fn release(id: u32, connection: u64) {
 fn release_with(id: u32, connection: u64, hold: Option<Duration>) {
     let mut typists = typists();
     let freed = typists
-        .get(&id)
-        .is_some_and(|t| t.holder.connection == connection);
-    if freed {
-        typists.remove(&id);
-    }
+        .get_mut(&id)
+        .filter(|t| t.holder.connection == connection && !t.resting)
+        .map(|t| t.resting = true)
+        .is_some();
     let gave_back = forget_screen(id, connection);
     if let (true, Some(hold)) = (freed || gave_back, hold) {
         announce(&typists, id, hold);
@@ -818,10 +980,148 @@ pub(crate) mod tests {
     }
 
     fn phone(connection: u64) -> Holder {
-        Holder {
-            device: format!("phone {connection}"),
-            connection,
-        }
+        Holder::of_connection(format!("phone {connection}"), connection, None)
+    }
+
+    /// A paired phone on `connection`, known by `key` across its links.
+    fn enrolled(connection: u64, key: &str) -> Holder {
+        Holder::of_connection("iPhone".to_owned(), connection, Some(key))
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Control is the terminal's, not the link's (DL-660). A phone whose link
+    /// drops keeps control, with the floor freed so nobody waits on a device
+    /// that is not there; back on a new connection it has control on that
+    /// one, which is no take; another device attaching moves nothing; only
+    /// the other side typing does.
+    #[test]
+    fn a_phone_back_on_a_new_connection_still_has_control() {
+        let id = pty();
+        let t0 = Instant::now();
+        let (_heard, _turn) = Heard::listening();
+        remember_hold(HOLD);
+        let read = |at| {
+            owner_of_at(id, t0 + at).map(|o| {
+                (
+                    o.holder.map(|h| h.connection),
+                    o.owner.map(|h| h.connection),
+                )
+            })
+        };
+        assert_eq!(claim_at(id, &enrolled(4, "phone-7f3a"), HOLD, t0), Ok(()));
+
+        release_with(id, 4, Some(HOLD));
+        assert_eq!(
+            read(ms(1)),
+            Some((None, Some(4))),
+            "the dropped link took control"
+        );
+        let desktop_waits = claim_at(id, &desktop(), HOLD, t0 + ms(1));
+        assert_eq!(
+            desktop_waits,
+            Ok(()),
+            "the desktop waited on a phone not there"
+        );
+        release(id, DESKTOP_CONNECTION);
+        assert_eq!(
+            claim_at(id, &enrolled(4, "phone-7f3a"), HOLD, t0 + ms(2)),
+            Ok(())
+        );
+        release_with(id, 4, Some(HOLD));
+
+        rebind(id, &enrolled(9, "phone-7f3a"));
+        assert_eq!(read(ms(3)), Some((None, Some(9))));
+        rebind(id, &enrolled(11, "phone-other"));
+        assert_eq!(
+            read(ms(4)),
+            Some((None, Some(9))),
+            "another phone took it by attaching"
+        );
+
+        typed_locally_at(id, t0 + ms(5), Some(HOLD));
+        assert_eq!(
+            read(ms(6)).and_then(|(_, owner)| owner),
+            Some(DESKTOP_CONNECTION)
+        );
+    }
+
+    /// The app relaunching holds nothing; what the daemon kept is the owner
+    /// until someone uses the terminal, named by its label while it is away,
+    /// and on no connection a view could take for its own.
+    #[test]
+    fn a_relaunch_starts_from_the_control_the_daemon_kept() {
+        let id = pty();
+        let (_heard, _turn) = Heard::listening();
+        remember_hold(HOLD);
+
+        restore_owner(id, "phone-7f3a", "iPhone");
+        let away = owner_of(id).expect("an owner").owner.expect("the phone");
+        assert_eq!(
+            (away.device.as_str(), away.connection),
+            ("iPhone", AWAY_CONNECTION)
+        );
+        assert_eq!(
+            claim_at(id, &desktop(), HOLD, Instant::now()),
+            Ok(()),
+            "a restored owner held the floor"
+        );
+        let restored_late = pty();
+        typed_locally_at(restored_late, Instant::now(), Some(HOLD));
+        restore_owner(restored_late, "phone-7f3a", "iPhone");
+        assert_eq!(
+            owner_of(restored_late)
+                .and_then(|o| o.owner)
+                .map(|h| h.connection),
+            Some(DESKTOP_CONNECTION),
+            "what this process saw happen is newer than what was kept"
+        );
+
+        let id = pty();
+        restore_owner(id, "phone-7f3a", "iPhone");
+        rebind(id, &enrolled(3, "phone-7f3a"));
+        assert_eq!(
+            owner_of(id).and_then(|o| o.owner).map(|h| h.connection),
+            Some(3)
+        );
+        restore_owner(id, DESKTOP_KEY, DESKTOP_DEVICE);
+        assert_eq!(
+            owner_of(id).and_then(|o| o.owner).map(|h| h.connection),
+            Some(3),
+            "a later restore replaced a live owner"
+        );
+        let mac = pty();
+        restore_owner(mac, DESKTOP_KEY, DESKTOP_DEVICE);
+        assert_eq!(
+            owner_of(mac).and_then(|o| o.owner).map(|h| h.connection),
+            Some(DESKTOP_CONNECTION)
+        );
+    }
+
+    /// Each change of who has control is kept, in the order it happened; a
+    /// link dropping or coming back changes nothing to keep.
+    #[test]
+    fn every_change_of_control_and_only_that_is_kept() {
+        let id = pty();
+        let t0 = Instant::now();
+        let (_heard, _turn) = Heard::listening();
+        let phone = enrolled(4, "phone-7f3a");
+        assert_eq!(claim_at(id, &phone, HOLD, t0), Ok(()));
+        assert_eq!(claim_at(id, &phone, HOLD, t0 + ms(300)), Ok(()));
+        release_with(id, 4, Some(HOLD));
+        rebind(id, &enrolled(9, "phone-7f3a"));
+        typed_locally_at(id, t0 + ms(1000), Some(HOLD));
+        typed_locally_at(id, t0 + ms(1100), Some(HOLD));
+
+        assert_eq!(
+            kept(id),
+            [
+                ("phone-7f3a".to_owned(), "iPhone".to_owned()),
+                (DESKTOP_KEY.to_owned(), DESKTOP_DEVICE.to_owned()),
+            ]
+        );
     }
 
     const HOLD: Duration = Duration::from_millis(400);
@@ -1014,12 +1314,11 @@ pub(crate) mod tests {
         release(id, DESKTOP_CONNECTION);
     }
 
-    /// The worst outcome this design can produce is a Mac left dimmed because a
-    /// phone in another room holds its terminal. The link going away frees it
-    /// and SAYS so, rather than leaving the other end waiting on a device that
-    /// is no longer there.
+    /// A link that goes away mid-burst frees the typing floor and SAYS so,
+    /// rather than leaving the other end waiting on a device that is no longer
+    /// there. Control itself stays with the phone (DL-660).
     #[test]
-    fn a_link_that_goes_away_holding_the_terminal_frees_it_and_tells_the_other_end() {
+    fn a_link_that_goes_away_frees_the_floor_and_tells_the_other_end() {
         let id = pty();
         let t0 = Instant::now();
         let (heard, _turn) = Heard::listening();
@@ -1027,15 +1326,7 @@ pub(crate) mod tests {
 
         release_with(id, 4, Some(HOLD));
         // The desktop is free to type the instant it wants to, with no wait.
-        let desktop_now = claim_at(
-            id,
-            &Holder {
-                device: DESKTOP_DEVICE.to_owned(),
-                connection: DESKTOP_CONNECTION,
-            },
-            HOLD,
-            t0 + Duration::from_millis(1),
-        );
+        let desktop_now = claim_at(id, &desktop(), HOLD, t0 + Duration::from_millis(1));
 
         assert_eq!(
             (heard.about(id), desktop_now),
@@ -1077,9 +1368,9 @@ pub(crate) mod tests {
         );
         release(id, 5);
         assert_eq!(
-            owner_of_at(id, t0),
-            None,
-            "a released terminal has no owner"
+            owner_of_at(id, t0).map(|o| (o.holder, o.owner.map(|h| h.connection))),
+            Some((None, Some(5))),
+            "a dropped link is not a person using the terminal (DL-660)"
         );
     }
 
@@ -1806,7 +2097,10 @@ pub(crate) mod tests {
         release(id, 1);
         let after_stale = holder_of(id).map(|h| h.connection);
         release(id, 2);
+        // The floor is free at once; the terminal stays the phone's (DL-660).
+        let still = holder_of(id).map(|h| h.connection);
+        let next = claim_at(id, &phone(3), HOLD, t0 + Duration::from_millis(5_001));
 
-        assert_eq!((after_stale, holder_of(id)), (Some(2), None));
+        assert_eq!((after_stale, still, next), (Some(2), Some(2), Ok(())));
     }
 }

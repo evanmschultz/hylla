@@ -135,6 +135,7 @@ describe("a mirrored terminal whose stream is away", () => {
     const v = await view();
     await v.stream(true);
     render(<MirrorLiveCover connection={v.connection} />);
+    await v.draw();
     await v.stream(false);
     await pass(NOT_LIVE_AFTER_MS - 100);
     await v.stream(true);
@@ -185,6 +186,39 @@ describe("a mirrored terminal whose stream is away", () => {
       "Nothing has come from Evans-MacBook-Pro yet.",
       "Typing waits until it is back.",
     ]);
+  });
+
+  /**
+   * Seen on a simulator: a terminal the phone had just opened was a blank
+   * grid with nothing over it. Its attach had answered, so the view counted as
+   * live, but the new shell had not drawn its first screen yet.
+   */
+  it("says it is connecting while an answered view has drawn no screen, and goes when one comes", async () => {
+    const v = await view();
+    render(<MirrorLiveCover connection={v.connection} />);
+    await v.stream(true);
+    await pass(NOT_LIVE_AFTER_MS - 1);
+    expect(cover()).toBeNull();
+    await pass(2);
+    expect(lines()).toEqual([
+      "Connecting to Evans-MacBook-Pro…",
+      "Its first screen is on its way.",
+    ]);
+
+    await v.draw();
+
+    expect(cover()).toBeNull();
+  });
+
+  // A tab shown again draws its cover afresh over a screen that came long
+  // ago; a quiet terminal is not one on its way.
+  it("never says connecting over a screen drawn before the cover was", async () => {
+    const v = await view();
+    await v.stream(true);
+    await v.draw();
+    render(<MirrorLiveCover connection={v.connection} />);
+    await pass(NOT_LIVE_AFTER_MS * 2);
+    expect(cover()).toBeNull();
   });
 
   // A tab draws its cover before its view attaches, so the attach itself is

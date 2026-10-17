@@ -83,6 +83,10 @@ const { setLinkStatus, linkNotices, clearLinkNotices } = await import(
 const { SESSIONS_UNREADABLE } = await import(
   "@/modules/sidebar/lib/desktopSession"
 );
+const { useTerminalNames } = await import(
+  "@/modules/terminal/lib/terminalNames"
+);
+type DesktopTab = import("@/modules/spaces/lib/mirrorDesktop").DesktopTab;
 
 const terminal = (id: number, leaf: number, extra: object = {}): Tab =>
   ({
@@ -219,8 +223,14 @@ function Mirror(props: {
   enabled: boolean;
   tabsRef: RefObject<Tab[]>;
   attach: (remote: RemoteTarget) => void;
+  drop?: (gone: DesktopTab) => void;
 }) {
-  usePhoneLaunchMirror(props.enabled, props.tabsRef, props.attach, () => {});
+  usePhoneLaunchMirror(
+    props.enabled,
+    props.tabsRef,
+    props.attach,
+    props.drop ?? (() => {}),
+  );
   return null;
 }
 
@@ -404,6 +414,36 @@ describe("the phone's launch mirror", () => {
     await settled();
 
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  // DL-660 item 2: closed from any device, a terminal's tab here goes at once,
+  // not at the next launch or reconnect, and the words name it as the phone
+  // last named it.
+  it("closes a tab whose terminal the desktop stops listing, by the name it showed", async () => {
+    const drop = vi.fn();
+    const tabsRef = {
+      current: [
+        terminal(3, 4, {
+          remote: { sessionId: 9, shellPid: 900 },
+          title: "Terminal 1",
+          sessionTitle: "workspace · zsh 2",
+        }),
+      ],
+    };
+    render(
+      <Mirror enabled={true} tabsRef={tabsRef} attach={vi.fn()} drop={drop} />,
+    );
+    await settled();
+    expect(drop).not.toHaveBeenCalled();
+
+    // Closed from Settings: the desktop lists it no more, and tells the phone.
+    desktop.sessions = desktop.sessions.filter((s) => s.id !== 9);
+    act(() => useTerminalNames.setState({ sessions: [], loaded: true }));
+    await settled();
+
+    expect(drop.mock.calls.map((c) => c[0])).toEqual([
+      { tabId: 3, sessionId: 9, shellPid: 900, name: "workspace · zsh 2" },
+    ]);
   });
 
   // A bad answer at launch is said where the phone says what the link cost

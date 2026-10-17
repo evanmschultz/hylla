@@ -112,7 +112,7 @@ import {
   useWindowTitle,
   useWorkspaceCwd,
 } from "@/modules/tabs";
-import { sessionName } from "@/modules/tabs/lib/sessionName";
+import { sessionName, shownName } from "@/modules/tabs/lib/sessionName";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import { terminalTabCwd } from "@/modules/tabs/lib/useWorkspaceCwd";
 import {
@@ -128,6 +128,7 @@ import {
 } from "@/modules/terminal";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import {
+  desktopPtyForLeaf,
   ptyIdForLeaf,
   subscribeAnyPtyId,
 } from "@/modules/terminal/lib/useTerminalSession";
@@ -188,6 +189,7 @@ import { usePhoneNewTerminal } from "./hooks/usePhoneNewTerminal";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import {
   resetTabTerminal,
+  useCloseUnlistedTerminals,
   useRenameTerminalTab,
   useShellFolders,
   useTerminalNameSync,
@@ -425,9 +427,7 @@ export default function App() {
       // Read before the pane closes, and said by the name the terminal list
       // gave it: a line naming it by its folder names nothing the reader saw
       // in that list.
-      const pty = ptyIdForLeaf(leafId);
-      const name =
-        tab.customTitle ?? (pty === null ? tab.title : sessionName(pty));
+      const name = shownName(tab, desktopPtyForLeaf(leafId));
       closePaneByLeaf(leafId);
       sayLinkNotice(
         `gone-leaf:${leafId}`,
@@ -435,6 +435,28 @@ export default function App() {
       );
     });
   }, [closePaneByLeaf, openFeatureTab]);
+
+  // The phone's tabs mirror desktop terminals and follow its listing above.
+  useCloseUnlistedTerminals(
+    !isPhoneBuild(),
+    tabsRef,
+    useCallback(
+      (leafId: number) => {
+        const now = tabsRef.current;
+        const tab = now.find(
+          (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
+        );
+        if (tab?.kind !== "terminal") return;
+        // A space is never left empty, and the board needs no terminal.
+        const lastInSpace =
+          leafIds(tab.paneTree).length === 1 &&
+          !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
+        if (lastInSpace) openFeatureTab("kanban");
+        closePaneByLeaf(leafId);
+      },
+      [closePaneByLeaf, openFeatureTab],
+    ),
+  );
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {

@@ -1,7 +1,7 @@
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
-import { isLeaf, type PaneNode } from "./panes";
+import { hasLeaf, isLeaf, leafIds, type PaneNode, removeLeaf } from "./panes";
 
 /**
  * Desktop shells still running when this page loaded: those kept across a
@@ -27,43 +27,52 @@ export type Claimed = {
   tabs: Tab[];
   /** Leaf id to the live shell it takes over. */
   claims: Map<number, number>;
-  /** Leaves whose saved shell is gone: each starts a new one, and says so. */
-  gone: number[];
 };
 
 /**
  * Keeps a restored leaf's binding only where its shell is still live, and
  * only for the first leaf naming it: two leaves on one shell would each draw
- * half of it.
+ * half of it. A leaf whose shell is no longer live goes, and a tab left with
+ * no leaf goes with it: that terminal was closed, and a closed terminal never
+ * comes back as a new shell (DL-660 item 2).
  */
 export function claimLiveShells(
   tabs: Tab[],
   liveIds: ReadonlySet<number>,
 ): Claimed {
   const claims = new Map<number, number>();
-  const gone: number[] = [];
   const taken = new Set<number>();
-  const walk = (node: PaneNode): PaneNode => {
-    if (isLeaf(node)) {
-      if (node.pty === undefined) return node;
-      const { pty, ...rest } = node;
-      if (!liveIds.has(pty)) {
-        gone.push(node.id);
-        return rest;
-      }
-      if (taken.has(pty)) return rest;
-      taken.add(pty);
-      claims.set(node.id, pty);
-      return node;
+  const out: Tab[] = [];
+  for (const t of tabs) {
+    if (t.kind !== "terminal" || t.remote) {
+      out.push(t);
+      continue;
     }
-    return { ...node, children: node.children.map(walk) };
-  };
-  const out = tabs.map((t) =>
-    t.kind === "terminal" && !t.remote
-      ? { ...t, paneTree: walk(t.paneTree) }
-      : t,
-  );
-  return { tabs: out, claims, gone };
+    const closed: number[] = [];
+    const walk = (node: PaneNode): PaneNode => {
+      if (isLeaf(node)) {
+        if (node.pty === undefined) return node;
+        const { pty, ...rest } = node;
+        if (!liveIds.has(pty)) {
+          closed.push(node.id);
+          return rest;
+        }
+        if (taken.has(pty)) return rest;
+        taken.add(pty);
+        claims.set(node.id, pty);
+        return node;
+      }
+      return { ...node, children: node.children.map(walk) };
+    };
+    let tree: PaneNode | null = walk(t.paneTree);
+    for (const leafId of closed) tree = tree && removeLeaf(tree, leafId);
+    if (tree === null) continue;
+    const activeLeafId = hasLeaf(tree, t.activeLeafId)
+      ? t.activeLeafId
+      : leafIds(tree)[0];
+    out.push({ ...t, paneTree: tree, activeLeafId });
+  }
+  return { tabs: out, claims };
 }
 
 /**

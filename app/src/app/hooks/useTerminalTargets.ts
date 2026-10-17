@@ -21,6 +21,7 @@ import {
 import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import type { Tab } from "@/modules/tabs";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+import { useTerminalNames } from "@/modules/terminal/lib/terminalNames";
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 
 /**
@@ -75,10 +76,17 @@ export function usePhoneLaunchMirror(
   useEffect(() => {
     if (!enabled) return;
     let launch = true;
+    let again = false;
+    let stopped = false;
     const sync = () => {
-      // One at a time: two listings racing would each mirror the newest.
-      if (syncing.current) return;
+      // One at a time: two listings racing would each mirror the newest. A
+      // change heard meanwhile is read once more after, so none is missed.
+      if (syncing.current) {
+        again = true;
+        return;
+      }
       syncing.current = true;
+      again = false;
       syncDesktopTabs({
         list: listDesktopSessions,
         tabs: () => desktopTabsOf(tabsRef.current),
@@ -109,11 +117,22 @@ export function usePhoneLaunchMirror(
         })
         .finally(() => {
           syncing.current = false;
+          if (again && !stopped) sync();
         });
     };
     sync();
-    return onLinkStatus((status) => {
+    const offLink = onLinkStatus((status) => {
       if (status === "live") sync();
     });
+    // The desktop says a terminal opened, ended or closed: one closed from
+    // any device goes from here at once (DL-660 item 2).
+    const offList = useTerminalNames.subscribe((now, before) => {
+      if (now.sessions !== before.sessions) sync();
+    });
+    return () => {
+      stopped = true;
+      offLink();
+      offList();
+    };
   }, [enabled, tabsRef]);
 }

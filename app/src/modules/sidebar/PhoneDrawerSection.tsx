@@ -32,13 +32,15 @@ export type TerminalRow = {
 /**
  * Every terminal once, in the computer's own order. A tab and the listed
  * terminal it shows are one row. A listed terminal no tab shows is a row that
- * opens it. A tab whose number the computer now lists for another shell stays
- * its own row, beside that shell's: they are two terminals. A tab whose shell
+ * opens it. A tab whose terminal the computer no longer lists is no row: that
+ * terminal was closed, and a closed terminal is on no list (DL-660 item 2).
+ * Its number listed for another shell is that shell's row. A tab whose shell
  * never started is no row: no terminal stands behind it.
  */
 export function terminalRows(
   terminals: readonly Tab[],
-  sessions: readonly DesktopSessionInfo[],
+  /** The computer's listing; null while none has been read, so tabs stand. */
+  sessions: readonly DesktopSessionInfo[] | null,
   ptyOf: (leafId: number) => number | null,
   /**
    * The computer removed this device: no terminal runs for it any more, so a
@@ -58,12 +60,13 @@ export function terminalRows(
   for (const t of terminals) {
     if (t.kind !== "terminal") continue;
     if (t.remote !== undefined) {
-      const listed = sessions.find(
+      const listed = sessions?.find(
         (s) =>
           !shown.has(s) &&
           mirrorsShell(t, { sessionId: s.id, shellPid: s.shell_pid }),
       );
       if (listed) shown.add(listed);
+      else if (sessions !== null) continue;
       rows.push({
         key: `tab-${t.id}`,
         name: named(
@@ -90,7 +93,7 @@ export function terminalRows(
       folder: t.customTitle || !t.cwd ? null : labelFor(t),
     });
   }
-  for (const s of sessions) {
+  for (const s of sessions ?? []) {
     if (shown.has(s)) continue;
     rows.push({
       key: `session-${s.id}-${s.shell_pid}`,

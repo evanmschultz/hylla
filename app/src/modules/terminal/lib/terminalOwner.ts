@@ -64,10 +64,18 @@ export const FREE: OwnerState = { held: "nobody" };
  */
 let mine: number | null = isPhoneBuild() ? null : DESKTOP_CONNECTION;
 const redraws = new Set<() => void>();
+const rereads = new Set<() => void>();
 
+/**
+ * A new connection is a reconnect: the desktop moves this device's control
+ * onto it as it attaches (DL-660), and its word saying so may have gone with
+ * the old link or been read before the attach, so every view asks again.
+ */
 export function rememberMyConnection(connection: number): void {
+  const moved = mine !== null && mine !== connection;
   mine = connection;
   for (const redraw of redraws) redraw();
+  if (moved) for (const reread of rereads) reread();
 }
 
 export function myConnection(): number | null {
@@ -223,13 +231,15 @@ export function watchOwnership(
     word(next);
   };
 
+  let reads = 0;
   const read = (): void => {
     const asked = told;
+    const n = ++reads;
     invoke<unknown>("terminal_owner", { id: pty }).then(
       (raw) => {
         // A word that already landed is newer than this read, whichever way
-        // it went.
-        if (told === asked) show(ownershipOf(raw));
+        // it went, and so is the answer to a later read.
+        if (told === asked && n === reads) show(ownershipOf(raw));
       },
       () => {
         if (told === 0) show(null);
@@ -237,6 +247,7 @@ export function watchOwnership(
     );
   };
   read();
+  rereads.add(read);
 
   const heard = (next: Ownership): void => {
     if (next.pty === pty) show(next);
@@ -255,6 +266,7 @@ export function watchOwnership(
 
   return () => {
     live = false;
+    rereads.delete(read);
     takes.delete(heard);
     offLink();
     void stop.then((off) => off()).catch(() => {});

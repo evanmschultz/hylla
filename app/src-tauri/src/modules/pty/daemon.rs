@@ -403,6 +403,19 @@ impl Link {
         }
     }
 
+    /// Keeps who has control of `name` with the session, so it outlives this
+    /// app and every link (DL-660). False when the daemon holds no such
+    /// session.
+    pub(crate) fn set_owner(
+        &self,
+        name: &str,
+        owner: &hylla_sessions::Owner,
+    ) -> Result<bool, String> {
+        self.ensure()?;
+        hylla_sessions::set_owner(&self.socket, name, Some(owner), self.timeout())
+            .map_err(|e| self.say(e))
+    }
+
     /// Writes the prompt reset into `name`'s output, for every viewer and
     /// every later replay. False when the daemon holds no such session.
     pub(crate) fn reset_modes(&self, name: &str) -> Result<bool, String> {

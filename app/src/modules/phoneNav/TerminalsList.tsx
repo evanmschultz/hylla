@@ -209,7 +209,7 @@ export function useTerminalRows({
   }, [listing]);
   const rows = terminalRows(
     terminals,
-    listing.kind === "ready" ? listing.sessions : [],
+    listing.kind === "ready" ? listing.sessions : null,
     shells.of,
     removed,
     // Read from `names`, so the rows are made again when the names arrive.

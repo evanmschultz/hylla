@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hylla_sessions::modes::{Modes, PROMPT_RESET};
 use hylla_sessions::{
-    Client, ClientError, Event, Listed, Open, identify, list, rename, reset_modes,
+    Client, ClientError, Event, Listed, Open, Owner, identify, list, rename, reset_modes, set_owner,
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
@@ -216,6 +216,68 @@ fn a_name_is_kept_until_taken_away_and_a_bad_one_is_refused() {
     assert!(rename(&daemon.socket, "s", None, NAME_MAX, TIMEOUT).unwrap());
     assert_eq!(listed(&daemon.socket, "s").name, None);
     assert!(!rename(&daemon.socket, "gone", Some("x"), NAME_MAX, TIMEOUT).unwrap());
+}
+
+/// Who has control of a terminal is the terminal's own state (DL-660): the
+/// app relaunching and a phone coming back on a new link each arrive on a new
+/// connection, and each must find control where a person last left it. An
+/// owner a terminal would act on is refused, and the kept one stays.
+#[test]
+fn control_is_kept_by_the_daemon_across_new_connections() {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let mut first = Client::open(&daemon.socket, &shell("s", work.path()), TIMEOUT).expect("open");
+    first.send(b"echo re$((2+2))dy\n").unwrap();
+    read_until(&mut first, "re4dy");
+    assert_eq!(
+        listed(&daemon.socket, "s").owner,
+        None,
+        "nobody has used it"
+    );
+
+    let phone = owner("phone-7f3a", "iPhone");
+    assert!(set_owner(&daemon.socket, "s", Some(&phone), TIMEOUT).unwrap());
+    // The desktop app quitting: its connection goes, the shell stays.
+    drop(first);
+    let relaunched = Client::attach(&daemon.socket, "s", TIMEOUT).expect("attach again");
+    assert_eq!(
+        listed(&daemon.socket, "s").owner.as_ref(),
+        Some(&phone),
+        "a relaunch handed control back"
+    );
+    // And again, as the phone's dropped link comes back.
+    drop(relaunched);
+    let _back = Client::attach(&daemon.socket, "s", TIMEOUT).expect("attach a third time");
+    assert_eq!(
+        listed(&daemon.socket, "s").owner.as_ref(),
+        Some(&phone),
+        "a reconnect handed control back"
+    );
+
+    for bad in ["", "   ", "two\nlines", "\x1b]0;title\x07"] {
+        for kept in [owner(bad, "iPhone"), owner("phone-7f3a", bad)] {
+            match set_owner(&daemon.socket, "s", Some(&kept), TIMEOUT) {
+                Err(ClientError::Refused(why)) => assert!(why.contains("control"), "{why}"),
+                other => panic!("{kept:?} was not refused: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(listed(&daemon.socket, "s").owner.as_ref(), Some(&phone));
+
+    let desktop = owner("desktop", "this Mac");
+    assert!(set_owner(&daemon.socket, "s", Some(&desktop), TIMEOUT).unwrap());
+    assert_eq!(listed(&daemon.socket, "s").owner.as_ref(), Some(&desktop));
+    assert!(set_owner(&daemon.socket, "s", None, TIMEOUT).unwrap());
+    assert_eq!(listed(&daemon.socket, "s").owner, None);
+    assert!(!set_owner(&daemon.socket, "gone", Some(&desktop), TIMEOUT).unwrap());
+}
+
+fn owner(device: &str, label: &str) -> Owner {
+    Owner {
+        device: device.into(),
+        label: label.into(),
+    }
 }
 
 /// An invisible format character (Unicode category Cf) makes a name show
@@ -487,6 +549,8 @@ fn a_handover_keeps_the_name_and_the_start() {
     client.send(b"echo re$((2+2))dy\n").unwrap();
     read_until(&mut client, "re4dy");
     assert!(rename(&daemon.socket, "s", Some("HYLLA - SIG"), NAME_MAX, TIMEOUT).unwrap());
+    let phone = owner("phone-7f3a", "iPhone");
+    assert!(set_owner(&daemon.socket, "s", Some(&phone), TIMEOUT).unwrap());
     let before = listed(&daemon.socket, "s");
     drop(client);
 
@@ -505,6 +569,7 @@ fn a_handover_keeps_the_name_and_the_start() {
     assert_ne!(new, daemon.child.id());
     let after = listed(&daemon.socket, "s");
     assert_eq!(after.name.as_deref(), Some("HYLLA - SIG"));
+    assert_eq!(after.owner, Some(phone));
     assert_eq!(after.started_ms, before.started_ms);
     assert_eq!(after.output_ms, before.output_ms);
     assert_eq!(after.argv, before.argv);

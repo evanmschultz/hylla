@@ -28,9 +28,9 @@ const PTY_ID_HEADER: &str = "x-pty-id";
 /// more than once; `token` tells the views apart.
 struct Attached {
     pty: u32,
-    connection: u64,
     token: u64,
-    device: String,
+    /// This view's connection as a typist, under its device's lasting key.
+    me: Holder,
     session: RemoteSession,
 }
 
@@ -76,16 +76,8 @@ fn first_view_of_opener(pty: u32, connection: u64) -> bool {
 fn viewer_of(pty: u32, out: &Outbound) -> Option<(Holder, RemoteSession)> {
     attached()
         .iter()
-        .find(|a| a.pty == pty && a.connection == out.connection)
-        .map(|a| {
-            (
-                Holder {
-                    device: a.device.clone(),
-                    connection: a.connection,
-                },
-                a.session.clone(),
-            )
-        })
+        .find(|a| a.pty == pty && a.me.connection == out.connection)
+        .map(|a| (a.me.clone(), a.session.clone()))
 }
 
 /// A view ended; the typing floor clears only with this connection's last view.
@@ -94,7 +86,7 @@ fn detach(pty: u32, connection: u64, token: u64) {
     all.retain(|a| a.token != token);
     let still = all
         .iter()
-        .any(|a| a.pty == pty && a.connection == connection);
+        .any(|a| a.pty == pty && a.me.connection == connection);
     drop(all);
     if !still {
         share::release(pty, connection);
@@ -334,20 +326,21 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
         .ok_or_else(|| format!("{CMD}: pty {id} is not a shared live desktop session"))?;
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     let connection = out.connection;
+    let me = Holder::of_connection(device, connection, out.device.as_deref());
     attached().push(Attached {
         pty: id,
-        connection,
         token,
-        device: device.clone(),
+        me: me.clone(),
         session: view.session.clone(),
     });
     if first_view_of_opener(id, connection) {
-        let me = Holder { device, connection };
         // Refused only while another side is already typing into it; that
         // side keeps it, exactly as it would against a keystroke.
         if let Err(held) = share::claim(id, &me, limits.typing_hold()) {
             log::info!("remote rpc: opener of pty {id} not given control: {held}");
         }
+    } else {
+        share::rebind(id, &me);
     }
     let (cols, rows) = view.size;
     log::info!("remote rpc: attached session id={id} at {cols}x{rows}");

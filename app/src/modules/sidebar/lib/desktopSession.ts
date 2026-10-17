@@ -272,6 +272,7 @@ export function desktopSession(device: string): {
   // being live is not enough: until the attach over it has answered, nothing
   // the desktop prints reaches this view.
   let streaming = false;
+  let drawn = false;
   const streamingListeners = new Set<(streaming: boolean) => void>();
   const setStreaming = (next: boolean) => {
     if (next === streaming) return;
@@ -512,6 +513,7 @@ export function desktopSession(device: string): {
           );
           return;
         }
+        if (frame.kind === "output" && frame.data.length > 0) drawn = true;
         // The first frame may overtake the attach's own reply.
         setStreaming(true);
         emit("frame", frame);
@@ -609,6 +611,9 @@ export function desktopSession(device: string): {
     },
     get streaming() {
       return streaming;
+    },
+    get drawn() {
+      return drawn;
     },
     onStreaming(fn) {
       streamingListeners.add(fn);

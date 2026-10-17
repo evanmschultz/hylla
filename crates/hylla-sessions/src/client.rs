@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::proto::{
     self, AttachOnly, Attached, Dismiss, Exited, Handover, HandoverResult, Hello, Identity,
-    InputStalled, Listed, Mismatch, Moving, NoSession, Open, PROTOCOL, ProtoError, Refused, Rename,
-    ResetModes, Resize, Tag,
+    InputStalled, Listed, Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL, ProtoError,
+    Refused, Rename, ResetModes, Resize, Tag,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -578,6 +578,27 @@ pub fn rename(
             session: session.to_owned(),
             name: name.map(str::to_owned),
             max_chars,
+        },
+    )?;
+    done(&mut conn)
+}
+
+/// Records which device has control of `session`, or that nobody has used it
+/// with `None`. False when the daemon holds no such session. An owner that is
+/// blank or holds a control character, and a daemon too old to keep one,
+/// answer [`ClientError::Refused`] saying why.
+pub fn set_owner(
+    socket: &Path,
+    session: &str,
+    owner: Option<&Owner>,
+    timeout: Duration,
+) -> Result<bool, ClientError> {
+    let mut conn = Conn::connect(socket, timeout)?;
+    conn.write_json(
+        Tag::Own,
+        &Own {
+            session: session.to_owned(),
+            owner: owner.cloned(),
         },
     )?;
     done(&mut conn)

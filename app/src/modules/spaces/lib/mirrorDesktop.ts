@@ -1,4 +1,5 @@
 import type { DesktopSessionInfo } from "@/modules/sidebar/lib/desktopSession";
+import { shownName } from "@/modules/tabs/lib/sessionName";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 
 /*
@@ -34,7 +35,7 @@ export function desktopTabsOf(tabs: Tab[]): DesktopTab[] {
             tabId: t.id,
             sessionId: t.remote.sessionId,
             shellPid: t.remote.shellPid,
-            name: t.customTitle ?? t.title,
+            name: shownName(t, t.remote.sessionId),
           },
         ]
       : [],

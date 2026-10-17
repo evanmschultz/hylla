@@ -45,10 +45,7 @@ impl Typist {
     fn viewing(id: u32, connection: u64) -> Self {
         Self {
             id,
-            me: Holder {
-                device: WS_DEVICE.to_owned(),
-                connection,
-            },
+            me: Holder::of_connection(WS_DEVICE.to_owned(), connection, None),
         }
     }
 

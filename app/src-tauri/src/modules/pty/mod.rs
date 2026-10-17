@@ -359,6 +359,11 @@ fn adopt_from(
             })?,
         };
         sessions.write().unwrap().insert(id, session);
+        // Control is the terminal's, kept by the daemon: a launch starts from
+        // it rather than handing every terminal back to this computer (DL-660).
+        if let Some(owner) = &listed.owner {
+            crate::modules::remote::restore_terminal_owner(id, &owner.device, &owner.label);
+        }
         log::info!("pty adopted id={id} as a desktop terminal from the session daemon");
     }
     Ok(())
@@ -562,7 +567,7 @@ pub(crate) fn remote_close<R: tauri::Runtime>(
         return Ok(());
     };
     log::info!("pty_close: pty {id} closed from a phone");
-    let closed = s.kill();
+    let closed = dismiss(&state.sessions, id, &s);
     tell_listed(app, id);
     closed
 }
@@ -630,8 +635,9 @@ fn resize_in(turn: &session::Sizing<'_>, id: u32, cols: u16, rows: u16) -> Resul
 /// Ends terminal `id` from outside its pane — Settings, the phone, MCP — as
 /// its window closing would: its shell and everything in it are hung up, and
 /// what ignores that is killed after the declared grace. The session stays
-/// registered, so the page showing it hears the exit as it hears any shell's
-/// and closes the pane; that close then lets it go.
+/// registered while a page shows it, so that page hears the exit as it hears
+/// any shell's and closes the pane; that close then lets it go. With no page
+/// to hear it, it is forgotten here as soon as it ends.
 fn end(sessions: &Sessions, id: u32) -> Result<(), String> {
     let session = sessions
         .read()
@@ -640,7 +646,24 @@ fn end(sessions: &Sessions, id: u32) -> Result<(), String> {
         .cloned()
         .ok_or_else(|| gone("pty_end", id))?;
     log::info!("pty {id} ended from outside its pane");
-    session.kill()
+    dismiss(sessions, id, &session)
+}
+
+/// A person closing terminal `id`. One that already ended with no page to
+/// hear it will never end again, so it is let go of now.
+fn dismiss(sessions: &Sessions, id: u32, session: &Session) -> Result<(), String> {
+    let unheard = {
+        let mut sink = session::lock_sink(&session.sink);
+        sink.dismissed = true;
+        sink.exit.is_none() && sink.ended.is_some()
+    };
+    session.kill()?;
+    if unheard {
+        if let Some(s) = sessions.write().unwrap().remove(&id) {
+            close_session(id, s);
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -894,6 +917,36 @@ fn keep_name(sessions: &Sessions, id: u32, name: Option<&str>) -> Result<(), Str
     } else {
         Err(gone("pty_rename", id))
     }
+}
+
+/// Keeps who has control of terminal `id` with its session in the daemon:
+/// `key` is what the device is known by across links, `label` what a person
+/// reads for it. Blocking: it asks the daemon. A test build keeps what
+/// `share` hands over in memory instead, so it reaches the daemon through
+/// `keep_owner_in` with its own sessions.
+#[cfg(all(unix, not(test)))]
+pub(crate) fn keep_owner(id: u32, key: &str, label: &str) -> Result<(), String> {
+    keep_owner_in(&LIVE, id, key, label)
+}
+
+#[cfg(unix)]
+fn keep_owner_in(sessions: &Sessions, id: u32, key: &str, label: &str) -> Result<(), String> {
+    let (link, session) = daemon_session(sessions, id)?;
+    let owner = hylla_sessions::Owner {
+        device: key.to_owned(),
+        label: label.to_owned(),
+    };
+    if link.set_owner(&session, &owner)? {
+        Ok(())
+    } else {
+        Err(gone("terminal control", id))
+    }
+}
+
+/// Without the daemon a terminal ends with the app, and its control with it.
+#[cfg(all(not(unix), not(test)))]
+pub(crate) fn keep_owner(_id: u32, _key: &str, _label: &str) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -2314,6 +2367,42 @@ mod tests {
             map.read().unwrap()[&31].kill().expect("end the shell");
         }
 
+        /// Control is the terminal's state, kept by the real daemon (DL-660):
+        /// after the app relaunches, a phone that had control still has it,
+        /// named while it is away and on no connection the desktop could
+        /// mistake for its own; once the phone attaches on its new link, it
+        /// has control on that connection.
+        #[test]
+        fn control_a_phone_had_outlives_a_relaunch_and_follows_its_new_link() {
+            use crate::modules::remote::{control_of, forget_control, phone_attached};
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 41, data, exit);
+            keep_owner_in(&map, 41, "phone-7f3a", "iPhone").expect("the daemon keeps it");
+            drop(session);
+            quit(&map);
+            forget_control(41);
+
+            let (map, _) = relaunch(link);
+            let away = control_of(41).expect("control came back with the terminal");
+            assert_eq!(away.device, "iPhone");
+            assert_ne!(
+                away.connection, 0,
+                "the relaunch handed control to the desktop"
+            );
+
+            phone_attached(41, 12, "phone-7f3a");
+            assert_eq!(control_of(41).map(|h| h.connection), Some(12));
+            assert_eq!(
+                keep_owner_in(&map, 4100, "phone-7f3a", "iPhone"),
+                Err(gone("terminal control", 4100)),
+                "a terminal that is gone kept an owner"
+            );
+            map.read().unwrap()[&41].kill().expect("end the shell");
+        }
+
         /// A terminal an older build let a phone start runs on in the daemon
         /// under the name that build gave it. The next launch takes it back
         /// as a terminal like any other: named, reset and ended by its
@@ -2450,6 +2539,43 @@ mod tests {
             assert!(end(&map, 999).is_err(), "a terminal that is gone was ended");
             let closed = map.write().unwrap().remove(&34).expect("kept");
             close_session(34, closed);
+        }
+
+        /// Closed from the phone while no page holds it, as a tab restored
+        /// and never shown: no pane is left to close it, so it is forgotten
+        /// at once, here and in the daemon, and neither a reload nor a
+        /// relaunch brings it back (DL-660 item 2).
+        #[test]
+        fn a_terminal_ended_from_outside_with_no_page_is_forgotten_everywhere() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 37, data, exit);
+            let pid = session.shell_pid;
+            drop(session);
+            type_into(&map, 37, "echo re$((2+3))dy\n");
+            wait_for("the prompt", || has(&page, "re5dy"));
+            // The page goes, as a reload or a quit leaves it.
+            assert_eq!(detach_all(&map), vec![37]);
+
+            end(&map, 37).expect("end");
+            wait_for("the shell to go", || !alive(pid));
+            wait_for("this app to forget it", || {
+                !map.read().unwrap().contains_key(&37)
+            });
+            assert_eq!(
+                detach_all(&map),
+                Vec::<u32>::new(),
+                "a reload takes it back"
+            );
+            wait_for("the daemon to forget it", || names(link).is_empty());
+            let (next, _) = relaunch(link);
+            assert_eq!(
+                detach_all(&next),
+                Vec::<u32>::new(),
+                "a relaunch takes it back"
+            );
         }
 
         /// A full-screen program killed with SIGKILL leaves the mouse on.

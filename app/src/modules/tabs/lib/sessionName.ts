@@ -9,6 +9,26 @@ export function sessionName(sessionId: number): string {
   return terminalName(sessionId);
 }
 
+/**
+ * The name a tab showing terminal `sessionId` was last shown by: the reader's
+ * own, else the service's. Read as the terminal closes, when the service no
+ * longer names it, so the words name what the reader saw in the list.
+ */
+export function shownName(
+  tab: { customTitle?: string; sessionTitle?: string; title: string },
+  sessionId: number | null,
+): string {
+  const own =
+    sessionId === null
+      ? tab.customTitle || undefined
+      : givenTitle(tab.customTitle || undefined, sessionId);
+  return (
+    own ||
+    tab.sessionTitle ||
+    (sessionId === null ? tab.title : sessionName(sessionId))
+  );
+}
+
 /** A name an earlier build gave a terminal, as it sits in a saved tab. */
 const EARLIER_NAME = /^(?:desktop|Terminal) (\d+)$/;
 

@@ -146,6 +146,9 @@ pub enum Tag {
     ResetModes = 28,
     /// Daemon → client, no payload: the request was carried out.
     Done = 29,
+    /// Client → daemon, the request after `Hello`: [`Own`]; the daemon
+    /// answers [`Tag::Done`] or [`Tag::NoSession`] and closes.
+    Own = 30,
 }
 
 impl Tag {
@@ -160,6 +163,7 @@ impl Tag {
             27 => Self::Rename,
             28 => Self::ResetModes,
             29 => Self::Done,
+            30 => Self::Own,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -221,6 +225,25 @@ pub struct Rename {
     /// so a daemon an older build started, or one a handover moved, holds
     /// every name to the limit declared now.
     pub max_chars: u64,
+}
+
+/// Record which device has control of `session`, or that nobody has used it
+/// with `None`. Kept by the daemon because control belongs to the terminal: it
+/// must outlive every app and link that draws it (DL-660).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Own {
+    pub session: String,
+    pub owner: Option<Owner>,
+}
+
+/// A device with control of a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    /// What the device is known by however often it reconnects: its enrolled
+    /// id, or the computer's own word for itself.
+    pub device: String,
+    /// What a person reads for it while it is away.
+    pub label: String,
 }
 
 /// Write [`crate::modes::PROMPT_RESET`] into `session`'s output, as if its
@@ -360,6 +383,10 @@ pub struct Listed {
     /// The person's own name for it, when they gave one.
     #[serde(default)]
     pub name: Option<String>,
+    /// The device that has control of it, as [`Own`] last recorded; `None`
+    /// when nobody has used it.
+    #[serde(default)]
+    pub owner: Option<Owner>,
     /// The program the session started, and its arguments.
     #[serde(default)]
     pub argv: Vec<String>,

@@ -302,17 +302,6 @@ async function start(
   };
 }
 
-/** What the leaf's terminal shows, line by line. */
-function screenOf(leafId: number): string {
-  const slot = loaded?.pool.getSlotForLeaf(leafId);
-  if (!slot) throw new Error("leaf has no terminal");
-  const buf = slot.term.buffer.active;
-  const lines: string[] = [];
-  for (let i = 0; i < buf.length; i++)
-    lines.push(buf.getLine(i)?.translateToString(true) ?? "");
-  return lines.join("\n");
-}
-
 beforeEach(() => {
   Object.defineProperty(document, "fonts", {
     configurable: true,
@@ -367,7 +356,9 @@ function leavesOf(tab: Tab): number[] {
 describe("booting after a reload", { timeout: 30_000 }, () => {
   it("hands each live shell to its leaf and gives the rest tabs of their own, ending none", async () => {
     const tabs = await boot();
-    const [kept, gone] = leavesOf(tabs[0] as Tab);
+    // Shell 3 was closed: its pane is gone, never a new shell (DL-660 item 2).
+    const [kept, ...closed] = leavesOf(tabs[0] as Tab);
+    expect(closed).toEqual([]);
 
     // 9 has no saved leaf: a shell opened just before a crash, say.
     expect(tabs).toHaveLength(2);
@@ -392,16 +383,8 @@ describe("booting after a reload", { timeout: 30_000 }, () => {
       reattached: 9,
       opened: null,
     });
-    // Shell 3 is gone: its leaf starts a new one and says why.
-    const fresh = await start(gone as number);
-    expect(fresh.reattached).toBeNull();
-    expect(fresh.opened).not.toBeNull();
-    await waitFor(() =>
-      expect(screenOf(gone as number)).toContain(
-        "The shell this tab had ended while Hylla was closed",
-      ),
-    );
     expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_open");
   });
 
   it("types each leaf's saved launch command into its new shell, never into one it took back", async () => {
@@ -413,14 +396,17 @@ describe("booting after a reload", { timeout: 30_000 }, () => {
           dir: "row",
           children: [
             { kind: "leaf", pty: 5, launch: "tmux new -A -s orch" },
-            { kind: "leaf", pty: 3, launch: "zellij attach -c work" },
+            { kind: "leaf", pty: 3, launch: "vim notes" },
+            { kind: "leaf", launch: "zellij attach -c work" },
             { kind: "leaf" },
           ],
         },
       },
     ];
     const tabs = await boot();
-    const [live, gone, plain] = leavesOf(tabs[0] as Tab);
+    // Its shell (3) was closed: its pane, and its command, are gone.
+    const [live, unstarted, plain, ...closed] = leavesOf(tabs[0] as Tab);
+    expect(closed).toEqual([]);
 
     // Its shell (5) came back live: the command is dropped unrun.
     expect(await start(live as number)).toEqual({
@@ -428,8 +414,8 @@ describe("booting after a reload", { timeout: 30_000 }, () => {
       opened: null,
     });
     expect(typed).toEqual([]);
-    // Its shell (3) is gone: the new one is handed the command.
-    expect((await start(gone as number)).opened).not.toBeNull();
+    // Saved before its shell started: the new one is handed the command.
+    expect((await start(unstarted as number)).opened).not.toBeNull();
     await waitFor(() => expect(typed).toEqual(["zellij attach -c work\r"]));
     // A leaf with no command gets none.
     expect((await start(plain as number)).opened).not.toBeNull();

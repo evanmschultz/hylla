@@ -357,4 +357,41 @@ describe("the ownership cursor", () => {
     await vi.waitFor(() => expect(drawn(seen)).toEqual({ held: "me" }));
     stop();
   });
+
+  /**
+   * Control is the terminal's, not the link's (DL-660). A phone that held it
+   * comes back on a new connection; the desktop moves its control onto that
+   * connection as the phone attaches. The word saying so can be lost with the
+   * old link, or read before the attach, so the phone reads again once it
+   * knows its new connection — never "Desktop has control" of its own terminal.
+   */
+  it("shows a phone its own control after it reconnects", async () => {
+    phoneBuild();
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "terminal_owner" ? word(7) : null,
+    );
+    const { seen, stop, owner } = await watching();
+    const link = await import("@/lib/remote/linkStatus");
+    owner.rememberMyConnection(7);
+    await vi.waitFor(() => expect(drawn(seen)).toEqual({ held: "me" }));
+
+    // The link comes back and is read before the new attach: the word still
+    // names the old connection.
+    link.setLinkStatus("lost");
+    link.setLinkStatus("live");
+    const reads = () =>
+      invoke.mock.calls.filter((c) => c[0] === "terminal_owner").length;
+    await vi.waitFor(() => expect(reads()).toBe(2));
+    // The new attach: the desktop has moved control onto connection 12, and
+    // its word about that went with the old link.
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "terminal_owner" ? word(12) : null,
+    );
+    owner.rememberMyConnection(12);
+
+    await vi.waitFor(() => expect(reads()).toBe(3));
+    await vi.waitFor(() => expect(drawn(seen)).toEqual({ held: "me" }));
+    expect(seen).not.toContainEqual({ held: "them", device: "Desktop" });
+    stop();
+  });
 });

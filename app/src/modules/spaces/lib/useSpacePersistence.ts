@@ -5,7 +5,7 @@ import {
 } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isSerializableTab, serializeTabs } from "./serialize";
-import { saveState } from "./store";
+import { saveState, writeNow } from "./store";
 import { useSpaces } from "./useSpaces";
 
 const DEBOUNCE_MS = 3000;
@@ -43,7 +43,8 @@ export function useSpacePersistence({
     }
   }
 
-  const flush = useCallback((snap: Snapshot) => {
+  const flush = useCallback((snap: Snapshot): Promise<unknown> => {
+    const writes: Promise<void>[] = [];
     const groups = new Map<string, Tab[]>();
     for (const t of snap.tabs) {
       const arr = groups.get(t.spaceId);
@@ -70,7 +71,7 @@ export function useSpacePersistence({
         continue;
       }
       last.current.set(spaceId, { json, activeTabIndex });
-      void saveState(spaceId, { tabs: serialized, activeTabIndex });
+      writes.push(saveState(spaceId, { tabs: serialized, activeTabIndex }));
     }
 
     // A space left with no tab at all is saved as empty. Its saved tabs would
@@ -79,9 +80,29 @@ export function useSpacePersistence({
     for (const [spaceId, prev] of last.current) {
       if (groups.has(spaceId) || prev.json === "[]") continue;
       last.current.set(spaceId, { json: "[]", activeTabIndex: 0 });
-      void saveState(spaceId, { tabs: [], activeTabIndex: 0 });
+      writes.push(saveState(spaceId, { tabs: [], activeTabIndex: 0 }));
     }
+    return Promise.allSettled(writes);
   }, []);
+
+  // The view the reader moves to is written at once (DL-660 item 3): iOS ends
+  // a backgrounded app with no word to the page, so a kill inside the wait
+  // would reopen the phone on whatever was saved before.
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const now = `${activeSpaceId}:${activeId}`;
+    const first = shown.current === null;
+    if (shown.current === now) return;
+    shown.current = now;
+    // Boot hands the view it restored, which the file already holds.
+    if (first) return;
+    void flush(latest.current)
+      .then(writeNow)
+      .catch((e: unknown) => {
+        console.error("[hylla] the view on screen was not saved:", e);
+      });
+  }, [activeId, activeSpaceId, enabled, flush]);
 
   // A leaf binding a shell changes no tab, yet a reload needs it saved.
   const [bindings, setBindings] = useState(0);

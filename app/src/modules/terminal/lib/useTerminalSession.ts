@@ -1318,22 +1318,6 @@ export function claimRestoredPty(leafId: number, ptyId: number): void {
   restoredPty.set(leafId, ptyId);
 }
 
-/** Restored leaves whose saved shell was gone when this page loaded. */
-const goneAtBoot = new Set<number>();
-
-/**
- * The leaf's saved shell is gone, such as when the terminal service ended
- * while Hylla was closed. Its first new shell says so, so a fresh prompt is
- * never mistaken for the old one.
- */
-export function claimGoneShell(leafId: number): void {
-  goneAtBoot.add(leafId);
-}
-
-const GONE_AT_BOOT_WORDS = textEncoder.encode(
-  "\x1b[33m[hylla] The shell this tab had ended while Hylla was closed. This is a new shell.\x1b[0m\r\n",
-);
-
 /** Restored leaves' declared launch commands, not yet run. */
 const restoreLaunch = new Map<number, string>();
 
@@ -1458,8 +1442,6 @@ async function openPtyForSession(
       return got.session;
     }
   }
-  // Once, and before the new shell's first output.
-  if (goneAtBoot.delete(leafId)) deliverPtyBytes(leafId, GONE_AT_BOOT_WORDS);
   const startCols = s.cols > 0 ? s.cols : 80;
   const startRows = s.rows > 0 ? s.rows : 24;
   const pty = await openPty(

@@ -53,12 +53,17 @@ export function useMirrorShown(connection: RemoteConnection): {
     let timer: ReturnType<typeof setTimeout> | null = null;
     // Whether a screen has been drawn in this view. An answered attach is not
     // one: until a frame comes the grid is empty, and nothing may call it a
-    // last screen.
-    let came = false;
+    // last screen, nor call it live.
+    let came = connection.drawn === true;
     let waited = false;
     const away = (): MirrorShown => notLive(came);
+    // Live only once the stream is up AND a screen is in the grid: a shell
+    // just started answers its attach before it draws anything.
+    const isLive = () => connection.streaming === true && came;
     const offFrame = connection.on("frame", (frame) => {
-      if (frame.kind === "output" && frame.data.length > 0) came = true;
+      if (frame.kind !== "output" || frame.data.length === 0 || came) return;
+      came = true;
+      read(connection.streaming === true);
     });
     // A view not attached yet is waiting for its stream too: its tab draws
     // this before the attach, and an attach that never answers says nothing
@@ -67,14 +72,14 @@ export function useMirrorShown(connection: RemoteConnection): {
       if (timer !== null) clearTimeout(timer);
       timer = null;
       if (streaming) setAnswered(true);
-      if (streaming || connection.state === "closed") {
+      if ((streaming && came) || connection.state === "closed") {
         waited = false;
         setShown("live");
         return;
       }
       timer = setTimeout(() => {
         timer = null;
-        if (connection.state !== "closed" && connection.streaming === false) {
+        if (connection.state !== "closed" && !isLive()) {
           waited = true;
           setShown(away());
         }
@@ -146,9 +151,14 @@ export function MirrorLiveCover({
       // Typing before the first answer is dropped when the link goes, and the
       // band says so: nothing holds it.
       typing={answered ? TYPING_HELD : TYPING_NOT_SENT}
+      // Answered, typing already goes in; only the screen is still to come.
+      waiting={answered ? FIRST_SCREEN_ON_ITS_WAY : undefined}
     />
   );
 }
+
+/** An answered view whose terminal has not drawn its first screen yet. */
+const FIRST_SCREEN_ON_ITS_WAY = "Its first screen is on its way.";
 
 /**
  * The cover for a terminal this phone started, which has no stream of its own

@@ -360,7 +360,7 @@ describe("the phone's terminal list", () => {
     );
   });
 
-  it("lists a reused number as a second terminal when its shell is another", async () => {
+  it("lists a reused number as the shell that has it now, never the tab's ended one", async () => {
     computer.sessions = [session(2, 999)];
     const onAttach = vi.fn();
     render(
@@ -373,13 +373,34 @@ describe("the phone's terminal list", () => {
         shells={SHELLS}
       />,
     );
-    await waitFor(() => expect(allLines()).toHaveLength(2));
-    const both = screen.getAllByRole("button", { name: /^Terminal 2/ });
-    fireEvent.click(both[1]);
+    await waitFor(() => expect(allLines()).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: /^Terminal 2/ }));
     expect(onAttach.mock.calls[0][0]).toMatchObject({
       sessionId: 2,
       shellPid: 999,
     });
+  });
+
+  // DL-660 item 2: a terminal closed from any device is on no list. The tab
+  // that showed it is closed where it was open; until then it is no row.
+  it("lists no row for a tab whose terminal the computer no longer lists", async () => {
+    computer.sessions = [session(1, 100)];
+    render(
+      <TerminalsList
+        terminals={[
+          showing(2, 1, 100, "workspace · sleep"),
+          showing(3, 3, 300),
+        ]}
+        activeId={2}
+        onPick={vi.fn()}
+        onNew={vi.fn()}
+        desktop={DESKTOP}
+        shells={SHELLS}
+      />,
+    );
+    await waitFor(() =>
+      expect(allLines().map((l) => l[0])).toEqual(["workspace · sleep"]),
+    );
   });
 
   it("names no computer it was not told, and still lists what the phone shows", async () => {

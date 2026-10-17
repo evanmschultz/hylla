@@ -1372,35 +1372,6 @@ describe("useTerminalSession desktop leaf", () => {
     expect(term.events.join("")).not.toContain("has ended");
   });
 
-  it("a tab whose shell was gone at launch says its new shell is new, before anything else", async () => {
-    let opened: unknown = null;
-    ipc.answer = (cmd, args) => {
-      if (cmd === "pty_open") {
-        opened = (args as { onData: unknown }).onData;
-        return 41;
-      }
-      return null;
-    };
-    const leafId = nextLeaf;
-    session.claimGoneShell(leafId);
-    await mount();
-    await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
-    send(opened, "fresh$ ");
-    const term = termOf(leafId);
-    await term.flush();
-    const shown = term.events.join("");
-    const said = shown.indexOf(
-      "The shell this tab had ended while Hylla was closed. This is a new shell.",
-    );
-    expect(said).toBeGreaterThan(-1);
-    expect(said).toBeLessThan(shown.indexOf("fresh$ "));
-
-    // Once: a later new shell in the same leaf says nothing of the kind.
-    await session.respawnSession(leafId);
-    await term.flush();
-    expect(term.events.join("").split("This is a new shell").length).toBe(2);
-  });
-
   it("closing a restored leaf never shown still ends its shell", async () => {
     session.claimRestoredPty(999_001, 58);
     session.disposeSession(999_001);

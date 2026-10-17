@@ -59,6 +59,8 @@ afterEach(async () => {
   setLinkStatus("live");
 });
 
+const PROMPT = new TextEncoder().encode("$ ");
+
 /** Time passing with no stream, under fake timers. */
 const pass = (ms: number) =>
   act(async () => {
@@ -80,6 +82,8 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
       remote: { connection, sessionId: PTY },
     });
     await waitFor(() => expect(connection.streaming).toBe(true));
+    // Its first screen: an answered view with nothing drawn is on its way.
+    act(() => mirror.send({ kind: "output", data: PROMPT }));
     const pane = container.firstElementChild as HTMLElement;
     const grid = pane.querySelector("[data-mirror-scroll]");
     expect(grid).not.toBeNull();
@@ -130,6 +134,7 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
       remote: { connection, sessionId: PTY },
     });
     await waitFor(() => expect(connection.streaming).toBe(true));
+    act(() => mirror.send({ kind: "output", data: PROMPT }));
     const pane = container.firstElementChild as HTMLElement;
     expect(pane.querySelector('[data-testid="mirror-not-live"]')).toBeNull();
 

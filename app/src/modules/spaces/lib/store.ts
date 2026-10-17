@@ -58,6 +58,11 @@ export async function saveState(id: string, state: SpaceState): Promise<void> {
   await store.set(stateKey(id), state);
 }
 
+/** Writes what is set to the file now, where the phone would wait to. */
+export async function writeNow(): Promise<void> {
+  await store.save();
+}
+
 export async function deleteSpaceData(id: string): Promise<void> {
   await store.delete(stateKey(id));
 }

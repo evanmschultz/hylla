@@ -317,6 +317,108 @@ describe("the note at the top of a cut history", () => {
 });
 
 /**
+ * Seen on a simulator, with the desktop in control: read back to the very top,
+ * the mirror began mid-command. The prompt and the lines above it were in the
+ * grid but under the "has control" bar, and a reader already at the oldest
+ * row had nowhere further to scroll them out from under it. Taking control
+ * took the bar away, and there they were.
+ */
+describe("the oldest rows under a cover's bar", () => {
+  const BAR = 40;
+
+  /** jsdom lays nothing out: the bar says its own height, as a browser would. */
+  function barIsDrawn() {
+    const measured = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    );
+    return vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "terminal-cover-bar") return BAR;
+        return (measured?.get?.call(this) as number | undefined) ?? 0;
+      });
+  }
+
+  /** Read back past the live rows, then to the oldest one the grid holds. */
+  async function readToTheTop(cover: HTMLElement, term: Terminal) {
+    slow(cover, "touchStart", 100, 0);
+    slow(cover, "touchMove", 150, 1000);
+    slow(cover, "touchMove", 100 + 5 * ROW, 2000);
+    slow(cover, "touchEnd", null, 2000);
+    await screen.findByTestId("terminal-cover-bar");
+    act(() => term.scrollToTop());
+  }
+
+  const clearance = () => screen.queryByTestId("cover-bar-clearance");
+
+  it("are given the bar's height ahead of the grid, so they come out from under it", async () => {
+    const drawn = barIsDrawn();
+    try {
+      const { scroller, term } = await mirrored();
+      const cover = await heldElsewhere();
+      await readToTheTop(cover, term);
+
+      await waitFor(() => expect(clearance()).not.toBeNull());
+      const room = clearance() as HTMLElement;
+      expect(room.parentElement).toBe(scroller);
+      expect(room.nextElementSibling).toBe(scroller.lastElementChild);
+      expect(room.style.height).toBe(`${BAR}px`);
+
+      // At the newest rows the whole cover is back, and no room is kept.
+      act(() => term.scrollToBottom());
+      await waitFor(() => expect(clearance()).toBeNull());
+    } finally {
+      drawn.mockRestore();
+    }
+  });
+
+  it("are reached by a drag: the pane moves over that room before the history does", async () => {
+    const drawn = barIsDrawn();
+    try {
+      const { scroller, term } = await mirrored();
+      // The grid's ten rows fill the view exactly: only the room overflows.
+      Object.defineProperty(scroller, "clientWidth", { value: 320 });
+      Object.defineProperty(scroller, "clientHeight", { value: 10 * ROW });
+      const cover = await heldElsewhere();
+      await readToTheTop(cover, term);
+      await waitFor(() => expect(clearance()).not.toBeNull());
+      scroller.scrollTop = 0;
+
+      // Toward the newer rows, by one row's travel.
+      slow(cover, "touchStart", 300, 3000);
+      slow(cover, "touchMove", 300 - 15, 4000);
+      slow(cover, "touchMove", 300 - 15 - ROW, 5000);
+      slow(cover, "touchEnd", null, 5000);
+
+      expect(term.buffer.active.viewportY, "the history did not move").toBe(0);
+      // The whole travel, inside the room's 40 px.
+      expect(scroller.scrollTop, "the pane moved").toBe(15 + ROW);
+    } finally {
+      drawn.mockRestore();
+    }
+  });
+
+  it("keeps the note of a cut history above that room, never under the bar", async () => {
+    const drawn = barIsDrawn();
+    try {
+      const { scroller, term } = await mirrored({ cut: true });
+      const cover = await heldElsewhere();
+      await readToTheTop(cover, term);
+
+      await waitFor(() => expect(clearance()).not.toBeNull());
+      expect(
+        [...scroller.children].map(
+          (c) => (c as HTMLElement).dataset.testid ?? "grid",
+        ),
+      ).toEqual(["history-top-note", "cover-bar-clearance", "grid"]);
+    } finally {
+      drawn.mockRestore();
+    }
+  });
+});
+
+/**
  * A touch `t` ms into the gesture. Spaced out, a drag is slow enough to leave
  * no glide behind it, so the view stops where the finger lifts.
  */

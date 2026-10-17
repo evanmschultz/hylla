@@ -4,6 +4,7 @@ import type { SearchAddon } from "@xterm/addon-search";
 import {
   forwardRef,
   memo,
+  type ReactElement,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -34,6 +35,18 @@ import {
 import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
 import { CoverOnTouch, type CoverTouch } from "./TerminalCover";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
+
+/** Room in the scroll for the rows a cover's bar stands over. */
+function BarClearance({ height }: { height: number }): ReactElement {
+  return (
+    <div
+      aria-hidden="true"
+      data-testid="cover-bar-clearance"
+      className="w-full"
+      style={{ height: `${height}px` }}
+    />
+  );
+}
 
 export type TerminalPaneHandle = {
   write: (data: string) => void;
@@ -107,10 +120,16 @@ export const TerminalPane = memo(
     // by either scroller: the pane over a grid taller than it, or the grid's
     // own history.
     const reading = touch && (dragging || history.back || paneBack);
+    const [barHeight, setBarHeight] = useState(0);
     const coverTouch = useMemo<CoverTouch | null>(
-      () => (touch ? { reading } : null),
+      () => (touch ? { reading, onBar: setBarHeight } : null),
       [touch, reading],
     );
+    // A cover's bar stands over the view's top rows. Anywhere else in the
+    // history a reader scrolls them out from under it; at the oldest row there
+    // is nothing further up, so the scroll holds the bar's height ahead of the
+    // grid and those rows come down below it.
+    const clearance = reading && history.oldest ? barHeight : 0;
     // Control gone to another device: the phone's keyboard goes down with it,
     // and only if it was up for this terminal.
     const letGo = () => {
@@ -119,25 +138,34 @@ export const TerminalPane = memo(
         typing.blur();
     };
 
-    // The note sits in the scroll above the grid, so taking it away would lift
-    // every row by its height under the reader's finger. Measured before the
-    // commit that removes it, and given back to the scroll after.
-    const noteGone = useRef<{ top: number; height: number } | null>(null);
-    const noteShownRef = useRef(false);
-    if (noteShownRef.current && !historyTop && noteRef.current) {
-      noteGone.current = {
+    // The note and the bar's room sit in the scroll above the grid, so taking
+    // either away would lift every row by its height under the reader's
+    // finger. Measured before the commit that removes it, and given back to
+    // the scroll after.
+    const aheadGone = useRef<{ top: number; height: number } | null>(null);
+    const aheadWas = useRef({ note: false, clearance: 0 });
+    let lost = 0;
+    if (aheadWas.current.note && !historyTop) {
+      lost += noteRef.current?.offsetHeight ?? 0;
+    }
+    lost += Math.max(0, aheadWas.current.clearance - clearance);
+    if (lost > 0) {
+      aheadGone.current = {
         top: scrollRef.current?.scrollTop ?? 0,
-        height: noteRef.current.offsetHeight,
+        height: lost,
       };
     }
-    noteShownRef.current = historyTop;
+    aheadWas.current = { note: historyTop, clearance };
+    const clearanceNow = useRef(0);
+    clearanceNow.current = clearance;
+    // biome-ignore lint/correctness/useExhaustiveDependencies: historyTop and clearance are the commits that may take height away; the effect reads what was measured before them.
     useLayoutEffect(() => {
-      const gone = noteGone.current;
-      noteGone.current = null;
+      const gone = aheadGone.current;
+      aheadGone.current = null;
       const view = scrollRef.current;
-      if (historyTop || !gone || !view) return;
+      if (!gone || !view) return;
       view.scrollTop = Math.max(0, gone.top - gone.height);
-    }, [historyTop]);
+    }, [historyTop, clearance]);
     useCoverClearsNote(historyTop, surfaceRef, scrollRef, noteRef);
 
     useEffect(() => {
@@ -157,7 +185,8 @@ export const TerminalPane = memo(
           return Math.max(
             0,
             Math.max(grid.rows * drawnRowHeight(grid), box) +
-              (noteRef.current?.offsetHeight ?? 0) -
+              (noteRef.current?.offsetHeight ?? 0) +
+              clearanceNow.current -
               view.clientHeight,
           );
         },
@@ -278,6 +307,7 @@ export const TerminalPane = memo(
             }}
           >
             {historyTop ? <HistoryTopNote ref={noteRef} /> : null}
+            {clearance > 0 ? <BarClearance height={clearance} /> : null}
             <div
               ref={containerRef}
               className="w-full"
@@ -318,6 +348,7 @@ export const TerminalPane = memo(
               clipPath: `inset(var(${ROW_CUT_VAR}, 0px) 0 0 0)`,
             }}
           >
+            {clearance > 0 ? <BarClearance height={clearance} /> : null}
             <div
               ref={containerRef}
               className="w-full"

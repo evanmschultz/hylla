@@ -10,7 +10,7 @@ import { useSettingsSheet } from "@/modules/settings/settingsSheet";
 import { SettingsSheet } from "@/settings/SettingsSheet";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 beforeEach(() => {
   mockWindows("main");
@@ -26,6 +26,8 @@ beforeEach(() => {
 afterEach(async () => {
   act(() => useSettingsSheet.getState().close());
   cleanup();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   await new Promise((r) => setTimeout(r, 0));
   clearMocks();
 });
@@ -47,5 +49,40 @@ describe("the settings sheet", () => {
     expect(header).not.toBe(null);
     expect(header?.contains(close)).toBe(true);
     expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(1);
+  });
+
+  // Sideways, the notch stands at one side of the screen: a sheet that drops
+  // the side insets puts Close under it, where a tap reaches nothing.
+  it("keeps every side of the sheet clear of the notch and the home bar", {
+    timeout: 15_000,
+  }, async () => {
+    vi.stubEnv("MODE", "mobile");
+    // jsdom has none; the phone's settings measure their rows with one.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    render(<SettingsSheet />);
+    act(() => useSettingsSheet.getState().show("shortcuts"));
+    const close = await screen.findByRole(
+      "button",
+      { name: "Close" },
+      { timeout: 10_000 },
+    );
+    const sheet = close.closest('[data-side="bottom"]');
+    expect(sheet).not.toBe(null);
+    const classes = sheet?.className.split(/\s+/) ?? [];
+    for (const side of ["t", "r", "b", "l"] as const) {
+      const name = { t: "top", r: "right", b: "bottom", l: "left" }[side];
+      expect(classes).toContain(
+        `data-[side=bottom]:p${side}-[var(--safe-${name})]`,
+      );
+    }
+    // A finger's target: 44 pt on the glass (`--touch-target`).
+    expect(close.className.split(/\s+/)).toContain("size-(--touch-target)");
   });
 });

@@ -30,12 +30,13 @@ pub mod terminals;
 #[cfg(unix)]
 pub use client::{
     Client, ClientError, Event, Parts, dismiss, handover, identify, list, rename, reset_modes,
+    set_owner,
 };
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
 #[cfg(unix)]
 pub use proto::{
-    Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open, PROTOCOL,
-    Resize,
+    Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open, Owner,
+    PROTOCOL, Resize,
 };
 pub use ring::SizeAt;

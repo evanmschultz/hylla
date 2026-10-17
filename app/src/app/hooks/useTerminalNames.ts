@@ -2,7 +2,7 @@ import { isLinkFailure } from "@/mobile/ipc/routes";
 import type { Tab, TerminalTab } from "@/modules/tabs";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import type { ShellFolders } from "@/modules/tabs/lib/useWorkspaceCwd";
-import { leafPtys } from "@/modules/terminal/lib/panes";
+import { leafIds, leafPtys } from "@/modules/terminal/lib/panes";
 import {
   refreshTerminalNames,
   renameTerminal,
@@ -144,6 +144,47 @@ export function useTerminalNameSync(
         });
     }
   }, [tabs, sessions, updateTab]);
+}
+
+/**
+ * Closes every pane whose terminal the service stops listing: it was closed,
+ * from this window, another or a phone, and a closed terminal is closed
+ * everywhere, shown or not (DL-660 item 2). Only a terminal once listed and
+ * then not is closed: one opened since a read began is not in it yet.
+ */
+export function useCloseUnlistedTerminals(
+  enabled: boolean,
+  tabsRef: { current: Tab[] },
+  closePaneByLeaf: (leafId: number) => void,
+): void {
+  const closeRef = useRef(closePaneByLeaf);
+  closeRef.current = closePaneByLeaf;
+  useEffect(() => {
+    if (!enabled) return;
+    return useTerminalNames.subscribe((now, before) => {
+      if (now.sessions === before.sessions || !before.loaded) return;
+      const listed = new Set(now.sessions.map((s) => s.id));
+      const closed = new Set(
+        before.sessions.map((s) => s.id).filter((id) => !listed.has(id)),
+      );
+      if (closed.size === 0) return;
+      for (const t of tabsRef.current) {
+        if (t.kind !== "terminal" || t.remote !== undefined) continue;
+        for (const [leafId, saved] of leafShells(t)) {
+          const pty = ptyIdForLeaf(leafId) ?? saved;
+          if (pty !== undefined && closed.has(pty)) closeRef.current(leafId);
+        }
+      }
+    });
+  }, [enabled, tabsRef]);
+}
+
+/** Each leaf of `tab`, with the shell it was restored with, if any. */
+function leafShells(tab: TerminalTab): Map<number, number | undefined> {
+  const out = new Map<number, number | undefined>();
+  const saved = leafPtys(tab.paneTree);
+  for (const id of leafIds(tab.paneTree)) out.set(id, saved.get(id));
+  return out;
 }
 
 /**

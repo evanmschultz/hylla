@@ -39,7 +39,11 @@ pub use server::{
     KEYSTROKE_CHAFF_MIN_KEY, KEYSTROKE_RECORD_KEY, KEYSTROKE_TICK_KEY, ORIGINS_KEY,
     PENDING_HANDSHAKES_KEY, RECORD_BUCKETS_KEY,
 };
-pub(crate) use share::{desktop_resize_held, is_interaction, typed_locally};
+pub(crate) use share::{
+    desktop_resize_held, is_interaction, restore_owner as restore_terminal_owner, typed_locally,
+};
+#[cfg(test)]
+pub(crate) use share::{forget_control, holder_of as control_of, phone_attached};
 pub use share::{
     on_owner_change as on_terminal_owner_change, owner_of as terminal_owner, take as terminal_take,
     Holder, Ownership, REPAINT_HOLD_KEY, TYPING_HOLD_KEY, TYPING_QUEUE_MAX_KEY,

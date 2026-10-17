@@ -13,7 +13,6 @@ import {
 } from "@/modules/terminal/lib/reattach";
 import { refreshTerminalNames } from "@/modules/terminal/lib/terminalNames";
 import {
-  claimGoneShell,
   claimRestoredPty,
   claimRestoreLaunch,
 } from "@/modules/terminal/lib/useTerminalSession";
@@ -187,13 +186,11 @@ export function useSpacesBoot({
           allocId,
           reattachDesktopSession,
         );
-        const {
-          tabs: restored,
-          claims,
-          gone,
-        } = claimLiveShells(hydrated, liveAtBoot());
+        const { tabs: restored, claims } = claimLiveShells(
+          hydrated,
+          liveAtBoot(),
+        );
         for (const [leafId, ptyId] of claims) claimRestoredPty(leafId, ptyId);
-        for (const leafId of gone) claimGoneShell(leafId);
         for (const [leafId, cmd] of restoredLaunches(restored)) {
           claimRestoreLaunch(leafId, cmd);
         }
