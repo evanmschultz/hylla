@@ -20231,3 +20231,17 @@ easy and reducing tokens… keeping it clean and organized and up to date and no
 Broken if: a session's cold start exceeds the budget; a required rule is skipped because its read
 failed; a fact has two editable homes; a child-card read returns its parent's or siblings' bodies;
 content moves before the narrow read is proven.
+
+## DL-680 · ONE TRUSTED-FOLDERS LIST FOR OPENING AND EDITING; A FOLDER'S "DON'T TRUST" BEATS AN OLD PER-FILE "TRUSTED" (dev-ruled 2026-10-17, card eaadf6e4, answer "1. A … 2. A"; reads DL-428, DL-459, DL-534, DL-677)
+
+His words: "1. A. But if no agent has the edit stuff tools from lagom then it doesn't matter. So your
+warning doesn't even need to be said. 2. A"
+
+1. One trusted-folders list serves both opening files and the edit consent gate. Trusting a folder
+   to open a file needs no extra warning about edits: whether an agent can edit is decided by the
+   tools lagom grants it, not by this list alone.
+2. When a folder is marked "don't trust", that wins over any earlier per-file "trusted" answer for a
+   file inside it. A file the person attached themselves still always opens (DL-534).
+
+Broken if: a separate "may open" list appears; a file under a folder marked "don't trust" opens on
+an old per-file answer that was not the person's own attach.
