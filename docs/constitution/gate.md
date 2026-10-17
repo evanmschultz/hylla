@@ -173,8 +173,10 @@ merge into the lane swaps a moved dir for the current seed by itself (DL-591; th
 hooks `lanes.py new` installs, `lanes.py hooks check`). `lanes.py new <job> --card <key>` refuses
 while any lane holds unmerged commits with no standing lease or keep, and names each way out.
 
-**PUSH, until MVP (DL-436 item 2).** After `GATE_RESULT: PASS`, push with `git push --no-verify` and
-pin CI to that exact SHA. The container run in the pre-push hook is retired (DL-440 item 3). Hosted
+**LAND THROUGH A PULL REQUEST (DL-675).** After `GATE_RESULT: PASS`, push the batch branch, open one
+pull request into main, pin CI to that exact SHA, and merge only when it is green. Until that flow
+is built, push with `git push --no-verify` to main (DL-436 item 2) and name the push on card
+da64e06f. The container run in the pre-push hook is retired (DL-440 item 3). Hosted
 CI is the second check, and it is watched.
 
 Run the recipe on a quiet tree: no agent building and no other Cargo process.

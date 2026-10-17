@@ -20103,3 +20103,24 @@ on to get it right!"; "I NEED to see many options to pick."
 
 Broken if: a graph look or interaction ships in Hylla without his pick from shown options; the
 prototype is cited as accepted design; the glow is reduced.
+
+## DL-675 · WORK LANDS ON MAIN THROUGH A PULL REQUEST, NEVER A DIRECT PUSH; CI ON IT RUNS ONLY WHAT THE CHANGE NEEDS (dev-ruled 2026-10-17, card 00c02a05, answer "Yes"; supersedes DL-436 item 2's direct push; card da64e06f carries it)
+
+His words: "Push to main should. But we shouldn't be pushing to main right?… wouldn't that actually
+be best practices?" Asked on card 00c02a05, he answered "Yes".
+
+1. Every landing batch goes to main as ONE pull request. Nobody pushes straight to main, and main's
+   protection is never bypassed.
+2. CI on the pull request runs only the jobs its changed paths need, from the same change map the
+   local gate uses (`cargo xtask gate-plan`, DL-440). An unknown path still runs everything.
+3. The pull request merges only when its checks are green. A merge into main does not re-run
+   the whole CI.
+4. The local gate (`GATE_RESULT: PASS`) still runs before the pull request is opened. The two checks
+   of DL-436 item 2 stay: the local gate first, then hosted CI, watched.
+5. The nightly runs stay as they are until he rules on their cost (card da64e06f).
+6. Until the change-only CI and the pull-request flow are built, pushes keep the DL-436 item 2 route,
+   and each one is named on card da64e06f.
+
+Broken if: a commit reaches main without a pull request after the flow is built; main's protection
+is bypassed; CI on a pull request runs a job its changed paths cannot affect; a red pull request
+merges.

@@ -347,8 +347,11 @@ what hosted CI does and does not run.
   lane's gate runs only its mapped e2e specs at desktop width; the full matrix runs once, in the
   push gate (DL-602 item 1). Whether the gate does this itself is state; until it does, whoever
   runs the gate does it (`gate.md`).
-- **PUSH, until MVP (DL-436 item 2)**: after `GATE_RESULT: PASS`, `git push --no-verify`. The
-  pre-push hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
+- **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**: after
+  `GATE_RESULT: PASS`, push the batch branch and open the pull request; CI on it runs only the jobs
+  its changed paths need; it merges only when green. Until that flow is built, the DL-436 item 2
+  route stands (`git push --no-verify` to main), each push named on card da64e06f. The pre-push
+  hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
 - Quiet tree only: no agent building, no other Cargo process.
 - `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported to every Cargo
   step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
@@ -456,7 +459,8 @@ Read `docs/constitution/process.md` §6 before committing or auditing a delegate
 
 - The orchestrator is the SOLE actor for mutating git; subagents run read-only git, unconditionally.
 - **PUSH IS STANDING-AUTHORIZED** behind `GATE_RESULT: PASS` on a quiet tree, with CI then pinned to
-  that SHA and watched. Until MVP the push is `git push --no-verify` (DL-436 item 2, §2.1). Every
+  that SHA and watched. Work reaches main through a pull request, never a direct push (DL-675,
+  §2.1). Every
   other outward or destructive action asks.
 - Commits: `type(scope): message`, subject line only, ≤~72 chars, lowercase except proper nouns and
   acronyms; doesn't fit = split.
