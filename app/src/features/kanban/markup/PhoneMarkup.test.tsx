@@ -300,7 +300,7 @@ describe("marking up a file from a card on the phone", () => {
     expect(d.files.saved).toHaveLength(1);
   });
 
-  it("says what to do on the Mac when the original's folder is not open there, and keeps the drawing and the words", async () => {
+  it("holds Send, saying why, while the original's folder is not open on the Mac, and keeps the drawing and the words", async () => {
     vi.stubEnv("MODE", "mobile");
     const d = desk();
     d.files.open = ["/elsewhere"];
@@ -310,24 +310,54 @@ describe("marking up a file from a card on the phone", () => {
     const sheet = await screen.findByTestId("markup-sheet");
     const box = within(sheet).getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "Fix this" } });
-    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
-    const alert = (await within(sheet).findByText("Comment not saved")).closest(
-      "[role=alert]",
-    ) as HTMLElement;
-    expect(alert.textContent).toContain(
-      `Hylla on your Mac can't save this copy. The folder ${FOLDER} isn't open there. On your Mac, open it in Hylla, then press Send again.`,
+    const send = within(sheet).getByRole("button", { name: "Send" });
+    // Said before any press, and read with Send by a screen reader.
+    const why = await within(sheet).findByTestId("composer-held");
+    expect(why.textContent).toBe(
+      `Hylla on your Mac can't save this copy. The folder ${FOLDER} isn't open there. On your Mac, open it in Hylla, then come back here.`,
     );
-    expect(alert.textContent).toContain("Your drawing and text are kept.");
-    expect(alert.textContent).not.toContain("outside the folders");
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    expect(send.getAttribute("aria-describedby")).toBe(why.id);
+    fireEvent.click(send);
+    await act(async () => {});
+    expect(d.files.saved).toEqual([]);
+    expect(d.calls("hylla_card_comment")).toEqual([]);
     expect(box.value).toBe("Fix this");
     expect(d.phone.kept.size).toBe(1);
-    expect(d.calls("hylla_card_comment")).toEqual([]);
 
-    // Opened on the Mac, the same Send goes through.
+    // Opened on the Mac, and the phone back in front: Send goes through.
     d.files.open = undefined;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() =>
+      expect(within(sheet).queryByTestId("composer-held")).toBeNull(),
+    );
     fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(d.phone.kept.size).toBe(0));
     expect(d.files.saved).toHaveLength(1);
+  });
+
+  it("holds Send, saying why, while nothing says where the copy is saved", async () => {
+    vi.stubEnv("MODE", "mobile");
+    useWorkingFolder.getState().set(null);
+    const d = desk();
+    d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
+    open(d, [file("shot.png", "image/png", { folder: undefined })]);
+    await markUp("shot.png");
+    const sheet = await screen.findByTestId("markup-sheet");
+    fireEvent.change(within(sheet).getByRole("textbox"), {
+      target: { value: "Fix this" },
+    });
+    const why = await within(sheet).findByTestId("composer-held");
+    expect(why.textContent).toBe(
+      "Hylla does not know where to save the marked copy. Choose a project with the + below.",
+    );
+    expect(
+      within(sheet)
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
   });
 
   it("says what to do on the Mac when no folder is chosen for files there", async () => {

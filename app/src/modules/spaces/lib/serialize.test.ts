@@ -1,4 +1,9 @@
 import { VIEW_NAME } from "@/lib/viewNames";
+import {
+  forgetLinkedFiles,
+  linkedFile,
+  linkFile,
+} from "@/modules/editor/lib/linkedFiles";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import type { PaneNode } from "@/modules/terminal/lib/panes";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
@@ -39,6 +44,79 @@ describe("relaunch keeps the Welcome tab (C9)", () => {
       ["home", "Welcome"],
       ["terminal", "a"],
     ]);
+  });
+});
+
+describe("relaunch keeps a card's file readable (DL-456)", () => {
+  const PAPER = {
+    attachment_id: "hylla.work@main/attachment/paper",
+    file_name: "paper.pdf",
+    size: 2048,
+    sha256: "a".repeat(64),
+    media_type: "application/pdf",
+    author: "orchestrator",
+  };
+  const PATH = "/work/hylla/.hylla/attachments/paper.pdf";
+
+  it("saves the attachment a file was read by, and links it again by that id", () => {
+    linkFile(PATH, {
+      mediaType: PAPER.media_type,
+      read: async () => new ArrayBuffer(0),
+      attachment: PAPER,
+    });
+    const tabs: Tab[] = [
+      {
+        id: 1,
+        kind: "editor",
+        spaceId: "s1",
+        title: "paper.pdf",
+        path: PATH,
+        dirty: false,
+        preview: false,
+      },
+    ];
+    const saved = serializeTabs(tabs);
+    expect(saved).toEqual([{ kind: "editor", path: PATH, attachment: PAPER }]);
+    // A relaunch: nothing is linked any more.
+    forgetLinkedFiles();
+    const back = hydrateTabs(saved, "s1", counter());
+    expect(back.map((t) => t.kind)).toEqual(["editor"]);
+    const again = linkedFile(PATH);
+    expect(again?.attachment).toEqual(PAPER);
+    expect(again?.mediaType).toBe("application/pdf");
+    expect(again?.card).toBeUndefined();
+    forgetLinkedFiles();
+  });
+
+  it("a file read from disk is saved as its path alone", () => {
+    const saved = serializeTabs([
+      {
+        id: 1,
+        kind: "editor",
+        spaceId: "s1",
+        title: "a.ts",
+        path: "/a/a.ts",
+        dirty: false,
+        preview: false,
+      },
+    ]);
+    expect(saved).toEqual([{ kind: "editor", path: "/a/a.ts" }]);
+  });
+
+  it("a saved attachment that is not one restores the tab unlinked", () => {
+    const back = hydrateTabs(
+      [
+        {
+          kind: "editor",
+          path: PATH,
+          attachment: { attachment_id: 7 },
+        } as unknown as SerializedTab,
+      ],
+      "s1",
+      counter(),
+    );
+    expect(back.map((t) => t.kind)).toEqual(["editor"]);
+    expect(linkedFile(PATH)).toBeUndefined();
   });
 });
 

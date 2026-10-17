@@ -40,12 +40,12 @@ function chromiumPhoneOnly(info: TestInfo): void {
   );
 }
 
-async function mount(page: Page, notch: boolean): Promise<void> {
+async function mount(page: Page, notch: boolean, turnMs = 0): Promise<void> {
   await installTauriStub(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
-    content: `import { mountCardFiles } from "/tests/e2e/mount/cardFiles.tsx"; mountCardFiles(${notch});`,
+    content: `import { mountCardFiles } from "/tests/e2e/mount/cardFiles.tsx"; mountCardFiles(${notch}, "three", ${turnMs});`,
   });
   await expect(page.getByTestId("phone-card")).toBeVisible({ timeout: 30_000 });
   await page.evaluate(() => document.fonts.ready);
@@ -298,6 +298,135 @@ test("a card's files open where every file opens and turn with a finger, at 375 
     "mark up twelve-pages.pdf",
   ]);
 });
+
+test("while a turn waits on the desktop, each swipe turns exactly one file, from the edge of a zoomed picture too", async ({
+  page,
+}, info) => {
+  chromiumPhoneOnly(info);
+  // Each turn waits on the desktop's word that the file is trusted, over
+  // the phone's link, as on the simulator.
+  await mount(page, false, 1500);
+  await tap(
+    page,
+    page.getByRole("button", { name: "Open linked file tall-picture.png" }),
+  );
+  let view = await showing(page, "tall-picture.png", "1 of 3");
+
+  // Two quick swipes as it opens: two files on, never the same one twice.
+  await swipe(page, view, "next");
+  await swipe(page, view, "next");
+  view = await showing(page, "notes.txt", "3 of 3");
+  await tap(page, view.getByRole("button", { name: "Previous file" }));
+  view = await showing(page, "twelve-pages.pdf", "2 of 3");
+  await tap(page, view.getByRole("button", { name: "Previous file" }));
+  view = await showing(page, "tall-picture.png", "1 of 3");
+
+  // Zoomed: swipes pan to the edge, then one swipe turns one file, and says
+  // so at once, while the desktop answers.
+  const stage = view.getByTestId("image-stage");
+  const controls = view.getByRole("toolbar", { name: "Picture controls" });
+  for (let i = 0; i < 5; i += 1) {
+    await tap(page, controls.getByRole("button", { name: "Zoom in" }));
+  }
+  await expect(stage).toHaveAttribute("data-zoom", "305");
+  const room = await stage.evaluate((el) => el.scrollWidth - el.clientWidth);
+  for (let i = 0; i < 8; i += 1) {
+    if ((await stage.evaluate((el) => el.scrollLeft)) >= room - 1) break;
+    await swipe(page, view, "next");
+    await page.waitForTimeout(300);
+  }
+  await expect(view.getByTestId("card-file-position")).toHaveText(
+    "tall-picture.png, 1 of 3",
+  );
+  await swipe(page, view, "next");
+  await expect(view.getByTestId("card-file-position")).toHaveText(
+    "twelve-pages.pdf, 2 of 3",
+    { timeout: 500 },
+  );
+  await picture(page, info, "look-375-8-turn-under-way");
+  view = await showing(page, "twelve-pages.pdf", "2 of 3");
+  await page.waitForTimeout(2000);
+  await showing(page, "twelve-pages.pdf", "2 of 3");
+  await swipe(page, view, "next");
+  await showing(page, "notes.txt", "3 of 3");
+});
+
+/** A layout shot: to the evidence folder by its own name when one is declared. */
+async function look(page: Page, info: TestInfo, name: string): Promise<void> {
+  const dir = process.env.HYLLA_E2E_EVIDENCE_DIR;
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({
+    path:
+      dir === undefined ? info.outputPath(`${name}.png`) : `${dir}/${name}.png`,
+  });
+}
+
+for (const [w, h, notch] of [
+  [375, 667, false],
+  [393, 852, true],
+] as const) {
+  test(`on its side at ${h} x ${w}, one bar over the file and the file most of the height; upright at ${w} x ${h}`, async ({
+    page,
+  }, info) => {
+    chromiumPhoneOnly(info);
+    for (const [name, vw, vh] of [
+      ["portrait", w, h],
+      ["landscape", h, w],
+    ] as const) {
+      await page.setViewportSize({ width: vw, height: vh });
+      await mount(page, notch && name === "portrait");
+      await tap(
+        page,
+        page.getByRole("button", { name: "Open linked file tall-picture.png" }),
+      );
+      let view = await showing(page, "tall-picture.png", "1 of 3");
+      await expect(
+        view.getByRole("img", { name: "tall-picture.png" }),
+      ).toBeVisible();
+      const body = await view.getByTestId("card-file-body").boundingBox();
+      const nav = await view
+        .getByRole("navigation", { name: "Card files" })
+        .boundingBox();
+      const back = await view
+        .getByRole("button", { name: "Back" })
+        .boundingBox();
+      if (!body || !nav || !back) throw new Error("not laid out");
+      if (name === "landscape") {
+        // The way through the files shares the name's bar, above the file.
+        expect(Math.abs(nav.y - back.y), "one bar").toBeLessThan(8);
+        expect(body.height / vh, "the file's share").toBeGreaterThan(0.75);
+      } else {
+        expect(nav.y, "under the file").toBeGreaterThan(
+          body.y + body.height - 1,
+        );
+      }
+      // Every control on screen.
+      for (const control of ["Back", "Previous file", "Next file", "Zoom in"]) {
+        const box = await view
+          .getByRole("button", { name: control })
+          .boundingBox();
+        expect(box, control).not.toBeNull();
+        if (box) {
+          expect(box.x + box.width, control).toBeLessThanOrEqual(vw);
+          expect(box.y + box.height, control).toBeLessThanOrEqual(vh);
+        }
+      }
+      await look(page, info, `look-${w}x${h}-${name}-picture`);
+      await swipe(page, view, "next");
+      view = await showing(page, "twelve-pages.pdf", "2 of 3");
+      await expect(view.locator('[aria-label^="Page 1 of 12"]')).toBeVisible({
+        timeout: 30_000,
+      });
+      await look(page, info, `look-${w}x${h}-${name}-pdf`);
+      await swipe(page, view, "next");
+      view = await showing(page, "notes.txt", "3 of 3");
+      await expect(view.locator(".cm-content")).toContainText(
+        "Things to check",
+      );
+      await look(page, info, `look-${w}x${h}-${name}-text`);
+    }
+  });
+}
 
 test("the files are reached and left by keyboard, and nothing moves for reduced motion", async ({
   page,

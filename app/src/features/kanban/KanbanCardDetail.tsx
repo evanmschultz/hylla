@@ -2682,7 +2682,14 @@ export function KanbanCardDetail({
   const turning = useRef<{
     files: readonly KanbanAttachment[];
     focus: string | undefined;
+    /** Tells the file turned from that this turn is over. */
+    over: () => void;
   } | null>(null);
+  const endTurn = (): void => {
+    const turn = turning.current;
+    turning.current = null;
+    turn?.over();
+  };
   // The files this card opened on the phone, each with its card. Unlinked
   // from the card when it closes: a way through the files of a card no
   // longer open would lead nowhere.
@@ -2691,17 +2698,27 @@ export function KanbanCardDetail({
   const [answers, setAnswers] = useState(0);
   useEffect(() => {
     setOpening(null);
+    // A turn on another card, or none: over either way.
+    const ended = turning.current;
     turning.current = null;
+    ended?.over();
     if (cardId === null) return;
     const opened = createAttachmentStore(client);
     setStore(opened);
     const links = cardLinks.current;
     return () => {
+      const left = turning.current;
+      turning.current = null;
+      left?.over();
       opened.dispose();
       setStore((s) => (s === opened ? null : s));
       for (const [path, l] of links) {
         if (linkedFile(path) === l) {
-          linkFile(path, { mediaType: l.mediaType, read: l.read });
+          linkFile(path, {
+            mediaType: l.mediaType,
+            read: l.read,
+            attachment: l.attachment,
+          });
         }
       }
       links.clear();
@@ -3088,19 +3105,26 @@ export function KanbanCardDetail({
     if (!isPhoneBuild()) return { mediaType: a.media_type, read };
     const turned = turning.current;
     turning.current = null;
+    turned?.over();
     const files = turned?.files ?? filesAsListed(panel, everyFile(card));
     const linked: LinkedFile = {
       mediaType: a.media_type,
       read,
+      attachment: a,
       card: {
         attachment: a,
         files,
         turned: turned !== null,
         focus: turned?.focus,
-        open: (next, from, focus) => {
-          turning.current = { files, focus };
-          setOpening({ attachment: next, opener: from });
-        },
+        // One open at a time: a turn made while another is under way takes
+        // its place, and that one is over.
+        open: (next, from, focus) =>
+          new Promise<void>((over) => {
+            const before = turning.current;
+            turning.current = { files, focus, over };
+            before?.over();
+            setOpening({ attachment: next, opener: from });
+          }),
         markUp: canMarkUp(a.media_type)
           ? () => void useMarkupStore.getState().begin(client, card.id, a)
           : undefined,
@@ -3620,7 +3644,7 @@ export function KanbanCardDetail({
             onDone={() => {
               setOpening(null);
               // A turn the person declined, or that failed, is over.
-              turning.current = null;
+              endTurn();
             }}
           />
           <PhoneMarkupSheet

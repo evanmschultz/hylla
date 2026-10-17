@@ -45,7 +45,10 @@ function Pane({ cover, cut }: { cover: "owner" | "not-live"; cut: boolean }) {
   // A cut history: this page holds only the newest part, so its oldest row
   // is the top of what it has.
   const [top, setTop] = useState(false);
-  const touch = useMemo(() => ({ reading: dragging || back }), [dragging, back]);
+  const touch = useMemo(
+    () => ({ reading: dragging || back }),
+    [dragging, back],
+  );
   const noted = cut && top;
   useCoverClearsNote(noted, surface, view, note);
 
@@ -101,7 +104,11 @@ function Pane({ cover, cut }: { cover: "owner" | "not-live"; cut: boolean }) {
         <div ref={host} className="h-full w-full" />
       </div>
       <CoverOnTouch.Provider value={touch}>
-        {cover === "owner" ? <TerminalOwnerCursor pty={PTY} /> : <MirrorNotLive />}
+        {cover === "owner" ? (
+          <TerminalOwnerCursor pty={PTY} />
+        ) : (
+          <MirrorNotLive />
+        )}
       </CoverOnTouch.Provider>
     </div>
   );

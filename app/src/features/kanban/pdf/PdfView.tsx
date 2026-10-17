@@ -455,7 +455,15 @@ export function PdfView({
 }): ReactElement {
   const opened = useOpened(data, engine);
   if (opened.kind === "loading") {
-    return <p role="status">Opening the PDF…</p>;
+    return (
+      // Where a picture's "Loading…" is: in the middle, clear of the edges.
+      <p
+        role="status"
+        className="flex h-full items-center justify-center p-4 text-body text-muted-foreground"
+      >
+        Opening the PDF…
+      </p>
+    );
   }
   if (opened.kind === "failed") {
     return (

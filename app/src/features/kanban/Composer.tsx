@@ -81,6 +81,7 @@ import { flushSync } from "react-dom";
 import { formatSize, LinkMark } from "./Attachments";
 import { useBoardSessions } from "./boardNames";
 import { CardText, ShownAsSwitch } from "./CardText";
+import { HELD_SEND } from "./heldSend";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -1431,6 +1432,11 @@ export interface ComposerProps {
   /** What the caller says about a send, under Send. */
   notices?: ReactNode;
   /**
+   * Why Send cannot send, whatever is typed, such as nowhere to save what
+   * goes with it: said under Send and read with it. Send is held meanwhile.
+   */
+  heldWhy?: string;
+  /**
    * Why the last send did not land, said over the box with its text, where a
    * refused file is said: under Send, a pinned box's area left it below its
    * foot, out of sight.
@@ -1492,6 +1498,7 @@ export function Composer({
   shortcutLine = "Ctrl+Enter or ⌘+Enter sends.",
   closed = false,
   notices,
+  heldWhy,
   refused,
   footer,
   previewOf,
@@ -1511,6 +1518,7 @@ export function Composer({
   // (`aria-disabled`), and a second press must send nothing.
   const sendable =
     callerSendable &&
+    heldWhy === undefined &&
     !sending &&
     (recipients === undefined ||
       recipients.picked.length > 0 ||
@@ -2384,11 +2392,15 @@ export function Composer({
                 // focus out of the box, and the phone's keyboard with it. The
                 // press acts on nothing then (`onSend` waits on `sendable`).
                 aria-disabled={!sendable || undefined}
+                aria-describedby={
+                  heldWhy === undefined ? undefined : `${boxId}-held`
+                }
                 // A press keeps focus where it is, in the box being written
                 // in: taken, the bar over the keyboard went from under the
                 // pointer, the page moved, and the release missed Send.
                 onMouseDown={(e) => e.preventDefault()}
                 variant={sendVariant}
+                className={HELD_SEND}
                 {...tap}
                 onClick={onSendClick}
                 // Named in full where its words are short, so a screen reader
@@ -2423,6 +2435,15 @@ export function Composer({
               </p>
             )}
           </div>
+        )}
+        {heldWhy !== undefined && !closed && (
+          <p
+            id={`${boxId}-held`}
+            data-testid="composer-held"
+            className="text-small text-muted-foreground"
+          >
+            {heldWhy}
+          </p>
         )}
         {/* Under Send, so Send stays right under the box it sends. */}
         {notices}

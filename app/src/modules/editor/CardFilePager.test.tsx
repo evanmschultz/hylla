@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { nextBackOrder, pushBack } from "@/lib/back";
+import { goBack, nextBackOrder, pushBack } from "@/lib/back";
 import type { KanbanAttachment } from "@/lib/hylla";
 import type { Tab } from "@/modules/tabs";
 import { ThemeProvider } from "@/modules/theme";
@@ -15,6 +15,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorStack } from "./EditorStack";
+import { CardFileHome } from "./lib/cardFileHome";
 import { type CardFiles, forgetLinkedFiles, linkFile } from "./lib/linkedFiles";
 
 // The editor stack, its views and the file viewer's controls run for real;
@@ -178,6 +179,75 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     );
   });
 
+  it("brings focus to the turn's control once per open, not each time the file shows again", () => {
+    linkFromCard(SECOND, { turned: true, focus: "Next file" });
+    const tab = (id: number, a: KanbanAttachment): Tab => ({
+      id,
+      kind: "editor",
+      spaceId: "s",
+      title: a.file_name,
+      path: path(a),
+      dirty: false,
+      preview: false,
+    });
+    const tabs = [tab(1, SECOND), tab(2, NOTES)];
+    const stack = (activeId: number) => (
+      <ThemeProvider>
+        <EditorStack
+          tabs={tabs}
+          activeId={activeId}
+          onDirtyChange={() => {}}
+          registerHandle={() => {}}
+          onCloseTab={() => {}}
+          onSetMarkdownView={() => {}}
+        />
+      </ThemeProvider>
+    );
+    const view = render(stack(1));
+    const next = within(pager()).getByRole("button", { name: "Next file" });
+    expect(document.activeElement).toBe(next);
+    // The person moves on, to another tab and back: the file shows again,
+    // and focus is where they left it, not pulled back to Next.
+    const elsewhere = document.createElement("button");
+    document.body.append(elsewhere);
+    elsewhere.focus();
+    view.rerender(stack(2));
+    view.rerender(stack(1));
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
+  it("a swipe while a turn is under way steps on from the file being turned to", async () => {
+    const turns: Array<() => void> = [];
+    const card = linkFromCard(FIRST, {
+      open: vi.fn(
+        () => new Promise<void>((over) => turns.push(over)),
+      ) as CardFiles["open"],
+    });
+    show(FIRST);
+    const body = within(pager()).getByTestId("card-file-body");
+    swipe(body, 300, 100);
+    // Said at once, before the file turned to shows.
+    expect(screen.getByTestId("card-file-position").textContent).toBe(
+      "second.jpg, 2 of 3",
+    );
+    swipe(body, 300, 100);
+    expect(vi.mocked(card.open).mock.calls.map((c) => c[0])).toEqual([
+      SECOND,
+      NOTES,
+    ]);
+    // At the last file, a third swipe has nowhere further to go.
+    swipe(body, 300, 100);
+    expect(card.open).toHaveBeenCalledTimes(2);
+    // Every turn over and none shown (declined): back to this file's place.
+    await act(async () => {
+      for (const over of turns) over();
+    });
+    expect(screen.getByTestId("card-file-position").textContent).toBe(
+      "first.png, 1 of 3",
+    );
+  });
+
   it("a turn declined or refused leaves the next file opened from the card where focus is", () => {
     linkFromCard(SECOND);
     show(SECOND);
@@ -278,6 +348,62 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
         "the notes",
       ),
     );
+    // The text is named by its file, never an empty name over its words.
+    expect(
+      screen.getByRole("textbox", { name: "notes.txt" }).classList,
+    ).toContain("cm-content");
+  });
+
+  it("a card's file whose card is gone, as after a relaunch, shows with its name and a way back to the board", async () => {
+    linkFile(path(FIRST), {
+      mediaType: "image/png",
+      read: async () => PNG.slice().buffer,
+      attachment: FIRST,
+    });
+    const board = vi.fn();
+    const tab: Tab = {
+      id: 1,
+      kind: "editor",
+      spaceId: "s",
+      title: FIRST.file_name,
+      path: path(FIRST),
+      dirty: false,
+      preview: false,
+    };
+    render(
+      <ThemeProvider>
+        <CardFileHome.Provider value={board}>
+          <EditorStack
+            tabs={[tab]}
+            activeId={1}
+            onDirtyChange={() => {}}
+            registerHandle={() => {}}
+            onCloseTab={() => {}}
+            onSetMarkdownView={() => {}}
+          />
+        </CardFileHome.Provider>
+      </ThemeProvider>,
+    );
+    const view = screen.getByRole("region", { name: "first.png" });
+    expect(
+      within(view).getByRole("heading", { name: "first.png" }),
+    ).toBeTruthy();
+    expect(
+      await within(view).findByRole(
+        "img",
+        { name: "first.png" },
+        { timeout: 5000 },
+      ),
+    ).toBeTruthy();
+    // No card to turn through: no Previous, Next or place.
+    expect(
+      within(view).queryByRole("button", { name: "Next file" }),
+    ).toBeNull();
+    fireEvent.click(within(view).getByRole("button", { name: "Back" }));
+    expect(board).toHaveBeenCalledTimes(1);
+    // The back swipe from the left edge goes the same way.
+    expect(goBack()).toBe(true);
+    expect(board).toHaveBeenCalledTimes(2);
   });
 
   it("shows any other file as it is, a picture with its Full screen", async () => {

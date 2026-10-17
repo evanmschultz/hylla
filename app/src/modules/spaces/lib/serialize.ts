@@ -1,4 +1,10 @@
+import type { KanbanAttachment } from "@/lib/hylla";
 import { VIEW_NAME } from "@/lib/viewNames";
+import {
+  relinkCardFile,
+  savedAttachment,
+} from "@/modules/editor/lib/cardFileLink";
+import { linkedFile } from "@/modules/editor/lib/linkedFiles";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { tabMirroring } from "@/modules/tabs/lib/shellTabs";
 import {
@@ -57,9 +63,10 @@ export type SerializedTab =
       blocks?: boolean;
       customTitle?: string;
     }
-  | { kind: "editor"; path: string }
+  /** `attachment`: the card's file it was read by, read by that id again. */
+  | { kind: "editor"; path: string; attachment?: KanbanAttachment }
   | { kind: "preview"; url: string }
-  | { kind: "markdown"; path: string }
+  | { kind: "markdown"; path: string; attachment?: KanbanAttachment }
   | { kind: "feature"; feature: FeatureKind }
   /** The Welcome screen: a relaunch shows it again where it was, never a shell. */
   | { kind: "home" }
@@ -161,11 +168,16 @@ function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
         ...(tab.customTitle !== undefined && { customTitle: tab.customTitle }),
       };
     case "editor":
-      return { kind: "editor", path: tab.path };
+    case "markdown": {
+      const attachment = linkedFile(tab.path)?.attachment;
+      return {
+        kind: tab.kind,
+        path: tab.path,
+        ...(attachment !== undefined && { attachment }),
+      };
+    }
     case "preview":
       return { kind: "preview", url: tab.url };
-    case "markdown":
-      return { kind: "markdown", path: tab.path };
     case "graph":
     case "kanban":
       return { kind: "feature", feature: tab.kind };
@@ -248,6 +260,15 @@ function collectLeaves(node: PaneNode): Array<{ id: number; cwd?: string }> {
   return node.children.flatMap(collectLeaves);
 }
 
+/**
+ * A card's file is read again by the attachment id it was read by; a saved
+ * record that is no attachment leaves the file to be read as any other.
+ */
+function relink(path: string, saved: unknown): void {
+  const a = savedAttachment(saved);
+  if (a !== null) relinkCardFile(path, a);
+}
+
 function hydrateTab(
   s: SerializedTab,
   spaceId: string,
@@ -316,6 +337,7 @@ function hydrateTab(
       } satisfies TerminalTab;
     }
     case "editor":
+      relink(s.path, s.attachment);
       return {
         id: allocId(),
         kind: "editor",
@@ -336,6 +358,7 @@ function hydrateTab(
         url: s.url,
       } satisfies PreviewTab;
     case "markdown":
+      relink(s.path, s.attachment);
       return {
         id: allocId(),
         kind: "markdown",

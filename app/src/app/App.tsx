@@ -41,6 +41,7 @@ import {
   NewEditorDialog,
   useEditorFileSync,
 } from "@/modules/editor";
+import { CardFileHome } from "@/modules/editor/lib/cardFileHome";
 import { clearDraft, useDraftNotice } from "@/modules/editor/lib/drafts";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import {
@@ -602,6 +603,7 @@ export default function App() {
     },
     [compact, mainViews, openHyllaFeature, showSidebarView, requestFocus],
   );
+  const showBoard = useCallback(() => showFeature("kanban"), [showFeature]);
 
   const minimizeMainView = useCallback(
     (id: string) => {
@@ -2002,30 +2004,32 @@ export default function App() {
               workspace={withMainViews(
                 <div className="flex h-full min-h-0 flex-col">
                   <div className="relative min-h-0 flex-1">
-                    <WorkspaceSurface
-                      tabs={tabs}
-                      activeId={activeId}
-                      activeTab={activeTab}
-                      registerTerminalHandle={registerTerminalHandle}
-                      onSearchReady={handleSearchReady}
-                      onCwd={handleTerminalCwd}
-                      onExit={handleLeafExit}
-                      onFocusLeaf={handleFocusLeaf}
-                      onSplitSized={setSplitSizes}
-                      registerEditorHandle={registerEditorHandle}
-                      onEditorDirtyChange={handleEditorDirty}
-                      onEditorCloseTab={disposeTab}
-                      registerPreviewHandle={registerPreviewHandle}
-                      onPreviewUrlChange={handlePreviewUrl}
-                      onAiDiffAccept={(id) => respondToApproval(id, true)}
-                      onAiDiffReject={(id) => respondToApproval(id, false)}
-                      onOpenCommitFile={openCommitFileDiffTab}
-                      onGitHistorySearchHandle={setGitHistoryHandle}
-                      onSetMarkdownView={setMarkdownView}
-                      onOpenGraph={openGraphFeature}
-                      onOpenTerminal={focusTerminalTab}
-                      onOpenFile={openCardFile}
-                    />
+                    <CardFileHome.Provider value={showBoard}>
+                      <WorkspaceSurface
+                        tabs={tabs}
+                        activeId={activeId}
+                        activeTab={activeTab}
+                        registerTerminalHandle={registerTerminalHandle}
+                        onSearchReady={handleSearchReady}
+                        onCwd={handleTerminalCwd}
+                        onExit={handleLeafExit}
+                        onFocusLeaf={handleFocusLeaf}
+                        onSplitSized={setSplitSizes}
+                        registerEditorHandle={registerEditorHandle}
+                        onEditorDirtyChange={handleEditorDirty}
+                        onEditorCloseTab={disposeTab}
+                        registerPreviewHandle={registerPreviewHandle}
+                        onPreviewUrlChange={handlePreviewUrl}
+                        onAiDiffAccept={(id) => respondToApproval(id, true)}
+                        onAiDiffReject={(id) => respondToApproval(id, false)}
+                        onOpenCommitFile={openCommitFileDiffTab}
+                        onGitHistorySearchHandle={setGitHistoryHandle}
+                        onSetMarkdownView={setMarkdownView}
+                        onOpenGraph={openGraphFeature}
+                        onOpenTerminal={focusTerminalTab}
+                        onOpenFile={openCardFile}
+                      />
+                    </CardFileHome.Provider>
                   </div>
 
                   <WorkspaceInputBar

@@ -36,7 +36,10 @@ const FRAME_CSS = `
 `;
 
 export function mountTabBar(safeBottom = 0): void {
-  document.documentElement.style.setProperty("--safe-bottom", `${safeBottom}px`);
+  document.documentElement.style.setProperty(
+    "--safe-bottom",
+    `${safeBottom}px`,
+  );
   const style = document.createElement("style");
   style.textContent = FRAME_CSS;
   document.head.append(style);

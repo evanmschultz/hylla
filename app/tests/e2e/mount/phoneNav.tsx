@@ -39,9 +39,25 @@ declare global {
 const leaf = (id: number) => ({ kind: "leaf" as const, id: id * 10 });
 
 const TABS: Tab[] = [
-  { id: 1, kind: "terminal", spaceId: "s", title: "shell", paneTree: leaf(1), activeLeafId: 10 },
+  {
+    id: 1,
+    kind: "terminal",
+    spaceId: "s",
+    title: "shell",
+    paneTree: leaf(1),
+    activeLeafId: 10,
+  },
   // Shows the computer's terminal 1; the tab above is one this phone started.
-  { id: 2, kind: "terminal", spaceId: "s", title: "Terminal 1", customTitle: "Terminal 1", paneTree: leaf(2), activeLeafId: 20, remote: { connection: {}, sessionId: 1, shellPid: 100 } },
+  {
+    id: 2,
+    kind: "terminal",
+    spaceId: "s",
+    title: "Terminal 1",
+    customTitle: "Terminal 1",
+    paneTree: leaf(2),
+    activeLeafId: 20,
+    remote: { connection: {}, sessionId: 1, shellPid: 100 },
+  },
 ] as unknown as Tab[];
 
 /** The started terminal's shell, as the computer numbers it. */
@@ -214,7 +230,10 @@ function Chrome({ field, boardNews }: { field: boolean; boardNews: number }) {
 export function mountPhoneNav({
   field = false,
   news = { terminals: {}, board: 0 },
-}: { field?: boolean; news?: PhoneNews } = {}): void {
+}: {
+  field?: boolean;
+  news?: PhoneNews;
+} = {}): void {
   window.__phoneNav = [];
   seedNews(news);
   const host = document.createElement("div");

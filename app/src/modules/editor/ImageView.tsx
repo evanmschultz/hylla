@@ -146,7 +146,9 @@ function ZoomableImage({
       <div
         role="toolbar"
         aria-label="Picture controls"
-        className="flex shrink-0 flex-wrap items-center justify-end gap-1 border-b px-2 py-1"
+        // Centred over the picture they act on; on a phone on its side, no
+        // room is spent around them.
+        className="flex shrink-0 flex-wrap items-center justify-center gap-1 border-b px-2 py-1 short:py-0"
       >
         {/* aria-disabled, not disabled, at a limit: a disabled control drops
             keyboard focus to the page. */}

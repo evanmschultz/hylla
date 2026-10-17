@@ -95,6 +95,11 @@ const SETS: Record<CardSet, CardFile[]> = {
 };
 
 let FILES: CardFile[] = SETS.three;
+/**
+ * How long a turn waits before its file opens, as the card's open waits on
+ * the desktop's word that the file is trusted, over the phone's link.
+ */
+let TURN_MS = 0;
 
 const readOf = (a: KanbanAttachment) =>
   FILES.find((f) => f.a.attachment_id === a.attachment_id)?.read ??
@@ -136,6 +141,18 @@ const store: AttachmentStore = {
 
 const CARD_TAB = 1;
 
+/** The card's thread above its files, so the card scrolls before them. */
+const COMMENTS = Array.from(
+  { length: 14 },
+  (_, i) =>
+    `Comment ${i + 1}: a line of the card's thread, so the card scrolls before its files.`,
+);
+/** And under them. */
+const REPLIES = Array.from(
+  { length: 6 },
+  (_, i) => `Reply ${i + 1}: more of the thread under the files.`,
+);
+
 function Phone() {
   useBackSwipe(true);
   const card = useRef<HTMLDivElement>(null);
@@ -143,6 +160,9 @@ function Phone() {
   const held = useRef(tabs);
   held.current = tabs;
   const [active, setActive] = useState(CARD_TAB);
+  // The card's one open at a time: a turn made while another waits takes its
+  // place, and that one is over.
+  const waiting = useRef<{ timer: number; over: () => void } | null>(null);
   const trail = useTabTrail(
     active,
     setActive,
@@ -200,7 +220,20 @@ function Phone() {
         files,
         turned: turn !== null,
         focus,
-        open: (next, _from, turnedWith) => show(next, files, turnedWith),
+        open: (next, _from, turnedWith) =>
+          new Promise<void>((over) => {
+            const before = waiting.current;
+            if (before !== null) {
+              window.clearTimeout(before.timer);
+              before.over();
+            }
+            const timer = window.setTimeout(() => {
+              waiting.current = null;
+              show(next, files, turnedWith);
+              over();
+            }, TURN_MS);
+            waiting.current = { timer, over };
+          }),
         markUp: a.media_type.startsWith("text/")
           ? undefined
           : () => window.__cardFiles.push(`mark up ${a.file_name}`),
@@ -234,9 +267,9 @@ function Phone() {
           data-testid="phone-card-body"
           className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3"
         >
-          {Array.from({ length: 14 }, (_, i) => (
-            <p key={`c${i}`} className="text-body">
-              {`Comment ${i + 1}: a line of the card's thread, so the card scrolls before its files.`}
+          {COMMENTS.map((line) => (
+            <p key={line} className="text-body">
+              {line}
             </p>
           ))}
           <AttachmentContext.Provider
@@ -249,9 +282,9 @@ function Phone() {
           >
             <AttachmentList attachments={FILES.map((f) => f.a)} />
           </AttachmentContext.Provider>
-          {Array.from({ length: 6 }, (_, i) => (
-            <p key={`r${i}`} className="text-body">
-              {`Reply ${i + 1}: more of the thread under the files.`}
+          {REPLIES.map((line) => (
+            <p key={line} className="text-body">
+              {line}
             </p>
           ))}
         </div>
@@ -277,9 +310,17 @@ function Phone() {
   );
 }
 
-/** Mounts the phone over the page; `notch` gives it an iPhone's safe areas. */
-export function mountCardFiles(notch: boolean, set: CardSet = "three"): void {
+/**
+ * Mounts the phone over the page; `notch` gives it an iPhone's safe areas,
+ * `turnMs` the wait of each turn on the desktop.
+ */
+export function mountCardFiles(
+  notch: boolean,
+  set: CardSet = "three",
+  turnMs = 0,
+): void {
   FILES = SETS[set];
+  TURN_MS = turnMs;
   window.__cardFiles = [];
   answerDesktopFiles();
   if (notch) {

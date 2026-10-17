@@ -376,6 +376,11 @@ export const EditorPane = memo(
         // Save is the app-level `editor.save` shortcut, so a rebind reaches
         // the editor too and one keypress saves once.
         keymap.of([{ key: "Ctrl-g", run: gotoLine }]),
+        // Named by its file: unnamed, a screen reader gave the whole text as
+        // the name of the box it is typed in.
+        EditorView.contentAttributes.of(() => ({
+          "aria-label": pathRef.current.split(/[\\/]/).pop() ?? "",
+        })),
       ],
       // A ref object never changes identity, so this still builds once.
       [apiKeyRef],

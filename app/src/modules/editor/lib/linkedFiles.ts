@@ -36,8 +36,15 @@ export interface CardFiles {
   /**
    * Opens another of the card's files as a tap on it does; `focus` names the
    * control the turn was made with, carried to that file only if it opens.
+   * Settles once that open is over: the file shown, declined, refused, or
+   * replaced by a later turn. A turn waits on the desktop, so until then the
+   * view says where it is going, and a further turn steps on from there.
    */
-  open: (a: KanbanAttachment, from: HTMLElement, focus?: string) => void;
+  open: (
+    a: KanbanAttachment,
+    from: HTMLElement,
+    focus?: string,
+  ) => Promise<void> | void;
   /** Opens Apple's markup on this file; absent where it cannot be marked up. */
   markUp?: () => void;
   /** What the card says about a markup under way, shown with the file. */
@@ -50,6 +57,11 @@ export interface LinkedFile {
   mediaType: string;
   /** The file's bytes, read afresh each time. */
   read(): Promise<ArrayBuffer>;
+  /**
+   * The card's attachment it is, where it is read by that id: kept with the
+   * tab, so a relaunch reads it again by the same id.
+   */
+  attachment?: KanbanAttachment;
   /** The card it was opened from on the phone, while that card is open. */
   card?: CardFiles;
 }

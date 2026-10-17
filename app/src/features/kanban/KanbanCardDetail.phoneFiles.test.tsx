@@ -97,11 +97,19 @@ function card(): KanbanFreeCard {
   };
 }
 
-/** The desktop: every file trusted but `untrusted`, read by id. */
-function desk(untrusted: string[] = []) {
+/**
+ * The desktop: every file trusted but `untrusted`, read by id; the facts of
+ * a file in `slow` answered only once `slow` lets them go, as over a slow
+ * link.
+ */
+function desk(
+  untrusted: string[] = [],
+  slow?: { name: string; until: Promise<void> },
+) {
   const d = desktop({
-    hylla_attachment_trust: ({ attachmentId }) => {
+    hylla_attachment_trust: async ({ attachmentId }) => {
       const a = FILES.find((f) => f.attachment_id === attachmentId);
+      if (slow !== undefined && a?.file_name === slow.name) await slow.until;
       return {
         attachment_id: attachmentId,
         state: untrusted.includes(String(a?.file_name)) ? "unknown" : "trusted",
@@ -223,7 +231,9 @@ describe("turning to the card's next file (DL-662)", () => {
     const [, first] = await tap("shot.heic", onOpenFile);
     const from = document.createElement("button");
     document.body.append(from);
-    act(() => first.card?.open(NOTES, from, "Next file"));
+    act(() => {
+      void first.card?.open(NOTES, from, "Next file");
+    });
     await waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(2));
     const [path, turned] = onOpenFile.mock.calls[1];
     expect(path).toBe(pathOf(NOTES));
@@ -244,7 +254,9 @@ describe("turning to the card's next file (DL-662)", () => {
     const [, first] = await tap("shot.heic", onOpenFile);
     const from = document.createElement("button");
     document.body.append(from);
-    act(() => first.card?.open(NOTES, from, "Next file"));
+    act(() => {
+      void first.card?.open(NOTES, from, "Next file");
+    });
     const question = await screen.findByTestId("card-file-open");
     expect(question.dataset.step).toBe("ask");
     fireEvent.click(screen.getByTestId("file-trust-deny"));
@@ -256,6 +268,32 @@ describe("turning to the card's next file (DL-662)", () => {
     expect(tapped.card?.turned).toBe(false);
     // The declined turn's control is never owed focus by a file opened after.
     expect(tapped.card?.focus).toBeUndefined();
+  });
+
+  it("a turn settles once it is over, and a later turn takes the place of one still under way", async () => {
+    vi.stubEnv("MODE", "mobile");
+    let release = () => {};
+    const until = new Promise<void>((r) => {
+      release = r;
+    });
+    const d = desk([], { name: "notes.txt", until });
+    const { onOpenFile } = open(d);
+    const [, first] = await tap("shot.heic", onOpenFile);
+    const from = document.createElement("button");
+    document.body.append(from);
+    const settled: string[] = [];
+    act(() => {
+      void first.card?.open(NOTES, from)?.then(() => settled.push("notes"));
+    });
+    act(() => {
+      void first.card?.open(PAPER, from)?.then(() => settled.push("paper"));
+    });
+    await waitFor(() => expect(settled).toEqual(["notes", "paper"]));
+    expect(onOpenFile.mock.calls.map(([p]) => p)).toEqual([
+      pathOf(SHOT),
+      pathOf(PAPER),
+    ]);
+    release();
   });
 
   it("a card that closes leaves its files open, with no way through files of a card gone", async () => {
