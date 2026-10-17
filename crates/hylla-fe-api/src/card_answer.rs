@@ -111,6 +111,16 @@ pub enum CardAnswerError {
     /// Approve or Deny carries no files.
     #[error("Approve or Deny carries no files; nothing was decided")]
     DecisionWithFiles,
+    /// Approve or Deny carries no links.
+    #[error("Approve or Deny carries no links; nothing was decided")]
+    DecisionWithLinks,
+    /// An answer that resumes a run's gate carries no links: the run reads
+    /// its text alone.
+    #[error("an answer to a run's step carries no links; nothing was answered")]
+    LinksOnRunCard,
+    /// A link the answer makes was refused, before anything was written.
+    #[error(transparent)]
+    Link(Box<crate::card_write::CardWriteError>),
     /// A setting the request changes is not what it was when it was asked,
     /// so nothing was applied and the request stays open.
     #[error(
@@ -564,6 +574,9 @@ impl CardAnswerRunner {
                 if !request.attachments.is_empty() {
                     return Err(CardAnswerError::DecisionWithFiles);
                 }
+                if !request.links.is_empty() {
+                    return Err(CardAnswerError::DecisionWithLinks);
+                }
                 self.decide(
                     &request.card_id,
                     &request.question_id,
@@ -574,14 +587,18 @@ impl CardAnswerRunner {
                 .await
             }
             None => {
-                self.answer_to(
-                    &request.card_id,
-                    &request.question_id,
-                    &request.text,
-                    request.attachments,
-                    request.to,
-                )
-                .await
+                let answered = self
+                    .answer_once(
+                        &request.card_id,
+                        &request.question_id,
+                        &request.text,
+                        request.attachments,
+                        request.to,
+                        request.links,
+                    )
+                    .await;
+                self.catch_up();
+                answered
             }
         }
     }
@@ -783,7 +800,7 @@ impl CardAnswerRunner {
         to: Option<Vec<String>>,
     ) -> Result<CardAnswerOutcome, CardAnswerError> {
         let answered = self
-            .answer_once(card_id, question_id, text, attachments, to)
+            .answer_once(card_id, question_id, text, attachments, to, Vec::new())
             .await;
         // Whatever this call did, a decision's row still behind gets its try.
         self.catch_up();
@@ -798,6 +815,7 @@ impl CardAnswerRunner {
         text: &str,
         attachments: Vec<String>,
         to: Option<Vec<String>>,
+        links: Vec<crate::dto::LinkRequest>,
     ) -> Result<CardAnswerOutcome, CardAnswerError> {
         if text.trim().is_empty() {
             return Err(CardAnswerError::EmptyAnswer);
@@ -829,20 +847,39 @@ impl CardAnswerRunner {
         )
         .await?;
         let files = attachment_save::probe(&self.work, &self.settings, attachments).await?;
+        if card.column.is_none() && !links.is_empty() {
+            return Err(CardAnswerError::LinksOnRunCard);
+        }
+        let (links, copies) =
+            crate::card_write::item_links(&self.work, &self.settings, Some(&card.id), links)
+                .await
+                .map_err(|e| CardAnswerError::Link(Box::new(e)))?;
 
         // A card with its own column is a board card: no gate waits on it, so it needs neither
         // the run declarations nor a gate's key for its answer.
         if card.column.is_some() {
-            let answer = self
+            let written = self
                 .work
-                .answer_addressed(&question, self.developer.clone(), text, to)
-                .await
-                .map_err(|e| match e {
-                    WorkError::AlreadyAnswered { .. } => CardAnswerError::AlreadyAnswered {
-                        question_id: question_id.to_owned(),
-                    },
-                    other => other.into(),
-                })?;
+                .answer_with_links(&question, self.developer.clone(), text, to, links)
+                .await;
+            if written.is_err() {
+                crate::card_write::remove_copies(&copies);
+            }
+            let answer = written.map_err(|e| match e {
+                WorkError::AlreadyAnswered { .. } => CardAnswerError::AlreadyAnswered {
+                    question_id: question_id.to_owned(),
+                },
+                other => other.into(),
+            })?;
+            // Each file a link attached is the person's own pick, so it is
+            // trusted as theirs.
+            for node in self.work.attachments_of(&answer.id).await? {
+                crate::work_board::trust_own_file(
+                    &self.settings,
+                    crate::work_board::file_of(&node)?,
+                )
+                .await?;
+            }
             self.attach_all(&answer, files).await?;
             return Ok(CardAnswerOutcome {
                 answer_id: answer.id.as_str().to_owned(),
@@ -973,6 +1010,10 @@ fn now_unix_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
+
+#[cfg(test)]
+#[path = "card_answer_links_tests.rs"]
+mod links_tests;
 
 #[cfg(test)]
 mod tests {

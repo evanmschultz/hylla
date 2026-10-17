@@ -19,6 +19,7 @@ pub mod apns_tls;
 pub mod contract;
 pub mod data_compare;
 pub mod dev_route;
+pub mod file_modes;
 pub mod fixture_server;
 pub mod fixtures;
 pub mod floor;

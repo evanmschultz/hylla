@@ -174,6 +174,7 @@ pub async fn kanban_board_since(
     let mut archived_count = 0;
     let mut open = BTreeSet::new();
     let mut on_board: Vec<(NodeId, i64)> = Vec::new();
+    let names = settings.board_names().await?;
     for id in view.head.ids_of(WorkNodeKind::Card) {
         open.insert(id.clone());
         let touched = view.head.card_touched(&id)?;
@@ -193,12 +194,14 @@ pub async fn kanban_board_since(
                 withhold_run(&mut card);
                 crate::work_board::settings_requests_now(work, settings, &mut card.questions)
                     .await?;
+                crate::work_board::name_tagged_run(&mut card, &names);
                 cards.push(card);
             }
             Some(BoardEntry::Free(mut card)) => {
                 withhold_free(&mut card);
                 crate::work_board::settings_requests_now(work, settings, &mut card.questions)
                     .await?;
+                crate::work_board::name_tagged_free(&mut card, &names);
                 free_cards.push(card);
             }
             Some(BoardEntry::Archived(card)) => {

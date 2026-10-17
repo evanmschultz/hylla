@@ -25,6 +25,26 @@ use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_serve
 
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
 
+/// Real git repositories built object by object, for tests that read files
+/// at a commit.
+pub mod git_repo;
+
+/// How many times this thread has tried to open a git repository through
+/// this crate, so a test can show that a refusal read nothing. Per thread, so
+/// tests running side by side never see each other's opens.
+#[must_use]
+pub fn git_opens_on_this_thread() -> u64 {
+    crate::git::opens_on_this_thread()
+}
+
+/// How many times any thread has tried to open the git repository at
+/// `repo_root` through this crate, for a caller that opens on a blocking
+/// thread the test does not run on.
+#[must_use]
+pub fn git_opens_of(repo_root: &camino::Utf8Path) -> u64 {
+    crate::git::opens_of(repo_root)
+}
+
 /// Test model identity. [`ContentEmbeddingRuntime::new`] demands byte-identity
 /// with `Embedder::model_id`, so the same constant feeds both.
 pub const MODEL: &str = "hylla-ingest-test-embedding-model";

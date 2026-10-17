@@ -123,6 +123,25 @@ describe("QuestionLinks", () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
+  it("a link pressed in a card says what it is opening", async () => {
+    render(<QuestionLinks />);
+    await vi.waitFor(() => expect(native.takes).toBe(1));
+    act(() => requestQuestion("hylla.work@main/card/c1", "card"));
+    const band = await screen.findByRole("status");
+    expect(band.textContent).toContain(
+      "Opening the card when your computer connects.",
+    );
+  });
+
+  it("a tapped comment push says it is opening the comment", async () => {
+    native.queue.push({ kind: "question", id: "hylla.work@main/comment/c1" });
+    render(<QuestionLinks />);
+    const band = await screen.findByRole("status");
+    expect(band.textContent).toContain(
+      "Opening the comment when your computer connects.",
+    );
+  });
+
   it("a warm link arrives on the event and is taken then", async () => {
     render(<QuestionLinks />);
     await vi.waitFor(() => expect(native.takes).toBe(1));

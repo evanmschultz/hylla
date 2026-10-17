@@ -58,7 +58,14 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
         !visible && "pointer-events-none",
       )}
     >
-      <MarkdownViewToggle mode="rendered" onChange={onSetView} />
+      {/* On its own line, so it never covers the text's first line in a
+        narrow pane; it sits where the Raw view's switch does. */}
+      <MarkdownViewToggle
+        mode="rendered"
+        onChange={onSetView}
+        placement="inline"
+        className="mt-3 mr-3 self-end"
+      />
       <div className="flex-1 overflow-auto">
         <div className="px-8 py-6">
           {status.kind === "loading" && (

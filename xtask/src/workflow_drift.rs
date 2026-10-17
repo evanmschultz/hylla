@@ -1119,10 +1119,19 @@ mod tests {
 
     #[test]
     fn a_job_on_the_wrong_runner_is_red() {
+        // The macOS line as the workflow pins it now, so a new pin moves the
+        // mutation with it rather than leaving it nothing to mutate.
+        let src = real(CI_WORKFLOW);
+        let pinned: Vec<&str> = src
+            .lines()
+            .filter(|l| l.trim_start().starts_with("runs-on: macos-"))
+            .collect();
+        assert_eq!(pinned.len(), 1, "one macOS job expected: {pinned:?}");
+        let line = pinned[0];
         let p = mutated(
             CI_WORKFLOW,
-            "        runs-on: macos-latest\n",
-            "        runs-on: ubuntu-latest\n",
+            &format!("{line}\n"),
+            &format!("{}\n", line.replacen("macos-", "ubuntu-", 1)),
         );
         assert!(
             p.iter()

@@ -184,7 +184,7 @@ export function createAttachmentStore(client: HyllaClient): AttachmentStore {
   };
 }
 
-interface AttachmentHost {
+export interface AttachmentHost {
   store: AttachmentStore | null;
   /** `opener` is the control that asked, so a question it raises returns there. */
   open: (a: KanbanAttachment, opener: HTMLElement) => void;

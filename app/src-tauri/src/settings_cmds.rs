@@ -704,8 +704,21 @@ pub async fn hylla_card_pin(
 #[tauri::command]
 pub async fn hylla_card_edit(
     state: State<'_, HyllaState>,
+    registry: State<'_, crate::modules::workspace::WorkspaceRegistry>,
     request: CardEditRequest,
 ) -> Result<CardChangeOutcome, String> {
+    card_edit_impl(&state, &registry, request).await
+}
+
+/// Tauri-free core of [`hylla_card_edit`]. Each file the new text links is
+/// a path the caller names, the phone's included, so it must be inside a
+/// folder open in Hylla before anything is read or written.
+pub(crate) async fn card_edit_impl(
+    state: &HyllaState,
+    registry: &crate::modules::workspace::WorkspaceRegistry,
+    request: CardEditRequest,
+) -> Result<CardChangeOutcome, String> {
+    crate::attachments::files_authorized(registry, &request.sent_paths()).map_err(|r| r.error)?;
     let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
     board_control::kanban_card_edit(
         state.work(),
@@ -715,7 +728,13 @@ pub async fn hylla_card_edit(
         board_person()?,
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| match e {
+        // A refused link in the person's words: nothing was changed.
+        hylla_fe_api::work_board::CardChangeError::Link(inner) => {
+            hylla_fe_api::card_write::card_write_refusal(&inner).error
+        }
+        other => other.to_string(),
+    })
 }
 
 /// The Tauri leg of the devserver's `POST /card_style`.

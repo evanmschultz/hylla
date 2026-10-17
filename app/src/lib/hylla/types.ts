@@ -990,6 +990,143 @@ export interface KanbanEntry {
   receipts?: KanbanReceipt[];
   /** On the answer to a settings request, the person's decision. */
   settings_decision?: KanbanSettingsDecision;
+  /** What its text links to, by key; the text is never read for them. */
+  links?: KanbanLink[];
+}
+
+/**
+ * One link an item's text makes — mirror of `hylla_fe_api::KanbanLink`: the
+ * text holds `[label](./ref/<key>)`, and this says what `key` points at.
+ */
+export interface KanbanLink {
+  /** Unique within the item. */
+  key: string;
+  target: KanbanLinkTarget;
+}
+
+/** What a link points at — mirror of `hylla_fe_api::KanbanLinkTarget`. */
+export type KanbanLinkTarget =
+  | { kind: "card"; id: string }
+  /**
+   * A comment, question, answer or outcome; `entry` says which, so a link to
+   * one the board does not show can still name it. Absent when its id does
+   * not say.
+   */
+  | { kind: "comment"; id: string; entry?: KanbanLinkedEntry }
+  /** A file in the card's files; `lines` absent for the whole file. */
+  | {
+      kind: "file";
+      attachment_id: string;
+      lines?: { start: number; end: number };
+    }
+  /**
+   * A person or an agent, by board identity, with the name the board knew
+   * them by at this read; no name when no identity holds the id.
+   */
+  | { kind: "person"; id: string; name?: string };
+
+/** Which thread item a link names — mirror of `hylla_fe_api::KanbanLinkedEntry`. */
+export type KanbanLinkedEntry = "comment" | "question" | "answer" | "outcome";
+
+/**
+ * Whether a linked file differs today from the bytes its link pinned —
+ * mirror of `hylla_work::Changed`. Computed at each ask, never stored.
+ */
+export type KanbanLinkChanged =
+  | { state: "unchanged" }
+  | { state: "edited" }
+  /** No file there in its branch's head; a rename reads so. */
+  | { state: "gone" }
+  | { state: "unknown"; reason: "branch_gone" | "repo_unreadable" }
+  /** Pinned by its bytes, not a commit. */
+  | { state: "not_tracked" };
+
+/** One linked file on a card as it reads today — `hylla_fe_api::links::LinkFileStatus`. */
+export interface KanbanLinkFileStatus {
+  attachment_id: string;
+  /** Absent when the file is not trusted yet: nothing was read for it. */
+  changed?: KanbanLinkChanged;
+  trust_required: boolean;
+}
+
+/** Every linked file on a card — `hylla_fe_api::links::LinkStatus`. */
+export interface KanbanLinkStatus {
+  files: KanbanLinkFileStatus[];
+}
+
+/**
+ * One link the person's text makes, as the composer sends it — mirror of
+ * `hylla_fe_api::LinkRequest`: the text holds `[label](./ref/<key>)`.
+ */
+export interface LinkRequest {
+  /** Unique within the item: ASCII letters, digits, `-` and `_`. */
+  key: string;
+  target: LinkRequestTarget;
+}
+
+/** What a sent link points at — mirror of `hylla_fe_api::LinkRequestTarget`. */
+export type LinkRequestTarget =
+  | { kind: "card"; id: string }
+  | { kind: "comment"; id: string }
+  /**
+   * A file on the desktop, attached with the item and pinned there; `lines`
+   * absent for the whole file.
+   */
+  | {
+      kind: "file";
+      path: string;
+      lines?: { start: number; end: number };
+      branch?: string;
+    }
+  /** A person or an agent already on the card, by board identity. */
+  | { kind: "person"; id: string };
+
+/** One page the `[[` picker asks for — `hylla_fe_api::links::LinkCandidatesRequest`. */
+export interface LinkCandidatesRequest {
+  /** The card being written on; absent while a new card is written. */
+  card_id?: string;
+  /** The column a new card is being made in. */
+  column?: string;
+  query: string;
+  cursor?: number;
+  limit: number;
+}
+
+/** One thing the picker may link — `hylla_fe_api::links::LinkCandidate`. */
+export type LinkCandidate =
+  | { kind: "file"; path: string; relative: string }
+  | { kind: "card"; id: string; title: string; column: string }
+  | {
+      kind: "comment";
+      id: string;
+      entry: KanbanLinkedEntry;
+      author: string;
+      first_line: string;
+    }
+  /** No `id` when no board identity holds the name. */
+  | { kind: "person"; name: string; id?: string; why: string[] };
+
+/** One page of candidates — `hylla_fe_api::links::LinkCandidates`. */
+export interface LinkCandidates {
+  items: LinkCandidate[];
+  start: number;
+  /** How many match in all. */
+  total: number;
+  /** Where the next page starts; absent on the last. */
+  next?: number;
+  project?: string;
+}
+
+/** What linking a file would pin — `hylla_fe_api::card_write::LinkProbe`. */
+export interface LinkProbe {
+  file_name: string;
+  place: "committed" | "untracked" | "copied_in";
+  lines: number;
+  /** Absent for a file pinned by its bytes. */
+  commit?: string;
+  branch?: string;
+  branch_is_fallback: boolean;
+  uncommitted_edits: boolean;
 }
 
 /**
@@ -1022,7 +1159,17 @@ export interface KanbanAttachment {
    * for a file that is not a copy.
    */
   copy_of?: KanbanCopyOf | null;
+  /**
+   * What a link pinned the file to: the commit it is read from, or its bytes
+   * when no commit held it; absent for a file attached without a link.
+   */
+  pin?: KanbanAttachmentPin | null;
 }
+
+/** What a linked file is pinned to — mirror of `hylla_fe_api::KanbanAttachmentPin`. */
+export type KanbanAttachmentPin =
+  | { kind: "commit"; commit: string; branch: string }
+  | { kind: "content" };
 
 /** The file a marked copy was made from — mirror of `hylla_fe_api::KanbanCopyOf`. */
 export interface KanbanCopyOf {
@@ -1154,6 +1301,8 @@ export interface KanbanQuestion {
    * every other question. Only Approve or Deny answers it.
    */
   settings_request?: KanbanSettingsRequest;
+  /** As {@link KanbanEntry.links}. */
+  links?: KanbanLink[];
 }
 
 /** A settings change an agent asks the person to approve — mirror of
@@ -1517,6 +1666,8 @@ export interface KanbanFreeCard {
    * empty until the card is read whole with `kanbanCard`. Absent means held.
    */
   thread_held?: boolean;
+  /** What the card's own text links to, as {@link KanbanEntry.links}. */
+  links?: KanbanLink[];
 }
 
 /** The fingerprints of the board's declarations a reader holds. */

@@ -20084,3 +20084,22 @@ the style; the style is claimed as formal ASD-STE100 compliance.
 
 Broken if: an ingest of a repo with uncommitted included changes proceeds; an ingest surface still
 accepts `allow_dirty`.
+
+## DL-674 · THE PROTOTYPE GRAPH IS TEMPORARY; HYLLA'S GRAPH LOOK IS PICKED BY THE DEVELOPER FROM OPTIONS, OVER ROUNDS OF SCREENSHOTS (dev-ruled 2026-10-17, card 106e050e; card 89d1c7c0 carries it)
+
+His words: "this can't be what we do"; "as I use this version and accept it, temporarily. I still
+expect the final to go through extensive rounds of us talking about screenshots of examples and so
+on to get it right!"; "I NEED to see many options to pick."
+
+1. Using the planning prototype's graph is temporary use, never acceptance of how Hylla's graph
+   looks or behaves.
+2. No graph look or interaction is built into Hylla until he picks it from several real options,
+   shown as screenshots on the board, desktop and phone, over as many rounds as it takes.
+3. The glow he liked is amplified, never reduced (restating his earlier ask); earlier visual
+   evidence is compared before it changes.
+4. Zoom and pan never grab a node or edge by accident; things minimize well.
+5. Candidates only, to show as options, not ruled: no modal for node or edge info; double-click on
+   desktop and long-press on iOS to show a node's or edge's info and its connected nodes.
+
+Broken if: a graph look or interaction ships in Hylla without his pick from shown options; the
+prototype is cited as accepted design; the glow is reduced.

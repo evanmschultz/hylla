@@ -10,19 +10,19 @@ default-presence = "drop"
 
 [tools.hylla_card_get]
 presence = "keep"
-description = "Reads this step's card: its body, comments, questions and outcome."
+description = "Reads this step's card: its body, comments, questions and outcome. The reply's card_id is your own card's key, the one a link to your card names."
 
 [tools.hylla_card_comment]
 presence = "keep"
-description = "Appends a comment to this step's card."
+description = "Appends a comment to this step's card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns."
 
 [tools.hylla_card_ask]
 presence = "keep"
-description = "Asks an open question on this step's card."
+description = "Asks an open question on this step's card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns."
 
 [tools.hylla_card_outcome]
 presence = "keep"
-description = "Records this step's outcome on its card."
+description = "Records this step's outcome on its card. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_card_get returns."
 
 # Names its card `card_key`; the wrapped serve's own card pin refuses any card
 # but this step's, and only items addressed to this agent can be acknowledged.
