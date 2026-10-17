@@ -179,8 +179,13 @@ test("a card's files open where every file opens and turn with a finger, at 375 
     view.getByRole("img", { name: "tall-picture.png" }),
   ).toBeVisible();
   const box = await view.boundingBox();
+  // Upright, the app's tab bar stays under the file, as under every screen.
+  const tabBar = await page.getByTestId("phone-tab-bar").boundingBox();
+  expect(tabBar, "the app's tab bar, upright").not.toBeNull();
   expect(box?.width ?? 0).toBeGreaterThanOrEqual(375 - 24 - 1);
-  expect(box?.height ?? 0).toBeGreaterThanOrEqual(667 - 16 - 1);
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(
+    667 - 16 - (tabBar?.height ?? 0) - 1,
+  );
   await expect(
     view.getByRole("button", { name: "Mark up tall-picture.png" }),
   ).toBeVisible();
@@ -343,7 +348,14 @@ test("while a turn waits on the desktop, each swipe turns exactly one file, from
     "twelve-pages.pdf, 2 of 3",
     { timeout: 500 },
   );
-  await picture(page, info, "look-375-8-turn-under-way");
+  // Seen, not only heard: the bar names the file turned to, with a sign it
+  // is opening.
+  await expect(view.getByRole("heading", { level: 2 })).toHaveText(
+    "twelve-pages.pdf",
+    { timeout: 500 },
+  );
+  await expect(view.getByTestId("card-file-opening")).toBeVisible();
+  await look(page, info, "look-375x667-portrait-turning");
   view = await showing(page, "twelve-pages.pdf", "2 of 3");
   await page.waitForTimeout(2000);
   await showing(page, "twelve-pages.pdf", "2 of 3");
@@ -369,12 +381,25 @@ for (const [w, h, notch] of [
     page,
   }, info) => {
     chromiumPhoneOnly(info);
-    for (const [name, vw, vh] of [
-      ["portrait", w, h],
-      ["landscape", h, w],
+    for (const [name, vw, vh, scheme] of [
+      ["portrait", w, h, "light"],
+      ["landscape", h, w, "light"],
+      ["portrait", w, h, "dark"],
+      ["landscape", h, w, "dark"],
     ] as const) {
+      const shot = (kind: string) =>
+        look(
+          page,
+          info,
+          `look-${w}x${h}-${name}-${kind}${scheme === "dark" ? "-dark" : ""}`,
+        );
+      // The theme is read as the page loads.
+      await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: vw, height: vh });
       await mount(page, notch && name === "portrait");
+      // At the card the app's tab bar stands, either way up.
+      const tabBar = page.getByTestId("phone-tab-bar");
+      await expect(tabBar).toBeVisible();
       await tap(
         page,
         page.getByRole("button", { name: "Open linked file tall-picture.png" }),
@@ -392,13 +417,24 @@ for (const [w, h, notch] of [
         .boundingBox();
       if (!body || !nav || !back) throw new Error("not laid out");
       if (name === "landscape") {
-        // The way through the files shares the name's bar, above the file.
+        // The way through the files shares the name's bar, above the file,
+        // and the app's tab bar steps aside: one bar, and the file the rest.
         expect(Math.abs(nav.y - back.y), "one bar").toBeLessThan(8);
-        expect(body.height / vh, "the file's share").toBeGreaterThan(0.75);
+        await expect(tabBar).toBeHidden();
+        expect(
+          await page.evaluate(() =>
+            document.documentElement.style.getPropertyValue(
+              "--phone-tab-bar-height",
+            ),
+          ),
+          "nothing stands above a hidden bar",
+        ).toBe("0px");
+        expect(body.height / vh, "the file's share").toBeGreaterThan(0.8);
       } else {
         expect(nav.y, "under the file").toBeGreaterThan(
           body.y + body.height - 1,
         );
+        await expect(tabBar).toBeVisible();
       }
       // Every control on screen.
       for (const control of ["Back", "Previous file", "Next file", "Zoom in"]) {
@@ -411,19 +447,23 @@ for (const [w, h, notch] of [
           expect(box.y + box.height, control).toBeLessThanOrEqual(vh);
         }
       }
-      await look(page, info, `look-${w}x${h}-${name}-picture`);
+      await shot("picture");
       await swipe(page, view, "next");
       view = await showing(page, "twelve-pages.pdf", "2 of 3");
       await expect(view.locator('[aria-label^="Page 1 of 12"]')).toBeVisible({
         timeout: 30_000,
       });
-      await look(page, info, `look-${w}x${h}-${name}-pdf`);
+      await shot("pdf");
       await swipe(page, view, "next");
       view = await showing(page, "notes.txt", "3 of 3");
       await expect(view.locator(".cm-content")).toContainText(
         "Things to check",
       );
-      await look(page, info, `look-${w}x${h}-${name}-text`);
+      await shot("text");
+      // Back is one tap, and the card has its tab bar again.
+      await tap(page, view.getByRole("button", { name: "Back" }));
+      await expect(card(page)).toBeVisible();
+      await expect(tabBar).toBeVisible();
     }
   });
 }

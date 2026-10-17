@@ -17,6 +17,7 @@
 
 import { BackArrow } from "@/components/ui/back-arrow";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { BELOW_EVERY_SCREEN, goBack, useBack } from "@/lib/back";
 import { trackFileSwipe } from "@/mobile/fileSwipe";
 import { ArrowLeft01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
@@ -84,6 +85,8 @@ function CardGone({
     <section
       aria-label={name}
       data-testid="card-file-alone"
+      // The phone's tab bar steps aside for it on a short screen.
+      data-card-file-shown={active ? "" : undefined}
       className="flex h-full min-h-0 flex-col"
     >
       <div className="flex min-h-11 shrink-0 items-center gap-2 pb-1">
@@ -182,13 +185,32 @@ function Pager({
     <section
       aria-label={name}
       data-testid="card-file-pager"
+      // The phone's tab bar steps aside for it on a short screen.
+      data-card-file-shown={active ? "" : undefined}
       className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] short:grid-cols-[minmax(0,1fr)_auto] short:grid-rows-[auto_minmax(0,1fr)]"
     >
       <div className="min-w-0 short:col-start-1 short:row-start-1">
         <div className="flex min-h-11 items-center gap-2 pb-1">
           <BackArrow onBack={() => goBack()} className="ml-0" />
-          <h2 className="min-w-0 flex-1 truncate text-section">{name}</h2>
-          {markUp !== undefined && (
+          {/* The file turned to is named at once, while the desktop answers;
+              the sign beside it says the file under the bar is not it yet. */}
+          <h2 className="min-w-0 flex-1 truncate text-section">
+            {shown.file_name}
+          </h2>
+          {turning !== null && (
+            <span className="flex size-11 shrink-0 items-center justify-center">
+              <Spinner
+                data-testid="card-file-opening"
+                role="img"
+                aria-label={`Opening ${shown.file_name}`}
+                // Still there for reduced motion, only not turning.
+                className="size-5 text-muted-foreground motion-reduce:animate-none"
+              />
+            </span>
+          )}
+          {/* Mark up acts on the file under the bar, so not while the bar
+              names another. */}
+          {markUp !== undefined && turning === null && (
             <Button
               type="button"
               variant="outline"

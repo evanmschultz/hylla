@@ -248,6 +248,36 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     );
   });
 
+  it("while a turn waits, the bar names the file turned to and shows it is opening, safe for reduced motion", async () => {
+    const turns: Array<() => void> = [];
+    linkFromCard(FIRST, {
+      open: vi.fn(
+        () => new Promise<void>((over) => turns.push(over)),
+      ) as CardFiles["open"],
+      markUp: vi.fn(),
+    });
+    show(FIRST);
+    const bar = within(pager());
+    expect(bar.getByRole("heading").textContent).toBe("first.png");
+    expect(bar.queryByTestId("card-file-opening")).toBeNull();
+    swipe(bar.getByTestId("card-file-body"), 300, 100);
+    // Seen at once, not only heard: the name turned to, and a sign it opens.
+    expect(bar.getByRole("heading").textContent).toBe("second.jpg");
+    const opening = bar.getByTestId("card-file-opening");
+    expect(opening.getAttribute("aria-label")).toBe("Opening second.jpg");
+    expect(opening.getAttribute("class")).toContain(
+      "motion-reduce:animate-none",
+    );
+    // Mark up would mark the file still under the bar, not the one named.
+    expect(bar.queryByRole("button", { name: /^Mark up/ })).toBeNull();
+    await act(async () => {
+      for (const over of turns) over();
+    });
+    expect(bar.getByRole("heading").textContent).toBe("first.png");
+    expect(bar.queryByTestId("card-file-opening")).toBeNull();
+    expect(bar.getByRole("button", { name: "Mark up first.png" })).toBeTruthy();
+  });
+
   it("a turn declined or refused leaves the next file opened from the card where focus is", () => {
     linkFromCard(SECOND);
     show(SECOND);

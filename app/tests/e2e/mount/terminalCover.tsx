@@ -14,8 +14,8 @@ import {
   HistoryTopNote,
   useCoverClearsNote,
 } from "@/modules/terminal/HistoryTopNote";
-import { readingBack } from "@/modules/terminal/lib/useHistoryTop";
 import { trackTouchScroll } from "@/modules/terminal/lib/touchScroll";
+import { readingBack } from "@/modules/terminal/lib/useHistoryTop";
 import { MirrorNotLive } from "@/modules/terminal/MirrorNotLive";
 import { CoverOnTouch } from "@/modules/terminal/TerminalCover";
 import { TerminalOwnerCursor } from "@/modules/terminal/TerminalOwnerCursor";

@@ -340,6 +340,12 @@ export interface AddFilesProps {
    * project once it lands.
    */
   send?: string;
+  /**
+   * The box this sits in already says, in its own words, why nothing can be
+   * saved now: why the "+" cannot save is then heard with it, never shown as
+   * a second reason beside the first.
+   */
+  whySaid?: boolean;
 }
 
 /** Marks each element whose drops one "+" takes. */
@@ -364,6 +370,7 @@ export function AddFiles({
   dropRegion,
   dropSays = "Drop files here to add them",
   send,
+  whySaid = false,
 }: AddFilesProps): ReactElement {
   const off = disabled;
   const zone = useRef<HTMLFieldSetElement | null>(null);
@@ -422,9 +429,13 @@ export function AddFiles({
   // Why the "+" asks for a project, never left cut in half by the fold of
   // the form it sits in: a part of it reads as the whole.
   const placeLine = useRef<HTMLSpanElement | null>(null);
+  // Only heard, it has no fold to be cut by.
+  const placeSeen = !whySaid;
   useLayoutEffect(() => {
-    if (noProject && placeLine.current !== null) uncut(placeLine.current);
-  }, [noProject]);
+    if (noProject && placeSeen && placeLine.current !== null) {
+      uncut(placeLine.current);
+    }
+  }, [noProject, placeSeen]);
 
   // Read in the handlers below without making them change on every render.
   const latest = useRef({ client, dir, onSaved, off, send });
@@ -683,7 +694,8 @@ export function AddFiles({
     noteIn !== null ? createPortal(note, noteIn) : note;
   // Compact anywhere but a bar of keys, where a file goes is drawn too, with
   // the way to change it: the moment of adding is when a person picks.
-  const placeShown = !(compact && inBar);
+  const placeShown =
+    !(compact && inBar) && !(whySaid && (noProject || place.kind === "failed"));
   const noted = (note: ReactElement): ReactNode =>
     compact && placeShown ? beside(note) : note;
   const change = ready !== null && !(compact && inBar) && (

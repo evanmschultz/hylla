@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { NO_PROJECT } from "@/features/attachments/AddFiles";
 import {
   answerAttachments,
   FakeAttachments,
@@ -59,6 +60,21 @@ const INKED = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9,
 ]);
 const DEFAULT_TO = ["lead"];
+
+/**
+ * The one reason Send is held is the only one seen under it: a second line
+ * about where files go, shown beside it, reads as another thing to fix.
+ */
+function onlyTheHeldReasonSeen(sheet: HTMLElement): void {
+  const place = within(sheet).getByTestId("add-files-place");
+  const seen = place.closest(".sr-only") === null;
+  expect(seen ? place.textContent : "").toBe("");
+  expect(
+    within(sheet)
+      .queryAllByText(NO_PROJECT)
+      .filter((el) => el.closest(".sr-only") === null),
+  ).toEqual([]);
+}
 
 function file(
   name: string,
@@ -318,6 +334,12 @@ describe("marking up a file from a card on the phone", () => {
     );
     expect(send.getAttribute("aria-disabled")).toBe("true");
     expect(send.getAttribute("aria-describedby")).toBe(why.id);
+    await waitFor(() =>
+      expect(within(sheet).getByTestId("add-files-place").textContent).not.toBe(
+        "Finding where files go…",
+      ),
+    );
+    onlyTheHeldReasonSeen(sheet);
     fireEvent.click(send);
     await act(async () => {});
     expect(d.files.saved).toEqual([]);
@@ -353,6 +375,7 @@ describe("marking up a file from a card on the phone", () => {
     expect(why.textContent).toBe(
       "Hylla does not know where to save the marked copy. Choose a project with the + below.",
     );
+    onlyTheHeldReasonSeen(sheet);
     expect(
       within(sheet)
         .getByRole("button", { name: "Send" })

@@ -3,7 +3,8 @@
  * browser: a card that scrolls, with the card's own file list; the app's
  * editor stack, where every file opens, with the way through the card's
  * files drawn around it; the app's tab trail and its one left-edge back
- * swipe, and the app's own card-file open (`openCardFile`).
+ * swipe, the app's own card-file open (`openCardFile`), and the app's tab
+ * bar under every screen, as the phone's shell lays it out (`App.tsx`).
  *
  * The phone build's own page needs a paired desktop; here a file's bytes come
  * from tracked fixtures, as a card's link reads them, and the desktop's file
@@ -26,6 +27,8 @@ import type { KanbanAttachment } from "@/lib/hylla";
 import { cn } from "@/lib/utils";
 import { EditorStack } from "@/modules/editor/EditorStack";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import { DEFAULT_PHONE_CONTEXT, PHONE_BARS } from "@/modules/phoneNav/bar";
+import { PhoneTabBar } from "@/modules/phoneNav/PhoneTabBar";
 import type { Tab } from "@/modules/tabs";
 import { ThemeProvider } from "@/modules/theme";
 import { useRef, useState } from "react";
@@ -250,62 +253,72 @@ function Phone() {
   };
 
   return (
-    <div className="relative h-full">
-      <div
-        data-testid="phone-card"
-        aria-hidden={active !== CARD_TAB}
-        className={cn(
-          "absolute inset-0 flex flex-col",
-          active !== CARD_TAB && "invisible pointer-events-none",
-        )}
-      >
-        <header className="flex h-11 shrink-0 items-center border-b px-4 text-section">
-          Check the phone screens
-        </header>
+    <div className="flex h-full flex-col">
+      <div className="relative min-h-0 flex-1">
         <div
-          ref={card}
-          data-testid="phone-card-body"
-          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3"
+          data-testid="phone-card"
+          aria-hidden={active !== CARD_TAB}
+          className={cn(
+            "absolute inset-0 flex flex-col",
+            active !== CARD_TAB && "invisible pointer-events-none",
+          )}
         >
-          {COMMENTS.map((line) => (
-            <p key={line} className="text-body">
-              {line}
-            </p>
-          ))}
-          <AttachmentContext.Provider
-            value={{
-              store,
-              open: (a) => show(a),
-              answers: 0,
-              answered: () => {},
-            }}
+          <header className="flex h-11 shrink-0 items-center border-b px-4 text-section">
+            Check the phone screens
+          </header>
+          <div
+            ref={card}
+            data-testid="phone-card-body"
+            className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3"
           >
-            <AttachmentList attachments={FILES.map((f) => f.a)} />
-          </AttachmentContext.Provider>
-          {REPLIES.map((line) => (
-            <p key={line} className="text-body">
-              {line}
-            </p>
-          ))}
+            {COMMENTS.map((line) => (
+              <p key={line} className="text-body">
+                {line}
+              </p>
+            ))}
+            <AttachmentContext.Provider
+              value={{
+                store,
+                open: (a) => show(a),
+                answers: 0,
+                answered: () => {},
+              }}
+            >
+              <AttachmentList attachments={FILES.map((f) => f.a)} />
+            </AttachmentContext.Provider>
+            {REPLIES.map((line) => (
+              <p key={line} className="text-body">
+                {line}
+              </p>
+            ))}
+          </div>
+        </div>
+        <div
+          data-testid="phone-file"
+          aria-hidden={active === CARD_TAB}
+          className={cn(
+            "absolute inset-0 px-3 pt-2 pb-2",
+            active === CARD_TAB && "invisible pointer-events-none",
+          )}
+        >
+          <EditorStack
+            tabs={tabs}
+            activeId={active}
+            onDirtyChange={() => {}}
+            registerHandle={() => {}}
+            onCloseTab={() => {}}
+            onSetMarkdownView={() => {}}
+          />
         </div>
       </div>
-      <div
-        data-testid="phone-file"
-        aria-hidden={active === CARD_TAB}
-        className={cn(
-          "absolute inset-0 px-3 pt-2 pb-2",
-          active === CARD_TAB && "invisible pointer-events-none",
-        )}
-      >
-        <EditorStack
-          tabs={tabs}
-          activeId={active}
-          onDirtyChange={() => {}}
-          registerHandle={() => {}}
-          onCloseTab={() => {}}
-          onSetMarkdownView={() => {}}
-        />
-      </div>
+      {/* The app's own bar under every screen, as the phone's shell draws it. */}
+      <PhoneTabBar
+        items={PHONE_BARS[DEFAULT_PHONE_CONTEXT].map((item) => ({
+          item,
+          state: { current: item.id === "board", expanded: undefined },
+        }))}
+        onTap={() => {}}
+      />
     </div>
   );
 }

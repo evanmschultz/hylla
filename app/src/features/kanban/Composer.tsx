@@ -1667,6 +1667,7 @@ export function Composer({
       dropRegion={dropRegion === undefined ? formEl : dropRegion}
       dropSays={`Drop files to send with ${previewOf}`}
       send={sendKey}
+      whySaid={heldWhy !== undefined}
       // The same file added twice for one send is the one file saved for it.
       onSaved={(saved) =>
         setFiles((was) =>

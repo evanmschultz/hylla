@@ -75,7 +75,11 @@ export function PhoneTabBar({ items, onTap }: Props) {
       // sideways, beside the camera (DL-559 item 1): the phone's frame paints
       // those insets in the bar's colour while it stands (`phoneInputs.css`),
       // and its items stay inside them.
-      className="flex shrink-0 border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden"
+      //
+      // On its side the phone is short, and a card's file on show keeps the
+      // height: the bar steps aside, and the file's own bar holds the way
+      // back (`CardFilePager`).
+      className="flex shrink-0 border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden short:[html:has([data-card-file-shown])_&]:hidden"
     >
       {items.map(({ item, state, news = false }) => {
         const lit = state.current || state.expanded === true;

@@ -7,7 +7,7 @@ import {
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import type { PaneNode } from "@/modules/terminal/lib/panes";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { hydrateTabs, type SerializedTab, serializeTabs } from "./serialize";
 
 function counter(start = 100): () => number {
@@ -57,6 +57,9 @@ describe("relaunch keeps a card's file readable (DL-456)", () => {
     author: "orchestrator",
   };
   const PATH = "/work/hylla/.hylla/attachments/paper.pdf";
+  // Links are module state: one left by a failed test reads as linked in the
+  // next.
+  afterEach(() => forgetLinkedFiles());
 
   it("saves the attachment a file was read by, and links it again by that id", () => {
     linkFile(PATH, {
@@ -85,7 +88,6 @@ describe("relaunch keeps a card's file readable (DL-456)", () => {
     expect(again?.attachment).toEqual(PAPER);
     expect(again?.mediaType).toBe("application/pdf");
     expect(again?.card).toBeUndefined();
-    forgetLinkedFiles();
   });
 
   it("a file read from disk is saved as its path alone", () => {
