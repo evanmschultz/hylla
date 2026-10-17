@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Fold } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
+import { useBack } from "@/lib/back";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
 import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -73,6 +74,9 @@ export function PairScreen({
   const [moreOpen, setMoreOpen] = React.useState(false);
   const trimmed = code.trim();
   const name = label.trim() || thisDevice();
+  // The swipe in from the left edge is the same back as the arrow, exactly
+  // while the arrow shows (DL-556 item 4).
+  useBack(() => back?.onBack(), back !== undefined && !waiting);
 
   async function pair(link: string): Promise<void> {
     // A scan that failed before this try is not this try's outcome.
