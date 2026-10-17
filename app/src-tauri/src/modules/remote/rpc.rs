@@ -2124,6 +2124,9 @@ mod tests {
         let mut ws = phone(&server).await;
         let mut got = Viewer::default();
         let plain_list = ask(&mut ws, &mut got, plain(1, "remote_sessions")).await;
+        // Tauri runs a Rust listener inside `emit`, before the reply is sent,
+        // so a read the plain listing asked for would already be counted.
+        let heard_after_plain = heard.load(std::sync::atomic::Ordering::SeqCst);
         let serde_json::Value::Object(args) = serde_json::json!({ "readAgain": true }) else {
             unreachable!("a json object literal")
         };
@@ -2148,6 +2151,7 @@ mod tests {
                 && matches!(asked, DesktopFrame::OkJson { .. }),
             "{plain_list:?} {asked:?}"
         );
+        assert_eq!(heard_after_plain, 0, "a plain listing asked for a read");
         assert_eq!(heard.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 

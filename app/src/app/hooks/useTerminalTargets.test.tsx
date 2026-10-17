@@ -38,6 +38,9 @@ const desktop = {
   lists: 0,
   /** Held open until a test releases it, so a listing is in flight. */
   gate: null as Promise<void> | null,
+  /** Listings answered before the desktop goes quiet, so a loop that never
+   * stops ends as a failed count instead of starving the test of memory. */
+  cap: Number.POSITIVE_INFINITY,
   stored: new Map<string, unknown>(),
 };
 
@@ -47,6 +50,7 @@ const answer: IpcAnswer = (cmd, raw) => {
   switch (cmd) {
     case "remote_sessions": {
       desktop.lists += 1;
+      if (desktop.lists > desktop.cap) return new Promise<never>(() => {});
       const gate = desktop.gate;
       return gate === null
         ? desktop.sessions
@@ -107,6 +111,7 @@ beforeEach(() => {
   ];
   desktop.lists = 0;
   desktop.gate = null;
+  desktop.cap = Number.POSITIVE_INFINITY;
   useSpaces.setState({ activeId: "a" });
 });
 
@@ -519,6 +524,7 @@ describe("the phone's launch mirror", () => {
     desktop.sessions = [
       { id: 12, cols: 80, rows: 24, shell_pid: 1200, replaces: 9 },
     ];
+    desktop.cap = 50;
     render(
       <Mirror
         enabled={true}

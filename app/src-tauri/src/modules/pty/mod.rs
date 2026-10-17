@@ -2421,6 +2421,25 @@ mod tests {
         wait_for("the exit", || !exits.lock().unwrap().is_empty());
     }
 
+    /// The window's command hands over what the app's link says, once: a
+    /// second ask has nothing new, so the window shows it one time.
+    #[cfg(unix)]
+    #[test]
+    fn the_service_notice_command_says_the_links_notice_once() {
+        let link = daemon::link().expect("the test link");
+        daemon::test_support::tell_ended(link, "terminal 9 ended in the move");
+        let told = pty_service_notice().expect("the command says the notice");
+        assert_eq!(
+            told.title,
+            "Some terminals may have ended in the update. Check your tabs."
+        );
+        assert!(
+            told.words.contains("terminal 9 ended in the move"),
+            "{told:?}"
+        );
+        assert_eq!(pty_service_notice(), None, "a notice is said once");
+    }
+
     #[test]
     fn detached_is_the_shape_the_page_reads() {
         let shape = |ended| {

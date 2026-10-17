@@ -44,6 +44,9 @@ const { DESKTOP_CONNECTION, TERMINAL_OWNER_EVENT, rememberMyConnection } =
   await import("./lib/terminalOwner");
 const pool = await import("./lib/rendererPool");
 const session = await import("./lib/useTerminalSession");
+// Loaded here, with the boundaries in, so the first test's budget never pays
+// for the pane's cold import: under load that alone ran past it.
+await Promise.all([import("./TerminalPane"), import("@/modules/theme")]);
 
 const lines = (n: number) =>
   Array.from({ length: n }, (_, i) => `line ${i}`).join("\r\n");

@@ -279,12 +279,14 @@ describe("credits", () => {
 
   it("says why a theme names no holder, in that theme's own facts", async () => {
     render(<AboutSection loadTexts={loadTexts} />);
+    // Asked of the credits only: once the licence lists load, a role query
+    // over the whole page weighs every one of their thousands of rows.
+    const credit = (name: string) =>
+      within(screen.getByTestId("about-credits")).getByRole("button", { name });
     // Gruvbox has no licence file at all, so "no licence file names one"
     // would hide that. Its README's own words are quoted: X11 is a licence of
     // its own.
-    fireEvent.click(
-      screen.getByRole("button", { name: "MIT: licence of Gruvbox" }),
-    );
+    fireEvent.click(credit("MIT: licence of Gruvbox"));
     expect((await screen.findByTestId("licence-holder")).textContent).toBe(
       'Gruvbox has no licence file. Its README says "MIT/X11". Its colour file names morhetz as the author.',
     );
@@ -297,9 +299,7 @@ describe("credits", () => {
     // tweakcn's LICENSE is the Apache text, whose only holder slot is the
     // sample notice most Apache licences leave unfilled, and nothing in the
     // project names Sahaj Jain: the GitHub account does.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Apache-2.0: licence of Caffeine" }),
-    );
+    fireEvent.click(credit("Apache-2.0: licence of Caffeine"));
     expect((await screen.findByTestId("licence-holder")).textContent).toBe(
       "tweakcn's licence file names no copyright holder. The project is on Sahaj Jain's GitHub account (jnsahaj).",
     );
@@ -310,17 +310,19 @@ describe("credits", () => {
       expect(screen.queryByTestId("licence-text")).toBeNull(),
     );
     // A credit whose licence file names its holder shows that line instead.
-    fireEvent.click(
-      screen.getByRole("button", { name: "MIT: licence of Catppuccin" }),
-    );
+    fireEvent.click(credit("MIT: licence of Catppuccin"));
     await screen.findByTestId("licence-text");
     expect(screen.queryByTestId("licence-holder")).toBeNull();
   });
 
   it("shows Terax's own licence and Hylla's licence and notice", async () => {
     render(<AboutSection loadTexts={loadTexts} />);
+    // Each role query is asked of its own part of the page, never of the
+    // licence lists' thousands of rows.
     fireEvent.click(
-      screen.getByRole("button", { name: "Apache-2.0: licence of Terax" }),
+      within(screen.getByTestId("about-credits")).getByRole("button", {
+        name: "Apache-2.0: licence of Terax",
+      }),
     );
     expect((await screen.findByTestId("licence-text")).textContent).toContain(
       "Copyright 2026 Crynta",
@@ -331,8 +333,10 @@ describe("credits", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("licence-text")).toBeNull(),
     );
+    const facts = screen.getByText("Bundle ID").closest("dl");
+    if (facts === null) throw new Error("the about facts are not a list");
     fireEvent.click(
-      screen.getByRole("button", {
+      within(facts).getByRole("button", {
         name: "Apache 2.0: Hylla's licence and notice",
       }),
     );

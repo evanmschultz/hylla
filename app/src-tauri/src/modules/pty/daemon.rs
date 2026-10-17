@@ -155,6 +155,13 @@ pub(crate) mod test_support {
         (Box::leak(Box::new(link)), dir)
     }
 
+    /// Leaves `link` a notice that terminals ended, as a failed move does,
+    /// without an older service to move from.
+    pub(crate) fn tell_ended(link: &Link, words: &str) {
+        *link.notice.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((NoticeKind::Ended, words.to_owned()));
+    }
+
     /// A link for an app whose executable is `exe`, starting `program` as
     /// its daemon, with `bounds`.
     pub(crate) fn starting(
@@ -1310,7 +1317,7 @@ mod tests {
             .stdin(Stdio::null());
         let daemon = serve.spawn().expect("start the daemon");
         reap.0.push(daemon.id());
-        reap_later(daemon);
+        record_exit(daemon);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Ok(identity) = hylla_sessions::identify(socket, Duration::from_secs(2)) {
@@ -1341,6 +1348,45 @@ mod tests {
             .expect("an answer");
         assert_eq!(tag, Tag::Attached, "{}", String::from_utf8_lossy(&body));
         proto::parse(tag, &body).expect("attached")
+    }
+
+    /// How each daemon a test started ended, by pid, once it is reaped.
+    static EXITS: (
+        Mutex<Vec<(u32, std::process::ExitStatus)>>,
+        std::sync::Condvar,
+    ) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
+
+    /// Reaps `child` from a thread and records how it ended. A killed child
+    /// still answers `kill(pid, 0)` until it is reaped, so "it ended" is read
+    /// from its exit, never from whether its pid still answers.
+    fn record_exit(mut child: std::process::Child) {
+        let pid = child.id();
+        thread::Builder::new()
+            .name(format!("test-daemon-reap-{pid}"))
+            .spawn(move || {
+                if let Ok(status) = child.wait() {
+                    EXITS.0.lock().unwrap().push((pid, status));
+                    EXITS.1.notify_all();
+                }
+            })
+            .expect("a reaper thread");
+    }
+
+    /// The signal that ended daemon `pid`, once it has ended, within `within`.
+    fn killed_by(pid: u32, within: Duration) -> Option<i32> {
+        use std::os::unix::process::ExitStatusExt;
+        let deadline = Instant::now() + within;
+        let mut exits = EXITS.0.lock().unwrap();
+        loop {
+            if let Some((_, status)) = exits.iter().find(|(p, _)| *p == pid) {
+                return status.signal();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            exits = EXITS.1.wait_timeout(exits, left).unwrap().0;
+        }
     }
 
     fn alive(pid: u32) -> bool {
@@ -1538,7 +1584,11 @@ mod tests {
         if let Ok(now) = hylla_sessions::identify(u.link.socket(), u.link.timeout()) {
             u.reap.0.push(now.pid);
         }
-        assert!(!alive(u.old.pid), "the fault did not end the old service");
+        assert_eq!(
+            killed_by(u.old.pid, Duration::from_secs(5)),
+            Some(libc::SIGKILL),
+            "the fault did not end the old service"
+        );
         assert!(
             ends_within(u.shell.pid, Duration::from_secs(5)),
             "the shell outlived its service"
@@ -1558,7 +1608,11 @@ mod tests {
         let now = hylla_sessions::identify(u.link.socket(), u.link.timeout()).expect("serving");
         u.reap.0.push(now.pid);
         assert_ne!(now.pid, u.old.pid);
-        assert!(!alive(u.old.pid), "the fault did not end the old service");
+        assert_eq!(
+            killed_by(u.old.pid, Duration::from_secs(5)),
+            Some(libc::SIGKILL),
+            "the fault did not end the old service"
+        );
         assert_eq!(
             listed
                 .iter()
