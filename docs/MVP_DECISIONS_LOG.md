@@ -19964,3 +19964,22 @@ gets the limitations because they need the context from below."
 Broken if: an update re-embeds or re-versions a node whose own content did not change; embeddings
 wait on anything but a successful structural ingest and the provider; a change outside git is
 missed by the byte comparison.
+
+## DL-667 · THE SUMMARY CHECKER'S UNCERTAINTY IS DECLARED POLICY, FULLY CONFIGURABLE IN MVP; THE SHIPPED DEFAULT REGENERATES (dev-ruled 2026-10-16, card 35f40e8a; orchestrator and planner joint question; carries out DL-666 item 5 in part)
+
+His words: "Default is regenerate above threshold, configurable!!! But, we also ship the full
+configurable set in mvp, users decide what the threshold is, and when it regenerates vs escalates.
+We build the infrastructure, users decide what to do with it and they can have it escalate to an
+agent, or them directly, or both!"
+
+1. A user-declared checker judges whether a summary is still accurate and returns still valid,
+   update needed or uncertain, with evidence and a confidence.
+2. The whole policy ships configurable in MVP: the person sets the confidence threshold, and when
+   to regenerate versus escalate, and where escalation goes: a configured agent, the person, or
+   both.
+3. The shipped default (a user-editable definition, never compiled in) regenerates; nothing is
+   marked fresh on low confidence, failure or missing evidence unless the declared policy says so.
+4. Hylla builds the infrastructure and enforces the declaration; it chooses no model or number.
+
+Broken if: any part of the policy is compiled in or missing from MVP; an uncertain or failed check
+marks a summary fresh by default; escalation cannot reach both an agent and the person.
