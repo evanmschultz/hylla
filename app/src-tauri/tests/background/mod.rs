@@ -253,10 +253,17 @@ impl Drop for Reaped {
 }
 
 /// Pids whose executable is exactly `exe`, never a prefix or substring match.
-fn pids_running(exe: &Path) -> Vec<u32> {
+/// `exe` is resolved first: `ps` gives the path a process was started from,
+/// and LaunchServices starts a bundle from its resolved path (macOS's `/var`
+/// is `/private/var`), so a path reached through a link would never match the
+/// app it names.
+pub fn pids_running(exe: &Path) -> Vec<u32> {
     let Ok(out) = Command::new("ps").args(["-axo", "pid=,comm="]).output() else {
         return Vec::new();
     };
+    // A file already removed has no resolved form; no process can then run
+    // from the resolved path either, so the literal one is all there is.
+    let exe = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let want = exe.to_string_lossy();
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -356,7 +363,10 @@ pub fn shared_dir() -> &'static Path {
         };
         let dir = root.join(SHARED_DIR);
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
-        dir
+        // Resolved, so every wrapper path names its executable as `ps` does:
+        // the system temp dir sits behind a symlink on macOS, and a scratch
+        // root may too.
+        std::fs::canonicalize(&dir).unwrap_or_else(|e| panic!("resolve {}: {e}", dir.display()))
     })
 }
 
