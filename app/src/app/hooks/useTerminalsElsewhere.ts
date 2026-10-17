@@ -17,6 +17,7 @@ import {
   askShellsAgain,
   onShellsAgain,
   READ_AGAIN_EVENT,
+  READ_AGAIN_FAILED_EVENT,
   readShellsAgain,
   settleUnreadShells,
 } from "@/modules/terminal/lib/reattach";
@@ -31,7 +32,7 @@ import {
   subscribeStartedOnDesktop,
 } from "@/modules/terminal/lib/useTerminalSession";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -157,6 +158,11 @@ export function useShellsReadAgain(
           description:
             "Every saved tab is kept as it was. Each one shows the detail.",
         });
+        // A phone's Try again ends here too: it says so as this window does.
+        emit(READ_AGAIN_FAILED_EVENT, { error: shells.error }).catch(
+          (e: unknown) =>
+            console.error("[hylla] telling paired devices the read failed:", e),
+        );
       }
     });
   }, [enabled, tabsRef]);

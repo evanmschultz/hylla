@@ -1,7 +1,7 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
-import { sayLinkNotice } from "@/lib/remote/linkStatus";
+import { clearLinkNotice, sayLinkNotice } from "@/lib/remote/linkStatus";
 import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -46,7 +46,11 @@ import {
   reattachPty,
   type SizeAt,
 } from "./pty-bridge";
-import { askShellsAgain, type EndedNotice } from "./reattach";
+import {
+  askShellsAgain,
+  type EndedNotice,
+  READ_AGAIN_FAILED_EVENT,
+} from "./reattach";
 import {
   attachRemote,
   type RemoteTarget,
@@ -1457,9 +1461,23 @@ export function setKeptOnDesktop(listed: readonly DesktopSessionInfo[]): void {
     setEndedNotice(leafId, null);
     startedOnDesktop(leafId, s, { id: live.id, shellPid: live.shell_pid });
   }
+  // No terminal is left unread, so "still could not read" is no longer true.
+  if (![...keptRemote.values()].some((n) => n.kind === "unread"))
+    clearLinkNotice(READ_AGAIN_FAILED);
   const waiting = [...listingWaiters];
   listingWaiters.clear();
   for (const wake of waiting) wake();
+}
+
+/**
+ * The computer's listing, read on the phone. Every open tab learns from it at
+ * once whether the desktop keeps its terminal ended, so no tab, and no tab
+ * opened from it, asks to attach to a shell that is not there.
+ */
+export async function readDesktopListing(): Promise<DesktopSessionInfo[]> {
+  const listed = await listDesktopSessions();
+  setKeptOnDesktop(listed);
+  return listed;
 }
 
 /** The next listing the computer gives, once {@link setKeptOnDesktop} has it. */
@@ -1470,14 +1488,43 @@ function nextListing(): Promise<void> {
 /** The link notice a failed ask to read the shells again is said under. */
 const READ_AGAIN_FAILED = "terminal-read-again";
 
+/** Said on the phone when the computer read again and still could not. */
+const STILL_UNREAD =
+  "Your computer still could not read which terminals are running. Each tab is kept as it was.";
+
+let readFailedHeard: Promise<unknown> | null = null;
+
+/**
+ * Hears the desktop say a read asked for again still failed. Waited on before
+ * the ask, so the answer to it is never missed.
+ */
+function hearReadAgainFailed(): Promise<unknown> {
+  if (readFailedHeard === null) {
+    readFailedHeard = listen(READ_AGAIN_FAILED_EVENT, () => {
+      // Only while a tab here waits on that read: the words would name
+      // nothing the reader can see.
+      const waiting = [...endedNotices.values()].some(
+        (n) => n.kind === "unread",
+      );
+      if (waiting) sayLinkNotice(READ_AGAIN_FAILED, STILL_UNREAD);
+    }).catch((e: unknown) => {
+      readFailedHeard = null;
+      throw e;
+    });
+  }
+  return readFailedHeard;
+}
+
 /**
  * The phone's "Try again" on a tab whose shells the desktop could not read
  * (DL-661 item 3): asks the computer, through the link, to read them again,
- * as its own Try again does. Its answer reaches every tab with the next list.
- * A failure is said where the link is, and the tab stays as it was.
+ * as its own Try again does. Its answer reaches every tab with the next list;
+ * a read that fails again is said where the link is, in the desktop's words.
+ * A failure to ask is said there too, and the tab stays as it was.
  */
 export async function readKeptAgain(): Promise<void> {
   try {
+    await hearReadAgainFailed();
     setKeptOnDesktop(await listDesktopSessions(true));
   } catch (e) {
     console.error("[hylla] asking the computer to read its terminals:", e);

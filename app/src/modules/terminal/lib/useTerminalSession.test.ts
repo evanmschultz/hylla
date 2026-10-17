@@ -303,6 +303,20 @@ describe("a phone tab on a terminal the desktop keeps ended", () => {
     });
   });
 
+  // A tapped push or bell notice opens its tab from this read: the tab must
+  // learn from it that the desktop keeps the terminal ended.
+  it("reading the computer's listing tells every open tab what it keeps", async () => {
+    const { leafId } = await mountRemote();
+    const answer = ipc.answer;
+    ipc.answer = (cmd, args) =>
+      cmd === "remote_sessions" ? [kept] : answer(cmd, args);
+    const listed = await session.readDesktopListing();
+    expect([listed, session.endedNotice(leafId)]).toEqual([
+      [kept],
+      { kind: "ended", why: "stopped" },
+    ]);
+  });
+
   it("Start a new shell starts one on the computer in the kept tab's place", async () => {
     session.setKeptOnDesktop([kept]);
     const desktop = new DesktopMirror(ipc, local);
@@ -351,6 +365,37 @@ describe("a phone tab on a terminal the desktop keeps ended", () => {
     await session.respawnSession(leafId);
     await session.startKeptOnDesktop(leafId);
     expect(ipc.commands()).not.toContain("pty_open");
+  });
+
+  // The computer read again, as the phone's Try again asked, and still could
+  // not: the phone says so in plain words, as the desktop does, never a
+  // button that went back to "Try again" with no word. A listing that later
+  // reads takes the words down, because they are no longer true.
+  it("Try again that the computer still cannot read says so, until a listing reads", async () => {
+    const { READ_AGAIN_FAILED_EVENT } = await import("./reattach");
+    const { linkNotices, clearLinkNotices } = await import(
+      "@/lib/remote/linkStatus"
+    );
+    clearLinkNotices();
+    session.setKeptOnDesktop([unread]);
+    const desktop = new DesktopMirror(ipc, (cmd, args) =>
+      cmd === "remote_sessions" ? [unread] : local(cmd, args),
+    );
+    const connection = await desktop.connection();
+    const { leafId } = await mount({ connection, sessionId: 3 });
+    await waitFor(() =>
+      expect(session.endedNotice(leafId)?.kind).toBe("unread"),
+    );
+    await session.readKeptAgain();
+    expect(linkNotices()).toEqual([]);
+    ipc.emit(READ_AGAIN_FAILED_EVENT, { error: "connection refused" });
+    await waitFor(() =>
+      expect(linkNotices()).toEqual([
+        "Your computer still could not read which terminals are running. Each tab is kept as it was.",
+      ]),
+    );
+    session.setKeptOnDesktop([{ id: 3, cols: 80, rows: 24, shell_pid: 77 }]);
+    expect(linkNotices()).toEqual([]);
   });
 
   // The desktop read its shells again and found this one running: the tab

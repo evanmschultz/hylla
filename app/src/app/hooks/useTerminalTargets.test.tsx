@@ -52,6 +52,8 @@ const answer: IpcAnswer = (cmd, raw) => {
         ? desktop.sessions
         : gate.then(() => desktop.sessions);
     }
+    case "pty_sessions":
+      return [];
     case "hylla_app_store_get":
       return desktop.stored.get(at) ?? null;
     case "hylla_app_store_set":
@@ -224,14 +226,14 @@ function Mirror(props: {
   tabsRef: RefObject<Tab[]>;
   attach: (remote: RemoteTarget) => void;
   drop?: (gone: DesktopTab) => void;
-  follow?: (tab: DesktopTab, to: RemoteTarget) => void;
+  mirror?: (leafId: number, to: RemoteTarget) => void;
 }) {
   usePhoneLaunchMirror(
     props.enabled,
     props.tabsRef,
     props.attach,
     props.drop ?? (() => {}),
-    props.follow ?? (() => {}),
+    props.mirror ?? (() => {}),
   );
   return null;
 }
@@ -459,10 +461,18 @@ describe("the phone's launch mirror", () => {
   // a terminal "no longer on your computer".
   it("follows a kept tab to the new shell started in its place", async () => {
     const drop = vi.fn();
-    const follow = vi.fn();
     const tabsRef = {
       current: [terminal(3, 4, { remote: { sessionId: 9, shellPid: 0 } })],
     };
+    // As the tabs' own mirror does: the tab now shows the new shell, in a
+    // fresh pane, so the next listing has nothing more to follow.
+    const mirror = vi.fn((_leaf: number, to: RemoteTarget) => {
+      tabsRef.current = [
+        terminal(3, 5, {
+          remote: { sessionId: to.sessionId, shellPid: to.shellPid },
+        }),
+      ];
+    });
     desktop.sessions = [
       {
         id: 9,
@@ -478,7 +488,7 @@ describe("the phone's launch mirror", () => {
         tabsRef={tabsRef}
         attach={vi.fn()}
         drop={drop}
-        follow={follow}
+        mirror={mirror}
       />,
     );
     await settled();
@@ -487,14 +497,43 @@ describe("the phone's launch mirror", () => {
     ];
     act(() => useTerminalNames.setState({ sessions: [], loaded: true }));
     await settled();
+    // By the tab's own pane: that tab, and no new one, shows the new shell.
     expect({
       dropped: drop.mock.calls.length,
-      followed: follow.mock.calls.map(([t, to]) => [
-        t.tabId,
+      mirrored: mirror.mock.calls.map(([leaf, to]) => [
+        leaf,
         to.sessionId,
         to.shellPid,
       ]),
-    }).toEqual({ dropped: 0, followed: [[3, 12, 1200]] });
+    }).toEqual({ dropped: 0, mirrored: [[4, 12, 1200]] });
+  });
+
+  // A tab of several panes gets the new shell in a tab of its own and stays on
+  // the old terminal, so every listing names it again. Reading the names
+  // lists again; following each time would never stop.
+  it("follows a tab to one new shell once, however often it is listed", async () => {
+    const mirror = vi.fn();
+    const tabsRef = {
+      current: [terminal(3, 4, { remote: { sessionId: 9, shellPid: 0 } })],
+    };
+    desktop.sessions = [
+      { id: 12, cols: 80, rows: 24, shell_pid: 1200, replaces: 9 },
+    ];
+    render(
+      <Mirror
+        enabled={true}
+        tabsRef={tabsRef}
+        attach={vi.fn()}
+        mirror={mirror}
+      />,
+    );
+    await settled();
+    act(() => useTerminalNames.setState({ sessions: [], loaded: true }));
+    await settled();
+    expect({
+      mirrored: mirror.mock.calls.length,
+      settles: desktop.lists < 10,
+    }).toEqual({ mirrored: 1, settles: true });
   });
 
   // A bad answer at launch is said where the phone says what the link cost

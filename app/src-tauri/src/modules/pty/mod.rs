@@ -1812,6 +1812,15 @@ pub(crate) mod test_support {
         detach_all(&LIVE)
     }
 
+    /// The desktop window handing over its kept tabs, as `pty_kept_set` does
+    /// on a real window's handle, which a mock app has none of.
+    pub(crate) fn keep(tabs: Vec<KeptTab>) -> Result<(), String> {
+        *KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = checked_kept(tabs)?;
+        Ok(())
+    }
+
     /// A desktop tab binding terminal `id`, as `pty_reattach` does.
     pub(crate) fn desktop_reattach(
         id: u32,

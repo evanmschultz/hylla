@@ -156,6 +156,13 @@ export async function readShellsAgain(): Promise<BootShells> {
  */
 export const READ_AGAIN_EVENT = "hylla:pty-read-again";
 
+/**
+ * Said by the window when a read it was asked for again still fails. A phone
+ * hears it through the computer, so the Try again it asked for never ends
+ * with no word.
+ */
+export const READ_AGAIN_FAILED_EVENT = "hylla:pty-read-again-failed";
+
 /** Who reads the shells again: the window, which holds the tabs. */
 let readAgain: (() => Promise<void>) | null = null;
 

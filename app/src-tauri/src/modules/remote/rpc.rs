@@ -2151,6 +2151,81 @@ mod tests {
         assert_eq!(heard.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    /// A phone's "Start a new shell" on a tab the desktop keeps ended: the
+    /// computer starts it in that tab's place, and the next listing every
+    /// phone reads names the tab it filled, so a phone showing that tab
+    /// follows it instead of still saying its shell ended.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shell_started_in_a_kept_tabs_place_is_listed_as_filling_it() {
+        use crate::modules::pty::{KeptTab, KeptWhy};
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        // A number no terminal of this process holds, so only the kept tab
+        // carries it.
+        let kept_id = 4_000_007;
+        crate::modules::pty::test_support::keep(vec![KeptTab {
+            id: kept_id,
+            name: "build".to_owned(),
+            why: KeptWhy::Restart,
+        }])
+        .expect("the window hands its kept tab over");
+        let server = testing::serve(
+            &declaration(Some(&format!("{PTY_COMMANDS},remote_sessions"))),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
+        let mut got = Viewer::default();
+        let before = ask(&mut ws, &mut got, plain(1, "remote_sessions")).await;
+        let mut args = phone_open_args();
+        args.insert("replaces".to_owned(), serde_json::json!(kept_id));
+        let opened = ask(
+            &mut ws,
+            &mut got,
+            PhoneFrame::Call {
+                id: 2,
+                cmd: "pty_open".to_owned(),
+                args,
+            },
+        )
+        .await;
+        let pty = match &opened {
+            DesktopFrame::OkJson { value, .. } => value["id"].as_u64(),
+            _ => None,
+        };
+        let Some(pty) = pty else {
+            panic!("pty_open answered {opened:?}, not a terminal");
+        };
+        let after = ask(&mut ws, &mut got, plain(3, "remote_sessions")).await;
+        let entries = |frame: &DesktopFrame| match frame {
+            DesktopFrame::OkJson { value, .. } => value.as_array().cloned().unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let kept_ended = |frame: &DesktopFrame| {
+            entries(frame)
+                .iter()
+                .any(|e| e["id"] == kept_id && e.get("kept").is_some())
+        };
+        let filling = entries(&after)
+            .iter()
+            .find(|e| e["id"] == pty)
+            .map(|e| e["replaces"].clone());
+        let why = format!("before {before:?}\nopened {opened:?}\nafter {after:?}");
+        crate::modules::pty::pty_close(
+            app.handle().clone(),
+            tauri::Manager::state(&app),
+            u32::try_from(pty).expect("a terminal number"),
+        )
+        .expect("the desktop closes");
+        assert_eq!(
+            (kept_ended(&before), filling, kept_ended(&after)),
+            (true, Some(serde_json::json!(kept_id)), false),
+            "{why}"
+        );
+    }
+
     /// The phone never owns a terminal (DL-645 item 1, DL-653 item 1): one it
     /// starts is a desktop terminal from the moment it opens. The desktop's
     /// windows are told at once, so a running desktop shows it as a tab; the

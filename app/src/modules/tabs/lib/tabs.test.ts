@@ -331,6 +331,40 @@ describe("desktop sessions in the drawer", () => {
     expect(mirrors()).toHaveLength(3);
   });
 
+  // A kept tab whose terminal the desktop lists running again: its view never
+  // attached, so the same tab takes a fresh one in place. Sending it to its
+  // own tab by the "already open" rule would leave the dead view on screen.
+  it("a tab mirroring the terminal takes a fresh view of it in place", async () => {
+    viewport(true);
+    const { useTabs } = await load();
+    const { desktopSession } = await import(
+      "@/modules/sidebar/lib/desktopSession"
+    );
+    const { result } = renderHook(() => useTabs());
+    const remote = { ...desktopSession("iPhone"), sessionId: 7, shellPid: 42 };
+    let tabId = -1;
+    act(() => {
+      tabId = result.current.attachDesktopSessionTab(remote);
+    });
+    const leafOf = (id: number) => {
+      const t = result.current.tabs.find((x) => x.id === id);
+      return t?.kind === "terminal" ? t.activeLeafId : null;
+    };
+    const before = leafOf(tabId);
+    let mirrored = -1;
+    act(() => {
+      mirrored = result.current.mirrorLeafTab(before ?? -1, remote);
+    });
+    const after = leafOf(tabId);
+    expect({
+      same: mirrored === tabId,
+      fresh: after !== null && after !== before,
+      tabs: result.current.tabs.filter(
+        (t) => t.kind === "terminal" && t.remote?.sessionId === 7,
+      ).length,
+    }).toEqual({ same: true, fresh: true, tabs: 1 });
+  });
+
   it("typing into an attached session writes to that desktop pty", async () => {
     invoke.mockResolvedValue(null);
     const { desktopSession } = await import(

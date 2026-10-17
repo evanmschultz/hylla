@@ -478,9 +478,11 @@ describe("booting after a reload", { timeout: 30_000 }, () => {
         .filter((c) => ["pty_open", "pty_reattach", "pty_close"].includes(c)),
     ).toEqual([]);
 
-    // The person asks for one.
+    // The person asks for one. It names the saved terminal it takes the
+    // place of, so every phone showing that tab follows it there.
     await loaded?.session.respawnSession(ended as number);
-    expect(calls.slice(before).map((c) => c.cmd)).toContain("pty_open");
+    const opened = calls.slice(before).filter((c) => c.cmd === "pty_open");
+    expect(opened.map((c) => c.args.replaces)).toEqual([3]);
     expect(loaded?.session.endedNotice(ended as number)).toBeNull();
   });
 

@@ -90,7 +90,6 @@ import {
 } from "@/modules/sidebar";
 import {
   desktopSession,
-  listDesktopSessions,
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
 import { PhoneDrawerFoot } from "@/modules/sidebar/PhoneDrawerFoot";
@@ -127,11 +126,10 @@ import {
 } from "@/modules/terminal";
 import { sayTabGone } from "@/modules/terminal/lib/closedHere";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
-import { refreshTerminalNames } from "@/modules/terminal/lib/terminalNames";
 import {
   desktopPtyForLeaf,
   ptyIdForLeaf,
-  setKeptOnDesktop,
+  readDesktopListing,
   subscribeAnyPtyId,
 } from "@/modules/terminal/lib/useTerminalSession";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
@@ -419,12 +417,7 @@ export default function App() {
         gone.shellPid,
       );
     },
-    (followed, to) => {
-      const tab = tabsRef.current.find((t) => t.id === followed.tabId);
-      if (tab?.kind !== "terminal") return;
-      mirrorLeafTab(tab.activeLeafId, to);
-      void refreshTerminalNames();
-    },
+    mirrorLeafTab,
   );
 
   // A shell the phone opened itself ends with the desktop that ran it, and
@@ -1501,11 +1494,7 @@ export default function App() {
       tabs: mirrorTabs(tabsRef.current),
       // The tab it opens learns from this listing whether the desktop keeps
       // it ended, so it never asks to attach to a shell that is not there.
-      list: () =>
-        listDesktopSessions().then((listed) => {
-          setKeptOnDesktop(listed);
-          return listed;
-        }),
+      list: readDesktopListing,
       show: showTab,
       attach: (sessionId, shellPid) =>
         attachDesktopSessionTab({

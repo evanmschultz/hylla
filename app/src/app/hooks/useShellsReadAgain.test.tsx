@@ -9,6 +9,7 @@ const desktop = vi.hoisted(() => ({
   read: null as unknown,
   refuse: null as string | null,
   asked: 0,
+  opened: [] as Record<string, unknown>[],
 }));
 
 // The desktop answers at the true boundary, Tauri's own IPC mock.
@@ -16,11 +17,15 @@ await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
   mocks.mockIPC(
-    (cmd) => {
+    (cmd, args) => {
       if (cmd === "pty_shells_read") {
         desktop.asked += 1;
         if (desktop.refuse !== null) throw desktop.refuse;
         return desktop.read;
+      }
+      if (cmd === "pty_open") {
+        desktop.opened.push((args ?? {}) as Record<string, unknown>);
+        return 101;
       }
       return cmd === "pty_sessions" ? [] : null;
     },
@@ -31,6 +36,7 @@ await vi.hoisted(async () => {
 const session = await import("@/modules/terminal/lib/useTerminalSession");
 const { askShellsAgain } = await import("@/modules/terminal/lib/reattach");
 const { useShellsReadAgain } = await import("./useTerminalsElsewhere");
+const pool = await import("@/modules/terminal/lib/rendererPool");
 
 /** A desktop tab whose one pane names terminal `pty`. */
 const tab = (id: number, leaf: number, pty: number) =>
@@ -52,7 +58,49 @@ afterEach(() => {
   desktop.read = null;
   desktop.refuse = null;
   desktop.asked = 0;
+  desktop.opened = [];
+  vi.unstubAllGlobals();
+  for (const host of hosts.splice(0)) host.remove();
 });
+
+const hosts: HTMLElement[] = [];
+
+/** Shows `leafId`'s pane, as its tab coming on screen does. */
+async function show(leafId: number): Promise<void> {
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { ready: Promise.resolve() },
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }));
+  const el = document.createElement("div");
+  document.body.append(el);
+  hosts.push(el);
+  renderHook(() =>
+    session.useTerminalSession({
+      leafId,
+      container: { current: el },
+      visible: true,
+    }),
+  );
+  await vi.waitFor(() => expect(pool.getSlotForLeaf(leafId)).not.toBeNull());
+}
 
 function mounted() {
   const closed: number[] = [];
@@ -88,6 +136,19 @@ describe("Try again on tabs whose shells could not be read", () => {
       closed: [40],
       adopted: [12],
     });
+  });
+
+  // The read says the shell ended with the restart: the pane is now a kept
+  // tab like any other, so its new shell names the saved terminal it takes
+  // the place of, and every phone showing that tab follows it there.
+  it("a pane the read finds ended starts its new shell in its saved terminal's place", async () => {
+    desktop.read = { live: [7], closed: [], ended: "restart" };
+    mounted();
+    await askShellsAgain();
+    expect(session.endedNotice(50)).toEqual({ kind: "ended", why: "restart" });
+    await show(50);
+    await session.respawnSession(50);
+    expect(desktop.opened.map((a) => a.replaces)).toEqual([9]);
   });
 
   // The phone's Try again on the same tab reaches this window through the
@@ -126,8 +187,22 @@ describe("Try again on tabs whose shells could not be read", () => {
 
   it("a read that fails again keeps every tab, with the new detail", async () => {
     desktop.refuse = "terminal sessions: still refused";
+    // A phone that asked hears it through the computer, as it hears any
+    // event the window says.
+    const { listen } = await import("@tauri-apps/api/event");
+    const { READ_AGAIN_FAILED_EVENT } = await import(
+      "@/modules/terminal/lib/reattach"
+    );
+    const heard: unknown[] = [];
+    const off = await listen(READ_AGAIN_FAILED_EVENT, (e) =>
+      heard.push(e.payload),
+    );
     const { closed, adopted } = mounted();
     await askShellsAgain();
+    await vi.waitFor(() =>
+      expect(heard).toEqual([{ error: "terminal sessions: still refused" }]),
+    );
+    off();
     const still = {
       kind: "unread",
       error: "terminal sessions: still refused",
