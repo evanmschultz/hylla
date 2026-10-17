@@ -7,11 +7,24 @@ ended. Claude Code names the agent a hook fires in: `agent_id` is on every hook 
 subagent, PreToolUse included, and on SubagentStop (code.claude.com/docs/en/hooks, "Common input
 fields" and "SubagentStop input").
 
-    PreToolUse (Bash)  a command that launches a lane job (`lanes.py app|sim|pair|declare <job>`,
-                       `focus.py open-binary --job <job>`) records the agent as one of the job's
-                       holders; `lanes.py release <job>` (or `lanetest.py release <job>`) drops it.
+    PostToolUse (Bash) a command that launched a lane job (`lanes.py app|sim|pair|declare <job>`,
+                       `focus.py open-binary --job <job>`) and SUCCEEDED records the agent as one
+                       of the job's holders (`succeeded`, `claims`); `lanes.py release <job>` (or
+                       `lanetest.py release <job>`) drops it.
     SubagentStop       drops the agent from every job it holds; a job left with no holder is
                        released (`lanetest.py release`), detached, so the stop never waits on it.
+
+WHY POSTTOOLUSE AND NEVER PRETOOLUSE: PreToolUse fires before permission and before the command
+runs. An agent whose launch was then denied, refused or failed would hold a job someone else
+started (a script, `bash -c`, the developer, a session before this hook), and its stop would end
+that job. A job the hook never saw an agent launch successfully is released by no SubagentStop.
+
+A STOP THAT IS BLOCKED STILL RELEASES. A SubagentStop hook that blocks keeps the agent running,
+and `stop_hook_active` is true only on a stop that follows such a block; nothing in the input says
+whether some other hook will block this one (code.claude.com/docs/en/hooks, "SubagentStop input",
+"Stop input"). So every SubagentStop releases. An agent kept running past it has lost its claim and
+reclaims by launching again; its app may be ended under it, which is the cheaper failure than an
+app no one ends.
 
 A job another agent also launched keeps running until the last of them stops. A launch from the
 session itself (no `agent_id`) holds the job as `session:<id>`, which no SubagentStop removes: the
@@ -93,11 +106,18 @@ def _focus_claim(args):
 
 
 def claims(command):
-    """[(\"launch\" | \"release\", job)] for each lane job command on the line, in order."""
+    """[(\"launch\" | \"release\", job)] for each lane job command on the line, in order.
+
+    The hook sees only the whole line's success, so a launch counts only when that success proves
+    it: every separator after it is `&&`. Behind `;`, `||`, `|`, `&` or a newline the launch may
+    have failed while the line succeeded, and a failed launch claimed would make its agent the
+    holder of a job someone else started. A release counts wherever it is: dropping a claim can
+    only leave a job running, which the owner watch still ends."""
     if not isinstance(command, str) or not any(s in command for s in SCRIPTS):
         return []
+    parts = sw._segments_with_separators(command)
     out = []
-    for segment, _ in sw._segments_with_separators(command):
+    for k, (segment, _) in enumerate(parts):
         tokens = sw.split_tokens(segment)
         if not tokens:
             continue
@@ -108,9 +128,26 @@ def claims(command):
         claim = (_lanes_claim(args) if name == "lanes.py" else
                  _focus_claim(args) if name == "focus.py" else
                  ("release", args[1]) if args[:1] == ["release"] and len(args) > 1 else None)
-        if claim is not None:
+        if claim is None:
+            continue
+        proven = all(sep in ("&&", "") for _, sep in parts[k:])
+        if claim[0] == "release" or proven:
             out.append(claim)
     return out
+
+
+def succeeded(event):
+    """Whether the Bash call this PostToolUse reports ran to completion. PostToolUse fires only for
+    a call that succeeded; a non-zero exit fires PostToolUseFailure instead. Bash's
+    `tool_response` carries `stdout`, `stderr`, `interrupted` and `isImage`, no exit code
+    (code.claude.com/docs/en/hooks, "PostToolUse input", "PostToolUse decision control",
+    "PostToolUseFailure input"). A call sent to the background has not finished when it reports,
+    so its success is unknown."""
+    response = event.get("tool_response")
+    tool_input = event.get("tool_input") or {}
+    if not isinstance(response, dict) or response.get("interrupted") is not False:
+        return False
+    return not tool_input.get("run_in_background")
 
 
 def _tools():
@@ -157,8 +194,13 @@ def record(event, say):
         return
     lanetest, reap = _tools()
     holder = _holder(event)
+    ran = succeeded(event)
     for kind, job in found:
         lanetest.check_job(job)
+        if kind == "launch" and not ran:
+            say(f"not claimed {job} for {holder}: the call was interrupted, backgrounded or "
+                "reported no result, so the launch is not known to have succeeded")
+            continue
         if kind == "release":
             path = lanetest.testdir(job, reap._root(None))
             if not os.path.isdir(path):
@@ -227,7 +269,7 @@ def main():
         if event is None:
             raise ValueError(why)
         name = event.get("hook_event_name")
-        if name == "PreToolUse" and event.get("tool_name") == "Bash":
+        if name == "PostToolUse" and event.get("tool_name") == "Bash":
             record(event, say)
         elif name == "SubagentStop":
             release_agent(event, say, log_path)

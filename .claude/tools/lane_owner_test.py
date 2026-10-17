@@ -72,9 +72,20 @@ def hook(event, env=None):
     return p.returncode, p.stdout, p.stderr
 
 
-def bash(command, agent=None):
-    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
-             "tool_input": {"command": command}, "tool_use_id": "toolu_x"}
+def bash(command, agent=None, event_name="PostToolUse", background=False, interrupted=False):
+    """One Bash call as Claude Code reports it. PostToolUse fires only for a call that succeeded;
+    a failed one fires PostToolUseFailure with `error` (code.claude.com/docs/en/hooks,
+    "PostToolUse input", "PostToolUseFailure input")."""
+    tool_input = {"command": command}
+    if background:
+        tool_input["run_in_background"] = True
+    event = {"hook_event_name": event_name, "tool_name": "Bash", "tool_input": tool_input,
+             "tool_use_id": "toolu_x"}
+    if event_name == "PostToolUse":
+        event["tool_response"] = {"stdout": "launched", "stderr": "", "interrupted": interrupted,
+                                  "isImage": False}
+    elif event_name == "PostToolUseFailure":
+        event.update(error="Exit code 1\nlanes.py: refused", is_interrupt=False)
     if agent:
         event.update(agent_id=agent, agent_type="general-purpose")
     return hook(event)
@@ -124,6 +135,16 @@ for command, want in (
     ("python3 -B .claude/tools/lanetest.py release dock", [("release", "dock")]),
     ("python3 -B .claude/tools/lanes.py app a && python3 -B .claude/tools/lanes.py release b",
      [("launch", "a"), ("release", "b")]),
+    # A launch counts only where the line's success proves it succeeded: everything after it is
+    # joined by `&&`. A release always counts, since dropping a claim can only keep a job running.
+    ("python3 -B .claude/tools/lanes.py app dock && echo ok", [("launch", "dock")]),
+    ("python3 -B .claude/tools/lanes.py app dock || true", []),
+    ("python3 -B .claude/tools/lanes.py app dock; echo done", []),
+    ("python3 -B .claude/tools/lanes.py app dock | cat", []),
+    ("python3 -B .claude/tools/lanes.py app dock &", []),
+    ("python3 -B .claude/tools/lanes.py app dock\necho done", []),
+    ("python3 -B .claude/tools/lanes.py app dock && false || true", []),
+    ("python3 -B .claude/tools/lanes.py release dock || true", [("release", "dock")]),
     ("python3 -B .claude/tools/lanes.py declare dock lst --check", []),
     ("python3 -B .claude/tools/lanes.py new dock --card c", []),
     ("rg 'lanes.py app dock' .claude", []),
@@ -186,15 +207,51 @@ if not all(alive(p) for p in pids):
     fail("an agent that released its job, stopping, released the next agent's launch of it")
 lanetest.release(job, ROOT, sims=False)
 
+# ------------------------------------------- a launch the hook never saw succeed claims nothing
+# A job started where the hook cannot see it (a script, `bash -c`, the developer, before the hook
+# was wired), then an agent's launch of the same job that was denied, refused, failed,
+# interrupted, sent to the background, or whose exit a later command hides: that agent's stop must
+# leave the job alone, since it never held it.
+for why, run in (
+        ("asked before permission (PreToolUse)", lambda j: bash(launch(j), "agent-x", "PreToolUse")),
+        ("failed (PostToolUseFailure)", lambda j: bash(launch(j), "agent-x", "PostToolUseFailure")),
+        ("interrupted", lambda j: bash(launch(j), "agent-x", interrupted=True)),
+        ("in the background", lambda j: bash(launch(j), "agent-x", background=True)),
+        ("hidden by `|| true`", lambda j: bash(launch(j) + " || true", "agent-x")),
+):
+    job = f"lo{TAG}-unseen{abs(hash(why)) % 10_000}"
+    pids = job_running(job)
+    run(job)
+    code, out, err = stop("agent-x")
+    time.sleep(1)
+    if not all(alive(p) for p in pids) or not os.path.isdir(lanetest.testdir(job, ROOT)):
+        fail(f"an agent whose launch was {why} released a job it never held")
+    if code != 0:
+        fail(f"SubagentStop exited {code} over a job it never held ({why}): {err!r}")
+    lanetest.release(job, ROOT, sims=False)
+
+# ------------------------------------------------- a job whose holder file holds no one is kept
+# A release that failed leaves the dir and an empty holder map; no stop may take that for its own.
+job = f"lo{TAG}-empty"
+pids = job_running(job)
+with open(os.path.join(lanetest.testdir(job, ROOT), lane_owner.CLAIMS), "w") as fh:
+    fh.write("{}")
+code, out, err = stop("agent-a")
+time.sleep(1)
+if code != 0 or not all(alive(p) for p in pids):
+    fail(f"a stop released, or failed on, a job with an empty holder map: {code} {err!r}")
+lanetest.release(job, ROOT, sims=False)
+
 # --------------------------------------------------------------------- never blocks, always loud
 env = {k: v for k, v in os.environ.items() if k != reap.SCRATCH_VAR}
-event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "agent_id": "agent-a",
-         "tool_input": {"command": launch(f"lo{TAG}-noroot")}}
+event = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "agent_id": "agent-a",
+         "tool_input": {"command": launch(f"lo{TAG}-noroot")},
+         "tool_response": {"stdout": "", "stderr": "", "interrupted": False, "isImage": False}}
 code, out, err = hook(event, env=env)
 if code in (0, 2) or "deny" in out or "lane_owner" not in err:
     fail(f"a hook that could not record must exit non-blocking and say so: {code} {out!r} {err!r}")
-code, out, err = hook({"hook_event_name": "PreToolUse", "tool_name": "Bash",
-                       "tool_input": {"command": "ls"}}, env=env)
+code, out, err = hook({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                       "tool_input": {"command": "ls"}, "tool_response": {}}, env=env)
 if code != 0 or out or err:
     fail(f"a command that launches nothing did any work: {code} {out!r} {err!r}")
 p = subprocess.run([sys.executable, "-B", HOOK], input="{not json", capture_output=True, text=True)

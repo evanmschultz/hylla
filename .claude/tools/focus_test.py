@@ -889,6 +889,58 @@ check("owner: the lane's watch names the app, its owner, and the job it releases
       (got or [])[-9:] ==["quit-with-owner", "--app", "4321", "--owner", "99", "--job", "dock",
                    "--root", "/r"], str(got))
 
+def watch_cli(watch_stops, owner_for, job="dock"):
+    """quit_with_owner_cli with the app watch, the owner check and the job's release replaced.
+    The watch returns at once, having called the stop or not (`watch_stops`); the owner lives for
+    `owner_for` checks after it. Returns (exit code, owner checks made before each release, the
+    number of releases)."""
+    ticks, releases = {"owner": 0}, []
+    saved = (focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S)
+
+    def owner_alive():
+        ticks["owner"] += 1
+        return ticks["owner"] <= owner_for
+
+    def watch(pid, alive, stop=None, ready=None, **kw):
+        if ready:
+            ready()
+        if watch_stops:
+            stop(pid, ("s", "e"))
+            return "quit"
+        return "ended"
+
+    def job_stop(job, root=None):
+        return lambda pid, ident: releases.append(ticks["owner"]) or {
+            "killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
+            "notes": []}
+    focus.quit_with_owner, focus.job_stop = watch, job_stop
+    focus.same_process, focus.ALIVE_POLL_S = (lambda p: owner_alive), 0.0
+    try:
+        with open(os.devnull, "w") as null:
+            saved_out, sys.stdout = sys.stdout, null
+            try:
+                got, err = attempt(lambda: focus.quit_with_owner_cli(LANE_PID, 99, job, "/r"))
+            finally:
+                sys.stdout = saved_out
+    finally:
+        focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S = saved
+    return got, err, releases
+
+
+got, err, releases = watch_cli(watch_stops=False, owner_for=0)
+check("owner watch: an app that already went with its owner still releases the job once",
+      err is None and got == 0 and len(releases) == 1, f"{got} {err} {releases}")
+got, err, releases = watch_cli(watch_stops=False, owner_for=5)
+check("owner watch: an app quit while its owner lives keeps the watch on the owner, and the job "
+      "(front end, daemon, slot) is released once the owner ends, never before",
+      err is None and got == 0 and releases == [6], f"{got} {err} {releases}")
+got, err, releases = watch_cli(watch_stops=True, owner_for=5)
+check("owner watch: a job the watch already released is never released twice",
+      err is None and len(releases) == 1, f"{got} {err} {releases}")
+got, err, releases = watch_cli(watch_stops=False, owner_for=10_000, job=None)
+check("owner watch: a Tauri suite's watch (no job) ends with its app, never waits on the owner",
+      err is None and got == 0 and not releases, f"{got} {err} {releases}")
+
 # The watch says it is armed only once it has checked the app and read its identity, and never
 # for an app it refuses: the launcher waits for that line before it reports success.
 armed = []

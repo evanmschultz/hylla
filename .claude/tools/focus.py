@@ -76,9 +76,10 @@ its own app pid.
 OWNER: A TEST APP QUITS WHEN WHAT STARTED IT ENDS (`quit_with_owner`). A test app nobody needs
 keeps its Dock tile and its windows, and a lane app left for `release` outlived the agent that
 launched it. Every app this tooling launches names an owner process; a watch started with the app
-acts the moment that process is gone, and ends by itself when the app ends first. A lane app's watch
-releases its whole job (`job_stop`: app, front end, watcher, the daemon the app re-executes as, its
-slot), since the app is not all a job leaves running; a Tauri suite's quits its one app, TERM then
+acts the moment that process is gone. A lane app's watch releases its whole job (`job_stop`: app,
+front end, watcher, the daemon the app re-executes as, its slot), since the app is not all a job
+leaves running, and so it keeps watching the owner when the app ends first (quit from the Dock, a
+crash). A Tauri suite's watch ends with its one app, or quits it with its owner, TERM then
 KILL after lanetest's grace. Tied to a process, never a timer. A launch reports success only once its
 watch has written its armed line (`wait_armed`); a watch that dies or never arms fails the launch
 and the app is quit. A lane app's owner is the caller's `--owner-pid`, else the nearest `claude`
@@ -1155,8 +1156,11 @@ def lane_env(job, extra=None, root=None):
 
 def quit_with_owner_cli(app_pid, owner, job=None, root=None):
     """The detached watch. Prints its armed line, then waits. With `job`, the owner's end releases
-    the whole job (`job_stop`), also when the app had already gone with it; an app that ends while
-    its owner lives ends the watch alone. A release that kept or failed anything exits 1."""
+    the whole job (`job_stop`), also when the app had already gone: quit from the Dock or crashed
+    while the owner lived, the app takes nothing else of the job with it, and its front end,
+    daemon and slot would outlive the owner, so the watch stays on the owner until it ends. With
+    no `job` (a Tauri suite's one app) an app that ends while its owner lives ends the watch. A
+    release that kept or failed anything exits 1."""
     owner_alive = same_process(owner) or (lambda: False)
     ready = lambda: print(armed_line(app_pid, owner), flush=True)  # noqa: E731
     if job is None:
@@ -1169,7 +1173,10 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None):
         reports.append(release(pid, ident))
         return reports[-1]
     print(quit_with_owner(app_pid, owner_alive, stop=stop, ready=ready), flush=True)
-    if not reports and not owner_alive():
+    if not reports:
+        while owner_alive():
+            time.sleep(ALIVE_POLL_S)
+        print(f"{_stamp()} owner pid {owner} ended after its app", flush=True)
         stop(app_pid, None)
     for report in reports:
         print(f"{_stamp()} released job {job}:\n{lanetest.format_release(report)}", flush=True)
