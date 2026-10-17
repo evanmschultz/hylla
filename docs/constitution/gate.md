@@ -43,6 +43,62 @@ target dir — they write no artefacts, and the guard lets them through. Machine
   `cargo xtask tool-suites`, part of `cargo xtask ci` and of the recipe below.
 - Moving the pin follows §2's rule: the newest stable older than 72h, in CI and here together.
 
+## Mutation testing (DL-581, DL-587) — never a gate
+
+- **Agents do not mutate code by hand to test a test.** They run these tools, on changed code only,
+  in their own lane.
+- **Neither tool is a gate.** No gate, `cargo xtask ci` or push step runs them, and a low score
+  never fails anything. They run on demand and nightly.
+- **Every finding is a claim.** A surviving mutant may be a weak test, or an equivalent mutant
+  (a change no test can see, such as dropping a fast path). An agent checks which before writing a
+  test or changing code, and says which in its report.
+
+### TypeScript: StrykerJS 10.0.0 (app/)
+
+- Pinned exactly in `app/package.json`: `@stryker-mutator/core` and
+  `@stryker-mutator/vitest-runner`. No type checker. Config: `app/stryker.config.mjs`.
+- Run from `app/`:
+  - `pnpm mutate:changed`: only the `app/src` files changed against `main` (committed since the
+    merge base, plus uncommitted and untracked). `HYLLA_MUTATE_BASE=<ref>` sets another base;
+    extra arguments go to `stryker run`, e.g. `pnpm mutate:changed -- --concurrency 2`.
+  - `pnpm mutate`: every source file. Hours; for the nightly run, not a lane.
+- **It mutates IN PLACE.** Specs read files beside `app/` by relative path, which a copied sandbox
+  breaks. Stryker keeps the originals in `app/.stryker/tmp/backup-*` and restores them when it
+  ends. So: **no other agent edits the checkout while it runs**, and after a killed run, check
+  `git status` and restore from that backup.
+- Concurrency is declared: 4 test runners, `--concurrency <n>` for one run. Incremental: results in
+  `app/.stryker/incremental.json` make the next run retest only changed code and tests. The
+  summary's "All files" row also counts reused results for files outside this run's `--mutate`
+  list; judge each file by its own row.
+- Output (gitignored): `app/.stryker/report.html` and `report.json`.
+- Trial (DL-587 item 2), done: on `src/modules/editor/lib/eol.ts`, Stryker's initial run executed
+  258 tests, the same 258 that `vitest related src/modules/editor/lib/eol.ts --run` runs. A
+  deliberately weak spec (one in-range case for a clamp) left all 4 boundary mutants surviving.
+- Known limit: TypeScript 7 has no JS API for Stryker's tsconfig rewrite. In-place mode skips the
+  rewrite, so it does not bite today.
+
+### Rust: cargo-mutants 27.1.0
+
+- Installed as a tool at `~/.cargo/bin/cargo-mutants`, **never in `Cargo.toml`**.
+- Run on the lane's changed Rust, with the lane's own build env (`lanes.py env <job>` prints it):
+
+```bash
+git diff main > <scratchpad>/lane.diff
+CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
+  cargo mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 \
+  --output <scratch root>/hylla-mutants-<job>
+```
+
+- `--in-diff` tests only mutants that overlap the diff. `-p` narrows to the crates you changed.
+- **`--jobs 1` until the trial says otherwise.** cargo-mutants copies the tree once per job, but
+  leaves `CARGO_TARGET_DIR` as it is, so parallel jobs would share one target dir and could
+  overwrite each other's test binaries. That is the DL-587 item 2 check still owed.
+- `--output` puts `mutants.out` under the scratch root, where `reap.py sweep` reclaims it, not in
+  the source tree.
+- **Trial status: not yet trialled across the workspace.** DL-587 item 2 asks that it reads the
+  whole workspace, that parallel jobs keep their test binaries apart, and that a known-weak test
+  shows up. Until that trial passes, results are hints, not evidence.
+
 ## 2.1 Pre-push gate recipe
 
 **A GATE TESTS ONLY WHAT CHANGED (DL-440).**
