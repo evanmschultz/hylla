@@ -296,6 +296,45 @@ describe("turning to the card's next file (DL-662)", () => {
     release();
   });
 
+  it("a turn the person leaves before it opens is over, opens nothing late, and the next tap is a tap", async () => {
+    vi.stubEnv("MODE", "mobile");
+    let release = () => {};
+    const until = new Promise<void>((r) => {
+      release = r;
+    });
+    const d = desk([], { name: "notes.txt", until });
+    const { onOpenFile } = open(d);
+    const [, first] = await tap("shot.heic", onOpenFile);
+    const from = document.createElement("button");
+    document.body.append(from);
+    const settled: string[] = [];
+    act(() => {
+      void first.card
+        ?.open(NOTES, from, "Next file")
+        ?.then(() => settled.push("notes"));
+    });
+    // Back, while the desktop has not yet answered.
+    act(() => first.card?.stop());
+    await waitFor(() => expect(settled).toEqual(["notes"]));
+    // The desktop's late answer opens nothing.
+    await act(async () => {
+      release();
+      await until;
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(onOpenFile.mock.calls.map(([p]) => p)).toEqual([pathOf(SHOT)]);
+    // A tap after opens the file tapped, as a tap, owing no focus to the
+    // turn left behind.
+    const [path, tapped] = await tap("paper.pdf", onOpenFile);
+    expect(path).toBe(pathOf(PAPER));
+    expect(tapped.card?.turned).toBe(false);
+    expect(tapped.card?.focus).toBeUndefined();
+    // Leaving the file the turn was made from, later, ends no other open.
+    act(() => first.card?.stop());
+    const [, again] = await tap("notes.txt", onOpenFile);
+    expect(again.card?.turned).toBe(false);
+  });
+
   it("a card that closes leaves its files open, with no way through files of a card gone", async () => {
     vi.stubEnv("MODE", "mobile");
     const d = desk();

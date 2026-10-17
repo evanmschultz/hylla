@@ -170,6 +170,17 @@ function Pager({
     };
     opening.then(over, over);
   };
+  // Hidden while a turn waits, by back or anything else that leaves the
+  // file: the turn ends, so its late answer opens nothing over where the
+  // person went. A turn that opened its file is already over by then.
+  const stop = useRef(card.stop);
+  stop.current = card.stop;
+  useEffect(() => {
+    if (active || going.current === null) return;
+    going.current = null;
+    setTurning(null);
+    stop.current();
+  }, [active]);
   // The latest, so the swipe is installed once per view.
   const latest = useRef(go);
   latest.current = go;

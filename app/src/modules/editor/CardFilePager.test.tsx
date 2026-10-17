@@ -87,6 +87,7 @@ function linkFromCard(
     files: FILES,
     turned: false,
     open: vi.fn(),
+    stop: vi.fn(),
     ...card,
   };
   linkFile(path(a), {
@@ -278,6 +279,57 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     expect(bar.getByRole("button", { name: "Mark up first.png" })).toBeTruthy();
   });
 
+  it("back while a turn waits ends that turn, and its file never opens after", async () => {
+    const turns: Array<() => void> = [];
+    const card = linkFromCard(FIRST, {
+      open: vi.fn(
+        () => new Promise<void>((over) => turns.push(over)),
+      ) as CardFiles["open"],
+      stop: vi.fn(() => {
+        for (const over of turns) over();
+      }),
+    });
+    const tab = (id: number, a: KanbanAttachment): Tab => ({
+      id,
+      kind: "editor",
+      spaceId: "s",
+      title: a.file_name,
+      path: path(a),
+      dirty: false,
+      preview: false,
+    });
+    const tabs = [tab(1, FIRST)];
+    // The card's own tab is not an editor: back to it leaves none shown.
+    const stack = (activeId: number) => (
+      <ThemeProvider>
+        <EditorStack
+          tabs={tabs}
+          activeId={activeId}
+          onDirtyChange={() => {}}
+          registerHandle={() => {}}
+          onCloseTab={() => {}}
+          onSetMarkdownView={() => {}}
+        />
+      </ThemeProvider>
+    );
+    const view = render(stack(1));
+    swipe(within(pager()).getByTestId("card-file-body"), 300, 100);
+    expect(card.open).toHaveBeenCalledTimes(1);
+    expect(card.stop).not.toHaveBeenCalled();
+    // Back: the card shows, and the file view with it is hidden.
+    await act(async () => view.rerender(stack(99)));
+    expect(card.stop).toHaveBeenCalledTimes(1);
+    // The view no longer says a file is on its way.
+    await act(async () => view.rerender(stack(1)));
+    expect(screen.getByTestId("card-file-position").textContent).toBe(
+      "first.png, 1 of 3",
+    );
+    expect(screen.queryByTestId("card-file-opening")).toBeNull();
+    // Hidden with no turn waiting, there is nothing to end.
+    await act(async () => view.rerender(stack(99)));
+    expect(card.stop).toHaveBeenCalledTimes(1);
+  });
+
   it("a turn declined or refused leaves the next file opened from the card where focus is", () => {
     linkFromCard(SECOND);
     show(SECOND);
@@ -434,6 +486,46 @@ describe("a card's file, open on the phone (DL-662, DL-664)", () => {
     // The back swipe from the left edge goes the same way.
     expect(goBack()).toBe(true);
     expect(board).toHaveBeenCalledTimes(2);
+  });
+
+  it("a card's file whose card is gone marks itself shown only while it is, so the tab bar steps aside", () => {
+    linkFile(path(FIRST), {
+      mediaType: "image/png",
+      read: async () => PNG.slice().buffer,
+      attachment: FIRST,
+    });
+    const tab: Tab = {
+      id: 1,
+      kind: "editor",
+      spaceId: "s",
+      title: FIRST.file_name,
+      path: path(FIRST),
+      dirty: false,
+      preview: false,
+    };
+    const stack = (activeId: number) => (
+      <ThemeProvider>
+        <EditorStack
+          tabs={[tab]}
+          activeId={activeId}
+          onDirtyChange={() => {}}
+          registerHandle={() => {}}
+          onCloseTab={() => {}}
+          onSetMarkdownView={() => {}}
+        />
+      </ThemeProvider>
+    );
+    const view = render(stack(1));
+    const alone = screen.getByTestId("card-file-alone");
+    expect(alone.hasAttribute("data-card-file-shown")).toBe(true);
+    // What the phone's tab bar reads (`PhoneTabBar`): one file view shown.
+    expect(document.querySelectorAll("[data-card-file-shown]")).toHaveLength(1);
+    view.rerender(stack(2));
+    expect(
+      screen
+        .getByTestId("card-file-alone")
+        .hasAttribute("data-card-file-shown"),
+    ).toBe(false);
   });
 
   it("shows any other file as it is, a picture with its Full screen", async () => {

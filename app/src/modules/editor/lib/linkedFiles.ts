@@ -45,6 +45,13 @@ export interface CardFiles {
     from: HTMLElement,
     focus?: string,
   ) => Promise<void> | void;
+  /**
+   * Ends a turn made from this file that still waits, opening nothing: the
+   * person left the file, and its late answer must not open a file over
+   * where they went. A turn already over, or made from another file, is
+   * left as it is.
+   */
+  stop: () => void;
   /** Opens Apple's markup on this file; absent where it cannot be marked up. */
   markUp?: () => void;
   /** What the card says about a markup under way, shown with the file. */

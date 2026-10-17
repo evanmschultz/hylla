@@ -2565,6 +2565,18 @@ function replyTarget(
   return card.questions.find(open) ?? null;
 }
 
+/** A turn on the phone from one of the card's files to another (DL-662). */
+interface Turn {
+  /** The card's files as listed when the person turned. */
+  files: readonly KanbanAttachment[];
+  /** The control turned with, owed focus once the file opens. */
+  focus: string | undefined;
+  /** Tells the file turned from that this turn is over. */
+  over: () => void;
+  /** The open this turn asked for, so ending it ends only that open. */
+  opening: Opening;
+}
+
 /**
  * Fills the box it is placed in: the board's own area, which the board gives
  * up while a card is shown. Renders nothing while no card is.
@@ -2679,12 +2691,7 @@ export function KanbanCardDetail({
   // On the phone: the card's files as listed when the person turned from one
   // of them, and the control turned with, while the file turned to opens
   // (DL-662).
-  const turning = useRef<{
-    files: readonly KanbanAttachment[];
-    focus: string | undefined;
-    /** Tells the file turned from that this turn is over. */
-    over: () => void;
-  } | null>(null);
+  const turning = useRef<Turn | null>(null);
   const endTurn = (): void => {
     const turn = turning.current;
     turning.current = null;
@@ -3107,6 +3114,8 @@ export function KanbanCardDetail({
     turning.current = null;
     turned?.over();
     const files = turned?.files ?? filesAsListed(panel, everyFile(card));
+    // The turn made from this file, so leaving it ends only that one.
+    let mine: Turn | null = null;
     const linked: LinkedFile = {
       mediaType: a.media_type,
       read,
@@ -3121,10 +3130,18 @@ export function KanbanCardDetail({
         open: (next, from, focus) =>
           new Promise<void>((over) => {
             const before = turning.current;
-            turning.current = { files, focus, over };
+            const opening = { attachment: next, opener: from };
+            mine = { files, focus, over, opening };
+            turning.current = mine;
             before?.over();
-            setOpening({ attachment: next, opener: from });
+            setOpening(opening);
           }),
+        stop: () => {
+          const left = mine;
+          if (left === null || turning.current !== left) return;
+          setOpening((now) => (now === left.opening ? null : now));
+          endTurn();
+        },
         markUp: canMarkUp(a.media_type)
           ? () => void useMarkupStore.getState().begin(client, card.id, a)
           : undefined,

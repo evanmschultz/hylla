@@ -215,6 +215,8 @@ function Phone() {
         }),
       );
     window.__cardFiles.push(`open ${a.file_name}`);
+    // The turn made from this file, which leaving it ends.
+    let mine: { timer: number; over: () => void } | null = null;
     const linked: LinkedFile = {
       mediaType: a.media_type,
       read: readOf(a),
@@ -235,8 +237,16 @@ function Phone() {
               show(next, files, turnedWith);
               over();
             }, TURN_MS);
-            waiting.current = { timer, over };
+            mine = { timer, over };
+            waiting.current = mine;
           }),
+        stop: () => {
+          const left = mine;
+          if (left === null || waiting.current !== left) return;
+          window.clearTimeout(left.timer);
+          waiting.current = null;
+          left.over();
+        },
         markUp: a.media_type.startsWith("text/")
           ? undefined
           : () => window.__cardFiles.push(`mark up ${a.file_name}`),

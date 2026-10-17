@@ -30,12 +30,17 @@ function chromiumPhoneOnly(info: TestInfo): void {
   );
 }
 
-async function mount(page: Page, set: "three" | "one" | "ten"): Promise<void> {
+/** `turnMs`: how long each turn waits on the desktop before its file opens. */
+async function mount(
+  page: Page,
+  set: "three" | "one" | "ten",
+  turnMs = 0,
+): Promise<void> {
   await installTauriStub(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
-    content: `import { mountCardFiles } from "/tests/e2e/mount/cardFiles.tsx"; mountCardFiles(false, ${JSON.stringify(set)});`,
+    content: `import { mountCardFiles } from "/tests/e2e/mount/cardFiles.tsx"; mountCardFiles(false, ${JSON.stringify(set)}, ${turnMs});`,
   });
   await expect(page.getByTestId("phone-card")).toBeVisible({ timeout: 30_000 });
   await page.evaluate(() => document.fonts.ready);
@@ -277,6 +282,54 @@ test("a card with one file: 1 of 1, no turn either way but back to the card", as
   await swipe(page, view, "previous");
   await expect(card(page)).toBeVisible();
 });
+
+/** How long a turn waits here: long enough to press Back inside it. */
+const SLOW_TURN_MS = 1500;
+
+for (const [way, size] of [
+  ["upright", { width: 375, height: 667 }],
+  ["on its side", { width: 667, height: 375 }],
+] as const) {
+  test(`${way}: back while a turn waits is the card, the late answer opens nothing, and a tap after opens the file tapped`, async ({
+    page,
+  }, info) => {
+    chromiumPhoneOnly(info);
+    await page.setViewportSize(size);
+    await mount(page, "ten", SLOW_TURN_MS);
+    await tap(
+      page,
+      page.getByRole("button", { name: "Open linked file tall-picture.png" }),
+    );
+    let view = await showing(page, "tall-picture.png, 1 of 10");
+    await swipe(page, view, "next");
+    // The turn waits on the desktop: its file is named, not yet shown.
+    await expect(view.getByTestId("card-file-opening")).toBeVisible();
+    await expect(view.getByTestId("card-file-position")).toHaveText(
+      "shot-b.png, 2 of 10",
+    );
+    await view.getByRole("button", { name: "Back" }).tap();
+    await expect(card(page)).toBeVisible();
+    await picture(page, info, `look-back-midturn-${size.width}x${size.height}`);
+    // Past the time the desktop answers: still the card, nothing opened.
+    await page.waitForTimeout(SLOW_TURN_MS + 1000);
+    await expect(card(page)).toBeVisible();
+    await expect(shown(page)).toHaveCount(0);
+    expect(await page.evaluate(() => window.__cardFiles)).toEqual([
+      "open tall-picture.png",
+    ]);
+
+    // A tap after opens the file tapped, and it stays: no stale turn lands.
+    const notes = page.getByRole("button", {
+      name: /^Open linked file notes\.txt/,
+    });
+    await notes.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await tap(page, notes);
+    view = await showing(page, "notes.txt, 5 of 10");
+    await page.waitForTimeout(SLOW_TURN_MS + 1000);
+    view = await showing(page, "notes.txt, 5 of 10");
+    await expect(view.getByTestId("card-file-opening")).toHaveCount(0);
+  });
+}
 
 test("zoomed, a diagonal drag and swipes against the edge pan; Mark up then a swipe still turns", async ({
   page,
