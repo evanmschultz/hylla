@@ -48,21 +48,26 @@
 //!   bench      --declaration <file> --run-dir <dir>: declared retrieval benchmark into a
 //!              fresh run directory (hashes, hardware, commit, raw TREC run, metrics)
 //!   ci-job     <job|all|changed|pre-push|release-check|list>: exactly the checks a hosted CI
-//!              job runs (ci_job.rs); `changed` runs the jobs whose path filters match the change
+//!              job runs (ci_job.rs); `changed` runs the jobs the gate map selects for the change
 //!              set; `pre-push` runs them on a clean checkout of the pushed commit, adding the
 //!              Linux jobs in act for Linux-only changes; `release-check` runs every job, Linux
 //!              ones in act
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
-//!   gate-plan  [--base <rev> | --path <p>...] [--shell]: the DL-440 map — which local gate tiers
-//!              the change set since the merge-base can affect, every skipped tier named;
+//!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
+//!              [--event <e>]]: the one change map (DL-440, DL-676) — which gate tiers and hosted
+//!              CI jobs the change set since the merge-base can affect, every skip named;
 //!              `--path` asks about named paths instead; `--shell` prints the assignments the
-//!              §2.1 recipe evaluates; `--backend --path <p>...` prints `shared` or `lane`, the
-//!              prebuilt-binaries answer `lanes.py gate-backend` asks for (gate_map.rs)
+//!              §2.1 recipe evaluates; `--github-output` prints the `changes` job's outputs;
+//!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
+//!              `lanes.py gate-backend` asks for (gate_map.rs); `--shell` skips a tier a passing
+//!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
+//!              the recipe records such a pass (gate_stamp.rs, DL-676 item 4)
 
 mod act;
 mod action_pins;
 mod advisory_ignores;
 mod bench;
+mod cargo_delta;
 mod case_guard;
 mod ci_job;
 mod coverage;
@@ -76,6 +81,7 @@ mod exact_pins;
 mod fmt_gate;
 mod foundation;
 mod gate_map;
+mod gate_stamp;
 mod licences;
 mod owned_pins;
 mod prepush;
@@ -84,6 +90,7 @@ mod size;
 mod test_doubles_guard;
 mod tool_suites;
 mod tree_leaks;
+mod ts_imports;
 mod workflow_drift;
 
 use std::path::{Path, PathBuf};
@@ -157,7 +164,8 @@ fn main() -> Result<()> {
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|tool-suites|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
-                 |doctor|gate-plan [--base <rev> | --path <p>...] [--shell] | --backend [--path <p>...]>",
+                 |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
+                 | --github-output [--event <e>]] | --backend [--path <p>...]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
