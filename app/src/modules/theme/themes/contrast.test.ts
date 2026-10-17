@@ -463,7 +463,8 @@ describe("shipped theme contrast", () => {
 
   /**
    * Send while it cannot send yet (nothing typed, or held with its reason):
-   * still read, so its words clear AA, and never faded to half.
+   * still read, so its words clear AA, never faded to half, and never faded
+   * to or from ready.
    */
   it.each(cases)("$id: a held Send's label clears AA, unfaded", ({
     mode,
@@ -474,6 +475,15 @@ describe("shipped theme contrast", () => {
     ).split(/\s+/);
     expect(classes).toContain("aria-disabled:opacity-100");
     expect(classes).not.toContain("aria-disabled:opacity-50");
+    // Never faded between held and ready: a frame mid-fade mixes the two
+    // pairs, a pale label on a mid fill (2.87:1, axe in the real app). Every
+    // class that animates must leave colour and fill out.
+    const fades = classes.filter((c) => /^transition(?:-|$)/.test(c));
+    expect(fades.length).toBeGreaterThan(0);
+    for (const c of fades) {
+      expect(c, c).toMatch(/^transition-\[[^\]]*\]$/);
+      expect(c, c).not.toMatch(/[[,](?:color|background-color|all)[,\]]/);
+    }
     const on = new Set([...modeVariants(mode), "aria-disabled"]);
     const { text, bg: fill } = resolveColours(classes, on, colors);
     if (text === undefined || fill === undefined) {
