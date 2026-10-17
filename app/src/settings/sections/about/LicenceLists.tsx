@@ -116,7 +116,13 @@ function Group({
   // folds them again.
   const searching = query.trim() !== "";
   const [folded, setFolded] = useState(!searching);
-  useEffect(() => setFolded(!searching), [searching]);
+  // Adjusted while rendering, never in an effect: an effect run after the
+  // first draw would fold a list a press had opened in the meantime.
+  const [wasSearching, setWasSearching] = useState(searching);
+  if (searching !== wasSearching) {
+    setWasSearching(searching);
+    setFolded(!searching);
+  }
   return (
     <Fold
       title={title}
