@@ -889,13 +889,34 @@ check("owner: the lane's watch names the app, its owner, and the job it releases
       (got or [])[-9:] ==["quit-with-owner", "--app", "4321", "--owner", "99", "--job", "dock",
                    "--root", "/r"], str(got))
 
-def watch_cli(watch_stops, owner_for, job="dock"):
-    """quit_with_owner_cli with the app watch, the owner check and the job's release replaced.
-    The watch returns at once, having called the stop or not (`watch_stops`); the owner lives for
-    `owner_for` checks after it. Returns (exit code, owner checks made before each release, the
-    number of releases)."""
+# A recorded child is held to the executable `ps` named when it was recorded. A macOS framework
+# Python's `bin/python3.x` re-executes itself as Python.app milliseconds after it starts, so a
+# watch started with it read as gone before it armed, or as a reused pid at release.
+for name, argv in (("owner watch", focus.owner_watch_argv(4321, 99, "dock", "/r")),
+                   ("parker", focus.parker_argv("dock", "/r"))):
+    child = subprocess.Popen([argv[0], "-B", "-c", "import time; time.sleep(5)"])
+    try:
+        time.sleep(0.5)
+        now = focus.lanetest.identity(child.pid)
+    finally:
+        child.kill()
+        child.wait()
+    check(f"{name}: its interpreter keeps one executable for the child's whole life",
+          now is not None and os.path.realpath(now[1]) == os.path.realpath(argv[0]),
+          f"argv0={argv[0]} ps={now}")
+
+
+def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None):
+    """quit_with_owner_cli with the app watch, the owner check, the job's release and the newer
+    watch check replaced. The watch returns at once, having called the stop or not
+    (`watch_stops`); the owner lives for `owner_for` checks after it; a newer watch is recorded for
+    the job once the owner has been checked `newer_after` times. Returns (exit code, error, owner
+    checks made before each release); `polls`, when given, gets the total owner checks."""
     ticks, releases = {"owner": 0}, []
-    saved = (focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S)
+    saved = (focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S,
+             getattr(focus, "superseded", None))
+    focus.superseded = lambda j, root=None: (newer_after is not None
+                                             and ticks["owner"] >= newer_after)
 
     def owner_alive():
         ticks["owner"] += 1
@@ -923,7 +944,10 @@ def watch_cli(watch_stops, owner_for, job="dock"):
             finally:
                 sys.stdout = saved_out
     finally:
-        focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S = saved
+        (focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S,
+         focus.superseded) = saved
+    if polls is not None:
+        polls.append(ticks["owner"])
     return got, err, releases
 
 
@@ -937,9 +961,103 @@ check("owner watch: an app quit while its owner lives keeps the watch on the own
 got, err, releases = watch_cli(watch_stops=True, owner_for=5)
 check("owner watch: a job the watch already released is never released twice",
       err is None and len(releases) == 1, f"{got} {err} {releases}")
-got, err, releases = watch_cli(watch_stops=False, owner_for=10_000, job=None)
-check("owner watch: a Tauri suite's watch (no job) ends with its app, never waits on the owner",
-      err is None and got == 0 and not releases, f"{got} {err} {releases}")
+polls = []
+got, err, releases = watch_cli(watch_stops=False, owner_for=10_000, job=None, polls=polls)
+check("owner watch: a Tauri suite's watch (no job) ends with its app, never polls the owner after",
+      err is None and got == 0 and not releases and polls == [0],
+      f"{got} {err} {releases} {polls}")
+
+# Owner A launched the job; its app was quit from the Dock; owner B relaunched the job without a
+# release, so a newer watch is recorded. A's watch, its app gone, must leave B's launch alone:
+# it exits without releasing, whether B's watch appears while A lives or A ends after it.
+got, err, releases = watch_cli(watch_stops=False, owner_for=8, newer_after=3)
+check("owner watch A/B: a watch whose app is gone exits, releasing nothing, once a newer watch is "
+      "recorded for its job", err is None and got == 0 and not releases, f"{got} {err} {releases}")
+polls = []
+got, err, releases = watch_cli(watch_stops=False, owner_for=10_000, newer_after=3, polls=polls)
+check("owner watch A/B: it exits on the newer watch while its own owner still lives",
+      err is None and got == 0 and not releases and polls and polls[0] < 10_000,
+      f"{got} {err} {releases} {polls}")
+got, err, releases = watch_cli(watch_stops=False, owner_for=5, newer_after=None)
+check("owner watch A/B: with no newer watch, it still releases the job when its owner ends",
+      err is None and releases == [6], f"{got} {err} {releases}")
+
+
+def owner_box():
+    """A throwaway scratch root, made the allowed one for the duration; returns (root, restore)."""
+    keys = (focus.reap.CONFINE_VAR, focus.reap.SCRATCH_VAR, focus.reap.REQUIRE_MOUNT_VAR,
+            focus.reap.SESSION_ROOT_VAR)
+    saved_env = {k: os.environ.get(k) for k in keys}
+    box = tempfile.mkdtemp(dir="/private/tmp", prefix="focus-owner-")
+    root = os.path.join(box, "root")
+    os.mkdir(root)
+    os.environ[focus.reap.CONFINE_VAR] = box
+    os.environ.pop(focus.reap.REQUIRE_MOUNT_VAR, None)
+    os.environ.pop(focus.reap.SESSION_ROOT_VAR, None)
+    with open(os.devnull, "w") as null:
+        saved_err, sys.stderr = sys.stderr, null
+        try:
+            focus.reap.init_root(root, repo="/nonexistent-repo")
+        finally:
+            sys.stderr = saved_err
+    os.environ[focus.reap.SCRATCH_VAR] = root
+
+    def restore():
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(box, True)
+    return root, restore
+
+
+ROOT_O, restore_owner_box = owner_box()
+owned_procs = []
+try:
+    def sleeper():
+        p = subprocess.Popen(["/bin/sleep", "300"])
+        owned_procs.append(p)
+        return p
+
+    # superseded() reads the job's records: newer means an owner recorded after this watch's own.
+    me = os.getpid()
+    other = sleeper()
+    for job, roles in (("sup-after", [(me, "owner"), (other.pid, "owner")]),
+                       ("sup-alone", [(me, "owner"), (other.pid, "app")]),
+                       ("sup-before", [(other.pid, "owner"), (me, "owner")])):
+        for pid, role in roles:
+            focus.lanetest.record(job, pid, role, ROOT_O)
+    for job, want in (("sup-after", True), ("sup-alone", False), ("sup-before", False),
+                      ("sup-none", False)):
+        got, err = attempt(lambda: focus.superseded(job, ROOT_O))
+        check(f"superseded: {job} is {want}", err is None and got is want, f"{got} {err!r}")
+
+    # The exact A/B sequence at the launch: A's watch (a real process recorded as `owner`) is
+    # still watching A's owner when B relaunches; B's launch retires it before B's watch is
+    # recorded, and B's app is untouched.
+    a_watch, b_app = sleeper(), sleeper()
+    focus.lanetest.record("ab", a_watch.pid, "owner", ROOT_O)
+    focus.lanetest.record("ab", b_app.pid, "app", ROOT_O)
+    order = []
+
+    def b_tie(job, app_pid, owner, root):
+        order.append(("tie", a_watch.poll() is not None))
+        return 4343
+    got, err = attempt(lambda: focus.tie_or_quit("ab", b_app.pid, os.getpid(), ROOT_O, tie=b_tie))
+    try:
+        a_watch.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        pass
+    check("owner watch A/B: a relaunch retires the job's earlier owner watch before it records "
+          "its own, and leaves its own app running",
+          err is None and got == 4343 and order == [("tie", True)] and b_app.poll() is None,
+          f"{got} {err!r} {order} a_alive={a_watch.poll() is None} b_alive={b_app.poll() is None}")
+finally:
+    for p in owned_procs:
+        p.kill()
+        p.wait()
+    restore_owner_box()
 
 # The watch says it is armed only once it has checked the app and read its identity, and never
 # for an app it refuses: the launcher waits for that line before it reports success.
@@ -1312,7 +1430,8 @@ try:
     try:
         _, err = attempt(lambda: focus.tie_or_quit(
             "a", victim.pid, os.getpid(), None,
-            tie=lambda *a: (_ for _ in ()).throw(focus.FocusError("watch never armed"))))
+            tie=lambda *a: (_ for _ in ()).throw(focus.FocusError("watch never armed")),
+            retire=lambda job, root: {"failed": []}))
         try:
             victim.wait(timeout=20)
         except subprocess.TimeoutExpired:
@@ -1331,6 +1450,9 @@ try:
                "Watch": lambda ids: FakeWatchSurface(),
                "spawn_owner_watch": lambda *a, **kw: (_ for _ in ()).throw(
                    focus.FocusError("watch never armed")),
+               # The real retire would read the machine's scratch root for job "a".
+               "retire_owner_watches": lambda job, root=None: retired.append(job) or {
+                   "failed": []},
                "quit_launched": lambda pid: quits.append(pid) or {
                    "killed": [pid], "gone": [], "kept": [], "failed": []}}
 
@@ -1342,7 +1464,7 @@ try:
 
         def stop(self):
             return {"took": [], "front_at_start": [], "notes": [], "errors": [], "seen": []}
-    quits = []
+    quits, retired = [], []
     saved = {k: getattr(focus, k, None) for k in patched}
     saved_record = focus.lanetest.record
     for k, v in patched.items():
@@ -1363,6 +1485,8 @@ try:
         focus.lanetest.record = saved_record
     check("open-binary: a failed owner watch fails the launch and quits the app",
           isinstance(err, focus.FocusError) and quits == [31337], f"{err!r} {quits}")
+    check("open-binary: a launch retires the job's earlier owner watch (the A/B relaunch)",
+          retired == ["a"], str(retired))
 
     fl = FakeLaunch([], [5150])
     got, err = attempt(lambda: focus.open_shared(app, runner=fl, sleep=lambda s: None))

@@ -1647,6 +1647,44 @@ def app_launch_names_its_owner():
         fail(f"the owner watch is not spawned as the lane's `owner` record: {got} {err} {spawned}")
 
 
+def app_relaunch_retires_the_earlier_owner_watch():
+    """Owner A launched the job, its app was quit from the Dock, and owner B relaunched it without
+    `release`. A's watch, still on A, would release B's launch when A ended; B's launch stops it
+    before B's own watch is recorded, and B's app keeps running."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    _, root = fake_xcode_root("relaunch")
+    conf = {"identifier": "app.hylla.test.relaunch"}
+    a_watch = subprocess.Popen(["/bin/sleep", "300"])
+    b_app = subprocess.Popen(["/bin/sleep", "300"])
+    order = []
+    try:
+        lanetest.record("relaunch", a_watch.pid, "owner", root)
+
+        def tie(job, pid, owner, troot):
+            order.append(("tie", a_watch.poll() is not None))
+            return 4343
+        got, err = attempt(lambda: lanes.launch_app(
+            "relaunch", "/x/App.app", conf, "/x/data", root=root, watch_s=0,
+            launch=lambda bundle, env, logf, args=(): b_app.pid, park=lambda *a: "parked",
+            sleep=lambda s: None, watch=lambda ids: FakeWatch([]), keep=lambda *a: None,
+            owner=os.getpid(), tie=tie))
+        try:
+            a_watch.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            pass
+        if err or order != [("tie", True)] or b_app.poll() is not None:
+            fail(f"a relaunch did not retire the earlier owner watch before its own, or ended its "
+                 f"own app: {got} {err!r} {order} b_alive={b_app.poll() is None}")
+    finally:
+        for p in (a_watch, b_app):
+            p.kill()
+            p.wait()
+        lanetest.release("relaunch", root, sim_runner=sims, lsof=unheld)
+
+
 def app_launch_fails_when_the_owner_watch_does():
     """A watch that died or never armed left the app running with nothing to quit it, and the
     launch said it succeeded. The launch now fails loudly, and the app it started is quit."""
@@ -2952,6 +2990,7 @@ def main():
                  app_launch_gets_a_lane_home, app_launch_parks_its_window,
                  app_launch_without_a_hook_starts_no_watcher, app_launch_names_its_owner,
                  app_launch_fails_when_the_owner_watch_does,
+                 app_relaunch_retires_the_earlier_owner_watch,
                  watches_fail_when_the_screen_moves,
                  sim_viewer_is_opt_in_reused_and_closed,
                  sim_device_type_comes_from_the_runtime,

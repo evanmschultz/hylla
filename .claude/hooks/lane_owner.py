@@ -158,29 +158,51 @@ def _tools():
 
 
 class _Locked:
-    """The job's holder file, read and rewritten under an exclusive lock."""
+    """The job's holder file, read and rewritten under an exclusive lock.
+
+    WHY A SEPARATE LOCK FILE AND A REPLACE: a hook killed mid-write must leave the old map or the
+    new one, never half of one, so `save` writes a temp file beside it and renames it over. A
+    rename gives the path a new inode, so a lock held on the holder file itself would no longer
+    exclude the next writer; the lock lives on a file nothing renames."""
 
     def __init__(self, path):
         self.path = path
 
     def __enter__(self):
-        self.fh = open(self.path, "a+", encoding="utf-8")
-        fcntl.flock(self.fh, fcntl.LOCK_EX)
-        self.fh.seek(0)
-        text = self.fh.read()
-        self.holders = json.loads(text) if text.strip() else {}
-        if not isinstance(self.holders, dict):
-            raise ValueError(f"{self.path} is not a holder map")
+        self.lock = open(self.path + ".lock", "a", encoding="utf-8")
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX)
+            try:
+                with open(self.path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except FileNotFoundError:
+                text = ""
+            self.holders = json.loads(text) if text.strip() else {}
+            if not isinstance(self.holders, dict):
+                raise ValueError(f"{self.path} is not a holder map")
+        except BaseException:
+            self.lock.close()
+            raise
         return self
 
     def save(self):
-        self.fh.seek(0)
-        self.fh.truncate()
-        json.dump(self.holders, self.fh, indent=1)
-        self.fh.flush()
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path),
+                                   prefix=os.path.basename(self.path) + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.holders, fh, indent=1)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
 
     def __exit__(self, *exc):
-        self.fh.close()
+        self.lock.close()
 
 
 def _holder(event):
@@ -231,21 +253,33 @@ def release_agent(event, say, log_path):
     if not isinstance(agent, str) or not agent:
         return
     lanetest, reap = _tools()
+    failed = []
+    # One job's failure is that job's: the others this agent holds are still released.
     for job, path in _held_jobs(lanetest, reap):
-        with _Locked(path) as held:
-            if agent not in held.holders:
-                continue
-            held.holders.pop(agent)
-            held.save()
-            others = sorted(held.holders)
-        if others:
-            say(f"kept {job}: agent {agent} stopped, still held by {', '.join(others)}")
-            continue
-        with open(log_path, "ab") as out:
-            subprocess.Popen([sys.executable, "-B", os.path.join(TOOLS, "lanetest.py"), "release",
-                              job], stdin=subprocess.DEVNULL, stdout=out,
-                             stderr=subprocess.STDOUT, start_new_session=True)
-        say(f"released {job}: agent {agent} stopped and nothing else holds it")
+        try:
+            _release_one(job, path, agent, say, log_path)
+        except Exception as e:  # noqa: BLE001 - logged, named below, and the exit says so
+            say(f"could not release {job} for agent {agent}: {type(e).__name__}: {e}")
+            failed.append(job)
+    if failed:
+        raise ValueError(f"jobs not released for agent {agent}: {', '.join(failed)}")
+
+
+def _release_one(job, path, agent, say, log_path):
+    with _Locked(path) as held:
+        if agent not in held.holders:
+            return
+        held.holders.pop(agent)
+        held.save()
+        others = sorted(held.holders)
+    if others:
+        say(f"kept {job}: agent {agent} stopped, still held by {', '.join(others)}")
+        return
+    with open(log_path, "ab") as out:
+        subprocess.Popen([sys.executable, "-B", os.path.join(TOOLS, "lanetest.py"), "release",
+                          job], stdin=subprocess.DEVNULL, stdout=out,
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    say(f"released {job}: agent {agent} stopped and nothing else holds it")
 
 
 def main():

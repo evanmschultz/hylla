@@ -230,6 +230,84 @@ for why, run in (
         fail(f"SubagentStop exited {code} over a job it never held ({why}): {err!r}")
     lanetest.release(job, ROOT, sims=False)
 
+# ------------------------------------- a response that does not say "not interrupted" claims none
+# Bash's `tool_response` carries `interrupted`; one without it proves nothing ran to completion.
+for response in ({"stdout": "launched", "stderr": "", "isImage": False}, {}, None):
+    event = {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+             "tool_input": {"command": launch("x")}, "tool_response": response}
+    if lane_owner.succeeded(event):
+        fail(f"a tool_response without interrupted=False counted as success: {response!r}")
+
+# ------------------------------------------------- PreToolUse never claims, whatever it carries
+# Gated on the event name itself, never only on `succeeded()`: a PreToolUse shaped like a success
+# still fires before permission and before the command runs.
+job = f"lo{TAG}-pretool"
+pids = job_running(job)
+hook({"hook_event_name": "PreToolUse", "tool_name": "Bash", "agent_id": "agent-p",
+      "agent_type": "general-purpose", "tool_input": {"command": launch(job)},
+      "tool_response": {"stdout": "", "stderr": "", "interrupted": False, "isImage": False}})
+if os.path.exists(os.path.join(lanetest.testdir(job, ROOT), lane_owner.CLAIMS)):
+    fail("a PreToolUse event recorded a claim")
+stop("agent-p")
+time.sleep(1)
+if not all(alive(p) for p in pids):
+    fail("an agent whose launch was only seen at PreToolUse released the job at its stop")
+lanetest.release(job, ROOT, sims=False)
+
+# --------------------------------------- one unreadable holder file never strands the other jobs
+# A hook killed mid-write may leave a holder file that is no map; the jobs after it in the sweep
+# are still released, and the bad one is named.
+bad = f"lo{TAG}-aa-bad"
+good = f"lo{TAG}-zz-good"
+bad_pids = job_running(bad)
+with open(os.path.join(lanetest.testdir(bad, ROOT), lane_owner.CLAIMS), "w") as fh:
+    fh.write("[1, 2]")
+bash(launch(good), agent="agent-m")
+good_pids = job_running(good)
+code, out, err = stop("agent-m")
+if not released_within(good, good_pids):
+    fail(f"a malformed holder file sorting first stranded a later job: {code} {err!r}")
+if code in (0, 2) or bad not in err:
+    fail(f"a malformed holder file was not reported, non-blocking: {code} {err!r}")
+if not all(alive(p) for p in bad_pids):
+    fail("the job with the malformed holder file was released")
+lanetest.release(bad, ROOT, sims=False)
+
+# ------------------------------------------- a holder file is replaced whole, never half-written
+job = f"lo{TAG}-atomic"
+path, _ = lanetest.ensure(job, ROOT)
+claims_path = os.path.join(path, lane_owner.CLAIMS)
+with open(claims_path, "w") as fh:
+    json.dump({"agent-old": {"at": "t"}}, fh)
+saved_dump = lane_owner.json.dump
+
+
+def torn_dump(obj, fh, **kw):
+    fh.write('{"agent-new": {"a')
+    fh.flush()
+    raise OSError("killed mid-write")
+
+
+lane_owner.json.dump = torn_dump
+try:
+    with lane_owner._Locked(claims_path) as held:
+        held.holders["agent-new"] = {"at": "t"}
+        try:
+            held.save()
+        except OSError:
+            pass
+finally:
+    lane_owner.json.dump = saved_dump
+with open(claims_path) as fh:
+    text = fh.read()
+try:
+    after = json.loads(text)
+except ValueError:
+    after = None
+if after != {"agent-old": {"at": "t"}}:
+    fail(f"a write killed midway left the holder file torn: {text!r}")
+lanetest.release(job, ROOT, sims=False)
+
 # ------------------------------------------------- a job whose holder file holds no one is kept
 # A release that failed leaves the dir and an empty holder map; no stop may take that for its own.
 job = f"lo{TAG}-empty"

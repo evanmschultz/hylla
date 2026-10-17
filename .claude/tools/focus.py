@@ -933,8 +933,21 @@ def watch_parked(alive, served, runner=None, say=print, environ=None, **kw):
     return f"{_stamp()} {served} ended; the hook reported {total} action(s)"
 
 
+def interpreter():
+    """The Python a recorded child runs as. A macOS framework build's `bin/python3.x` is a
+    launcher that re-executes itself as `Resources/Python.app/Contents/MacOS/Python` milliseconds
+    after it starts, so a child started with it changes the executable `ps` reports after
+    `lanetest.record` may have read it, and then reads as gone or as a reused pid. The app binary
+    started directly is one executable for the child's whole life. A virtualenv's own interpreter
+    is kept, since the base one would not see its packages."""
+    app = os.path.join(sys.base_prefix, "Resources", "Python.app", "Contents", "MacOS", "Python")
+    if sys.platform == "darwin" and sys.prefix == sys.base_prefix and os.path.isfile(app):
+        return app
+    return sys.executable
+
+
 def parker_argv(job, root):
-    return [sys.executable, "-B", os.path.abspath(__file__), "keep-parked", "--job", job,
+    return [interpreter(), "-B", os.path.abspath(__file__), "keep-parked", "--job", job,
             "--root", root]
 
 
@@ -1050,7 +1063,7 @@ def _wait_job_watch(job, pid, root):
 
 
 def owner_watch_argv(app_pid, owner, job, root):
-    return [sys.executable, "-B", os.path.abspath(__file__), "quit-with-owner", "--app",
+    return [interpreter(), "-B", os.path.abspath(__file__), "quit-with-owner", "--app",
             str(app_pid), "--owner", str(owner), "--job", job, "--root", root]
 
 
@@ -1076,9 +1089,38 @@ def quit_launched(pid):
     return end_app(pid, ident)
 
 
-def tie_or_quit(job, app_pid, owner, root=None, tie=None, quit=None):
-    """Starts the owner watch for app `app_pid`; when it cannot be started or never arms, quits
-    the app and raises, so no launch reports success with an app nothing will quit."""
+def superseded(job, root=None):
+    """Whether an owner watch was recorded for `job` after this process's own record: a newer
+    launch of the job, which now lives as long as that watch's owner. Unreadable records say no,
+    so the watch keeps the job it was given."""
+    try:
+        recs = lanetest.records(lanetest.testdir(job, reap._root(root)))
+    except (lanetest.LaneTestError, reap.ReapError):
+        return False
+    me = os.getpid()
+    mine = [k for k, r in enumerate(recs) if r.get("role") == "owner" and r.get("pid") == me]
+    return bool(mine) and any(r.get("role") == "owner" for r in recs[mine[-1] + 1:])
+
+
+def retire_owner_watches(job, root=None):
+    """Stops the job's earlier owner watches (`lanetest.stop_role`). A relaunch without `release`
+    hands the job to a new owner; an old watch left on the old owner would release the new launch
+    when that owner ends."""
+    return lanetest.stop_role(job, "owner", root)
+
+
+def tie_or_quit(job, app_pid, owner, root=None, tie=None, quit=None, retire=None):
+    """Retires the job's earlier owner watch, then starts the owner watch for app `app_pid`; when
+    it cannot be started or never arms, quits the app and raises, so no launch reports success
+    with an app nothing will quit. A watch that could not be retired is said on stderr: it exits
+    once its app is gone and the newer watch is recorded (`superseded`)."""
+    try:
+        retired = (retire or retire_owner_watches)(job, root)
+    except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+        retired = {"failed": [(f"owner watches of {job}", str(e))]}
+    if retired.get("failed"):
+        print(f"focus: earlier owner watch of {job} not stopped: {retired['failed']}",
+              file=sys.stderr)
     try:
         return (tie or spawn_owner_watch)(job, app_pid, owner, root)
     except (FocusError, lanetest.LaneTestError, reap.ReapError, OSError) as e:
@@ -1174,8 +1216,13 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None):
         return reports[-1]
     print(quit_with_owner(app_pid, owner_alive, stop=stop, ready=ready), flush=True)
     if not reports:
-        while owner_alive():
+        # A newer launch of the job recorded its own watch: the job is that watch's to release.
+        while owner_alive() and not superseded(job, root):
             time.sleep(ALIVE_POLL_S)
+        if superseded(job, root):
+            print(f"{_stamp()} a newer owner watch is recorded for job {job}; this one exits "
+                  "releasing nothing", flush=True)
+            return 0
         print(f"{_stamp()} owner pid {owner} ended after its app", flush=True)
         stop(app_pid, None)
     for report in reports:
