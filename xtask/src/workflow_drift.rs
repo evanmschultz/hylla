@@ -2,8 +2,11 @@
 //!
 //! Every job in the checked workflows must run its checks through exactly one
 //! `cargo xtask ci-job <its name>` step, every registered entry point must have its job, and a
-//! path-filtered job must take its decision from the `changes` selector job — otherwise the local
-//! run and the hosted run test different things and a local green says nothing about CI.
+//! job the gate map selects must take its decision from the `changes` selector job, which asks
+//! the map — otherwise the local run and the hosted run test different things and a local green
+//! says nothing about CI. The `ci-result` roll-up needs every other job and fails on any failure,
+//! so a skipped job never blocks a merge. A workflow holding a per-push job never runs on a push:
+//! a merge into main runs only the cache warm (DL-676 item 7).
 //! Setup — a step named as setup, or a repository-local composite action — must come before the
 //! entry point, a local action must not call xtask itself, and each job's `runs-on` must match its
 //! registered host, because that host decides which jobs act runs.
@@ -20,7 +23,10 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::action_pins;
-use crate::ci_job::{self, Filter, Hosted, JOBS, SELECTOR_JOB};
+use crate::ci_job::{
+    self, Hosted, JOBS, ROLLUP_JOB, ROLLUP_RESULTS, ROLLUP_SCRIPT, SELECTOR_JOB, TEST_PACKAGES_ENV,
+};
+use crate::gate_map;
 
 /// Step names a non-entry `run:` step may carry: runner setup, never a check.
 const SETUP_PREFIXES: [&str; 3] = ["Install ", "Prepare ", "Free runner disk"];
@@ -33,7 +39,7 @@ const SETUP_PREFIXES: [&str; 3] = ["Install ", "Prepare ", "Free runner disk"];
 /// rule to see it needs the registry to say which tools are components, not a longer list here.
 const COMPONENTS: [&str; 2] = ["rustfmt", "clippy"];
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Step {
     pub name: Option<String>,
     pub run: Option<String>,
@@ -48,7 +54,7 @@ impl Step {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Job {
     pub id: String,
     pub runs_on: Option<String>,
@@ -61,7 +67,121 @@ pub struct Job {
 #[derive(Debug, Default)]
 pub struct Workflow {
     pub on_block: Vec<String>,
+    /// The `on:` block's lines with their indent, which [`events`] reads the triggers from.
+    pub on_lines: Vec<(usize, String)>,
+    /// What follows `on:` on its own line, comment removed: `push`, `[push, pull_request]` or a
+    /// flow mapping. Empty for the block form.
+    pub on_value: String,
     pub jobs: Vec<Job>,
+}
+
+/// `s` split at each top-level `sep`: one outside quotes and brackets. `None` when a bracket or
+/// quote is left open, which no reader should guess past.
+fn split_flow(s: &str, sep: char) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut cur = String::new();
+    for c in s.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '[' | '{') => depth += 1,
+            (None, ']' | '}') => depth = depth.checked_sub(1)?,
+            (None, c) if c == sep && depth == 0 => {
+                out.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    (quote.is_none() && depth == 0).then(|| {
+        out.push(cur);
+        out
+    })
+}
+
+/// One event name, as a scalar or a mapping key: a plain word, quotes allowed.
+fn event_name(raw: &str) -> Result<String> {
+    let name = unquote(raw.trim());
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        bail!("`{}` is not an event name", raw.trim());
+    }
+    Ok(name)
+}
+
+/// The key of one flow-mapping entry (`push: {…}`, `push:`, or a bare `push`).
+fn flow_key(entry: &str) -> Result<String> {
+    let e = entry.trim();
+    match action_pins::mapping_colon(e) {
+        Some(c) => event_name(&e[..c]),
+        None => event_name(e),
+    }
+}
+
+/// The events the workflow's `on:` names, in every form GitHub accepts: a scalar (`on: push`), a
+/// flow sequence (`on: [push, pull_request]`), a flow mapping (`on: {push: {branches: [main]}}`),
+/// a block sequence (`- push`) or a block mapping (`push:` with its filters below). Anything else
+/// is an error, never an empty list: a trigger this cannot read is one no rule here checks.
+pub fn events(wf: &Workflow) -> Result<Vec<String>> {
+    let v = wf.on_value.trim();
+    let block: Vec<&(usize, String)> = wf
+        .on_lines
+        .iter()
+        .filter(|(_, t)| !t.is_empty() && !t.starts_with('#'))
+        .collect();
+    if !v.is_empty() {
+        if !block.is_empty() {
+            bail!("`on: {v}` has a block below it as well");
+        }
+        if let Some(inner) = v.strip_prefix('[') {
+            let inner = inner
+                .strip_suffix(']')
+                .with_context(|| format!("`on: {v}` opens a sequence it never closes"))?;
+            let items = split_flow(inner, ',')
+                .with_context(|| format!("`on: {v}` has an unbalanced bracket or quote"))?;
+            return items
+                .iter()
+                .filter(|i| !i.trim().is_empty())
+                .map(|i| event_name(i))
+                .collect();
+        }
+        if let Some(inner) = v.strip_prefix('{') {
+            let inner = inner
+                .strip_suffix('}')
+                .with_context(|| format!("`on: {v}` opens a mapping it never closes"))?;
+            let entries = split_flow(inner, ',')
+                .with_context(|| format!("`on: {v}` has an unbalanced bracket or quote"))?;
+            return entries
+                .iter()
+                .filter(|e| !e.trim().is_empty())
+                .map(|e| flow_key(e))
+                .collect();
+        }
+        return Ok(vec![event_name(v)?]);
+    }
+    let Some(ki) = block.first().map(|(i, _)| *i) else {
+        bail!("`on:` names no trigger");
+    };
+    let mut out = Vec::new();
+    for (indent, text) in block.into_iter().filter(|(i, _)| *i == ki) {
+        let t = match action_pins::comment_at(text) {
+            Some(c) => text[..c].trim_end(),
+            None => text.as_str(),
+        };
+        if let Some(item) = t.strip_prefix("- ") {
+            out.push(event_name(item)?);
+        } else if t == "-" {
+            bail!("line at indent {indent}: an empty sequence item under `on:`");
+        } else {
+            let c = action_pins::mapping_colon(t)
+                .with_context(|| format!("`{t}` under `on:` is neither `- event` nor `event:`"))?;
+            out.push(event_name(&t[..c])?);
+        }
+    }
+    Ok(out)
 }
 
 struct Line<'a> {
@@ -176,7 +296,7 @@ pub fn parse(src: &str) -> Result<Workflow> {
         if l.indent != 0 {
             bail!("line {}: unexpected indentation at top level", l.no);
         }
-        let (key, _) = top_key(l)?;
+        let (key, value) = top_key(l)?;
         if !seen.insert(unquote(key.trim())) {
             bail!(
                 "line {}: top-level key `{key}` appears twice; which one GitHub reads is not \
@@ -186,7 +306,11 @@ pub fn parse(src: &str) -> Result<Workflow> {
         }
         let body = block(&ls, i, 0);
         match key.as_str() {
-            "on" => wf.on_block = body.iter().map(|b| b.text.to_owned()).collect(),
+            "on" => {
+                wf.on_block = body.iter().map(|b| b.text.to_owned()).collect();
+                wf.on_lines = body.iter().map(|b| (b.indent, b.text.to_owned())).collect();
+                wf.on_value = value;
+            }
             "jobs" => wf.jobs = parse_jobs(body)?,
             _ => {}
         }
@@ -339,6 +463,66 @@ fn selector_output(key: &str) -> String {
     format!("{key}: ${{{{ steps.select.outputs.{key} }}}}")
 }
 
+/// The selector output naming the hosted test job's packages, and the env line its entry step
+/// reads it through.
+const TEST_PACKAGES_OUTPUT: &str = "test_packages";
+
+fn test_packages_env() -> String {
+    format!("{TEST_PACKAGES_ENV}: ${{{{ needs.{SELECTOR_JOB}.outputs.{TEST_PACKAGES_OUTPUT} }}}}")
+}
+
+/// The exact `if:` the roll-up carries: it runs whatever its needs ended as.
+pub const ROLLUP_IF: &str = "${{ always() }}";
+
+/// Problems with the roll-up job: it needs every other job, runs always, takes no action, and
+/// runs only [`ROLLUP_SCRIPT`] over [`ROLLUP_RESULTS`].
+fn rollup_problems(file: &str, wf: &Workflow, job: &Job) -> Vec<String> {
+    let mut out = Vec::new();
+    for other in wf.jobs.iter().filter(|j| j.id != job.id) {
+        if !job.needs.contains(&other.id) {
+            out.push(format!(
+                "{file}: `{ROLLUP_JOB}` must `needs: {}`, or that job's failure never blocks a \
+                 merge",
+                other.id
+            ));
+        }
+    }
+    if job.if_expr.as_deref() != Some(ROLLUP_IF) {
+        out.push(format!(
+            "{file}: `{ROLLUP_JOB}` must carry `if: {ROLLUP_IF}`, found {:?}",
+            job.if_expr
+        ));
+    }
+    if job.steps.iter().any(|s| s.uses.is_some()) {
+        out.push(format!("{file}: `{ROLLUP_JOB}` takes no action"));
+    }
+    let scripts: Vec<&str> = job.steps.iter().filter_map(|s| s.run.as_deref()).collect();
+    if scripts != [ROLLUP_SCRIPT] {
+        out.push(format!(
+            "{file}: `{ROLLUP_JOB}` must run exactly the roll-up script in xtask/src/ci_job.rs, \
+             found {scripts:?}"
+        ));
+    }
+    if !job.body.lines().any(|l| l.trim() == ROLLUP_RESULTS) {
+        out.push(format!(
+            "{file}: `{ROLLUP_JOB}` must set `{ROLLUP_RESULTS}`"
+        ));
+    }
+    out.extend(
+        (!job
+            .runs_on
+            .as_deref()
+            .is_some_and(|r| r.starts_with("ubuntu-")))
+        .then(|| {
+            format!(
+                "{file}: `{ROLLUP_JOB}` must run on `ubuntu-*`, found {:?}",
+                job.runs_on
+            )
+        }),
+    );
+    out
+}
+
 /// Problems with `wf` (the text of workflow file `file`) against the registered jobs.
 pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
     let mut out = Vec::new();
@@ -346,17 +530,43 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
         let t = line.trim_start_matches("- ");
         if t.starts_with("paths:") || t.starts_with("paths-ignore:") {
             out.push(format!(
-                "{file}: workflow-level `{t}` filters CI in a way `ci-job changed` cannot see; \
-                 declare path filters in xtask/src/ci_job.rs"
+                "{file}: workflow-level `{t}` filters CI in a way the gate map cannot see; \
+                 the one change map is xtask/src/gate_map.rs"
             ));
         }
     }
+    for key in ["paths:", "paths-ignore:"] {
+        if wf.on_value.contains(key) {
+            out.push(format!(
+                "{file}: workflow-level `{key}` filters CI in a way the gate map cannot see; the \
+                 one change map is xtask/src/gate_map.rs"
+            ));
+        }
+    }
+    let holds_per_push = JOBS.iter().any(|j| j.workflow == file && j.per_push);
+    match events(wf) {
+        _ if !holds_per_push => {}
+        Ok(ev) if ev.iter().any(|e| e == "push") => out.push(format!(
+            "{file}: it runs on `push`, so a merge into main re-runs its checks; a merge runs \
+             only the cache warm (DL-676 item 7)"
+        )),
+        Ok(_) => {}
+        Err(e) => out.push(format!(
+            "{file}: its `on:` triggers cannot be read, so whether a merge re-runs its checks is \
+             unknown: {e:#}"
+        )),
+    }
+    let mapped = gate_map::mapped_jobs();
     let filtered: Vec<_> = JOBS
         .iter()
-        .filter(|j| j.workflow == file && matches!(j.filter, Filter::SkipOnlyIf(_)))
+        .filter(|j| j.workflow == file && mapped.contains(&j.name))
         .collect();
 
     for job in &wf.jobs {
+        if job.id == ROLLUP_JOB {
+            out.extend(rollup_problems(file, wf, job));
+            continue;
+        }
         if let Some(Hosted::InlineScript(script_problems)) = ci_job::job(&job.id)
             .filter(|j| j.workflow == file)
             .map(|j| j.hosted)
@@ -367,7 +577,7 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
         }
         let run_steps: Vec<&Step> = job.steps.iter().filter(|s| s.run.is_some()).collect();
         let entry = if job.id == SELECTOR_JOB {
-            "cargo xtask ci-job select ".to_owned()
+            "cargo xtask gate-plan --github-output ".to_owned()
         } else if ci_job::job(&job.id).is_some_and(|j| j.workflow == file) {
             format!("cargo xtask ci-job {}", job.id)
         } else {
@@ -462,13 +672,32 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
                         job.id, job.if_expr
                     ));
                 }
+                // The selection narrows the test job only through its entry step's env.
+                if j.name == "test" && !job.body.lines().any(|l| l.trim() == test_packages_env()) {
+                    out.push(format!(
+                        "{file}: job `test` must pass `{}` to its entry point",
+                        test_packages_env()
+                    ));
+                }
             }
             None if refs_selector => out.push(format!(
-                "{file}: job `{}` is filtered in the workflow but not in xtask/src/ci_job.rs",
+                "{file}: job `{}` is filtered in the workflow but not in xtask/src/gate_map.rs",
                 job.id
             )),
             None => {}
         }
+    }
+    // A job the map selects by path (`gate_map::PATH_JOBS`) is itself the required check: a
+    // skipped one reports success, and its `if:` runs it when the selector fails. The tier jobs
+    // are rolled into one check instead, so the ruleset names one check, not one per job.
+    let by_tier = filtered
+        .iter()
+        .any(|j| gate_map::HOSTED.iter().any(|(name, _)| *name == j.name));
+    if by_tier && !wf.jobs.iter().any(|j| j.id == ROLLUP_JOB) {
+        out.push(format!(
+            "{file}: jobs the map may skip need the `{ROLLUP_JOB}` roll-up, the one required \
+             check a skipped job cannot block"
+        ));
     }
 
     for j in JOBS.iter().filter(|j| j.workflow == file) {
@@ -485,8 +714,14 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
                 "{file}: path-filtered jobs exist but the `{SELECTOR_JOB}` selector job does not"
             )),
             Some(sel) => {
-                for j in &filtered {
-                    let want = selector_output(&j.output_key());
+                let keys = filtered.iter().map(|j| j.output_key()).chain(
+                    filtered
+                        .iter()
+                        .any(|j| j.name == "test")
+                        .then(|| TEST_PACKAGES_OUTPUT.to_owned()),
+                );
+                for key in keys {
+                    let want = selector_output(&key);
                     if !sel.body.lines().any(|l| l.trim() == want) {
                         out.push(format!(
                             "{file}: `{SELECTOR_JOB}` must declare the output `{want}`"
@@ -575,6 +810,83 @@ pub fn local_action_problems(file: &str, uses: &str, src: Option<&str>) -> Vec<S
     out
 }
 
+/// The env-var prefixes rust-cache hashes into its key (its `env-vars` default).
+const CACHE_ENV_PREFIXES: [&str; 6] = ["CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"];
+
+/// The workflow-level `env:` entries rust-cache hashes, as `KEY: value` lines.
+fn cache_env(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in src.lines() {
+        if !line.starts_with(' ') && !line.is_empty() && !line.starts_with('#') {
+            inside = line.trim_end() == "env:";
+            continue;
+        }
+        let t = line.trim();
+        if inside
+            && !t.is_empty()
+            && !t.starts_with('#')
+            && CACHE_ENV_PREFIXES.iter().any(|p| t.starts_with(p))
+        {
+            out.push(t.to_owned());
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The value of `key:` on a line of `job`'s body, the first one.
+fn body_value(job: &Job, key: &str) -> Option<String> {
+    job.body
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(&format!("{key}:")))
+        .map(|v| unquote(v.trim()))
+}
+
+/// Problems with the cache the merge into main warms against the one ci.yml's test job restores:
+/// a key input that differs is a cache the pull request never hits, silently.
+pub fn cache_warm_problems(ci_src: &str, warm_src: &str) -> Vec<String> {
+    let (Ok(ci), Ok(warm)) = (parse(ci_src), parse(warm_src)) else {
+        return vec!["the test or cache-warm workflow does not parse".to_owned()];
+    };
+    let find = |wf: &Workflow, id: &str| wf.jobs.iter().find(|j| j.id == id).map(|j| (*j).clone());
+    let (Some(test), Some(w)) = (find(&ci, "test"), find(&warm, ci_job::CACHE_WARM)) else {
+        return vec!["ci.yml has no `test` job or cache-warm.yml no `cache-warm` job".to_owned()];
+    };
+    let mut out = Vec::new();
+    // The selector restores the same cache: the warm job builds xtask as well, so the map's own
+    // build is a restore rather than a cold compile on every pull request.
+    let Some(selector) = find(&ci, SELECTOR_JOB) else {
+        return vec![format!("ci.yml has no `{SELECTOR_JOB}` job")];
+    };
+    for (id, job) in [("test", &test), (SELECTOR_JOB, &selector)] {
+        for key in ["shared-key", "toolchain"] {
+            let (a, b) = (body_value(job, key), body_value(&w, key));
+            if a.is_none() || a != b {
+                out.push(format!(
+                    "{}: `{key}` is {b:?}, ci.yml's {id} job restores {a:?}; the warm cache is \
+                     never hit",
+                    ci_job::CACHE_WARM_WORKFLOW
+                ));
+            }
+        }
+        if body_value(job, "save-if").as_deref() != Some("false") {
+            out.push(format!(
+                "ci.yml: the {id} job must restore the warm cache with `save-if: false`, so a \
+                 pull request never crowds it out"
+            ));
+        }
+    }
+    let (a, b) = (cache_env(ci_src), cache_env(warm_src));
+    if a != b {
+        out.push(format!(
+            "{}: the env rust-cache hashes is {b:?}, ci.yml's is {a:?}; the warm cache is never hit",
+            ci_job::CACHE_WARM_WORKFLOW
+        ));
+    }
+    out
+}
+
 /// Every problem in `root`'s workflows.
 ///
 /// The subject is the workflow DIRECTORY, never a constant listing three names: a file a constant
@@ -620,6 +932,11 @@ fn scan(root: &Path) -> Result<Vec<String>> {
             ));
         }
     }
+    let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
+    all.extend(cache_warm_problems(
+        &read(ci_job::CI_WORKFLOW),
+        &read(ci_job::CACHE_WARM_WORKFLOW),
+    ));
     Ok(all)
 }
 
@@ -952,6 +1269,173 @@ mod tests {
             p.iter().any(|m| m.contains("must declare the output")),
             "{p:?}"
         );
+    }
+
+    /// Every job the map may skip runs on the map's word: each one dropped from the selector's
+    /// outputs is red.
+    #[test]
+    fn every_mapped_job_and_the_test_packages_are_selector_outputs() {
+        for key in [
+            "lint",
+            "test",
+            "tauri_suites",
+            "frontend_static",
+            "frontend_unit",
+            "test_packages",
+        ] {
+            let line = format!("            {key}: ${{{{ steps.select.outputs.{key} }}}}\n");
+            let p = mutated(CI_WORKFLOW, &line, "");
+            assert!(
+                p.iter()
+                    .any(|m| m.contains("must declare the output") && m.contains(key)),
+                "{key}: {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_test_job_that_drops_the_packages_env_is_red() {
+        let p = mutated(
+            CI_WORKFLOW,
+            "                  XTASK_CI_TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}\n",
+            "",
+        );
+        assert!(
+            p.iter().any(|m| m.contains("job `test` must pass")),
+            "{p:?}"
+        );
+    }
+
+    /// A job the roll-up does not need is one whose failure merges; a roll-up that runs only on
+    /// success hides every failure; a roll-up whose script passes anything blocks nothing.
+    #[test]
+    fn a_roll_up_that_can_miss_a_failure_is_red() {
+        let p = mutated(CI_WORKFLOW, "            - tauri-suites\n", "");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`ci-result` must `needs: tauri-suites`")),
+            "{p:?}"
+        );
+        let p = mutated(CI_WORKFLOW, "if: ${{ always() }}", "if: ${{ success() }}");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("must carry `if: ${{ always() }}`")),
+            "{p:?}"
+        );
+        let p = mutated(CI_WORKFLOW, "success|skipped)", "success|skipped|failure)");
+        assert!(
+            p.iter().any(|m| m.contains("exactly the roll-up script")),
+            "{p:?}"
+        );
+        let p = mutated(
+            CI_WORKFLOW,
+            "                  RESULTS: ${{ join(needs.*.result, ' ') }}\n",
+            "",
+        );
+        assert!(p.iter().any(|m| m.contains("must set `RESULTS")), "{p:?}");
+        let p = mutated(CI_WORKFLOW, "\n    ci-result:\n", "\n    rollup:\n");
+        assert!(
+            p.iter().any(|m| m.contains("need the `ci-result` roll-up")),
+            "{p:?}"
+        );
+    }
+
+    /// DL-676 item 7: a merge into main runs only the cache warm.
+    #[test]
+    fn a_checking_workflow_that_runs_on_push_is_red() {
+        for file in [CI_WORKFLOW, SECURITY_WORKFLOW] {
+            let p = mutated(
+                file,
+                "    pull_request:\n",
+                "    pull_request:\n    push:\n",
+            );
+            assert!(
+                p.iter().any(|m| m.contains("runs on `push`")),
+                "{file}: {p:?}"
+            );
+        }
+    }
+
+    /// GitHub reads `push` in every YAML form, so the rule does: scalar, flow sequence, flow
+    /// mapping, block sequence and block mapping, quoted or not. A form it cannot read is red,
+    /// never a pass. Controls: the same forms without `push` are clean.
+    #[test]
+    fn a_push_trigger_in_any_yaml_form_is_red() {
+        let ci = "on:\n    pull_request:\n    # A dispatched run selects every job.\n    \
+                  workflow_dispatch:\n";
+        let red = [
+            "on: push\n",
+            "on: \"push\"\n",
+            "on: [push, pull_request]\n",
+            "on: [ pull_request , 'push' ]\n",
+            "on: {push: {branches: [main, 'a,b']}, pull_request: null}\n",
+            "on: {pull_request, push}\n",
+            "on:\n    - pull_request\n    - push\n",
+            "on:\n    pull_request:\n    push: # main only\n        branches: [main]\n",
+            "on:\n    \"push\":\n",
+        ];
+        for form in red {
+            let p = mutated(CI_WORKFLOW, ci, form);
+            assert!(
+                p.iter().any(|m| m.contains("runs on `push`")),
+                "{form:?}: {p:?}"
+            );
+        }
+        let clean = [
+            "on: pull_request\n",
+            "on: [pull_request, workflow_dispatch]\n",
+            "on: {pull_request: {branches: [push]}, workflow_dispatch: {}}\n",
+            "on:\n    - pull_request\n",
+            "on:\n    pull_request:\n        branches: [push]\n",
+        ];
+        for form in clean {
+            let p = mutated(CI_WORKFLOW, ci, form);
+            assert!(
+                !p.iter()
+                    .any(|m| m.contains("push`") || m.contains("cannot be read")),
+                "{form:?}: {p:?}"
+            );
+        }
+        for form in [
+            "on: [push, pull_request\n",
+            "on: {push: [x}\n",
+            "on: Push!\n",
+        ] {
+            let p = mutated(CI_WORKFLOW, ci, form);
+            assert!(
+                p.iter().any(|m| m.contains("triggers cannot be read")),
+                "{form:?}: {p:?}"
+            );
+        }
+        // The flow forms are filters too.
+        let p = mutated(CI_WORKFLOW, ci, "on: {pull_request: {paths: [app/]}}\n");
+        assert!(p.iter().any(|m| m.contains("`paths:`")), "{p:?}");
+    }
+
+    /// The warm cache is useful only while its key is the one the test job restores.
+    #[test]
+    fn a_cache_warm_key_that_drifts_from_the_test_job_is_red() {
+        let ci = real(CI_WORKFLOW);
+        let warm = real(ci_job::CACHE_WARM_WORKFLOW);
+        assert_eq!(cache_warm_problems(&ci, &warm), Vec::<String>::new());
+        for (from, to, want) in [
+            (
+                "shared-key: workspace-test",
+                "shared-key: other",
+                "`shared-key`",
+            ),
+            ("toolchain: 1.99.0", "toolchain: 1.98.0", "`toolchain`"),
+            (
+                "CARGO_PROFILE_TEST_DEBUG: \"0\"",
+                "CARGO_PROFILE_TEST_DEBUG: \"1\"",
+                "env",
+            ),
+        ] {
+            let p = cache_warm_problems(&ci, &warm.replacen(from, to, 1));
+            assert!(p.iter().any(|m| m.contains(want)), "{from}: {p:?}");
+        }
+        let p = cache_warm_problems(&ci.replacen("save-if: false", "save-if: true", 1), &warm);
+        assert!(p.iter().any(|m| m.contains("save-if: false")), "{p:?}");
     }
 
     #[test]

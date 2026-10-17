@@ -1,0 +1,74 @@
+# A merge into main runs this and nothing else (DL-675 item 3, DL-676 item 7):
+# one build of the test job's artifacts, no test run. The pull request already
+# ran its checks; this only leaves a warm cache behind.
+#
+# WHY it exists: a pull request's cache is scoped to its merge ref, so no other
+# run can restore it, while a cache saved on main can be restored by every pull
+# request into main. The test and changes jobs in ci.yml restore this one, so
+# every input of rust-cache's key below must equal theirs: `shared-key`, the
+# toolchain, and the CARGO*/RUST* env (rust-cache hashes env vars by those
+# prefixes, Context7 /swatinem/rust-cache, `env-vars`). `cargo xtask ci-job
+# lint` holds them equal (workflow_drift). It also builds xtask as `cargo
+# xtask` does, so the changes job's build of the map is a restore. The other
+# jobs keep their own caches.
+#
+# Pins: see ci.yml's header.
+
+name: cache-warm
+
+on:
+    push:
+        branches:
+            - main
+    workflow_dispatch:
+
+permissions: read-all
+
+concurrency:
+    group: cache-warm-${{ github.ref }}
+    # A cancelled run saves nothing; the running warm completes.
+    cancel-in-progress: false
+
+env:
+    CARGO_TERM_COLOR: always
+    RUST_BACKTRACE: 1
+    CARGO_INCREMENTAL: "0"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+    cache-warm:
+        name: cache warm (test build, no tests)
+        runs-on: ubuntu-latest
+        # The cold build alone measured ~50-60 min on the 2-core runner.
+        timeout-minutes: 90
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Free runner disk
+              run: |
+                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                  df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+              with:
+                  shared-key: workspace-test
+                  cache-on-failure: true
+
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
+
+            - name: Checks
+              run: cargo xtask ci-job cache-warm

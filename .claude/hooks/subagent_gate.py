@@ -14,7 +14,8 @@ What is denied, and nothing more:
   explicit GET. An api word that could expand into an option counts as a write; an endpoint with a
   query string (`?`, `&`) does not, nor does a quoted value of a read-only option (--jq, -q,
   --template, -t, -H, -p, --cache, --hostname), whose jq or template syntax gh never reads as an
-  option.
+  option. A `for NAME in <plain literal words>` loop binds NAME to those words, so the command is
+  judged once per value with each use substituted (`loop_variants`).
 - What hides the verb: a git or gh verb word that is not plain text (`$`, a substitution,
   backticks, a glob); git or gh given arguments by xargs; a shell fed its commands on stdin, by a
   here-string or here-document, or from a process substitution; a shell `-c` or eval payload whose
@@ -40,10 +41,17 @@ import os
 import re
 import sys
 
+import itertools
+
 from shell_words import (
+    _LITERAL_VALUE,
     ENV_ASSIGN,
     SUBST,
+    _expand_bindings,
+    _expansions_without_side_effects,
     _has_unquoted,
+    _has_unquoted_heredoc,
+    _has_unquoted_paren,
     _mask_substitutions,
     _raw_words,
     _opaque,
@@ -51,9 +59,13 @@ from shell_words import (
     _redirection_span,
     _segment_tokens,
     _segments_with_separators,
+    _shell_set,
+    _shell_set_side_effects,
+    _touches,
     _unrenderable,
     bound_expansion,
     command_word_indices,
+    split_tokens,
 )
 
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
@@ -389,10 +401,82 @@ def _segment_verdict(tokens, piped: bool, depth: int, raw=None) -> str | None:
     return None
 
 
-def verdict(command: str, depth: int = 0) -> str | None:
+# Past this many combinations of loop values the command is judged as written.
+LOOP_VARIANTS_MAX = 64
+_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def loop_variants(command: str) -> list[str] | None:
+    """`command` once per combination of the values its `for NAME in <literals>` loops bind, each
+    use after its loop substituted; None when no loop binds a name this way.
+
+    A `$id` inside a `gh api` word can split into `-X POST`, so it is refused as written. A loop
+    over plain literal words leaves the shell no other value for it, and each substituted text is
+    exactly what one pass runs. Anything that could give the name another value — a second loop
+    over it, an assignment, a builtin that assigns by name, IFS, a substitution, a here-document,
+    an expansion with a side effect — resolves nothing, and the command is judged as written.
+    """
+    text = _prerender(command)
+    if (_opaque(text) or _mask_substitutions(text)[1] or _has_unquoted_heredoc(text)
+            or not _expansions_without_side_effects(text)):
+        return None
+    parts = _segments_with_separators(text)
+    tokenized = []
+    for segment, _ in parts:
+        tokens = split_tokens(segment.strip())
+        if tokens is None or _has_unquoted_paren(segment) or _shell_set_side_effects(tokens):
+            return None
+        tokenized.append(tokens)
+    # name -> (segment index, index of the name's own token, its values)
+    loops: dict[str, tuple[int, int, list[str]]] = {}
+    for k, tokens in enumerate(tokenized):
+        if "for" not in tokens:
+            continue
+        # Only the plain shape: `[do] for NAME in WORD...` as a whole segment, nothing quoted.
+        # A leading `do` is a loop nested in another loop's body.
+        lead = 1 if tokens[:1] == ["do"] else 0
+        words = tokens[lead:]
+        name = words[1] if len(words) > 1 else ""
+        if (len(words) < 4 or words[0] != "for" or words[2] != "in"
+                or _raw_words(parts[k][0].strip()) != tokens or not _NAME.match(name)
+                or _shell_set(name) or name in loops
+                or not all(_LITERAL_VALUE.match(w) for w in words[3:])):
+            return None
+        loops[name] = (k, lead + 1, words[3:])
+    if not loops:
+        return None
+    for name, (at, own, _) in loops.items():
+        if any(_touches(t, name) for k, tokens in enumerate(tokenized)
+               for j, t in enumerate(tokens) if (k, j) != (at, own)):
+            return None
+    if any(_touches(t, "IFS") for tokens in tokenized for t in tokens):
+        return None
+    names = sorted(loops)
+    combos = list(itertools.islice(itertools.product(*(loops[n][2] for n in names)),
+                                   LOOP_VARIANTS_MAX + 1))
+    if len(combos) > LOOP_VARIANTS_MAX:
+        return None
+    variants = []
+    for combo in combos:
+        values = dict(zip(names, combo))
+        out = []
+        for k, (segment, sep) in enumerate(parts):
+            # A use before its loop reads whatever the name held before; it stays as written.
+            active = {n: values[n] for n in names if loops[n][0] < k}
+            out.append(_expand_bindings(segment, active) + sep)
+        variants.append("".join(out))
+    return variants
+
+
+def verdict(command: str, depth: int = 0, loops: bool = True) -> str | None:
     """The git or gh write `command` runs, or None."""
     if depth > MAX_DEPTH:
         return f"commands nested past depth {MAX_DEPTH}"
+    if depth == 0 and loops and (variants := loop_variants(command)):
+        for variant in variants:
+            if found := verdict(variant, depth, loops=False):
+                return found
+        return None
     text, bodies = _mask_substitutions(_prerender(command))
     for body in bodies:
         found = verdict(body, depth + 1)

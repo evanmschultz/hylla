@@ -12,6 +12,19 @@ with "would be overwritten". This refuses that case up front instead.
     python3 -B land.py <lane> --discard    # UNMERGED lane whose tip tag archive/<lane> holds
     python3 -B land.py --repo <bage> <lane> --reap [--base origin/main]
                                            # another repository's lane (`lanes.py --repo`)
+    python3 -B land.py pr [--timeout S]    # local main to the remote through ONE pull request
+
+MAIN REACHES THE REMOTE ONLY THROUGH A PULL REQUEST (DL-675). Landing a lane merges it into LOCAL
+main and pushes nothing; `land.py pr` then carries every landing since the last one as one batch.
+It refuses unless the §2.1 gate recorded GATE_RESULT: PASS on local main's exact head (the stamp
+in `<git common dir>/hylla-gate-stamps/`, DL-675 item 4); this tool does not run the gate. It pushes
+branch `land/<sha12>` at that head with --no-verify (DL-436 item 2), opens a pull request into main,
+and waits, bounded by --timeout, until the check `ci-result` has passed on exactly that SHA and no
+required check is pending or red. It merges with `gh pr merge --merge --match-head-commit <sha>`
+(never --auto, never --admin), confirms the request is MERGED with no auto-merge left on and that
+the remote's main holds the head, then fast-forwards local main and deletes the batch branch. Any
+step that fails stops the run naming its command; none falls back to pushing main. A re-run reuses
+the batch branch and its open pull request. A lane named `pr` cannot be landed by name.
 
 ANOTHER REPOSITORY'S LANE (an owned package such as bage) is merged by its own pull request, so
 only --reap is offered. It must be merged into --base, default `origin/main`: the branch it was cut
@@ -43,7 +56,8 @@ REFUSES rather than guesses:
     A lock naming a dead pid is stale and is lifted; the owner landing its own
     lane is the owner acting
 
-Never passes --no-verify: the hooks are the point. The landing commit and the merge set
+A landing never passes --no-verify: its commit hooks are the point. Only `pr`'s pushes do, since
+DL-436 item 2 retired the pre-push hook's run. The landing commit and the merge set
 GRAPHIFY_SKIP_HOOK=1 and nothing else does: the post-commit graph block would rebuild a lane
 about to be deleted, detached and by absolute path, recreating the deleted lane's folder, and the
 post-merge one would rebuild main in the background while this rebuilds it in the foreground.
@@ -59,16 +73,22 @@ uncommitted changes, which no tag keeps, and a live owner, as --reap does. Hylla
 REAPING a lane, on every path, removes everything the lane minted: its
 worktree and branch, its six build dirs (`cargo clean`), and its test runtime
 (`lanetest.release`: recorded processes stopped by exact pid + identity, its
-`cas-sim-<job>-*` simulators, its data dir). A graphify rebuild still working in
-the lane is waited for first, bounded by LAND_SETTLE_SECONDS.
+`cas-sim-<job>-*` simulators, its data dir). Every process that can write into
+the lane (a file open for writing there, or a graphify run in or naming it) is
+waited for first, bounded by LAND_SETTLE_SECONDS; one still running then fails
+the reap BEFORE git deregisters anything. A lane folder git already deregistered
+is removed only when every file in it matches the merged branch; otherwise the
+reap refuses and names the files that differ.
 """
 
 import argparse
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -188,9 +208,9 @@ def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     return found
 
 
-def lock_reason(lane: Path) -> str | None:
-    """The reason git's lock on `lane` carries ('' for a bare lock); None when it is not locked or
-    not registered. A listing that fails is a refusal: it cannot say whose lane this is."""
+def _worktree_entry(lane: Path) -> dict | None:
+    """Git's porcelain record for `lane`, or None when git does not list it. A listing that fails
+    is a refusal: it cannot say whose lane this is, or whether git still knows it."""
     done = run(["git", "worktree", "list", "--porcelain"], REPO)
     if done.returncode != 0:
         raise Refusal(f"git worktree list failed (exit {done.returncode}): "
@@ -199,8 +219,19 @@ def lock_reason(lane: Path) -> str | None:
     for block in done.stdout.split("\n\n"):
         fields = dict(line.partition(" ")[::2] for line in block.splitlines() if line)
         if fields.get("worktree") and os.path.realpath(fields["worktree"]) == real:
-            return fields.get("locked")
+            return fields
     return None
+
+
+def registered(lane: Path) -> bool:
+    return _worktree_entry(lane) is not None
+
+
+def lock_reason(lane: Path) -> str | None:
+    """The reason git's lock on `lane` carries ('' for a bare lock); None when it is not locked or
+    not registered."""
+    entry = _worktree_entry(lane)
+    return entry.get("locked") if entry else None
 
 
 def _ancestry() -> set[int]:
@@ -307,24 +338,53 @@ GENERATED = "graphify-out"
 SETTLE_S = float(os.environ.get("LAND_SETTLE_SECONDS", "300"))
 
 
-def cwd_holders(lane: Path) -> list[int]:
-    """Pids whose working directory is inside `lane`, per one `lsof -d cwd` listing.
+def _under(path: str, lane: Path) -> bool:
+    return any(path == root or path.startswith(root + os.sep)
+               for root in {str(lane), os.path.realpath(lane)})
 
-    The graphify post-commit hook rebuilds detached with its cwd in the lane and writes by
-    ABSOLUTE path, so after the lane is deleted it recreates `<lane>/graphify-out`. Waiting for
-    these pids is the only point at which that can be prevented without killing someone's process.
+
+def lane_processes(lane: Path) -> tuple[list[int], list[int]]:
+    """(writers, parked): pids that can write into `lane`, and pids whose only tie to it is a
+    working directory there. This process and its ancestors are neither.
+
+    A writer holds a file under the lane open for writing, or is a graphify run whose cwd is in
+    the lane or whose command line names it: graphify's post-commit rebuild runs detached, writes
+    by ABSOLUTE path, and between two writes holds nothing open. One `lsof` listing of every open
+    file, and one `ps` listing; a listing that cannot run is a refusal, never "no writers".
     """
-    out = run(["lsof", "-n", "-P", "-w", "-a", "-d", "cwd", "-Fpn"], Path("/"))
-    real = os.path.realpath(lane)
-    pids, pid = [], None
-    for line in out.stdout.splitlines():
-        if line.startswith("p"):
-            pid = int(line[1:])
-        elif line.startswith("n") and pid is not None and pid != os.getpid():
-            path = line[1:]
-            if path == real or path.startswith(real + os.sep):
-                pids.append(pid)
-    return sorted(set(pids))
+    mine = _ancestry()
+    try:
+        files = run(["lsof", "-n", "-P", "-w", "-Fpfan"], Path("/"))
+        procs = run(["ps", "-axo", "pid=,command="], Path("/"))
+    except OSError as e:
+        raise Refusal(f"cannot list the processes working in {lane}: {e}") from e
+    if not files.stdout or procs.returncode != 0:
+        raise Refusal(f"cannot list the processes working in {lane}: lsof exit "
+                      f"{files.returncode}, ps exit {procs.returncode}")
+    writers, cwd = set(), set()
+    pid, fd, mode = None, "", ""
+    for line in files.stdout.splitlines():
+        tag, value = line[:1], line[1:]
+        if tag == "p":
+            pid, fd, mode = int(value), "", ""
+        elif tag == "f":
+            fd, mode = value, ""
+        elif tag == "a":
+            mode = value
+        elif tag == "n" and pid is not None and _under(value, lane):
+            if fd == "cwd":
+                cwd.add(pid)
+            elif mode in ("w", "u"):
+                writers.add(pid)
+    named = re.compile("|".join(re.escape(r) for r in {str(lane), os.path.realpath(lane)})
+                       + r"(?=$|[/\s'\"])")
+    for line in procs.stdout.splitlines():
+        head, _, command = line.strip().partition(" ")
+        if head.isdigit() and "graphify" in command:
+            if int(head) in cwd or named.search(command):
+                writers.add(int(head))
+    writers -= mine
+    return sorted(writers), sorted(cwd - writers - mine)
 
 
 def _alive(pid: int) -> bool:
@@ -332,34 +392,28 @@ def _alive(pid: int) -> bool:
     return lanetest.identity(pid) is not None
 
 
-def _is_graphify(pid: int) -> bool:
-    # Waited on, never killed: a name match may choose whom to WAIT for, never whom to stop.
-    return "graphify" in run(["ps", "-o", "command=", "-p", str(pid)], Path("/")).stdout
-
-
 def settle(lane: Path) -> list[int]:
-    """Wait, bounded, for the graphify rebuilds working in the lane. Returns those still running.
+    """Wait, bounded, for every process that can write into the lane. Returns those still running.
 
-    Any other process working in the lane is reported and not waited for: land runs on finished
-    work, and a shell parked in the lane would otherwise hold every landing for the whole bound.
+    The caller deregisters nothing while one runs: `worktree remove --force` deregisters before it
+    deletes, so a writer racing it strands a folder git no longer knows. A process whose only tie
+    is a working directory there (a parked shell) writes nothing and is reported, not waited for.
     """
-    holders = cwd_holders(lane) if lane.is_dir() else []
-    others = [p for p in holders if not _is_graphify(p)]
-    if others:
-        print(f"NOTE pids {others} have their cwd in the lane; not waited for")
-    holders = [p for p in holders if p not in others]
-    if holders:
-        print(f"waiting up to {SETTLE_S:g}s for pids {holders} working in the lane "
-              "(graphify's post-commit rebuild writes into it)")
+    if not lane.is_dir():
+        return []
+    writers, parked = lane_processes(lane)
+    if parked:
+        print(f"NOTE pids {parked} have their cwd in the lane and write nothing; not waited for")
+    if writers:
+        print(f"waiting up to {SETTLE_S:g}s for pids {writers} writing into the lane")
     deadline = time.monotonic() + SETTLE_S
-    while holders and time.monotonic() < deadline:
-        holders = [p for p in holders if _alive(p)]
-        if holders:
-            time.sleep(0.5)
-    if holders:
-        print(f"NOTE pids {holders} still run; they may recreate {lane / GENERATED} after it is "
-              f"deleted: `land.py {lane.name[len(PREFIX):]} --reap` removes that later")
-    return holders
+    while writers and time.monotonic() < deadline:
+        time.sleep(0.5)
+        writers = [p for p in writers if _alive(p)]
+        if not writers:
+            # A rebuild can start another writer as it ends; ask again before calling it quiet.
+            writers = lane_processes(lane)[0]
+    return writers
 
 
 def _only_generated(lane: Path) -> bool:
@@ -380,13 +434,96 @@ def _drop_generated_lane(lane: Path) -> bool:
     return not os.path.lexists(lane)
 
 
-def remove_worktree(lane: Path) -> int:
+def leftover_differences(lane: Path, ref: str) -> list[str]:
+    """Paths in a deregistered lane folder that `ref`'s tree does not hold as they stand: changed,
+    retyped or untracked, each as `<status> <path>`. Empty means every file there is in `ref`.
+
+    Read through a throwaway index and the repository's own git dir, because the folder's `.git`
+    names an admin dir git already deleted. A file missing from the folder is no loss, since `ref`
+    holds it; an ignored file is build output, as `git status` reads it for a registered lane.
+    """
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
+    if common.returncode != 0:
+        raise Refusal(f"git rev-parse --git-common-dir failed: {common.stderr.strip()}")
+    with tempfile.TemporaryDirectory(prefix="land-leftover-") as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tmp, "index")}
+        git = ["git", f"--git-dir={common.stdout.strip()}", f"--work-tree={lane}"]
+        steps = [git + ["read-tree", ref], git + ["update-index", "-q", "--refresh"],
+                 git + ["diff-files", "--name-status", "--no-renames", "-z"],
+                 git + ["ls-files", "--others", "--exclude-standard", "-z"]]
+        out = []
+        for cmd in steps:
+            done = run(cmd, lane, env)
+            # `update-index --refresh` exits 1 when a file differs; `diff-files` is what reports it.
+            if done.returncode not in ((0, 1) if "update-index" in cmd else (0,)):
+                raise Refusal(f"`{' '.join(cmd)}` failed (exit {done.returncode}): "
+                              f"{(done.stderr or done.stdout).strip()}; cannot tell work from "
+                              "trash")
+            out.append(done.stdout)
+    fields = out[2].split("\0")
+    differ = [f"{s} {p}" for s, p in zip(fields[::2], fields[1::2]) if p and s != "D"]
+    differ += [f"?? {p}" for p in out[3].split("\0") if p]
+    return sorted(differ)
+
+
+def _snapshot(lane: Path) -> tuple[list[Path], list[Path]]:
+    """(entries, dirs) under `lane`: every file and symlink, and every real directory, deepest
+    first. Only these are removed, so whatever lands after the snapshot survives."""
+    entries, dirs = [], []
+    for top, subdirs, names in os.walk(lane, topdown=False, followlinks=False):
+        for d in subdirs:
+            path = Path(top) / d
+            (entries if path.is_symlink() else dirs).append(path)
+        entries += [Path(top) / n for n in names]
+    return entries, dirs + [lane]
+
+
+def recover_deregistered(lane: Path, ref: str) -> int:
+    """Remove a lane folder git already deregistered, once nothing in it differs from `ref`.
+
+    The listing is taken BEFORE the compare and only what it named is removed, file by file, then
+    each directory with `rmdir`: a file written after the listing keeps its directory, and the
+    lane, on disk and the failure says so.
+    """
+    step = "reap deregistered lane"
+    entries, dirs = _snapshot(lane)
+    differ = leftover_differences(lane, ref)
+    if differ:
+        shown = ", ".join(differ[:20]) + (f", and {len(differ) - 20} more" if len(differ) > 20
+                                          else "")
+        print(f"FAILED at {step}: {lane} differs from {ref}, so it may hold work; look at it "
+              f"before removing it: {shown}", file=sys.stderr)
+        return 1
+    for path in entries:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f"FAILED at {step}: cannot remove {path}: {e}", file=sys.stderr)
+            return 1
+    for path in dirs:
+        try:
+            path.rmdir()
+        except OSError:
+            pass  # the verdict is whether the lane is gone, asked below
+    if os.path.lexists(lane):
+        held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
+        print(f"FAILED at {step}: {lane} still holds {held}, written after it matched {ref}",
+              file=sys.stderr)
+        return 1
+    print(f"ok {step} (every file matched {ref})")
+    return 0
+
+
+def remove_worktree(lane: Path, ref: str | None = None) -> int:
     """`git worktree remove`, finishing a lane git already deregistered.
 
     `worktree remove --force` DEREGISTERS the lane before deleting its files, so a writer racing
     the delete leaves "Directory not empty" with the lane already gone from git — and a retry then
     reads "is not a working tree". Both mean the same state: finish it by hand when the folder
-    holds nothing but regenerated output, refuse when it holds anything else.
+    holds nothing but regenerated output, or when every file in it matches `ref` (the merged
+    branch); refuse, naming the files, when anything differs.
     """
     step = "reap worktree"
     # Asked again here, at the unlock: an owner can have taken the lane since the caller checked.
@@ -412,6 +549,8 @@ def remove_worktree(lane: Path) -> int:
         err = done.stderr.strip() or done.stdout.strip()
     if "is not a working tree" in err:
         if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
+            if ref is not None and lane.is_dir():
+                return recover_deregistered(lane, ref)
             held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
             print(f"FAILED at {step}: deregistered but still holds {held}", file=sys.stderr)
             return 1
@@ -440,30 +579,28 @@ def delete_branch(branch: str, tip: str | None) -> int:
     return 0
 
 
-def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = None) -> int:
+def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = None,
+         base: str = "main") -> int:
     """`prefix` is set for another repository's lane: its build-dir prefix. `tip` is set wherever
     `branch -d` cannot decide: the branch goes only while it still points at the tip that was
-    checked (another repository's merge, or the archive tag of a discard)."""
-    running = settle(lane)
+    checked (another repository's merge, or the archive tag of a discard). A folder git already
+    deregistered is compared with the branch (`base` once the branch is gone)."""
+    if running := settle(lane):
+        print(f"FAILED at reap worktree: pids {running} still write into {lane} after "
+              f"{SETTLE_S:g}s; nothing was deregistered. Re-run `land.py "
+              f"{lane.name[len(PREFIX):]} --reap` once they end", file=sys.stderr)
+        return 1
     generated = lane / GENERATED
     if generated.is_dir():
         shutil.rmtree(generated, ignore_errors=True)
         print("ok clear generated output")
 
-    if rc := remove_worktree(lane):
+    ref = tip or (branch if commit_of(f"refs/heads/{branch}") else base)
+    if rc := remove_worktree(lane, ref):
         return rc
     if rc := delete_branch(branch, tip):
         return rc
 
-    # A writer that outlived the settle bound can recreate the folder after the remove.
-    deadline = time.monotonic() + (SETTLE_S if running else 0)
-    while True:
-        if _only_generated(lane):
-            _drop_generated_lane(lane)
-        running = [p for p in running if _alive(p)]
-        if not running or time.monotonic() >= deadline:
-            break
-        time.sleep(0.5)
     if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
         held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
         print(f"FAILED at reap worktree: {lane} came back holding {held}", file=sys.stderr)
@@ -502,9 +639,9 @@ def discard(job: str, lane: Path, branch: str) -> int:
     """
     tag = f"{ARCHIVE_PREFIX}{job}"
     refusals = []
-    # A checkout must prove itself clean; a folder git already deregistered is left to
-    # `remove_worktree`, which deletes it only when it holds nothing but regenerated output.
-    if os.path.lexists(lane / ".git") and (dirty := changed_paths(lane)):
+    # A registered checkout must prove itself clean; a folder git already deregistered is left to
+    # `remove_worktree`, which deletes it only when nothing in it differs from the archived tip.
+    if registered(lane) and (dirty := changed_paths(lane)):
         refusals.append("lane holds uncommitted changes, which no tag keeps; commit them and "
                         "re-tag, or remove them: " + ", ".join(sorted(dirty)))
     if owned := owner_refusal(lane):
@@ -610,7 +747,316 @@ def clean_build_dirs(job: str, root: Path | None = None, prefix: str | None = No
     return 0
 
 
+PR_BRANCH_PREFIX = "land/"
+# A pull request's checks on this repository take minutes to most of an hour (the macOS Tauri
+# suites are the long pole); past this the wait is a failure, never a merge.
+PR_TIMEOUT_S = float(os.environ.get("LAND_PR_TIMEOUT_SECONDS", "5400"))
+PR_INTERVAL_S = int(os.environ.get("LAND_PR_INTERVAL_SECONDS", "10"))
+# What `gh pr checks` says when GitHub has not yet registered a pull request's checks: asked again
+# until the timeout, never read as "no checks, so green".
+NO_CHECKS_YET = re.compile(r"no (required )?checks reported", re.IGNORECASE)
+# The roll-up every ci.yml job feeds (DL-676 item 6, `ROLLUP_JOB` in xtask/src/ci_job.rs). The wait
+# needs THIS check to have passed on the exact head: a list of whatever checks are reported can be
+# green while the one that judges the change has not started.
+ROLLUP_CHECK = "ci-result"
+# Where the §2.1 gate records a PASS, under the git common dir, one file per tree
+# (`STAMP_DIR` in xtask/src/gate_stamp.rs; xtask's tests hold the two names equal).
+GATE_STAMP_DIR = "hylla-gate-stamps"
+# Bounds each single gh call inside the wait, so one hung call cannot outlive --timeout.
+GH_CALL_S = 120.0
+
+
+class StepFailed(RuntimeError):
+    pass
+
+
+def step(name: str, cmd: list[str], cwd: Path, env: dict | None = None,
+         ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+    """Run one git or gh step; a failure names the step, the whole command and its output."""
+    try:
+        done = run(cmd, cwd, env)
+    except OSError as e:
+        raise StepFailed(f"FAILED at {name}: `{' '.join(cmd)}` could not run: {e}") from e
+    if done.returncode not in ok:
+        raise StepFailed(f"FAILED at {name}: `{' '.join(cmd)}` exited {done.returncode}: "
+                         f"{(done.stderr or done.stdout).strip()}")
+    return done
+
+
+def gate_pass_refusal(sha: str) -> str | None:
+    """Why `sha` may not be sent, or None when the §2.1 gate recorded a PASS on exactly it.
+
+    The gate records each PASS against the clean tree it ran on, naming the commit (DL-676 item 4,
+    xtask/src/gate_stamp.rs). A PASS on another commit with the same tree is not this commit's:
+    DL-675 item 4 asks for the gate on what is sent."""
+    tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
+    if tree.returncode or common.returncode:
+        return f"cannot read {sha[:12]}'s tree or the git common dir: " \
+               f"{(tree.stderr or common.stderr).strip()}"
+    path = Path(common.stdout.strip()) / GATE_STAMP_DIR / f"{tree.stdout.strip()}.json"
+    how = ("run the §2.1 gate (docs/constitution/gate.md) on local main at this commit, clean, "
+           "until GATE_RESULT: PASS")
+    try:
+        doc = json.loads(path.read_text())
+    except FileNotFoundError:
+        return f"no gate PASS is recorded for {sha[:12]} ({path} does not exist); {how}"
+    except (OSError, ValueError) as e:
+        return f"the gate record {path} cannot be read ({e}); {how}"
+    passes = doc.get("passes") if isinstance(doc, dict) else None
+    if doc.get("tree") != tree.stdout.strip() or not isinstance(passes, list):
+        return f"the gate record {path} is not a record of tree {tree.stdout.strip()}; {how}"
+    heads = [p.get("head") for p in passes if isinstance(p, dict)]
+    if sha not in heads:
+        seen = ", ".join(sorted({str(h)[:12] for h in heads})) or "none"
+        return (f"the gate passed this tree on {seen}, never on {sha[:12]} itself; {how}")
+    return None
+
+
+def _gh_json(name: str, cmd: list[str], deadline: float, ok: tuple[int, ...] = (0,)):
+    """One gh call bounded by the wait's deadline, its stdout parsed as JSON. `None` when gh says
+    no checks are reported yet."""
+    left = min(GH_CALL_S, deadline - time.monotonic())
+    if left <= 0:
+        raise TimeoutError
+    try:
+        done = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=left)
+    except subprocess.TimeoutExpired as e:
+        raise TimeoutError from e
+    except OSError as e:
+        raise StepFailed(f"FAILED at {name}: `{' '.join(cmd)}` could not run: {e}") from e
+    said = (done.stderr or done.stdout).strip()
+    if NO_CHECKS_YET.search(done.stderr or "") and not done.stdout.strip():
+        return None
+    if done.returncode not in ok:
+        raise StepFailed(f"FAILED at {name}: `{' '.join(cmd)}` exited {done.returncode}: {said}")
+    try:
+        return json.loads(done.stdout)
+    except ValueError as e:
+        raise StepFailed(f"FAILED at {name}: `{' '.join(cmd)}` printed no JSON ({e}): "
+                         f"{done.stdout.strip()[:300]!r}") from e
+
+
+def checks_verdict(head: str, sha: str, runs: list, required: list) -> tuple[str, str]:
+    """('pass' | 'wait' | 'fail', why) for one look at the pull request.
+
+    `runs` are the check runs GitHub holds for `sha` named ROLLUP_CHECK; `required` is `gh pr
+    checks --required` as name and bucket. Pass needs the roll-up's latest run on exactly `sha`
+    completed with success and no required check pending or red."""
+    if head != sha:
+        return "fail", (f"the pull request's head is {head[:12]}, not the landed {sha[:12]}; "
+                        "something pushed to the batch branch")
+    mine = [r for r in runs if isinstance(r, dict) and r.get("name") == ROLLUP_CHECK
+            and r.get("head_sha") == sha]
+    if not mine:
+        return "wait", f"`{ROLLUP_CHECK}` has not been reported on {sha[:12]} yet"
+    latest = max(mine, key=lambda r: r.get("id") or 0)
+    if latest.get("status") != "completed":
+        return "wait", f"`{ROLLUP_CHECK}` is {latest.get('status')} on {sha[:12]}"
+    if latest.get("conclusion") != "success":
+        return "fail", f"`{ROLLUP_CHECK}` ended {latest.get('conclusion')} on {sha[:12]}"
+    red = [c.get("name") for c in required if c.get("bucket") in ("fail", "cancel")]
+    if red:
+        return "fail", f"required check(s) failed: {', '.join(map(str, red))}"
+    pending = [c.get("name") for c in required if c.get("bucket") == "pending"]
+    if pending:
+        return "wait", f"required check(s) still running: {', '.join(map(str, pending))}"
+    return "pass", f"`{ROLLUP_CHECK}` passed on {sha[:12]} and no required check is pending or red"
+
+
+def wait_for_checks(url: str, sha: str, timeout: float, interval: int) -> None:
+    """Block until `ROLLUP_CHECK` has passed on exactly `sha` and every required check is done
+    and green; raise on a failure, a moved head, or the timeout, leaving the request unmerged.
+
+    Each look reads the head through `gh pr view`, the roll-up through the commit's own check runs
+    (so it is that SHA's, not whatever the request shows), and the required checks through `gh pr
+    checks --required`. A check not reported yet is waited for, never read as green."""
+    deadline = time.monotonic() + timeout
+    api = (f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?check_name={ROLLUP_CHECK}"
+           "&per_page=100")
+    why = "nothing read yet"
+    while True:
+        try:
+            view = _gh_json("read the pull request's head",
+                            ["gh", "pr", "view", url, "--json", "headRefOid"], deadline)
+            runs = _gh_json(f"read {ROLLUP_CHECK} on {sha[:12]}", ["gh", "api", api], deadline)
+            # `gh pr checks` exits 8 while checks are pending and 1 when one failed; the JSON
+            # it prints says which, so both are read rather than raised.
+            required = _gh_json("read the required checks",
+                                ["gh", "pr", "checks", url, "--required", "--json",
+                                 "name,bucket"], deadline, ok=(0, 1, 8)) or []
+        except TimeoutError:
+            raise StepFailed(f"FAILED at wait for checks: no verdict within {timeout:g}s "
+                             f"({why}); {url} is left open and unmerged") from None
+        head = (view or {}).get("headRefOid", "")
+        verdict, why = checks_verdict(head, sha, (runs or {}).get("check_runs", []), required)
+        if verdict == "pass":
+            print(f"ok {why}")
+            return
+        if verdict == "fail":
+            raise StepFailed(f"FAILED at wait for checks: {why}; {url} is left open and unmerged")
+        if time.monotonic() + interval >= deadline:
+            raise StepFailed(f"FAILED at wait for checks: no verdict within {timeout:g}s "
+                             f"({why}); {url} is left open and unmerged")
+        time.sleep(interval)
+
+
+def confirm_merged(url: str) -> None:
+    """Raise unless the pull request is MERGED now. `gh pr merge` enables auto-merge, or queues
+    the request, when the base asks for that, and exits 0 either way; both are turned back and
+    named, never left to merge later unwatched."""
+    cmd = ["gh", "pr", "view", url, "--json", "state,autoMergeRequest"]
+    done = step("read the merge", cmd, REPO)
+    try:
+        view = json.loads(done.stdout)
+    except ValueError as e:
+        raise StepFailed(f"FAILED at read the merge: `{' '.join(cmd)}` printed no JSON: "
+                         f"{done.stdout.strip()[:300]!r}") from e
+    if view.get("autoMergeRequest"):
+        off = run(["gh", "pr", "merge", url, "--disable-auto"], REPO)
+        undone = ("turned it off" if off.returncode == 0
+                  else f"FAILED, so it is still on: {(off.stderr or off.stdout).strip()}")
+        raise StepFailed(f"FAILED at merge the pull request: `gh pr merge` enabled auto-merge "
+                         f"on {url} instead of merging it; `gh pr merge --disable-auto` {undone}; "
+                         "nothing was merged")
+    if view.get("state") != "MERGED":
+        raise StepFailed(f"FAILED at merge the pull request: {url} is {view.get('state')}, not "
+                         "MERGED, after `gh pr merge` (a merge queue may hold it); local main "
+                         "was left as it was")
+
+
+def pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
+    """Land local `base` on the remote through ONE pull request: push a batch branch at local
+    `base`'s tip, open the request, wait for its required checks, merge it at exactly that tip,
+    fast-forward local `base` to the remote's and delete the batch branch.
+
+    Every lane landed since the last pull request rides in this one batch. Nothing here pushes
+    `base` itself: a step that fails stops the run and names its command, and the batch branch
+    and request stay for a re-run, which finds and reuses them.
+    """
+    try:
+        return _pr_land(remote, base, timeout, interval)
+    except StepFailed as e:
+        print(str(e), file=sys.stderr)
+        return 1
+
+
+def _pr_land(remote: str, base: str, timeout: float, interval: int) -> int:
+    head = step("read the checked-out branch", ["git", "symbolic-ref", "--short", "HEAD"],
+                REPO).stdout.strip()
+    if head != base:
+        raise StepFailed(f"FAILED at read the checked-out branch: {REPO} is on {head!r}, not "
+                         f"{base!r}; the pull request carries local {base}")
+    step(f"fetch {remote}/{base}", ["git", "fetch", "--quiet", remote, base], REPO)
+    upstream = f"refs/remotes/{remote}/{base}"
+    sha = step(f"read local {base}", ["git", "rev-parse", "--verify", f"refs/heads/{base}"],
+               REPO).stdout.strip()
+    behind = run(["git", "merge-base", "--is-ancestor", upstream, sha], REPO)
+    if behind.returncode != 0:
+        raise StepFailed(f"FAILED at compare with {remote}/{base}: local {base} does not contain "
+                         f"{remote}/{base} (`git merge-base --is-ancestor {upstream} {sha}` exited "
+                         f"{behind.returncode}); merge {remote}/{base} into it first")
+    ahead = step(f"count commits {remote}/{base} lacks",
+                 ["git", "rev-list", "--count", "--first-parent", f"{upstream}..{sha}"],
+                 REPO).stdout.strip()
+    if ahead == "0":
+        print(f"REFUSE: local {base} holds nothing {remote}/{base} lacks; no pull request to "
+              "open", file=sys.stderr)
+        return 1
+    if why := gate_pass_refusal(sha):
+        print(f"REFUSE: {why}", file=sys.stderr)
+        return 1
+    print(f"ok the gate passed {sha[:12]}")
+    subjects = step("list the batch", ["git", "log", "--first-parent", "--format=%s",
+                                       f"{upstream}..{sha}"], REPO).stdout.splitlines()
+    batch = f"{PR_BRANCH_PREFIX}{sha[:12]}"
+
+    # --no-verify: DL-436 item 2 retires the pre-push hook's run; the local gate above is the
+    # first check and the pull request's CI the second.
+    step(f"push the batch branch {batch}",
+         ["git", "push", "--no-verify", "--quiet", remote, f"{sha}:refs/heads/{batch}"], REPO,
+         NO_GRAPH_REBUILD)
+    print(f"ok push {batch} at {sha[:12]}")
+
+    found = step("find an open pull request for the batch",
+                 ["gh", "pr", "list", "--head", batch, "--base", base, "--state", "open",
+                  "--json", "url", "--jq", ".[].url"], REPO).stdout.split()
+    if len(found) > 1:
+        raise StepFailed(f"FAILED at find an open pull request for the batch: {batch} has "
+                         f"{len(found)} open pull requests ({', '.join(found)}); close the extra")
+    if found:
+        url = found[0]
+        print(f"ok reuse the open pull request {url}")
+    else:
+        title = (subjects[0] if len(subjects) == 1
+                 else f"land: {len(subjects)} landings up to {sha[:12]}")
+        body = "Landed on local main and checked by the local gate:\n\n" + "\n".join(
+            f"- {s}" for s in subjects)
+        created = step("open the pull request",
+                       ["gh", "pr", "create", "--base", base, "--head", batch, "--title", title,
+                        "--body", body], REPO).stdout.split()
+        url = next((w for w in reversed(created) if w.startswith("https://")), "")
+        if not url:
+            raise StepFailed("FAILED at open the pull request: `gh pr create` printed no pull "
+                             f"request URL: {' '.join(created)!r}")
+        print(f"ok open {url}")
+
+    wait_for_checks(url, sha, timeout, interval)
+    # Never --auto and never --admin: merge now, at exactly the head the checks passed on, or fail.
+    step("merge the pull request",
+         ["gh", "pr", "merge", url, "--merge", "--match-head-commit", sha], REPO)
+    confirm_merged(url)
+    print(f"ok merge {url} at {sha[:12]}")
+
+    step(f"fetch {remote}/{base}", ["git", "fetch", "--quiet", remote, base], REPO)
+    merged = run(["git", "merge-base", "--is-ancestor", sha, upstream], REPO)
+    if merged.returncode != 0:
+        raise StepFailed(f"FAILED at confirm the merge: {remote}/{base} does not contain {sha} "
+                         f"after `gh pr merge` (`git merge-base --is-ancestor {sha} {upstream}` "
+                         f"exited {merged.returncode})")
+    before = step(f"read local {base}'s tree", ["git", "rev-parse", f"{sha}^{{tree}}"],
+                  REPO).stdout.strip()
+    step(f"fast-forward local {base}", ["git", "merge", "--ff-only", "--quiet", upstream], REPO,
+         NO_GRAPH_REBUILD)
+    print(f"ok fast-forward {base} to {remote}/{base}")
+    after = step(f"read local {base}'s tree", ["git", "rev-parse", f"{base}^{{tree}}"],
+                 REPO).stdout.strip()
+
+    listed = step(f"look for {batch} on {remote}",
+                  ["git", "ls-remote", "--heads", remote, f"refs/heads/{batch}"], REPO)
+    if listed.stdout.strip():
+        step(f"delete the batch branch {batch}",
+             ["git", "push", "--no-verify", "--quiet", remote, "--delete", batch], REPO,
+             NO_GRAPH_REBUILD)
+        print(f"ok delete {batch}")
+    else:
+        print(f"ok delete {batch} (the remote already deleted it)")
+    print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
+    # Only a tree another landing changed on the remote needs main's graph rebuilt; the merge
+    # commit itself changes no file.
+    return rebuild_main_graph() if after != before else 0
+
+
+def pr_main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="land.py pr",
+                                 description="land local main through one pull request")
+    ap.add_argument("--remote", default="origin")
+    ap.add_argument("--base", default="main")
+    ap.add_argument("--timeout", type=float, default=PR_TIMEOUT_S,
+                    help="seconds to wait for the required checks before failing")
+    ap.add_argument("--interval", type=int, default=PR_INTERVAL_S,
+                    help="seconds between check refreshes")
+    args = ap.parse_args(argv)
+    try:
+        return pr_land(args.remote, args.base, args.timeout, args.interval)
+    except Refusal as e:
+        print(f"REFUSE: {e}", file=sys.stderr)
+        return 1
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["pr"]:
+        return pr_main(sys.argv[2:])
     ap = argparse.ArgumentParser()
     ap.add_argument("lane")
     ap.add_argument("-m", "--message")
@@ -659,10 +1105,10 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
           prefix: str | None = None) -> int:
     if args.reap:
         refusals = []
-        # A checkout (`.git` present) must prove itself clean. A folder git already deregistered
-        # has no status to ask; `remove_worktree` deletes it only when it holds nothing but
-        # regenerated output.
-        if os.path.lexists(lane_dir / ".git") and changed_paths(lane_dir):
+        # A registered checkout must prove itself clean. A folder git already deregistered has no
+        # status to ask, whatever its `.git` says; `remove_worktree` deletes it only when it holds
+        # nothing but regenerated output or every file in it matches the merged branch.
+        if registered(lane_dir) and changed_paths(lane_dir):
             refusals.append("lane holds uncommitted work; land it instead of reaping it")
         if owned := owner_refusal(lane_dir):
             refusals.append(owned)
@@ -684,7 +1130,7 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
                 print(f"REFUSE: {r}", file=sys.stderr)
             return 1
         # Here `branch -d` re-checks the merge against HEAD; another repository's lags its remote.
-        return reap(lane_dir, branch_name, prefix, tip if prefix else None)
+        return reap(lane_dir, branch_name, prefix, tip if prefix else None, base)
 
     if args.discard:
         return discard(args.lane, lane_dir, branch_name)

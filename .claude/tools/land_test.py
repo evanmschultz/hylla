@@ -938,6 +938,535 @@ def committed_lane_failures() -> list[str]:
     return bad
 
 
+def broken_gitfile(repo: Path, lane: Path) -> None:
+    """The state a failed `worktree remove` leaves: git's admin dir for the lane is gone, so the
+    lane's `.git` names nothing, while every file is still on disk."""
+    admin = Path(git("rev-parse", "--path-format=absolute", "--git-dir", cwd=lane).stdout.strip())
+    shutil.rmtree(admin)
+    git("worktree", "prune", cwd=repo)
+
+
+def recover_failures() -> list[str]:
+    """Card 1f510dca: a lane git deregistered while its files stayed ("gitfile does not point to a
+    valid repository") is reaped once every file in it matches the merged branch, and refused,
+    naming the files, when one differs. Real repository, real admin dir removed."""
+    bad = []
+    for case in ("matches", "modified", "untracked", "in-run"):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            name = f"rec{case.replace('-', '')}"
+            repo, _, lane, branch = make_lane(Path(tmp), name)
+            # Build output (ignored) and a file the failed remove already deleted are no loss.
+            (lane / "target").mkdir()
+            (lane / "target" / "out.bin").write_text("built\n")
+            if case != "in-run":
+                (lane / "src" / "lib.rs").unlink()
+            if case == "modified":
+                (lane / "b.txt").write_text("changed after the merge\n")
+            if case == "untracked":
+                (lane / "notes.md").write_text("never committed\n")
+            if case == "in-run":
+                real_run, fired = land.run, []
+
+                def racing(args, cwd, *rest):
+                    if args[:3] == ["git", "worktree", "remove"] and not fired:
+                        fired.append(True)
+                        broken_gitfile(repo, lane)
+                        (lane / "src" / "lib.rs").unlink()
+                        return subprocess.CompletedProcess(
+                            args, 255, "", f"error: failed to delete '{lane}': Directory not "
+                            "empty\n")
+                    return real_run(args, cwd, *rest)
+
+                land.run = racing
+                try:
+                    rc, _, err = land_capture(name, "--reap")
+                finally:
+                    land.run = real_run
+                if not fired:
+                    bad.append("in-run: control: the injected failed remove never fired")
+            else:
+                broken_gitfile(repo, lane)
+                if git("status", "--porcelain", cwd=lane).returncode == 0:
+                    bad.append(f"{case}: control: git status still works in the broken lane")
+                rc, _, err = land_capture(name, "--reap")
+            branch_left = git("branch", "--list", branch, cwd=repo).stdout.strip()
+            if case in ("matches", "in-run"):
+                if rc != 0:
+                    bad.append(f"{case}: --reap refused a deregistered lane matching its merged "
+                               f"branch: {err!r}")
+                if lane.exists():
+                    bad.append(f"{case}: --reap left the deregistered lane on disk")
+                if branch_left:
+                    bad.append(f"{case}: --reap left the merged branch")
+            else:
+                culprit = "b.txt" if case == "modified" else "notes.md"
+                if rc == 0:
+                    bad.append(f"{case}: --reap removed a deregistered lane holding a difference")
+                if culprit not in err:
+                    bad.append(f"{case}: the refusal does not name {culprit}: {err!r}")
+                if not (lane / culprit).is_file():
+                    bad.append(f"{case}: --reap deleted {culprit}")
+                if not branch_left:
+                    bad.append(f"{case}: --reap deleted the branch of a lane it refused")
+    return bad
+
+
+WRITER_HOLD = (
+    "import sys, time\n"
+    "with open(sys.argv[1], 'w') as fh:\n"
+    "    fh.write('x')\n"
+    "    fh.flush()\n"
+    "    time.sleep(float(sys.argv[2]))\n"
+)
+
+
+def writer_wait_failures() -> list[str]:
+    """Card 1f510dca: the reap waits for EVERY process that can write into the lane before git
+    deregisters it — a file held open for writing, and a detached graphify run naming the lane
+    from outside it — and a writer outliving the bound fails the reap with the lane still
+    registered and its branch kept."""
+    bad = []
+    saved = land.SETTLE_S
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        # Not graphify, cwd outside the lane, a file under it open for writing.
+        _, _, lane, _ = make_lane(Path(tmp), "holder")
+        (lane / "target").mkdir()
+        hold = Path(tmp) / "hold.py"
+        hold.write_text(WRITER_HOLD)
+        proc = subprocess.Popen([sys.executable, "-B", str(hold), str(lane / "target" / "w.log"),
+                                 "2"], cwd="/", start_new_session=True)
+        time.sleep(0.5)
+        if proc.pid not in land.lane_processes(lane)[0]:
+            bad.append("a process holding a lane file open for writing is not read as a writer")
+        rc, out, err = land_capture("holder", "--reap")
+        proc.wait(timeout=30)
+        if rc != 0:
+            bad.append(f"--reap failed while a writer finished inside the bound: {err!r}")
+        if str(proc.pid) not in out:
+            bad.append(f"--reap did not name the writer it waited for: {out!r}")
+        if lane.exists():
+            bad.append("--reap left the lane after waiting for its writer")
+
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        # graphify's detached rebuild: cwd `/`, the lane only in its argv, nothing open yet.
+        _, _, lane, _ = make_lane(Path(tmp), "detached")
+        writer = Path(tmp) / "graphify-writer.py"
+        writer.write_text(WRITER)
+        proc = subprocess.Popen([sys.executable, "-B", str(writer), str(lane), "1.5", "0.3"],
+                                cwd="/", start_new_session=True)
+        time.sleep(0.3)
+        rc, _, err = land_capture("detached", "--reap")
+        proc.wait(timeout=30)
+        time.sleep(0.3)
+        if rc != 0:
+            bad.append(f"--reap failed while a detached graphify run finished in the bound: {err!r}")
+        if lane.exists():
+            bad.append(f"a detached graphify run naming the lane recreated it: "
+                       f"{sorted(os.listdir(lane))}")
+
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, branch = make_lane(Path(tmp), "outlives")
+        (lane / "target").mkdir()
+        hold = Path(tmp) / "hold.py"
+        hold.write_text(WRITER_HOLD)
+        proc = subprocess.Popen([sys.executable, "-B", str(hold), str(lane / "target" / "w.log"),
+                                 "120"], cwd="/", start_new_session=True)
+        land.SETTLE_S = 1.5
+        try:
+            time.sleep(0.5)
+            rc, _, err = land_capture("outlives", "--reap")
+            if rc == 0:
+                bad.append("--reap succeeded while a writer outlived the bound")
+            if str(proc.pid) not in err:
+                bad.append(f"the refusal does not name the live writer: {err!r}")
+            if not land.registered(lane) or not (lane / "b.txt").is_file():
+                bad.append("--reap deregistered or emptied a lane a writer still held")
+            if not git("branch", "--list", branch, cwd=repo).stdout.strip():
+                bad.append("--reap deleted the branch while a writer held the lane")
+        finally:
+            proc.kill()
+            proc.wait()
+            land.SETTLE_S = saved
+        # Positive control: with the writer gone the same reap goes through.
+        if land_main("outlives", "--reap") != 0 or lane.exists():
+            bad.append("control: --reap still refused once the writer had ended")
+    return bad
+
+
+# A stand-in for `gh` at the true boundary: GitHub. It records every argv, answers from a state
+# file, and on `pr merge` makes the merge commit in the real local bare remote, as GitHub would.
+FAKE_GH = r'''#!{python}
+import json, os, subprocess, sys, time
+args = sys.argv[1:]
+state_path = os.environ["FAKE_GH_STATE"]
+state = json.load(open(state_path)) if os.path.exists(state_path) else {{}}
+with open(os.environ["FAKE_GH_LOG"], "a") as fh:
+    fh.write(json.dumps(args) + "\n")
+remote = os.environ["FAKE_GH_REMOTE"]
+def save():
+    json.dump(state, open(state_path, "w"))
+def git(*a):
+    return subprocess.run(["git", f"--git-dir={{remote}}", *a], capture_output=True, text=True,
+                          check=True).stdout.strip()
+if args[:2] == ["pr", "list"]:
+    head = args[args.index("--head") + 1]
+    if state.get("open") and state.get("head") == head:
+        print(state["url"])
+elif args[:2] == ["pr", "create"]:
+    if os.environ.get("FAKE_GH_CREATE") == "fail":
+        print("GraphQL: could not create", file=sys.stderr)
+        sys.exit(1)
+    state.update(open=True, head=args[args.index("--head") + 1], url="https://github.com/o/r/pull/7")
+    save()
+    print("Creating pull request\n" + state["url"])
+elif args[:2] == ["pr", "view"]:
+    fields = args[args.index("--json") + 1]
+    if fields == "headRefOid":
+        head = git("rev-parse", "refs/heads/" + state["head"])
+        if os.environ.get("FAKE_GH_HEADMOVE"):
+            head = "f" * 40
+        print(json.dumps({{"headRefOid": head}}))
+    else:
+        print(json.dumps({{"state": "MERGED" if state.get("merged") else "OPEN",
+                          "autoMergeRequest": {{"mergeMethod": "MERGE"}} if state.get("auto")
+                          else None}}))
+elif args[:1] == ["api"]:
+    # GitHub's check runs for one commit, filtered to one name, as `gh api` prints them.
+    mode = os.environ.get("FAKE_GH_CHECKS", "pass")
+    sha = args[1].split("/commits/")[1].split("/")[0]
+    state["api"] = state.get("api", 0) + 1
+    save()
+    run = {{"id": 1, "name": "ci-result", "head_sha": sha, "status": "completed",
+           "conclusion": "success"}}
+    if mode == "fail":
+        run["conclusion"] = "failure"
+    if mode == "hang":
+        run.update(status="in_progress", conclusion=None)
+    if mode == "othersha":
+        run["head_sha"] = "e" * 40
+    runs = [run]
+    if mode == "missing" or (mode == "late" and state["api"] == 1):
+        runs = []
+    if mode == "rerun":
+        # An older failed run and the newer green re-run: the newest decides.
+        runs = [dict(run, id=1, conclusion="failure"), dict(run, id=2)]
+    print(json.dumps({{"total_count": len(runs), "check_runs": runs}}))
+elif args[:2] == ["pr", "checks"]:
+    mode = os.environ.get("FAKE_GH_CHECKS", "pass")
+    state["checks"] = state.get("checks", 0) + 1
+    save()
+    rows = [{{"name": "ci-result", "bucket": "pass"}},
+            {{"name": "dependency security", "bucket": "pass"}}]
+    code = 0
+    if mode == "reqfail":
+        rows[1]["bucket"], code = "fail", 1
+    if mode == "reqpending" and state["checks"] == 1:
+        rows[1]["bucket"], code = "pending", 8
+    print(json.dumps(rows))
+    sys.exit(code)
+elif args[:2] == ["pr", "merge"]:
+    if "--disable-auto" in args:
+        state["auto"] = False
+        save()
+        sys.exit(0)
+    want = args[args.index("--match-head-commit") + 1]
+    head = git("rev-parse", "refs/heads/" + state["head"])
+    if head != want or "--merge" not in args:
+        print(f"head {{head}} does not match {{want}}", file=sys.stderr)
+        sys.exit(1)
+    merge_mode = os.environ.get("FAKE_GH_MERGE", "ok")
+    if merge_mode == "auto":
+        # What gh does when the base asks for it: auto-merge on, exit 0, nothing merged.
+        state["auto"] = True
+        save()
+        sys.exit(0)
+    if merge_mode == "queue":
+        sys.exit(0)
+    env = dict(os.environ, GIT_AUTHOR_NAME="gh", GIT_AUTHOR_EMAIL="gh@x",
+               GIT_COMMITTER_NAME="gh", GIT_COMMITTER_EMAIL="gh@x")
+    tree = git("rev-parse", head + "^{{tree}}")
+    main = git("rev-parse", "refs/heads/main")
+    merge = subprocess.run(["git", f"--git-dir={{remote}}", "commit-tree", tree, "-p", main, "-p",
+                            head, "-m", "Merge pull request #7"], capture_output=True, text=True,
+                           env=env, check=True).stdout.strip()
+    git("update-ref", "refs/heads/main", merge, main)
+    if os.environ.get("FAKE_GH_AUTODELETE"):
+        git("update-ref", "-d", "refs/heads/" + state["head"])
+    state["open"] = False
+    state["merged"] = True
+    save()
+else:
+    print(f"fake gh: unexpected {{args}}", file=sys.stderr)
+    sys.exit(2)
+'''
+
+
+def pr_setup(root: Path, name: str) -> tuple[Path, Path, Path, dict]:
+    """(repo, remote, log, env): a lane landed on local main, a real bare remote holding main's
+    previous tip, a pre-receive log of every push, and a fake gh first on PATH."""
+    repo, _, _, _ = make_lane(root, name, merged=False)
+    lane = land.LANES / f"{land.PREFIX}{name}"
+    git("add", "-A", cwd=lane)
+    git("commit", "-q", "-m", "feat(x): lane work", cwd=lane)
+    remote = root / "remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote), cwd=root)
+    pushes = root / "pushes.log"
+    hook = remote / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\ncat >> '{pushes}'\n")
+    hook.chmod(0o755)
+    git("remote", "add", "origin", str(remote), cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    pushes.write_text("")
+    git("merge", "--no-ff", "-q", f"{land.BRANCH_PREFIX}{name}", "-m", "merge: lane work", cwd=repo)
+    git("worktree", "remove", "--force", str(lane), cwd=repo)
+    # A pre-push hook that refuses and leaves a mark: a push without --no-verify fails on it.
+    hooks = root / "hooks"
+    hooks.mkdir()
+    (hooks / "pre-push").write_text(f"#!/bin/sh\necho ran >> '{root / 'pre-push.ran'}'\nexit 1\n")
+    (hooks / "pre-push").chmod(0o755)
+    git("config", "core.hooksPath", str(hooks), cwd=repo)
+    record_gate_pass(repo, git("rev-parse", "main", cwd=repo).stdout.strip())
+    fakebin = root / "fakebin"
+    fakebin.mkdir()
+    (fakebin / "gh").write_text(FAKE_GH.format(python=sys.executable))
+    (fakebin / "gh").chmod(0o755)
+    log = root / "gh.log"
+    env = {"PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_LOG": str(log),
+           "FAKE_GH_STATE": str(root / "gh-state.json"), "FAKE_GH_REMOTE": str(remote)}
+    return repo, remote, pushes, env
+
+
+def stamp_path(repo: Path, sha: str) -> Path:
+    tree = git("rev-parse", f"{sha}^{{tree}}", cwd=repo).stdout.strip()
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo).stdout.strip()
+    return Path(common) / land.GATE_STAMP_DIR / f"{tree}.json"
+
+
+def record_gate_pass(repo: Path, sha: str) -> None:
+    """The record the §2.1 gate writes on a PASS at `sha` (xtask/src/gate_stamp.rs), in its
+    format: what `land.py pr` must find before it sends anything."""
+    path = stamp_path(repo, sha)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tree = path.stem
+    path.write_text(json.dumps({"tree": tree, "passes": [
+        {"head": sha, "gate": "hylla-gate", "tiers": ["lint", "tests"]}]}))
+
+
+@contextlib.contextmanager
+def patched_env(env: dict):
+    saved = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def gh_calls(root: Path) -> list[list[str]]:
+    path = root / "gh.log"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def pr_failures() -> list[str]:
+    """DL-675: `land.py pr` lands local main through ONE pull request and never pushes main.
+
+    A real local bare remote (its pre-receive hook logs every push) and a fake `gh` first on PATH,
+    which records argv and merges in that remote as GitHub would. Nothing reaches GitHub."""
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, remote, pushes, env = pr_setup(root, "prpass")
+        sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+        batch = f"{land.PR_BRANCH_PREFIX}{sha[:12]}"
+        before = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
+        with patched_env(env):
+            rc, out, err = land_capture("pr", "--timeout", "30", "--interval", "1")
+        calls = gh_calls(root)
+        if not calls:
+            return ["control: the fake gh was never called (is it first on PATH?)"]
+        if rc != 0:
+            bad.append(f"pr: a green landing failed: {err!r}")
+        remote_main = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout.strip()
+        if git("merge-base", "--is-ancestor", sha, remote_main, cwd=repo).returncode:
+            bad.append("pr: the remote's main does not hold the landed tip")
+        if git("rev-parse", "main", cwd=repo).stdout.strip() != remote_main:
+            bad.append("pr: local main was not fast-forwarded to the remote's")
+        pushed = pushes.read_text()
+        if "refs/heads/main" in pushed:
+            bad.append(f"pr: something pushed main directly: {pushed!r}")
+        if f"refs/heads/{batch}" not in pushed:
+            bad.append(f"pr: the batch branch {batch} was never pushed: {pushed!r}")
+        if git("--git-dir", str(remote), "branch", "--list", batch, cwd=root).stdout.strip():
+            bad.append("pr: the batch branch was left on the remote")
+        kinds = [c[:1] if c[0] == "api" else c[:2] for c in calls]
+        if kinds != [["pr", "list"], ["pr", "create"], ["pr", "view"], ["api"], ["pr", "checks"],
+                     ["pr", "merge"], ["pr", "view"]]:
+            bad.append(f"pr: unexpected gh sequence {kinds}")
+        create = next((c for c in calls if c[:2] == ["pr", "create"]), [])
+        if create[create.index("--base") + 1:][:1] != ["main"] or \
+                create[create.index("--head") + 1:][:1] != [batch]:
+            bad.append(f"pr: gh pr create was not base main, head {batch}: {create}")
+        api = next((c for c in calls if c[0] == "api"), ["api", ""])
+        if f"/commits/{sha}/check-runs" not in api[1] or "check_name=ci-result" not in api[1]:
+            bad.append(f"pr: the wait does not read ci-result on the landed sha: {api}")
+        checks = next((c for c in calls if c[:2] == ["pr", "checks"]), [])
+        if "--required" not in checks or "--watch" in checks:
+            bad.append(f"pr: the required checks are not read once per look: {checks}")
+        merge = next((c for c in calls if c[:2] == ["pr", "merge"]), [])
+        if merge[-3:] != ["--merge", "--match-head-commit", sha]:
+            bad.append(f"pr: the merge is not --merge --match-head-commit <tip>: {merge}")
+        if "--auto" in merge or "--admin" in merge:
+            bad.append(f"pr: the merge asks for auto-merge or an admin bypass: {merge}")
+        if (root / "pre-push.ran").exists():
+            bad.append("pr: a push ran the pre-push hook; DL-436 item 2 pushes with --no-verify")
+        if before == remote_main:
+            bad.append("control: the remote's main never moved")
+
+        # Nothing left to land: refused before any push or gh call.
+        n_calls, n_pushed = len(calls), pushes.read_text()
+        with patched_env(env):
+            rc, _, err = land_capture("pr", "--timeout", "30")
+        if rc == 0 or "nothing" not in err:
+            bad.append(f"pr: a run with nothing to land was not refused: {err!r}")
+        if len(gh_calls(root)) != n_calls or pushes.read_text() != n_pushed:
+            bad.append("pr: a run with nothing to land still pushed or called gh")
+
+    # Every way the checks can fail to say "ci-result passed on exactly this head": none merges.
+    for mode, extra, expect in (
+            ("fail", {}, "`ci-result` ended failure"),
+            ("hang", {}, "no verdict within 2s"),
+            ("missing", {}, "`ci-result` has not been reported"),
+            ("othersha", {}, "`ci-result` has not been reported"),
+            ("reqfail", {}, "required check(s) failed: dependency security"),
+            ("pass", {"FAKE_GH_HEADMOVE": "1"}, "something pushed to the batch branch")):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            label = mode + ("-headmove" if extra else "")
+            repo, remote, pushes, env = pr_setup(root, f"pr{label.replace('-', '')}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            remote_before = git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout
+            started = time.monotonic()
+            with patched_env({**env, **extra, "FAKE_GH_CHECKS": mode}):
+                rc, _, err = land_capture("pr", "--timeout", "2", "--interval", "1")
+            if rc == 0:
+                bad.append(f"pr {label}: a landing whose checks did not pass succeeded")
+            if expect not in err:
+                bad.append(f"pr {label}: the failure does not say {expect!r}: {err!r}")
+            if "left open and unmerged" not in err:
+                bad.append(f"pr {label}: the failure does not say the request is left open: "
+                           f"{err!r}")
+            if time.monotonic() - started > 20:
+                bad.append(f"pr {label}: the checks timeout did not bound the wait")
+            if any(c[:2] == ["pr", "merge"] for c in gh_calls(root)):
+                bad.append(f"pr {label}: merged a pull request whose checks did not pass")
+            if git("--git-dir", str(remote), "rev-parse", "main", cwd=root).stdout != remote_before:
+                bad.append(f"pr {label}: the remote's main moved")
+            if "refs/heads/main" in pushes.read_text():
+                bad.append(f"pr {label}: fell back to pushing main")
+            if git("rev-parse", "main", cwd=repo).stdout.strip() != sha:
+                bad.append(f"pr {label}: local main moved")
+            if mode == "fail":
+                # A re-run once the checks are green reuses the batch branch and its request.
+                with patched_env({**env, "FAKE_GH_CHECKS": "pass", "FAKE_GH_AUTODELETE": "1"}):
+                    rc, out, err = land_capture("pr", "--timeout", "30", "--interval", "1")
+                creates = [c for c in gh_calls(root) if c[:2] == ["pr", "create"]]
+                if rc != 0 or len(creates) != 1 or "reuse" not in out:
+                    bad.append(f"pr rerun: did not reuse the open request: rc={rc} "
+                               f"creates={len(creates)} {err!r}")
+                if "already deleted" not in out:
+                    bad.append(f"pr rerun: a branch the remote deleted was not reported: {out!r}")
+
+    # Not reported yet, still running, an older red run under a newer green one: asked again and
+    # merged once green.
+    for mode in ("late", "reqpending", "rerun"):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"pr{mode}")
+            with patched_env({**env, "FAKE_GH_CHECKS": mode}):
+                rc, _, err = land_capture("pr", "--timeout", "30", "--interval", "1")
+            n = sum(1 for c in gh_calls(root) if c[0] == "api")
+            want = 1 if mode == "rerun" else 2
+            if rc != 0 or n != want:
+                bad.append(f"pr {mode}: not asked again until green: rc={rc} looks={n} {err!r}")
+
+    # gh turns a merge into auto-merge or a queue entry when the base asks, and exits 0: the run
+    # must fail, turn auto-merge back off, and leave local main where it was.
+    for merge_mode, expect in (("auto", "enabled auto-merge"), ("queue", "is OPEN, not MERGED")):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"pr{merge_mode}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            with patched_env({**env, "FAKE_GH_MERGE": merge_mode}):
+                rc, _, err = land_capture("pr", "--timeout", "30", "--interval", "1")
+            if rc == 0 or expect not in err:
+                bad.append(f"pr merge {merge_mode}: not refused as {expect!r}: rc={rc} {err!r}")
+            calls = gh_calls(root)
+            if merge_mode == "auto" and ["pr", "merge", "https://github.com/o/r/pull/7",
+                                          "--disable-auto"] not in calls:
+                bad.append(f"pr merge auto: auto-merge was left on: {calls}")
+            if git("rev-parse", "main", cwd=repo).stdout.strip() != sha:
+                bad.append(f"pr merge {merge_mode}: local main moved")
+
+    # No gate PASS recorded on the exact head: refused before any push or gh call, whether the
+    # record is absent or names another commit with the same tree.
+    for case in ("absent", "othercommit"):
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            root = Path(tmp)
+            repo, remote, pushes, env = pr_setup(root, f"prgate{case}")
+            sha = git("rev-parse", "main", cwd=repo).stdout.strip()
+            stamp_path(repo, sha).unlink()
+            if case == "othercommit":
+                git("commit", "-q", "--allow-empty", "-m", "chore(x): same tree", cwd=repo)
+                record_gate_pass(repo, sha)
+            with patched_env(env):
+                rc, _, err = land_capture("pr", "--timeout", "30")
+            want = "no gate PASS is recorded" if case == "absent" else "never on"
+            if rc == 0 or want not in err:
+                bad.append(f"pr gate {case}: an ungated head was not refused: rc={rc} {err!r}")
+            if pushes.read_text() or gh_calls(root):
+                bad.append(f"pr gate {case}: pushed or called gh before refusing")
+            if case == "absent":
+                # Control on the --no-verify check: the hook does refuse a plain push here.
+                plain = git("push", "-q", "origin", "main:refs/heads/probe", cwd=repo)
+                if plain.returncode == 0 or not (root / "pre-push.ran").exists():
+                    bad.append("control: the refusing pre-push hook did not run on a plain push")
+
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, remote, pushes, env = pr_setup(root, "prcreate")
+        with patched_env({**env, "FAKE_GH_CREATE": "fail"}):
+            rc, _, err = land_capture("pr", "--timeout", "30")
+        if rc == 0 or "gh pr create" not in err:
+            bad.append(f"pr create: a failed gh pr create was not named: rc={rc} {err!r}")
+        if "refs/heads/main" in pushes.read_text():
+            bad.append("pr create: fell back to pushing main")
+
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        repo, remote, pushes, env = pr_setup(root, "prdiverged")
+        # The remote's main moved past local main: refused before any push.
+        other = root / "other"
+        git("clone", "-q", str(remote), str(other), cwd=root)
+        git("config", "user.email", "t@t", cwd=other)
+        git("config", "user.name", "t", cwd=other)
+        (other / "z.txt").write_text("elsewhere\n")
+        git("add", "-A", cwd=other)
+        git("commit", "-q", "-m", "feat(x): elsewhere", cwd=other)
+        git("push", "-q", "origin", "main", cwd=other)
+        pushes.write_text("")
+        with patched_env(env):
+            rc, _, err = land_capture("pr", "--timeout", "30")
+        if rc == 0 or "does not contain" not in err:
+            bad.append(f"pr diverged: local main lacking the remote's was not refused: {err!r}")
+        if pushes.read_text() or gh_calls(root):
+            bad.append("pr diverged: pushed or called gh before refusing")
+    return bad
+
+
 REFUSED = [
     ("Feat(x): capitalised type", "not a conventional type"),
     ("banana(x): unknown type", "not a conventional type"),
@@ -1027,12 +1556,17 @@ def main() -> int:
         if got is not None:
             failures.append(f"should ALLOW {subject!r} — got {got}")
 
-    # The tool must never PASS --no-verify; the hooks are the point. Match the
-    # quoted argument form, not the bare word — the docstring says the word
-    # while promising the opposite, and a substring match cannot tell them
-    # apart.
-    if '"--no-verify"' in TOOL.read_text() or "'--no-verify'" in TOOL.read_text():
-        failures.append("land.py passes --no-verify as an argument")
+    # A landing never passes --no-verify to a commit or a merge: its hooks are the point. Only a
+    # `git push` may (DL-436 item 2 retires the pre-push hook's run; `pr_failures` proves the
+    # push skips it). Match the quoted argument form, not the bare word — the docstring says the
+    # word, and a substring match cannot tell them apart.
+    source = TOOL.read_text()
+    if "'--no-verify'" in source or \
+            source.count('"--no-verify"') != source.count('["git", "push", "--no-verify"'):
+        failures.append("land.py passes --no-verify to something other than `git push`")
+    if source.count('["git", "push", "--no-verify"') != 2:
+        failures.append("control: land.py's two pr pushes no longer read as `git push "
+                        "--no-verify`; the check above would see nothing")
 
     failures.extend(reap_guard_failures())
     failures.extend(retry_after_deregister_failures())
@@ -1051,6 +1585,9 @@ def main() -> int:
     failures.extend(discard_failures())
     failures.extend(discard_race_failures())
     failures.extend(committed_lane_failures())
+    failures.extend(recover_failures())
+    failures.extend(writer_wait_failures())
+    failures.extend(pr_failures())
     failures.extend(scratch_guard_failures())
 
     for line in failures:

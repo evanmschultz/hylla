@@ -4,7 +4,19 @@
 # Its own workflow so it can also run DAILY: an advisory published against a
 # version we already pin arrives with no push, and a push-only check would
 # never see it. The daily run re-checks the default branch without re-running
-# the build tiers in ci.yml.
+# the build tiers in ci.yml, and it writes the main-scoped caches a pull
+# request restores. A merge into main runs only the cache warm (DL-676 item 7).
+#
+# A PULL REQUEST RUNS THE SCAN ONLY WHEN ITS PATHS CAN CHANGE WHAT IT READS
+# (DL-675 item 2): a manifest, a lockfile, the scanners' configuration or a
+# workflow, or a path the map cannot place. The `changes` job asks the one
+# change map (`cargo xtask gate-plan --github-output`, `PATH_JOBS` in
+# xtask/src/gate_map.rs). `deps-security` stays a required check: a job its
+# `if:` skips reports success to a required check (GitHub docs,
+# "Troubleshooting required status checks": "A job is skipped by a conditional
+# | The job reports Success"), and `!cancelled()` with `!= 'false'` runs it
+# when the selector fails. No workflow-level `paths:`: a workflow skipped by a
+# path filter leaves its required check pending forever.
 #
 # Pins: see ci.yml's header; osv-scanner 2.6.0 (2026-09-14), cargo-deny
 # 0.20.2 (2026-07-09).
@@ -13,9 +25,6 @@ name: security
 
 on:
     pull_request:
-    push:
-        branches:
-            - main
     schedule:
         # Daily 04:30 UTC, clear of the nightly coverage run.
         - cron: "30 4 * * *"
@@ -32,8 +41,44 @@ env:
     CARGO_INCREMENTAL: "0"
 
 jobs:
+    # The map's decision for a pull request; the daily and dispatched runs are
+    # other events, which select every job.
+    changes:
+        name: changes (gate map)
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        outputs:
+            deps_security: ${{ steps.select.outputs.deps_security }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+
+            # The daily run on main saves it, so a pull request restores it.
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+              with:
+                  key: changes
+                  cache-on-failure: true
+
+            - name: Select jobs
+              id: select
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              run: cargo xtask gate-plan --github-output --event "$EVENT_NAME" ${BASE_SHA:+--base "$BASE_SHA"} >> "$GITHUB_OUTPUT"
+
     deps-security:
         name: dependency security (osv-scanner · cargo-deny)
+        needs: changes
+        if: ${{ !cancelled() && needs.changes.outputs.deps_security != 'false' }}
         runs-on: ubuntu-latest
         timeout-minutes: 30
         steps:
