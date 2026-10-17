@@ -614,7 +614,7 @@ pub struct PinnedFile {
     /// request named, not one the person checked out.
     pub branch_is_fallback: bool,
     /// This pin saved a new copy into the project, which its write must
-    /// remove when it does not land. `false` when no copy was made, or when
+    /// take back if the write fails. `false` when no copy was made, or when
     /// a copy of the same bytes already made was reused.
     pub made_copy: bool,
 }
