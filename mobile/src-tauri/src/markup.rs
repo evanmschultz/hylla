@@ -121,6 +121,25 @@ fn staged_name(meta: &MarkupMeta) -> String {
     }
 }
 
+/// Every extension [`staged_name`] knows, as a copy's name must not keep any
+/// of them.
+const VIEWABLE: &[&str] = &["png", "jpg", "jpeg", "heic", "heif", "gif", "webp", "pdf"];
+
+/// The start of a copy's name: the file's name with every picture or PDF
+/// extension taken off. The copy gets the extension of the type it is written
+/// as, so a HEIC sent as `IMG_1.jpg` must not become `IMG_1.jpg-markup.heic`.
+fn copy_stem(file_name: &str) -> String {
+    let mut stem = file_name;
+    while let Some((rest, ext)) = stem.rsplit_once('.') {
+        // `check_name` refuses a leading dot, so `rest` is never empty.
+        if !VIEWABLE.iter().any(|k| ext.eq_ignore_ascii_case(k)) {
+            break;
+        }
+        stem = rest;
+    }
+    stem.to_owned()
+}
+
 fn io(what: &str, path: &Path, e: &std::io::Error) -> String {
     format!("could not {what} {}: {e}", path.display())
 }
@@ -179,10 +198,18 @@ impl MarkupStore {
         std::fs::write(&partial, json).map_err(|e| io("write", &partial, &e))?;
         let done = dir.join(META);
         std::fs::rename(&partial, &done).map_err(|e| io("finish", &done, &e))?;
-        Ok(Staged { original, copies })
+        Ok(Staged {
+            original,
+            copies,
+            stem: copy_stem(&meta.file_name),
+        })
     }
 
     /// Where the viewer reads markup `id`'s file and writes its copies.
+    ///
+    /// A markup staged before staged files carried their media type's
+    /// extension no longer opens: before MVP there is no migration, and its
+    /// copies are still offered and sent as they are.
     ///
     /// # Errors
     /// A malformed id, or a markup that is not kept.
@@ -192,6 +219,7 @@ impl MarkupStore {
         Ok(Staged {
             original: dir.join(ORIGINAL).join(staged_name(&meta)),
             copies: dir.join(COPIES),
+            stem: copy_stem(&meta.file_name),
         })
     }
 
@@ -315,6 +343,8 @@ pub struct Staged {
     pub original: PathBuf,
     /// The folder the viewer writes copies into.
     pub copies: PathBuf,
+    /// What each copy's name starts with, before `-markup`.
+    pub stem: String,
 }
 
 /// The markup whose viewer is open now, which `markup_pending` leaves alone.
@@ -400,7 +430,9 @@ async fn show<R: Runtime>(app: &AppHandle<R>, staged: &Staged) -> Result<(), Str
     let viewer = app
         .try_state::<tauri_plugin_hylla_markup::Viewer<R>>()
         .ok_or_else(|| NOT_HERE.to_owned())?;
-    viewer.open(&staged.original, &staged.copies).await
+    viewer
+        .open(&staged.original, &staged.copies, &staged.stem)
+        .await
 }
 
 /// A viewer showing a file until the person closes it.
@@ -514,7 +546,9 @@ mod tests {
 
     /// The viewer decides how to draw a file from its extension, so the staged
     /// file always carries one that matches its media type, and nothing half
-    /// written sits beside it.
+    /// written sits beside it. A copy is named from the file's name with every
+    /// picture or PDF extension taken off, so a HEIC sent as `IMG_1.jpg` is
+    /// copied as `IMG_1-markup.heic`, never `IMG_1.jpg-markup.heic`.
     #[test]
     fn a_staged_file_carries_the_extension_of_its_media_type() {
         let scratch = Scratch::new("ext");
@@ -523,22 +557,26 @@ mod tests {
             media_type: media_type.into(),
             ..meta(name)
         };
-        let ids = [
-            "00000000-0000-4000-8000-000000000001",
-            "00000000-0000-4000-8000-000000000002",
-            "00000000-0000-4000-8000-000000000003",
-            "00000000-0000-4000-8000-000000000004",
-            "00000000-0000-4000-8000-000000000005",
-            "00000000-0000-4000-8000-000000000006",
+        let rows = [
+            ("photo.jpg", "image/jpeg", "photo.jpg", "photo"),
+            ("PHOTO.JPEG", "image/jpeg", "PHOTO.JPEG", "PHOTO"),
+            ("photo", "image/jpeg", "photo.jpg", "photo"),
+            ("IMG_1.jpg", "image/heic", "IMG_1.jpg.heic", "IMG_1"),
+            ("IMG_2.JPG.heic", "image/heic", "IMG_2.JPG.heic", "IMG_2"),
+            ("scan", "application/pdf", "scan.pdf", "scan"),
+            ("a.b.pdf", "application/pdf", "a.b.pdf", "a.b"),
+            ("notes.bin", "text/plain", "notes.bin", "notes.bin"),
+            ("shot", "image/png", "shot.png", "shot"),
+            ("shot.PNG", "IMAGE/PNG", "shot.PNG", "shot"),
+            ("still", "image/heif", "still.heif", "still"),
+            ("still.heic", "image/heif", "still.heic", "still"),
+            ("loop", "image/gif", "loop.gif", "loop"),
+            ("web", "image/webp", "web.webp", "web"),
+            ("web.webp.png", "image/webp", "web.webp.png.webp", "web"),
         ];
-        for (id, (name, media_type, staged_as)) in ids.iter().zip([
-            ("photo.jpg", "image/jpeg", "photo.jpg"),
-            ("PHOTO.JPEG", "image/jpeg", "PHOTO.JPEG"),
-            ("photo", "image/jpeg", "photo.jpg"),
-            ("IMG_1.jpg", "image/heic", "IMG_1.jpg.heic"),
-            ("scan", "application/pdf", "scan.pdf"),
-            ("notes.bin", "application/x-unknown", "notes.bin"),
-        ]) {
+        for (n, (name, media_type, staged_as, stem)) in rows.into_iter().enumerate() {
+            let id = format!("00000000-0000-4000-8000-{n:012}");
+            let id = id.as_str();
             let staged = store
                 .stage(id, &typed(name, media_type), b"bytes")
                 .expect("staged");
@@ -547,6 +585,7 @@ mod tests {
                 Some(staged_as),
                 "{name} as {media_type}"
             );
+            assert_eq!(staged.stem, stem, "{name} as {media_type}");
             assert_eq!(store.staged(id).expect("again"), staged);
             assert_eq!(std::fs::read(&staged.original).expect("kept"), b"bytes");
             assert_eq!(store.markup(id).expect("markup").meta.file_name, name);
