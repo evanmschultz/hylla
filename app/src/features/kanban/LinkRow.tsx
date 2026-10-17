@@ -19,6 +19,10 @@ import type {
 } from "@/lib/hylla";
 import type { LinkedWhat } from "@/lib/questionLink";
 import {
+  type LinkPreview,
+  useLinkPreviewKeys,
+} from "@/modules/markdown/linkSpace";
+import {
   Alert02Icon,
   Comment01Icon,
   File01Icon,
@@ -30,6 +34,7 @@ import {
   createContext,
   type ReactElement,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -37,7 +42,7 @@ import {
   useState,
 } from "react";
 import { cardAttachments, linkTargetName, linkTargetWhat } from "./board";
-import { LinkOpenerContext } from "./CardText";
+import { LinkOpenerContext, LinkPreviewerContext } from "./CardText";
 
 type AnyCard = KanbanCard | KanbanFreeCard;
 
@@ -192,19 +197,33 @@ interface RowPlace {
   keep: (words: string) => void;
 }
 
-/** A link in the row: pressed, it opens as the same link in the words does. */
+/**
+ * A link in the row: pressed, it opens as the same link in the words does,
+ * and a linked file previews on Space as it does there.
+ */
 function RowLink({
   open,
+  preview = null,
   linkKey,
   place,
   children,
 }: {
   open: (from: HTMLElement) => void;
+  preview?: LinkPreview | null;
   linkKey: string;
   place: RowPlace;
   children: ReactNode;
 }): ReactElement {
   const self = useRef<HTMLAnchorElement | null>(null);
+  const { ref: keysRef, ...keys } = useLinkPreviewKeys(preview);
+  // One ref for both, kept across draws so a hovered link stays hovered.
+  const ref = useCallback(
+    (el: HTMLAnchorElement | null) => {
+      self.current = el;
+      return keysRef(el);
+    },
+    [keysRef],
+  );
   // Runs before the link leaves the page, while focus can still be seen on
   // it; once it is gone the browser has already dropped focus to the body.
   useLayoutEffect(
@@ -217,7 +236,8 @@ function RowLink({
   );
   return (
     <a
-      ref={self}
+      {...keys}
+      ref={ref}
       href={`#${linkKey}`}
       className={CHIP}
       onClick={(e) => {
@@ -245,6 +265,8 @@ function FileEntry({
   status: LinkStatusView;
   place: RowPlace;
 }): ReactElement {
+  const previewer = useContext(LinkPreviewerContext);
+  const preview = open === null ? null : (previewer?.(link) ?? null);
   const name = (
     <>
       <Mark icon={File01Icon} />
@@ -278,7 +300,7 @@ function FileEntry({
           {name}
         </span>
       ) : (
-        <RowLink open={open} linkKey={link.key} place={place}>
+        <RowLink open={open} preview={preview} linkKey={link.key} place={place}>
           {name}
         </RowLink>
       )}

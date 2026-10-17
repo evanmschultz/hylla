@@ -13,6 +13,7 @@ import {
   defaultRemarkPlugins,
   Streamdown,
 } from "streamdown";
+import { type LinkPreview, useLinkPreviewKeys } from "./linkSpace";
 
 /**
  * Complete Markdown as the app shows it: rendered once, not streamed, with
@@ -129,6 +130,11 @@ export interface LinkScope {
   links: readonly KanbanLink[];
   /** What pressing `link` does, or `null` when it opens nothing here. */
   opener: (link: KanbanLink) => ((from: HTMLElement) => void) | null;
+  /**
+   * What Space on `link` previews, or `null` when it previews nothing here
+   * (a card, a comment, a device with no Space preview). Absent: none do.
+   */
+  previewer?: (link: KanbanLink) => LinkPreview | null;
 }
 
 export const LinksContext = createContext<LinkScope | null>(null);
@@ -269,7 +275,8 @@ const LINK_LOOK =
 
 /**
  * A Hylla link: a link where its item names the key and it opens something
- * here; else only its words, with no role, no press and no focus.
+ * here; else only its words, with no role, no press and no focus. Pressed or
+ * Return, it opens; a linked file previews on Space (`linkSpace.ts`).
  */
 function HyllaRef({
   children,
@@ -281,9 +288,15 @@ function HyllaRef({
   const scope = useContext(LinksContext);
   const link = scope?.links.find((l) => l.key === key);
   const open = link === undefined ? null : (scope?.opener(link) ?? null);
+  const preview =
+    link === undefined || open === null
+      ? null
+      : (scope?.previewer?.(link) ?? null);
+  const keys = useLinkPreviewKeys(preview);
   if (open === null) return <span data-hylla-ref-inert="">{children}</span>;
   return (
     <a
+      {...keys}
       href={`#${key}`}
       data-hylla-ref={link?.target.kind}
       className={LINK_LOOK}

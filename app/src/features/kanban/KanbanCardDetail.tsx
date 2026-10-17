@@ -90,6 +90,7 @@ import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import type { LinkPreview as LinkPreviewOpen } from "@/modules/markdown/linkSpace";
 import {
   AtNamesContext,
   type HeadingLevel,
@@ -124,6 +125,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { toast } from "sonner";
 import {
   AttachmentContext,
   type AttachmentHost,
@@ -145,6 +147,7 @@ import { BoardNamesContext } from "./boardNames";
 import {
   CardText,
   LinkOpenerContext,
+  LinkPreviewerContext,
   rendersDifferently,
   type ShownAs,
   ShownAsSwitch,
@@ -171,6 +174,12 @@ import {
   keepRecipients,
   readKeptRecipients,
 } from "./keptRecipients";
+import {
+  type LinkedFileOpening,
+  type LinkedLines,
+  LinkFullView,
+  LinkPreview,
+} from "./LinkedFile";
 import { linksInText } from "./LinkPicker";
 import {
   LinkRow,
@@ -1133,16 +1142,32 @@ function focusLinkedQuestion(
   return true;
 }
 
+/** Opens a linked file's pinned lines: previewed, or full size. */
+type OpenLinked = (opening: LinkedFileOpening) => void;
+
+/** The card's file a file link names, or `undefined` when it is not on it. */
+function linkedFile(
+  card: DetailCard,
+  link: KanbanLink,
+): { file: KanbanAttachment; lines: LinkedLines } | undefined {
+  const target = link.target;
+  if (target.kind !== "file") return undefined;
+  const file = cardAttachments(card).find(
+    (a) => a.attachment_id === target.attachment_id,
+  );
+  return file === undefined ? undefined : { file, lines: target.lines };
+}
+
 /**
  * What pressing a link in the card's text does. A card or a comment opens by
  * the board's one linked jump, as a tapped push does, so the way back and the
- * "not on the board" notice are the same. A file opens as the card's file
- * list opens it, asking first where it must. A person is not a link, and a
- * file not on the card opens nothing.
+ * "not on the board" notice are the same. A file opens full size at its
+ * pinned lines, read by its pin, asking first where it must. A person is not
+ * a link, and a file not on the card opens nothing.
  */
 function linkOpener(
   card: DetailCard,
-  openFile: (attachment: KanbanAttachment, opener: HTMLElement) => void,
+  openLinked: OpenLinked,
 ): (link: KanbanLink) => ((from: HTMLElement) => void) | null {
   return (link) => {
     const target = link.target;
@@ -1151,14 +1176,34 @@ function linkOpener(
       case "comment":
         return () => requestQuestion(target.id, linkTargetWhat(target));
       case "file": {
-        const file = cardAttachments(card).find(
-          (a) => a.attachment_id === target.attachment_id,
-        );
-        return file === undefined ? null : (from) => openFile(file, from);
+        const found = linkedFile(card, link);
+        return found === undefined
+          ? null
+          : (from) =>
+              openLinked({
+                attachment: found.file,
+                lines: found.lines,
+                from,
+                how: "press",
+              });
       }
       case "person":
         return null;
     }
+  };
+}
+
+/** What Space on a link of the card previews: only a file on the card. */
+function linkPreviewer(
+  card: DetailCard,
+  openLinked: OpenLinked,
+): (link: KanbanLink) => LinkPreviewOpen | null {
+  return (link) => {
+    const found = linkedFile(card, link);
+    return found === undefined
+      ? null
+      : (from, how) =>
+          openLinked({ attachment: found.file, lines: found.lines, from, how });
   };
 }
 
@@ -1169,12 +1214,14 @@ function linkOpener(
 function CardHost({
   files,
   openLink,
+  previewLink,
   linkRows,
   namesOnCard,
   children,
 }: {
   files: AttachmentHost;
   openLink: ((link: KanbanLink) => ((from: HTMLElement) => void) | null) | null;
+  previewLink: ((link: KanbanLink) => LinkPreviewOpen | null) | null;
   linkRows: LinkRowHost | null;
   namesOnCard: ((name: string) => boolean) | null;
   children: ReactNode;
@@ -1182,11 +1229,13 @@ function CardHost({
   return (
     <AttachmentContext.Provider value={files}>
       <LinkOpenerContext.Provider value={openLink}>
-        <LinkRowContext.Provider value={linkRows}>
-          <AtNamesContext.Provider value={namesOnCard}>
-            {children}
-          </AtNamesContext.Provider>
-        </LinkRowContext.Provider>
+        <LinkPreviewerContext.Provider value={previewLink}>
+          <LinkRowContext.Provider value={linkRows}>
+            <AtNamesContext.Provider value={namesOnCard}>
+              {children}
+            </AtNamesContext.Provider>
+          </LinkRowContext.Provider>
+        </LinkPreviewerContext.Provider>
       </LinkOpenerContext.Provider>
     </AttachmentContext.Provider>
   );
@@ -2794,10 +2843,16 @@ export function KanbanCardDetail({
   // One store per open card: its blobs are released when the card closes.
   const [store, setStore] = useState<AttachmentStore | null>(null);
   const [opening, setOpening] = useState<Opening | null>(null);
+  // A linked file's pinned lines, previewed or full size.
+  const [linked, setLinked] = useState<{
+    opening: LinkedFileOpening;
+    view: "preview" | "full";
+  } | null>(null);
   // Counts the person's answers to "trust this file?" while the card is open.
   const [answers, setAnswers] = useState(0);
   useEffect(() => {
     setOpening(null);
+    setLinked(null);
     if (cardId === null) return;
     const opened = createAttachmentStore(client);
     setStore(opened);
@@ -2982,8 +3037,16 @@ export function KanbanCardDetail({
     () =>
       card === null
         ? null
-        : linkOpener(card, (attachment, opener) =>
-            setOpening({ attachment, opener }),
+        : linkOpener(card, (opening) => setLinked({ opening, view: "full" })),
+    [card],
+  );
+  // Space previews like Finder on the desktop; the phone opens by a tap.
+  const previewLink = useMemo(
+    () =>
+      card === null || isPhoneBuild()
+        ? null
+        : linkPreviewer(card, (opening) =>
+            setLinked({ opening, view: "preview" }),
           ),
     [card],
   );
@@ -3199,6 +3262,26 @@ export function KanbanCardDetail({
           cardWords,
           titleId,
         );
+  // Today's file, where every file opens (DL-651 item 4): never the linked
+  // version. The desktop only: the phone has no way to read today's file.
+  const openCurrent = (a: KanbanAttachment): (() => void) | undefined =>
+    onOpenFile === undefined || isPhoneBuild()
+      ? undefined
+      : () => {
+          client.attachmentTrust(a.attachment_id).then(
+            (trust) => {
+              setLinked(null);
+              onOpenFile(trust.path, {
+                mediaType: a.media_type,
+                read: () => client.attachmentRead(a.attachment_id, a.size),
+              });
+            },
+            (e: unknown) =>
+              toast.error(
+                `Couldn't open the current ${a.file_name}: ${e instanceof Error ? e.message : String(e)}`,
+              ),
+          );
+        };
   // A marked copy landed on a new comment: said where a comment's is.
   const markupSent = (nodeId: string): void => {
     setSaved({ cardId: card.id, text: "Marked copy sent." });
@@ -3209,6 +3292,7 @@ export function KanbanCardDetail({
   return (
     <CardHost
       openLink={openLink}
+      previewLink={previewLink}
       linkRows={linkRows}
       namesOnCard={namesOnCard}
       files={{
@@ -3729,6 +3813,27 @@ export function KanbanCardDetail({
             }
             onDone={() => setOpening(null)}
           />
+          {linked !== null &&
+            (linked.view === "preview" ? (
+              <LinkPreview
+                key={linked.opening.attachment.attachment_id}
+                client={client}
+                opening={linked.opening}
+                onClose={() => setLinked(null)}
+                onFull={() =>
+                  setLinked({ opening: linked.opening, view: "full" })
+                }
+                onOpenCurrent={openCurrent(linked.opening.attachment)}
+              />
+            ) : (
+              <LinkFullView
+                key={linked.opening.attachment.attachment_id}
+                client={client}
+                opening={linked.opening}
+                onClose={() => setLinked(null)}
+                onOpenCurrent={openCurrent(linked.opening.attachment)}
+              />
+            ))}
           <PhoneMarkupSheet
             client={client}
             cardId={card.id}

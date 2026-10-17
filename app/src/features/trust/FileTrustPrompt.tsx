@@ -126,6 +126,17 @@ export function FileTrustFacts({
         </Fact>
       </dl>
       <dl className="-mt-2 flex flex-col gap-2">
+        {trust.commit !== undefined && (
+          // The bytes asked about are this commit's, not today's file.
+          <Fact label="Commit">
+            <code
+              data-testid="file-trust-commit"
+              className="font-mono break-all"
+            >
+              {trust.commit}
+            </code>
+          </Fact>
+        )}
         <Fact label="Size and type">
           {`${sizeLabel} · ${TYPE_WORD[kind]} (${trust.media_type})`}
         </Fact>

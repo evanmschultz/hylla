@@ -508,3 +508,11 @@ export function useTheme(): ThemeProviderState {
   if (!ctx) throw new Error("useTheme must be used within a <ThemeProvider>");
   return ctx;
 }
+
+/**
+ * The theme, or `null` on a page that mounts no ThemeProvider (the
+ * standalone board route, which paints the stored theme without one).
+ */
+export function useThemeIfAny(): ThemeProviderState | null {
+  return useContext(ThemeProviderContext);
+}

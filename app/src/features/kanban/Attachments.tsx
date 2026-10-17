@@ -111,7 +111,7 @@ function trustAsked(e: unknown): AttachmentTrust | undefined {
     : undefined;
 }
 
-function refusalOf(e: unknown): Refusal {
+export function refusalOf(e: unknown): Refusal {
   const detail =
     e instanceof HyllaClientError && typeof e.body?.detail === "string"
       ? e.body.detail
@@ -433,7 +433,7 @@ export function AttachmentList({
  * The short reason, always; the full text, with the file's path, only when
  * the reader opens "More", with the card's one fold arrow.
  */
-function Refused({ refusal }: { refusal: Refusal }): ReactElement {
+export function Refused({ refusal }: { refusal: Refusal }): ReactElement {
   return (
     <Alert variant="destructive" data-tone="error">
       <AlertTitle>Can't open this file</AlertTitle>
@@ -450,7 +450,7 @@ function Refused({ refusal }: { refusal: Refusal }): ReactElement {
 }
 
 /** What the question about a file says it opens as. */
-function viewerKind(mediaType: string): FileViewerKind {
+export function viewerKind(mediaType: string): FileViewerKind {
   const view = attachmentView(mediaType);
   return view === "other" ? "file" : view;
 }
