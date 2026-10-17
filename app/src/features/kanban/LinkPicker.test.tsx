@@ -235,6 +235,43 @@ describe("the [[ picker", () => {
     await waitFor(() => expect(seen.text).toBe("See [Ride along](./ref/r1)"));
   });
 
+  it("Return before a typed query's list lands links nothing from the old list, and says it is searching", async () => {
+    const cards: LinkCandidates = {
+      items: [
+        { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
+      ],
+      start: 0,
+      total: 1,
+    };
+    let land = (): void => {};
+    const { box } = open({
+      page: ({ request }) =>
+        (request as { query: string }).query === ""
+          ? PAGE
+          : new Promise((r) => {
+              land = () => r(cards);
+            }),
+    });
+    const input = await openPicker(box);
+    typeInQuery(input, "ride");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => {
+      // Long enough for a wrong pick to cross the IPC mock and the client.
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    expect(seen.text).toBe("See [[");
+    expect(seen.links).toEqual([]);
+    expect(screen.queryByRole("group", { name: /Lines of/ })).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Searching…");
+    expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("true");
+    await act(async () => land());
+    await screen.findByRole("option", { name: /Ride along/ });
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(screen.getByRole("listbox").hasAttribute("aria-busy")).toBe(false);
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(seen.text).toBe("See [Ride along](./ref/r1)"));
+  });
+
   it("names the selected row through aria-activedescendant, an option marked selected", async () => {
     const { box } = open();
     const input = await openPicker(box);

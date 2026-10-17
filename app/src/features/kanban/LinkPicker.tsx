@@ -475,9 +475,12 @@ export function LinkPicker({
   onClose: (query: string) => void;
 }): ReactElement {
   const [query, setQuery] = useState("");
-  const [shown, setPage] = useState<{ n: number; page: LinkCandidates } | null>(
-    null,
-  );
+  // `q` is the query the page answers, which the box may have moved past.
+  const [shown, setPage] = useState<{
+    n: number;
+    q: string;
+    page: LinkCandidates;
+  } | null>(null);
   const page = shown?.page ?? null;
   const [failed, setFailed] = useState<string | null>(null);
   const [file, setFile] = useState<Extract<
@@ -506,7 +509,7 @@ export function LinkPicker({
     ask(query).then(
       (p) => {
         if (n !== asked.current) return;
-        setPage({ n, page: p });
+        setPage({ n, q: query, page: p });
         setFailed(null);
       },
       (e: unknown) => {
@@ -527,7 +530,7 @@ export function LinkPicker({
         setPage((s) =>
           s === null || s.n !== from.n || from.n !== asked.current
             ? s
-            : { n: s.n, page: { ...p, items: [...s.page.items, ...p.items] } },
+            : { ...s, page: { ...p, items: [...s.page.items, ...p.items] } },
         );
       },
       (e: unknown) => {
@@ -632,10 +635,24 @@ export function LinkPicker({
     if (file !== null) setFile(null);
     else onClose(query);
   };
+  // The rows on screen answer an older query until the new page lands.
+  const searching = shown !== null && shown.q !== query && failed === null;
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === "Backspace" && query === "" && e.target === input.current) {
       e.preventDefault();
       onClose("");
+    }
+    // Return on a list the typed words did not ask for would link a row
+    // those words never named; it waits for the person to press again on
+    // the new list. The field's own value is read, not the last render's.
+    // cmdk's root skips Return once it is prevented here.
+    if (
+      e.key === "Enter" &&
+      !e.nativeEvent.isComposing &&
+      e.target === input.current &&
+      (shown === null || shown.q !== input.current.value)
+    ) {
+      e.preventDefault();
     }
   };
 
@@ -703,7 +720,10 @@ export function LinkPicker({
           </div>
           {close}
         </div>
-        <CommandList label="What you can link">
+        <CommandList
+          label="What you can link"
+          aria-busy={searching || undefined}
+        >
           <CommandEmpty>
             {page === null && failed === null ? "Looking…" : "Nothing matches."}
           </CommandEmpty>
@@ -741,6 +761,11 @@ export function LinkPicker({
         {file === null && checking !== null && (
           <p className="px-3 py-2 text-body text-muted-foreground">
             Checking {labelOf(checking)} is still on the board…
+          </p>
+        )}
+        {file === null && checking === null && searching && (
+          <p className="px-3 py-2 text-body text-muted-foreground">
+            Searching…
           </p>
         )}
       </div>
