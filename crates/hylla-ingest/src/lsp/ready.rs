@@ -229,14 +229,17 @@ impl ReadyGates {
     /// order: per file, the first use of an imported name another project
     /// file declares, and the first use of any other imported name, the
     /// former asked first; else the name (`name_starts`) of the first node
-    /// among `nodes` its language declares a `unit`.
+    /// among `nodes` its language declares a `unit`, or failing one, a
+    /// `container`.
     ///
-    /// Only a unit: an import statement carries a name too, and rust-analyzer
-    /// answers nothing at a `use` of a crate it cannot find however loaded it
-    /// is, so a file whose first named node is such an import would never pass.
-    /// A unit is a declaration, and a loaded server resolves a declaration's
-    /// own name at least to itself. The declared classes decide, so no import
-    /// kind is named here.
+    /// Only a declaration: an import statement carries a name too, and
+    /// rust-analyzer answers nothing at a `use` of a crate it cannot find
+    /// however loaded it is, so a file whose first named node is such an
+    /// import would never pass. A loaded server resolves a declaration's own
+    /// name at least to itself, a container's included, so a scope declaring
+    /// only containers is gated too. A unit is asked first because some
+    /// containers name another file (`mod helpers;`), which a unit's own name
+    /// never needs. The declared classes decide, so no kind is named here.
     ///
     /// # Errors
     /// [`SymbolError::Read`] when a probed file cannot be read as text, and
@@ -253,6 +256,9 @@ impl ReadyGates {
         let declared = declared_names(nodes);
         let mut by_language = Self::plan_imports(scopes, facts, &declared, documents)?;
         let served: HashSet<&str> = scopes.iter().map(SessionScope::language).collect();
+        // The first container's name per session, used only where the session
+        // declares no unit.
+        let mut containers: BTreeMap<String, Probe> = BTreeMap::new();
         for node in nodes {
             if by_language.len() >= scopes.len() {
                 break;
@@ -273,13 +279,14 @@ impl ReadyGates {
             if by_language.contains_key(label) {
                 continue;
             }
-            if !units
-                .is_unit(&node.core)
-                .map_err(|e| SymbolError::Units(Box::new(e)))?
+            let classify = |e| SymbolError::Units(Box::new(e));
+            let unit = units.is_unit(&node.core).map_err(classify)?;
+            if !unit
+                && (containers.contains_key(label)
+                    || !units.is_named_declaration(&node.core).map_err(classify)?)
             {
                 continue;
             }
-            let language = label;
             let document = documents.get(&locator.file_path)?;
             let Ok((line, character)) = document.position_at(at as usize) else {
                 continue;
@@ -290,7 +297,16 @@ impl ReadyGates {
                 line,
                 character,
             };
-            by_language.insert(language.to_owned(), Gate::OwnName(probe));
+            if unit {
+                by_language.insert(label.to_owned(), Gate::OwnName(probe));
+            } else {
+                containers.insert(label.to_owned(), probe);
+            }
+        }
+        for (label, probe) in containers {
+            by_language
+                .entry(label)
+                .or_insert_with(|| Gate::OwnName(probe));
         }
         Ok(Self { by_language })
     }
@@ -365,7 +381,8 @@ impl ReadyGates {
 
     /// Blocks until the server of `scope` is ready, or its declared readiness
     /// bound runs out. A session with no planned gate is asked at `fallback`
-    /// under the own-name rule; with no fallback either, nothing is asked of
+    /// under the own-name rule, so a caller passes only a declaration's own
+    /// name, never an import; with no fallback either, nothing is asked of
     /// it, so nothing waits on it.
     ///
     /// # Errors
@@ -679,6 +696,94 @@ mod tests {
             (not_ready.path.as_str(), not_ready.own_bound),
             ("src/lib.rs", true)
         );
+    }
+
+    /// Plans every gate of one Rust file under the shipped unit rules, with
+    /// the kinds in `containers` declared `container` instead, from nodes the
+    /// real builder makes.
+    async fn plan_rust(src: &str, containers: &[&str]) -> (ReadyGates, Probe) {
+        use hylla_model::{ArtifactRef, Scope, Snapshot, UnitClass, UnitRules};
+        let (_dir, documents, facts) = world(&[("lib.rs", src)]);
+        let parsed = FileParser::new()
+            .parse_bytes(Utf8Path::new("lib.rs"), src.as_bytes())
+            .expect("parse");
+        let artifact = ArtifactRef::new("github.com/me/ready", "main").expect("artifact");
+        let store = crate::pipeline::StorageNodeLookup::holding(
+            &Scope::Artifact(artifact.clone()),
+            Vec::new(),
+        )
+        .await;
+        let built = crate::builder::CodeBuilder::new(&store)
+            .build_file(
+                &artifact,
+                Snapshot::committed(1).expect("snapshot"),
+                &parsed,
+            )
+            .await
+            .expect("build");
+        let rules: Vec<UnitRules> = hylla_settings::shipped_unit_rules()
+            .expect("shipped seed parses")
+            .into_iter()
+            .map(|rule| {
+                if rule.language() != "rust" {
+                    return rule;
+                }
+                let classes: Vec<(String, UnitClass)> = rule
+                    .iter()
+                    .map(|(kind, class)| {
+                        let class = if containers.contains(&kind) {
+                            UnitClass::Container
+                        } else {
+                            class
+                        };
+                        (kind.to_owned(), class)
+                    })
+                    .collect();
+                UnitRules::new("rust", classes).expect("one class per kind")
+            })
+            .collect();
+        let units = EmbeddingUnits::new(rules).expect("units");
+        let name_starts: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+        let gates = ReadyGates::plan(
+            &[SessionScope::language_wide("rust")],
+            &facts,
+            &built.nodes,
+            &name_starts,
+            &documents,
+            &units,
+        )
+        .expect("plan");
+        let probe = match gates.by_language.get("rust") {
+            Some(Gate::OwnName(probe)) => probe.clone(),
+            other => panic!("expected an own-name gate, got {other:?}"),
+        };
+        (gates, probe)
+    }
+
+    /// A scope whose declarations are all declared `container`, beside a
+    /// `use` of a crate no manifest provides, still gets an own-name gate: a
+    /// container's name resolves to itself, and the import never leaves its
+    /// file however loaded the server is (DL-567). Before containers counted,
+    /// this scope had no gate, and the imports pass fell back to the import.
+    #[tokio::test]
+    async fn a_scope_of_containers_alone_is_gated_at_a_containers_own_name() {
+        let src = "use missing_crate::Thing;\n\npub struct Holder {\n    pub t: u32,\n}\n\npub struct Marker;\n";
+        let (_gates, probe) = plan_rust(src, &["struct_item"]).await;
+        assert!(
+            at(&probe, src).starts_with("Holder {"),
+            "{}",
+            at(&probe, src)
+        );
+    }
+
+    /// Where a scope has both, a unit is asked before a container: a
+    /// container such as `mod helpers;` points at another file, which a
+    /// unit's own name never needs.
+    #[tokio::test]
+    async fn a_unit_is_preferred_over_an_earlier_container() {
+        let src = "pub struct Holder;\n\npub fn run() -> u32 {\n    1\n}\n";
+        let (_gates, probe) = plan_rust(src, &["struct_item"]).await;
+        assert!(at(&probe, src).starts_with("run()"), "{}", at(&probe, src));
     }
 
     /// Candidates come from several files, never more than the bound, so one

@@ -6807,6 +6807,40 @@ mod tests {
         assert_eq!(decl.candidates()[0].workspace, None);
     }
 
+    /// The query-bounds step is the last one: no step leaves its version, so
+    /// a step asked for from there refuses by name, and a file stamped one
+    /// past it, written by a later build, is refused before any step runs.
+    #[tokio::test]
+    async fn the_query_bounds_step_is_last_and_a_later_version_is_refused() {
+        assert_eq!(SCHEMA_VERSION, LSP_QUERY_BOUNDS_STEP);
+        let conn = Connection::open_in_memory().await.expect("open");
+        let past_last = run_step(&conn, LSP_QUERY_BOUNDS_STEP)
+            .await
+            .expect_err("no step leaves the last version");
+        assert!(
+            matches!(&past_last, SettingsError::CorruptRow(m)
+                if m == &format!("no migration step from schema version {LSP_QUERY_BOUNDS_STEP}")),
+            "{past_last:?}"
+        );
+
+        let later = Connection::open_in_memory().await.expect("open");
+        later
+            .execute_batch(&stamp_sql(LSP_QUERY_BOUNDS_STEP + 1))
+            .await
+            .expect("stamp");
+        let refused = migrate(&later)
+            .await
+            .expect_err("a later build's file is refused");
+        assert!(
+            matches!(
+                refused,
+                SettingsError::UnsupportedSchemaVersion { found, supported }
+                    if found == LSP_QUERY_BOUNDS_STEP + 1 && supported == LSP_QUERY_BOUNDS_STEP
+            ),
+            "{refused:?}"
+        );
+    }
+
     /// A file left just before the query-bounds step gains the column, and a
     /// server it already declared reads back keeping the session-wide limits,
     /// which is what it ran with.

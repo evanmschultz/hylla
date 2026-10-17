@@ -1184,7 +1184,7 @@ mod tests {
                 })
                 .collect();
             if decl.language() == "rust" {
-                assert_eq!(own, [Some((300_000, 300_000))]);
+                assert_eq!(own, [Some((600_000, 600_000))]);
             } else {
                 assert!(
                     own.iter().all(Option::is_none),

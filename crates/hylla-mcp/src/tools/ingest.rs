@@ -2111,6 +2111,40 @@ mod tests {
         );
     }
 
+    /// A server's declared query limits reach the server ingest launches,
+    /// each in its own field; a server declaring none keeps the session-wide
+    /// ones. Shipped rust-analyzer declares its own.
+    #[test]
+    fn declared_query_bounds_reach_the_launched_server() {
+        let declared = hylla_settings::LspCandidate {
+            query_bounds: Some(hylla_settings::LspQueryBounds {
+                call_timeout_ms: 1_500,
+                query_deadline_ms: 2_500,
+                why: Some("slow macro".into()),
+            }),
+            ..hylla_settings::LspCandidate::new("srv", vec![])
+        };
+        assert_eq!(
+            server_candidate(&declared).query_bounds,
+            Some(hylla_ingest::QueryBounds {
+                call_timeout: std::time::Duration::from_millis(1_500),
+                query_deadline: std::time::Duration::from_millis(2_500),
+            })
+        );
+        let none = hylla_settings::LspCandidate::new("srv", vec![]);
+        assert_eq!(server_candidate(&none).query_bounds, None);
+        let rust = hylla_settings::shipped_lsp_declarations()
+            .expect("shipped seed")
+            .into_iter()
+            .find(|d| d.language() == "rust")
+            .expect("rust ships a server");
+        assert!(
+            server_candidate(&rust.candidates()[0])
+                .query_bounds
+                .is_some()
+        );
+    }
+
     /// A `doc.pdf_gate` settings.db row reaches the caps the MCP ingest binds
     /// its loader under; with no row, the shipped definition answers.
     #[tokio::test]

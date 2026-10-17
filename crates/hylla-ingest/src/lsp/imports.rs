@@ -25,7 +25,7 @@ use thiserror::Error;
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
-use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
+use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
 use crate::lsp::symbols::{ContainmentDepth, SymbolError};
 use crate::parser::FileFacts;
@@ -409,16 +409,15 @@ fn definitions(
     plan: &Plan,
     ready: &ReadyGates,
 ) -> Result<(Vec<Definition>, Vec<UnresolvedImport>), PassFailure> {
-    let Some(first) = plan.queries.first() else {
+    if plan.queries.is_empty() {
         return Ok((Vec::new(), Vec::new()));
-    };
-    let fallback = Probe {
-        path: first.path.clone(),
-        document: Arc::clone(&first.document),
-        line: first.line,
-        character: first.character,
-    };
-    ready.wait(scope, client, root, Some(&fallback))?;
+    }
+    // Never an import position as the fallback: a server answers nothing
+    // outside the file at the use of a package it cannot find, however loaded
+    // it is (DL-567). A scope declaring anything has a planned gate; one
+    // declaring nothing has no declaration to judge readiness at, and each
+    // use its server leaves in the file is reported unresolved below.
+    ready.wait(scope, client, root, None)?;
     let mut found = Vec::new();
     let mut stayed = Vec::new();
     let mut progress =

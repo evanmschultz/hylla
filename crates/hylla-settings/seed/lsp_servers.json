@@ -141,9 +141,9 @@
           ]
         },
         "query_bounds": {
-          "call_timeout_ms": 300000,
-          "query_deadline_ms": 300000,
-          "why": "rust-analyzer expands a large proc macro the first time a position inside it is asked about, and answers only then: one definition query inside tauri::generate_handler![...] (217 commands) took 100 to 126 s on a 12-core machine, past the session-wide 120 s. 300 s is about 2.4 times the slowest answer measured, so a loaded machine still gets it, and a server that truly hangs still fails loudly within 5 minutes. Both limits move together because an attempt cut off sooner is asked again from the start."
+          "call_timeout_ms": 600000,
+          "query_deadline_ms": 600000,
+          "why": "rust-analyzer expands a large proc macro the first time a position inside it is asked about, and answers only then: definition queries on the imports of a Tauri crate whose generate_handler![...] lists 217 commands took 84 to 241 s on a 12-core machine whose load reached about 130. 600 s is about 2.5 times the slowest answer measured, so a loaded machine still gets it, and a server that truly hangs still fails loudly within 10 minutes. Both limits move together because an attempt cut off sooner is asked again from the start."
         }
       }
     ],

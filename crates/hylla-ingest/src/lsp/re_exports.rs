@@ -29,7 +29,7 @@ use thiserror::Error;
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
-use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
+use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
 use crate::lsp::symbols::{self, ContainmentDepth, Symbol, SymbolError};
 use crate::parser::FileFacts;
@@ -346,20 +346,13 @@ fn definitions(
     plan: &Plan,
     ready: &ReadyGates,
 ) -> Result<Vec<Vec<Vec<SymbolLocation>>>, PassFailure> {
-    let Some((site, name)) = plan
-        .sites
-        .first()
-        .and_then(|site| Some((site, site.names.first()?)))
-    else {
+    if plan.sites.iter().all(|site| site.names.is_empty()) {
         return Ok(Vec::new());
-    };
-    let fallback = Probe {
-        path: site.path.clone(),
-        document: Arc::clone(&site.document),
-        line: name.line,
-        character: name.character,
-    };
-    ready.wait(scope, client, root, Some(&fallback))?;
+    }
+    // Never a re-exported name as the fallback: it sits in a `use`, and a
+    // server answers nothing there for a package it cannot find, however
+    // loaded it is (DL-567). A scope declaring anything has a planned gate.
+    ready.wait(scope, client, root, None)?;
     let mut per_site = Vec::with_capacity(plan.sites.len());
     let mut progress = symbols::QueryProgress::new("re-exports", scope.label(), plan.sites.len());
     for site in &plan.sites {

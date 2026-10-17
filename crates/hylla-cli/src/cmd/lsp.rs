@@ -825,6 +825,97 @@ mod tests {
         );
     }
 
+    /// Declared query limits persist exactly and list back; a blob that is
+    /// not that shape, or a zero limit, refuses with nothing written, so the
+    /// server keeps the limits it had.
+    #[tokio::test]
+    async fn declared_query_bounds_round_trip_and_a_bad_or_zero_one_writes_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let add = |bounds: &str| LspAction::Add {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            root_markers: vec!["Cargo.toml".into()],
+            install_hint: None,
+            initialization_options: None,
+            send_process_id: None,
+            experimental_capabilities: None,
+            ready_signals: vec![],
+            ready_failures: vec![],
+            private_home: false,
+            workspace: None,
+            query_bounds: Some(bounds.to_owned()),
+        };
+        let declared =
+            r#"{"call_timeout_ms":600000,"query_deadline_ms":700000,"why":"slow macro"}"#;
+        let LspReport::Registered(entry) = dispatch(&db, add(declared)).await.expect("add") else {
+            panic!("expected Registered");
+        };
+        let kept = LspQueryBounds {
+            call_timeout_ms: 600_000,
+            query_deadline_ms: 700_000,
+            why: Some("slow macro".into()),
+        };
+        assert_eq!(entry.query_bounds, Some(kept.clone()));
+        for bad in [
+            r#"{"call_timeout_ms":600000}"#,
+            r#"{"call_timeout_ms":"10m","query_deadline_ms":600000}"#,
+            r#"{"call_timeout_ms":600000,"query_deadline_ms":600000,"unknown":1}"#,
+            "not json",
+        ] {
+            let refused = dispatch(&db, add(bad)).await.expect_err(bad);
+            assert!(
+                format!("{refused:#}").contains("--query-bounds"),
+                "{bad}: {refused:#}"
+            );
+        }
+        for zero in [
+            r#"{"call_timeout_ms":0,"query_deadline_ms":600000}"#,
+            r#"{"call_timeout_ms":600000,"query_deadline_ms":0}"#,
+        ] {
+            let refused = dispatch(&db, add(zero)).await.expect_err(zero);
+            assert!(
+                format!("{refused:#}").contains("= 0"),
+                "{zero}: {refused:#}"
+            );
+        }
+        let stored = db.lsp_declaration("rust").await.expect("still declared");
+        assert_eq!(
+            stored.candidates()[0].query_bounds,
+            Some(kept),
+            "a refused declaration replaced the stored one"
+        );
+    }
+
+    /// Through the REAL command tree: `--query-bounds` reaches the action as
+    /// written, and leaving it out declares none.
+    #[test]
+    fn parses_add_with_and_without_query_bounds() {
+        let blob = r#"{"call_timeout_ms":600000,"query_deadline_ms":600000}"#;
+        let bounds_of = |extra: &[&str]| {
+            let mut argv = vec![
+                "hylla",
+                "lsp",
+                "add",
+                "rust",
+                "--command",
+                "rust-analyzer",
+                "--arg",
+                "--root-marker",
+                "Cargo.toml",
+            ];
+            argv.extend_from_slice(extra);
+            match Cli::parse_from(argv).command {
+                Commands::Lsp(LspArgs {
+                    action: LspAction::Add { query_bounds, .. },
+                }) => query_bounds,
+                _ => panic!("expected lsp add"),
+            }
+        };
+        assert_eq!(bounds_of(&["--query-bounds", blob]).as_deref(), Some(blob));
+        assert_eq!(bounds_of(&[]), None);
+    }
+
     /// Through the REAL command tree: hyphenated server args survive, and a
     /// bare `--arg`/`--root-marker` is accepted as the explicit empty form.
     #[test]
