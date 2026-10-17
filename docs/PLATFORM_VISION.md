@@ -73,7 +73,7 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 - notices on desktop + phone; push = self-hosted ntfy over Tailscale, wake-up relay carries no text; silent agent command → person told, never stopped (DL-403, DL-391, DL-393, DL-448)
 
 ## applets
-- applet = user-built client app, own project; the app hosts, Hylla = substrate; MVP in full; templates + components offered, never required; offline = declared local replica (DL-343, DL-419, DL-437, DL-342)
+- applet = user-built client app; its running runtime is separate from its source project, explicitly linked; running it or attaching its card grants no source access; source editing needs declared authority naming project and branch (DL-665); the app hosts, Hylla = substrate; MVP in full; templates + components offered, never required; offline = declared local replica (DL-343, DL-419, DL-437, DL-342)
 - bridge: webview + declared capability bridge over Rust core; native capability only by manifest; data only via scoped pinned query surface, never raw storage; only its declared settings (DL-340, DL-362)
 - phone rules enforced by Hylla: non-conforming applet refused loud before it reaches phone; every rule has a watched-fail test; desktop applet may do more, syncs only in allowed ways (DL-437)
 - open, for applet design session: no server on phone (logic in applet frame, data via Hylla storage calls), first call list, sharing (DL-437)

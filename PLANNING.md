@@ -3736,7 +3736,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 <a id="b23"></a>
 ### B23 · Nesting: sub-cards, replies on replies, and how strict
 
-- **In short:** What is asked: five answers. How board items are stored when everything nests; which of your rules wins when two disagree; how a sub-card shows on the board; what activity deep inside a card lifts; where board fields are kept. "ok" takes every Rec.
+- **In short:** Cards have sub-cards and comments have replies to any depth; a question is a marked comment closed by its answering reply (DL-642). Sub-cards show inside their parent by default, with a child-status bubble; separate board cards are an optional view. Moving a parent never moves its children. The narrower rule wins; agents only tighten, and loosening needs the person's approval (DL-665). Activity lifting and field storage remain separate planning choices.
   - Your idea (TALK card f2edb062): "everything nests"; "a bit of a nested mess, but the container stays the same"; as strict as you want "depending on project, level, space, or applet".
   - Your words since: "why is there a card and a question… we just want the card and the comments."
   - What you see is the same in every storage option: a Sub-cards fold, Reply on every comment, Search this card, Move under…, and a parent chip on the board.
@@ -3810,13 +3810,14 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
     - *Costs:* A schema change for each new field, each with its data step.
     - *Opens or blocks:* Faster filters; a less flexible board.
 - **Debaters:** Designers: four agents each argued one storage option: Keep-kinds, one nesting link, One-type, and a question as a flag on a card or entry. The skeptic showed that a sub-card with no column would hit the run-card check on nine code paths, and kept real columns. The judge picked Keep-kinds as the cheapest. Your words ("we just want the card and the comments") move the Rec to Label-only, the flag design in your form. The one-nesting-link option is dropped: it merges child work and a remark, which mean different things.
-- **Rec: Label-only + Narrowest + Own-tile + Lift-above + Flex-fields.** Cards and comments only: a question is a comment marked "needs you", and your answer is a reply that closes it. Loose by default; your narrowest rule wins, and an agent can only tighten. A sub-card is its own card with a parent chip. Activity lifts every card above it. Board fields stay flexible.
-  - *Why:* Label-only is your words, and it ends the "text shown twice" bug. Keep-kinds is cheaper but keeps the question object you asked to drop; One-type changes every id. You see the same screens in every option. Narrowest matches your words. Own-tile keeps Waiting on you working. Lift-above keeps a busy sub-card from burying its parent.
+- **Implementation direction:** follow DL-642 and DL-665: marked comments for questions, narrower rules, nested-by-default sub-cards with status summaries, and an optional separate-cards view. The options above explain tradeoffs, not unanswered votes on settled requirements. Lift-above and Flex-fields remain recommendations only; neither is approved by the nesting ruling.
+  - *Why:* Marked comments avoid a duplicate question object. Nested-by-default presentation keeps the board readable; optional separate cards expose independent child status without changing identity. The status bubble preserves child-column visibility. Activity lifting is a separate choice, not a consequence of moving a parent.
   - Rust lane 1: replies (`on` from a comment to a comment); the needs-you label and the reply that closes it; today's questions moved over once, on a copy first (DL-601); every walk climbs to the container (answer, follow-up, delete, archive, the board channel, building the thread, search); re-parent a card (loops refused) and re-hang an entry, each writing a board-change line; `reply_to` on comment; `within` (the card and everything under it) plus a path on each search hit; a card read returns its tree, drained page by page, any limit reported; a work.db shape version (DL-595 item 6).
   - Front-end lane after it: the Sub-cards fold, the reply line, "Continue thread" past 3 indents on a phone (never hiding an open question, DL-625 item 2), the parent chip, the breadcrumb, Move under…, and Search this card. An entropy agent runs (DL-576).
   - Rust lane 2, the rules: a settings.db table; the shipped default is one loose row you can edit; it is read fresh on every write; a rule Hylla cannot read refuses every write it covers, naming the rule; scopes today are everywhere, card kind and depth; a project, space, applet or level scope is refused loudly until P1, P6, A1 or L1 gives it something to attach to.
   - Re-parenting stays inside a level (B10's agreed rule); under your L1 answer a, that means one branch.
-- **Needs you:** the five picks above, on card "Q: Nesting: sub-cards, replies on replies, how strict" (2042d042). Flex-fields also needs a DL that says DL-498 item 4 covers artifact rows only.
+- **Ruled design (DL-642, DL-665):** cards and comments nest to any depth; a question is a marked comment, closed by its answering reply. Sub-cards show inside their parent by default; the parent's status bubble counts children by column. The person may turn on a separate-cards view with parent chips. FE and MCP attach/detach preserve child identity. Each child keeps its own column when its parent moves. The narrower rule wins, with loud, clear conflict errors; agents may only tighten and loosening needs the person's approval. These are requirements, not shipped evidence.
+- **Still open:** Lift-above versus Lift-own, and Flex-fields versus Indexed, are not decided by DL-665. Flex-fields needs an explicit ruling on DL-498 item 4; no storage or activity-lifting choice is inferred from the nesting answer.
 - **Tillsyn:** Go Tillsyn nested cards with no depth limit, but comments never nested. Its nesting rules froze when a project was created, and a broken rule file let anything through. This design keeps nesting, adds replies, and keeps rules live and loud. It is stated on its own terms; clash C3 stays with [L1](#l1).
 - **Your answer so far:** "we NEED the tillsyn style 'nesting', everything nests … comments get direct comments, sub cards get direct comments and those can get sub comments … the container stays the same … hylla NEEDS to be able to be as strict as the user wants depending on project, level, space, or applet" (TALK card f2edb062). Then: "why is there a card and a question… we just want the card and the comments" (quoted on card 2042d042).
 - **Missing to decide:**
@@ -5590,7 +5591,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 <a id="a1"></a>
 ### A1 · What an applet is
 
-- **In short:** What is asked: what record does Hylla keep for an applet: a project tagged 'applet', a folder inside another project, or a separate applet list?
+- **In short:** The running applet is separate from the code project that made it, with an explicit link between them (DL-665). Running it or attaching its card grants no source access. The source project's representation and the runtime's storage shape remain technical planning choices, not one automatically shared record.
   - Applet = a small app you build yourself, like a crossword, that runs inside Hylla on the phone or the Mac.
   - Already ruled: an applet is its own project (DL-343 item 3). Applets are in MVP 'in full' (DL-419 item 4).
   - Example: your crossword shows in the Projects list with an 'applet' tag, beside 'hylla' and 'bage'.
@@ -5604,17 +5605,17 @@ The terminal lane does not wait on projects, except names, the project filter an
   - *pinned data scope*: The fixed list of data an applet may read: which artifact, which branch, which version, set in advance (DL-340 item 4).
   - *switch the device's project*: Moving the whole app on that device (board, files, terminals) to another project. See S1.
 - **Ruled:** "An applet is its own project" (DL-343 item 3). Applets are MVP "in full" (DL-419 item 4).
-- **Rec: a.** An applet is a normal project with one extra tag, 'applet'. It is listed in Projects with an 'applets' filter. Running it does not switch your device's project. All three reviewers agree.
+- **Ruled relationship (DL-665):** model the runtime separately from its originating code project and link them explicitly. The runtime can be outside project navigation; running it need not switch the device's selected project. An applet agent edits its source only under declared authority naming the project and branch. A project tagged 'applet' remains a possible source-project representation, never an automatic grant of its trust, data scope or edit permissions to the runtime.
   - *Means (a, a project of kind 'applet', Rec):* An applet is a normal project with one extra tag. It is listed in Projects with an 'applets' filter. Opening the crossword runs it, but your device stays in the project you were in.
   - *Costs (a):* Small, on top of the projects table (P1).
-  - *Opens or blocks (a):* Opens: the applet gets folder trust, a .hylla/ folder, branches and a fixed list of data it may read (its pinned data scope) from the project record. Changes A2: the data the applet may read is its project's artifacts and resources. Raises a question nobody has asked: does each applet also get its own board?
+  - *Opens or blocks (a):* The source project can carry folder trust, declarations and branches. The linked runtime receives only its separately declared capabilities and pinned data scope; it does not inherit source-project access. Whether the runtime has its own board remains open.
   - *Means (b, a folder inside a host project):* Your crossword lives as apps/crossword/ inside, say, the hylla repo, and the hylla project lists it.
   - *Costs (b):* Medium: projects need a list of children, and each applet needs its own fixed list of data it may read (pinned data scope).
   - *Opens or blocks (b):* Fits a repo that holds several applets. Applet work sits on the host project's board. Reads DL-343 'its own project' loosely.
   - *Means (c, a separate applet list and screen):* An 'Applets' screen with its own records; each applet points at a folder, maybe at a project.
   - *Costs (c):* Medium: a new store, a new screen, and a fixed list of data each applet may read (pinned data scope).
   - *Opens or blocks (c):* Two lists to keep in step with projects. No board link unless added. Needs its own sharing story (A5, S9).
-  - *Why:* Option a follows DL-343 literally, and one record type means an applet gets trust, .hylla/, branches and a data scope with no extra machinery. The applet research leaned a; all three planning debaters (Foundation, Path, Person) agreed.
+  - *Why:* A source project may reuse normal project machinery without conflating development authority with runtime capabilities. DL-665 requires the explicit runtime/source distinction regardless of the eventual storage representation.
 - **Missing to decide:** Rests on P1 (where projects are stored), not yet answered. Whether each applet gets its own board is not asked anywhere.
 - **Card:** `d6d0037d`.
 - **Unblocks:** Wave 6: applets, starting with the real-device test, then storage, address and frame.
@@ -5844,6 +5845,7 @@ The terminal lane does not wait on projects, except names, the project filter an
     - a **harness-less agent**: an OpenAI-compatible endpoint with Hylla's tools in-process (the route summaries already use, DL-478).
     - Both kinds take their address and model from Hylla's routing ([P13](#p13)); every model call that uses a valv secret leaves through valv (DL-622 item 1).
   - **The user defines it:** what tools, abilities and prompts each agent gets. Hylla enforces the declaration (hardcodes nothing).
+  - **Source editing (DL-665):** an agent called by an applet may edit its originating source only under declared authority naming the source project and branch. Running the applet or attaching its card grants nothing. Runtime placement, board nesting and source-edit authority are separate.
   - **A tool builder:** users declare tools through the local Hylla API, so applets can build and call their own.
   - **Hylla mods:** the same plumbing powers Hylla's own customisation, like Claude Code mods and the DeepSeek harness plugins, built into Hylla.
 - **Questions for the session:**
@@ -7394,7 +7396,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [B22](#b22) — a "Waiting for agent" column: an answered card moves there by itself and goes to the right agent?
 > 
 
-[B23](#b23) — **Needs you** (card 2042d042) · nesting, how stored: Label-only (Rec: cards and comments only; a question is a comment marked "needs you", your reply closes it), Keep-kinds (cheaper; keeps the question object) or One-type (costliest)? When your rules disagree: Narrowest (Rec) or Only-tighten? Sub-cards on the board: Own-tile (Rec) or Inside-only? Activity inside a card: Lift-above (Rec) or Lift-own? Board fields: Flex-fields (Rec; DL-498 item 4 covers artifact rows only) or Indexed?
+[B23](#b23) — **Ruled requirements: DL-642, DL-665.** Cards/comments nest; questions are marked comments closed by replies. Children appear inside parents with status counts; separate board cards are optional. Parent moves never move children. Narrower rules win loudly; agents only tighten, user-approved loosening is allowed. FE/MCP attach-detach preserve identity. Still open separately: Lift-above versus Lift-own; Flex-fields versus Indexed. Requirements are not shipped evidence.
 > 
 
 **Audit**
