@@ -8,19 +8,21 @@ use hylla_config::{Cascade, Layer, PinnedLeaf};
 pub use hylla_settings::VIEW_AND_TYPE;
 use hylla_settings::{
     AddressOrder, AddressPreference, InvalidPhoneLink, PhoneLink, PhoneLinkRoutes, Route,
-    TailscaleLookup,
+    RouteClaim, TailscaleLookup,
 };
 
 /// What is known about an offered address, which is what the panel names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AddressKind {
-    /// Tailscale itself lists it for this machine.
+    /// Tailscale itself lists it for this machine, or the tailnet's route
+    /// leaves from it and the default route does not.
     Tailscale,
     /// A private home or office network address.
     Lan,
-    /// Shared space (100.64.0.0/10) that Tailscale does not claim: an ISP's
-    /// carrier NAT uses the same range, so it is named by address alone.
+    /// Shared space (100.64.0.0/10) that neither Tailscale nor the routing
+    /// table claims: an ISP's carrier NAT uses the same range, so it is named
+    /// by address alone.
     Other,
 }
 
@@ -44,15 +46,20 @@ pub struct AddressChoice {
     pub take: bool,
 }
 
+/// 100.64.0.0/10: Tailscale's addresses and an ISP's carrier NAT alike.
+fn shared_space(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (64..128).contains(&b)
+}
+
 /// Only an address a phone can be told to dial: never a wildcard, loopback,
 /// or public address, so a choice can never open the link to the internet.
-/// `tailnet` is what Tailscale lists for this machine; the range alone never
-/// makes an address Tailscale.
+/// `tailnet` is what Tailscale lists for this machine, or what the declared
+/// route claim reads from the routing table; the range alone never makes an
+/// address Tailscale.
 #[must_use]
 pub fn address_kind(ip: std::net::Ipv4Addr, tailnet: &[std::net::Ipv4Addr]) -> Option<AddressKind> {
-    let [a, b, ..] = ip.octets();
-    let shared = a == 100 && (64..128).contains(&b);
-    if !shared && !ip.is_private() {
+    if !shared_space(ip) && !ip.is_private() {
         None
     } else if tailnet.contains(&ip) {
         Some(AddressKind::Tailscale)
@@ -73,15 +80,45 @@ fn tailnet_ips(lookup: &TailscaleLookup) -> Vec<std::net::Ipv4Addr> {
         .unwrap_or_default()
 }
 
+/// Runs the CLI (`$@`) beside a watcher that blocks reading stdin, a pipe
+/// whose only write end this process holds. The kernel closes that end when
+/// this process ends in any way, quit, crash or SIGKILL, so the watcher reads
+/// EOF and kills the whole process group, where no code of ours could run.
+/// The CLI gets fd 3 closed and a null stdin, so it holds no end of the pipe.
+#[cfg(unix)]
+const LOOKUP_SUPERVISOR: &str =
+    "exec 3<&0; (read -r _ <&3; kill -s KILL 0) >/dev/null 2>&1 & exec \"$@\" 3<&- </dev/null";
+
 fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ipv4Addr>> {
     use std::io::Read as _;
-    let mut child = std::process::Command::new(cli)
+    #[cfg(unix)]
+    let (mut command, owner_alive) = {
+        // std's pipe is close-on-exec, so no other child this app spawns can
+        // hold the write end open past this process.
+        let (reader, writer) = std::io::pipe().ok()?;
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", LOOKUP_SUPERVISOR, "sh", cli])
+            .stdin(reader);
+        // Its own process group, so giving up kills the whole CLI: Tailscale's
+        // shipped wrapper script runs the real binary without `exec`, and
+        // killing only the script orphaned one hung CLI per look.
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        (command, writer)
+    };
+    #[cfg(not(unix))]
+    let (mut command, owner_alive) = {
+        let mut command = std::process::Command::new(cli);
+        command.stdin(std::process::Stdio::null());
+        (command, ())
+    };
+    command
         .args(["ip", "-4"])
-        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(std::process::Stdio::null());
+    let mut child = command.spawn().ok()?;
+    // Drops this process's copy of the read end; only the watcher reads.
+    drop(command);
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_millis(lookup.wait_ms.get());
     let status = loop {
@@ -91,6 +128,13 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
                 std::thread::sleep(std::time::Duration::from_millis(lookup.poll_ms.get()));
             }
             Ok(None) | Err(_) => {
+                // The child is not yet reaped, so its pid still names its
+                // group and cannot have been reused for another.
+                #[cfg(unix)]
+                if let Ok(group) = libc::pid_t::try_from(child.id()) {
+                    // SAFETY: kill(2) takes plain integers and touches no memory.
+                    unsafe { libc::kill(-group, libc::SIGKILL) };
+                }
                 // Best effort: a child that will not die is reaped by the OS
                 // when this process exits; the lookup has already given up.
                 let _ = child.kill();
@@ -99,6 +143,9 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
             }
         }
     };
+    // The CLI has exited; closing the pipe lets the watcher end itself and
+    // anything the CLI left running in its group.
+    drop(owner_alive);
     let mut out = String::new();
     child.stdout.take()?.read_to_string(&mut out).ok()?;
     status
@@ -147,9 +194,52 @@ pub fn address_choices(
 }
 
 fn address_choices_with(lookup: &TailscaleLookup, order: &AddressOrder) -> Vec<AddressChoice> {
-    let tailnet = tailnet_ips(lookup);
-    let routed = lookup.route_probes.iter().copied().filter_map(route_source);
+    let sources: Vec<_> = lookup
+        .route_probes
+        .iter()
+        .map(|&probe| (probe, route_source(probe)))
+        .collect();
+    choices_seen(
+        tailnet_ips(lookup),
+        &sources,
+        lookup.route_claim.as_ref(),
+        order,
+    )
+}
+
+/// `listed` is Tailscale's own list; `sources` is each route probe and the
+/// address its route leaves from.
+fn choices_seen(
+    listed: Vec<std::net::Ipv4Addr>,
+    sources: &[(std::net::SocketAddrV4, Option<std::net::Ipv4Addr>)],
+    claim: Option<&RouteClaim>,
+    order: &AddressOrder,
+) -> Vec<AddressChoice> {
+    let mut tailnet = listed;
+    if let Some(ip) = claim.and_then(|claim| route_claimed(claim, sources)) {
+        if !tailnet.contains(&ip) {
+            tailnet.push(ip);
+        }
+    }
+    let routed = sources.iter().filter_map(|(_, source)| *source);
     choices_from(tailnet.iter().copied().chain(routed), &tailnet, order)
+}
+
+/// Tailscale's address as the routing table shows it: the tailnet probe leaves
+/// from shared space, and from an address the default route does not use.
+/// Carrier NAT gives both probes the same source, so it claims nothing.
+fn route_claimed(
+    claim: &RouteClaim,
+    sources: &[(std::net::SocketAddrV4, Option<std::net::Ipv4Addr>)],
+) -> Option<std::net::Ipv4Addr> {
+    let source = |probe| {
+        sources
+            .iter()
+            .find(|(p, _)| *p == probe)
+            .and_then(|(_, source)| *source)
+    };
+    let tailnet = source(claim.tailnet_probe)?;
+    (shared_space(tailnet) && Some(tailnet) != source(claim.default_probe)).then_some(tailnet)
 }
 
 /// Classified, deduplicated, and sorted by the declared order; kinds it
@@ -1053,6 +1143,7 @@ mod tests {
                 poll_ms: std::num::NonZeroU64::new(10).expect("non-zero"),
                 clis: vec![cli.clone()],
                 route_probes: vec![],
+                route_claim: None,
             };
             let started = std::time::Instant::now();
             let found = tailnet_ips(&lookup);
@@ -1069,6 +1160,241 @@ mod tests {
                 && (ms(150)..ms(1_200)).contains(&short)
                 && long >= ms(1_200),
             "150ms wait took {short:?}, 1200ms wait took {long:?}"
+        );
+    }
+
+    /// Tailscale's CLI ships as a wrapper script that runs the real binary
+    /// without `exec`, so killing only the spawned process orphans the CLI.
+    /// This fake does the same: its inner shell records its own pid, then
+    /// becomes the hanging "CLI".
+    #[test]
+    fn a_hanging_cli_behind_a_wrapper_leaves_nothing_running() {
+        let pid_dir = tempfile::tempdir().expect("a temp dir");
+        let pid_file = pid_dir.path().join("cli.pid");
+        let (_dir, cli) = fake_cli(&format!(
+            "sh -c 'echo $$ > \"{}\"; exec sleep 30'",
+            pid_file.display()
+        ));
+        let lookup = TailscaleLookup {
+            wait_ms: std::num::NonZeroU64::new(2_000).expect("non-zero"),
+            poll_ms: std::num::NonZeroU64::new(10).expect("non-zero"),
+            clis: vec![cli],
+            route_probes: vec![],
+            route_claim: None,
+        };
+        let found = tailnet_ips(&lookup);
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .expect("the inner CLI started before the wait ran out")
+            .trim()
+            .parse()
+            .expect("a pid");
+        // A killed process stays a zombie until launchd reaps it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let alive = |pid| unsafe { libc::kill(pid, 0) } == 0;
+        while alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let survived = alive(pid);
+        if survived {
+            // Never leave the leak behind for the next test run.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert_eq!((found, survived), (vec![], false));
+    }
+
+    /// How the owner stand-in ends while its lookup hangs.
+    const OWNER_END_ENV: &str = "HYLLA_TEST_LOOKUP_OWNER_END";
+    const OWNER_CLI_ENV: &str = "HYLLA_TEST_LOOKUP_OWNER_CLI";
+    const OWNER_PID_FILE_ENV: &str = "HYLLA_TEST_LOOKUP_OWNER_PID_FILE";
+
+    /// Not a test: the app stand-in the two owner tests run in a process of
+    /// its own, because only a separate process can quit or be SIGKILLed
+    /// while its lookup hangs. Ignored so a normal run reports it skipped.
+    #[test]
+    #[ignore = "run by the lookup-owner tests as their app stand-in"]
+    fn lookup_owner_stand_in() {
+        let (Ok(end), Ok(cli), Ok(pid_file)) = (
+            std::env::var(OWNER_END_ENV),
+            std::env::var(OWNER_CLI_ENV),
+            std::env::var(OWNER_PID_FILE_ENV),
+        ) else {
+            panic!("run only by the lookup-owner tests");
+        };
+        let lookup = TailscaleLookup {
+            // Far past every bound below, so only the owner's end can stop it.
+            wait_ms: std::num::NonZeroU64::new(600_000).expect("non-zero"),
+            poll_ms: std::num::NonZeroU64::new(10).expect("non-zero"),
+            clis: vec![cli],
+            route_probes: vec![],
+            route_claim: None,
+        };
+        std::thread::spawn(move || tailnet_ips(&lookup));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(PATIENT_MS);
+        while !std::path::Path::new(&pid_file).exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        match end.as_str() {
+            // A normal quit: the process exits with the lookup thread still
+            // waiting, as the app does when it is closed mid-lookup.
+            "quit" => std::process::exit(0),
+            // The test SIGKILLs this process; park until it does.
+            _ => std::thread::sleep(std::time::Duration::from_secs(600)),
+        }
+    }
+
+    /// How long a hung CLI may outlive its owner: the kernel closes a dead
+    /// process's files at once, so this is only scheduling slack.
+    const OWNER_GONE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Runs the stand-in, ends it by `end`, and says whether the hung inner
+    /// CLI was still running `OWNER_GONE_BOUND` after its owner was gone.
+    fn cli_outlives_owner(end: &str) -> bool {
+        let pid_dir = tempfile::tempdir().expect("a temp dir");
+        let pid_file = pid_dir.path().join("cli.pid");
+        // A wrapper that runs the hanging "CLI" without exec, as Tailscale's
+        // shipped script does.
+        let (_dir, cli) = fake_cli(&format!(
+            "sh -c 'echo $$ > \"{}\"; exec sleep 60'",
+            pid_file.display()
+        ));
+        let name = module_path!()
+            .split_once("::")
+            .map(|(_, rest)| format!("{rest}::lookup_owner_stand_in"))
+            .expect("a crate-qualified module path");
+        let mut owner = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .args([name.as_str(), "--exact", "--ignored", "--nocapture"])
+            .env(OWNER_END_ENV, end)
+            .env(OWNER_CLI_ENV, &cli)
+            .env(OWNER_PID_FILE_ENV, &pid_file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the stand-in starts");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(PATIENT_MS);
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<libc::pid_t>().ok())
+            {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stand-in's CLI never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        if end != "quit" {
+            owner.kill().expect("SIGKILL the stand-in");
+        }
+        let status = owner.wait().expect("the stand-in ends");
+        assert!(
+            end != "quit" || status.success(),
+            "the stand-in did not quit cleanly: {status:?}"
+        );
+        let alive = |pid| unsafe { libc::kill(pid, 0) } == 0;
+        let gone_by = std::time::Instant::now() + OWNER_GONE_BOUND;
+        while alive(pid) && std::time::Instant::now() < gone_by {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let survived = alive(pid);
+        if survived {
+            // Never leave the leak behind for the next test run.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        survived
+    }
+
+    /// The app quits while a lookup hangs: the CLI must not keep running.
+    #[test]
+    fn quitting_during_a_hung_lookup_leaves_no_cli_running() {
+        assert!(!cli_outlives_owner("quit"), "the hung CLI outlived a quit");
+    }
+
+    /// The app is SIGKILLed while a lookup hangs, so none of its code runs
+    /// after: the CLI must still be gone within the bound.
+    #[test]
+    fn a_sigkilled_app_leaves_no_hung_cli_past_the_bound() {
+        assert!(
+            !cli_outlives_owner("kill"),
+            "the hung CLI outlived a SIGKILLed owner by {OWNER_GONE_BOUND:?}"
+        );
+    }
+
+    fn claim() -> RouteClaim {
+        hylla_settings::shipped_tailscale_lookup()
+            .expect("the seed parses")
+            .route_claim
+            .expect("the seed declares a route claim")
+    }
+
+    /// The tailnet probe and the default-route probe, leaving from `tailnet`
+    /// and `default`, as the shipped claim names them.
+    fn sources(
+        tailnet: Option<std::net::Ipv4Addr>,
+        default: Option<std::net::Ipv4Addr>,
+    ) -> Vec<(std::net::SocketAddrV4, Option<std::net::Ipv4Addr>)> {
+        let claim = claim();
+        vec![
+            (claim.tailnet_probe, tailnet),
+            (claim.default_probe, default),
+        ]
+    }
+
+    /// The CLI hangs, so it lists nothing; the tailnet route still leaves from
+    /// a shared-space address the default route does not, which only Tailscale
+    /// does. That address is Tailscale and a route a phone may use.
+    #[test]
+    fn a_tailnet_route_names_tailscale_when_the_cli_lists_nothing() {
+        let (tailnet, lan) = (ip("100.109.253.88"), ip("192.168.1.81"));
+        let choices = choices_seen(
+            vec![],
+            &sources(Some(tailnet), Some(lan)),
+            Some(&claim()),
+            &shipped_order(),
+        );
+        let listen = std::net::SocketAddr::from((tailnet, 4960));
+        assert_eq!(
+            (
+                choices.iter().find(|c| c.ip == tailnet).map(|c| c.kind),
+                candidates(listen, &choices)[0].1,
+            ),
+            (Some(AddressKind::Tailscale), Some(Route::Tailscale))
+        );
+    }
+
+    /// An ISP's carrier NAT puts the default route itself in shared space:
+    /// both probes leave from one address, which stays on no route. With no
+    /// claim declared, or a tailnet route outside shared space, nothing is
+    /// claimed either.
+    #[test]
+    fn carrier_nat_or_no_declared_claim_names_nothing_tailscale() {
+        let (cgnat, lan) = (ip("100.72.3.4"), ip("192.168.1.81"));
+        let at = |ip: std::net::Ipv4Addr| std::net::SocketAddr::from((ip, 4960));
+        let seen = |sources: &[_], claim: Option<&RouteClaim>, listen| {
+            let choices = choices_seen(vec![], sources, claim, &shipped_order());
+            (
+                choices.iter().find(|c| at(c.ip) == listen).map(|c| c.kind),
+                candidates(listen, &choices)[0].1,
+            )
+        };
+        let claim = claim();
+        assert_eq!(
+            [
+                seen(&sources(Some(cgnat), Some(cgnat)), Some(&claim), at(cgnat)),
+                seen(&sources(Some(cgnat), Some(lan)), None, at(cgnat)),
+                seen(
+                    &sources(Some(lan), Some(ip("10.0.0.5"))),
+                    Some(&claim),
+                    at(lan)
+                ),
+            ],
+            [
+                (Some(AddressKind::Other), None),
+                (Some(AddressKind::Other), None),
+                (Some(AddressKind::Lan), Some(Route::Lan)),
+            ]
         );
     }
 
@@ -1098,13 +1424,15 @@ mod tests {
 
     /// A fake CLI, so the suite never runs this machine's real Tailscale; the
     /// shipped route probes still read this machine's routes, which only
-    /// consults the routing table.
+    /// consults the routing table. No route claim: this machine's own tailnet
+    /// route would name a second Tailscale address the CLI never listed.
     #[test]
     fn every_detected_choice_is_classified_unique_and_tailscale_first() {
         let (_dir, cli) = fake_cli("echo 100.64.0.9");
         let lookup = TailscaleLookup {
             clis: vec![cli],
             wait_ms: std::num::NonZeroU64::new(PATIENT_MS).expect("non-zero"),
+            route_claim: None,
             ..hylla_settings::shipped_tailscale_lookup().expect("the seed parses")
         };
         let tailnet = tailnet_ips(&lookup);
