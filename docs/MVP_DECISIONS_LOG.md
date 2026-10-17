@@ -20200,3 +20200,34 @@ can change behaviour, so leaving them out of a unit is not cosmetic.
 Broken if: a decorator or attribute that the language attaches to a unit is stored outside it; a
 change to one does not re-key its unit when the declaration says it should; embed-on with key-off is
 accepted.
+
+## DL-679 · A SESSION STARTS SMALL; MEMORY, PLANNING AND DEFERRED ITEMS BECOME SMALL BOARD CARDS WITH ONE HOME PER FACT, AFTER A PROVEN NARROW READ (dev-ruled 2026-10-17, card ca331c05, answer "Yes"; orch and planner agreed on card f5b23011)
+
+His words: "Filling context simply starting is NOT something we can have… we could easily add a column
+that is memory, and one for planning… as long as getting things from a nested card can get only that
+nested bit instead of the whole card… agents can get only the specific thing they need fast and
+easy and reducing tokens… keeping it clean and organized and up to date and not stale."
+
+1. A session starts with only what it cannot act without: authority, safety, board communication,
+   its role's limits, and how to find the rest. Machine detail and the large memory index are
+   fetched on demand, by fixed triggers (e.g. machine rules before any build or app action). A
+   required read that fails blocks that action; moving a rule never makes it optional.
+2. Memory, open planning and deferred items become atomic board cards, one home per fact, each
+   with a stable id, subject, scope, a source or ruling link, and links to related cards. A parent
+   card is a short index, never a copy of its children. Never two editable copies of one fact.
+   Constitution detail moves only after its authority and history are agreed; files keep git
+   history, cards keep their own.
+3. First, prove the narrow read: reading a child card returns only that child, not its parent's or
+   siblings' text or the whole thread; search finds a piece without returning all its text; a
+   second agent tries to refute it. If the narrow read is missing, the smallest change to add it
+   comes to him first.
+4. Measured: cold start and compact-then-resume per role, counting tool schemas, auto-loaded files,
+   replayed items and requested reads separately. Budget: a cold start under 70k tokens and under
+   15% of the session's compact window. A budget is never met by cutting rules or dropping unread
+   items.
+5. Order: the narrow-read probe, cold-start measurements, memory moved first, measure again, then
+   the rest.
+
+Broken if: a session's cold start exceeds the budget; a required rule is skipped because its read
+failed; a fact has two editable homes; a child-card read returns its parent's or siblings' bodies;
+content moves before the narrow read is proven.
