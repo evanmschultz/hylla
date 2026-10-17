@@ -5,5 +5,9 @@
     "tailscale",
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
   ],
-  "route_probes": ["100.100.100.100:53", "192.0.2.1:9"]
+  "route_probes": ["100.100.100.100:53", "192.0.2.1:9"],
+  "route_claim": {
+    "tailnet_probe": "100.100.100.100:53",
+    "default_probe": "192.0.2.1:9"
+  }
 }
