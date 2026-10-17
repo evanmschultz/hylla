@@ -204,15 +204,20 @@ pub async fn build(
     let mut unsupported_languages = Vec::new();
     for answer in answers {
         let answered = answer.output.map_err(|e| {
-            e.not_ready(&answer.language, &answer.command, root)
-                .map_or_else(
-                    || ImplementsEdgeError::Query {
-                        language: answer.language.clone(),
-                        command: answer.command.clone(),
-                        cause: e.to_string(),
-                    },
-                    ImplementsEdgeError::NotReady,
-                )
+            e.not_ready(
+                &answer.language,
+                &answer.command,
+                root,
+                answer.query_bounds.is_some(),
+            )
+            .map_or_else(
+                || ImplementsEdgeError::Query {
+                    language: answer.language.clone(),
+                    command: answer.command.clone(),
+                    cause: e.to_string(),
+                },
+                ImplementsEdgeError::NotReady,
+            )
         })?;
         // One language may answer through several project sessions.
         if answered.unsupported && !unsupported_languages.contains(&answer.language) {
@@ -313,7 +318,17 @@ fn implementors(
                     unsupported: true,
                 });
             }
-            Err(e) => return Err(e.into()),
+            // Asked at a declaration's own name in the project: a ready
+            // server's refusal there is a wrong position or a broken server,
+            // never "implemented by nothing", so it fails the pass, named.
+            Err(e) => {
+                return Err(PassFailure::asked_at(
+                    "implements",
+                    &query.path,
+                    query.line,
+                    query.character,
+                )(e));
+            }
         };
         for site in sites {
             // The site is where the implementor NAMES what it implements, not
@@ -333,12 +348,22 @@ fn implementors(
             if names_its_own_obligation(site_symbols, at, &query.node) {
                 continue;
             }
-            for declaration in client.definition(
-                &site.path,
-                site_document.text(),
-                site.start_line,
-                site.start_char,
-            )? {
+            // The site is a position the same server just named in the
+            // project, so its refusal to follow it is not a gap either.
+            for declaration in client
+                .definition(
+                    &site.path,
+                    site_document.text(),
+                    site.start_line,
+                    site.start_char,
+                )
+                .map_err(PassFailure::asked_at(
+                    "implements",
+                    &rel,
+                    site.start_line,
+                    site.start_char,
+                ))?
+            {
                 found.push(Implementor {
                     of: query.node.clone(),
                     path: declaration.path,

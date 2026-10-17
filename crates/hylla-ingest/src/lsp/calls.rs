@@ -38,15 +38,17 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
 #[error(
     "`{language}` server `{command}` did not answer {request} for {path} within the declared \
-     lsp.session_bounds.{bound} = {} ms{}. Nothing was published. {} If it is still loading, \
-     declare a longer bound: `hylla settings set lsp.session_bounds '{{\"{bound}\": <ms>}}'`. \
+     {} = {} ms{}. Nothing was published. {} If it is still loading, declare a longer bound: {}. \
      Last seen: {cause}",
+    Declared(bound, language, *own_bound),
     after.as_millis(),
     per_attempt.map_or_else(String::new, |each| format!(
-        ", each attempt waiting at most lsp.session_bounds.call_timeout_ms = {} ms",
+        ", each attempt waiting at most {} = {} ms",
+        Declared("call_timeout_ms", language, *own_bound),
         each.as_millis()
     )),
-    Meaning(bound, *still_loading)
+    Meaning(bound, *still_loading),
+    Fix(bound, language, *own_bound)
 )]
 pub struct ServerTimedOut {
     /// Parser language name.
@@ -71,8 +73,49 @@ pub struct ServerTimedOut {
     /// its declared ready signal never held. Time can cure that; a probe that
     /// never left its file, with the signal held, it cannot.
     pub still_loading: bool,
+    /// Whether `bound` is declared by the server's own declaration
+    /// (`query_bounds`) rather than the session-wide `lsp.session_bounds`, so
+    /// the message points at the setting that really holds it.
+    #[serde(rename = "declared_by_server")]
+    pub own_bound: bool,
     /// bage's refusal, verbatim.
     pub cause: String,
+}
+
+/// Where a bound is declared, as its settings name.
+struct Declared<'a>(&'a str, &'a str, bool);
+
+impl std::fmt::Display for Declared<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(bound, language, own) = self;
+        if *own {
+            write!(f, "`{language}` server declaration's query_bounds.{bound}")
+        } else {
+            write!(f, "lsp.session_bounds.{bound}")
+        }
+    }
+}
+
+/// The command that declares a longer `bound` where it is declared.
+struct Fix<'a>(&'a str, &'a str, bool);
+
+impl std::fmt::Display for Fix<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(bound, language, own) = self;
+        if *own {
+            write!(
+                f,
+                "`hylla lsp add {language} … --query-bounds '{{\"call_timeout_ms\": <ms>, \
+                 \"query_deadline_ms\": <ms>}}'`, with the rest of its declaration as `hylla lsp \
+                 list` shows it"
+            )
+        } else {
+            write!(
+                f,
+                "`hylla settings set lsp.session_bounds '{{\"{bound}\": <ms>}}'`"
+            )
+        }
+    }
 }
 
 /// What one expired bound says about the server, so the message names the
@@ -111,18 +154,19 @@ impl std::fmt::Display for Meaning<'_> {
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
 #[error(
     "`{language}` server `{command}` never answered {request} for {path} while ready within the \
-     declared lsp.session_bounds.{bound} = {} ms: {}. It withdrew its ready signal {withdrawals} \
+     declared {} = {} ms: {}. It withdrew its ready signal {withdrawals} \
      time(s) while the pass ran. A server that is reloading its project answers incompletely, so \
      nothing it answered meanwhile was taken. Nothing was published. A reload of a large project \
-     on a loaded machine can outlast the bound: declare a longer one with \
-     `hylla settings set lsp.session_bounds '{{\"{bound}\": <ms>}}'`. Last seen: {cause}",
+     on a loaded machine can outlast the bound: declare a longer one with {}. Last seen: {cause}",
+    Declared(bound, language, *own_bound),
     after.as_millis(),
     signal.as_deref().map_or_else(
         || "every declared ready signal held at the end, but one was withdrawn while the last \
             answer was on its way"
             .to_owned(),
         |signal| format!("its declared ready signal {signal} did not hold")
-    )
+    ),
+    Fix(bound, language, *own_bound)
 )]
 pub struct ServerNotReady {
     /// Parser language name.
@@ -147,6 +191,10 @@ pub struct ServerNotReady {
     /// The declared value of `bound`.
     #[serde(rename = "after_ms", serialize_with = "millis")]
     pub after: Duration,
+    /// Whether `bound` is declared by the server's own declaration
+    /// (`query_bounds`) rather than the session-wide `lsp.session_bounds`.
+    #[serde(rename = "declared_by_server")]
+    pub own_bound: bool,
     /// bage's refusal, verbatim.
     pub cause: String,
 }
@@ -154,12 +202,14 @@ pub struct ServerNotReady {
 impl ServerNotReady {
     /// The refusal `source` is when a query found no moment its server was
     /// ready within the declared query bound; `None` for any other failure.
-    /// `path` is the root-relative file the query was about.
+    /// `path` is the root-relative file the query was about; `own_bound`
+    /// whether the server's own declaration holds that bound.
     pub(crate) fn of(
         language: &str,
         command: &str,
         path: Utf8PathBuf,
         source: &LspError,
+        own_bound: bool,
     ) -> Option<Box<Self>> {
         let LspError::NotReadyDeadline {
             method,
@@ -184,6 +234,7 @@ impl ServerNotReady {
             withdrawals: *withdrawals,
             bound: "query_deadline_ms",
             after: *after,
+            own_bound,
             cause: source.to_string(),
         }))
     }
@@ -196,13 +247,14 @@ impl ServerNotReady {
         command: &str,
         root: &Utf8Path,
         source: &LspError,
+        own_bound: bool,
     ) -> Option<Box<Self>> {
         let LspError::NotReadyDeadline { path, .. } = source else {
             return None;
         };
         let path = Utf8Path::new(path);
         let path = path.strip_prefix(root).unwrap_or(path).to_owned();
-        Self::of(language, command, path, source)
+        Self::of(language, command, path, source, own_bound)
     }
 }
 
@@ -453,13 +505,19 @@ pub async fn build(
             .or_default()
             .insert(callee.external(root));
     };
-    let call_timeout = sessions.call_timeout();
+    let session_call_timeout = sessions.call_timeout();
     let mut unplaced: Vec<NodeId> = Vec::new();
     for answer in answers {
-        let (callees, placed_nowhere) = answer
-            .output
-            .1
-            .map_err(|failed| refusal(&answer.language, &answer.command, failed, call_timeout))?;
+        let query_bounds = answer.query_bounds;
+        let (callees, placed_nowhere) = answer.output.1.map_err(|failed| {
+            refusal(
+                &answer.language,
+                &answer.command,
+                failed,
+                session_call_timeout,
+                query_bounds,
+            )
+        })?;
         unplaced.extend(placed_nowhere);
         let Some(units) = by_language.get(&answer.language) else {
             callees
@@ -572,10 +630,45 @@ fn still_loading(
 /// The typed refusal for one server's failure: an expired declared bound is
 /// told apart from every other cause, because only it is cured by time, and a
 /// server that stayed not ready is told apart from one that stayed silent.
-fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration) -> CallEdgeError {
+fn refusal(
+    language: &str,
+    command: &str,
+    failed: Failed,
+    session_call_timeout: Duration,
+    own: Option<crate::lsp::detect::QueryBounds>,
+) -> CallEdgeError {
     let NotReady { path, source } = failed;
-    if let Some(not_ready) = ServerNotReady::of(language, command, path.clone(), &source) {
+    // The limits the session really ran under: the server's own when its
+    // declaration carries them, else the session-wide ones.
+    let call_timeout = own.map_or(session_call_timeout, |b| b.call_timeout);
+    if let Some(not_ready) =
+        ServerNotReady::of(language, command, path.clone(), &source, own.is_some())
+    {
         return CallEdgeError::NotReady(not_ready);
+    }
+    // Every call question is asked at a callable's own name, or at the item
+    // the server itself prepared there, so a ready server's refusal is a
+    // wrong position or a broken server, never "calls nothing": it fails the
+    // pass, naming the file, and is not mistaken for a timeout.
+    if let LspError::Refused {
+        method,
+        code,
+        message,
+    } = *source
+    {
+        let code = code
+            .map(|c| format!(" (JSON-RPC code {c})"))
+            .unwrap_or_default();
+        return CallEdgeError::Query {
+            language: language.to_owned(),
+            command: command.to_owned(),
+            cause: format!(
+                "the calls pass asked `{method}` about {path} and the server, which had said it \
+                 was ready, refused: {message}{code}. A ready server's refusal is its final \
+                 answer, so it was asked once and not again. The calls pass has no gap to report \
+                 it under, so the ingest stops here and nothing was published."
+            ),
+        };
     }
     let cause = source.to_string();
     let expired = match *source {
@@ -620,6 +713,8 @@ fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration
                 after,
                 per_attempt,
                 still_loading,
+                // The readiness bound is always session-wide.
+                own_bound: own.is_some() && bound != "ready_deadline_ms",
                 cause,
             }))
         }
@@ -959,6 +1054,7 @@ mod tests {
             "rust-analyzer",
             not_ready_deadline(Some(signal)),
             Duration::from_secs(30),
+            None,
         );
         let CallEdgeError::NotReady(not_ready) = &refused else {
             panic!("expected the not-ready refusal, got {refused:?}");
@@ -1006,6 +1102,7 @@ mod tests {
             "rust-analyzer",
             not_ready_deadline(None),
             Duration::from_secs(30),
+            None,
         );
         let CallEdgeError::NotReady(not_ready) = &refused else {
             panic!("expected the not-ready refusal, got {refused:?}");
@@ -1017,6 +1114,118 @@ mod tests {
                 .contains("one was withdrawn while the last answer was on its way"),
             "{refused}"
         );
+    }
+
+    /// A server whose declaration carries its own query limits is refused
+    /// naming THOSE limits and that declaration, never the session-wide row
+    /// it did not run under; the readiness bound stays session-wide.
+    #[test]
+    fn a_servers_own_query_limit_is_named_where_it_is_declared() {
+        let own = Some(crate::lsp::detect::QueryBounds {
+            call_timeout: Duration::from_secs(300),
+            query_deadline: Duration::from_secs(300),
+        });
+        let expired = NotReady {
+            path: Utf8PathBuf::from("src/lib.rs"),
+            source: Box::new(LspError::QueryDeadline {
+                method: "textDocument/definition".to_owned(),
+                path: "/root/src/lib.rs".to_owned(),
+                after: Duration::from_secs(300),
+                last: "no response".to_owned(),
+            }),
+        };
+        let refused = refusal(
+            "rust",
+            "rust-analyzer",
+            expired,
+            Duration::from_secs(120),
+            own,
+        );
+        let CallEdgeError::TimedOut(timed) = &refused else {
+            panic!("expected the time-bound refusal, got {refused:?}");
+        };
+        assert_eq!(timed.per_attempt, Some(Duration::from_secs(300)));
+        assert!(timed.own_bound);
+        let told = refused.to_string();
+        for needle in [
+            "`rust` server declaration's query_bounds.query_deadline_ms = 300000 ms",
+            "`rust` server declaration's query_bounds.call_timeout_ms = 300000 ms",
+            "hylla lsp add rust … --query-bounds",
+        ] {
+            assert!(told.contains(needle), "missing {needle:?} in {told}");
+        }
+        assert!(!told.contains("lsp.session_bounds"), "{told}");
+
+        let not_ready = refusal(
+            "rust",
+            "rust-analyzer",
+            not_ready_deadline(None),
+            Duration::from_secs(120),
+            own,
+        );
+        assert!(
+            not_ready
+                .to_string()
+                .contains("`rust` server declaration's query_bounds.query_deadline_ms = 45000 ms"),
+            "{not_ready}"
+        );
+
+        let probe = NotReady {
+            path: Utf8PathBuf::from("src/lib.rs"),
+            source: Box::new(LspError::ReadySignalDeadline {
+                signal: Box::new(bage::lsp::ReadySignal {
+                    method: "experimental/serverStatus".to_owned(),
+                    when: serde_json::json!({"quiescent": true}),
+                    mode: bage::lsp::ReadyMode::Latest,
+                }),
+                latest: None,
+                after: Duration::from_secs(120),
+                stderr: bage::lsp::StderrTail::default(),
+            }),
+        };
+        let loading = refusal(
+            "rust",
+            "rust-analyzer",
+            probe,
+            Duration::from_secs(120),
+            own,
+        );
+        assert!(
+            loading
+                .to_string()
+                .contains("lsp.session_bounds.ready_deadline_ms = 120000 ms"),
+            "{loading}"
+        );
+    }
+
+    /// A ready server's refusal of a call question fails the pass naming the
+    /// file and the server's own words, never as a timeout.
+    #[test]
+    fn a_ready_servers_refusal_of_a_call_question_is_named_plainly() {
+        let refused = refusal(
+            "go",
+            "gopls",
+            NotReady {
+                path: Utf8PathBuf::from("pkg/a.go"),
+                source: Box::new(LspError::Refused {
+                    method: "textDocument/prepareCallHierarchy".to_owned(),
+                    code: Some(0),
+                    message: "X is not a function".to_owned(),
+                }),
+            },
+            Duration::from_secs(120),
+            None,
+        );
+        let CallEdgeError::Query { cause, .. } = &refused else {
+            panic!("expected the query refusal, got {refused:?}");
+        };
+        for needle in [
+            "`textDocument/prepareCallHierarchy` about pkg/a.go",
+            "refused: X is not a function (JSON-RPC code 0)",
+            "asked once",
+        ] {
+            assert!(cause.contains(needle), "missing {needle:?} in {cause}");
+        }
     }
 
     #[test]

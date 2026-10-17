@@ -29,7 +29,7 @@ use thiserror::Error;
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
-use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
+use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionScope};
 use crate::lsp::symbols::{self, ContainmentDepth, Symbol, SymbolError};
 use crate::parser::FileFacts;
@@ -250,15 +250,20 @@ pub async fn build(
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     for answer in answers {
         let (plan, answered) = answer.output.map_err(|e| {
-            e.not_ready(&answer.language, &answer.command, root)
-                .map_or_else(
-                    || ReExportError::Query {
-                        language: answer.language.clone(),
-                        command: answer.command.clone(),
-                        cause: e.to_string(),
-                    },
-                    ReExportError::NotReady,
-                )
+            e.not_ready(
+                &answer.language,
+                &answer.command,
+                root,
+                answer.query_bounds.is_some(),
+            )
+            .map_or_else(
+                || ReExportError::Query {
+                    language: answer.language.clone(),
+                    command: answer.command.clone(),
+                    cause: e.to_string(),
+                },
+                ReExportError::NotReady,
+            )
         })?;
         let held = declared.get(&answer.language);
         for (site, per_name) in plan.sites.iter().zip(&answered) {
@@ -341,20 +346,13 @@ fn definitions(
     plan: &Plan,
     ready: &ReadyGates,
 ) -> Result<Vec<Vec<Vec<SymbolLocation>>>, PassFailure> {
-    let Some((site, name)) = plan
-        .sites
-        .first()
-        .and_then(|site| Some((site, site.names.first()?)))
-    else {
+    if plan.sites.iter().all(|site| site.names.is_empty()) {
         return Ok(Vec::new());
-    };
-    let fallback = Probe {
-        path: site.path.clone(),
-        document: Arc::clone(&site.document),
-        line: name.line,
-        character: name.character,
-    };
-    ready.wait(scope, client, root, Some(&fallback))?;
+    }
+    // Never a re-exported name as the fallback: it sits in a `use`, and a
+    // server answers nothing there for a package it cannot find, however
+    // loaded it is (DL-567). A scope declaring anything has a planned gate.
+    ready.wait(scope, client, root, None)?;
     let mut per_site = Vec::with_capacity(plan.sites.len());
     let mut progress = symbols::QueryProgress::new("re-exports", scope.label(), plan.sites.len());
     for site in &plan.sites {
@@ -362,12 +360,25 @@ fn definitions(
         let absolute = root.join(&site.path);
         let mut per_name = Vec::with_capacity(site.names.len());
         for name in &site.names {
-            per_name.push(client.definition(
-                absolute.as_str(),
-                site.document.text(),
-                name.line,
-                name.character,
-            )?);
+            // A ready server's refusal here fails the pass, named: rust-analyzer
+            // answers an exposed name it cannot place empty (a gap), and no
+            // shipped language whose server refuses declares re-exports, so a
+            // refusal means the position asked at is wrong, not the code.
+            per_name.push(
+                client
+                    .definition(
+                        absolute.as_str(),
+                        site.document.text(),
+                        name.line,
+                        name.character,
+                    )
+                    .map_err(PassFailure::asked_at(
+                        "re-exports",
+                        &site.path,
+                        name.line,
+                        name.character,
+                    ))?,
+            );
         }
         per_site.push(per_name);
     }

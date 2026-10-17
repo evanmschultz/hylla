@@ -130,6 +130,31 @@ pub struct LspCandidate {
     /// as they did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<LspWorkspace>,
+    /// This server's own limits on a code-navigation query, in place of the
+    /// session-wide `lsp.session_bounds` ones (DL-441: each server's definition
+    /// carries the limit the user declares). `None` keeps the session-wide
+    /// limits. Left unset when `None`, so declarations written before it
+    /// existed hash as they did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_bounds: Option<LspQueryBounds>,
+}
+
+/// One server's limits on a code-navigation query, in milliseconds.
+///
+/// Both together, because they bound one wait: an attempt unanswered after
+/// `call_timeout_ms` is abandoned and asked again, so a deadline above a
+/// shorter attempt limit never lets the slow answer arrive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspQueryBounds {
+    /// How long one request waits for its answer.
+    pub call_timeout_ms: u64,
+    /// How long a query is asked again before the ingest refuses.
+    pub query_deadline_ms: u64,
+    /// Why this server needs limits of its own, for the person reading the
+    /// declaration. Never read by Hylla.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// What a server's workspace copy needs beyond the ingested files.
@@ -263,6 +288,7 @@ impl LspCandidate {
             ready_failures: Vec::new(),
             private_home: false,
             workspace: None,
+            query_bounds: None,
         }
     }
 }
@@ -346,6 +372,18 @@ pub enum InvalidLspDeclaration {
         position: usize,
         name: String,
     },
+    /// Candidate `position` declares a query limit of 0, which fails every
+    /// request before its answer can arrive.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} declares query_bounds.{field} = 0, \
+         which fails every request before it can be answered; declare a number of milliseconds \
+         above 0"
+    )]
+    ZeroQueryBound {
+        language: String,
+        position: usize,
+        field: &'static str,
+    },
 }
 
 /// A language's full server declaration: ordered candidates, tried first to
@@ -401,6 +439,20 @@ impl LspDeclaration {
                     position,
                     pointer: pointer.to_owned(),
                 });
+            }
+            if let Some(bounds) = &c.query_bounds {
+                for (field, value) in [
+                    ("call_timeout_ms", bounds.call_timeout_ms),
+                    ("query_deadline_ms", bounds.query_deadline_ms),
+                ] {
+                    if value == 0 {
+                        return Err(InvalidLspDeclaration::ZeroQueryBound {
+                            language,
+                            position,
+                            field,
+                        });
+                    }
+                }
             }
             let Some(workspace) = &c.workspace else {
                 continue;
@@ -590,7 +642,7 @@ fn current_declaration_hash(
 /// Binds a declaration's columns in `(language, command, args, root_markers,
 /// install_hint, fallbacks, initialization_options, send_process_id,
 /// experimental_capabilities, ready_signals, ready_failures, private_home,
-/// workspace, updated_at)` order.
+/// workspace, query_bounds, updated_at)` order.
 ///
 /// Only the PRIMARY candidate's handshake members take columns; every fallback
 /// carries its own inside the `fallbacks` JSON, so a fallback is declared on
@@ -630,6 +682,10 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
             Some(w) => Value::Text(serde_json::to_string(w)?),
             None => Value::Null,
         },
+        match &primary.query_bounds {
+            Some(b) => Value::Text(serde_json::to_string(b)?),
+            None => Value::Null,
+        },
         Value::Text(now),
     ])
 }
@@ -637,13 +693,13 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
 /// The columns a full declaration reads back, in [`row_to_declaration`] order.
 const DECLARATION_SELECT: &str = "language, command, args, root_markers, install_hint, fallbacks, \
      initialization_options, send_process_id, experimental_capabilities, ready_signals, \
-     ready_failures, private_home, workspace";
+     ready_failures, private_home, workspace, query_bounds";
 
 /// Upserts a whole declaration from [`declaration_params`].
 const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, args, root_markers, \
      install_hint, fallbacks, initialization_options, send_process_id, experimental_capabilities, \
-     ready_signals, ready_failures, private_home, workspace, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+     ready_signals, ready_failures, private_home, workspace, query_bounds, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
      ON CONFLICT(language) DO UPDATE SET
         command = excluded.command, args = excluded.args,
         root_markers = excluded.root_markers,
@@ -655,6 +711,7 @@ const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, ar
         ready_failures = excluded.ready_failures,
         private_home = excluded.private_home,
         workspace = excluded.workspace,
+        query_bounds = excluded.query_bounds,
         updated_at = excluded.updated_at";
 
 impl SettingsDb {
@@ -991,6 +1048,7 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
     let ready_failures: String = row.get(10).seal()?;
     let private_home: i64 = row.get(11).seal()?;
     let workspace: Option<String> = row.get(12).seal()?;
+    let query_bounds: Option<String> = row.get(13).seal()?;
     let mut candidates = Vec::with_capacity(1 + fallbacks.len());
     candidates.push(LspCandidate {
         command: server.command,
@@ -1007,6 +1065,7 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
         ready_failures: serde_json::from_str(&ready_failures)?,
         private_home: private_home != 0,
         workspace: workspace.map(|s| serde_json::from_str(&s)).transpose()?,
+        query_bounds: query_bounds.map(|s| serde_json::from_str(&s)).transpose()?,
     });
     candidates.extend(fallbacks);
     LspDeclaration::new(&server.language, candidates, server.root_markers)
@@ -1103,6 +1162,89 @@ mod tests {
             assert!(
                 decl.candidates().iter().all(|c| !c.private_home),
                 "{language}: its toolchain lives under the user's home"
+            );
+        }
+    }
+
+    /// Only rust-analyzer declares query limits of its own, read back from the
+    /// seeded row: its first answer inside a large proc macro outlasts the
+    /// session-wide limit. Every other shipped server keeps that limit.
+    #[tokio::test]
+    async fn only_rust_declares_its_own_query_limits() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for decl in db.lsp_declarations(None).await.expect("list").items {
+            let own: Vec<Option<(u64, u64)>> = decl
+                .candidates()
+                .iter()
+                .map(|c| {
+                    c.query_bounds
+                        .as_ref()
+                        .map(|b| (b.call_timeout_ms, b.query_deadline_ms))
+                })
+                .collect();
+            if decl.language() == "rust" {
+                assert_eq!(own, [Some((600_000, 600_000))]);
+            } else {
+                assert!(
+                    own.iter().all(Option::is_none),
+                    "{}: {own:?}",
+                    decl.language()
+                );
+            }
+        }
+    }
+
+    /// A server's own query limits round-trip through the stored row, and a
+    /// zero limit is refused by name before anything is written.
+    #[tokio::test]
+    async fn a_servers_query_limits_round_trip_and_a_zero_one_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let bounds = LspQueryBounds {
+            call_timeout_ms: 1_000,
+            query_deadline_ms: 2_000,
+            why: Some("slow macro".into()),
+        };
+        let candidate = LspCandidate {
+            query_bounds: Some(bounds.clone()),
+            ..LspCandidate::new("srv", vec![])
+        };
+        let decl = LspDeclaration::new("x", vec![candidate.clone()], None).expect("valid");
+        db.lsp_declare(&decl).await.expect("declare");
+        let back = db.lsp_declaration("x").await.expect("read");
+        assert_eq!(back.candidates()[0].query_bounds, Some(bounds.clone()));
+
+        for (field, zeroed) in [
+            (
+                "call_timeout_ms",
+                LspQueryBounds {
+                    call_timeout_ms: 0,
+                    ..bounds.clone()
+                },
+            ),
+            (
+                "query_deadline_ms",
+                LspQueryBounds {
+                    query_deadline_ms: 0,
+                    ..bounds.clone()
+                },
+            ),
+        ] {
+            let refused = LspDeclaration::new(
+                "x",
+                vec![LspCandidate {
+                    query_bounds: Some(zeroed),
+                    ..candidate.clone()
+                }],
+                None,
+            );
+            assert_eq!(
+                refused,
+                Err(InvalidLspDeclaration::ZeroQueryBound {
+                    language: "x".into(),
+                    position: 0,
+                    field,
+                })
             );
         }
     }
