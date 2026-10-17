@@ -423,8 +423,8 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   tests is never one separate job that blocks feature work; once lanes stop finding bad tests, a
   research team sweeps for the rest and one cleanup lane finishes them. The orchestrator uses the board ONLY
   through the MCP; a workaround is reported to the developer.
-- **EVERY AGENT TALKS TO THE DEVELOPER ON THE BOARD, NEVER IN CHAT.** A chat reply is one short line:
-  `See "<card title>" in <column>.` Anything needing him is a `waiting_on_human`
+- **EVERY AGENT TALKS TO THE DEVELOPER ON THE BOARD, NEVER IN CHAT.** A chat reply is 3-5 words
+  plus the card's title and its column, and nothing else; ASD-STE100 style never replaces this. Anything needing him is a `waiting_on_human`
   card or a comment on one; never expect or wait for an answer in chat, since he is not watching it.
 - **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561)**: the moment a card no longer needs his
   answer or action, move it to where its work is (Running, Ready, Backlog or Done); a card waiting
