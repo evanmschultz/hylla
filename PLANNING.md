@@ -1190,7 +1190,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 ### F9 · A change shows everything it affects: consumers found automatically
 
 - **In short:** Your rule (2026-10-09). When GDD changes a node, Hylla automatically finds every node that consumes it: callers, importers, dependants, up to the artifact. It uses them two ways:
-  1. **Summaries:** every consumer is re-summarised (already ruled: DL-348 item 3).
+  1. **Summaries:** DL-666 replaces the blanket upward re-summary requirement with a declared validity/contribution decision, whose design remains open in [F11](#f11). DL-667 requires the full configurable checker policy in MVP. Current summary behaviour remains until that design is ruled and built; a summary propagation stop never stops consumer discovery or testing.
   2. **The agent sees the blast radius:** the agent making the change is shown what it affects, and must update and test the affected code before the change can merge.
 - **Why (what happened):** on 2026-10-08 a change to how ingest keeps unchanged rows passed its own crate's tests, but broke two tests in another crate (hylla-enrich) that consumes it. The lane never ran them. The gate caught it a day later. Graphify could have shown that consumer before the lane started.
 - **Until Hylla does this:** every lane brief names the consumers of the code it changes (from graphify) and runs their tests.
@@ -1217,7 +1217,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   4. **Use is checked:** a workflow's check stage proves the agent queried the graph for consumers and coverage before it edited, and that every place a ruling names was reached.
   5. **Branch-true:** a branch's graph links to its parent's (copy-on-write, DL-322) instead of a full rebuild per copy.
 - **Rests on:** DL-322 (GDD on a copy), DL-348 items 3–5 (re-summarise above, branch-true ingest), F9 (consumers found automatically), HYLLA §7 (graphify is temporary scaffolding).
-- **Ruled since:** DL-603 (language servers stay warm for open projects, one per workspace); DL-611 (ingest reads the declared branch's own objects, so a dirty tree is no longer refused).
+- **Ruled:** language servers stay warm for open projects, one per workspace (DL-603). DL-666 restores dirty-git refusal except Hylla-ignored or temporarily ignored files, qualifying DL-611's earlier dirty-tree allowance. Git-tracked changes use git; other inputs use byte comparison. No embedding or summary runs after failed structural ingest. Content embeddings depend on their own input, not dependency-summary context; exact input and complete effective configuration govern vector reuse. Structural relationships and endpoint windows still stay true when content vectors are reused.
+- **Separate freshness axes:** structural success, current publication after required content vectors (DL-640), and summary validity are not one completion flag. The summary redesign in [F11](#f11) does not block the immediate structural/content-embedding work (DL-666). Ready work remains bounded and cancellable, with declared backoff on provider, system or language-server pressure.
 - **Questions for the session:** how fresh is "current" (before every query, or at a commit)? Where does freshness live (snapshot id on every answer)? Who checks use (the workflow engine, or a definition)?
 - **Until Hylla does this:** the graphify research team's recommendations (card ae8a9cc9) go into lanes.py, the hooks and every brief.
 - **Unblocks:** safer lanes; GDD merge checks; graphify retirement (HYLLA §7)
@@ -1229,10 +1230,14 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 <a id="f11"></a>
 ### F11 · The top-level summary ("summary of summaries")
 
-- **In short:** your idea (2026-10-07), to plan together. A container's summary, and above all an artifact's (a repo, a book), should not simply take every direct child.
+- **In short:** summary validity, propagation and contributing context are being designed separately from content embeddings (DL-666). A declared checker returns still valid, update needed or uncertain, with evidence and confidence. Its full policy is configurable in MVP: user-set thresholds and actions, with escalation to an agent, the person or both (DL-667). This is intent, not shipped behaviour.
+- **Shipped default definition required:** “regenerate above threshold, configurable”, user-editable and never compiled in. No model or numeric threshold is chosen. Score meaning and comparison direction remain to be defined before implementation; confidence that regeneration is needed is a joint recommendation, not a ruling. An uncertain or failed check never marks a summary fresh by default.
   - Top-level by folder is not top-level by meaning: CI files, Dockerfiles, Makefiles or a magefile in a repo; the copyright page, credits, preface or table of contents in a book.
   - They still need logical places in the graph that work across all languages and messy repos, linked to the code and docs they touch, without spoiling the artifact's summary.
-  - Your leaning: at the uppermost level only, a separate model decides which child summaries go into the summary agent's context, user-configurable and open to the community; bottom-up summaries and concept mapping do the rest.
+  - **Contribution design remains open:** declared rules and possibly a user-chosen decision model select which children/dependencies feed a container summary. The discussion is not restricted to the uppermost container. Full enrichment but excluded from parent context, embeddings-only, structural-only and ignore are distinct treatments; excluding summary context must not erase graph structure or real dependency links.
+  - **Propagation design remains open:** a valid reused summary may stop propagation through that unchanged contribution; other changed inputs to the same ancestor still need consideration. Low confidence, failed checks and missing evidence follow declared policy, with unresolved work visible rather than silently fresh.
+  - **External-use context remains open:** LSP-grounded usage evidence, raw docs and model-condensed explanations are different. Caching/condensing needs explicit reconciliation with DL-423's prompt-only docs and DL-534 item 8's no-doc-condensing-model MVP rule. Approving the summary checker alone does not repeal them.
+  - **Temporal design remains open:** summary reuse must preserve published content/edge histories, pinned reads and both IDs. Never-published provisional cleanup is distinct from deleting published versions. Every summary still needs its matching embedding (DL-320). Non-code/non-git adaptation follows git-tracked code first (DL-666).
   - The fixtures (code, docs, copyright-free books and papers, DL-586) are how we find out.
 - **Rests on:** DL-348 items 2-3 (levels, re-summarising upward); DL-586 (fixtures with books and papers).
 - **Ruled since:** DL-590 (fixtures finished in order; the book, papers and scale fixture repos approved).
@@ -7238,7 +7243,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [F10](#f10) — every branch and workflow gets its own always-current graph: how fresh is "current", where does freshness live, who checks use? Rec: discuss in the session: freshness proved per answer; a stale graph refuses
 > 
 
-[F11](#f11) — the top-level summary: at the uppermost level, does a separate model pick which child summaries the summary agent sees? Plan together; the fixtures show what works
+[F11](#f11) — summary validity and contributing context (DL-666/667): full configurable checker policy is MVP; default “regenerate above threshold, configurable”, no model/number chosen. Score semantics, propagation stopping, contribution selection, external-use caching and temporal representation remain in discussion. Immediate structural/content embeddings do not wait on it.
 > 
 
 **Projects**

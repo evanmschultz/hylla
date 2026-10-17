@@ -19980,8 +19980,8 @@ agent, or them directly, or both!"
 3. The shipped default (a user-editable definition, never compiled in) is, in his words,
    "regenerate above threshold, configurable". No number is chosen. What the score measures and
    which side of the threshold regenerates are defined in the design before anything is built,
-   never assumed. Nothing is marked fresh on failure or missing evidence unless the declared policy
-   says so.
+   never assumed. A failed check or missing evidence never marks a summary fresh; it follows the
+   declared regenerate or escalate action.
 4. Hylla builds the infrastructure and enforces the declaration; it chooses no model or number.
 
 Broken if: any part of the policy is compiled in or missing from MVP; an uncertain or failed check
