@@ -175,6 +175,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-archived-lane.spec.ts": "not-readiness",
   "board-attachments.spec.ts": "not-readiness",
   "board-card.spec.ts": "not-readiness",
+  // A link's preview and full view; its "settled" is an animation, never the graph renderer.
+  "board-link-view.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-actions.spec.ts": "not-readiness",
   "board-card-delete.spec.ts": "not-readiness",
@@ -314,6 +316,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "run-workflow.spec.ts": "not-readiness",
   "search.spec.ts": "not-readiness",
   "select-option.ts": "not-readiness",
+  // A node driver for `hylla serve` over stdio; it reads no renderer state.
+  "serve-session.ts": "not-readiness",
   "settings-about.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
   "settings-attachment-limit.spec.ts": "not-readiness",
