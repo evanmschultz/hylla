@@ -80,20 +80,45 @@ fn tailnet_ips(lookup: &TailscaleLookup) -> Vec<std::net::Ipv4Addr> {
         .unwrap_or_default()
 }
 
+/// Runs the CLI (`$@`) beside a watcher that blocks reading stdin, a pipe
+/// whose only write end this process holds. The kernel closes that end when
+/// this process ends in any way, quit, crash or SIGKILL, so the watcher reads
+/// EOF and kills the whole process group, where no code of ours could run.
+/// The CLI gets fd 3 closed and a null stdin, so it holds no end of the pipe.
+#[cfg(unix)]
+const LOOKUP_SUPERVISOR: &str =
+    "exec 3<&0; (read -r _ <&3; kill -s KILL 0) >/dev/null 2>&1 & exec \"$@\" 3<&- </dev/null";
+
 fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ipv4Addr>> {
     use std::io::Read as _;
-    let mut command = std::process::Command::new(cli);
+    #[cfg(unix)]
+    let (mut command, owner_alive) = {
+        // std's pipe is close-on-exec, so no other child this app spawns can
+        // hold the write end open past this process.
+        let (reader, writer) = std::io::pipe().ok()?;
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", LOOKUP_SUPERVISOR, "sh", cli])
+            .stdin(reader);
+        // Its own process group, so giving up kills the whole CLI: Tailscale's
+        // shipped wrapper script runs the real binary without `exec`, and
+        // killing only the script orphaned one hung CLI per look.
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        (command, writer)
+    };
+    #[cfg(not(unix))]
+    let (mut command, owner_alive) = {
+        let mut command = std::process::Command::new(cli);
+        command.stdin(std::process::Stdio::null());
+        (command, ())
+    };
     command
         .args(["ip", "-4"])
-        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    // Its own process group, so giving up kills the whole CLI: Tailscale's
-    // shipped wrapper script runs the real binary without `exec`, and killing
-    // only the script orphaned one hung CLI per look.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn().ok()?;
+    // Drops this process's copy of the read end; only the watcher reads.
+    drop(command);
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_millis(lookup.wait_ms.get());
     let status = loop {
@@ -118,6 +143,9 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
             }
         }
     };
+    // The CLI has exited; closing the pipe lets the watcher end itself and
+    // anything the CLI left running in its group.
+    drop(owner_alive);
     let mut out = String::new();
     child.stdout.take()?.read_to_string(&mut out).ok()?;
     status
@@ -1172,6 +1200,126 @@ mod tests {
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         assert_eq!((found, survived), (vec![], false));
+    }
+
+    /// How the owner stand-in ends while its lookup hangs.
+    const OWNER_END_ENV: &str = "HYLLA_TEST_LOOKUP_OWNER_END";
+    const OWNER_CLI_ENV: &str = "HYLLA_TEST_LOOKUP_OWNER_CLI";
+    const OWNER_PID_FILE_ENV: &str = "HYLLA_TEST_LOOKUP_OWNER_PID_FILE";
+
+    /// Not a test: the app stand-in the two owner tests run in a process of
+    /// its own, because only a separate process can quit or be SIGKILLed
+    /// while its lookup hangs. Ignored so a normal run reports it skipped.
+    #[test]
+    #[ignore = "run by the lookup-owner tests as their app stand-in"]
+    fn lookup_owner_stand_in() {
+        let (Ok(end), Ok(cli), Ok(pid_file)) = (
+            std::env::var(OWNER_END_ENV),
+            std::env::var(OWNER_CLI_ENV),
+            std::env::var(OWNER_PID_FILE_ENV),
+        ) else {
+            panic!("run only by the lookup-owner tests");
+        };
+        let lookup = TailscaleLookup {
+            // Far past every bound below, so only the owner's end can stop it.
+            wait_ms: std::num::NonZeroU64::new(600_000).expect("non-zero"),
+            poll_ms: std::num::NonZeroU64::new(10).expect("non-zero"),
+            clis: vec![cli],
+            route_probes: vec![],
+            route_claim: None,
+        };
+        std::thread::spawn(move || tailnet_ips(&lookup));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(PATIENT_MS);
+        while !std::path::Path::new(&pid_file).exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        match end.as_str() {
+            // A normal quit: the process exits with the lookup thread still
+            // waiting, as the app does when it is closed mid-lookup.
+            "quit" => std::process::exit(0),
+            // The test SIGKILLs this process; park until it does.
+            _ => std::thread::sleep(std::time::Duration::from_secs(600)),
+        }
+    }
+
+    /// How long a hung CLI may outlive its owner: the kernel closes a dead
+    /// process's files at once, so this is only scheduling slack.
+    const OWNER_GONE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Runs the stand-in, ends it by `end`, and says whether the hung inner
+    /// CLI was still running `OWNER_GONE_BOUND` after its owner was gone.
+    fn cli_outlives_owner(end: &str) -> bool {
+        let pid_dir = tempfile::tempdir().expect("a temp dir");
+        let pid_file = pid_dir.path().join("cli.pid");
+        // A wrapper that runs the hanging "CLI" without exec, as Tailscale's
+        // shipped script does.
+        let (_dir, cli) = fake_cli(&format!(
+            "sh -c 'echo $$ > \"{}\"; exec sleep 60'",
+            pid_file.display()
+        ));
+        let name = module_path!()
+            .split_once("::")
+            .map(|(_, rest)| format!("{rest}::lookup_owner_stand_in"))
+            .expect("a crate-qualified module path");
+        let mut owner = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .args([name.as_str(), "--exact", "--ignored", "--nocapture"])
+            .env(OWNER_END_ENV, end)
+            .env(OWNER_CLI_ENV, &cli)
+            .env(OWNER_PID_FILE_ENV, &pid_file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the stand-in starts");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(PATIENT_MS);
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<libc::pid_t>().ok())
+            {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stand-in's CLI never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        if end != "quit" {
+            owner.kill().expect("SIGKILL the stand-in");
+        }
+        let status = owner.wait().expect("the stand-in ends");
+        assert!(
+            end != "quit" || status.success(),
+            "the stand-in did not quit cleanly: {status:?}"
+        );
+        let alive = |pid| unsafe { libc::kill(pid, 0) } == 0;
+        let gone_by = std::time::Instant::now() + OWNER_GONE_BOUND;
+        while alive(pid) && std::time::Instant::now() < gone_by {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let survived = alive(pid);
+        if survived {
+            // Never leave the leak behind for the next test run.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        survived
+    }
+
+    /// The app quits while a lookup hangs: the CLI must not keep running.
+    #[test]
+    fn quitting_during_a_hung_lookup_leaves_no_cli_running() {
+        assert!(!cli_outlives_owner("quit"), "the hung CLI outlived a quit");
+    }
+
+    /// The app is SIGKILLed while a lookup hangs, so none of its code runs
+    /// after: the CLI must still be gone within the bound.
+    #[test]
+    fn a_sigkilled_app_leaves_no_hung_cli_past_the_bound() {
+        assert!(
+            !cli_outlives_owner("kill"),
+            "the hung CLI outlived a SIGKILLed owner by {OWNER_GONE_BOUND:?}"
+        );
     }
 
     fn claim() -> RouteClaim {
