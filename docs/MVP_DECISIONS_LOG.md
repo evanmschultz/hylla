@@ -20041,3 +20041,18 @@ container's key.
 3. Column and lazy/full choices ship now, unaffected.
 
 Broken if: a project or applet value other than "all" is accepted before projects or applets exist.
+
+## DL-671 · THE REMOTE DEVELOPMENT HOST IS BUILT LATER ON ITS OWN CARD, AND RECONSIDERED FOR MVP BEFORE RELEASE (dev-ruled 2026-10-16, card 3845d04a; narrows DL-635 item 3 for the phone-copy lane only)
+
+His words: "Later, but, prerelease card needs this info a planner needs it so we can decide on
+making remote possible, as I feel it will be impactful as mvp. But, it doesn't delay our current
+work."
+
+1. The phone-copy lane does not build the remote-development-host side of DL-635 item 3; a linked
+   card does, once remote hosts exist.
+2. This is not a post-MVP deferral: whether remote hosts are in MVP is decided in the full planning
+   session, from a prerelease checklist item and the planning document.
+3. Nothing current waits on it.
+
+Broken if: remote development hosts are dropped from MVP without that planning-session decision; the
+phone-copy lane is held for them.
