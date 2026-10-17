@@ -505,11 +505,15 @@ jobs:
               with:
                   toolchain: 1.99.0
 
+            # The warm cache, as the test job restores it: the merge into main
+            # builds the three binaries this job's Playwright config builds
+            # (`ci-job cache-warm`), and ci.yml never runs on main, so a key of
+            # this job's own would only ever hold its own merge ref's build.
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
-                  key: e2e
-                  cache-on-failure: true
+                  shared-key: workspace-test
+                  save-if: false
 
             # Before the language servers, so uv builds basedpyright on it.
             - name: Install Python

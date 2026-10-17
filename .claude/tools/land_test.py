@@ -1127,9 +1127,29 @@ elif args[:2] == ["pr", "view"]:
             head = "f" * 40
         print(json.dumps({{"headRefOid": head}}))
     else:
-        print(json.dumps({{"state": "MERGED" if state.get("merged") else "OPEN",
-                          "autoMergeRequest": {{"mergeMethod": "MERGE"}} if state.get("auto")
-                          else None}}))
+        view = {{"state": "MERGED" if state.get("merged") else "OPEN",
+                "autoMergeRequest": {{"mergeMethod": "MERGE"}} if state.get("auto") else None}}
+        if "id" in fields.split(","):
+            view["id"] = "PR_node7"
+        print(json.dumps(view))
+elif args[:2] == ["api", "graphql"]:
+    # GitHub's GraphQL endpoint, for the two merge-queue operations gh has no command for.
+    query = next(a[len("query="):] for a in args if a.startswith("query="))
+    node = next(a[len("id="):] for a in args if a.startswith("id="))
+    mode = os.environ.get("FAKE_GH_QUEUE", "ok")
+    if node != "PR_node7" or mode == "readfail":
+        print("GraphQL: Could not resolve to a node", file=sys.stderr)
+        sys.exit(1)
+    if "dequeuePullRequest" in query:
+        if mode == "dequeuefail":
+            print("GraphQL: dequeue refused", file=sys.stderr)
+            sys.exit(1)
+        state["queued"] = False
+        save()
+        print(json.dumps({{"data": {{"dequeuePullRequest": {{"clientMutationId": None}}}}}}))
+    else:
+        entry = {{"id": "MQE_1"}} if state.get("queued") else None
+        print(json.dumps({{"data": {{"node": {{"mergeQueueEntry": entry}}}}}}))
 elif args[:1] == ["api"]:
     # GitHub's check runs for one commit, filtered to one name, as `gh api` prints them.
     mode = os.environ.get("FAKE_GH_CHECKS", "pass")
@@ -1181,6 +1201,12 @@ elif args[:2] == ["pr", "merge"]:
         save()
         sys.exit(0)
     if merge_mode == "queue":
+        # What gh does on a base that requires a merge queue: the request joins it, exit 0.
+        state["queued"] = True
+        save()
+        sys.exit(0)
+    if merge_mode == "open":
+        # Exit 0 and nothing merged, with no queue holding it.
         sys.exit(0)
     env = dict(os.environ, GIT_AUTHOR_NAME="gh", GIT_AUTHOR_EMAIL="gh@x",
                GIT_COMMITTER_NAME="gh", GIT_COMMITTER_EMAIL="gh@x")
@@ -1394,22 +1420,38 @@ def pr_failures() -> list[str]:
                 bad.append(f"pr {mode}: not asked again until green: rc={rc} looks={n} {err!r}")
 
     # gh turns a merge into auto-merge or a queue entry when the base asks, and exits 0: the run
-    # must fail, turn auto-merge back off, and leave local main where it was.
-    for merge_mode, expect in (("auto", "enabled auto-merge"), ("queue", "is OPEN, not MERGED")):
+    # must fail, turn the auto-merge or the queue entry back, say so, and leave local main where
+    # it was. A turn-back that fails, or a queue it cannot read, is named as such.
+    for merge_mode, queue_mode, expect in (
+            ("auto", "ok", "enabled auto-merge"),
+            ("queue", "ok", "`dequeuePullRequest` took it out"),
+            ("queue", "dequeuefail", "`dequeuePullRequest` FAILED, so it may still merge"),
+            ("queue", "readfail", "reading its merge queue entry FAILED"),
+            ("open", "ok", "no merge queue holds it")):
+        label = f"{merge_mode}-{queue_mode}"
         with tempfile.TemporaryDirectory(dir=BOX) as tmp:
             root = Path(tmp)
-            repo, remote, pushes, env = pr_setup(root, f"pr{merge_mode}")
+            repo, remote, pushes, env = pr_setup(root, f"pr{label.replace('-', '')}")
             sha = git("rev-parse", "main", cwd=repo).stdout.strip()
-            with patched_env({**env, "FAKE_GH_MERGE": merge_mode}):
+            with patched_env({**env, "FAKE_GH_MERGE": merge_mode, "FAKE_GH_QUEUE": queue_mode}):
                 rc, _, err = land_capture("pr", "--timeout", "30", "--interval", "1")
             if rc == 0 or expect not in err:
-                bad.append(f"pr merge {merge_mode}: not refused as {expect!r}: rc={rc} {err!r}")
+                bad.append(f"pr merge {label}: not refused as {expect!r}: rc={rc} {err!r}")
+            if merge_mode != "auto" and "is OPEN, not MERGED" not in err:
+                bad.append(f"pr merge {label}: the state is not named: {err!r}")
             calls = gh_calls(root)
             if merge_mode == "auto" and ["pr", "merge", "https://github.com/o/r/pull/7",
                                           "--disable-auto"] not in calls:
                 bad.append(f"pr merge auto: auto-merge was left on: {calls}")
+            gh_state = json.loads((root / "gh-state.json").read_text())
+            dequeues = [c for c in calls if c[:2] == ["api", "graphql"]
+                        and any("dequeuePullRequest" in a for a in c)]
+            if label == "queue-ok" and (gh_state.get("queued") or len(dequeues) != 1):
+                bad.append(f"pr merge {label}: the merge queue entry was left: {calls}")
+            if label == "open-ok" and dequeues:
+                bad.append(f"pr merge {label}: dequeued a request no queue held: {calls}")
             if git("rev-parse", "main", cwd=repo).stdout.strip() != sha:
-                bad.append(f"pr merge {merge_mode}: local main moved")
+                bad.append(f"pr merge {label}: local main moved")
 
     # No gate PASS recorded on the exact head: refused before any push or gh call, whether the
     # record is absent or names another commit with the same tree.

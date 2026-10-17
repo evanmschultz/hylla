@@ -434,6 +434,173 @@ pub const E2E: &str = "e2e";
 /// runs every project of each config, the whole matrix (DL-676 item 3).
 pub const E2E_CONFIGS: [&str; 2] = ["playwright.config.ts", "playwright.quiet.config.ts"];
 
+/// The configs retry a failed test once when `CI` is set, and Playwright exits 0 when the retry
+/// passes, so a hosted run would turn a flake silently green. With this flag the run still names
+/// the test "flaky" and exits 1 (measured on 1.61.1: exit 0 without it, 1 with it). A flake is
+/// named, carded and fixed, never passed (DL-600). The retry stays: it is what tells a flake from
+/// a test that fails every time.
+const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
+
+/// The script the hosted e2e job mirrors without the pnpm indirection.
+const E2E_SCRIPT: &str = "test:e2e";
+/// Where the Playwright config lists the binaries it builds before any server starts.
+const E2E_BINS: &str = "app/tests/e2e-bins.ts";
+
+/// The type-check's arguments, then each `playwright test` call's config and its other arguments.
+type E2eScript = (Vec<String>, Vec<(String, Vec<String>)>);
+
+/// What `pnpm test:e2e` runs, read from its script: the type-check's arguments, then each
+/// `playwright test` call's config in order (no `-c` is Playwright's default config) and any
+/// other argument it passes. A shape this cannot read is an error, never an empty list.
+fn e2e_script_plan(script: &str) -> std::result::Result<E2eScript, String> {
+    let mut tsc = None;
+    let mut runs = Vec::new();
+    for part in script.split(['&', ';', '{', '}']) {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        match words.as_slice() {
+            ["tsc", rest @ ..] => tsc = Some(rest.iter().map(|w| (*w).to_owned()).collect()),
+            ["playwright", "test", rest @ ..] => {
+                let mut config = "playwright.config.ts".to_owned();
+                let mut other = Vec::new();
+                let mut it = rest.iter();
+                while let Some(w) = it.next() {
+                    match *w {
+                        "-c" | "--config" => {
+                            config = it.next().ok_or("`-c` with no config")?.to_string()
+                        }
+                        w => other.push(w.to_owned()),
+                    }
+                }
+                runs.push((config, other));
+            }
+            [first, ..] if first.contains("playwright") || first.contains("tsc") => {
+                return Err(format!("a call this cannot read: {}", part.trim()));
+            }
+            _ => {}
+        }
+    }
+    let tsc = tsc.ok_or("no type-check in the script")?;
+    if runs.is_empty() {
+        return Err("no `playwright test` in the script".to_owned());
+    }
+    Ok((tsc, runs))
+}
+
+/// Where the e2e job's `steps` differ from `script`: the type-check, then the configs in order,
+/// with no run narrowed.
+fn e2e_script_problems(script: &str, steps: &[Step]) -> Vec<String> {
+    let (tsc, runs) = match e2e_script_plan(script) {
+        Ok(p) => p,
+        Err(why) => return vec![format!("app/package.json `{E2E_SCRIPT}`: {why}")],
+    };
+    let mut out = Vec::new();
+    let configs: Vec<&str> = runs.iter().map(|(c, _)| c.as_str()).collect();
+    if configs != E2E_CONFIGS {
+        out.push(format!(
+            "app/package.json `{E2E_SCRIPT}` runs the configs {configs:?}; the hosted e2e job \
+             runs {E2E_CONFIGS:?} (E2E_CONFIGS in xtask/src/ci_job.rs)"
+        ));
+    }
+    for (config, other) in &runs {
+        if !other.is_empty() {
+            out.push(format!(
+                "app/package.json `{E2E_SCRIPT}` narrows {config} with {other:?}; the hosted e2e \
+                 job runs it whole"
+            ));
+        }
+    }
+    let want = format!("tsc {}", tsc.join(" "));
+    if !steps.first().is_some_and(|s| s.label.ends_with(&want)) {
+        out.push(format!(
+            "app/package.json `{E2E_SCRIPT}` type-checks with `{want}`; the hosted e2e job's \
+             first step is {:?}",
+            steps.first().map(|s| &s.label)
+        ));
+    }
+    out
+}
+
+/// Every `buildArgs: [...]` list in `src`, its quoted strings in order.
+fn ts_build_args(src: &str) -> Vec<Vec<String>> {
+    src.split("buildArgs: [")
+        .skip(1)
+        .map(|rest| {
+            let list = rest.split(']').next().unwrap_or_default();
+            list.split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+/// Where [`E2E_BINARY_BUILDS`] differs from the builds `src` (app/tests/e2e-bins.ts) declares,
+/// or a pinned binary has no build list this reads.
+fn e2e_bins_problems(src: &str) -> Vec<String> {
+    let ts = ts_build_args(src);
+    let ours: Vec<Vec<String>> = E2E_BINARY_BUILDS
+        .iter()
+        .map(|a| a.iter().map(|s| (*s).to_owned()).collect())
+        .collect();
+    let mut out = Vec::new();
+    if ts != ours {
+        out.push(format!(
+            "{E2E_BINS} builds {ts:?}; the cache-warm job builds {ours:?} (E2E_BINARY_BUILDS in \
+             xtask/src/ci_job.rs), so the e2e job's builds are not warm"
+        ));
+    }
+    let pinned = src
+        .split_once("export const PINNED_BINARIES")
+        .and_then(|(_, s)| s.split_once("= ["))
+        .and_then(|(_, s)| s.split("];").next());
+    match pinned {
+        None => out.push(format!(
+            "{E2E_BINS}: no `export const PINNED_BINARIES ... = [ ... ];` list to read"
+        )),
+        Some(list) => {
+            let names: Vec<&str> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .collect();
+            if names.len() != ts.len() {
+                out.push(format!(
+                    "{E2E_BINS}: PINNED_BINARIES names {names:?}, and {} buildArgs lists were read",
+                    ts.len()
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The hosted e2e job and the warm build against what the app declares: `pnpm test:e2e`'s
+/// script and the Playwright config's builds. In `ci-job lint` (workflow drift), because a change
+/// to either file is front end, which runs no xtask test locally or on the pull request (DL-440).
+pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let script = std::fs::read_to_string(root.join("app/package.json"))
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string()))
+        .and_then(|v| {
+            v["scripts"][E2E_SCRIPT]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("no `{E2E_SCRIPT}` script"))
+        });
+    match (script, job(E2E)) {
+        (Ok(s), Some(j)) => out.extend(e2e_script_problems(&s, &steps(j, root))),
+        (Err(why), _) => out.push(format!("app/package.json: {why}")),
+        (_, None) => out.push(format!("no ci-job named {E2E}")),
+    }
+    match std::fs::read_to_string(root.join(E2E_BINS)) {
+        Ok(src) => out.extend(e2e_bins_problems(&src)),
+        Err(e) => out.push(format!("{E2E_BINS}: {e}")),
+    }
+    out
+}
+
 /// xtask's own build as `cargo xtask` makes it (`.cargo/config.toml`'s alias), so the warm
 /// cache holds the dependencies every `changes` job builds before it can ask the map.
 const XTASK_BUILD: [&str; 4] = ["build", "--locked", "--package", "xtask"];
@@ -447,6 +614,24 @@ const TEST_BUILD: [&str; 6] = [
     "--all-features",
     "--workspace",
     "--no-run",
+];
+
+/// The three binaries the e2e job's Playwright config builds before any server starts, with its
+/// arguments (`PINNED_BINARIES` in app/tests/e2e-bins.ts): `-p` with features resolves features
+/// for that package alone, so the workspace test build's units do not cover them, and only a
+/// build with these same arguments warms what the e2e job reuses.
+const E2E_BINARY_BUILDS: [&[&str]; 3] = [
+    &[
+        "build",
+        "-p",
+        "hylla-fe-api",
+        "--features",
+        "devserver",
+        "--bin",
+        "devserver",
+    ],
+    &["build", "-p", "hylla-workflow", "--example", "kanban_demo"],
+    &["build", "-p", "hylla-cli", "--bin", "hylla"],
 ];
 
 /// The `-p` arguments for the test job from [`TEST_PACKAGES_ENV`]'s value: `None` runs the
@@ -738,10 +923,11 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             root,
             test_scope(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
         ),
-        CACHE_WARM => vec![
-            cmd(root, "cargo", &TEST_BUILD),
-            cmd(root, "cargo", &XTASK_BUILD),
-        ],
+        CACHE_WARM => [&TEST_BUILD[..], &XTASK_BUILD[..]]
+            .into_iter()
+            .chain(E2E_BINARY_BUILDS)
+            .map(|args| cmd(root, "cargo", args))
+            .collect(),
         // `pnpm test:e2e` without the script indirection, which has masked an exit status: the
         // e2e type-check, then each config's whole matrix. Both runs always run, as the script's
         // do, so a red main run cannot hide the quiet run's verdict.
@@ -758,7 +944,11 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             )];
             for config in E2E_CONFIGS {
                 out.push(independent(in_dir(
-                    cmd(root, bin.join("playwright"), &["test", "-c", config]),
+                    cmd(
+                        root,
+                        bin.join("playwright"),
+                        &["test", "-c", config, E2E_FAIL_ON_FLAKY],
+                    ),
                     app.clone(),
                 )));
             }
@@ -1518,7 +1708,10 @@ pub(crate) mod tests {
     #[test]
     fn the_cache_warm_job_builds_the_test_jobs_artifacts_and_runs_nothing() {
         let warm = labels(CACHE_WARM);
-        assert_eq!(warm.len(), 2, "{warm:?}");
+        assert_eq!(warm.len(), 2 + E2E_BINARY_BUILDS.len(), "{warm:?}");
+        for (label, args) in warm[2..].iter().zip(E2E_BINARY_BUILDS) {
+            assert_eq!(*label, format!("cargo {}", args.join(" ")), "{warm:?}");
+        }
         assert!(warm[0].ends_with("--no-run"), "{warm:?}");
         assert!(test_labels(None).contains(&warm[0]), "{warm:?}");
         // The `changes` job's build: what the `cargo xtask` alias compiles, and no run.
@@ -1529,6 +1722,34 @@ pub(crate) mod tests {
             "the alias moved; the warm build must build what it runs"
         );
         assert!(!per_push_jobs().iter().any(|j| j.name == CACHE_WARM));
+    }
+
+    /// The real tree's e2e job agrees with `pnpm test:e2e` and the Playwright config's builds, and
+    /// `ci-job lint` asks this on every change that is not prose.
+    #[test]
+    fn the_e2e_job_and_the_warm_build_agree_with_the_app() {
+        assert_eq!(e2e_parity_problems(&root()), Vec::<String>::new());
+        let lint = std::fs::read_to_string(root().join("xtask/src/workflow_drift.rs")).unwrap();
+        assert!(lint.contains("ci_job::e2e_parity_problems(root)"));
+    }
+
+    /// The warm job's e2e builds are the ones the Playwright config runs: a binary added to
+    /// `PINNED_BINARIES`, or an argument changed, is a build the warm cache no longer covers.
+    #[test]
+    fn a_pinned_binary_the_warm_job_does_not_build_is_red() {
+        let src = std::fs::read_to_string(root().join("app/tests/e2e-bins.ts")).unwrap();
+        assert_eq!(e2e_bins_problems(&src), Vec::<String>::new());
+        let changed = src.replacen("\"kanban_demo\"]", "\"kanban_demo\", \"--release\"]", 1);
+        assert_ne!(changed, src, "the mutation must apply");
+        let p = e2e_bins_problems(&changed);
+        assert!(p.iter().any(|m| m.contains("--release")), "{p:?}");
+        let added = src.replacen("  HYLLA_CLI,\n];", "  HYLLA_CLI,\n  OTHER,\n];", 1);
+        assert_ne!(added, src, "the mutation must apply");
+        let p = e2e_bins_problems(&added);
+        assert!(p.iter().any(|m| m.contains("PINNED_BINARIES")), "{p:?}");
+        assert!(!e2e_bins_problems("nothing here").is_empty());
+        let read = ts_build_args("a: { buildArgs: [\n \"build\",\n \"-p\", \"x\",\n ] }");
+        assert_eq!(read, [["build", "-p", "x"]]);
     }
 
     /// DL-676 item 3: the hosted e2e job runs both configs whole, every project, with nothing
@@ -1544,8 +1765,12 @@ pub(crate) mod tests {
         for config in E2E_CONFIGS {
             let step = s
                 .iter()
-                .find(|s| s.label.ends_with(&format!("playwright test -c {config}")))
-                .unwrap_or_else(|| panic!("no run of {config}: {labels:?}"));
+                .find(|s| {
+                    s.label.ends_with(&format!(
+                        "playwright test -c {config} --fail-on-flaky-tests"
+                    ))
+                })
+                .unwrap_or_else(|| panic!("no run of {config} that fails on a flake: {labels:?}"));
             assert!(step.independent, "{config} stops the job when it fails");
         }
         for l in &labels {
@@ -1557,11 +1782,62 @@ pub(crate) mod tests {
         for config in E2E_CONFIGS {
             assert!(root().join("app").join(config).is_file(), "{config}");
         }
-        let script = std::fs::read_to_string(root().join("app/package.json")).unwrap();
-        assert!(
-            script.contains("playwright test -c playwright.quiet.config.ts"),
-            "pnpm test:e2e no longer runs the quiet config; the hosted job must follow it"
+    }
+
+    /// The hosted e2e job is `pnpm test:e2e` run by xtask (DL-676 item 3), so the two must name
+    /// the same configs in the same order, with nothing narrowing the script's runs either: a
+    /// config added to the script and not to [`E2E_CONFIGS`] would run locally and never on CI.
+    #[test]
+    fn the_e2e_job_runs_exactly_the_configs_pnpm_test_e2e_runs() {
+        let text = std::fs::read_to_string(root().join("app/package.json")).unwrap();
+        let pkg: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let script = pkg["scripts"]["test:e2e"]
+            .as_str()
+            .expect("app/package.json has a test:e2e script")
+            .to_owned();
+        let s = steps(job(E2E).unwrap(), &root());
+        assert_eq!(e2e_script_problems(&script, &s), Vec::<String>::new());
+        // Each drift is named: a config the job lacks, a reordering, a narrowed run, another
+        // type-check.
+        for (from, to, want) in [
+            (
+                "playwright test -c playwright.quiet.config.ts",
+                "playwright test -c playwright.quiet.config.ts; playwright test -c x.config.ts",
+                "x.config.ts",
+            ),
+            (
+                "{ playwright test;",
+                "{ playwright test --project=desktop;",
+                "--project=desktop",
+            ),
+            (
+                "tsconfig.e2e.json",
+                "tsconfig.other.json",
+                "tsconfig.other.json",
+            ),
+        ] {
+            let mutated = script.replacen(from, to, 1);
+            assert_ne!(mutated, script, "{from}: the mutation must apply");
+            let p = e2e_script_problems(&mutated, &s);
+            assert!(p.iter().any(|m| m.contains(want)), "{from}: {p:?}");
+        }
+        // The reader itself: a third config, a reordering, a default config and a narrowed run
+        // each read as what they are.
+        let read = |s: &str| e2e_script_plan(s).unwrap().1;
+        let third = format!("{script}; playwright test -c playwright.extra.config.ts --project=x");
+        assert_eq!(
+            read(&third).last().unwrap(),
+            &(
+                "playwright.extra.config.ts".to_owned(),
+                vec!["--project=x".to_owned()]
+            )
         );
+        assert_eq!(read(&third).len(), E2E_CONFIGS.len() + 1);
+        let swapped = "tsc -p e && { playwright test -c b.ts; playwright test; }";
+        let order: Vec<String> = read(swapped).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(order, ["b.ts", "playwright.config.ts"]);
+        assert!(e2e_script_plan("tsc -p e && npx playwright test").is_err());
+        assert!(e2e_script_plan("tsc -p e").is_err());
     }
 
     /// The local gate's lint drops exactly lint's whole-workspace clippy, which it runs over the

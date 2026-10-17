@@ -217,6 +217,18 @@ pub const RULES: &[Rule] = &[
         effects: &[T(Tier::ToolSuites)],
         why: "lanes_test reads the gate recipe out of it",
     },
+    // The scanners' configuration: lint's advisory-ignores check reads both, and the hosted
+    // deps-security job selects itself by path (`PATH_JOBS`).
+    Rule {
+        pat: Pat::File("deny.toml"),
+        effects: &[T(Tier::Lint)],
+        why: "cargo-deny's configuration, read by lint's advisory-ignores check",
+    },
+    Rule {
+        pat: Pat::File("osv-scanner.toml"),
+        effects: &[T(Tier::Lint)],
+        why: "osv-scanner's configuration, read by lint's advisory-ignores check",
+    },
     Rule {
         pat: Pat::Under("docs/evidence/"),
         effects: &[Prose],
@@ -1876,14 +1888,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             (label, changed.len(), p)
         }
     };
-    // Stamps shape only the local gate: hosted CI never reads this machine's records.
-    let (tree, stamp) = if shell_out {
-        gate_stamp::current(root)?
-    } else {
-        (Err("not the local gate".to_owned()), None)
-    };
-    let stamp = stamp.filter(|_| !no_stamps);
-    let local = local_decisions(&p, &heavy, stamp.as_ref());
+    let (tree, stamp, local) = local_plan(root, &p, &heavy, shell_out, no_stamps)?;
     for line in report(&pkgs, &p, &label, n, &local) {
         eprintln!("{line}");
     }
@@ -1912,6 +1917,37 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+type LocalPlan = (
+    Result<String, String>,
+    Option<gate_stamp::Stamp>,
+    Vec<(Tier, Result<String, String>)>,
+);
+
+/// The checkout's tree, the stamp the plan honours, and each tier's local decision, as `run`
+/// reports and prints them.
+fn local_plan(
+    root: &Path,
+    p: &Plan,
+    heavy: &BTreeSet<Tier>,
+    shell_out: bool,
+    no_stamps: bool,
+) -> Result<LocalPlan> {
+    // Stamps shape only the local gate: hosted CI never reads this machine's records.
+    let (tree, stamp) = if shell_out {
+        gate_stamp::current(root)?
+    } else {
+        (Err("not the local gate".to_owned()), None)
+    };
+    let stamp = honoured_stamp(stamp, no_stamps);
+    let local = local_decisions(p, heavy, stamp.as_ref());
+    Ok((tree, stamp, local))
+}
+
+/// The stamp the plan honours: none under `--no-stamps`, which asks for every selected tier.
+fn honoured_stamp(stamp: Option<gate_stamp::Stamp>, no_stamps: bool) -> Option<gate_stamp::Stamp> {
+    stamp.filter(|_| !no_stamps)
 }
 
 fn short(sha: &str) -> &str {
@@ -2633,9 +2669,12 @@ mod tests {
                 continue;
             }
             if p.dir == "xtask/" {
-                // The gate-tests tier runs xtask's suite for every change that is neither
-                // prose nor front end. Those two run no cargo test (DL-440); hosted CI's
-                // test job still runs xtask's suite on every push.
+                // The gate-tests tier runs xtask's suite for every change that is neither prose
+                // nor front end, which run no cargo test (DL-440), and the pull request's test job
+                // runs only the packages the map reaches. So a front-end file xtask's TESTS read is
+                // not re-read on a front-end-only change; a check that must hold on one belongs in
+                // `ci-job lint`, which runs for every change that is not prose (as
+                // `ci_job::e2e_parity_problems` does).
                 continue;
             }
             // A test-only read reaches the reader alone; anything else, and every compiled-in
@@ -2948,6 +2987,27 @@ mod tests {
         ] {
             assert_eq!(sel(&[f]), "false", "{f}");
         }
+        // The scanners' configuration is a path the map knows, so the scan runs because
+        // `PATH_JOBS` names it, not because an unknown path runs every job; and it alone runs
+        // lint, which reads it, rather than every tier.
+        for f in ["deny.toml", "osv-scanner.toml"] {
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            let (_, why) = hosted_selection(&p)
+                .into_iter()
+                .find(|(j, _)| *j == "deps-security")
+                .unwrap();
+            assert_eq!(
+                why,
+                Ok(format!("{f}: {}", PATH_JOBS[0].why)),
+                "{f} selects the scan by its PATH_JOBS entry"
+            );
+            let runs = run_set(&p);
+            assert!(
+                runs.contains("lint") && !runs.contains("tests"),
+                "{f}: {runs:?}"
+            );
+        }
         let daily = plan_with(
             &pkgs,
             &[],
@@ -3134,6 +3194,224 @@ mod tests {
             r.contains("GATE_RAN=\"${GATE_RAN:+$GATE_RAN,}$1\""),
             "runs() no longer records the tiers it ran"
         );
+    }
+
+    /// Runs `script` under bash with a `cargo` on PATH that appends its arguments to a log and
+    /// prints `stdout`, exiting `code`. Returns bash's stdout and the log.
+    fn with_fake_cargo(
+        script: &str,
+        env: &[(&str, &str)],
+        stdout: &str,
+        code: i32,
+    ) -> (String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("cargo.log");
+        let fake = dir.path().join("cargo");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nprintf '%s\\n' {}\nexit {code}\n",
+                sh_quote(log.to_str().unwrap()),
+                sh_quote(stdout),
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&fake, perms).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new("bash")
+            .args(["-c", script])
+            .env("PATH", path)
+            .env_remove("GATE_NO_STAMPS")
+            .env_remove("GATE_HEAVY")
+            .env_remove("GATE_BASE")
+            .envs(env.iter().copied())
+            .output()
+            .expect("bash runs");
+        (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            std::fs::read_to_string(&log).unwrap_or_default(),
+        )
+    }
+
+    /// The recipe's own `step()` and everything from its skip summary to the verdict: the part
+    /// that decides whether a run records a stamp.
+    fn recipe_verdict_tail() -> String {
+        let r = recipe();
+        let step = r
+            .lines()
+            .find(|l| l.starts_with("step() {"))
+            .expect("the recipe defines step()");
+        let from = r
+            .find("[ -n \"$GATE_SKIPS\" ]")
+            .expect("the recipe prints its skips before the verdict");
+        format!("{step}\n{}", &r[from..])
+    }
+
+    /// A stamp tells every later gate on the same tree, and `land.py pr`, that this tree PASSED;
+    /// a failed run that wrote one would let its tiers be skipped and the tree be landed. Runs the
+    /// recipe's own verdict bytes: a failing run records nothing and fails, a passing run records
+    /// once and passes, and a record that fails turns the pass into a failure.
+    #[test]
+    fn a_failing_gate_run_records_no_stamp() {
+        let tail = recipe_verdict_tail();
+        let base = [
+            ("GATE_TREE", "t"),
+            ("GATE_NAME", "hylla-gate-lane-x"),
+            ("GATE_RAN", "tests"),
+            ("GATE_TARGET", "/nowhere"),
+            ("GATE_SKIPS", ""),
+        ];
+        let script = format!("GATE_FAILURES=\"$SEED_FAILURES\"\n{tail}");
+        let mut failing = base.to_vec();
+        failing.push(("SEED_FAILURES", "\\n  FAILED: cargo nextest run"));
+        let (out, log) = with_fake_cargo(&script, &failing, "", 0);
+        assert!(log.is_empty(), "a failing run recorded a stamp: {log}");
+        assert!(out.contains("GATE_RESULT: FAIL"), "{out}");
+        let mut passing = base.to_vec();
+        passing.push(("SEED_FAILURES", ""));
+        let (out, log) = with_fake_cargo(&script, &passing, "", 0);
+        assert_eq!(
+            log.trim(),
+            "xtask gate-plan --record --tree t --gate hylla-gate-lane-x --tiers tests",
+            "a passing run records its pass once"
+        );
+        assert!(out.contains("GATE_RESULT: PASS"), "{out}");
+        let (out, _) = with_fake_cargo(&script, &passing, "", 1);
+        assert!(
+            out.contains("GATE_RESULT: FAIL") && out.contains("gate-plan --record"),
+            "a record that failed passed the gate: {out}"
+        );
+    }
+
+    /// `GATE_NO_STAMPS=1` reaches the map as `--no-stamps`, and only then; the recipe's own plan
+    /// line runs against a stand-in `cargo` that records what it was asked.
+    #[test]
+    fn gate_no_stamps_reaches_the_plan_as_no_stamps() {
+        let r = recipe();
+        let line = r
+            .lines()
+            .find(|l| l.starts_with("GATE_PLAN=\"$("))
+            .expect("the recipe asks the map for its plan");
+        let script = format!("{line}\necho \"plan: $GATE_PLAN\"");
+        let ask = |env: &[(&str, &str)]| {
+            let (out, log) = with_fake_cargo(&script, env, "GATE_PLAN_DONE=1", 0);
+            assert!(out.contains("plan: GATE_PLAN_DONE=1"), "{out}");
+            log
+        };
+        let with = ask(&[("GATE_TARGET", "/nowhere"), ("GATE_NO_STAMPS", "1")]);
+        assert!(
+            with.contains("gate-plan --shell") && with.contains("--no-stamps"),
+            "{with}"
+        );
+        let without = ask(&[("GATE_TARGET", "/nowhere")]);
+        assert!(
+            without.contains("gate-plan --shell") && !without.contains("--no-stamps"),
+            "{without}"
+        );
+    }
+
+    /// `--no-stamps` drops the stamp, so a stamped tree plans exactly as an unstamped one, and it
+    /// is refused outside the local gate's `--shell` plan, the only output stamps shape.
+    #[test]
+    fn no_stamps_plans_a_stamped_tree_as_unstamped() {
+        let pkgs = real();
+        let p = of(&pkgs, &["crates/mapeq/src/lib.rs"]);
+        let s = stamp_of(&["tests", "clippy"]);
+        let none = local_decisions(&p, &BTreeSet::new(), None);
+        let ignored = honoured_stamp(Some(s.clone()), true);
+        assert_eq!(
+            local_decisions(&p, &BTreeSet::new(), ignored.as_ref()),
+            none
+        );
+        let kept = honoured_stamp(Some(s), false);
+        assert_ne!(local_decisions(&p, &BTreeSet::new(), kept.as_ref()), none);
+        for args in [
+            &["--no-stamps"][..],
+            &["--no-stamps", "--github-output"][..],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let e = run(&root(), &args).expect_err("--no-stamps without --shell");
+            assert!(e.to_string().contains("--no-stamps shapes"), "{e}");
+        }
+    }
+
+    /// On a real checkout whose tree carries a recorded passing stamp, the `--shell` plan skips
+    /// the stamped tiers naming the stamp, and `--no-stamps` plans them to run. Drives the path
+    /// `run` takes with its parsed flags, through the bash assignments the recipe evaluates.
+    #[test]
+    fn no_stamps_runs_the_tiers_a_recorded_stamp_would_skip() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path();
+        let git = |args: &[&str]| {
+            let o = Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let tree = gate_stamp::clean_tree(repo).unwrap().unwrap();
+        let stamped = ["tests", "clippy"].map(str::to_owned);
+        let path = gate_stamp::record(repo, &tree, "hylla-gate-lane-x", &stamped)
+            .unwrap()
+            .expect("a clean tree records its pass");
+        let pkgs = real();
+        let p = of(&pkgs, &["crates/mapeq/src/lib.rs"]);
+        let heavy = BTreeSet::new();
+        let plan = |no_stamps: bool| {
+            let (t, s, local) = local_plan(repo, &p, &heavy, true, no_stamps).unwrap();
+            assert_eq!(t, Ok(tree.clone()));
+            let lines = shell(repo, &pkgs, &p, &local, &t);
+            (s, local, lines)
+        };
+        let has = |lines: &[String], want: &str| lines.iter().any(|l| l == want);
+
+        let (s, local, lines) = plan(false);
+        assert!(s.is_some(), "the recorded stamp is read");
+        for t in [Tier::Tests, Tier::Clippy] {
+            let r = &local.iter().find(|(x, _)| *x == t).unwrap().1;
+            assert!(
+                r.as_ref()
+                    .is_err_and(|w| w.starts_with("passed on this exact tree")
+                        && w.contains(&path.display().to_string())),
+                "{}: {r:?}",
+                t.name()
+            );
+            assert!(
+                has(&lines, &format!("GATE_RUN_{}=0", t.name())),
+                "{lines:?}"
+            );
+        }
+
+        let (s, local, lines) = plan(true);
+        assert!(s.is_none(), "--no-stamps honours no stamp");
+        assert_eq!(local, local_decisions(&p, &heavy, None));
+        for t in [Tier::Tests, Tier::Clippy] {
+            let r = &local.iter().find(|(x, _)| *x == t).unwrap().1;
+            assert!(r.is_ok(), "{}: {r:?}", t.name());
+            assert!(
+                has(&lines, &format!("GATE_RUN_{}=1", t.name())),
+                "{lines:?}"
+            );
+        }
     }
 
     /// The recipe passes `GATE_HEAVY` through, so a heavy tier runs locally on demand.

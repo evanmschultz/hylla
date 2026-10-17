@@ -61,12 +61,16 @@ jobs:
               with:
                   toolchain: 1.99.0
 
-            # The daily run on main saves it, so a pull request restores it.
+            # The daily run on main saves it, so a pull request restores it. A
+            # pull request never saves: its cache is scoped to its merge ref, no
+            # other run restores it, and it would crowd the main one out of the
+            # repository's cache budget.
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
                   key: changes
                   cache-on-failure: true
+                  save-if: ${{ github.event_name != 'pull_request' }}
 
             - name: Select jobs
               id: select
@@ -97,6 +101,8 @@ jobs:
               with:
                   key: deps-security
                   cache-on-failure: true
+                  # As the changes job: only the daily and dispatched runs save.
+                  save-if: ${{ github.event_name != 'pull_request' }}
 
             - name: Install osv-scanner + cargo-deny
               uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18

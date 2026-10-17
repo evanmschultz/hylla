@@ -843,23 +843,31 @@ fn body_value(job: &Job, key: &str) -> Option<String> {
         .map(|v| unquote(v.trim()))
 }
 
-/// Problems with the cache the merge into main warms against the one ci.yml's test job restores:
+/// The ci.yml jobs that restore the cache the merge into main warms. ci.yml never runs on main, so
+/// a job with a cache of its own restores nothing a pull request did not itself save, and saves
+/// only to its own merge ref. The test job's build, xtask's for the selector, and the e2e job's
+/// three binaries are each built by the warm job (`ci-job cache-warm`).
+const WARM_CACHE_JOBS: [&str; 3] = ["test", SELECTOR_JOB, ci_job::E2E];
+
+/// Problems with the cache the merge into main warms against the one ci.yml's jobs restore:
 /// a key input that differs is a cache the pull request never hits, silently.
 pub fn cache_warm_problems(ci_src: &str, warm_src: &str) -> Vec<String> {
     let (Ok(ci), Ok(warm)) = (parse(ci_src), parse(warm_src)) else {
         return vec!["the test or cache-warm workflow does not parse".to_owned()];
     };
     let find = |wf: &Workflow, id: &str| wf.jobs.iter().find(|j| j.id == id).map(|j| (*j).clone());
-    let (Some(test), Some(w)) = (find(&ci, "test"), find(&warm, ci_job::CACHE_WARM)) else {
-        return vec!["ci.yml has no `test` job or cache-warm.yml no `cache-warm` job".to_owned()];
+    let Some(w) = find(&warm, ci_job::CACHE_WARM) else {
+        return vec!["cache-warm.yml has no `cache-warm` job".to_owned()];
     };
     let mut out = Vec::new();
-    // The selector restores the same cache: the warm job builds xtask as well, so the map's own
-    // build is a restore rather than a cold compile on every pull request.
-    let Some(selector) = find(&ci, SELECTOR_JOB) else {
-        return vec![format!("ci.yml has no `{SELECTOR_JOB}` job")];
-    };
-    for (id, job) in [("test", &test), (SELECTOR_JOB, &selector)] {
+    for id in WARM_CACHE_JOBS {
+        let Some(job) = find(&ci, id) else {
+            out.push(format!(
+                "ci.yml has no `{id}` job to restore the warm cache"
+            ));
+            continue;
+        };
+        let job = &job;
         for key in ["shared-key", "toolchain"] {
             let (a, b) = (body_value(job, key), body_value(&w, key));
             if a.is_none() || a != b {
@@ -885,6 +893,30 @@ pub fn cache_warm_problems(ci_src: &str, warm_src: &str) -> Vec<String> {
         ));
     }
     out
+}
+
+/// What security.yml's caches save under: only the daily and dispatched runs, on main.
+const SAVE_OFF_PULL_REQUESTS: &str = "${{ github.event_name != 'pull_request' }}";
+
+/// security.yml runs on main daily, so its caches are main-scoped and a pull request restores
+/// them; a pull request that saved would write a cache only its own merge ref can read.
+pub fn security_cache_problems(src: &str) -> Vec<String> {
+    let Ok(wf) = parse(src) else {
+        return vec![format!("{} does not parse", ci_job::SECURITY_WORKFLOW)];
+    };
+    wf.jobs
+        .iter()
+        .filter(|j| j.body.contains("Swatinem/rust-cache@"))
+        .filter(|j| body_value(j, "save-if").as_deref() != Some(SAVE_OFF_PULL_REQUESTS))
+        .map(|j| {
+            format!(
+                "{}: the {} job's cache must say `save-if: {SAVE_OFF_PULL_REQUESTS}`, so a pull \
+                 request never saves",
+                ci_job::SECURITY_WORKFLOW,
+                j.id
+            )
+        })
+        .collect()
 }
 
 /// Every problem in `root`'s workflows.
@@ -937,6 +969,8 @@ fn scan(root: &Path) -> Result<Vec<String>> {
         &read(ci_job::CI_WORKFLOW),
         &read(ci_job::CACHE_WARM_WORKFLOW),
     ));
+    all.extend(ci_job::e2e_parity_problems(root));
+    all.extend(security_cache_problems(&read(ci_job::SECURITY_WORKFLOW)));
     Ok(all)
 }
 
@@ -985,7 +1019,13 @@ mod tests {
             &crate::workspace_root().unwrap().join(".github"),
             &root.join(".github"),
         );
-        assert!(scan(root).unwrap().is_empty(), "the copy is not clean");
+        // The two app files the e2e parity check reads beside the workflows.
+        for f in ["app/package.json", "app/tests/e2e-bins.ts"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::copy(crate::workspace_root().unwrap().join(f), root.join(f)).unwrap();
+        }
+        let clean = scan(root).unwrap();
+        assert!(clean.is_empty(), "the copy is not clean: {clean:?}");
         std::fs::write(
             root.join(".github/workflows/new-check.yml"),
             "on:\n    push:\njobs:\n    sneaky:\n        runs-on: ubuntu-latest\n        \
@@ -1436,6 +1476,58 @@ mod tests {
         }
         let p = cache_warm_problems(&ci.replacen("save-if: false", "save-if: true", 1), &warm);
         assert!(p.iter().any(|m| m.contains("save-if: false")), "{p:?}");
+        // Each restoring job is held on its own: a key, or a save, changed in that job alone is
+        // red and names it.
+        for id in WARM_CACHE_JOBS {
+            let at = ci
+                .find(&format!("\n    {id}:\n"))
+                .unwrap_or_else(|| panic!("ci.yml has a `{id}` job"));
+            let in_job = |from: &str, to: &str| {
+                let off = at
+                    + ci[at..]
+                        .find(from)
+                        .unwrap_or_else(|| panic!("{id}: {from}"));
+                format!("{}{to}{}", &ci[..off], &ci[off + from.len()..])
+            };
+            let p = cache_warm_problems(&in_job("shared-key: workspace-test", "key: own"), &warm);
+            assert!(
+                p.iter()
+                    .any(|m| m.contains("`shared-key`") && m.contains(&format!(" {id} job"))),
+                "{id}: {p:?}"
+            );
+            let p = cache_warm_problems(&in_job("save-if: false", "save-if: true"), &warm);
+            assert!(
+                p.iter()
+                    .any(|m| m.contains(&format!("the {id} job must restore"))),
+                "{id}: {p:?}"
+            );
+        }
+    }
+
+    /// Each security.yml cache saves only off pull requests; one that saves on them, or says
+    /// nothing, is red and names its job.
+    #[test]
+    fn a_security_cache_that_saves_on_a_pull_request_is_red() {
+        let src = real(SECURITY_WORKFLOW);
+        assert_eq!(security_cache_problems(&src), Vec::<String>::new());
+        assert_eq!(
+            src.matches(SAVE_OFF_PULL_REQUESTS).count(),
+            2,
+            "both jobs cache"
+        );
+        for (nth, id) in [(0, "changes"), (1, "deps-security")] {
+            let line = format!("save-if: {SAVE_OFF_PULL_REQUESTS}");
+            let at = src.match_indices(&line).nth(nth).unwrap().0;
+            for to in ["save-if: true", "cache-on-failure: true"] {
+                let mutated = format!("{}{to}{}", &src[..at], &src[at + line.len()..]);
+                let p = security_cache_problems(&mutated);
+                assert!(
+                    p.iter()
+                        .any(|m| m.contains(&format!("the {id} job's cache"))),
+                    "{id} {to}: {p:?}"
+                );
+            }
+        }
     }
 
     #[test]

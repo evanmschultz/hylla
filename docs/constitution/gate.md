@@ -143,6 +143,8 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
   timeout to hide it.
 - The full browser matrix runs on the pull request's CI, in the hosted `e2e` job (DL-676 item 3),
   when the map selects the e2e tier. The local gate runs it only on request (`GATE_HEAVY=e2e`).
+  There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
+  (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
   A change the map cannot place runs everything.
 - Whether the recipe does the re-run and the narrowing itself is state: read `xtask/src/gate_map.rs`
   and the recipe below. Until it does, whoever runs the gate does both and names them in the result.
@@ -212,8 +214,10 @@ commit (the stamp above). It pushes the batch branch `land/<sha12>` with `--no-v
 item 2), opens one pull request into main, and waits, bounded by `--timeout`, until the check named
 `ci-result` has passed on that head SHA and no required check is pending or red. It then merges
 with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` and never `--admin`, and
-checks the pull request is MERGED with no auto-merge left on and that `origin/main` holds the head
-before it fast-forwards local main. Any step that fails stops the run and names its command; none
+checks the pull request is MERGED and that `origin/main` holds the head before it fast-forwards
+local main. If `gh pr merge` turned on auto-merge or put the request in a merge queue instead, it
+turns that back (`--disable-auto`, or GraphQL `dequeuePullRequest`) and fails, naming any
+turn-back that failed. Any step that fails stops the run and names its command; none
 falls back to pushing main. The container run in the pre-push hook is retired (DL-440 item 3).
 Hosted CI is the second check, and it is watched.
 

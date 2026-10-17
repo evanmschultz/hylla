@@ -901,11 +901,50 @@ def wait_for_checks(url: str, sha: str, timeout: float, interval: int) -> None:
         time.sleep(interval)
 
 
+# gh has no command that reads or leaves a merge queue (`gh pr merge` only joins one: Context7
+# /websites/cli_github_manual, gh_pr_merge), so both go through GitHub's GraphQL API:
+# `PullRequest.mergeQueueEntry` and the `dequeuePullRequest` mutation (Context7
+# /websites/github_en_graphql, reference/pulls).
+QUEUE_ENTRY_QUERY = ("query($id: ID!) { node(id: $id) { ... on PullRequest { "
+                     "mergeQueueEntry { id } } } }")
+DEQUEUE_MUTATION = ("mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { "
+                    "clientMutationId } }")
+
+
+def _gh_graphql(query: str, node: str) -> subprocess.CompletedProcess:
+    return run(["gh", "api", "graphql", "-f", f"query={query}", "-f", f"id={node}"], REPO)
+
+
+def _turn_back_queue(node: str) -> str:
+    """Take the pull request out of its merge queue, if it is in one; say what happened.
+
+    Never raises: the caller fails the run whatever this finds, and the message names it."""
+    if not node:
+        return "its id was not read, so whether a merge queue holds it is UNKNOWN"
+    read = _gh_graphql(QUEUE_ENTRY_QUERY, node)
+    try:
+        data = json.loads(read.stdout) if read.returncode == 0 else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("data"), dict):
+        return ("reading its merge queue entry FAILED, so it may still merge from a queue: "
+                f"{(read.stderr or read.stdout).strip()[:300]}")
+    if not (data["data"].get("node") or {}).get("mergeQueueEntry"):
+        return "no merge queue holds it"
+    off = _gh_graphql(DEQUEUE_MUTATION, node)
+    if off.returncode != 0:
+        return ("a merge queue held it and `dequeuePullRequest` FAILED, so it may still merge "
+                f"from the queue: {(off.stderr or off.stdout).strip()[:300]}")
+    return "a merge queue held it and `dequeuePullRequest` took it out"
+
+
 def confirm_merged(url: str) -> None:
-    """Raise unless the pull request is MERGED now. `gh pr merge` enables auto-merge, or queues
-    the request, when the base asks for that, and exits 0 either way; both are turned back and
-    named, never left to merge later unwatched."""
-    cmd = ["gh", "pr", "view", url, "--json", "state,autoMergeRequest"]
+    """Raise unless the pull request is MERGED now. `gh pr merge` enables auto-merge, or adds the
+    request to a merge queue, when the base asks for that, and exits 0 either way. Either is
+    turned back before the raise: auto-merge with `gh pr merge --disable-auto`, a queue entry
+    with `dequeuePullRequest`. Nothing is left to merge later unwatched, and a turn-back that
+    fails is named as failed."""
+    cmd = ["gh", "pr", "view", url, "--json", "state,autoMergeRequest,id"]
     done = step("read the merge", cmd, REPO)
     try:
         view = json.loads(done.stdout)
@@ -920,9 +959,9 @@ def confirm_merged(url: str) -> None:
                          f"on {url} instead of merging it; `gh pr merge --disable-auto` {undone}; "
                          "nothing was merged")
     if view.get("state") != "MERGED":
+        queue = _turn_back_queue(str(view.get("id") or ""))
         raise StepFailed(f"FAILED at merge the pull request: {url} is {view.get('state')}, not "
-                         "MERGED, after `gh pr merge` (a merge queue may hold it); local main "
-                         "was left as it was")
+                         f"MERGED, after `gh pr merge`; {queue}; local main was left as it was")
 
 
 def pr_land(remote: str, base: str, timeout: float, interval: int) -> int:

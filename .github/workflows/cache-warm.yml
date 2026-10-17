@@ -4,13 +4,14 @@
 #
 # WHY it exists: a pull request's cache is scoped to its merge ref, so no other
 # run can restore it, while a cache saved on main can be restored by every pull
-# request into main. The test and changes jobs in ci.yml restore this one, so
-# every input of rust-cache's key below must equal theirs: `shared-key`, the
+# request into main. The test, changes and e2e jobs in ci.yml restore this one,
+# so every input of rust-cache's key below must equal theirs: `shared-key`, the
 # toolchain, and the CARGO*/RUST* env (rust-cache hashes env vars by those
 # prefixes, Context7 /swatinem/rust-cache, `env-vars`). `cargo xtask ci-job
 # lint` holds them equal (workflow_drift). It also builds xtask as `cargo
-# xtask` does, so the changes job's build of the map is a restore. The other
-# jobs keep their own caches.
+# xtask` does, so the changes job's build of the map is a restore, and the
+# three binaries the e2e job's Playwright config builds, with its arguments
+# (app/tests/e2e-bins.ts). The other jobs keep their own caches.
 #
 # Pins: see ci.yml's header.
 
