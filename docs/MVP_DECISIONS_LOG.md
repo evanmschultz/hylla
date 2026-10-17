@@ -19868,3 +19868,20 @@ after a relaunch; the phone app opens on the board when it last showed a termina
 
 Broken if: a launch after a restart or a failed read leaves fewer tabs than were saved, with no
 message; a tab nobody closed starts a shell by itself.
+
+## DL-662 · ON A PHONE, AN OPEN FILE SWIPES TO THE CARD'S NEXT FILE; BACK FROM THE FIRST RETURNS TO THE CARD (dev-ruled 2026-10-16, card b103be83 "Q: do links look right?"; reads DL-556 item 4, DL-575)
+
+His words: "when the attachments are open, I can't swipe between them. Swiping left and right
+should move through them, and if you are on the first one, swiping left goes back to card. The
+swipe left being like a browser back isn't working at all yet."
+
+1. With a card's file open full screen on a phone, a sideways swipe moves to the card's next or
+   previous file, in the order the card lists them, as Photos does.
+2. The back swipe (a browser's back) on the first file returns to the card, where the person was.
+   Back works everywhere the phone has a back arrow (DL-556 item 4: swipe-back stays); today it
+   does not work at all, which is a defect, not a design.
+3. A zoomed-in file pans first; a swipe only changes file once the view is at its edge, so zoom and
+   swipe never fight (DL-575).
+
+Broken if: an open file cannot swipe to the card's other files; the back swipe does nothing on any
+phone screen that has a back arrow; a swipe meant to pan a zoomed file changes file.
