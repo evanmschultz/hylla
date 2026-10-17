@@ -1261,20 +1261,36 @@ describe("TerminalKeyBar", { timeout: 60_000 }, () => {
     await barFor(leafId);
     // The phone's own build, which reads the view's clipboard.
     vi.stubEnv("MODE", "mobile");
+    // Every clipboard read the sheet starts, so a check waits for the reads
+    // to settle rather than for a span of time a loaded machine can outrun.
+    const reads: Promise<string>[] = [];
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
-      value: { readText: async () => "ls", writeText: async () => {} },
+      value: {
+        readText: () => {
+          const read = Promise.resolve("ls");
+          reads.push(read);
+          return read;
+        },
+        writeText: async () => {},
+      },
     });
+    /** Every read started has answered, and what it set going has run. */
+    const settled = () =>
+      act(async () => {
+        await Promise.all(reads);
+        await new Promise((done) => setTimeout(done, 0));
+      });
     let undo = () => {};
     try {
-      // Positive control: Paste on the open sheet reaches the terminal, in
-      // less time than the closing one is given below.
+      // Positive control: once its read settles, Paste on the open sheet has
+      // reached the terminal, so the same wait below is long enough.
       openKeys();
       showGroup("More");
-      const asked = performance.now();
       tap(inSheet("Paste"));
-      await waitFor(() => expect(writes).toEqual(["ls"]));
-      expect(performance.now() - asked).toBeLessThan(1_000);
+      await settled();
+      expect(reads).toHaveLength(1);
+      expect(writes).toEqual(["ls"]);
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       writes.length = 0;
 
@@ -1293,7 +1309,7 @@ describe("TerminalKeyBar", { timeout: 60_000 }, () => {
 
       tap(control);
       tap(paste);
-      await act(() => new Promise((done) => setTimeout(done, 1_000)));
+      await settled();
       // Soft, so each way the closing sheet still acts is told apart.
       expect
         .soft(control.getAttribute("aria-pressed"), "held while closing")

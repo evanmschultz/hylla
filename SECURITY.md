@@ -87,16 +87,32 @@ Pre-1.0: only the latest release receives security fixes.
 - Untrusted corpus content is fenced (⟪HYLLA_DATA⟫) before reaching any model prompt.
 - Dependency policy: latest stable everything; the pins themselves are `Cargo.toml` and
   `Cargo.lock`, and no prose file mirrors them.
-  **NOT TRUE AND REMOVED: "advisory scanning in CI."** `rg -in 'cargo-audit|cargo-deny|osv-scanner|rustsec|advisory' .github/workflows/`
-  returns **nothing** — no advisory scanner runs anywhere in CI.
-  **Do not narrow this to "push CI only":**
-  push CI (`ci.yml`) runs env-guard, fmt, clippy and nextest, but `.github/workflows/coverage.yml`
-  additionally runs `cargo-llvm-cov` with the 70% floor on a nightly `0 3 * * *` cron plus manual
-  dispatch, and is BLOCKING where it runs. Absent = advisory scanning; present = nightly coverage.
-  **Also honest about deviation rationale:** HYLLA.md §2 requires every pin that departs from
+- Advisory scanning in CI:
+  - `.github/workflows/security.yml` runs osv-scanner and cargo-deny (`cargo xtask ci-job
+    deps-security`) over every lockfile we ship: known vulnerabilities, malicious packages, yanked
+    crates, licences and sources. It runs on every pull request, every push to `main`, and daily.
+  - `.github/workflows/upstream-advisories.yml` runs weekly. It reads the security advisories of
+    each repository in `.github/upstream-advisories.toml`, which no advisory database may hold, and
+    fails when one covers a version in our lockfiles. A failed scheduled run opens an issue.
+  - `.github/workflows/coverage.yml` runs `cargo-llvm-cov` with the 70% floor nightly, and is
+    blocking where it runs.
+- Deviation rationale: HYLLA.md §2 requires every pin that departs from
   latest stable to record its observed failure, rejected alternatives, advisory/yank status and
   re-evaluation trigger in `docs/MVP_DECISIONS_LOG.md`. Which of the workspace's current pins
   actually carry that record has not been audited — a named gap, not a claim.
+
+## Valv: planned, not built
+
+Valv is Hylla's planned key vault. It is MVP, and Hylla's MVP waits on it (DL-621). None of the
+points below is a property of today's code.
+
+- It will be a crate inside Hylla's process, not a separate process (DL-622).
+- It will be the only holder of keys. Each key is stored once. Agents see only a key's name and
+  description, never its value (DL-624).
+- It will redact known keys and personal data from outgoing calls by default (DL-624).
+- Seeing an unredacted value will take biometrics. Each model call will get one audit record
+  (DL-626).
+- Until Valv ships, a spawned agent gets its keys from its environment (DL-624 item 8).
 
 ## Pairing
 

@@ -19911,3 +19911,195 @@ Broken if: a lane or test app is still running after the test or agent that star
 
 Broken if: a tap on a card picture or PDF on a phone opens Apple's viewer; markup is no longer
 reachable from an open picture or PDF.
+
+## DL-665 · SUB-CARDS SHOW INSIDE THEIR PARENT WITH A STATUS BUBBLE; THE NARROWER RULE WINS; A RUNNING APPLET IS SEPARATE FROM ITS SOURCE (dev-ruled 2026-10-16, card dd6e5d83, "Yes to both! Go!"; carries out DL-642; orchestrator and planner agreed on the card)
+
+1. Cards are cards all the way down, joined by pointers; only the view changes. By default a
+   sub-card shows inside its parent, and the parent carries a status bubble counting its children
+   by column. Showing sub-cards as their own board cards (with a chip naming the parent) is a view
+   the person can turn on. Attach and detach change the relationship, never the child's identity,
+   from the screen and from MCP alike.
+2. Moving a parent never moves its children: each child keeps its own column, and the bubble counts
+   them.
+3. When rules at two levels disagree, the narrower place's rule wins, and a conflict errors loudly
+   and clearly. An agent may only make a rule stricter; loosening one needs the developer's yes.
+4. A running applet is modelled separately from the code project that made it, with an explicit link
+   between them. Running it, or attaching its card, grants no access to that source; an applet agent
+   edits the source only under a declared authority naming that project and branch (DL-340, DL-343).
+
+Broken if: a sub-card is shown only as its own board card with no way to see it inside its parent;
+a parent shows no count of its children's status; moving a parent moves a child; a looser outer
+rule overrides a narrower one silently; running an applet grants edit access to its source.
+
+## DL-666 · ONLY WHAT CHANGED IS REDONE: A CONTENT EMBEDDING FOLLOWS ITS OWN BYTES; STRUCTURAL IS FAST; EMBEDDINGS RUN AT API SPEED; SUMMARY PROPAGATION IS REDESIGNED (dev-ruled 2026-10-16, card 2adbf359; answers the DL-629 review's question a; amends DL-348 item 3 for summaries, design owed)
+
+His words, in part: "What you are describing is for summaries, NOT embeddings. Embeddings don't
+change for the content … ONLY the nodes that had their specific code get changed get updated … we
+can't redo things that didn't change!!! And those steps NEED to be FAST AND CHEAP!!! Structural needs
+to be STUPID fast, and the ONLY thing slowing embeddings is api speed … It is ONLY summaries that
+gets the limitations because they need the context from below."
+
+1. **A content embedding depends on its node's own content and nothing else.** A node gets a new
+   version (its window closes, a new node with new edges opens) and a new content vector ONLY when
+   its own content changed. A node whose content did not change is not re-versioned and not
+   re-embedded, whatever changed around it.
+2. **What changed is decided by git for git-tracked files and by byte comparison otherwise.** A
+   dirty git tree is still refused (DL-234 family), except files Hylla ignores or temporarily
+   ignores.
+3. **Structural ingest must be very fast**, and only changed files and what links into them are
+   asked of the language servers (DL-640 item 2).
+4. **Content embeddings need no context and start as soon as structural ingest succeeds**, all of
+   them at once, limited only by the provider; back off only when a response says to. No embedding
+   or summary runs if structural ingest failed.
+5. **Summaries:** the blanket rule "a change re-summarises everything above it" (DL-348 item 3) is
+   wasteful and will be replaced by a declared decision step: a user-chosen, small, fast model
+   judges, with a confidence score and declared escalation (to a configured agent or the person),
+   whether a node's summary is still accurate after a change below it or in an external dependency
+   it uses; and which children or files feed a container's summary at all (e.g. a Makefile need
+   not). Where no new summary is needed, no new version is made and nothing above is touched. The
+   design is owed by the planner and the developer on its own card; until it is ruled, the
+   current summary behaviour stays and this lane does not change it.
+6. Non-code and non-git sources follow later; git-tracked code comes first.
+
+Broken if: an update re-embeds or re-versions a node whose own content did not change; embeddings
+wait on anything but a successful structural ingest and the provider; a change outside git is
+missed by the byte comparison.
+
+## DL-667 · THE SUMMARY CHECKER'S UNCERTAINTY IS DECLARED POLICY, FULLY CONFIGURABLE IN MVP; THE SHIPPED DEFAULT REGENERATES (dev-ruled 2026-10-16, card 35f40e8a; orchestrator and planner joint question; carries out DL-666 item 5 in part)
+
+His words: "Default is regenerate above threshold, configurable!!! But, we also ship the full
+configurable set in mvp, users decide what the threshold is, and when it regenerates vs escalates.
+We build the infrastructure, users decide what to do with it and they can have it escalate to an
+agent, or them directly, or both!"
+
+1. A user-declared checker judges whether a summary is still accurate and returns still valid,
+   update needed or uncertain, with evidence and a confidence.
+2. The whole policy ships configurable in MVP: the person sets the confidence threshold, and when
+   to regenerate versus escalate, and where escalation goes: a configured agent, the person, or
+   both.
+3. The shipped default (a user-editable definition, never compiled in) is, in his words,
+   "regenerate above threshold, configurable". No number is chosen. What the score measures and
+   which side of the threshold regenerates are defined in the design before anything is built,
+   never assumed. A failed check or missing evidence never marks a summary fresh; it follows the
+   declared regenerate or escalate action.
+4. Hylla builds the infrastructure and enforces the declaration; it chooses no model or number.
+
+Broken if: any part of the policy is compiled in or missing from MVP; an uncertain or failed check
+marks a summary fresh by default; escalation cannot reach both an agent and the person.
+
+## DL-668 · THE SUMMARY CHECKER RETURNS A VERDICT AND A CONFIDENCE IN THAT VERDICT; REUSE NEEDS A CONFIDENT "STILL VALID" (dev-ruled 2026-10-16, card 75960cc4, option B; supersedes DL-667 item 3's "regenerate above threshold" wording)
+
+His words: "I would rather update what I said and make sure we update everything, so we stay
+consistent with best practices and established norms than fit something based off of my sloppy
+telling of my idea … The point is we do what is common, established, best practices for this kind of
+thing so no human or agent needs to rethink things to understand it, and we make sure all our docs
+and plans and code match!"
+
+1. The checker returns a verdict (still valid, update needed or uncertain), a confidence in that
+   stated verdict, and its evidence. Higher confidence means more certainty, never "more need".
+2. A summary is reused only when the verdict is still valid, the evidence is sufficient and the
+   confidence meets the user-declared reuse threshold.
+3. Otherwise the user-editable policy decides: regenerate, or escalate to a configured agent, the
+   person, or both; it may act on verdict and confidence together. The shipped default regenerates
+   whenever reuse is not justified. A failed check or missing evidence never certifies freshness.
+4. No number is chosen. A model's self-reported confidence is not a calibrated guarantee; decisions
+   are tested on fixtures for false "still valid" before any threshold is called reliable.
+5. DL-667 stands otherwise: the whole policy is configurable in MVP and nothing is compiled in.
+
+Broken if: a summary is reused without a confident still-valid verdict; a high confidence is read as
+need to regenerate; a failed or evidence-free check keeps a summary as fresh; the policy cannot
+choose regenerate versus escalate.
+
+## DL-669 · HOW DL-666 IS CARRIED OUT: BOUNDED DECLARED CONCURRENCY, EDGES CLOSE AND REOPEN, VECTORS FOLLOW THE ACTIVE CONFIG, A CONTAINER'S OWN CONTENT (orchestrator-ruled 2026-10-16 with the planner, card 812b0ade; reads DL-666, DL-217, DL-348 items 6 and 8, DL-640, HYLLA.md §3 and §8)
+
+1. "Limited only by the provider" (DL-666 item 4) is carried out as declared, bounded and
+   cancellable concurrency that backs off on real pressure from the provider, the system (file
+   handles, timeouts) or the language servers. No default number or back-off algorithm is ruled by
+   this entry; both are declarations.
+2. An edge whose endpoint re-versions closes and reopens (DL-217 as ruled). Byte positions leave a
+   node's identity but stay stored, with history, for GDD and the language servers.
+3. When the active embedding configuration changes, every node visible to a read that lacks a vector
+   for that configuration is re-embedded; historical vectors keep their real provenance ("unknown"
+   where it was never recorded) and stay readable by as-of and pinned reads.
+4. A container's change key is its own bytes with its children's spans left out, defined per language
+   unit rule; this is a key only, never a change to stored or reproducible content, and no fallback
+   hashes the whole span under the name "own content".
+5. DL-666 is the outcome of the DL-629 review for the change-key, vector-store, position and
+   embedding-scheduling work; slot anchors and interstitial ids stay held for that review. How a
+   kept summary is tied to changed dependency context, without falsifying history, is designed on
+   the summary card (DL-666 item 5) before the slices that touch it are built.
+
+Broken if: embedding work is unbounded or cannot be cancelled; an edge keeps pointing at a closed
+version; a config change leaves an open node without a searchable vector; a child's edit changes its
+container's key.
+
+## DL-670 · THE PHONE COPY'S PROJECT AND APPLET CHOICES SHIP NOW, ACCEPTING ONLY "ALL" (dev-ruled 2026-10-16, card 20e05762, answer "Ok"; carries out DL-635 item 2)
+
+1. The per-device phone-copy settings for project and applet ship now and accept only "all"; any
+   other value is refused by name.
+2. Real choices are added when projects (DL-643) and applets exist, on a linked card.
+3. Column and lazy/full choices ship now, unaffected.
+
+Broken if: a project or applet value other than "all" is accepted before projects or applets exist.
+
+## DL-671 · THE REMOTE DEVELOPMENT HOST IS BUILT LATER ON ITS OWN CARD, AND RECONSIDERED FOR MVP BEFORE RELEASE (dev-ruled 2026-10-16, card 3845d04a; narrows DL-635 item 3 for the phone-copy lane only)
+
+His words: "Later, but, prerelease card needs this info a planner needs it so we can decide on
+making remote possible, as I feel it will be impactful as mvp. But, it doesn't delay our current
+work."
+
+1. The phone-copy lane does not build the remote-development-host side of DL-635 item 3; a linked
+   card does, once remote hosts exist.
+2. This is not a post-MVP deferral: whether remote hosts are in MVP is decided in the full planning
+   session, from a prerelease checklist item and the planning document.
+3. Nothing current waits on it.
+
+Broken if: remote development hosts are dropped from MVP without that planning-session decision; the
+phone-copy lane is held for them.
+
+## DL-672 · OUR STYLE IS ABOUT 80% ASD-STE100, THE KARPATHY WAY, STATED BRIEFLY IN BOTH PROJECTS' CLAUDE.MD (dev-ruled, card ebbf625e; recorded 2026-10-16 from the docs audit, card 48944c51; carries out DL-623 item 3)
+
+His words on card ebbf625e: "karpathy art-ste 100 (80%) … clear and briefly said in the claude md's
+for both projects". The two writing guides in `.hylla/attachments` say "about 80% ASD-STE100, as
+suggested by Andrej Karpathy on October 2, 2026" and that it "does not claim formal compliance".
+
+1. DL-623 item 3's ASD-STE100 default means about 80% of it: short sentences, one idea each, common
+   words, active voice, plain verbs; full formal compliance is not claimed.
+2. It is stated briefly in `main/CLAUDE.md` and in valv's `CLAUDE.md`, and in HYLLA.md and
+   CONTRIBUTING.md where contributors and agents load it.
+3. DL-623 item 3's scope stands: users may change or remove it in their own prompts, and Hylla never
+   overrides a user's CLAUDE.md, AGENTS.md or agent files.
+
+Broken if: a CLAUDE.md, HYLLA.md or CONTRIBUTING.md that agents or contributors load does not state
+the style; the style is claimed as formal ASD-STE100 compliance.
+
+## DL-673 · INGEST REFUSES A REPO WITH UNCOMMITTED CHANGES, EXCEPT HYLLA-IGNORED FILES (dev-ruled 2026-10-16, card 625c2d17, answer "B"; supersedes DL-611 item 2, confirms DL-666 item 2)
+
+1. Ingest refuses, loudly and before any write, while files it would include have uncommitted
+   changes. Files Hylla ignores or temporarily ignores do not count.
+2. The ingest `allow_dirty` escape hatch is retired on every ingest surface (CLI, MCP, app). A GDD
+   permission with a similar name is judged on its own surface, never removed by name.
+3. Committed-object reads (DL-611) stay the mechanism; if every ingest input, language servers
+   included, is later proven tied to the declared commit, the developer may revisit this.
+
+Broken if: an ingest of a repo with uncommitted included changes proceeds; an ingest surface still
+accepts `allow_dirty`.
+
+## DL-674 · THE PROTOTYPE GRAPH IS TEMPORARY; HYLLA'S GRAPH LOOK IS PICKED BY THE DEVELOPER FROM OPTIONS, OVER ROUNDS OF SCREENSHOTS (dev-ruled 2026-10-17, card 106e050e; card 89d1c7c0 carries it)
+
+His words: "this can't be what we do"; "as I use this version and accept it, temporarily. I still
+expect the final to go through extensive rounds of us talking about screenshots of examples and so
+on to get it right!"; "I NEED to see many options to pick."
+
+1. Using the planning prototype's graph is temporary use, never acceptance of how Hylla's graph
+   looks or behaves.
+2. No graph look or interaction is built into Hylla until he picks it from several real options,
+   shown as screenshots on the board, desktop and phone, over as many rounds as it takes.
+3. The glow he liked is amplified, never reduced (restating his earlier ask); earlier visual
+   evidence is compared before it changes.
+4. Zoom and pan never grab a node or edge by accident; things minimize well.
+5. Candidates only, to show as options, not ruled: no modal for node or edge info; double-click on
+   desktop and long-press on iOS to show a node's or edge's info and its connected nodes.
+
+Broken if: a graph look or interaction ships in Hylla without his pick from shown options; the
+prototype is cited as accepted design; the glow is reduced.

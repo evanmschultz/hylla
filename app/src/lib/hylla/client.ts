@@ -66,6 +66,12 @@ import type {
   KanbanCardRead,
   KanbanCardVersion,
   KanbanColumn,
+  KanbanLinkRead,
+  KanbanLinkStatus,
+  LinkCandidates,
+  LinkCandidatesRequest,
+  LinkProbe,
+  LinkRequest,
   MarkupCopySend,
   ModelSettingWire,
   NodeDetail,
@@ -333,11 +339,107 @@ export function attachmentTrustOf(raw: unknown): AttachmentTrust | undefined {
       "attached_to",
     ].every(text) &&
     typeof t.size === "number" &&
-    (t.card_title === undefined || typeof t.card_title === "string")
+    (t.card_title === undefined || typeof t.card_title === "string") &&
+    (t.commit === undefined || typeof t.commit === "string")
   ) {
     return raw as AttachmentTrust;
   }
   return undefined;
+}
+
+/** Whether `raw` is one of the states {@link KanbanLinkStatus} can say. */
+function isLinkChanged(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null) return false;
+  const c = raw as Record<string, unknown>;
+  switch (c.state) {
+    case "unchanged":
+    case "edited":
+    case "gone":
+    case "not_tracked":
+      return true;
+    case "unknown":
+      return c.reason === "branch_gone" || c.reason === "repo_unreadable";
+    default:
+      return false;
+  }
+}
+
+/** `raw` as a {@link KanbanLinkStatus}, or `undefined` when it is not one. */
+export function linkStatusOf(raw: unknown): KanbanLinkStatus | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const files = (raw as { files?: unknown }).files;
+  if (!Array.isArray(files)) return undefined;
+  const ok = files.every((f: unknown) => {
+    if (typeof f !== "object" || f === null) return false;
+    const r = f as Record<string, unknown>;
+    return (
+      typeof r.attachment_id === "string" &&
+      typeof r.trust_required === "boolean" &&
+      (r.changed === undefined || isLinkChanged(r.changed))
+    );
+  });
+  return ok ? (raw as KanbanLinkStatus) : undefined;
+}
+
+const REVISION_REASONS = new Set([
+  "not_in_repo",
+  "repo_missing",
+  "not_a_git_repo",
+  "shallow",
+  "lfs_pointer",
+  "unreadable",
+]);
+
+/** Whether `raw` carries the attachment fields a link's read names its file by. */
+function isAttachmentShape(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null) return false;
+  const a = raw as Record<string, unknown>;
+  return (
+    typeof a.attachment_id === "string" &&
+    typeof a.file_name === "string" &&
+    typeof a.size === "number" &&
+    typeof a.media_type === "string"
+  );
+}
+
+/** `raw` as a {@link KanbanLinkRead}, or `undefined` when it is not one. */
+export function linkReadOf(raw: unknown): KanbanLinkRead | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const r = raw as Record<string, unknown>;
+  const optionalText = (k: string) =>
+    r[k] === undefined || typeof r[k] === "string";
+  switch (r.outcome) {
+    case "pinned":
+      return isAttachmentShape(r.attachment) &&
+        isLinkChanged(r.changed) &&
+        typeof r.lines === "number" &&
+        optionalText("commit") &&
+        optionalText("branch")
+        ? (raw as KanbanLinkRead)
+        : undefined;
+    case "revision_unavailable":
+      return isAttachmentShape(r.attachment) &&
+        typeof r.commit === "string" &&
+        typeof r.reason === "string" &&
+        REVISION_REASONS.has(r.reason) &&
+        typeof r.detail === "string"
+        ? (raw as KanbanLinkRead)
+        : undefined;
+    case "content_changed":
+      return isAttachmentShape(r.attachment)
+        ? (raw as KanbanLinkRead)
+        : undefined;
+    case "content_gone":
+      return isAttachmentShape(r.attachment) && typeof r.reason === "string"
+        ? (raw as KanbanLinkRead)
+        : undefined;
+    case "trust_required":
+      return attachmentTrustOf(r.trust) === undefined
+        ? undefined
+        : (raw as KanbanLinkRead);
+    default:
+      return undefined;
+  }
 }
 
 /** Narrows a raw trust-kind wire token to {@link TrustKind}, fail-loud on else. */
@@ -848,6 +950,30 @@ export interface HyllaClient {
     attachmentId: string,
     decision: "trusted" | "denied",
   ): Promise<AttachmentTrust>;
+  /**
+   * Whether each file linked on card `cardId` differs today from what its
+   * link pinned, computed on the desktop at this ask. One ask covers the
+   * whole card; a file not yet trusted is not read.
+   */
+  linkStatus(cardId: string): Promise<KanbanLinkStatus>;
+  /**
+   * What the file linked through attachment `attachmentId` reads as by its
+   * pin: the commit or bytes it was pinned to, never today's file. Asks the
+   * owner's trust first, and reads nothing until it is given. The bytes of a
+   * pinned file then come through {@link attachmentRead}.
+   */
+  linkRead(attachmentId: string): Promise<KanbanLinkRead>;
+  /**
+   * One page of what the `[[` picker may offer, saying how many match in
+   * all, so a page that holds fewer is never taken for all of them.
+   */
+  linkCandidates(request: LinkCandidatesRequest): Promise<LinkCandidates>;
+  /**
+   * What linking the desktop file `path` would pin, read by the line chooser
+   * before lines are picked; nothing is written. A file Hylla would refuse
+   * to link raises a {@link HyllaClientError} in the person's words.
+   */
+  linkProbe(path: string): Promise<LinkProbe>;
   /** Every file decision the person has made, by path. */
   fileTrustList(): Promise<FileTrustRow[]>;
   /**
@@ -885,6 +1011,8 @@ export interface HyllaClient {
     to: string[],
     /** Desktop paths of saved files to attach to the answer. */
     attachments?: string[],
+    /** What the text's `./ref/<key>` links point at. */
+    links?: LinkRequest[],
   ): Promise<CardAnswerOutcome>;
   /**
    * The person's Approve or Deny on the settings request `questionId` on card
@@ -989,6 +1117,8 @@ export interface HyllaClient {
     /** Who the card goes to, by name, as the person picked them. */
     to: string[];
     attachments: string[];
+    /** What the body's `./ref/<key>` links point at. */
+    links?: LinkRequest[];
   }): Promise<CardWriteOutcome>;
   /**
    * Writes a comment on card `cardId` as the person, to the names in `to`,
@@ -1004,6 +1134,8 @@ export interface HyllaClient {
     to: string[],
     attachments: string[],
     markups?: MarkupCopySend[],
+    /** What the text's `./ref/<key>` links point at. */
+    links?: LinkRequest[],
   ): Promise<CardWriteOutcome>;
   /**
    * Deletes board card `cardId` with its whole thread. `cardVersion` is the
@@ -1757,6 +1889,79 @@ class HyllaTransportClient implements HyllaClient {
     return parsed;
   }
 
+  async linkStatus(cardId: string): Promise<KanbanLinkStatus> {
+    const t = this.transport;
+    const raw =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_link_status", { cardId })
+        : await httpRequest<unknown>(t.baseUrl, "/link_status", {
+            query: { card_id: cardId },
+          });
+    const parsed = linkStatusOf(raw);
+    if (parsed === undefined) {
+      throw new HyllaClientError(
+        "decode",
+        `the linked files' state came back as ${JSON.stringify(raw)}`,
+      );
+    }
+    return parsed;
+  }
+
+  async linkRead(attachmentId: string): Promise<KanbanLinkRead> {
+    const t = this.transport;
+    const raw =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_link_read", { attachmentId })
+        : await httpRequest<unknown>(t.baseUrl, "/link_read", {
+            query: { id: attachmentId },
+          });
+    const parsed = linkReadOf(raw);
+    if (parsed === undefined) {
+      throw new HyllaClientError(
+        "decode",
+        `the linked file's read came back as ${JSON.stringify(raw)}`,
+      );
+    }
+    return parsed;
+  }
+
+  async linkCandidates(
+    request: LinkCandidatesRequest,
+  ): Promise<LinkCandidates> {
+    const t = this.transport;
+    const page =
+      t.kind === "tauri"
+        ? await tauriInvoke<LinkCandidates>("hylla_link_candidates", {
+            request,
+          })
+        : await httpRequest<LinkCandidates>(t.baseUrl, "/link_candidates", {
+            body: request,
+          });
+    expectList("the picker's candidates", page?.items);
+    if (typeof page.total !== "number") {
+      throw new HyllaClientError(
+        "decode",
+        `the picker's page came back with no total: ${JSON.stringify(page)}`,
+      );
+    }
+    return page;
+  }
+
+  async linkProbe(path: string): Promise<LinkProbe> {
+    const t = this.transport;
+    // The desktop app's own command: it checks the file is in a folder open
+    // in Hylla, which the devserver has no record of.
+    if (t.kind !== "tauri") {
+      throw new HyllaClientError(
+        "decode",
+        "Choosing lines needs the desktop app.",
+      );
+    }
+    return refusedInWords(() =>
+      tauriInvoke<LinkProbe>("hylla_link_probe", { request: { path } }),
+    );
+  }
+
   async fileTrustList(): Promise<FileTrustRow[]> {
     const t = this.transport;
     return parseFileTrustRows(
@@ -1849,6 +2054,7 @@ class HyllaTransportClient implements HyllaClient {
     text: string,
     to: string[],
     attachments: string[] = [],
+    links: LinkRequest[] = [],
   ): Promise<CardAnswerOutcome> {
     const t = this.transport;
     const request = {
@@ -1858,6 +2064,7 @@ class HyllaTransportClient implements HyllaClient {
       to,
       // Absent rather than empty, as the backend writes it.
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(links.length > 0 ? { links } : {}),
     };
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_answer", { request })
@@ -2071,13 +2278,15 @@ class HyllaTransportClient implements HyllaClient {
     column: string;
     to: string[];
     attachments: string[];
+    links?: LinkRequest[];
   }): Promise<CardWriteOutcome> {
     const t = this.transport;
-    const { attachments, ...fields } = card;
+    const { attachments, links = [], ...fields } = card;
     // Absent rather than empty, as the backend writes it.
     const request = {
       ...fields,
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(links.length > 0 ? { links } : {}),
     };
     return refusedInWords(() =>
       t.kind === "tauri"
@@ -2095,6 +2304,7 @@ class HyllaTransportClient implements HyllaClient {
     to: string[],
     attachments: string[],
     markups: MarkupCopySend[] = [],
+    links: LinkRequest[] = [],
   ): Promise<CardWriteOutcome> {
     const t = this.transport;
     // Each list absent rather than empty, as the backend writes it.
@@ -2105,6 +2315,7 @@ class HyllaTransportClient implements HyllaClient {
       to,
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(markups.length > 0 ? { markups } : {}),
+      ...(links.length > 0 ? { links } : {}),
     };
     return refusedInWords(() =>
       t.kind === "tauri"

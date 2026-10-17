@@ -1100,6 +1100,9 @@ pub struct KanbanFreeCard {
     /// until the card is read whole. A reader opening the card reads it whole.
     #[serde(default = "thread_held")]
     pub thread_held: bool,
+    /// What the card's own text links to, as [`KanbanEntry::links`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<KanbanLink>,
 }
 
 /// A card read without saying otherwise carries its whole thread.
@@ -1139,6 +1142,28 @@ pub struct KanbanAttachment {
     /// `None` for a file that is not a copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_of: Option<KanbanCopyOf>,
+    /// What a link pinned the file to: the commit it is read from, or its
+    /// bytes when no commit held it. `None` for a file attached without a
+    /// link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<KanbanAttachmentPin>,
+}
+
+/// What a linked file is pinned to, so a reader sees the exact bytes the
+/// link shows. The MCP attachment serves the same shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KanbanAttachmentPin {
+    /// Read from this commit of its repository, never from disk.
+    Commit {
+        /// The commit `HEAD` was at when the link was made, 40 hex digits.
+        commit: String,
+        /// The branch the link was made on.
+        branch: String,
+    },
+    /// No commit held the file, so its bytes as attached are what the link
+    /// shows.
+    Content,
 }
 
 /// The file a marked copy was made from: always a file on the same card.
@@ -1272,6 +1297,9 @@ pub struct KanbanEntry {
     /// On the answer to a settings request, the person's decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_decision: Option<KanbanSettingsDecision>,
+    /// What its text links to, by key; the text is never read for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<KanbanLink>,
 }
 
 /// A settings change an agent asks the person to approve (DL-631 item 2).
@@ -1385,6 +1413,9 @@ pub struct KanbanQuestion {
     /// [`CardAnswerRequest::decision`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_request: Option<KanbanSettingsRequest>,
+    /// As [`KanbanEntry::links`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<KanbanLink>,
 }
 
 /// The person's Approve or Deny on a settings request.
@@ -1422,6 +1453,20 @@ pub struct CardAnswerRequest {
     /// every other question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<CardDecision>,
+    /// What the answer's text links to; see [`LinkRequest`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<LinkRequest>,
+}
+
+impl CardAnswerRequest {
+    /// Every desktop path the answer would attach: its files and each file
+    /// it links.
+    #[must_use]
+    pub fn sent_paths(&self) -> Vec<String> {
+        let mut paths = self.attachments.clone();
+        paths.extend(linked_paths(&self.links));
+        paths
+    }
 }
 
 /// What an accepted answer wrote and how the resumed run ended. The run fields are all `None` for
@@ -1674,6 +1719,18 @@ pub struct CardEditRequest {
     /// The new text; absent leaves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// What the card's new text links to, replacing what it linked; absent
+    /// leaves the links as they are. See [`LinkRequest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<LinkRequest>>,
+}
+
+impl CardEditRequest {
+    /// Every desktop path the edit would attach: each file it links.
+    #[must_use]
+    pub fn sent_paths(&self) -> Vec<String> {
+        self.links.as_deref().map(linked_paths).unwrap_or_default()
+    }
 }
 
 /// The person sets a board card's kind or colour.
@@ -1899,6 +1956,163 @@ pub struct CardCreateRequest {
     /// written, attached to the card as it is made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// What the card's text links to; see [`LinkRequest`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<LinkRequest>,
+}
+
+impl CardCreateRequest {
+    /// Every desktop path the card would attach: its files and each file it
+    /// links. A host that only lets files in from open folders checks all.
+    #[must_use]
+    pub fn sent_paths(&self) -> Vec<String> {
+        let mut paths = self.attachments.clone();
+        paths.extend(linked_paths(&self.links));
+        paths
+    }
+}
+
+/// One link the person's text makes, as the composer sends it: the text holds
+/// `[label](./ref/<key>)`, and this says what `key` points at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkRequest {
+    /// Unique within the item: ASCII letters, digits, `-` and `_`.
+    pub key: String,
+    /// What it points at.
+    pub target: LinkRequestTarget,
+}
+
+/// What a link points at, as the composer sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LinkRequestTarget {
+    /// A board card, by work-graph id.
+    Card {
+        /// The card's id.
+        id: String,
+    },
+    /// A comment, question, answer or outcome, by work-graph id.
+    Comment {
+        /// The entry's id.
+        id: String,
+    },
+    /// A file on the desktop. It is attached with the item, pinned to the
+    /// commit that holds it, or by its bytes when no commit does; a file
+    /// already on the card at that commit is reused.
+    File {
+        /// Absolute path of the file on the desktop.
+        path: String,
+        /// The lines; absent for the whole file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<LinkLines>,
+        /// The branch to compare "changed since" with when the repository's
+        /// `HEAD` is on no branch; absent, such a link is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    /// A person or an agent already on the card, by board identity.
+    Person {
+        /// Their board identity, a UUID.
+        id: String,
+    },
+}
+
+/// The line chooser asks what linking a file would pin, before any lines are
+/// picked and with nothing written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkProbeRequest {
+    /// Absolute path of the file on the desktop.
+    pub path: String,
+    /// As [`LinkRequestTarget::File`]'s `branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+/// A range of lines, 1-based and inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkLines {
+    /// The first line.
+    pub start: u32,
+    /// The last line.
+    pub end: u32,
+}
+
+/// One link an item's text makes, as the board shows it: the text holds `[label](./ref/<key>)`,
+/// and this says what `key` points at. The text is never read for links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanLink {
+    /// Unique within the item.
+    pub key: String,
+    /// What it points at.
+    pub target: KanbanLinkTarget,
+}
+
+/// What a link points at, as the board shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KanbanLinkTarget {
+    /// A board card.
+    Card {
+        /// The card's work-graph id.
+        id: String,
+    },
+    /// A comment, question, answer or outcome.
+    Comment {
+        /// The entry's work-graph id.
+        id: String,
+        /// Which of them, so a screen can name one the board does not show;
+        /// absent when its id does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<KanbanLinkedEntry>,
+    },
+    /// A file, through the attachment that pins it; it is in the card's
+    /// files.
+    File {
+        /// The attachment's work-graph id.
+        attachment_id: String,
+        /// The lines; absent for the whole file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<LinkLines>,
+    },
+    /// A person or an agent, by board identity; the name is looked up when
+    /// it is shown.
+    Person {
+        /// Their board identity, a UUID.
+        id: String,
+        /// The name the board knows them by at this read, so a rename shows
+        /// on old items too; absent when no identity holds the id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
+/// Which thread item a link names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanLinkedEntry {
+    /// A comment.
+    Comment,
+    /// A question.
+    Question,
+    /// A reply to a question.
+    Answer,
+    /// An outcome.
+    Outcome,
+}
+
+/// The desktop path of every file `links` names.
+#[must_use]
+pub fn linked_paths(links: &[LinkRequest]) -> Vec<String> {
+    links
+        .iter()
+        .filter_map(|l| match &l.target {
+            LinkRequestTarget::File { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The person comments on a card, with any files they added in the composer.
@@ -1927,12 +2141,16 @@ pub struct CardCommentRequest {
     /// in its notification; absent for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// What the comment's text links to; see [`LinkRequest`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<LinkRequest>,
 }
 
 impl CardCommentRequest {
     /// Every desktop path the comment would attach: its files, each marked
-    /// copy, and each original not on the card yet. A host that only lets
-    /// files in from open folders checks all of them, not the first list alone.
+    /// copy, each original not on the card yet, and each file it links. A
+    /// host that only lets files in from open folders checks all of them,
+    /// not the first list alone.
     #[must_use]
     pub fn sent_paths(&self) -> Vec<String> {
         let mut paths = self.attachments.clone();
@@ -1942,6 +2160,7 @@ impl CardCommentRequest {
                 paths.push(path.clone());
             }
         }
+        paths.extend(linked_paths(&self.links));
         paths
     }
 }

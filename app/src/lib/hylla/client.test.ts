@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { attachmentTrustOf, readInParts, wireChecks } from "./client";
+import {
+  attachmentTrustOf,
+  linkReadOf,
+  readInParts,
+  wireChecks,
+} from "./client";
 import { HyllaClientError } from "./transport";
 import {
   type Edge,
@@ -391,6 +396,59 @@ describe("file trust checks", () => {
     expect(attachmentTrustOf({ ...trust, size: "2048" })).toBeUndefined();
     const { card_title: _none, ...untitled } = trust;
     expect(attachmentTrustOf(untitled)).toEqual(untitled);
+    // A file pinned to a commit names it; a commit that is not words is not.
+    const pinned = { ...trust, commit: "a".repeat(40) };
+    expect(attachmentTrustOf(pinned)).toEqual(pinned);
+    expect(attachmentTrustOf({ ...trust, commit: 7 })).toBeUndefined();
+  });
+
+  it("reads each outcome of a linked file's read, and nothing else", () => {
+    const attachment = {
+      attachment_id: "hylla.work@main/attachment/a1",
+      file_name: "attachment.rs",
+      size: 2048,
+      sha256: "0".repeat(64),
+      media_type: "text/x-rust",
+      author: "lead",
+    };
+    const outcomes = [
+      {
+        outcome: "pinned",
+        attachment,
+        changed: { state: "edited" },
+        lines: 600,
+        commit: "a".repeat(40),
+        branch: "main",
+      },
+      {
+        outcome: "pinned",
+        attachment,
+        changed: { state: "not_tracked" },
+        lines: 3,
+      },
+      {
+        outcome: "revision_unavailable",
+        attachment,
+        commit: "a".repeat(40),
+        reason: "not_in_repo",
+        detail: "object not found",
+      },
+      { outcome: "content_changed", attachment },
+      { outcome: "content_gone", attachment, reason: "No such file" },
+      { outcome: "trust_required", trust },
+    ];
+    for (const o of outcomes) expect(linkReadOf(o)).toEqual(o);
+    for (const bad of [
+      null,
+      { outcome: "pinned", attachment, changed: { state: "maybe" }, lines: 1 },
+      { outcome: "pinned", attachment, changed: { state: "edited" } },
+      { outcome: "pinned", changed: { state: "edited" }, lines: 1 },
+      { outcome: "revision_unavailable", attachment, commit: "a", detail: "" },
+      { outcome: "trust_required", trust: { ...trust, state: "maybe" } },
+      { outcome: "elsewhere", attachment },
+    ]) {
+      expect(linkReadOf(bad)).toBeUndefined();
+    }
   });
 
   it("takes a decision list and refuses a row that is not one", () => {

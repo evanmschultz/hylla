@@ -20,7 +20,7 @@
     python3 -B lanes.py graph <job>                    rebuild the lane's own graphify graph
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
     python3 -B lanes.py app <job> [--no-launch] [--wdio] [--backend auto|main|lane] [--env K=V]...
-                                  [--env-from NAME]...
+                                  [--env-from NAME]... [--owner-pid P]
                                                        build + launch the lane's desktop app as
                                                        its slot, `Hylla Test slot<k>` (a
                                                        front-end-only lane: main's shared build,
@@ -59,6 +59,12 @@ stayed his. His other switches are noted, never failed. Under a tiling
 window manager, `app` parks the lane window through the machine's declared window hook
 (`focus.park`, `$PARK_TEST_WINDOW_HOOK`): left where the developer works, it is what the manager
 activates when another lane's app quits. WebDriver screenshots still render wherever it is parked.
+
+A LANE APP QUITS WHEN ITS OWNER ENDS (`focus.quit_with_owner`, DL-663). `app` names an owner
+process, `--owner-pid` or else the nearest `claude` process above it, and starts a watch, recorded
+as `owner`, that quits the app the moment that process is gone. Run a test as the owner
+(`--owner-pid $$` from its script) so the app goes when the test does; `release` still ends it
+sooner.
 
 A SIMULATOR BOOTS HEADLESS; THE VIEWER IS OPT-IN (`sim --show`). `simctl io <udid> screenshot`
 needs no viewer. `--show` reuses a running viewer (Simulator.app, or Device Hub from Xcode 27) and
@@ -279,6 +285,11 @@ JOBS_VAR = "CARGO_BUILD_JOBS"
 PDFIUM_DIR_VAR = "PDFIUM_TEST_LIB_DIR"
 PDFIUM_REQUIRED_VAR = "PDFIUM_TEST_REQUIRED"
 PDFIUM_VENDOR = ("vendor", "pdfium", "lib")
+# The flag that turns a test proving "nothing was read" by a mode-000 folder from a passing skip
+# into a failure (`hylla_test_support::file_modes`). A lane runs as the developer on a file system
+# that obeys permission bits, so such a test always means something there; under root it would
+# not, which is why an act container never gets it.
+FILE_MODES_REQUIRED_VAR = "FILE_MODES_TEST_REQUIRED"
 # A lane's share of the cores when CARGO_BUILD_JOBS is not exported: three lanes compiling at once
 # fill the machine, and a fourth queues on the CPU instead of multiplying the load.
 JOBS_SHARE = 3
@@ -411,6 +422,11 @@ def pdfium_dir(checkout=None):
 def pdfium_env(checkout=None):
     """Both pdfium variables: the library's dir, and the flag that makes its absence a failure."""
     return {PDFIUM_DIR_VAR: pdfium_dir(checkout), PDFIUM_REQUIRED_VAR: "1"}
+
+
+def file_modes_env():
+    """The flag that makes a mode-000 test's skip a failure on a lane, which runs as a user."""
+    return {FILE_MODES_REQUIRED_VAR: "1"}
 
 
 def cargo_env(target, extra=None):
@@ -1468,7 +1484,8 @@ def env_lines(job, root=None, repo=None, foreign=False):
                 f"{shared}",
                 "# cold build: no seed for another repository; the job bound keeps it a share",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
-    pdfium = " ".join(f"{k}={v}" for k, v in pdfium_env(repo or reap.REPO).items())
+    required = {**pdfium_env(repo or reap.REPO), **file_modes_env()}
+    pdfium = " ".join(f"{k}={v}" for k, v in required.items())
     lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')} "
              f"{shared} {pdfium}"]
     for s in ("tauri", "mobile"):
@@ -2055,7 +2072,7 @@ def env_from(names, given=(), environ=None):
 
 def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH_S,
                launch=focus.launch, park=focus.park, sleep=time.sleep, watch=focus.Watch,
-               keep=focus.spawn_parker, inherit=None):
+               keep=focus.spawn_parker, inherit=None, owner=None, tie=focus.spawn_owner_watch):
     """Launch the lane app in the BACKGROUND, start the lane's watcher that keeps every test
     window parked (`focus.spawn_parker`), park the app's first window (`focus.park`, which says so
     only once the park is confirmed and fails loudly when the app exits first), and prove it did
@@ -2070,7 +2087,16 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
     (`focus.launch`). It is recorded before the watch, so a launch that took focus, or a window
     that could not be parked, is still stopped by `release`; the watcher is recorded too, and
     `release` stops it.
+
+    `owner` is the process the app lives as long as: the watch `tie` starts quits the app once it
+    ends (`focus.quit_with_owner`, releasing the whole job), recorded as `owner`, before the park,
+    so an app whose park fails is still quit with its owner. A launch with no owner is refused
+    before it runs; one whose watch fails or never arms raises with the app quit
+    (`focus.tie_or_quit`).
     """
+    if isinstance(owner, bool) or not isinstance(owner, int) or owner <= 1:
+        raise LaneError(f"owner {owner!r} is not a single process: a lane app lives only as long "
+                        "as its owner; refusing to launch")
     root = reap._root(root)
     path, _ = lanetest.ensure(job, root)
     app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **(env or {})}, root)
@@ -2080,6 +2106,7 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
         pid = launch(bundle, app_env, os.path.join(path, "app.log"), args=args, **extra)
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
+        focus.tie_or_quit(job, pid, owner, root, tie=tie)
         parker = keep(job, root)
         parked = park(pid, conf["identifier"])
         if parker is not None:
@@ -3218,6 +3245,9 @@ def main(argv):
                    help="auto: main's shared build when the lane changed only front end, else "
                         "the lane's own; main forces the shared build, loudly, even over Rust "
                         "changes it then lacks")
+    a.add_argument("--owner-pid", type=int,
+                   help="the process the app lives as long as: it quits when that ends; default "
+                        "the nearest `claude` process above this one")
     s = sub.add_parser("sim")
     s.add_argument("job")
     s.add_argument("--app", required=True)
@@ -3389,6 +3419,7 @@ def main(argv):
         # Checked before the build: a missing key is known now, not after minutes of cargo.
         env = focus._kv(args.env)
         inherit = env_from(args.env_from, given=env)
+        owner = None if args.no_launch else owner_pid(args.owner_pid)
         shared, why = app_backend(repo, args.job, args.backend)
         print(f"backend: {'main' if shared else 'lane'} ({why})")
         if shared:
@@ -3403,11 +3434,11 @@ def main(argv):
             if args.wdio:
                 env.setdefault("TAURI_WEBDRIVER_PORT", str(_free_port()))
             pid, verdict, parked = launch_app(args.job, bundle, conf, data, env=env,
-                                              inherit=inherit)
+                                              inherit=inherit, owner=owner)
             if inherit:
                 print("passed outside argv: " + ", ".join(sorted(inherit)))
-            print(f"launched pid {pid} in the background, HYLLA_DATA_DIR={data}; "
-                  f"`lanes.py release {args.job}` stops it")
+            print(f"launched pid {pid} in the background, HYLLA_DATA_DIR={data}; it quits when "
+                  f"owner pid {owner} ends, or at `lanes.py release {args.job}`")
             print(parked)
             if args.wdio:
                 print(f"WebDriver: http://127.0.0.1:{env['TAURI_WEBDRIVER_PORT']}")

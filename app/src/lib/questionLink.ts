@@ -7,11 +7,19 @@
 
 import * as React from "react";
 
+/** What a tap or a link asked to open, in the words the reader is told. */
+export type LinkedWhat = "card" | "comment" | "question" | "reply" | "outcome";
+
 export type LinkedQuestion = {
   /** Work-graph node id of the question. */
   id: string;
   /** Distinguishes two taps on the same question, so the second still lands. */
   seq: number;
+  /**
+   * What `id` is, for the words said while it opens or when it is not on
+   * the board. A push names a question; a link in a card may name any item.
+   */
+  what: LinkedWhat;
 };
 
 let pending: LinkedQuestion | null = null;
@@ -22,10 +30,30 @@ function changed(): void {
   for (const l of listeners) l();
 }
 
-/** Asks the app to open question `id` on the board. */
-export function requestQuestion(id: string): void {
+/**
+ * A board item's id, `hylla.work@main/<kind>/<key>`, read for its kind, as
+ * `WorkNodeKind::of_id` reads it on the desktop: a push carries the id alone.
+ */
+const ITEM_ID =
+  /^hylla\.work@main\/(card|comment|question|answer|outcome)\/[^/]+$/;
+
+/**
+ * What `id` names, in the board's word. An id naming no board item reads as
+ * a question, the one thing a push names when it is not a comment.
+ */
+export function linkedWhatOf(id: string): LinkedWhat {
+  const kind = ITEM_ID.exec(id)?.[1];
+  if (kind === undefined) return "question";
+  return kind === "answer" ? "reply" : (kind as LinkedWhat);
+}
+
+/** Asks the app to open `id`, a `what`, on the board. */
+export function requestQuestion(
+  id: string,
+  what: LinkedWhat = linkedWhatOf(id),
+): void {
   seq += 1;
-  pending = { id, seq };
+  pending = { id, seq, what };
   changed();
 }
 

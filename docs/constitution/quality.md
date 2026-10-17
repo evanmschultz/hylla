@@ -39,7 +39,7 @@ paragraph.
     outside Hylla, and it sits at the true boundary.
   - A test that cannot run reports SKIP. It never reports a pass.
   - A tier against the real external thing exists for each stand-in, and a gate RUNS it.
-  - Old tests are converted when their code is next touched, by the lane that touches it (DL-436
+  - Each lane converts the tests of every package it touches, whole (DL-566, strengthening DL-436
     item 1). How often the real tier runs is open.
   *Broken if: a new test mocks a Hylla module that could be run for real; a skipped test counts as a
   pass; a real tier exists that no gate runs.*

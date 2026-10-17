@@ -79,8 +79,9 @@ rusqlite = { workspace = true }
 shlex = { workspace = true }
 # The third ingest host, so one test can put the same input to all three and
 # compare their prompt-gate answers; and the runner the desktop and the phone
-# answer a board question through, so the board loop is driven end to end.
-hylla-fe-api = { path = "../hylla-fe-api", features = ["work-board", "card-answer"] }
+# answer a board question through, so the board loop is driven end to end; and the
+# real git repository a linked file is pinned in (`testing::git_repo`).
+hylla-fe-api = { path = "../hylla-fe-api", features = ["work-board", "card-answer", "test-doubles"] }
 hylla-concept = { path = "../hylla-concept" }
 hylla-llm = { path = "../hylla-llm" }
 

@@ -154,9 +154,10 @@ wd_port=$(free_port)
 say "starting the desktop $identifier in the background (webdriver $wd_port, data $data)"
 focus_rc=0
 #    `--job` gives it the tag's own HOME inside that test dir, never the
-#    developer's: focus.py refuses a launch without one.
+#    developer's: focus.py refuses a launch without one. `--owner-pid $$` ties
+#    the desktop to this script, so a run killed before its trap still ends it.
 launched=$(python3 -B "$tools/focus.py" open-binary "$bin" \
-  --bundle-id "$identifier" --job "$tag" --log "$work/desktop.log" \
+  --bundle-id "$identifier" --job "$tag" --owner-pid "$$" --log "$work/desktop.log" \
   --env "HYLLA_DATA_DIR=$data" --env "TAURI_WEBDRIVER_PORT=$wd_port" --seconds 5) || focus_rc=$?
 desktop_pid=${launched%%$'\n'*}
 desktop_pid=${desktop_pid#pid }

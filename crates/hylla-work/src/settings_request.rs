@@ -479,6 +479,7 @@ async fn write_answer(
             ),
             body: outcome_words(recorded, shown),
         }),
+        crate::ItemLinks::none(),
     )
     .await
 }

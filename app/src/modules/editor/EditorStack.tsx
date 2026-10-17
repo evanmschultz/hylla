@@ -102,6 +102,9 @@ export function EditorStack({
               !visible && "invisible pointer-events-none",
             )}
             aria-hidden={!visible}
+            // Hidden tabs stay laid out, so only the path tells one file's
+            // editor from another's that holds the same text.
+            data-editor-path={t.path}
           >
             <CardFilePager path={t.path} active={visible}>
               <div className="relative h-full overflow-hidden rounded-md border border-border/60 bg-background">

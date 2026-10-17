@@ -676,8 +676,8 @@ impl SqliteStorage {
             }
         }
 
-        if let CasIntent::CreateGroup { anchors } = &expect.intent {
-            validate_create_group_batch(&cs, &expect.node_id, anchors)?;
+        if let CasIntent::CreateGroup { anchors, moves } = &expect.intent {
+            validate_create_group_batch(&cs, &expect.node_id, anchors, moves)?;
         }
 
         // A VeracityWrite (§14.4) targets a COMMITTED paper root, so — unlike the
@@ -3029,9 +3029,10 @@ fn reject_existing_edges_from(
 
 /// Refuses a [`CasIntent::CreateGroup`] batch no create of new nodes makes:
 /// every node open, committed, non-blank and at one `version_start` with every
-/// edge, every edge sourced at a created node, the gated node among them and
-/// not anchored, every anchored node in the batch and advanced past its
-/// anchor, and no eviction.
+/// edge, every edge sourced at a created node or a move its anchored source
+/// names in `moves`, the gated node among them and not anchored, every
+/// anchored node in the batch and advanced past its anchor, `moves` naming
+/// only anchored nodes, and no eviction.
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`] with [`CasDriftCause::MalformedIntent`].
@@ -3039,6 +3040,7 @@ fn validate_create_group_batch(
     cs: &ChangeSet,
     gated: &NodeId,
     anchors: &BTreeMap<NodeId, VeracityAnchor>,
+    moves: &BTreeMap<NodeId, String>,
 ) -> Result<(), SqliteError> {
     let malformed = |detail: String| {
         Err(SqliteError::CasDrift {
@@ -3084,14 +3086,23 @@ fn validate_create_group_batch(
             ));
         }
     }
+    if let Some(unanchored) = moves.keys().find(|id| !anchors.contains_key(*id)) {
+        return malformed(format!(
+            "CreateGroup moves edges of {}, which it does not anchor",
+            unanchored.as_str()
+        ));
+    }
     if let Some(edge) = cs.edges.iter().find(|edge| {
-        edge.version.version_end.is_some()
-            || edge.version.version_start != created_at
-            || !cs.nodes.iter().any(|n| n.core.id == edge.from)
-            || anchors.contains_key(&edge.from)
+        if anchors.contains_key(&edge.from) {
+            !is_move(edge, moves, created_at)
+        } else {
+            edge.version.version_end.is_some()
+                || edge.version.version_start != created_at
+                || !cs.nodes.iter().any(|n| n.core.id == edge.from)
+        }
     }) {
         return malformed(format!(
-            "CreateGroup edge {} -> {} must be an open edge FROM a created node at its version_start",
+            "CreateGroup edge {} -> {} must be an open edge FROM a created node at its version_start, or a move its anchored source names",
             edge.from.as_str(),
             edge.to.as_str()
         ));
@@ -3099,10 +3110,25 @@ fn validate_create_group_batch(
     Ok(())
 }
 
+/// Whether `edge`, sourced at an anchored node, is a move that node's entry
+/// in `moves` allows: of the named relation kind, and either opened at the
+/// group's `version_start` or an earlier row closed there.
+fn is_move(edge: &Edge, moves: &BTreeMap<NodeId, String>, created_at: Snapshot) -> bool {
+    let named = moves
+        .get(&edge.from)
+        .is_some_and(|kind| edge.relation_kind.as_deref() == Some(kind.as_str()));
+    let window = &edge.version;
+    let opened = window.version_start == created_at && window.version_end.is_none();
+    let closed = window.version_start < created_at && window.version_end == Some(created_at);
+    named && (opened || closed)
+}
+
 /// The `Missing` gate for every created node of a [`CasIntent::CreateGroup`]
 /// batch: no row of any of them, no edge sourced at any of them, and every
-/// edge target the batch does not write open now, under the write lock; and
-/// every anchored node still the open row its anchor names.
+/// edge target the batch does not write open now, under the write lock;
+/// every anchored node still the open row its anchor names; and each edge an
+/// anchored node moves opened only where no row of its identity is open, or
+/// closed only from the row still open.
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`] naming the first node or target that fails.
@@ -3145,6 +3171,29 @@ fn gate_create_group(
         }
     }
     for edge in batch_edges {
+        // A move by an anchored node: an open must not stack on an open row
+        // of its identity, which the upsert would close silently, and a close
+        // must name the row still open, or a rival moved it first.
+        if anchors.contains_key(&edge.from) {
+            let open = open_edge_start(tx, scope_kind, artifact_id, branch, edge)?;
+            let closing = edge.version.version_end.is_some();
+            let expected = closing.then_some(edge.version.version_start.value());
+            if open != expected {
+                return Err(SqliteError::CasDrift {
+                    id: edge.from.clone(),
+                    cause: CasDriftCause::AnchorDrift,
+                    detail: format!(
+                        "CreateGroup {} edge {} -> {} expected its open row at {expected:?} but found {open:?}",
+                        if closing { "closing" } else { "opening" },
+                        edge.from.as_str(),
+                        edge.to.as_str()
+                    ),
+                });
+            }
+            if closing {
+                continue;
+            }
+        }
         if batch_nodes.iter().any(|n| n.core.id == edge.to) {
             continue;
         }
@@ -3161,6 +3210,38 @@ fn gate_create_group(
         }
     }
     Ok(())
+}
+
+/// The `version_start` of the open row of `edge`'s identity, if one is open.
+///
+/// # Errors
+/// [`SqliteError::Backend`] on a SQLite failure.
+fn open_edge_start(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    edge: &Edge,
+) -> Result<Option<i64>, SqliteError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT version_start FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
+               AND version_end IS NULL",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![
+        scope_kind,
+        artifact_id,
+        branch,
+        edge.from.as_str(),
+        edge.to.as_str(),
+        edge.edge_family.as_str(),
+        edge.relation_kind.as_deref().unwrap_or(""),
+    ])?;
+    match rows.next()? {
+        Some(row) => Ok(Some(row.get(0)?)),
+        None => Ok(None),
+    }
 }
 
 /// The create-or-heal state gate, taken by identity + scope columns rather than
@@ -3345,7 +3426,7 @@ fn cas_gate(
             expect.expected_version_start,
             batch_edges,
         ),
-        CasIntent::CreateGroup { anchors } => gate_create_group(
+        CasIntent::CreateGroup { anchors, .. } => gate_create_group(
             tx,
             scope_kind,
             artifact_id,

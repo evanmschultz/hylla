@@ -132,6 +132,15 @@ describe("an entry's details", () => {
     );
   });
 
+  it("say a link by its label, never its address", () => {
+    const named = detailsWhat({
+      kind: "question",
+      author: "X",
+      title: "Same rule as [the other card](./ref/c1)?",
+    });
+    expect(named).toBe("question by X: Same rule as the other card?");
+  });
+
   it("fall back to the time when there are no words, to the second", () => {
     const named = detailsWhat({
       kind: "board_change",

@@ -43,6 +43,62 @@ target dir — they write no artefacts, and the guard lets them through. Machine
   `cargo xtask tool-suites`, part of `cargo xtask ci` and of the recipe below.
 - Moving the pin follows §2's rule: the newest stable older than 72h, in CI and here together.
 
+## Mutation testing (DL-581, DL-587) — never a gate
+
+- **Agents do not mutate code by hand to test a test.** They run these tools, on changed code only,
+  in their own lane.
+- **Neither tool is a gate.** No gate, `cargo xtask ci` or push step runs them, and a low score
+  never fails anything. They run on demand and nightly.
+- **Every finding is a claim.** A surviving mutant may be a weak test, or an equivalent mutant
+  (a change no test can see, such as dropping a fast path). An agent checks which before writing a
+  test or changing code, and says which in its report.
+
+### TypeScript: StrykerJS 10.0.0 (app/)
+
+- Pinned exactly in `app/package.json`: `@stryker-mutator/core` and
+  `@stryker-mutator/vitest-runner`. No type checker. Config: `app/stryker.config.mjs`.
+- Run from `app/`:
+  - `pnpm mutate:changed`: only the `app/src` files changed against `main` (committed since the
+    merge base, plus uncommitted and untracked). `HYLLA_MUTATE_BASE=<ref>` sets another base;
+    extra arguments go to `stryker run`, e.g. `pnpm mutate:changed -- --concurrency 2`.
+  - `pnpm mutate`: every source file. Hours; for the nightly run, not a lane.
+- **It mutates IN PLACE.** Specs read files beside `app/` by relative path, which a copied sandbox
+  breaks. Stryker keeps the originals in `app/.stryker/tmp/backup-*` and restores them when it
+  ends. So: **no other agent edits the checkout while it runs**, and after a killed run, check
+  `git status` and restore from that backup.
+- Concurrency is declared: 4 test runners, `--concurrency <n>` for one run. Incremental: results in
+  `app/.stryker/incremental.json` make the next run retest only changed code and tests. The
+  summary's "All files" row also counts reused results for files outside this run's `--mutate`
+  list; judge each file by its own row.
+- Output (gitignored): `app/.stryker/report.html` and `report.json`.
+- Trial (DL-587 item 2), done: on `src/modules/editor/lib/eol.ts`, Stryker's initial run executed
+  258 tests, the same 258 that `vitest related src/modules/editor/lib/eol.ts --run` runs. A
+  deliberately weak spec (one in-range case for a clamp) left all 4 boundary mutants surviving.
+- Known limit: TypeScript 7 has no JS API for Stryker's tsconfig rewrite. In-place mode skips the
+  rewrite, so it does not bite today.
+
+### Rust: cargo-mutants 27.1.0
+
+- Installed as a tool at `~/.cargo/bin/cargo-mutants`, **never in `Cargo.toml`**.
+- Run on the lane's changed Rust, with the lane's own build env (`lanes.py env <job>` prints it):
+
+```bash
+git diff main > <scratchpad>/lane.diff
+CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
+  cargo mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 \
+  --output <scratch root>/hylla-mutants-<job>
+```
+
+- `--in-diff` tests only mutants that overlap the diff. `-p` narrows to the crates you changed.
+- **`--jobs 1` until the trial says otherwise.** cargo-mutants copies the tree once per job, but
+  leaves `CARGO_TARGET_DIR` as it is, so parallel jobs would share one target dir and could
+  overwrite each other's test binaries. That is the DL-587 item 2 check still owed.
+- `--output` puts `mutants.out` under the scratch root, where `reap.py sweep` reclaims it, not in
+  the source tree.
+- **Trial status: not yet trialled across the workspace.** DL-587 item 2 asks that it reads the
+  whole workspace, that parallel jobs keep their test binaries apart, and that a known-weak test
+  shows up. Until that trial passes, results are hints, not evidence.
+
 ## 2.1 Pre-push gate recipe
 
 **A GATE TESTS ONLY WHAT CHANGED (DL-440).**
@@ -54,6 +110,20 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 - A tier that reaches changed code through another layer still runs: a storage change runs the
   browser tier, because that tier's server sits on storage.
 - A docs-only change runs no test tier. A front-end-only change runs no cargo tests (DL-431 item 3).
+
+**A LOAD FLAKE IS RE-RUN, NEVER HIDDEN (DL-600 items 2-3, DL-602 items 1-2).**
+
+- A test that times out while the machine is loaded is re-run alone, by its exact id, twice. It
+  counts only if both re-runs pass.
+- Only a timeout is re-run. A wrong value is a real failure and is never re-run.
+- The first failure's log is kept. The gate result names every re-run test ("PASS, 2 flakes
+  re-run").
+- Every flake becomes a card at once and is fixed: made fast and deterministic. Never raise a
+  timeout to hide it.
+- A lane's gate runs only the e2e specs its change maps to, at desktop width. The full browser
+  matrix runs once, in the push gate. A change the map cannot place runs everything.
+- Whether the recipe does the re-run and the narrowing itself is state: read `xtask/src/gate_map.rs`
+  and the recipe below. Until it does, whoever runs the gate does both and names them in the result.
 
 **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`).** The recipe below asks it once
 and runs only what it selects.
@@ -171,6 +241,10 @@ export CARGO_PROFILE_TEST_DEBUG=0
 # those tests; nextest would count their skip as a pass.
 PDFIUM_TEST_LIB_DIR="${PDFIUM_TEST_LIB_DIR:-$(python3 -B .claude/tools/lanes.py pdfium-dir)}" || exit 1
 export PDFIUM_TEST_LIB_DIR PDFIUM_TEST_REQUIRED=1
+# This recipe runs as an ordinary user on a file system that obeys permission bits, so a test that
+# proves "nothing was read" by a mode-000 folder (`hylla_test_support::file_modes`) FAILS here
+# rather than skipping. Never set it where tests run as root, as in an act container.
+export FILE_MODES_TEST_REQUIRED=1
 mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG PDFIUM_TEST_LIB_DIR=$PDFIUM_TEST_LIB_DIR"
 GATE_FAILURES=""
 GATE_SKIPS=""
@@ -270,8 +344,9 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `real_app_card_drop_entropy` drops on a card the careless ways (forty at once, a folder, 100 MB,
 # one file five times, a drag whose card closes under it), then relaunches on the same data and
 # home and checks the project, the thread and a new drop are all still there.
-# `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose}.test.ts`, each on an
-# app of its own, one after another; the board specs' orchestrator writes through `hylla serve` on
+# `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose,links}.test.ts`, each on an
+# app of its own, one after another, then `links-relaunch-{before,after}.test.ts` on one app that
+# quits and relaunches under the same identity and data; the board specs' orchestrator writes through `hylla serve` on
 # that app's data dir, with the app binary as the CLI. `board-meaning.test.ts` is in no tier: it
 # needs an embedding key in the app's environment, and this launcher passes environment through
 # `open`'s argv, where a secret never goes.

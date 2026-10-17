@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import { createHash } from "node:crypto";
+import { ThemeProvider } from "@/modules/theme";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -9,8 +12,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { createHash } from "node:crypto";
 import { toast } from "sonner";
 import {
   afterEach,
@@ -21,7 +22,6 @@ import {
   it,
   vi,
 } from "vitest";
-import { ThemeProvider } from "@/modules/theme";
 import { EditorPane } from "./EditorPane";
 import { readDraft, useDraftNotice, writeDraft } from "./lib/drafts";
 
@@ -50,6 +50,8 @@ function memoryStorage(): Storage {
 
 const GONE = "/w/gone.txt";
 const MISSING = "No such file or directory (os error 2)";
+/** What a reader is told first when the file is not there. */
+const GONE_WORDS = "This file is gone or was moved.";
 
 /** The desktop's files: a path absent here is gone. */
 let files: Record<string, string>;
@@ -167,6 +169,33 @@ function bootNotice(): { description: string; onDismiss: () => void } | null {
     : null;
 }
 
+describe("a file that is gone", () => {
+  it("says so in plain words, with the system's own words behind More", async () => {
+    mount();
+    const why = (await screen.findByText(GONE_WORDS)).closest('[role="alert"]');
+    expect(why?.getAttribute("data-tone")).toBe("error");
+    // Folded away until asked for.
+    expect(screen.getByText(MISSING).closest("[hidden]")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(screen.getByText(MISSING).closest("[hidden]")).toBeNull();
+  });
+
+  it("any other refusal is said as the system said it", async () => {
+    mockIPC(
+      (cmd) => {
+        if (cmd === "fs_read_file") throw "Permission denied (os error 13)";
+        return null;
+      },
+      { shouldMockEvents: true },
+    );
+    mount();
+    expect(
+      await screen.findByText("Permission denied (os error 13)"),
+    ).toBeTruthy();
+    expect(screen.queryByText(GONE_WORDS)).toBeNull();
+  });
+});
+
 describe("on the phone, kept edits for a file that is gone", () => {
   it("are offered where the file was, and Discard deletes them for good", async () => {
     writeDraft(GONE, "kept edit");
@@ -178,7 +207,7 @@ describe("on the phone, kept edits for a file that is gone", () => {
     const save = screen.getByRole("button", { name: "Save as new file" });
     const discard = screen.getByRole("button", { name: "Discard" });
     // Why it could not open stays said, beside the choice, as an error.
-    const why = screen.getByText(MISSING).closest('[role="alert"]');
+    const why = screen.getByText(GONE_WORDS).closest('[role="alert"]');
     expect(why?.getAttribute("data-tone")).toBe("error");
     expect(save).toBeTruthy();
 
@@ -193,7 +222,7 @@ describe("on the phone, kept edits for a file that is gone", () => {
     cleanup();
     expect(bootNotice()).toBeNull();
     mount();
-    await screen.findByText(MISSING);
+    await screen.findByText(GONE_WORDS);
     expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull();
   });
 

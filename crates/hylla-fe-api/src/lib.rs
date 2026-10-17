@@ -33,6 +33,9 @@ pub mod card_answer;
 #[cfg(feature = "work-board")]
 pub mod card_write;
 pub mod dto;
+/// What the `[[` picker offers and what a card's links read as today.
+#[cfg(feature = "work-board")]
+pub mod links;
 /// A copy of a card's file for another app to mark up, where the desktop has
 /// no markup tools of its own (DL-585 item 3).
 #[cfg(feature = "work-board")]
@@ -68,8 +71,8 @@ pub use hylla_work::Author;
 /// `work.db` it holds.
 #[cfg(feature = "work-board")]
 pub use hylla_work::{
-    AttachPolicy, AttachmentFile, DEVELOPER, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind,
-    WorkLimits, WorkNode, WorkNodeKind, plain_size, probe_all,
+    AttachPolicy, AttachmentFile, DEVELOPER, DeclaredColumns, LinkError, NewCard, NewWorkNode,
+    WorkEdgeKind, WorkLimits, WorkNode, WorkNodeKind, plain_size, probe_all,
 };
 /// What a host needs to keep the bell's notices in the `work.db` it holds.
 #[cfg(feature = "work-board")]
@@ -90,14 +93,15 @@ pub use dto::{
     CardMoveRequest, CardPinRequest, CardStyleRequest, CardWriteOutcome, DECL_LEVEL_EXCLUDED_KINDS,
     EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView, GraphViewQuery,
     IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest, KanbanArchivedPage,
-    KanbanArchivedRequest, KanbanAttachment, KanbanBoard, KanbanBoardChanges, KanbanBoardHeld,
-    KanbanBoardLooks, KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard,
-    KanbanCardRead, KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanReceipt, KanbanRun, KanbanSettingChange, KanbanSettingWords,
-    KanbanSettingsDecision, KanbanSettingsRequest, KanbanTag, MarkupCopy, MarkupOriginal,
-    NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal, UnservedLanguage,
-    VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
-    WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
+    KanbanArchivedRequest, KanbanAttachment, KanbanAttachmentPin, KanbanBoard, KanbanBoardChanges,
+    KanbanBoardHeld, KanbanBoardLooks, KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest,
+    KanbanCard, KanbanCardRead, KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry,
+    KanbanFreeCard, KanbanLink, KanbanLinkTarget, KanbanQuestion, KanbanReceipt, KanbanRun,
+    KanbanSettingChange, KanbanSettingWords, KanbanSettingsDecision, KanbanSettingsRequest,
+    KanbanTag, LinkLines, LinkProbeRequest, LinkRequest, LinkRequestTarget, MarkupCopy,
+    MarkupOriginal, NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal,
+    UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage,
+    WorkflowStartOutcome, WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

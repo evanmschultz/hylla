@@ -292,7 +292,7 @@ impl WorkGraph {
             if marked == 0 {
                 return Ok(0);
             }
-            match self.land_revisions(revisions, Vec::new(), None).await {
+            match self.land_revisions(revisions, Vec::new(), None, None).await {
                 Ok(()) => return Ok(marked),
                 // Another writer read or cleared one first: build it again
                 // from what is there now.

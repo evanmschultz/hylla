@@ -33,6 +33,28 @@ function Shell({
   return null;
 }
 
+describe("what a tap names", () => {
+  // A push carries only an id; the words said while it opens, or when it is
+  // gone, name what the id is, as the board names it.
+  it.each([
+    ["hylla.work@main/comment/c1", "comment"],
+    ["hylla.work@main/question/q1", "question"],
+    ["hylla.work@main/answer/a1", "reply"],
+    ["hylla.work@main/outcome/o1", "outcome"],
+    ["hylla.work@main/card/k1", "card"],
+  ])("%s names its %s", (id, what) => {
+    requestQuestion(id);
+    expect(pendingQuestion()?.what).toBe(what);
+  });
+
+  it("an id that names no item reads as a question, the one thing a push names", () => {
+    for (const id of ["q1", "hylla.work@main/run/r1", "x@main/comment/c1"]) {
+      requestQuestion(id);
+      expect(pendingQuestion()?.what).toBe("question");
+    }
+  });
+});
+
 describe("a question tapped before the workbench is restored", () => {
   /**
    * A cold start from a tapped push: the link is taken before the saved tabs

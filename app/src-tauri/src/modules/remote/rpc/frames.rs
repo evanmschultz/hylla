@@ -507,8 +507,9 @@ impl DesktopFrame {
     }
 }
 
-/// An answer frame's one-byte tag and four-byte call id.
-pub(super) const ANSWER_HEAD: usize = 5;
+/// An answer frame's one-byte tag and four-byte call id: the head the settings check sizes reply
+/// parts against, read from there so the two cannot disagree.
+pub(super) const ANSWER_HEAD: usize = hylla_settings::ANSWER_HEAD_BYTES as usize;
 
 /// The most raw bytes one `OK_RAW` answer carries on a link whose frames are
 /// at most `max_frame` bytes.

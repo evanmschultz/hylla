@@ -44,6 +44,11 @@ await vi.hoisted(async () => {
   mocks.mockIPC(() => null, { shouldMockEvents: true });
 });
 
+// The board still loads lazily, as the app loads it, but its module is in the
+// cache before any test runs. Its first import is a cold transform that takes
+// seconds under load; paid inside a test, it spent the test's whole time.
+await import("@/features/kanban/KanbanPage");
+
 const SHOT: KanbanAttachment = {
   attachment_id: "hylla.work@main/attachment/a1",
   file_name: "choice-01.gif",
@@ -245,18 +250,17 @@ function Phone({
 
 async function openCardFile() {
   const onOpenFile = vi.fn<(path: string, linked: LinkedFile) => void>();
-  render(<Phone onOpenFile={onOpenFile} />);
-  const card = await waitFor(
-    () => {
-      const el = document.querySelector<HTMLElement>(
-        '[data-board-card-id="hylla.work@main/card/shots"]',
-      );
-      if (el === null) throw new Error("the board's card is not up yet");
-      return el;
-      // The board is loaded lazily, as the app loads it: the first import is slow.
-    },
-    { timeout: 15_000 },
-  );
+  const { container } = render(<Phone onOpenFile={onOpenFile} />);
+  // Looked for in this render's own tree, never the whole document: a test
+  // that has ended still polls here, and in the document it would find the
+  // next test's card and open its file a second time.
+  const card = await waitFor(() => {
+    const el = container.querySelector<HTMLElement>(
+      '[data-board-card-id="hylla.work@main/card/shots"]',
+    );
+    if (el === null) throw new Error("the board's card is not up yet");
+    return el;
+  });
   fireEvent.click(card);
   const detail = await screen.findByTestId("kanban-card-detail");
   const open = within(detail).getByRole("button", {

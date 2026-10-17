@@ -15,6 +15,34 @@ use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 
 use crate::WorkError;
+use crate::link::{self, Changed, LinkError, LinkPin, PinnedRead, UnknownReason};
+
+/// A failed read at a commit, as the write of a link reports it.
+fn git_refusal(path: &str, e: hylla_ingest::PinnedGitError) -> WorkError {
+    match e {
+        hylla_ingest::PinnedGitError::LfsPointer { .. } => LinkError::LfsPointer {
+            path: path.to_owned(),
+        }
+        .into(),
+        hylla_ingest::PinnedGitError::TooLarge {
+            size, max_bytes, ..
+        } => WorkError::AttachmentTooLarge {
+            path: path.to_owned(),
+            size,
+            max_bytes,
+        },
+        source => LinkError::Revision {
+            path: path.to_owned(),
+            source,
+        }
+        .into(),
+    }
+}
+
+/// Lowercase hex of a 40-digit object id.
+fn is_object_id(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 const SSH_REFUSAL: &str =
     "it is inside ~/.ssh, which holds private keys; Hylla never attaches anything there";
@@ -107,7 +135,7 @@ impl AttachPolicy {
     /// Why `path` may never be attached, judged by its spelling. Checked on
     /// the path as given AND on where it really leads, so neither a symlink
     /// nor a `..` reaches a refused file by name.
-    fn refusal(&self, path: &Path) -> Option<String> {
+    pub(crate) fn refusal(&self, path: &Path) -> Option<String> {
         if path.file_name().is_some_and(is_env_name) {
             return Some("it is a .env file, which holds secrets; Hylla never attaches one".into());
         }
@@ -388,6 +416,10 @@ pub struct AttachmentFile {
     /// before it was kept, which a reader says rather than guesses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     added_at: Option<String>,
+    /// What a link pinned the file to; absent on a file attached, not
+    /// linked, which is read as it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned: Option<LinkPin>,
 }
 
 impl AttachmentFile {
@@ -458,6 +490,300 @@ impl AttachmentFile {
             sha256: sha256_hex(&bytes),
             media_type,
             added_at: None,
+            pinned: None,
+        })
+    }
+
+    /// The record for `repo_path` as commit `commit` of the repository at
+    /// `repo_root` holds it, pinned there, and those bytes. The bytes come
+    /// from the commit's tree: whatever the work tree holds is never read.
+    /// `branch` is the branch the link is made on.
+    ///
+    /// Blocking: it reads the blob, once its size is known to be within
+    /// `policy`.
+    ///
+    /// # Errors
+    /// [`WorkError::AttachmentPath`] for a relative or non-UTF-8 root or a
+    /// place `policy` refuses; [`WorkError::AttachmentTooLarge`];
+    /// [`LinkError::LfsPointer`] for a file stored with Git LFS;
+    /// [`LinkError::Revision`] for anything else that stops the read.
+    pub fn probe_git(
+        repo_root: &Path,
+        commit: &str,
+        repo_path: &str,
+        branch: &str,
+        policy: &AttachPolicy,
+    ) -> Result<(Self, Vec<u8>), WorkError> {
+        let full = repo_root.join(repo_path);
+        let refuse = |reason: String| WorkError::AttachmentPath {
+            path: full.display().to_string(),
+            reason,
+        };
+        if !repo_root.is_absolute() {
+            return Err(refuse("the repository path must be absolute".to_owned()));
+        }
+        let root = camino::Utf8Path::from_path(repo_root)
+            .ok_or_else(|| refuse("the path is not valid UTF-8".to_owned()))?;
+        let path = full
+            .to_str()
+            .ok_or_else(|| refuse("the path is not valid UTF-8".to_owned()))?
+            .to_owned();
+        if branch.trim().is_empty() {
+            return Err(refuse("the branch name is empty".to_owned()));
+        }
+        if let Some(reason) = policy.refusal(&full) {
+            return Err(refuse(reason));
+        }
+        if let Some(reason) = ancestor_refusal(&full, &policy.refused_ids()) {
+            return Err(refuse(reason));
+        }
+        let blob = hylla_ingest::blob_at(root, commit, repo_path, policy.max_bytes())
+            .map_err(|e| git_refusal(&path, e))?;
+        let pinned = LinkPin::Git {
+            repo_root: root.as_str().to_owned(),
+            repo_path: repo_path.to_owned(),
+            commit: commit.to_owned(),
+            blob: blob.oid,
+            branch: branch.to_owned(),
+        };
+        let file = Self {
+            size: blob.bytes.len() as u64,
+            sha256: sha256_hex(&blob.bytes),
+            media_type: sniff(&full, &blob.bytes).to_owned(),
+            path,
+            added_at: None,
+            pinned: Some(pinned),
+        };
+        Ok((file, blob.bytes))
+    }
+
+    /// The same record, pinned by its bytes as recorded: a file no commit
+    /// holds. `copied_from` names where a copy came from.
+    #[must_use]
+    pub fn pin_content(self, copied_from: Option<String>) -> Self {
+        Self {
+            pinned: Some(LinkPin::Content {
+                size: self.size,
+                sha256: self.sha256.clone(),
+                copied_from,
+            }),
+            ..self
+        }
+    }
+
+    /// What a link pinned the file to, if it was linked.
+    #[must_use]
+    pub fn pinned(&self) -> Option<&LinkPin> {
+        self.pinned.as_ref()
+    }
+
+    /// Whether `other` pins the same bytes of the same file: one file at one
+    /// commit, or one file by one content hash. A link to either reuses one
+    /// attachment rather than adding a second.
+    #[must_use]
+    pub fn same_pin(&self, other: &Self) -> bool {
+        match (&self.pinned, &other.pinned) {
+            (
+                Some(LinkPin::Git {
+                    repo_root,
+                    repo_path,
+                    commit,
+                    ..
+                }),
+                Some(LinkPin::Git {
+                    repo_root: root,
+                    repo_path: path,
+                    commit: at,
+                    ..
+                }),
+            ) => repo_root == root && repo_path == path && commit == at,
+            (Some(LinkPin::Content { .. }), Some(LinkPin::Content { .. })) => {
+                self.path == other.path && self.size == other.size && self.sha256 == other.sha256
+            }
+            _ => false,
+        }
+    }
+
+    /// The bytes an open shows: a file pinned to a commit is read from that
+    /// commit, never from disk, so a change on disk never refuses it; any
+    /// other file as [`read_verified`](Self::read_verified) reads it. The
+    /// caller has checked trust.
+    ///
+    /// Blocking.
+    ///
+    /// # Errors
+    /// As [`read_verified`](Self::read_verified); for a commit pin,
+    /// [`LinkError::RevisionUnavailable`] when the commit cannot be read and
+    /// [`LinkError::PinMismatch`] for a pin that disagrees with it.
+    pub fn read_as_linked(&self, policy: &AttachPolicy) -> Result<Vec<u8>, WorkError> {
+        if !matches!(self.pinned, Some(LinkPin::Git { .. })) {
+            return self.read_verified(policy);
+        }
+        match self.read_pin(policy)? {
+            PinnedRead::Pinned { bytes, .. } => Ok(bytes),
+            PinnedRead::RevisionUnavailable {
+                commit,
+                reason,
+                detail,
+            } => Err(LinkError::RevisionUnavailable {
+                path: self.path.clone(),
+                commit,
+                reason,
+                detail,
+            }
+            .into()),
+            // A commit pin reads only the two outcomes above.
+            other => Err(LinkError::PinMismatch {
+                path: self.path.clone(),
+                reason: format!("a commit pin read as {other:?}"),
+            }
+            .into()),
+        }
+    }
+
+    /// The file read by its pin. Read in this order, and each step only once
+    /// the one before it passed:
+    ///
+    /// 1. `trust`, the owner's stored decision about this record's path and
+    ///    hash: anything but trusted answers [`PinnedRead::TrustRequired`]
+    ///    with nothing read, not the repository and not the file;
+    /// 2. `policy`: the recorded size, and the places never read;
+    /// 3. the pin: a `Git` pin reads the commit's blob and compares the head
+    ///    of its own branch, never the work tree, the index or status; a
+    ///    `Content` pin reads the file and refuses it if it changed.
+    ///
+    /// Never falls back to the file on disk for a `Git` pin.
+    ///
+    /// Blocking.
+    ///
+    /// # Errors
+    /// [`WorkError::AttachmentTooLarge`], [`WorkError::AttachmentRefused`],
+    /// [`LinkError::NotPinned`] for an attachment no link pinned, and
+    /// [`LinkError::PinMismatch`] for a pin that disagrees with itself or the
+    /// repository.
+    pub fn read_pinned(
+        &self,
+        policy: &AttachPolicy,
+        trust: hylla_settings::FileTrust,
+    ) -> Result<PinnedRead, WorkError> {
+        if trust != hylla_settings::FileTrust::Trusted {
+            return Ok(PinnedRead::TrustRequired { trust });
+        }
+        self.read_pin(policy)
+    }
+
+    /// [`read_pinned`](Self::read_pinned)'s second and third steps, for a
+    /// caller that has already checked trust.
+    fn read_pin(&self, policy: &AttachPolicy) -> Result<PinnedRead, WorkError> {
+        let Some(pin) = &self.pinned else {
+            return Err(LinkError::NotPinned {
+                path: self.path.clone(),
+            }
+            .into());
+        };
+        if self.size > policy.max_bytes() {
+            return Err(WorkError::AttachmentTooLarge {
+                path: self.path.clone(),
+                size: self.size,
+                max_bytes: policy.max_bytes(),
+            });
+        }
+        let path = Path::new(&self.path);
+        let refused = |reason: String| WorkError::AttachmentRefused {
+            path: self.path.clone(),
+            reason,
+        };
+        if let Some(reason) = policy.refusal(path) {
+            return Err(refused(reason));
+        }
+        if let Some(reason) = ancestor_refusal(path, &policy.refused_ids()) {
+            return Err(refused(reason));
+        }
+        match pin {
+            LinkPin::Git {
+                repo_root,
+                repo_path,
+                commit,
+                blob,
+                branch,
+            } => self.read_git(policy, repo_root, repo_path, commit, blob, branch),
+            LinkPin::Content { .. } => Ok(match self.read_verified(policy) {
+                Ok(bytes) => PinnedRead::Pinned {
+                    bytes,
+                    changed: Changed::NotTracked,
+                },
+                Err(WorkError::AttachmentChanged { path }) => PinnedRead::ContentChanged { path },
+                Err(WorkError::AttachmentGone { path, reason }) => {
+                    PinnedRead::ContentGone { path, reason }
+                }
+                Err(other) => return Err(other),
+            }),
+        }
+    }
+
+    /// [`read_pinned`](Self::read_pinned)'s third step for a `Git` pin.
+    fn read_git(
+        &self,
+        policy: &AttachPolicy,
+        repo_root: &str,
+        repo_path: &str,
+        commit: &str,
+        blob: &str,
+        branch: &str,
+    ) -> Result<PinnedRead, WorkError> {
+        let mismatch = |reason: String| LinkError::PinMismatch {
+            path: self.path.clone(),
+            reason,
+        };
+        let root = camino::Utf8Path::new(repo_root);
+        let read = match hylla_ingest::blob_at(root, commit, repo_path, policy.max_bytes()) {
+            Ok(read) => read,
+            Err(hylla_ingest::PinnedGitError::TooLarge {
+                size, max_bytes, ..
+            }) => {
+                return Err(WorkError::AttachmentTooLarge {
+                    path: self.path.clone(),
+                    size,
+                    max_bytes,
+                });
+            }
+            Err(e) => {
+                return match link::revision_reason(&e) {
+                    Some(reason) => Ok(PinnedRead::RevisionUnavailable {
+                        commit: commit.to_owned(),
+                        reason,
+                        detail: e.to_string(),
+                    }),
+                    None => Err(mismatch(e.to_string()).into()),
+                };
+            }
+        };
+        if read.oid != blob {
+            return Err(mismatch(format!(
+                "the commit holds blob {} there, not the pinned {blob}",
+                read.oid
+            ))
+            .into());
+        }
+        if read.bytes.len() as u64 != self.size || sha256_hex(&read.bytes) != self.sha256 {
+            return Err(
+                mismatch("the blob's size or hash is not the recorded one".to_owned()).into(),
+            );
+        }
+        let changed = match hylla_ingest::blob_oid_at_branch_head(root, branch, repo_path) {
+            Ok(Some(today)) if today == blob => Changed::Unchanged,
+            Ok(Some(_)) => Changed::Edited,
+            Ok(None) => Changed::Gone,
+            Err(hylla_ingest::PinnedGitError::BranchGone { .. }) => Changed::Unknown {
+                reason: UnknownReason::BranchGone,
+            },
+            Err(_) => Changed::Unknown {
+                reason: UnknownReason::RepoUnreadable,
+            },
+        };
+        Ok(PinnedRead::Pinned {
+            bytes: read.bytes,
+            changed,
         })
     }
 
@@ -618,6 +944,38 @@ impl AttachmentFile {
             && time::OffsetDateTime::parse(at, &Rfc3339).is_err()
         {
             return Err(format!("attachment time {at:?} is not RFC 3339"));
+        }
+        match &self.pinned {
+            None | Some(LinkPin::Content { .. }) => {}
+            Some(LinkPin::Git {
+                repo_root,
+                repo_path,
+                commit,
+                blob,
+                branch,
+            }) => {
+                if !Path::new(repo_root).is_absolute()
+                    || Path::new(repo_root).join(repo_path) != Path::new(&self.path)
+                {
+                    return Err(format!(
+                        "pinned file {repo_root:?} + {repo_path:?} is not the attachment path {:?}",
+                        self.path
+                    ));
+                }
+                if !is_object_id(commit) || !is_object_id(blob) {
+                    return Err(format!(
+                        "pinned commit {commit:?} or blob {blob:?} is not a 40-digit object id"
+                    ));
+                }
+                if branch.trim().is_empty() {
+                    return Err("pinned branch is empty".to_owned());
+                }
+            }
+        }
+        if let Some(LinkPin::Content { size, sha256, .. }) = &self.pinned
+            && (*size != self.size || *sha256 != self.sha256)
+        {
+            return Err("content pin does not match the recorded size and hash".to_owned());
         }
         checked_media_type(&self.media_type)
             .map(drop)
@@ -784,7 +1142,7 @@ fn read_at_most(file: std::fs::File, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -1255,6 +1613,77 @@ mod tests {
         }
     }
 
+    /// A file pinned in a repository that lies in a hidden home folder is
+    /// refused at read by the policy in force, though its blob still matches.
+    #[test]
+    fn a_pinned_file_in_a_hidden_home_folder_is_refused_at_read() {
+        use hylla_ingest::testing::git_repo::GitRepo;
+        let dir = tempfile::tempdir().expect("dir");
+        let home = std::fs::canonicalize(dir.path())
+            .expect("canonical")
+            .join("home");
+        let root = home.join(".config").join("project");
+        std::fs::create_dir_all(&root).expect("dirs");
+        let repo = GitRepo::init(&root);
+        let commit = repo.commit("main", None, &[("token.txt", b"token=secret\n")]);
+        let (file, _) = AttachmentFile::probe_git(&root, &commit, "token.txt", "main", &policy())
+            .expect("no home rule yet");
+        assert!(matches!(
+            file.read_pinned(&policy(), hylla_settings::FileTrust::Trusted),
+            Ok(PinnedRead::Pinned { .. })
+        ));
+        let err = file
+            .read_pinned(&with_home(&home), hylla_settings::FileTrust::Trusted)
+            .unwrap_err();
+        assert!(
+            matches!(&err, WorkError::AttachmentRefused { reason, .. } if reason.contains("hidden file or folder")),
+            "{err:?}"
+        );
+        let err = AttachmentFile::probe_git(&root, &commit, "token.txt", "main", &with_home(&home))
+            .unwrap_err();
+        assert!(matches!(err, WorkError::AttachmentPath { .. }), "{err:?}");
+    }
+
+    /// A stored pin that disagrees with its own record is a malformed row.
+    #[test]
+    fn a_pin_that_disagrees_with_its_record_is_refused_as_malformed() {
+        let hash = sha256_hex(b"x");
+        let oid = "a".repeat(40);
+        let record = |pinned: serde_json::Value| -> AttachmentFile {
+            serde_json::from_value(serde_json::json!({
+                "path": "/repo/src/a.rs",
+                "size": 1,
+                "sha256": hash,
+                "media_type": "text/plain",
+                "pinned": pinned,
+            }))
+            .expect("record")
+        };
+        let git = |root: &str, path: &str, commit: &str, branch: &str| {
+            serde_json::json!({ "Git": {
+                "repo_root": root, "repo_path": path, "commit": commit,
+                "blob": oid, "branch": branch,
+            }})
+        };
+        assert_eq!(
+            record(git("/repo", "src/a.rs", &oid, "main")).validate(),
+            Ok(())
+        );
+        for bad in [
+            git("/repo", "src/b.rs", &oid, "main"),
+            git("repo", "src/a.rs", &oid, "main"),
+            git("/repo", "src/a.rs", "HEAD", "main"),
+            git("/repo", "src/a.rs", &oid, " "),
+            serde_json::json!({ "Content": { "size": 2, "sha256": hash } }),
+        ] {
+            assert!(record(bad.clone()).validate().is_err(), "{bad}");
+        }
+        assert_eq!(
+            record(serde_json::json!({ "Content": { "size": 1, "sha256": hash } })).validate(),
+            Ok(())
+        );
+    }
+
     /// The real home folder's token files are refused by their path alone:
     /// nothing there is opened, so the test reads none of the developer's.
     #[test]
@@ -1404,6 +1833,7 @@ mod tests {
                 sha256: sha256_hex(b"KEY=secret"),
                 media_type: "text/plain".to_owned(),
                 added_at: None,
+                pinned: None,
             };
             let err = record.read_verified(&policy()).unwrap_err();
             assert!(

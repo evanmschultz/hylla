@@ -31,6 +31,7 @@ const ARTIFACT: &str = "github.com/hylla-io/shipped-projections-fixture";
 const BRANCH: &str = "main";
 const FUNCTION: &str = "projectedtarget";
 const CARD: &str = "kc-projection-card";
+const OTHER_CARD: &str = "kc-projection-other-card";
 const AGENT: &str = "projection-agent";
 const CALLER: &str = "projection-caller";
 const SERVER_NAME: &str = "hylla";
@@ -125,24 +126,27 @@ impl Fixture {
 
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
-        WorkGraph::open_at(
+        let work = WorkGraph::open_at(
             &Utf8PathBuf::from_path_buf(state.join("work.db")).expect("utf8"),
             &cascade,
         )
         .await
-        .expect("open work graph")
-        .create(
-            NewWorkNode {
-                kind: WorkNodeKind::Card,
-                key: CARD.to_owned(),
-                author: Author::new("developer").expect("author"),
-                body: "prove every projection".to_owned(),
-                to: Vec::new(),
-            },
-            &[],
-        )
-        .await
-        .expect("card");
+        .expect("open work graph");
+        // A second card, so a pinned agent naming one it does not own names one that exists.
+        for key in [CARD, OTHER_CARD] {
+            work.create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Card,
+                    key: key.to_owned(),
+                    author: Author::new("developer").expect("author"),
+                    body: "prove every projection".to_owned(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("card");
+        }
         Self { dir, state }
     }
 
@@ -409,8 +413,257 @@ fn read_arguments(tool: &Value, skills: &[String]) -> Result<Value, String> {
     Ok(Value::Object(arguments))
 }
 
+/// What an agent must read wherever a board write takes links: how to write one, that a file link
+/// attaches the file pinned to the commit HEAD is at, who is asked before it is shown, that a tag
+/// sends nothing, and that a card may link itself. Which read gives that key is [`SELF_LINK_READ`]'s
+/// to say, per ceiling.
+const LINK_DOC: [&str; 6] = [
+    "[label](./ref/<key>)",
+    "attaches the file",
+    "pinned to the commit HEAD is at",
+    "whoever opens it in Hylla is asked first whether they trust the file",
+    "sends nothing",
+    "a card may link itself",
+];
+
+/// The read a ceiling keeps that gives a card's key, and the phrase its link text must use to
+/// name it, in order of preference: a card-pinned agent has no `hylla_board_get`, and the
+/// orchestrator has no `hylla_card_get`, so naming a read the ceiling drops sends an agent to a
+/// tool it cannot call.
+const SELF_LINK_READ: [(&str, &str); 2] = [
+    ("hylla_card_get", "the card_id hylla_card_get returns"),
+    ("hylla_board_get", "the card_id hylla_board_get returns"),
+];
+
+/// What the listed `hylla_card_get` must say, so a card-pinned agent learns the key a link to its
+/// own card names.
+const CARD_GET_DOC: &str = "card_id is your own card's key";
+
+/// Each ceiling keeping `hylla_card_get` lists it saying its reply's `card_id` is the agent's own
+/// card's key. Each ceiling checked is noted in `checked`.
+fn check_card_get_doc(
+    name: &str,
+    offered: &BTreeMap<String, Value>,
+    checked: &mut BTreeSet<String>,
+    fail: &mut impl FnMut(String),
+) {
+    let Some(listed) = offered.get("hylla_card_get") else {
+        return;
+    };
+    checked.insert(name.to_owned());
+    let description = listed["description"].as_str().unwrap_or_default();
+    if !description.contains(CARD_GET_DOC) {
+        fail(format!(
+            "hylla_card_get's description does not say {CARD_GET_DOC:?}: {description}"
+        ));
+    }
+}
+
+/// Every node in `work.db` a board write could add, by id: what "nothing was written" is checked
+/// against, on every card at once.
+async fn written_nodes(fixture: &Fixture) -> BTreeSet<String> {
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+    let work = WorkGraph::open_at(
+        &Utf8PathBuf::from_path_buf(fixture.state.join("work.db")).expect("utf8"),
+        &cascade,
+    )
+    .await
+    .expect("open work graph");
+    let mut ids = BTreeSet::new();
+    for kind in [
+        WorkNodeKind::Card,
+        WorkNodeKind::Comment,
+        WorkNodeKind::Question,
+        WorkNodeKind::Answer,
+        WorkNodeKind::Outcome,
+        WorkNodeKind::Attachment,
+    ] {
+        for node in work.nodes_of(kind).await.expect("read work nodes") {
+            ids.insert(node.id.as_str().to_owned());
+        }
+    }
+    ids
+}
+
+/// Every call a card-pinned agent might make with an argument only the orchestrator may give: it
+/// is refused, and `work.db` holds the same nodes after as before, on every card, and the pinned
+/// card reads the same, so nothing was written.
+async fn check_pinned_refusals(
+    fixture: &Fixture,
+    session: &mut Gated,
+    fail: &mut impl FnMut(String),
+) {
+    let read = |session: &mut Gated| -> Result<Value, String> {
+        let answer = session.call("hylla_card_get", json!({}))?;
+        let card = answer["result"]["structuredContent"].clone();
+        if card.is_object() {
+            Ok(card)
+        } else {
+            Err(format!("the pinned card read failed: {answer}"))
+        }
+    };
+    let before = match read(session) {
+        Ok(card) => card,
+        Err(e) => return fail(e),
+    };
+    let nodes_before = written_nodes(fixture).await;
+    if nodes_before.len() < 2 {
+        return fail(format!(
+            "precondition: two cards, the pinned one and another: {nodes_before:?}"
+        ));
+    }
+    // `to` names developer, a recipient the server always knows, so only the orchestrator-only
+    // recipients guard can refuse it; a session name nobody binds would be refused as unknown.
+    // The `hylla_card_ask` cases are refused by deserialization alone: its input declares neither
+    // `card_key` nor `to`, so no guard of the server's own is reached by them.
+    let calls = [
+        (
+            "hylla_card_comment",
+            json!({ "body": "x", "to": ["developer"] }),
+        ),
+        (
+            "hylla_card_comment",
+            json!({ "body": "x", "escalate": true }),
+        ),
+        (
+            "hylla_card_comment",
+            json!({ "body": "x", "card_key": OTHER_CARD }),
+        ),
+        (
+            "hylla_card_outcome",
+            json!({ "body": "x", "card_key": OTHER_CARD }),
+        ),
+        (
+            "hylla_card_ask",
+            json!({ "body": "x", "card_key": OTHER_CARD }),
+        ),
+        (
+            "hylla_card_ask",
+            json!({ "body": "x", "to": ["developer"] }),
+        ),
+    ];
+    for (tool, arguments) in calls {
+        match session.call(tool, arguments.clone()) {
+            Ok(answer)
+                if answer.get("error").is_some() || answer["result"]["isError"] == json!(true) => {}
+            Ok(answer) => fail(format!(
+                "a pinned agent's {tool}({arguments}) was accepted: {answer}"
+            )),
+            Err(e) => fail(format!("{tool}: {e}")),
+        }
+    }
+    match read(session) {
+        Ok(after) if after == before => {}
+        Ok(after) => fail(format!(
+            "a refused call changed the card:\nbefore {before}\nafter {after}"
+        )),
+        Err(e) => fail(e),
+    }
+    let nodes_after = written_nodes(fixture).await;
+    if nodes_after != nodes_before {
+        fail(format!(
+            "a refused call wrote to work.db: {:?}",
+            nodes_after.difference(&nodes_before).collect::<Vec<_>>()
+        ));
+    }
+}
+
+/// The description of every `links` argument anywhere in `schema`, batch items included; one with
+/// none is an empty one, so it fails every check.
+fn links_descriptions(schema: &Value, out: &mut Vec<String>) {
+    match schema {
+        Value::Object(map) => {
+            if let Some(links) = map.get("properties").and_then(|p| p.get("links")) {
+                out.push(links["description"].as_str().unwrap_or_default().to_owned());
+            }
+            for value in map.values() {
+                links_descriptions(value, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                links_descriptions(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Each kept tool the server's own schema says takes `links`, checked as the gate lists it: its
+/// description and every `links` argument's description teach linking, naming the key of a card
+/// by a read the ceiling keeps, and the description, which the ceiling writes, names no card read
+/// it drops. Each tool checked is noted in `checked` as `(ceiling, tool)`.
+fn check_link_docs(
+    name: &str,
+    tools: &[ToolDef],
+    offered: &BTreeMap<String, Value>,
+    checked: &mut BTreeSet<(String, String)>,
+    fail: &mut impl FnMut(String),
+) {
+    let self_link = SELF_LINK_READ
+        .into_iter()
+        .find(|(read, _)| offered.contains_key(*read));
+    for tool in tools {
+        let mut served = Vec::new();
+        links_descriptions(&tool.input_schema, &mut served);
+        let Some(listed) = offered.get(&tool.name) else {
+            continue;
+        };
+        if served.is_empty() {
+            continue;
+        }
+        checked.insert((name.to_owned(), tool.name.clone()));
+        let description = listed["description"].as_str().unwrap_or_default();
+        let mut arguments = Vec::new();
+        links_descriptions(&listed["inputSchema"], &mut arguments);
+        if arguments.is_empty() {
+            fail(format!(
+                "{} takes links but the gate lists no links argument",
+                tool.name
+            ));
+        }
+        let Some((_, by_read)) = self_link else {
+            fail(format!(
+                "{} takes links but the ceiling keeps no read giving a card's key",
+                tool.name
+            ));
+            continue;
+        };
+        for (read, _) in SELF_LINK_READ {
+            if !offered.contains_key(read) && description.contains(read) {
+                fail(format!(
+                    "{}'s description names {read}, which the ceiling drops: {description}",
+                    tool.name
+                ));
+            }
+        }
+        for said in LINK_DOC.into_iter().chain([by_read]) {
+            if !description.contains(said) {
+                fail(format!(
+                    "{}'s description does not say {said:?}: {description}",
+                    tool.name
+                ));
+            }
+            if let Some(arg) = arguments.iter().find(|arg| !arg.contains(said)) {
+                fail(format!(
+                    "{}'s links argument does not say {said:?}: {arg:?}",
+                    tool.name
+                ));
+            }
+        }
+    }
+}
+
 /// Proves one shipped ceiling; every failure is returned, each naming the ceiling.
-async fn prove(fixture: &Fixture, name: &str, ceiling: &Policy, tools: &[ToolDef]) -> Vec<String> {
+async fn prove(
+    fixture: &Fixture,
+    name: &str,
+    ceiling: &Policy,
+    tools: &[ToolDef],
+    link_docs: &mut BTreeSet<(String, String)>,
+    card_get_docs: &mut BTreeSet<String>,
+) -> Vec<String> {
     let mut failures = Vec::new();
     let mut fail = |what: String| failures.push(format!("[{name}] {what}"));
     let (entry, record) = match fixture.mint(name, ceiling, tools).await {
@@ -450,6 +703,26 @@ async fn prove(fixture: &Fixture, name: &str, ceiling: &Policy, tools: &[ToolDef
     }
     if kept.is_empty() {
         fail("the ceiling keeps nothing the server serves".to_owned());
+    }
+    check_link_docs(name, tools, &offered, link_docs, &mut fail);
+    check_card_get_doc(name, &offered, card_get_docs, &mut fail);
+    if name == "workflow-step" {
+        check_pinned_refusals(fixture, &mut session, &mut fail).await;
+    }
+    // The listing a card-pinned agent reads, kept for a probe that drives one by hand.
+    if let Some(out) = std::env::var_os("HYLLA_TEST_SEALED_LISTING_OUT")
+        && name == "workflow-step"
+    {
+        std::fs::write(
+            out,
+            serde_json::to_string_pretty(&listed).expect("a listing serializes"),
+        )
+        .expect("write the sealed listing");
+    }
+    if let Some(call) = std::env::var_os("HYLLA_TEST_PINNED_CALL")
+        && name == "workflow-step"
+    {
+        probe_pinned_call(&mut session, Path::new(&call));
     }
 
     // In slice: every kept READ answers. `hylla_skill_list` first, since `hylla_skill_run`
@@ -527,6 +800,55 @@ async fn prove(fixture: &Fixture, name: &str, ceiling: &Policy, tools: &[ToolDef
     failures
 }
 
+/// Sends the `{"name", "arguments"}` held in `call`, or each of an array of them, as the
+/// card-pinned agent, then prints each answer and every item on the pinned card with its links and
+/// attachments, each attachment with its pin, read back through the same sealed session. A probe
+/// drives writes by hand this way, through the seal the runtime spawner mints for a workflow step,
+/// against this test's fresh data root.
+fn probe_pinned_call(session: &mut Gated, call: &Path) {
+    let call: Value = serde_json::from_slice(&std::fs::read(call).expect("read the probe call"))
+        .expect("the probe call is JSON");
+    // An array is several calls in one session, so a probe can read before it writes.
+    let calls = match call {
+        Value::Array(calls) => calls,
+        one => vec![one],
+    };
+    for call in calls {
+        let answer = session
+            .request("tools/call", call)
+            .expect("the probe call answers");
+        println!(
+            "response:\n{}",
+            serde_json::to_string_pretty(&answer).expect("JSON")
+        );
+    }
+    let read = session
+        .call("hylla_card_get", json!({}))
+        .expect("the pinned card reads");
+    let card = &read["result"]["structuredContent"];
+    assert!(card.is_object(), "the pinned card read failed: {read}");
+    let mut items = vec![("card", card)];
+    for (kind, list) in [("comment", "comments"), ("outcome", "outcomes")] {
+        let entries = card[list].as_array().into_iter().flatten();
+        items.extend(entries.map(|i| (kind, i)));
+    }
+    for question in card["questions"].as_array().into_iter().flatten() {
+        items.push(("question", question));
+        let answers = question["answers"].as_array().into_iter().flatten();
+        items.extend(answers.map(|a| ("answer", a)));
+    }
+    println!("stored links:");
+    for (kind, item) in items {
+        let shown = json!({
+            "item": kind,
+            "node_id": item["node_id"],
+            "links": item.get("links").cloned().unwrap_or_else(|| json!([])),
+            "attachments": item.get("attachments").cloned().unwrap_or_else(|| json!([])),
+        });
+        println!("{}", serde_json::to_string_pretty(&shown).expect("JSON"));
+    }
+}
+
 /// THE ORACLE: for every shipped ceiling, the gate offers exactly its slice, answers every read in
 /// it, and refuses every tool and forbidden argument outside it.
 #[tokio::test(flavor = "multi_thread")]
@@ -546,8 +868,37 @@ async fn every_shipped_projection_holds_through_the_built_in_gate() {
         "no ceiling ships, so nothing is proved"
     );
     let mut failures = Vec::new();
+    let mut link_docs = BTreeSet::new();
+    let mut card_get_docs = BTreeSet::new();
     for ceiling in &shipped {
-        failures.extend(prove(&fixture, &ceiling.name, &ceiling.policy, &tools).await);
+        failures.extend(
+            prove(
+                &fixture,
+                &ceiling.name,
+                &ceiling.policy,
+                &tools,
+                &mut link_docs,
+                &mut card_get_docs,
+            )
+            .await,
+        );
+    }
+    assert!(
+        card_get_docs.contains("workflow-step"),
+        "workflow-step keeps hylla_card_get, yet it was not checked: {card_get_docs:?}"
+    );
+    // The population, so a range that matched nothing cannot pass: every shipped ceiling that
+    // keeps a board write taking links.
+    for (ceiling, tool) in [
+        ("workflow-step", "hylla_card_comment"),
+        ("workflow-step", "hylla_card_ask"),
+        ("workflow-step", "hylla_card_outcome"),
+        ("orchestrator", "hylla_card_edit"),
+    ] {
+        assert!(
+            link_docs.contains(&(ceiling.to_owned(), tool.to_owned())),
+            "{ceiling} keeps {tool}, which takes links, yet it was not checked: {link_docs:?}"
+        );
     }
     let names: Vec<&str> = shipped.iter().map(|c| c.name.as_str()).collect();
     assert!(

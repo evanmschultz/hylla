@@ -13,7 +13,9 @@
 ## Rule Zero — accessible, clear, and seen by the agent that built it (dev-ruled 2026-09-19)
 
 1. **Write and lay out every surface so a dyslexic reader can act on it**: short, plain, scannable,
-   one idea per line, more detail on request — never a wall of text first.
+   one idea per line, more detail on request — never a wall of text first. Our default writing
+   style is ASD-STE100, about 80%, not formal compliance (DL-623 item 3, DL-672). It never
+   overrides a user's CLAUDE.md, AGENTS.md or agent files.
 2. **Meet accessibility properly**: keyboard, focus order and visible focus, names and roles,
    contrast, motion, screen reader, target size; fixes land in FE component defaults. **Automated
    a11y checks are REQUIRED, and a check no gate RUNS is not one** — derive whether a tier runs from
@@ -35,7 +37,8 @@ Rule Zero supplements any rule that half-covers it and wins any conflict. Full t
   clause by clause. **A document points at another by HEADING or a searchable phrase, never by line
   range**; locate a ruling by its text.
 - `docs/PLATFORM_VISION.md` is NOT protected: it is a summary, and the decisions log wins (DL-449).
-  `AGENTS.md` is deleted — never recreate it. `CLAUDE.md` (bare root and `main/`) only points here.
+  `AGENTS.md` is deleted — never recreate it. `main/CLAUDE.md` points here; it also carries the
+  temporary standing order and the brief contributor writing and chat rules (DL-672).
   **NOTHING STALE IS KEPT (DL-540)**: no finished plan, snapshot, old evidence or archive folder in
   the tree; git history is the archive. Evidence lives only while a live card or open lane links it.
 - Read first: the board (the order of work, what is running, what waits on the developer) ·
@@ -108,7 +111,8 @@ its subsystem.**
      NEVER SCHEDULE ANYTHING** (DL-351): a node summarises once its children and dependencies carry
      summaries, from their IMMEDIATE summaries plus its own raw content.
   3. A change re-summarises everything above it, up to the artifact, even where a node's own bytes
-     did not change (DL-348 item 3).
+     did not change (DL-348 item 3). Interim until the summary checker design (DL-666 item 5,
+     DL-667, DL-668) is ruled and built; current behaviour stays until then.
   4. Path ids are relative to the ARTIFACT root, never absolute (DL-348 item 4).
   5. Ingest reads ONE DECLARED branch, default `main`, never an unverified directory (DL-348 item 5).
   6. EMBEDDING UNITS ARE PER-LANGUAGE DECLARED RULES: function-level units embed content, containers
@@ -137,7 +141,10 @@ its subsystem.**
   concept GENERATION, and doc-link edge work (DL-476), runs on the direct OpenAI-compatible API route, with Hylla's graph tools
   in-process and nothing else by default, as the RECOMMENDED route; Claude Code stays available and
   is the route for GDD (DL-478, amending DL-193 and DL-384 item 3); MCP sampling is neither
-  default nor fast path (DL-193).**
+  default nor fast path (DL-193).** A declared summary checker replaces blanket re-summarising:
+  it returns a verdict, a confidence and evidence; a summary is reused only on a confident "still
+  valid"; the policy is fully configurable in MVP and the shipped default regenerates (DL-666 item
+  5, DL-667, DL-668). Its design is owed on its card.
 - **Storage = ONE trait, ONE adapter. RULED: stock SQLite only, the conversion complete before MVP
   (DL-363).** The engine in the tree today is what `Cargo.toml` says. Committed band writes only via
   `apply(ChangeSet)`, `apply_cas`, `promote_working`; everything else is a narrow typed op. The
@@ -162,7 +169,9 @@ its subsystem.**
     refuted = open and demoted by RANK, so every serving path ranks. A branch is a line of
     development; identity is the `(artifact_id, branch)` pair (DL-257, DL-258).
   - **TWO IDs on EVERY node AND EVERY edge (DL-217)**: a shared path id plus a UUID per version range
-    (`snapshot_start`/`snapshot_end`, DL-219); a dependency change gives a dependant a new uuid.
+    (`snapshot_start`/`snapshot_end`, DL-219). A node re-versions (new uuid) only when its own
+    content changes (DL-666 item 1). An edge whose endpoint re-versions closes and reopens (DL-669
+    item 2).
     Conformance is state — derive it from the tree.
 - **Weighted graph**: `veracity` ≠ `confidence` ≠ `activation` (non-versioned side table, never via
   `apply()`); rerank blends all three + UCB. **Refutation FLAGS and BUBBLES along dependency edges;
@@ -181,7 +190,8 @@ its subsystem.**
     per edit; summaries come from another agent. Merge: user checks green → byte-verify structural
     ingest → fast-forward git merge through Hylla (conflicts loud, fixed with GDD) → enrichment of
     changed nodes, everything above them and their dependents (a dependant of a changed node
-    re-summarises (DL-348 item 3)) → promotion into the parent branch,
+    re-summarises (DL-348 item 3); interim until the summary checker design (DL-666 item 5, DL-667,
+    DL-668) is ruled and built) → promotion into the parent branch,
     replaced nodes' windows closing at merge → automatic cleanup. A GDD merge never re-ingests.
   - Today's shipped mechanism edits live state in place — a defect; DL-323 item 4 lists what is KEPT
     and what is REPLACED. **Contained-arm ambiguity returns a typed fail-loud error (SPEC INV-179)**;
@@ -216,7 +226,11 @@ its subsystem.**
   - **SECRETS: a declared env VALUE is REFUSED, never stored** (DL-164): key names persist, values
     come from the env at spawn; every write path rejects before serialization naming variables only,
     under a never-ignored CI lock. `argv` is stored as declared (DL-289). Parse boundaries outside
-    `hylla-settings` are unaudited (DL-169).
+    `hylla-settings` are unaudited (DL-169). Env delivery of keys stands only until Valv ships;
+    then a key Valv holds reaches only the outgoing call, through Valv (DL-624 item 8).
+- **VALV IS MVP, AND HYLLA'S MVP WAITS ON IT (DL-621)**: a crate inside Hylla's process (DL-622);
+  the only key holder, one copy per key, redaction by default (DL-624); biometric reveal and one
+  audit record per model call (DL-626). Whether it is built is state: derive it from the code.
 - **Agent tool-call audit (SPEC INV-213, INV-214)**: every spawned agent's full stream → `audit.db`,
   settable retention, queryable per workflow/agent/run; the rundir transcript promotes before GC.
 - **Persistence split — FOUR databases**: corpus `hylla.db`, `settings.db`, `audit.db`, and
@@ -255,7 +269,11 @@ its subsystem.**
     `node_embeddings` (DL-192, §11).
   - **WHEN EMBEDDINGS FAIL, THEY FAIL LOUDLY AND THE PROCESS STOPS** (dev-ruled 2026-09-10). A hang
     is the worst case: `BoundedEmbedder` proves timeout + connect_timeout, an untimed constructor is a
-    defect, and tests use a SHORT timeout. Backoff and fallback endpoints are roadmap.
+    defect, and tests use a SHORT timeout. Embedding work uses declared, bounded, cancellable
+    concurrency; it backs off only on real pressure from the provider, the system or the language
+    servers (DL-666 item 4, DL-669 item 1). `hylla serve` always starts, and a feature that needs
+    embeddings refuses loudly when used (DL-627). Search keeps working on what succeeded and warns
+    (DL-623 item 4). Fallback endpoints stay roadmap.
 - **Embeddings guard (DL-41)**: per-model pre-flight token guard, a typed per-item over-cap outcome,
   offender isolated, fallback REPORTED; oversized CONTENT splits into `_N` (DL-319, DL-320), never a
   rejection-as-success (SPEC DES-120). Node-split and tiering keys: FE + orch MCP only. Hylla ships
@@ -322,8 +340,13 @@ what hosted CI does and does not run.
   front-end-only change runs no cargo tests.
 - **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`)**: the recipe runs only the tiers
   it selects and names every skip. A docs-only change runs no test tier and may be pushed by itself
-  (DL-440). Open ruling: a front-end-only change still runs the real-app tier (a cargo call that
-  runs front-end specs inside the desktop app).
+  (DL-440). A front-end-only change compiles no Rust and still runs the real-app and e2e tiers on
+  main's shared build (DL-591 item 3).
+- **A LOAD FLAKE IS RE-RUN ALONE, BY ID, TWICE, AND NAMED IN THE RESULT (DL-600 items 2-3, DL-602
+  item 2)**: timeouts only; every flake becomes a card and is fixed, never a raised timeout. A
+  lane's gate runs only its mapped e2e specs at desktop width; the full matrix runs once, in the
+  push gate (DL-602 item 1). Whether the gate does this itself is state; until it does, whoever
+  runs the gate does it (`gate.md`).
 - **PUSH, until MVP (DL-436 item 2)**: after `GATE_RESULT: PASS`, `git push --no-verify`. The
   pre-push hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
 - Quiet tree only: no agent building, no other Cargo process.
@@ -401,8 +424,14 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   research team sweeps for the rest and one cleanup lane finishes them. The orchestrator uses the board ONLY
   through the MCP; a workaround is reported to the developer.
 - **EVERY AGENT TALKS TO THE DEVELOPER ON THE BOARD, NEVER IN CHAT.** A chat reply is 3-5 words
-  plus the card's title (truncated) and its column. Anything needing him is a `waiting_on_human`
+  plus the card's title and its column, and nothing else; ASD-STE100 style never replaces this. Anything needing him is a `waiting_on_human`
   card or a comment on one; never expect or wait for an answer in chat, since he is not watching it.
+- **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561)**: the moment a card no longer needs his
+  answer or action, move it to where its work is (Running, Ready, Backlog or Done); a card waiting
+  on him stays until he answers. One short card per ask, titled `Q: <what>`, saying what it
+  unblocks and what to reply, pointing to the detail card.
+- **A NEW LANE OF ANY KIND STARTS ONLY WHILE THE 5-MINUTE LOAD IS UNDER ABOUT THREE PER CORE
+  (DL-600 item 1).**
 - **The orchestrator does not write production Rust or TS**; it plans, dispatches, verifies,
   commits, and writes governance, docs and config.
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded (DL-337 item

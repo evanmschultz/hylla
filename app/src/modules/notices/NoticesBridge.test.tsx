@@ -618,6 +618,24 @@ describe("the question poller", () => {
     expect(gets()).toBe(3);
   });
 
+  it("says a linked question by its link's label, in the notice, the toast and the bell", async () => {
+    held.pollMs = 5;
+    held.boardFailures = 1;
+    write(
+      boardWith([{ ...Q1, title: "Same rule as [the other card](./ref/c1)?" }]),
+    );
+    mount({});
+
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0].body).toBe("Same rule as the other card?");
+    expect(useAgentStore.getState().notifications[0]?.title).toBe(
+      "Same rule as the other card?",
+    );
+    expect(
+      await screen.findByText("Same rule as the other card?"),
+    ).toBeTruthy();
+  });
+
   it("does not announce what was already open when the first read worked", async () => {
     held.pollMs = 5;
     write(boardWith([Q1]));

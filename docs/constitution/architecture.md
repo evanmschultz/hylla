@@ -89,7 +89,11 @@ Decided and load-bearing:
   proceed as each node is unblocked". A summary's context is the summaries of its IMMEDIATE children
   and dependencies plus its own raw content — never the whole chain below it.
   (3) **A change re-summarises everything above it**: a node whose dependency changed gets a new
-  summary even when its own bytes did not, all the way up to the artifact (DL-348 item 3).
+  summary even when its own bytes did not, all the way up to the artifact (DL-348 item 3). This is
+  interim until the summary checker design (DL-666 item 5, DL-667, DL-668) is ruled and built. The
+  checker will return a verdict, a confidence and evidence; a summary is reused only on a confident
+  "still valid"; the policy is fully configurable in MVP and the shipped default regenerates. The
+  current behaviour stays until then.
   (4) Path ids are relative to the ARTIFACT root — a code base, a paper or an ebook — never absolute
   (DL-348 item 4). (5) Ingest reads ONE DECLARED branch, default `main`, never an unverified
   directory (DL-348 item 5). (6) **EMBEDDING UNITS ARE PER-LANGUAGE DECLARED RULES**: function-level
@@ -127,9 +131,12 @@ Decided and load-bearing:
 - **Summary enforcement**: `hylla_enrichment_context` + `hylla_submit_summary` +
   `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped
   child-completeness gate. Enrichment agent-driven by default (SPEC INV-095). **ALL summary and concept
-  GENERATION MUST run as spawned harness agents; `ChatModel` MUST NOT be the generation path, and
-  MCP sampling is neither the default nor a fast path (DL-193).** Conformance is state: derive it
-  from the code.
+  GENERATION, and doc-link edge work (DL-476), runs on the direct OpenAI-compatible API route, with
+  Hylla's graph tools in-process and nothing else by default, as the RECOMMENDED route. Claude Code
+  stays available and is the route for GDD (DL-478, amending DL-193 and DL-384 item 3). MCP sampling
+  is neither the default nor a fast path (DL-193).** A declared summary checker replaces blanket
+  re-summarising (DL-666 item 5, DL-667, DL-668); its design is owed on its card. Conformance is
+  state: derive it from the code.
 - **Storage = ONE trait, ONE adapter. RULED: stock SQLite only (DL-363).** Every Hylla database —
   corpus, settings, audit, work — runs on stock SQLite, and the conversion is complete before MVP:
   no libsql or Turso crate, type, name, SQL function or index kind remains. Everything the adapter
@@ -179,10 +186,11 @@ Decided and load-bearing:
   same-thing key is the `(artifact_id, branch)` PAIR (DL-257, DL-258).
   **TWO IDs on EVERY node AND EVERY edge (DL-217)**: a deterministic path-derived id, navigable and
   SHARED across versions of the same logical thing; plus a UUID unique to that version/snapshot RANGE,
-  bound to its start and end. **REQUIRED, not a convenience** — when `a.b` consumes `y.z` and `y.z`
-  changes, the edge CLOSES and a new edge opens, and **`a.b` becomes a NEW version with a NEW uuid
-  even though its own source bytes did not change**, because its summary accumulates from its children
-  and dependencies. A path id cannot express that: two versions of `a.b` share it by design. Window
+  bound to its start and end. **REQUIRED, not a convenience** — **a node re-versions (new uuid)
+  only when its own content changes (DL-666 item 1).** When `a.b` consumes `y.z` and `y.z`
+  re-versions, the edge between them CLOSES and a new edge opens (DL-669 item 2); `a.b` keeps its
+  version. A path id cannot express that: two versions of the edge share it by design. How a kept
+  summary is tied to changed dependency context is designed on the summary card (DL-669 item 5). Window
   bounds are spelled `snapshot_start`/`snapshot_end` (DL-219).
   **This paragraph is the REQUIREMENT. Whether a given path conforms is state — derive it from the
   tree before relying on any temporal query, never from this file.**
@@ -215,11 +223,14 @@ Decided and load-bearing:
   **GDD HAPPENS ON A COPY, NEVER ON LIVE STATE (DL-322, SPEC DES-160).** A GDD workspace is a new
   branch of the artifact holding a copy of its graph, PAIRED with the files — a git worktree on a
   matching branch in a temp dir for code, a temp dir of copies for non-code. **Agents act ONLY on the
-  copy.** What shares a copy is the USER'S DECLARED grouping, never a compiled workflow concept. Merge
-  is FILES FIRST: git merges and fails loud on conflict, then ingest of the merged commit updates the
-  live graph, carrying over a summary by path id + content hash ONLY where neither the node nor
-  anything it depends on changed — a dependant of a changed node re-summarises (DL-348 item 3); non-code merge fails
-  loud if an original changed since the copy. Copy history retention is a DECLARED, DOCUMENTED setting.
+  copy.** What shares a copy is the USER'S DECLARED grouping, never a compiled workflow concept.
+  **Merge (DL-474, DL-477, DL-489, DL-491):** the user checks green → byte-verify structural ingest
+  → fast-forward git merge through Hylla (conflicts loud, fixed with GDD) → enrichment of changed
+  nodes, everything above them and their dependents (a dependant of a changed node re-summarises
+  (DL-348 item 3); interim until the summary checker design (DL-666 item 5, DL-667, DL-668) is ruled
+  and built) → promotion into the parent branch, replaced nodes' windows closing at merge →
+  automatic cleanup. **A GDD merge never re-ingests.** Non-code merge fails loud if an original
+  changed since the copy. Copy history retention is a DECLARED, DOCUMENTED setting.
   **⚠ THE MECHANISM BELOW IS WHAT SHIPS TODAY AND IT EDITS IN PLACE ON LIVE STATE — the defect DL-322
   corrects. DL-323 item 4 RULED which parts survive: KEEP-PART. KEPT — bage integration and the
   xxHash64 anchor parity, locator conversion, the file-first coordinator with read-back verification
@@ -313,7 +324,15 @@ Decided and load-bearing:
   serialization, naming the offending VARIABLES only, and the refusal MUST carry a permanent
   never-`#[ignore]`d on-disk CI lock. **Deserializers remain an exfiltration surface and parse
   boundaries outside `hylla-settings` are UNAUDITED (DL-169).** Provenance: DL-164. Erase scope,
-  conformance and the bounded residuals: derive from the code.
+  conformance and the bounded residuals: derive from the code. **Env delivery of keys stands only
+  until Valv ships (DL-624 item 8):** then a key Valv holds reaches only the outgoing call, through
+  Valv, and env delivery (DL-206 item 4) applies only to keys Valv does not hold.
+- **VALV IS MVP, AND HYLLA'S MVP WAITS ON IT (DL-621).** Valv is security, safety and traffic
+  logging for audit; it is not a router (DL-621 item 2). It is a crate inside Hylla's process, never
+  a separate process (DL-622). It is the only key holder: each key is stored once, agents see only a
+  key's name and description, known keys are redacted from outgoing calls by default, and it is not
+  a network or tool gate (DL-624). Seeing an unredacted value takes biometrics, and each model call
+  gets one audit record (DL-626). Whether it is built is state: derive it from the code.
   Embeddings = own openai-compat adapter (user-configured); everything customizable.
 - **Agent tool-call audit (SPEC INV-213, INV-214)**: every hylla-spawned agent's full tool-call stream
   → durable `audit.db` (its own db, distinct from corpus, settings and work), settable retention window,
@@ -379,14 +398,17 @@ Decided and load-bearing:
   carrying no embeddings and no summaries (DL-320 item 4). Outside that labelled mode, an oversized
   unit SPLITS losslessly into `_N` nodes rather than being rejected (DL-320 item 2), code embeds by
   declared mode and the language's declared unit rule (DL-328, DL-348 item 6) and non-code chunks embed content and their summary when one exists (DL-319), and an embedding-enabled ingest
-  containing eligible content MUST HARD-FAIL rather than publish a wholly vector-less result.
+  containing eligible content MUST HARD-FAIL rather than publish a wholly vector-less result. **The
+  one exception is a declared, loud user override (DL-625 item 4, amending DL-161):** it publishes
+  the ingest labelled limited, and every search on it says so. Without that override, DL-161 stands.
   **Contentless nodes and zero-eligible ingests may legitimately produce zero embedding rows** — the
   invariant is about eligible content, never a raw row count.
   **WHY:** vector search IS the differentiator — graphify cannot do vector search at all, so parity
   is the FLOOR and embeddings are how we pass it; and the embeddings PREFILTER is load-bearing for
   concept mapping (SPEC INV-122: prefilter AND LLM verdict, never slug-match alone).
   *Broken if: an embedding-enabled ingest containing ELIGIBLE content that publishes a node with
-  no embedding; an embedding-enabled surface accepting a missing embedding declaration; a
+  no embedding, unless a declared override published it labelled limited (DL-625 item 4); a limited
+  ingest that is unlabelled, or a search on it that does not say so; an embedding-enabled surface accepting a missing embedding declaration; a
   structural-only graph whose nodes or artifact metadata do not state the absence of embeddings and
   summaries; Hylla selecting a provider, model, or dimension the user did not declare.*
   **VERIFY BY READING ROWS, never a success report** — and never with the external `sqlite3`
@@ -401,13 +423,20 @@ Decided and load-bearing:
   unbounded. **Any hole in that proof — a constructor that skips the timeout, however feature-gated —
   is a defect against this rule, not a convenience.** A test that wants speed takes a SHORT timeout,
   never no timeout.
-  **BOUNDED BACKOFF, USER-DECLARED LIMITS, AND ORDERED FALLBACK ENDPOINTS ARE ROADMAP, NOT MVP**
-  (`docs/DEFERRED.md`): a declared retry ceiling, and a declared secondary/tertiary endpoint to try
-  when the first is exhausted. Those are the user's choices to declare, exactly like the provider and
-  model. **Failing loudly NOW is what makes that future safe to add** — a system that already stops at
-  the boundary can grow a declared backoff in front of the stop, whereas one that degrades quietly has
-  nowhere to put it. *Broken if: an embedding failure that does not stop the process; an
-  `Embedder` reachable in any build without a timeout bound.*
+  **EMBEDDING WORK USES DECLARED, BOUNDED, CANCELLABLE CONCURRENCY (DL-666 item 4, DL-669 item 1).**
+  Content embeddings start as soon as structural ingest succeeds, limited only by the provider. Work
+  backs off only on real pressure from the provider, the system (file handles, timeouts) or the
+  language servers. No default number or back-off algorithm is ruled; both are declarations.
+  **`hylla serve` always starts**; a feature that needs embeddings refuses loudly, with the typed
+  error, when it is used (DL-627). **Search keeps working** on what succeeded (keyword matches and
+  the embeddings that did succeed) and warns plainly about what it cannot cover (DL-623 item 4).
+  **ORDERED FALLBACK ENDPOINTS ARE ROADMAP, NOT MVP** (`docs/DEFERRED.md`): a declared secondary or
+  tertiary endpoint to try when the first is exhausted is the user's choice to declare, like the
+  provider and model. Failing loudly is what makes that safe to add: a system that stops at the
+  boundary can grow a declared fallback in front of the stop. *Broken if: an embedding failure that
+  does not stop the process; an `Embedder` reachable in any build without a timeout bound; embedding
+  work that is unbounded or cannot be cancelled; the server failing to start for a missing embedding
+  declaration.*
 - **Embeddings guard + tiering + usage skills (DL-41)**: per-model `max_input_tokens` pre-flight
   guard, a typed per-item over-cap outcome, batch isolates offender, reported (never silent) fallback —
   for CONTENT the answer is SPLIT into `_N` nodes (DL-319, DL-320), and rejecting or aborting an

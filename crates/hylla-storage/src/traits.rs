@@ -315,7 +315,9 @@ pub struct Activation {
 /// also name existing nodes the create depends on in its `anchors`: each must
 /// still be the open row the caller read, gated as a `VeracityWrite` anchor is,
 /// and its batch row advances it, so a create and a rival write to one of them
-/// cannot both land.
+/// cannot both land. An anchored node named in its `moves` may open and close
+/// edges of the one relation kind named there in the same write, so an edit
+/// and the edges it implies never land apart.
 ///
 /// `ConceptMutation` is the cross-scope concept-coordination substrate. Its
 /// anchors name exact live corpus `concept.Concept` identities and the precise
@@ -362,6 +364,13 @@ pub enum CasIntent {
         /// Never the gated node, which the group creates. Empty for a plain
         /// group create.
         anchors: BTreeMap<NodeId, VeracityAnchor>,
+        /// The one relation kind of edge each named anchored node may move in
+        /// this write, so an edit of a node and the edges its new content
+        /// implies land together or not at all. Such an edge is opened at the
+        /// group's `version_start`, where no open row of its identity exists,
+        /// or is that open row closed there. Every other edge sourced at an
+        /// anchored node is refused. Empty for a plain group create.
+        moves: BTreeMap<NodeId, String>,
     },
     /// GDD structural re-ingest: graft the open row's `veracity` forward; gate
     /// `expect.node_id` on `expect.expected_version_start` + this
@@ -2052,8 +2061,10 @@ pub trait Storage: Send + Sync {
     ///   it, every edge sourced at a batch node, and every target the batch does
     ///   not create open when the transaction runs (`TargetAbsent`). Each node
     ///   in its `anchors` must still match its anchor, as a `VeracityWrite`
-    ///   anchor must, and its batch row advances it. All of the group lands or
-    ///   none of it.
+    ///   anchor must, and its batch row advances it; an anchored node named in
+    ///   its `moves` may also open or close edges of that one relation kind
+    ///   (an open drifts when its identity is already open, a close when its
+    ///   row is no longer open). All of the group lands or none of it.
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
     ///   target node's first non-blank content. The eviction-free one-node batch
     ///   must carry an open committed payload; under `Missing` it may also carry
