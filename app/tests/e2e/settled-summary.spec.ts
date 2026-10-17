@@ -262,10 +262,14 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
+  // Mounts a card's files with a stand-in desk; it reads no renderer state.
+  "mount/cardFiles.tsx": "not-readiness",
   "mount/cardThread.tsx": "not-readiness",
   "mount/compose.tsx": "not-readiness",
   "mount/editorProbe.tsx": "not-readiness",
   "mount/keyboardBar.tsx": "not-readiness",
+  // Mounts the markup sheet over a real PDF; it reads no renderer state.
+  "mount/markupSheet.tsx": "not-readiness",
   "mount/phoneDrawer.tsx": "not-readiness",
   "mount/phoneFiles.tsx": "not-readiness",
   "mount/phoneNav.tsx": "not-readiness",
@@ -285,12 +289,17 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "palette.ts": "not-readiness",
   "panel-sizes.spec.ts": "not-readiness",
   "phone-board-hold.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-card-files-entropy.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-card-files.spec.ts": "not-readiness",
   "phone-compose.spec.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "phone-files.spec.ts": "not-readiness",
   "phone-keyboard-bar.spec.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
   "phone-link-refused.spec.ts": "not-readiness",
+  "phone-markup-pdf.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",
   "phone-select-copy.spec.ts": "not-readiness",
   "phone-status-strip.spec.ts": "not-readiness",
