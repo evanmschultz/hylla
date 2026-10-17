@@ -19853,3 +19853,18 @@ stays listed on any device; `/ws` ships with no caller.
 
 Broken if: a reconnect alone moves control; a terminal closed from the phone reappears on any list or
 after a relaunch; the phone app opens on the board when it last showed a terminal.
+
+## DL-661 · A TAB NOBODY CLOSED IS NEVER DROPPED SILENTLY (orchestrator-ruled 2026-10-16, card 8e951b6c; reads DL-660 item 2)
+
+1. DL-660 item 2 covers a terminal a person CLOSED. Only that terminal leaves every list and every
+   saved layout.
+2. A saved tab whose shell is gone for any other reason (the Mac restarted, the terminal service
+   stopped or could not be read) stays. It says plainly that its shell ended and why, and offers to
+   start a new shell. It never restarts on its own and never vanishes without a word.
+3. When the app cannot read which shells are live, it changes no saved tab and says it could not
+   read them (fail loud).
+4. A phone-opened terminal shows "Connecting…" until its first screen arrives; control (DL-657 item
+   2) is shown once it is live.
+
+Broken if: a launch after a restart or a failed read leaves fewer tabs than were saved, with no
+message; a tab nobody closed starts a shell by itself.
