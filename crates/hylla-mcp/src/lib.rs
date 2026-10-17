@@ -73,7 +73,8 @@ pub mod tools {
     /// orch-only `hylla_settings_board_search_get` /
     /// `hylla_settings_board_search_set` that turn board embeddings on or off.
     pub mod board_search;
-    /// `hylla_card_{get,comment,ask,outcome}` for a card-pinned agent and the
+    /// `hylla_card_{get,comment,ask,outcome}` for a card-pinned agent, the
+    /// narrow reads `hylla_board_entry_get` and `hylla_card_children`, and the
     /// orch-only `hylla_board_get`, over the work graph in `work.db`.
     pub mod card;
     /// The concept workflow's feeds, contexts and writes:

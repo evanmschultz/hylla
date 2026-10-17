@@ -82,6 +82,8 @@ One `kind` per item:
 - The rest of the card: `hylla_card_get` with the event's `card_id`.
   The orchestrator may also give the start of a key, or use
   `hylla_board_get` with `card_ids`.
+- A comment, question or answer alone again: `hylla_board_entry_get` with the
+  event's `item_id` as `entry_id`. A card item reads with `hylla_card_get`.
 
 ## Say you read it: `hylla_card_ack`
 
