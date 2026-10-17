@@ -3065,7 +3065,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 <a id="b12"></a>
 ### B12 · The board graph view, and one step into code
 
-- **In short:** What is asked: accept the build plan for the board graph view and one step from card to code, and say yes or no to two exceptions (agents take two steps for a uuid-only link; links reach only the file if the F7 test fails).
+- **In short:** plan the board graph and one step from card to code, with two explicit access exceptions still to decide. Graph look and interaction require the developer's pick from several screenshot options on desktop and phone, over repeated rounds (DL-674); the temporary prototype is not design acceptance.
+- **Visual and interaction acceptance (DL-674):** compare preserved earlier visual evidence before changing the glow; amplify it, never reduce it. Pan and zoom must not accidentally grab nodes or edges; controls minimize well. Show nonmodal inspection options, including candidate desktop double-click and iOS long-press for node/edge information and connected nodes, without treating those gestures as selected. Card `89d1c7c0` holds the design rounds. Keep navigation repairs separate from look/gesture redesign.
   - Ruled: the board has its own graph view (DL-466 item 6). From a card, the real code is one step away, on desktop, phone and to agents (DL-467 item 5).
   - Today: the graph page has no board; nothing opens a code node in the editor; every data change redraws the whole graph.
   - Example: tap 'fix paste', tap its link, and the editor opens paste_handler at its line.
@@ -7549,6 +7550,8 @@ Written by the plan view: each option switched, and when, newest last. It shows 
 - **2026-10-07 18:36** · **Layout** (`layout`): Flow to Knowledge graph
 
 - **2026-10-07 18:38** · **Layout** (`layout`): Knowledge graph to Flow
+
+- **2026-10-16 21:55** · **Layout** (`layout`): Flow to Knowledge graph
 
 ---
 
