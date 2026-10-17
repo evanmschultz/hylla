@@ -1,5 +1,6 @@
-//! Apple's own viewer, full screen, with its markup tools, for a file from a
-//! card (DL-577, DL-585). Each marked copy the person saves is written into a
+//! A full-screen markup screen for a file from a card, opening straight into
+//! drawing with Apple's PencilKit tools (DL-577, DL-585, DL-664). Each marked
+//! copy the person saves is written into a
 //! folder the caller names; the file opened is never written.
 //!
 //! The app reaches the viewer through [`Viewer`] alone: the plugin grants the
