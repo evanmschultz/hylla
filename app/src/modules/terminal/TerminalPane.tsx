@@ -267,11 +267,13 @@ export const TerminalPane = memo(
                 if (session.blockMode === "prompt") focusLeafInput(leafId);
               }}
             />
-            <LeafOwnerCursor
-              leafId={leafId}
-              onTap={() => focusLeafInput(leafId)}
-              inStrip={visible && focused}
-            />
+            <UnlessEnded leafId={leafId}>
+              <LeafOwnerCursor
+                leafId={leafId}
+                onTap={() => focusLeafInput(leafId)}
+                inStrip={visible && focused}
+              />
+            </UnlessEnded>
             <ShellEnded leafId={leafId} />
             <BlockWatermark
               leafId={leafId}
@@ -393,11 +395,15 @@ export const TerminalPane = memo(
             </LinkLiveCover>
           </CoverOnTouch.Provider>
         ) : (
-          <LeafOwnerCursor
-            leafId={leafId}
-            onTap={() => session.focus()}
-            inStrip={visible && focused}
-          />
+          // Who has control is said only of a live shell: an ended tab has
+          // none to take, and its cover says why.
+          <UnlessEnded leafId={leafId}>
+            <LeafOwnerCursor
+              leafId={leafId}
+              onTap={() => session.focus()}
+              inStrip={visible && focused}
+            />
+          </UnlessEnded>
         )}
         <ShellEnded leafId={leafId} />
       </div>

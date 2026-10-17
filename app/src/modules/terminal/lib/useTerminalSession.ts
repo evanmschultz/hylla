@@ -946,23 +946,50 @@ export const PTY_LOST_EVENT = "hylla:pty-lost";
 
 let lostListening = false;
 
+/** Terminals whose service stopped under this window, by number. */
+const stoppedPtys = new Set<number>();
+
+/**
+ * Whether terminal `pty`'s shell went with a terminal service that stopped
+ * while this window ran: nobody closed it, so its tab is kept (DL-661).
+ */
+export function stoppedUnder(pty: number): boolean {
+  return stoppedPtys.has(pty);
+}
+
 function ensureLostListener(): void {
   if (lostListening || typeof window === "undefined") return;
   lostListening = true;
-  void listen<{ id: number; message: string }>(PTY_LOST_EVENT, (e) =>
-    markPtyLost(e.payload.id, e.payload.message),
+  void listen<{ id: number; message: string; stopped?: boolean }>(
+    PTY_LOST_EVENT,
+    (e) =>
+      markPtyLost(e.payload.id, e.payload.message, e.payload.stopped === true),
   );
 }
 
 /**
  * The shell behind `ptyId` was lost without an exit. Its pane stays with
  * the words, where an exit would close it, and Enter starts a new shell.
+ * Where its terminal service stopped, the shell went with it: the tab is
+ * kept ended at once, as one kept at a launch is (DL-661), so its cover says
+ * why, no list of the new service closes it, and every phone lists it ended.
  */
-export function markPtyLost(ptyId: number, message: string): void {
+export function markPtyLost(
+  ptyId: number,
+  message: string,
+  stopped = false,
+): void {
+  // Kept for a pane not bound to it yet, as a tab restored and never shown:
+  // the new service's list must not read its going as a person's close.
+  if (stopped) stoppedPtys.add(ptyId);
   const leafId = leafIdForPty(ptyId);
   if (leafId === null) return;
   const s = sessions.get(leafId);
   if (!s || s.remote || s.disposed) return;
+  // A gone shell has no control for anyone to hold.
+  releaseOwnerWatch(s);
+  if (stopped)
+    claimEndedShell(leafId, { kind: "ended", why: "stopped" }, ptyId);
   // Desktop-supplied text: control bytes stripped so it cannot drive the grid.
   sayGone(leafId, s, message.replace(/[\x00-\x1f\x7f]/g, " "));
 }
@@ -1453,6 +1480,11 @@ export function setKeptOnDesktop(listed: readonly DesktopSessionInfo[]): void {
     // Every listing repeats it; only a change is news to the cover.
     if (JSON.stringify(endedNotices.get(leafId)) === JSON.stringify(notice))
       continue;
+    // No shell is behind it now: typing would look sent and reach nobody.
+    // Enter does what the cover's button does instead.
+    s.shellExited = true;
+    s.spawnFailed = true;
+    s.pendingInput = "";
     setEndedNotice(leafId, notice);
   }
   // Its view never attached, or attached to nothing: the tab takes a fresh

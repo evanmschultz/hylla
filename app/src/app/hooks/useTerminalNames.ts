@@ -11,8 +11,11 @@ import {
   useTerminalNames,
 } from "@/modules/terminal/lib/terminalNames";
 import {
+  claimEndedShell,
   desktopPtyForLeaf,
+  endedNotice,
   ptyIdForLeaf,
+  stoppedUnder,
   subscribeAnyPtyId,
 } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -171,8 +174,16 @@ export function useCloseUnlistedTerminals(
       for (const t of tabsRef.current) {
         if (t.kind !== "terminal" || t.remote !== undefined) continue;
         for (const [leafId, saved] of leafShells(t)) {
+          // Kept with its shell ended: nobody closed it, so it stays, saying
+          // why, whatever a new service lists (DL-661).
+          if (endedNotice(leafId) !== null) continue;
           const pty = ptyIdForLeaf(leafId) ?? saved;
-          if (pty !== undefined && closed.has(pty)) closeRef.current(leafId);
+          if (pty === undefined || !closed.has(pty)) continue;
+          // Its service stopped and a new one lists none of the old: the tab
+          // is kept ended, as at a launch, never closed.
+          if (stoppedUnder(pty))
+            claimEndedShell(leafId, { kind: "ended", why: "stopped" }, pty);
+          else closeRef.current(leafId);
         }
       }
     });

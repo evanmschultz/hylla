@@ -441,6 +441,70 @@ describe("a phone tab on a terminal the desktop keeps ended", () => {
   });
 });
 
+// DL-661 while the desktop runs: its terminal service stopped under a shown
+// tab. The tab is kept ended at once, saying why, and its new shell takes its
+// place, as a tab kept at a launch does. A phone's tab on it refuses typing.
+describe("a terminal service that stops under the running desktop", () => {
+  const stopped = {
+    message: "The terminal service stopped, so this shell has ended.",
+    stopped: true,
+  };
+
+  it("keeps the desktop tab ended, and its new shell takes its place", async () => {
+    const { leafId } = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(41));
+    ipc.emit("hylla:pty-lost", { id: 41, ...stopped });
+    await waitFor(() =>
+      expect(session.endedNotice(leafId)).toEqual({
+        kind: "ended",
+        why: "stopped",
+      }),
+    );
+    await session.respawnSession(leafId);
+    expect(
+      (
+        ipc.argsOf("pty_open")[ipc.argsOf("pty_open").length - 1] as
+          | { replaces?: number }
+          | undefined
+      )?.replaces,
+    ).toBe(41);
+  });
+
+  it("a connection lost while the shell runs is not kept as ended", async () => {
+    const { leafId } = await mount();
+    await waitFor(() => expect(session.ptyIdForLeaf(leafId)).toBe(41));
+    ipc.emit("hylla:pty-lost", {
+      id: 41,
+      message: "This terminal lost its connection to its shell.",
+      stopped: false,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(session.endedNotice(leafId)).toBe(null);
+  });
+
+  it("a phone tab whose terminal the desktop now keeps ended takes no typing", async () => {
+    const { leafId, hook, desktop } = await mountRemote();
+    await waitFor(() => expect(session.leafIdForPty(3)).toBe(leafId));
+    session.setKeptOnDesktop([
+      {
+        id: 3,
+        cols: 0,
+        rows: 0,
+        shell_pid: 0,
+        kept: { name: "workspace", why: "stopped" },
+      },
+    ]);
+    try {
+      hook.result.current.write("pwd\r");
+      expect(session.writeToSession(leafId, "ls\r")).toBe(false);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(desktop.typed()).toEqual([]);
+    } finally {
+      session.setKeptOnDesktop([]);
+    }
+  });
+});
+
 // A new shell asked for in the desktop's own kept tab says which tab it
 // fills, so every phone showing that tab follows it there (DL-661).
 describe("a desktop tab kept with its shell ended", () => {

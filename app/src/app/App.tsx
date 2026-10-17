@@ -124,7 +124,7 @@ import {
   useTerminalFileDrop,
   writeToSession,
 } from "@/modules/terminal";
-import { sayTabGone } from "@/modules/terminal/lib/closedHere";
+import { closedWords, sayTabGone } from "@/modules/terminal/lib/closedHere";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import {
   desktopPtyForLeaf,
@@ -167,6 +167,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import {
   type BoardPlace,
   focusBeforePush,
@@ -459,7 +460,11 @@ export default function App() {
         leafIds(tab.paneTree).length === 1 &&
         !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
       if (lastInSpace) openFeatureTab("kanban");
+      // Read before the pane closes. A person closed it, here or on a phone:
+      // said as plain information, the same words the phone shows.
+      const name = shownName(tab, desktopPtyForLeaf(leafId));
       closePaneByLeaf(leafId);
+      toast.info(closedWords(name), { id: `closed-leaf:${leafId}` });
     },
     [closePaneByLeaf, openFeatureTab],
   );

@@ -27,14 +27,13 @@ export function unmarkClosedHere(id: number, shellPid: number): void {
 }
 
 /**
- * Whether the person closed terminal `id` here, said once. Numbers restart
- * with each desktop launch, so where the shell is known it must match; a
- * pane the phone opened knows only its number.
+ * Whether the person closed terminal `id` here, said once. A number is never
+ * handed out again, so it alone names the terminal: the shell pid a tab
+ * saved need not be the one the list read, and a close must never be said
+ * as a loss.
  */
-export function takeClosedHere(id: number, shellPid?: number): boolean {
-  const pid = closed.get(id);
-  if (pid === undefined) return false;
-  if (shellPid !== undefined && pid !== shellPid) return false;
+export function takeClosedHere(id: number, _shellPid?: number): boolean {
+  if (!closed.has(id)) return false;
   closed.delete(id);
   return true;
 }

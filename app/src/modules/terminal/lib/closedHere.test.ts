@@ -34,13 +34,14 @@ describe("a phone tab whose terminal went", () => {
     ]);
   });
 
-  // A number is handed out afresh each desktop launch: the shell decides.
-  it("never says closed of another shell under the same number", () => {
+  // A terminal's number is never handed out again, so it alone names the
+  // terminal: the shell pid a tab saved and the one the list read can differ
+  // (a tab opened on the phone, a shell adopted after a relaunch), and a
+  // person's close must never read as a loss (proof 5, p42).
+  it("says closed by number even where the tab saved another shell pid", () => {
     markClosedHere(4, 400);
     sayTabGone("gone:2", "a", 4, 999);
-    sayTabGone("gone:3", "b", 4, 400);
-    expect(linkInfos()).toEqual([closedWords("b")]);
-    expect(linkNotices()).toEqual([goneWords("a")]);
+    expect([linkInfos(), linkNotices()]).toEqual([[closedWords("a")], []]);
   });
 
   it("says a close once: a later end under that number is not it", () => {

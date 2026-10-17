@@ -150,16 +150,41 @@ pub(crate) enum Gone {
 /// dropped this one client, so the daemon is asked whether it still runs
 /// the shell.
 #[cfg(unix)]
-fn lost_words(e: &hylla_sessions::ClientError, link: &daemon::Link, name: &str) -> String {
+fn lost_words(e: &hylla_sessions::ClientError, link: &daemon::Link, name: &str) -> Lost {
     if link.running(name) {
-        format!(
-            "This terminal lost its connection to its shell ({}). The shell is still running, \
-             and comes back as its own tab when Hylla next starts.",
-            e.to_string().replace(|c: char| c.is_control(), " ")
-        )
+        Lost {
+            words: format!(
+                "This terminal lost its connection to its shell ({}). The shell is still \
+                 running, and comes back as its own tab when Hylla next starts.",
+                e.to_string().replace(|c: char| c.is_control(), " ")
+            ),
+            stopped: false,
+        }
     } else {
-        "The terminal service stopped, so this shell has ended.".to_owned()
+        Lost {
+            words: STOPPED_WORDS.to_owned(),
+            stopped: true,
+        }
     }
+}
+
+/// Said of a shell whose terminal service stopped under it.
+pub(crate) const STOPPED_WORDS: &str = "The terminal service stopped, so this shell has ended.";
+
+/// A desktop shell lost without an exit: the words its page shows, and
+/// whether its terminal service stopped. A stopped service took the shell
+/// with it, so the window keeps the tab as ended (DL-661) rather than leaving
+/// it to look live until a list drops it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lost {
+    pub words: String,
+    pub stopped: bool,
+}
+
+/// Whether `session`'s shell was lost without an exit: nothing typed reaches
+/// it, and no phone may list it as a terminal to show.
+pub(crate) fn is_lost(session: &Session) -> bool {
+    matches!(lock_sink(&session.sink).ended, Some(Gone::Lost(_)))
 }
 
 impl Session {
@@ -461,7 +486,7 @@ pub(super) struct SessionHost {
     /// Runs with plain words when a desktop shell whose page is bound was
     /// lost without an exit: the page keeps the pane and says so, where an
     /// exit would close it.
-    pub on_lost: Box<dyn FnOnce(String) + Send>,
+    pub on_lost: Box<dyn FnOnce(Lost) + Send>,
 }
 
 /// What the page hears when its shell was lost without an exit.
@@ -472,6 +497,8 @@ pub(crate) const LOST_EVENT: &str = "hylla:pty-lost";
 pub(crate) struct LostShell {
     pub id: u32,
     pub message: String,
+    /// The terminal service stopped: the window marks the tab ended at once.
+    pub stopped: bool,
 }
 
 type Pending = (Mutex<Vec<u8>>, Condvar);
@@ -646,10 +673,18 @@ fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
         on_agent: Box::new(move |signal| {
             let _ = app_agent.emit(AGENT_EVENT, signal);
         }),
-        on_lost: Box::new(move |message| {
-            if let Err(e) = app_lost.emit(LOST_EVENT, LostShell { id, message }) {
+        on_lost: Box::new(move |lost| {
+            let shell = LostShell {
+                id,
+                message: lost.words,
+                stopped: lost.stopped,
+            };
+            if let Err(e) = app_lost.emit(LOST_EVENT, shell) {
                 log::warn!("pty id={id}: telling the page its terminal service stopped: {e}");
             }
+            // Every phone's list reads again now: the terminal is no longer
+            // one to show, and the window's kept tab takes its place there.
+            super::tell_listed(&app_lost, id);
         }),
         on_reaped: Box::new(move || {
             if let Some(state) = app.try_state::<super::PtyState>() {
@@ -915,7 +950,7 @@ enum Ended {
     /// The daemon connection ended without the shell's exit, in plain words
     /// for its page.
     #[cfg_attr(not(unix), allow(dead_code))]
-    Lost(String),
+    Lost(Lost),
 }
 
 /// Where a session's exit comes from, and what follows it.
@@ -1210,10 +1245,13 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                     Ended::LetGo => (true, None, false),
                     // Kept, with the words, until the user closes the pane: the
                     // page never hears an exit, which would close it.
-                    Ended::Lost(words) => {
+                    Ended::Lost(lost) => {
                         let bound = sink.exit.is_some();
-                        sink.ended = Some(Gone::Lost(words.clone()));
-                        (false, bound.then_some(words), false)
+                        sink.ended = Some(Gone::Lost(lost.words.clone()));
+                        // A stopped service is told even with no page bound:
+                        // a tab restored and not yet shown must be kept too.
+                        let tell = bound || lost.stopped;
+                        (false, tell.then_some(lost), false)
                     }
                     Ended::Exit(_) | Ended::Closed(_) if sink.dismissed && sink.exit.is_none() => {
                         (true, None, true)
@@ -1239,8 +1277,8 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
             if reaped {
                 on_reaped();
             }
-            if let Some(words) = lost {
-                on_lost(words);
+            if let Some(lost) = lost {
+                on_lost(lost);
             }
         })
         .expect("spawn pty waiter thread");

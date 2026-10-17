@@ -5,6 +5,11 @@ import {
   type TerminalSession,
   useTerminalNames,
 } from "@/modules/terminal/lib/terminalNames";
+import {
+  claimEndedShell,
+  endedNotice,
+  markPtyLost,
+} from "@/modules/terminal/lib/useTerminalSession";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -99,6 +104,55 @@ describe("a terminal closed anywhere", () => {
     // A read that failed lists nothing new: nothing more closes.
     act(() => useTerminalNames.setState({ error: "the service is away" }));
     expect(closed).toEqual([10]);
+  });
+
+  // DL-661: the service stopped under the running app, which started a new
+  // one. That one lists none of the old terminals, yet nobody closed them:
+  // each tab stays, ended, saying why.
+  it("never closes a pane whose shell ended with nobody closing it", () => {
+    listed(3, 4);
+    claimEndedShell(10, { kind: "ended", why: "stopped" }, 3);
+    claimEndedShell(11, { kind: "ended", why: "stopped" }, 4);
+    const closed: number[] = [];
+    renderHook(() =>
+      useCloseUnlistedTerminals(true, { current: tabs }, (leaf) =>
+        closed.push(leaf),
+      ),
+    );
+    act(() => listed());
+    expect(closed).toEqual([]);
+  });
+
+  // The same for a tab restored and never shown: no pane is bound to its
+  // shell, so only the window's word that its service stopped keeps it.
+  it("keeps a never-shown tab ended when its service stopped", () => {
+    listed(5);
+    const unshown = [
+      {
+        id: 3,
+        kind: "terminal",
+        spaceId: "default",
+        title: "workspace",
+        paneTree: { kind: "leaf", id: 20, pty: 5 },
+        activeLeafId: 20,
+      },
+    ] as unknown as Tab[];
+    const closed: number[] = [];
+    renderHook(() =>
+      useCloseUnlistedTerminals(true, { current: unshown }, (leaf) =>
+        closed.push(leaf),
+      ),
+    );
+    markPtyLost(
+      5,
+      "The terminal service stopped, so this shell has ended.",
+      true,
+    );
+    act(() => listed());
+    expect([closed, endedNotice(20)]).toEqual([
+      [],
+      { kind: "ended", why: "stopped" },
+    ]);
   });
 
   it("never closes a terminal opened after the last listing", () => {

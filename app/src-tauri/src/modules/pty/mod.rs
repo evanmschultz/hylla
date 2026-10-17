@@ -412,6 +412,14 @@ fn write_by_id(sessions: &Sessions, id: u32, bytes: &[u8]) -> Result<(), String>
 /// `typed`: the bytes hold something a person entered, not only a terminal's
 /// own replies.
 fn write_input(session: &Session, bytes: &[u8], typed: bool) -> std::io::Result<()> {
+    // A lost shell's connection can still take bytes into its socket buffer:
+    // typing there would look sent and reach nobody.
+    if session::is_lost(session) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "this terminal's shell has ended; typing reaches nothing",
+        ));
+    }
     if typed {
         session
             .answered
@@ -549,6 +557,11 @@ pub(crate) fn desktop_sessions() -> Vec<RemoteSessionInfo> {
     for (&id, session) in LIVE.read().unwrap().iter() {
         if session.fanout.is_none() {
             unshared += 1;
+            continue;
+        }
+        // No shell is behind it: the window lists it as a kept tab instead,
+        // under its own name, ended (DL-661).
+        if session::is_lost(session) {
             continue;
         }
         let Some((cols, rows)) = size_of(session) else {
@@ -2658,7 +2671,7 @@ mod tests {
             host_telling(map, id, Arc::default())
         }
 
-        type Lost = Arc<std::sync::Mutex<Vec<String>>>;
+        type Lost = Arc<std::sync::Mutex<Vec<session::Lost>>>;
 
         /// A host whose lost-shell words land in `lost`, as the page's would.
         fn host_telling(map: &Sessions, id: u32, lost: Lost) -> session::SessionHost {
@@ -3781,7 +3794,7 @@ mod tests {
             );
             assert_eq!(
                 *lost.lock().unwrap(),
-                Vec::<String>::new(),
+                Vec::<session::Lost>::new(),
                 "the first process's terminal lost its shell to a second one"
             );
             type_into(&map, 13, "echo st$((2+2))ill\n");
@@ -3909,11 +3922,23 @@ mod tests {
             die.send(()).expect("kill the daemon");
             serving.join().expect("the stand-in daemon");
             wait_for("the page to be told", || !lost.lock().unwrap().is_empty());
-            let words = lost.lock().unwrap().clone();
+            let told = lost.lock().unwrap().clone();
+            // Stopped, so the window keeps the tab ended at once (DL-661).
             assert_eq!(
-                words,
-                ["The terminal service stopped, so this shell has ended."],
-                "{words:?}"
+                told,
+                [session::Lost {
+                    words: "The terminal service stopped, so this shell has ended.".into(),
+                    stopped: true,
+                }],
+                "{told:?}"
+            );
+            let words: Vec<String> = told.into_iter().map(|l| l.words).collect();
+            // Nothing typed may look sent into a shell that is gone, from the
+            // desktop or a phone, and no phone lists it as a live terminal.
+            assert!(session::is_lost(&session), "the session is not marked lost");
+            assert!(
+                write_by_id(&map, 16, b"echo into nothing\r").is_err(),
+                "typing into a stopped service's shell was taken"
             );
             thread::sleep(Duration::from_millis(200));
             assert!(
@@ -3956,7 +3981,7 @@ mod tests {
             wait_for("the page to be told", || !lost.lock().unwrap().is_empty());
             let words = lost.lock().unwrap().clone();
             assert!(
-                words.len() == 1 && words[0].contains("still running"),
+                words.len() == 1 && words[0].words.contains("still running") && !words[0].stopped,
                 "{words:?}"
             );
             assert!(
