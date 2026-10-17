@@ -275,7 +275,8 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # one file five times, a drag whose card closes under it), then relaunches on the same data and
 # home and checks the project, the thread and a new drop are all still there.
 # `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose,links}.test.ts`, each on an
-# app of its own, one after another; the board specs' orchestrator writes through `hylla serve` on
+# app of its own, one after another, then `links-relaunch-{before,after}.test.ts` on one app that
+# quits and relaunches under the same identity and data; the board specs' orchestrator writes through `hylla serve` on
 # that app's data dir, with the app binary as the CLI. `board-meaning.test.ts` is in no tier: it
 # needs an embedding key in the app's environment, and this launcher passes environment through
 # `open`'s argv, where a secret never goes.
