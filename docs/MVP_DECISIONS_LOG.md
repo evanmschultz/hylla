@@ -20181,3 +20181,22 @@ Broken if: an open card file is shown inside a smaller frame; zoom needs a butto
 trusted folder asks for trust; a PDF, Markdown or code file opens in a different viewer from the
 app's own; no search within the open file; meaning search is missing where embeddings exist, or
 offered where they do not.
+
+## DL-678 · A CODE UNIT OWNS THE ATTRIBUTES AND DECORATORS ITS LANGUAGE ATTACHES TO IT (orchestrator ruling 2026-10-17 with the planner, card 812b0ade, under DL-337 item 10; a technical ownership fix inside DL-348, not a scope change)
+
+The ingest plan's question D1 asked whether declaration-owned attributes and decorators (Rust
+`#[...]`, Python `@...`, Java and TypeScript annotations) belong to the unit they decorate. They
+can change behaviour, so leaving them out of a unit is not cosmetic.
+
+1. Where the language's semantics attach an attribute or decorator to a declaration, it travels
+   with that unit: its bytes are part of the unit's content, and an edit span over the unit
+   includes it.
+2. Three declared, per-language controls govern it: whether those bytes are embedded, whether
+   they enter the unit's change key, and whether they are inside the edit span. Embedding them
+   while leaving them out of the change key is refused, because the embedding would then go
+   stale silently.
+3. Doc comments keep their own rule (DL-423); this ruling does not reopen it.
+
+Broken if: a decorator or attribute that the language attaches to a unit is stored outside it; a
+change to one does not re-key its unit when the declaration says it should; embed-on with key-off is
+accepted.

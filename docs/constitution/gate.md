@@ -218,8 +218,19 @@ checks the pull request is MERGED and that `origin/main` holds the head before i
 local main. If `gh pr merge` turned on auto-merge or put the request in a merge queue instead, it
 turns that back (`--disable-auto`, or GraphQL `dequeuePullRequest`) and fails, naming any
 turn-back that failed. Any step that fails stops the run and names its command; none
-falls back to pushing main. The container run in the pre-push hook is retired (DL-440 item 3).
+falls back to pushing main. Work never lands by a direct push, and CI on the pull request runs
+only the jobs its changed paths need. The container run in the pre-push hook is retired (DL-440 item 3).
 Hosted CI is the second check, and it is watched.
+
+**THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** One change map
+serves both.
+- Locally: format, clippy and unit tests of the changed crates, the changed area's front-end unit
+  tests, and typecheck.
+- On the pull request: the same, plus the macOS Tauri suites, the e2e matrix, foundation and
+  security.
+- Tests a lane's check already ran on its tree are not re-run.
+- A lock change selects only the crates whose resolved dependencies changed.
+- Until it is built, today's gate stands.
 
 Run the recipe on a quiet tree: no agent building and no other Cargo process.
 

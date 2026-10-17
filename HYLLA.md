@@ -42,13 +42,13 @@ Rule Zero supplements any rule that half-covers it and wins any conflict. Full t
   **NOTHING STALE IS KEPT (DL-540)**: no finished plan, snapshot, old evidence or archive folder in
   the tree; git history is the archive. Evidence lives only while a live card or open lane links it.
 - Read first: the board (the order of work, what is running, what waits on the developer) ·
-  `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`. `docs/MVP_EXECUTION_PLAN.md` holds unit specs
+  `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md` by search (`rg`) for the subject at hand, never
+  whole: it is too large for one context. `docs/MVP_EXECUTION_PLAN.md` holds unit specs
   only, never order or status (DL-544 item 4). There is no handoff file (DL-447).
 - **DEPENDENCY STATE IS THE MANIFESTS AND NOTHING ELSE**: `Cargo.toml` + `Cargo.lock`;
-  `app/package.json` + `app/pnpm-workspace.yaml` + `app/pnpm-lock.yaml`. A held-back FE pin belongs
-  in a pnpm catalog in that workspace file, beside its `WHY` (DL-323 item 1); whether the catalog
-  exists is state — read the file. No prose pin ledger (DL-305); deviation rationale is a
-  decisions-log entry beside a `WHY` at the pin.
+  `app/package.json` + `app/pnpm-workspace.yaml` + `app/pnpm-lock.yaml`. A held-back FE pin goes in
+  a pnpm catalog beside its `WHY` (DL-323 item 1); no prose pin ledger (DL-305). Detail:
+  `docs/constitution/preamble.md`.
 
 ## 1. What Hylla is
 
@@ -59,34 +59,26 @@ harness and keys; Hylla builds NO LLM infrastructure.
 
 **THIS SECTION IS NORMATIVE — WHAT HYLLA MUST BE, NOT A STATUS REPORT.** Non-conformance is a
 defect to fix, never a repeal. **NEVER cite it as evidence something SHIPPED.** One fact, one file
-(DL-203): intent = decisions log · state = git, the code graph and the board, never a prose file
-(DL-447) · detail = `SPEC.md` · process = this file (cascade retired, DL-355). Where a line and its
-DL disagree, the DL wins.
-**Full text of every bullet: `docs/constitution/architecture.md` — read the bullet before touching
-its subsystem.**
+(DL-203): intent = decisions log · state = git, the code graph and the board (DL-447) · detail =
+`SPEC.md` · process = this file (DL-355). Where a line and its DL disagree, the DL wins.
+**Full text of every bullet: `docs/constitution/architecture.md`, under the same bold lead — read
+it before touching its subsystem.**
 
 - **HYLLA HARDCODES NOTHING — IT ENFORCES DECLARATIONS AND FAILS LOUD. The first rule; all else is
   subordinate.**
   - Scope (DL-402): users declare prompts, workflows, harness/agent definitions and taxonomies.
-    Graph construction, APIs and enforcement are Hylla's own and fixed; where a choice decides graph
-    quality we pick the best answer, unless the developer ruled it declared (the community-detection
-    edge weights stay declared, DL-402 item 4).
+    Graph construction, APIs and enforcement are Hylla's own and fixed, except what the developer
+    ruled declared (DL-402 item 4).
   - No workflow, fusion, review process, hook, isolation policy or taxonomy is compiled in. Hylla
     type-checks the declaration, runs it, ENFORCES that it happened, and HARD-FAILS passing the real
     error up. Our defaults ship as downloadable, user-editable DEFINITIONS (SPEC INV-001).
   - In scope, a compiled constant a user cannot override is a violation even when its value is right
     (DL-196, DL-197). The one ruled exception: a summary is ALWAYS embedded (DL-320 item 3).
-  - **Calling an agent is JUST running a CLI command**: one declared `argv` with user-written
-    placeholders; a new harness needing a definition, never a recompile, is the intent, not an MVP
-    claim (DL-417).
-  - **Isolation is NOT an exception**: per-agent settings/CLAUDE.md/MCP is the REQUIRED default
-    definition. Users may keep a harness's built-in workflows.
-  - **Lagom is dual-purpose AND cross-harness**: authority gating (narrow-only merge) plus
-    user-definable settings translation between harnesses (DL-158; translation half unbuilt — derive
-    from code). **MVP IS CLAUDE CODE ONLY, PROVEN (DL-417)**: no other harness is proven, supported
-    or claimed before release; user-built translation for other harnesses is after MVP, and with it
-    every hardcoded Claude Code conversion is removed. Conformance is state — derive it from the
-    code.
+  - **Calling an agent is JUST running a CLI command** (one declared `argv`, DL-417). **Isolation is
+    NOT an exception**: per-agent settings/CLAUDE.md/MCP is the REQUIRED default definition.
+    **Lagom is dual-purpose AND cross-harness** (DL-158). **MVP IS CLAUDE CODE ONLY, PROVEN
+    (DL-417)**: no other harness is claimed before release; after MVP, user-built translation
+    replaces every hardcoded Claude Code conversion.
 - **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,
   DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION**; everything in the corpus stands on them.
   The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`),
@@ -94,32 +86,22 @@ its subsystem.**
   wherever the model is described (DL-348). Read `docs/evidence/LSP_INGEST_ROOT_CAUSE_2026-09-17.md`
   before touching ingest.
   1. Cross-file edges, including `calls`, come from the LANGUAGE SERVER, with tree-sitter. A code
-     language whose server is not on the system is NOT ingested: a typed error names the server and
-     how to install it, and static resolution is NEVER a fallback. No-server code and non-code
-     formats follow their own DECLARED rules (DL-348 item 1).
-     - **WHAT HYLLA CANNOT PARSE, IT REFUSES — the whole ingest, loudly, before any write (DL-383
-       item 3).** Never "ingest what fits", never a silent plain-text fallback.
-     - The one way out is a DECLARED, opt-in, loud flag (DL-386): plain-text splitter, a
-       weaker-result warning, every node labelled `plain-text` with splitter version and size.
-       Structured files take declared routes (lock files = dependency data; `.jsonl` = one record
-       per line). `.env` is never ingested. Parsing is not user-configurable; prompts are. A parsable
-       kind with no prompt-set body is its own loud refusal. Every ingest names an artifact TYPE and
-       a prompt set.
+     language whose server is not on the system is NOT ingested (a typed error names the server),
+     and static resolution is NEVER a fallback. Other content follows DECLARED rules (DL-348 item 1).
+     **WHAT HYLLA CANNOT PARSE, IT REFUSES — the whole ingest, loudly, before any write (DL-383
+     item 3)**; never "ingest what fits", never a silent plain-text fallback. The one way out is a
+     DECLARED, opt-in, loud flag (DL-386). `.env` is never ingested. Every ingest names an artifact
+     TYPE and a prompt set.
   2. **LEVEL MEANS DEPENDENCY LEVEL, never nesting**: level 0 relies on no code inside the artifact;
-     level n is ALWAYS the artifact itself. Code nodes are language units, never file nodes;
-     containers follow the language. A container's level is 1 + the highest below it, and **LEVELS
-     NEVER SCHEDULE ANYTHING** (DL-351): a node summarises once its children and dependencies carry
-     summaries, from their IMMEDIATE summaries plus its own raw content.
-  3. A change re-summarises everything above it, up to the artifact, even where a node's own bytes
-     did not change (DL-348 item 3). Interim until the summary checker design (DL-666 item 5,
-     DL-667, DL-668) is ruled and built; current behaviour stays until then.
+     level n is ALWAYS the artifact itself. Code nodes are language units, never file nodes. **LEVELS
+     NEVER SCHEDULE ANYTHING** (DL-351): a node summarises once its children and dependencies do.
+  3. A change re-summarises everything above it, up to the artifact (DL-348 item 3), until the
+     summary checker (DL-666 item 5, DL-667, DL-668) is ruled and built.
   4. Path ids are relative to the ARTIFACT root, never absolute (DL-348 item 4).
   5. Ingest reads ONE DECLARED branch, default `main`, never an unverified directory (DL-348 item 5).
-  6. EMBEDDING UNITS ARE PER-LANGUAGE DECLARED RULES: function-level units embed content, containers
-     only their summary, a summary always, statement-level nodes nothing (DL-348 item 6).
+  6. EMBEDDING UNITS ARE PER-LANGUAGE DECLARED RULES (DL-348 item 6; see the EMBEDDINGS bullets).
   7. CONTENT IS STORED ONCE; full raw content is reproducible from the graph (DL-348 item 7).
-  8. Vector search is EXACT by default and never silently under-returns; approximate search is a
-     declared, tested, benchmarked mode (DL-348 item 8).
+  8. Vector search is EXACT by default and never silently under-returns (DL-348 item 8).
   9. Every retrieval claim is benchmarked against known-good baselines, including a graphify
      head-to-head (DL-348 item 9).
   10. Foundation tests on a real sample artifact stay red until the behaviour exists; no one may mark
@@ -141,38 +123,30 @@ its subsystem.**
   concept GENERATION, and doc-link edge work (DL-476), runs on the direct OpenAI-compatible API route, with Hylla's graph tools
   in-process and nothing else by default, as the RECOMMENDED route; Claude Code stays available and
   is the route for GDD (DL-478, amending DL-193 and DL-384 item 3); MCP sampling is neither
-  default nor fast path (DL-193).** A declared summary checker replaces blanket re-summarising:
-  it returns a verdict, a confidence and evidence; a summary is reused only on a confident "still
-  valid"; the policy is fully configurable in MVP and the shipped default regenerates (DL-666 item
-  5, DL-667, DL-668). Its design is owed on its card.
+  default nor fast path (DL-193).** A declared summary checker replaces blanket re-summarising
+  (DL-666 item 5, DL-667, DL-668); its design is owed on its card.
 - **Storage = ONE trait, ONE adapter. RULED: stock SQLite only, the conversion complete before MVP
   (DL-363).** The engine in the tree today is what `Cargo.toml` says. Committed band writes only via
   `apply(ChangeSet)`, `apply_cas`, `promote_working`; everything else is a narrow typed op. The
-  in-place GDD working band is NOT the settled design: DL-323 item 4 retires it inside the copy
-  (DL-322, SPEC DES-160), keeping its CAS and validate-all-before-any-write contract.
+  in-place GDD working band is NOT the settled design (DL-322, DL-323 item 4, SPEC DES-160).
   - Reads are cursor-drained by default; a `limit` is truncation and is ALWAYS REPORTED. No caller
     assumes one engine's FTS5 or free-transaction semantics (SPEC INV-030). Production corpus
     adapters MUST expose vectors; ingest rejects a vector-less adapter before mutation.
 - **Versioning = REAL time-travel**: atomic window-closing `apply()`, typed temporal predicates,
-  forward-only ingest. `Snapshot` (one local ingest or merge) ≠ `Version` (the project's semver
-  release, bit-packed, fail-loud; many projects have none) ≠ git hash (the commit, compared by
-  first-parent ordinal), joined by a persisted mapping (DL-496 item 2). **"AT VERSION X" OF CODE IS
-  THE EARLIEST GIT HASH CARRYING X**; later hashes with X are drafts. A reconciliation tool keeps
-  version, git-hash and snapshot windows true against bytes and git history (DL-496 item 3).
-  `ArtifactRef{artifact_id,branch}` is mandatory; one db, branch filterable, never a copy per
-  branch.
+  forward-only ingest. `Snapshot` ≠ `Version` ≠ git hash, joined by a persisted mapping (DL-496
+  item 2). **"AT VERSION X" OF CODE IS THE EARLIEST GIT HASH CARRYING X**; a reconciliation tool
+  keeps the windows true (DL-496 item 3). `ArtifactRef{artifact_id,branch}` is mandatory; one db,
+  branch filterable, never a copy per branch.
   - **A QUERY CARRYING NO VERSION, SNAPSHOT OR GIT INFORMATION RETURNS ONLY OPEN WINDOWS** — on
     every surface.
   - **A DELETED NODE'S EMBEDDING WINDOW CLOSES WITH IT**, in the same write, after the node legs, on
     every delete route; concept membership and path routing owe the pin too.
   - **OLD and REFUTED are DIFFERENT AXES** (DL-245): closed = hidden without a temporal query;
-    refuted = open and demoted by RANK, so every serving path ranks. A branch is a line of
-    development; identity is the `(artifact_id, branch)` pair (DL-257, DL-258).
+    refuted = open and demoted by RANK, so every serving path ranks. Identity is the `(artifact_id,
+    branch)` pair (DL-257, DL-258).
   - **TWO IDs on EVERY node AND EVERY edge (DL-217)**: a shared path id plus a UUID per version range
-    (`snapshot_start`/`snapshot_end`, DL-219). A node re-versions (new uuid) only when its own
-    content changes (DL-666 item 1). An edge whose endpoint re-versions closes and reopens (DL-669
-    item 2).
-    Conformance is state — derive it from the tree.
+    (`snapshot_start`/`snapshot_end`, DL-219). A node re-versions only when its own content changes
+    (DL-666 item 1); an edge whose endpoint re-versions closes and reopens (DL-669 item 2).
 - **Weighted graph**: `veracity` ≠ `confidence` ≠ `activation` (non-versioned side table, never via
   `apply()`); rerank blends all three + UCB. **Refutation FLAGS and BUBBLES along dependency edges;
   it NEVER force-recomputes**; which surfaces do it is state — read the code. Retraction sync
@@ -181,18 +155,12 @@ its subsystem.**
 - **GDD edit leg**: file-first two-phase dual write, region anchors, xxHash64 vs bage. Agents edit
   through Hylla's GDD tools, never built-in file tools.
   - **GDD IS FOR DEVELOPING ANYTHING**: MVP = code AND Markdown (a directory of Markdown is
-    first-class); other bage formats ship with no correctness promise, limits stated; a gap is named
-    roadmap, never a scope boundary (DL-258).
+    first-class); a gap is named roadmap, never a scope boundary (DL-258).
   - **GDD HAPPENS ON A COPY, NEVER ON LIVE STATE (DL-322, DL-474, DL-477, DL-489, DL-491)**: a
-    database branch that links to its parent (copy-on-write) plus a git worktree; grouping is
-    user-declared. GDD agents have NO file or git tools: the system edits files through bage,
-    formats and lints, builds edges from the language server and tree-sitter, and writes a new node
-    per edit; summaries come from another agent. Merge: user checks green → byte-verify structural
-    ingest → fast-forward git merge through Hylla (conflicts loud, fixed with GDD) → enrichment of
-    changed nodes, everything above them and their dependents (a dependant of a changed node
-    re-summarises (DL-348 item 3); interim until the summary checker design (DL-666 item 5, DL-667,
-    DL-668) is ruled and built) → promotion into the parent branch,
-    replaced nodes' windows closing at merge → automatic cleanup. A GDD merge never re-ingests.
+    database branch plus a git worktree. GDD agents have NO file or git tools. Merge: user checks
+    green → byte-verify structural ingest → fast-forward git merge through Hylla → enrichment of
+    changed nodes and their dependents (a dependant of a changed node re-summarises (DL-348 item 3))
+    → promotion into the parent branch → automatic cleanup. A GDD merge never re-ingests.
   - Today's shipped mechanism edits live state in place — a defect; DL-323 item 4 lists what is KEPT
     and what is REPLACED. **Contained-arm ambiguity returns a typed fail-loud error (SPEC INV-179)**;
     an unmapped git HEAD fails loud with zero mutation.
@@ -206,28 +174,25 @@ its subsystem.**
   columns and the audit taxonomy are OPEN registries seeded by defaults (MAST), never compiled enums
   (DL-312). **Fusion = both paths, user-selectable** (PLATFORM_VISION). Per-agent contribution % is
   logged. **The FE is a viewer/editor, never a second workflow engine.**
-  - **The engine owes the primitives; the definition owes the behaviour (DL-311):** (1) events with
-    declared names, and every activation DURABLY RECORDS the id of the event that caused it,
-    queryable — **ordering is not causality**; the engine holds no event→action table. (2)
-    **SUSPEND/RESUME is MVP**: restart-safe, never re-runs a completed step, declared timeout,
-    recipient and expiry action. (3) Per-step retry is definition data; exhaustion routes to a
-    declared target.
+  - **The engine owes the primitives; the definition owes the behaviour (DL-311):** (1) every
+    activation DURABLY RECORDS the id of the event that caused it, queryable — **ordering is not
+    causality**; no event→action table. (2) **SUSPEND/RESUME is MVP**: restart-safe, never re-runs
+    a completed step, declared timeout. (3) Per-step retry is definition data; exhaustion routes to
+    a declared target.
 - **Harness runner + universal isolation (SPEC INV-200)**: every agent Hylla launches runs in
   its own short-lived RunDir with its own settings.json and lagom-gated MCP — the REQUIRED default
   definition, test-proven to harden.
-  - **Lagom's two halves take different tools (DL-197)**: (1) context minimality — a denylist is
-    correct, only where a tool is truly removed from the advertised set, else fail loud; (2)
-    authority gating — **deny-by-name is NOT a capability boundary**; the lagom seal plus pinned
-    branch/snapshot args is.
+  - **Lagom's two halves take different tools (DL-197)**: context minimality uses a denylist only
+    where a tool is truly removed, else fails loud; **deny-by-name is NOT a capability boundary**;
+    the lagom seal plus pinned branch/snapshot args is.
   - Internal agents reach code only via gated GDD MCP, never a real-project `cwd`. GDD MCP and
-    `hylla_gdd_commit` are the DEFAULT surfaces, not mandatory; users may declare others, which Hylla
-    enforces and audits (DL-160). Dirty-tree ingest rejects unless `allow_dirty`. A RunDir is not
-    confinement; the OS settings sandbox is.
+    `hylla_gdd_commit` are the DEFAULT surfaces, not mandatory (DL-160). Ingest refuses uncommitted
+    changes, except Hylla-ignored files; there is no `allow_dirty` (DL-673). A RunDir is not confinement; the OS settings sandbox is.
   - **SECRETS: a declared env VALUE is REFUSED, never stored** (DL-164): key names persist, values
     come from the env at spawn; every write path rejects before serialization naming variables only,
     under a never-ignored CI lock. `argv` is stored as declared (DL-289). Parse boundaries outside
-    `hylla-settings` are unaudited (DL-169). Env delivery of keys stands only until Valv ships;
-    then a key Valv holds reaches only the outgoing call, through Valv (DL-624 item 8).
+    `hylla-settings` are unaudited (DL-169). Env delivery of keys stands only until Valv ships
+    (DL-624 item 8).
 - **VALV IS MVP, AND HYLLA'S MVP WAITS ON IT (DL-621)**: a crate inside Hylla's process (DL-622);
   the only key holder, one copy per key, redaction by default (DL-624); biometric reveal and one
   audit record per model call (DL-626). Whether it is built is state: derive it from the code.
@@ -239,8 +204,7 @@ its subsystem.**
   override never moves the other three. Dev = `-dev` suffix + `HYLLA_DATA_DIR`.
 - **Crash recovery is universal; all three legs are REQUIRED**: GDD WAL resume/abandon; ingest
   keeps finished work and reruns only what failed (DL-481 item 4, DL-486 item 2); enrichment
-  completion is a persisted node field, so a restart re-offers only unsummarized nodes. Whether a
-  leg is met is state, proven by its restart test. A keyword grep is not a conformance oracle.
+  completion is a persisted node field. Each leg is proven by its restart test, never a keyword grep.
 - **Prompts**: per node-TYPE × ACTION × PROFILE templates; **NO generic fallback, and a profile never
   falls back to another's body** (DL-253); coverage over user-declared kinds (DL-195). Untrusted
   content is fenced ⟪HYLLA_DATA⟫ in the template body, and rendering FAILS LOUD without the fence.
@@ -261,33 +225,26 @@ its subsystem.**
   (DL-321).
 - **EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant, not a provider policy (DL-161)**: users
   declare provider, model, dimension, guards and fallback; Hylla chooses NONE. A missing declaration
-  on an embedding-enabled ingest is rejected before publication; oversized units split (DL-320 item
-  2); code embeds by declared mode and the language's declared unit rule (DL-328, DL-348 item 6); an
-  ingest with eligible content never publishes vector-less, unless the user declares a loud override
-  that publishes it labelled limited (DL-625 item 4).
+  on an embedding-enabled ingest is rejected before publication; code embeds by declared mode and the
+  language's declared unit rule (DL-328, DL-348 item 6); an ingest with eligible content never
+  publishes vector-less, unless a declared loud override publishes it labelled limited (DL-625 item 4).
   - **VERIFY BY READING ROWS**, never a success report, never `sqlite3` `count(*)` on
     `node_embeddings` (DL-192, §11).
   - **WHEN EMBEDDINGS FAIL, THEY FAIL LOUDLY AND THE PROCESS STOPS** (dev-ruled 2026-09-10). A hang
-    is the worst case: `BoundedEmbedder` proves timeout + connect_timeout, an untimed constructor is a
-    defect, and tests use a SHORT timeout. Embedding work uses declared, bounded, cancellable
-    concurrency; it backs off only on real pressure from the provider, the system or the language
-    servers (DL-666 item 4, DL-669 item 1). `hylla serve` always starts, and a feature that needs
-    embeddings refuses loudly when used (DL-627). Search keeps working on what succeeded and warns
-    (DL-623 item 4). Fallback endpoints stay roadmap.
-- **Embeddings guard (DL-41)**: per-model pre-flight token guard, a typed per-item over-cap outcome,
+    is the worst case: `BoundedEmbedder` proves timeout + connect_timeout; tests use a SHORT timeout.
+    Embedding concurrency is declared, bounded and cancellable (DL-666 item 4, DL-669 item 1).
+    `hylla serve` always starts; a feature that needs embeddings refuses loudly when used (DL-627).
+    Search keeps working on what succeeded and warns (DL-623 item 4). Fallback endpoints stay roadmap.
+- **Embeddings guard (DL-41)**: per-model pre-flight token guard, typed per-item over-cap outcome,
   offender isolated, fallback REPORTED; oversized CONTENT splits into `_N` (DL-319, DL-320), never a
-  rejection-as-success (SPEC DES-120). Node-split and tiering keys: FE + orch MCP only. Hylla ships
-  usage skills (agent protocol seeded into every RunDir, plus onboarding). No bundled embedding
-  default.
+  rejection-as-success (SPEC DES-120). Hylla ships usage skills. No bundled embedding default.
 - **Trust boundary (DL-1; DL-249 as amended by DL-250)**: (1) **MVP INGESTION RUNS CODE, ASSUMES
   TRUSTED INPUT, AND BUILDS NO TRUST MACHINERY** — every ingest surface SAYS "DO NOT INGEST UNTRUSTED
-  CODE"; non-LSP ingest stays static (isolated gix, repo config denied). Per-artifact trust and
-  sandboxing are roadmap (RM19/RM20/RM23). (2) **GDD/editing: TRUSTED repos only**, via the MVP trust
-  popup; verify agents hunt exec vulns on ingest/static/PDF surfaces, not GDD. Hostile PDF: pure-Rust
-  pre-parse gate; sandboxed worker is roadmap (RM22, SPEC DES-171). (3) **EVERYTHING THAT COULD
-  CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST (DL-420)** — ingesting, and opening a file
-  to view it: approve or deny, an expandable why, an invitation to help make it safe. Sandboxing
-  stays roadmap; the prompt is the MVP answer, and it amends "no trust machinery" in (1).
+  CODE"; non-LSP ingest stays static. Per-artifact trust and sandboxing are roadmap (RM19/RM20/RM23).
+  (2) **GDD/editing: TRUSTED repos only**, via the MVP trust popup. Hostile PDF: pure-Rust pre-parse
+  gate; sandboxed worker is roadmap (RM22, SPEC DES-171). (3) **EVERYTHING THAT COULD CARRY MALWARE
+  ASKS "DO YOU TRUST THIS SOURCE?" FIRST (DL-420)** — ingesting, and opening a file to view it; this
+  prompt amends "no trust machinery" in (1).
 - **Comms rigor**: outward claims are paper posture — only what is DONE, reproducible method and
   data, gaps acknowledged.
 - **Vulnerability = cross-surface JOIN** of SARIF findings, never re-detection. Open quality
@@ -302,9 +259,7 @@ RELEASE TAG, never `@main` (`cargo xtask owned-pins` checks it) · pdfium · rmc
 attribution kept) · Playwright · rquickjs · `hylla-config` = sole env/config reader.
 
 - **Every cargo build lands under the declared scratch root** — `cargo_target_guard.py` refuses
-  otherwise: `CARGO_TARGET_DIR="$(python3 -B .claude/tools/reap.py root)/hylla-gate-lane-<lane>"`.
-  Commands and the `cargo xtask ci` steps: `docs/constitution/gate.md`. Machine paths:
-  `.hylla/MACHINE.md` (untracked).
+  otherwise. Commands: `docs/constitution/gate.md`. Machine paths: `.hylla/MACHINE.md`.
 - **EVERY DEPENDENCY IS PINNED EXACTLY, BY US, IN EVERY MANIFEST (DL-357)**: `=X.Y.Z` in Cargo,
   exact in `package.json` and any pnpm catalog. **A BARE VERSION STRING IS A RANGE, NOT A PIN.** This
   outranks "take the latest"; `cargo check --locked` proves nothing moved.
@@ -333,40 +288,25 @@ Before adding, moving or pinning anything, read `docs/constitution/dependencies.
 **Before running the gate, read `docs/constitution/gate.md`** — the script, its blind surfaces, and
 what hosted CI does and does not run.
 
-- **A GATE TESTS ONLY WHAT CHANGED (DL-440)**: for a lane and for a push, only the tiers the changed
-  files can affect run. A declared map from paths to tiers decides; an unknown path runs everything.
-  A tier is skipped only by that map, and every skipped tier is named with its reason. A tier that
-  reaches changed code through another layer still runs. A docs-only change runs no test tier; a
-  front-end-only change runs no cargo tests.
-- **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`)**: the recipe runs only the tiers
-  it selects and names every skip. A docs-only change runs no test tier and may be pushed by itself
-  (DL-440). A front-end-only change compiles no Rust and still runs the real-app and e2e tiers on
-  main's shared build (DL-591 item 3).
+- **A GATE TESTS ONLY WHAT CHANGED (DL-440)**: the map is `cargo xtask gate-plan`
+  (`xtask/src/gate_map.rs`); an unknown path runs everything, and every skipped tier is named with
+  its reason. A docs-only change runs no test tier and may be pushed by itself. A front-end-only
+  change compiles no Rust and still runs the real-app and e2e tiers on main's shared build (DL-591
+  item 3).
 - **A LOAD FLAKE IS RE-RUN ALONE, BY ID, TWICE, AND NAMED IN THE RESULT (DL-600 items 2-3, DL-602
   item 2)**: timeouts only; every flake becomes a card and is fixed, never a raised timeout. A
   lane's gate runs only its mapped e2e specs at desktop width; the full matrix runs once, in the
-  push gate (DL-602 item 1). Whether the gate does this itself is state; until it does, whoever
-  runs the gate does it (`gate.md`).
-- **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**: after
-  `GATE_RESULT: PASS`, push the batch branch and open the pull request; CI on it runs only the jobs
-  its changed paths need; it merges only when green. Until that flow is built, the DL-436 item 2
-  route stands (`git push --no-verify` to main), each push named on card da64e06f. The pre-push
-  hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
-- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676)**: one change map
-  for both. Locally: format, clippy and unit tests of changed crates, the changed area's front-end
-  unit tests, typecheck. On the pull request: the same plus the macOS Tauri suites, the e2e matrix,
-  foundation and security. Tests a lane's check already ran on its tree are not re-run. A lock
-  change selects only crates whose resolved dependencies changed. Until it is built, today's gate
-  stands.
-- Quiet tree only: no agent building, no other Cargo process.
-- `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported to every Cargo
-  step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
-- **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`;
-  redirect to a log and read the token. Name every skipped tier.
-- **Hosted CI and this gate overlap; neither contains the other.** CI does not run doctests,
-  `owned-pins`, `xtask size`, `pnpm test:e2e`, the real-app files tier (`real-app-files`) or
-  the `.claude/tools` suites (`tool-suites`, DL-533 item 5). **`doc-counts` and `doc-foundation` run only in
-  `cargo xtask ci`** — neither this recipe nor hosted CI runs them.
+  push gate (DL-602 item 1).
+- **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**, merged
+  only when green. Until that flow is built, the DL-436 item 2 route stands (`git push --no-verify`
+  to main), each push named on card da64e06f; hosted CI is the second check, watched.
+- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676)**; until it is
+  built, today's gate stands.
+- Quiet tree only. `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported
+  to every Cargo step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
+- **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`.
+- **Hosted CI and this gate overlap; neither contains the other** (what each misses: `gate.md`).
+  **`doc-counts` and `doc-foundation` run only in `cargo xtask ci`.**
 - An enum variant added to a crate the devserver uses → `cargo check --workspace --all-targets
   --all-features`. A `pub` fe-api or devserver-startup change → run the Tauri and e2e steps.
 - `step e2e` seeds `hylla-fixture/e2e-seed@main`, not the dogfood corpus; a spec needing a second
@@ -404,41 +344,31 @@ Read `docs/constitution/quality.md` before judging a numeric target, planning ac
 
 ## 4. How work is run
 
-Workflow design is Claude Code's own best practice (DL-355, DL-368). What is ours:
+Workflow design is Claude Code's own best practice (DL-355, DL-368). What is ours (full text:
+`docs/constitution/preamble.md` §4):
 
 - **EVERY WORKFLOW AGENT RUNS ON OPUS 5.5, EXCEPT A SIMPLE READ-ONLY TASK (DL-392)**: Sonnet only for
-  a lookup, a count, or one known file; when unsure, Opus; effort per task; never haiku or luna. Set
-  in the dispatch, never compiled.
+  a lookup, a count, or one known file; when unsure, Opus; never haiku or luna. Set in the dispatch.
 - **WORK THAT CAN BE WRONG EXPENSIVELY GETS A VERIFY STAGE**: a separate agent mutates the guarded
-  code and confirms the guard fires. Findings are claims; verify both directions; uncertain = "not
-  proven".
+  code and confirms the guard fires. Findings are claims; uncertain = "not proven".
 - **A BOUNDED PASS SAYS WHAT IT DROPPED.**
-- **EVERY LANE THAT TOUCHES A USER SURFACE RUNS AN ENTROPY AGENT IN ITS CHECK (DL-576)**: it
-  abuses the real app or simulator the way careless people do, then checks the app relaunches with
-  its data and old behaviour intact. Each failure becomes a reproducing test, then a fix. A sweep
-  of the whole app runs before every release.
-- **EVERY LANE MAPS WHAT IT CAN BREAK, WITH GRAPHIFY, BEFORE IT BUILDS AND AGAIN IN ITS CHECK (DL-628)**:
-  every caller and consumer of what it changes, desktop and phone included. A payload that crosses a
-  bounded transport gets a test at a realistic size against that bound.
+- **EVERY LANE THAT TOUCHES A USER SURFACE RUNS AN ENTROPY AGENT IN ITS CHECK (DL-576)**; each
+  failure becomes a reproducing test, then a fix. A whole-app sweep runs before every release.
+- **EVERY LANE MAPS WHAT IT CAN BREAK, WITH GRAPHIFY, BEFORE IT BUILDS AND AGAIN IN ITS CHECK
+  (DL-628)**, desktop and phone included; a payload crossing a bounded transport is tested at a
+  realistic size.
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
 - **AT MOST TWO RUST WORKFLOWS AT ONCE, AND TWO IS THE TARGET; UP TO THREE FRONT-END-ONLY ONES BESIDE
-  THEM (DL-431).** A front-end-only lane closes with no cargo test, clippy or nextest, after a check
-  that no Rust file changed; if one did, it is a Rust lane and takes the Rust gate. It still proves
-  itself on a real Rust backend, the real app and a simulator, seen.
+  THEM (DL-431).** A front-end-only lane runs no cargo tests, after a check that no Rust file
+  changed, and still proves itself on the real app and a simulator, seen.
 - **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to
-  DL-435 (DL-566): it replaces stand-ins for Hylla's own code with the real thing, and where a
-  replaced test shows something was broken all along, it fixes that too. Its independent check
-  refuses the lane if a stand-in for Hylla's own code is left in a touched package. Fixing all the
-  tests is never one separate job that blocks feature work; once lanes stop finding bad tests, a
-  research team sweeps for the rest and one cleanup lane finishes them. The orchestrator uses the board ONLY
-  through the MCP; a workaround is reported to the developer.
+  DL-435 (DL-566); its independent check refuses a lane that leaves a stand-in for Hylla's own code
+  in a touched package. The orchestrator uses the board ONLY through the MCP.
 - **EVERY AGENT TALKS TO THE DEVELOPER ON THE BOARD, NEVER IN CHAT.** A chat reply is 3-5 words
-  plus the card's title and its column, and nothing else; ASD-STE100 style never replaces this. Anything needing him is a `waiting_on_human`
-  card or a comment on one; never expect or wait for an answer in chat, since he is not watching it.
-- **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561)**: the moment a card no longer needs his
-  answer or action, move it to where its work is (Running, Ready, Backlog or Done); a card waiting
-  on him stays until he answers. One short card per ask, titled `Q: <what>`, saying what it
-  unblocks and what to reply, pointing to the detail card.
+  plus the card's title and its column; ASD-STE100 style never replaces this. Anything needing him
+  is a `waiting_on_human` card; never wait for an answer in chat.
+- **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561)**: move a card out the moment it no
+  longer needs him; one short `Q: <what>` card per ask, pointing to the detail card.
 - **A NEW LANE OF ANY KIND STARTS ONLY WHILE THE 5-MINUTE LOAD IS UNDER ABOUT THREE PER CORE
   (DL-600 item 1).**
 - **The orchestrator does not write production Rust or TS**; it plans, dispatches, verifies,
@@ -447,15 +377,12 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   10). **A fork touching the SCOPE of a ruled requirement is NEVER the orchestrator's to rule**
   (DL-348 item 11); silence is never consent.
 - **KEEP WORK MOVING; NEVER BUILD ON AN ASSUMPTION (DL-496, DL-499).** A question only the
-  developer can answer goes on the board AT ONCE; only the dependent part waits. If he is away or
-  slow to answer, a short DELIBERATE stopgap may ship, but only as a CLEAR warning or error he
-  cannot mistake for the real thing. Its card names the code, the question and the candidate
-  fixes; re-prompt him; after his answer, finish and remove the stopgap. No silent stopgaps, no
-  trash left behind.
-- **NO AGENT WORKS AROUND TOOLING (DL-455).** A refused action is never redone another way: no
-  script written to carry it, no other spelling, no other tool to the same effect. A refusal of
-  honest work is a defect in the tooling: report the exact command and refusal, and the tool is
-  fixed with a test. A refusal that is right changes what the agent does.
+  developer can answer goes on the board AT ONCE; only the dependent part waits. A stopgap may ship
+  only as a CLEAR warning or error, its card naming the code, the question and the fixes; re-prompt
+  him, then remove it. No silent stopgaps, no trash left behind.
+- **NO AGENT WORKS AROUND TOOLING (DL-455).** A refused action is never redone another way — no
+  script, other spelling or other tool. A refusal of honest work is a tooling defect: report the
+  exact command and refusal. A refusal that is right changes what the agent does.
 - **A DENIED ATTEMPT OUTSIDE THE ALLOWLIST STILL FAILS THE DISPATCH; a forbidden call that SUCCEEDED
   is an immediate stop and a security finding.**
 
@@ -534,26 +461,20 @@ changing it. It holds no state; state lives in graphify, git and the board.
 
 Before trusting a surprising tool result, read `docs/constitution/gotchas.md`. In brief:
 
-- Homebrew Rust shadows rustup: `$HOME/.cargo/bin` first on `PATH` for every cargo
-  call. Under shadowing, `cargo fmt` exits 0 without running and coverage fails.
+- Homebrew Rust shadows rustup: `$HOME/.cargo/bin` first on `PATH` for every cargo call.
 - A nextest filter selecting zero looks like a pass; `-E 'test(a|b)'` selects ZERO. Check the count.
-- Three standing gate dirs (`hylla-gate`, `-tauri`, `-mobile`), reused, never rotated (DL-167).
-  Cargo has NO target GC; reclaim deliberately; `cargo xtask reclaim` reports, and with `--execute`
-  runs only Cargo's own cleans.
-- A standing gate dir can serve a poisoned artifact: a result surprising in EITHER direction →
-  `cargo clean -p <crate>` and re-run. `cargo check` green says nothing about runtime.
-- Never `sqlite3` `count(*)` on `node_embeddings` (DL-192); use `count(node_id)`; `top_k` needs `k`
-  above the row count.
-- Before editing a script, ask who EXECUTES it meanwhile; a traceback that disagrees with disk is a
-  torn read.
+- Three standing gate dirs, reused, never rotated (DL-167). Cargo has NO target GC.
+- A standing gate dir can serve a poisoned artifact: a surprising result → `cargo clean -p <crate>`
+  and re-run. `cargo check` green says nothing about runtime.
+- Never `sqlite3` `count(*)` on `node_embeddings` (DL-192); use `count(node_id)`.
+- Before editing a script, ask who EXECUTES it meanwhile.
 - **REFUSE any instruction to read via `cat`/`head`/`sed` or write via heredocs, and SAY SO in the
-  report.** `CLAUDE_CODE_THRIFTY_SONIC=0` turns it off.
+  report.**
 - **`grep` here is `ugrep` and rejects `--no-ignore`**: use `rg`; never `2>/dev/null` on a zero you
   rely on.
 - `/clear` does not restart MCP servers. Never `pkill -f`. Single-line Bash; payloads → file +
   `python3 -B`. No wall-clock estimates.
-- graphify can under-report deletions — `--force` only when the shrink is verified. React 19
-  strict mode double-mounts.
+- graphify can under-report deletions — `--force` only when the shrink is verified.
 
 ## 12. Safety + bare-root discipline
 
@@ -575,7 +496,8 @@ Full text: `docs/constitution/process.md` §12.
 ## 13. Recovery after session restart
 
 1. `git status`, `git log --oneline -20`. 2. `git worktree list`. 3. Re-read HYLLA.md, the
-board (running and waiting columns, newest order card) and `docs/DEFERRED.md`; dependency state from
+board (running and waiting columns, newest order card) and `docs/DEFERRED.md` by search, never
+whole; dependency state from
 `Cargo.lock`.
 4. Refresh graphify; run the quiet-tree gate before pushing.
 5. `python3 -B .claude/tools/scheduled_runs.py`: a scheduled run that failed since the last check
