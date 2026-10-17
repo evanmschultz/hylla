@@ -863,6 +863,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
         ready_failures,
         private_home,
         workspace,
+        query_bounds,
     } = declared;
     hylla_ingest::ServerCandidate {
         command: command.clone(),
@@ -909,6 +910,10 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
             .as_ref()
             .map(|w| w.restart_on.clone())
             .unwrap_or_default(),
+        query_bounds: query_bounds.as_ref().map(|b| hylla_ingest::QueryBounds {
+            call_timeout: std::time::Duration::from_millis(b.call_timeout_ms),
+            query_deadline: std::time::Duration::from_millis(b.query_deadline_ms),
+        }),
     }
 }
 

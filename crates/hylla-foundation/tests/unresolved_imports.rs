@@ -8,8 +8,13 @@ mod support;
 use support::*;
 
 /// One file per tree imports `helper` from a package no project file or
-/// installed dependency provides, and calls it.
-async fn assert_reported_unresolved(language: &str, files: &[(&str, &str)], using: &str) {
+/// installed dependency provides, and calls it. Returns every reported use as
+/// (path, name, language).
+async fn assert_reported_unresolved(
+    language: &str,
+    files: &[(&str, &str)],
+    using: &str,
+) -> Vec<(String, String, String)> {
     require_server(language);
     let world = Foundation::with_files(
         files
@@ -30,13 +35,23 @@ async fn assert_reported_unresolved(language: &str, files: &[(&str, &str)], usin
         named.contains(&(using.to_owned(), "helper".to_owned(), language.to_owned())),
         "the unresolvable use of `helper` in {using} is not reported: {named:?}"
     );
+    named
+}
+
+/// The positive control: a use the server CAN follow is never reported, so
+/// a pass that read every answer as a refusal would fail here.
+fn assert_not_reported(report: &[(String, String, String)], path: &str, name: &str) {
+    assert!(
+        !report.iter().any(|(p, n, _)| p == path && n == name),
+        "the resolvable use of `{name}` in {path} was reported unresolved: {report:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unresolvable_go_import_is_reported_not_refused() {
     // gopls answers go-to-definition on a package it cannot find with a
     // JSON-RPC error ("failed to resolve import"), not an empty result.
-    assert_reported_unresolved(
+    let named = assert_reported_unresolved(
         "go",
         &[
             ("go.mod", "module example.com/unresolved\n\ngo 1.22\n"),
@@ -50,6 +65,29 @@ async fn an_unresolvable_go_import_is_reported_not_refused() {
             ),
         ],
         "run/run.go",
+    )
+    .await;
+    assert_not_reported(&named, "own/own.go", "run");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unresolvable_rust_import_is_reported_not_refused() {
+    // The file's first named node is the `use` of a crate no manifest
+    // provides. rust-analyzer answers nothing at a `use` path it cannot
+    // resolve, so readiness must be judged at a declaration's own name.
+    assert_reported_unresolved(
+        "rust",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"unresolved\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"src/lib.rs\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "use missing_crate::helper;\n\npub fn run() -> u32 {\n    helper()\n}\n",
+            ),
+        ],
+        "src/lib.rs",
     )
     .await;
 }

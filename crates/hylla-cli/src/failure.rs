@@ -260,6 +260,7 @@ mod tests {
             after: std::time::Duration::from_secs(120),
             per_attempt: None,
             still_loading: false,
+            own_bound: false,
             cause: "lsp: not ready".into(),
         })));
         let failure = Failure::from_error(&err);
@@ -302,6 +303,7 @@ mod tests {
             withdrawals: 2,
             bound: "query_deadline_ms",
             after: std::time::Duration::from_secs(45),
+            own_bound: false,
             cause: "lsp: never answered while ready".into(),
         })));
         let failure = Failure::from_error(&err);
@@ -342,6 +344,7 @@ mod tests {
                 withdrawals: 1,
                 bound: "query_deadline_ms",
                 after: std::time::Duration::from_secs(45),
+                own_bound: false,
                 cause: "lsp: never answered while ready".into(),
             })
         };

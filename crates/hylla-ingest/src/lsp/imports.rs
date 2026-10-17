@@ -339,15 +339,20 @@ pub async fn build(
     let mut unresolved: Vec<UnresolvedImport> = Vec::new();
     for answer in answers {
         let (found, stayed) = answer.output.map_err(|e| {
-            e.not_ready(&answer.language, &answer.command, root)
-                .map_or_else(
-                    || ImportEdgeError::Query {
-                        language: answer.language.clone(),
-                        command: answer.command.clone(),
-                        cause: e.to_string(),
-                    },
-                    ImportEdgeError::NotReady,
-                )
+            e.not_ready(
+                &answer.language,
+                &answer.command,
+                root,
+                answer.query_bounds.is_some(),
+            )
+            .map_or_else(
+                || ImportEdgeError::Query {
+                    language: answer.language.clone(),
+                    command: answer.command.clone(),
+                    cause: e.to_string(),
+                },
+                ImportEdgeError::NotReady,
+            )
         })?;
         unresolved.extend(stayed);
         for definition in found {
@@ -424,14 +429,14 @@ fn definitions(
         let here = query.document.text();
         // Reached a declaration: in another file, or one of this file's own.
         let mut resolved = false;
-        for at in client.definition(absolute.as_str(), here, query.line, query.character)? {
+        for at in definition_or_refusal(client, &absolute, here, query.line, query.character)? {
             // An answer inside the asking file says nothing about another file:
             // a package qualifier resolves to its own import declaration (gopls
             // does exactly this). Ask the server again where IT pointed — one
             // bounded hop, so the target is still the server's answer and never
             // an inference of ours.
             let answers = if at.path == absolute.as_str() {
-                client.definition(absolute.as_str(), here, at.start_line, at.start_char)?
+                definition_or_refusal(client, &absolute, here, at.start_line, at.start_char)?
             } else {
                 vec![at]
             };
@@ -465,6 +470,34 @@ fn definitions(
         }
     }
     Ok((found, stayed))
+}
+
+/// The server's definitions at a position, with a ready server's refusal read
+/// as none: its own word that it cannot follow the name out of the file (gopls
+/// refuses a package it cannot find), so the use is reported unresolved
+/// (DL-567). Silence, a closed connection and a server that never became ready
+/// still fail the pass.
+fn definition_or_refusal(
+    client: &mut Client,
+    absolute: &Utf8Path,
+    text: &str,
+    line: u32,
+    character: u32,
+) -> Result<Vec<bage::lsp::SymbolLocation>, PassFailure> {
+    match client.definition(absolute.as_str(), text, line, character) {
+        Ok(found) => Ok(found),
+        Err(bage::lsp::LspError::Refused { message, .. }) => {
+            tracing::debug!(
+                path = %absolute,
+                line,
+                character,
+                %message,
+                "a ready server refused a definition query; the use is reported unresolved"
+            );
+            Ok(Vec::new())
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// The DEEPEST unit whose span holds `byte`, by containment.

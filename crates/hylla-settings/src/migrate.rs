@@ -95,7 +95,8 @@
 //! the shipped frame bound, part size, held-answer ceiling and idle time into a
 //! `phone_link` row that predates them, then [`SETTINGS_DECISIONS_STEP`]
 //! `settings_decisions`, the person's answer to each settings change an agent
-//! asked for). Each
+//! asked for, then [`LSP_QUERY_BOUNDS_STEP`] `lsp_servers.query_bounds`, a
+//! server's own limits on a code-navigation query). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -110,7 +111,12 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = SETTINGS_DECISIONS_STEP;
+pub const SCHEMA_VERSION: i64 = LSP_QUERY_BOUNDS_STEP;
+
+/// The version the step adding `lsp_servers.query_bounds`, the primary
+/// candidate's own limits on a code-navigation query, stamps. ONE constant, so
+/// its place in the sequence moves in one place.
+pub(crate) const LSP_QUERY_BOUNDS_STEP: i64 = SETTINGS_DECISIONS_STEP + 1;
 
 /// The version the step adding `settings_decisions`, the person's one answer
 /// to each settings change an agent asked for, stamps. ONE constant, so its
@@ -1364,6 +1370,14 @@ ALTER TABLE lsp_servers ADD COLUMN private_home INTEGER NOT NULL DEFAULT 0
 const DDL_LSP_WORKSPACE: &str = r#"
 ALTER TABLE lsp_servers ADD COLUMN workspace TEXT
     CHECK (workspace IS NULL OR json_valid(workspace));
+"#;
+
+/// The [`LSP_QUERY_BOUNDS_STEP`] column: `lsp_servers.query_bounds`, the
+/// PRIMARY candidate's own JSON limits on a code-navigation query. NULL, which
+/// keeps the session-wide limits every server had before. FROZEN once shipped.
+const DDL_LSP_QUERY_BOUNDS: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN query_bounds TEXT
+    CHECK (query_bounds IS NULL OR json_valid(query_bounds));
 "#;
 
 /// The [`BOARD_CONTROL_STEP`] registries: the colours a board offers, the
@@ -2786,6 +2800,14 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
         from if from == SETTINGS_DECISIONS_STEP - 1 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&settings_decisions_ddl()).seal()?;
+        }
+        from if from == LSP_QUERY_BOUNDS_STEP - 1 => {
+            // As on the `LSP_PRIVATE_HOME_STEP` arm.
+            if table_exists(tx, "lsp_servers")?
+                && !column_exists(tx, "lsp_servers", "query_bounds")?
+            {
+                tx.execute_batch(DDL_LSP_QUERY_BOUNDS).seal()?;
+            }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -6539,11 +6561,12 @@ mod tests {
                 WORKBENCH_CHOSEN_STEP,
                 PHONE_LINK_PARTS_STEP,
                 SETTINGS_DECISIONS_STEP,
+                LSP_QUERY_BOUNDS_STEP,
                 SCHEMA_VERSION,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 58
+                56, 57, 58, 59, 59
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -6782,6 +6805,40 @@ mod tests {
         assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
         let decl = db.lsp_declaration("rust").await.expect("reads");
         assert_eq!(decl.candidates()[0].workspace, None);
+    }
+
+    /// A file left just before the query-bounds step gains the column, and a
+    /// server it already declared reads back keeping the session-wide limits,
+    /// which is what it ran with.
+    #[tokio::test]
+    async fn query_bounds_step_upgrades_a_file_to_servers_declaring_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..LSP_QUERY_BOUNDS_STEP - 1 {
+            advance(&early, from).await.expect("earlier step");
+        }
+        assert!(
+            !column_exists(&early, "lsp_servers", "query_bounds")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the column, or this test proves nothing"
+        );
+        early
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, updated_at)
+                 VALUES ('rust', 'rust-analyzer', '[]', '2026-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("server row");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let decl = db.lsp_declaration("rust").await.expect("reads");
+        assert_eq!(decl.candidates()[0].query_bounds, None);
     }
 
     /// A file main's build left at its own schema, holding the session rows and

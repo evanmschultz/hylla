@@ -250,15 +250,20 @@ pub async fn build(
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     for answer in answers {
         let (plan, answered) = answer.output.map_err(|e| {
-            e.not_ready(&answer.language, &answer.command, root)
-                .map_or_else(
-                    || ReExportError::Query {
-                        language: answer.language.clone(),
-                        command: answer.command.clone(),
-                        cause: e.to_string(),
-                    },
-                    ReExportError::NotReady,
-                )
+            e.not_ready(
+                &answer.language,
+                &answer.command,
+                root,
+                answer.query_bounds.is_some(),
+            )
+            .map_or_else(
+                || ReExportError::Query {
+                    language: answer.language.clone(),
+                    command: answer.command.clone(),
+                    cause: e.to_string(),
+                },
+                ReExportError::NotReady,
+            )
         })?;
         let held = declared.get(&answer.language);
         for (site, per_name) in plan.sites.iter().zip(&answered) {
@@ -362,12 +367,25 @@ fn definitions(
         let absolute = root.join(&site.path);
         let mut per_name = Vec::with_capacity(site.names.len());
         for name in &site.names {
-            per_name.push(client.definition(
-                absolute.as_str(),
-                site.document.text(),
-                name.line,
-                name.character,
-            )?);
+            // A ready server's refusal here fails the pass, named: rust-analyzer
+            // answers an exposed name it cannot place empty (a gap), and no
+            // shipped language whose server refuses declares re-exports, so a
+            // refusal means the position asked at is wrong, not the code.
+            per_name.push(
+                client
+                    .definition(
+                        absolute.as_str(),
+                        site.document.text(),
+                        name.line,
+                        name.character,
+                    )
+                    .map_err(PassFailure::asked_at(
+                        "re-exports",
+                        &site.path,
+                        name.line,
+                        name.character,
+                    ))?,
+            );
         }
         per_site.push(per_name);
     }

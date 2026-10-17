@@ -211,6 +211,9 @@ pub(crate) struct SessionOutput<T> {
     pub(crate) language: String,
     /// Executable as declared.
     pub(crate) command: String,
+    /// The server's own query limits, when its declaration carries them, so a
+    /// refusal names the limit it actually ran under and where it is declared.
+    pub(crate) query_bounds: Option<crate::lsp::detect::QueryBounds>,
     /// The work's result.
     pub(crate) output: T,
 }
@@ -673,6 +676,7 @@ impl LspSessions {
             outputs.push(SessionOutput {
                 language: session.scope.language().to_owned(),
                 command: session.server.command.clone(),
+                query_bounds: session.server.query_bounds,
                 output,
             });
             self.sessions.push(session);
@@ -741,6 +745,7 @@ impl LspSessions {
             outputs.push(SessionOutput {
                 language: session.scope.language().to_owned(),
                 command: session.server.command.clone(),
+                query_bounds: session.server.query_bounds,
                 output: (ready_after, output),
             });
             self.sessions.push(session);

@@ -2296,8 +2296,15 @@ where
             let scopes: Vec<crate::lsp::session::SessionScope> =
                 lease.sessions().scopes().cloned().collect();
             let ready = Arc::new(
-                ReadyGates::plan(&scopes, &facts, &cs.nodes, &name_starts, &documents)
-                    .map_err(CallEdgeError::from)?,
+                ReadyGates::plan(
+                    &scopes,
+                    &facts,
+                    &cs.nodes,
+                    &name_starts,
+                    &documents,
+                    &self.embedding_units,
+                )
+                .map_err(CallEdgeError::from)?,
             );
             phase.finish(scopes.len());
             // The servers' warm-up runs inside the calls pass: each server is
@@ -5471,6 +5478,13 @@ mod tests {
                 .as_ref()
                 .map(|w| w.restart_on.clone())
                 .unwrap_or_default(),
+            query_bounds: c
+                .query_bounds
+                .as_ref()
+                .map(|b| crate::lsp::detect::QueryBounds {
+                    call_timeout: std::time::Duration::from_millis(b.call_timeout_ms),
+                    query_deadline: std::time::Duration::from_millis(b.query_deadline_ms),
+                }),
         }
     }
 

@@ -28,6 +28,7 @@ use bage::lsp::{Client, LspError, ReadyProbe};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{Node, NodeId};
 
+use crate::embedding::EmbeddingUnits;
 use crate::lsp::calls::ServerNotReady;
 use crate::lsp::documents::{Document, Documents};
 use crate::lsp::session::SessionScope;
@@ -99,25 +100,88 @@ pub(crate) enum PassFailure {
     /// See the type.
     #[error(transparent)]
     Server(#[from] LspError),
+    /// A server that said it was ready refused a query with an error LSP does
+    /// not mark worth asking again. Its own variant so the message names the
+    /// file and position: bage's refusal carries neither, and a user cannot
+    /// act on "refused" alone.
+    #[error(
+        "the {pass} pass asked `{method}` at {path}:{line}:{character} and the server, which \
+         had said it was ready, refused: {message}{code}. A ready server's refusal is its final \
+         answer, so it was asked once and not again. The {pass} pass has no gap to report it \
+         under, so the ingest stops here and nothing was published.",
+        line = line + 1,
+        character = character + 1,
+        code = code.map(|c| format!(" (JSON-RPC code {c})")).unwrap_or_default()
+    )]
+    Refused {
+        /// The pass that asked.
+        pass: &'static str,
+        /// Root-relative file asked about.
+        path: Utf8PathBuf,
+        /// Zero-based line asked at.
+        line: u32,
+        /// Zero-based UTF-16 character asked at.
+        character: u32,
+        /// The request method.
+        method: String,
+        /// The server's `error.code`, when it sent a number.
+        code: Option<i64>,
+        /// The server's `error.message`.
+        message: String,
+    },
 }
 
 impl PassFailure {
     /// The typed refusal this is when the server of `language`, opened at
     /// `root`, found no ready moment for a query within the declared query
-    /// bound; `None` for any other failure.
+    /// bound; `None` for any other failure, a refusal included: the server was
+    /// ready, and time does not change its answer.
     pub(crate) fn not_ready(
         &self,
         language: &str,
         command: &str,
         root: &Utf8Path,
+        own_bound: bool,
     ) -> Option<Box<ServerNotReady>> {
-        let Self::Server(source) = self;
-        ServerNotReady::of_pass(language, command, root, source)
+        match self {
+            Self::Server(source) => {
+                ServerNotReady::of_pass(language, command, root, source, own_bound)
+            }
+            Self::Refused { .. } => None,
+        }
+    }
+
+    /// Binds a query's failure to where `pass` asked it, so a ready server's
+    /// refusal names the file and position; every other failure is unchanged.
+    pub(crate) fn asked_at<'p>(
+        pass: &'static str,
+        path: &'p Utf8Path,
+        line: u32,
+        character: u32,
+    ) -> impl FnOnce(LspError) -> Self + 'p {
+        move |source| match source {
+            LspError::Refused {
+                method,
+                code,
+                message,
+            } => Self::Refused {
+                pass,
+                path: path.to_owned(),
+                line,
+                character,
+                method,
+                code,
+                message,
+            },
+            other => Self::Server(other),
+        }
     }
 }
 
 impl From<NotReady> for PassFailure {
     fn from(not_ready: NotReady) -> Self {
+        // A readiness probe never yields `Refused` (bage reads a probe's
+        // refusal as "not ready yet"), so the gate's failure stays as it is.
         Self::Server(*not_ready.source)
     }
 }
@@ -164,17 +228,27 @@ impl ReadyGates {
     /// Plans the gate of every `served` language from its files in path
     /// order: per file, the first use of an imported name another project
     /// file declares, and the first use of any other imported name, the
-    /// former asked first; else the first declaration name (`name_starts`)
-    /// among `nodes`.
+    /// former asked first; else the name (`name_starts`) of the first node
+    /// among `nodes` its language declares a `unit`.
+    ///
+    /// Only a unit: an import statement carries a name too, and rust-analyzer
+    /// answers nothing at a `use` of a crate it cannot find however loaded it
+    /// is, so a file whose first named node is such an import would never pass.
+    /// A unit is a declaration, and a loaded server resolves a declaration's
+    /// own name at least to itself. The declared classes decide, so no import
+    /// kind is named here.
     ///
     /// # Errors
-    /// [`SymbolError::Read`] when a probed file cannot be read as text.
+    /// [`SymbolError::Read`] when a probed file cannot be read as text, and
+    /// [`SymbolError::Units`] when a node of a served language cannot be
+    /// classified.
     pub(crate) fn plan(
         scopes: &[SessionScope],
         facts: &[FileFacts],
         nodes: &[Node],
         name_starts: &HashMap<NodeId, u64>,
         documents: &Documents,
+        units: &EmbeddingUnits,
     ) -> Result<Self, SymbolError> {
         let declared = declared_names(nodes);
         let mut by_language = Self::plan_imports(scopes, facts, &declared, documents)?;
@@ -197,6 +271,12 @@ impl ReadyGates {
                 continue;
             };
             if by_language.contains_key(label) {
+                continue;
+            }
+            if !units
+                .is_unit(&node.core)
+                .map_err(|e| SymbolError::Units(Box::new(e)))?
+            {
                 continue;
             }
             let language = label;
@@ -542,6 +622,63 @@ mod tests {
             .byte_offset(probes[0].line, probes[0].character)
             .expect("offset");
         assert!(src[at..].starts_with("join("), "{}", &src[at..]);
+    }
+
+    /// A ready server's refusal names the pass, the file, the one-based
+    /// position and the server's own words, and is never read as a server
+    /// that was not ready; any other failure passes through unchanged.
+    #[test]
+    fn a_refusal_names_where_it_was_asked_and_is_not_a_readiness_failure() {
+        let refused = PassFailure::asked_at("declared bodies", Utf8Path::new("src/lib.rs"), 4, 7)(
+            LspError::Refused {
+                method: "textDocument/definition".to_owned(),
+                code: Some(0),
+                message: "no identifier found".to_owned(),
+            },
+        );
+        let text = refused.to_string();
+        for part in [
+            "the declared bodies pass",
+            "`textDocument/definition`",
+            "src/lib.rs:5:8",
+            "refused: no identifier found (JSON-RPC code 0)",
+            "asked once",
+            "nothing was published",
+        ] {
+            assert!(text.contains(part), "missing {part:?} in {text}");
+        }
+        assert!(
+            refused
+                .not_ready("rust", "rust-analyzer", Utf8Path::new("/root"), false)
+                .is_none()
+        );
+
+        let closed =
+            PassFailure::asked_at("imports", Utf8Path::new("a.go"), 0, 0)(LspError::Closed {
+                method: "textDocument/definition".to_owned(),
+            });
+        assert!(
+            matches!(closed, PassFailure::Server(LspError::Closed { .. })),
+            "{closed:?}"
+        );
+
+        // A server that never answered while ready IS the not-ready refusal,
+        // root-relative, naming where its bound is declared.
+        let stayed = PassFailure::Server(LspError::NotReadyDeadline {
+            method: "textDocument/definition".to_owned(),
+            path: "/root/src/lib.rs".to_owned(),
+            after: std::time::Duration::from_secs(300),
+            signal: None,
+            latest: None,
+            withdrawals: 1,
+        });
+        let not_ready = stayed
+            .not_ready("rust", "rust-analyzer", Utf8Path::new("/root"), true)
+            .expect("a not-ready deadline is the not-ready refusal");
+        assert_eq!(
+            (not_ready.path.as_str(), not_ready.own_bound),
+            ("src/lib.rs", true)
+        );
     }
 
     /// Candidates come from several files, never more than the bound, so one
